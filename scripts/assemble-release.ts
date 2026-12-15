@@ -153,12 +153,14 @@ export function insertChangelogSection(clText: string, sectionText: string, core
  * fragment, the change file or the text that does not match; an empty list is a match:
  *   - each fragment's record is exactly one of the change files written, the title's `# N. ` heading aside (a `#`
  *     mark on the fragment's title line is dropped, as the cut drops it), and each file is one fragment's;
- *   - the new version's CHANGELOG section holds one bullet per fragment, its `## Changelog` text under its type's
- *     heading, and nothing else but type headings;
+ *   - the new version's CHANGELOG section is headed `## [<core>] - <date>`, the plan's date, and holds one bullet
+ *     per fragment, its `## Changelog` text under its type's heading, and nothing else but type headings, one blank
+ *     line before each heading and no other (SMD-5341);
  *   - the text before `## [Unreleased]` is as it was, and appears exactly as often as the file before the cut
- *     held it plus the copies the new entries carry.
- * It compares no more of CHANGELOG.md: the older sections, the Unreleased heading's body and the compare links are
- * only searched for the text before `## [Unreleased]`.
+ *     held it plus the copies the new entries carry;
+ *   - the rest of CHANGELOG.md, read by changelogRestProblems: everything but the new section and the links is as it
+ *     was, the Unreleased body aside, and the links are the old ones, the `[Unreleased]` line rewritten and the new
+ *     version's added after it (SMD-5341).
  */
 export function outputProblems(
   fragments: { name: string; fm: { type: string }; body: string }[],
@@ -166,6 +168,8 @@ export function outputProblems(
   core: string,
   changelogBefore: string,
   changelogAfter: string,
+  compareUrl: string,
+  date: string,
 ): string[] {
   const fold = (s: string) => s.replace(/\s+/g, " ").trim();
   const clip = (s: string) => JSON.stringify(s.length > 80 ? `${s.slice(0, 80)}…` : s);
@@ -186,14 +190,27 @@ export function outputProblems(
   const section = new RegExp(`(?:^|\\n)## \\[${escaped}\\] - [^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[|\\n\\[Unreleased\\]:|$)`).exec(changelogAfter);
   if (!section) problems.push(`CHANGELOG.md: no ## [${core}] section`);
   else {
+    // The heading line, which no other check reads: the version and the day the plan dated the cut.
+    const head = new RegExp(`(?:^|\\n)(## \\[${escaped}\\] - [^\\n]*)`).exec(changelogAfter)![1]; // the section regex just matched it
+    if (head !== `## [${core}] - ${date}`) problems.push(`CHANGELOG.md: the [${core}] section's heading is ${clip(head)}, where the cut should write ${clip(`## [${core}] - ${date}`)}`);
     // A bullet is counted under the heading it sits under, keyed `<heading>\t<entry>`, white space folded.
     const types = new Set(Object.values(TYPE_HEADING));
     const bullets = new Map<string, number>();
     let heading = "";
-    for (const line of section[1].split("\n")) {
-      if (!line.trim()) continue;
+    // The cut writes the heading line, then for each type one empty line, `### <type>` and its bullets; the last ""
+    // is the end of the last bullet's line. Any other blank line, or none before a `###`, is no part of it.
+    const lines = section[1].split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (!line.trim()) {
+        if (line) problems.push(`CHANGELOG.md: the [${core}] section holds a line of white space alone`);
+        else if (i < lines.length - 1 && lines[i + 1] === "") problems.push(`CHANGELOG.md: the [${core}] section holds two blank lines together`);
+        else if (i < lines.length - 1 && !lines[i + 1].startsWith("### ")) problems.push(`CHANGELOG.md: the [${core}] section holds a blank line before ${clip(lines[i + 1])}, where it writes one only before a ### heading`);
+        continue;
+      }
       const h = /^### (.*)$/.exec(line);
       if (h) {
+        if (lines[i - 1] !== "") problems.push(`CHANGELOG.md: the [${core}] section's ### ${clip(fold(h[1]))} has no blank line before it`);
         heading = fold(h[1]);
         if (!types.has(heading)) problems.push(`CHANGELOG.md: the [${core}] section holds a heading that is no change type: ${clip(heading)}`);
       } else if (line.startsWith("- ")) {
@@ -227,6 +244,93 @@ export function outputProblems(
     const want = count(changelogBefore) + fragments.reduce((n, f) => n + count((fragmentSection(f.body, "Changelog") ?? "").replace(/\n+/g, " ")), 0);
     if (times !== want) problems.push(`CHANGELOG.md: the text before ## [Unreleased] appears ${times} times, where the file before the cut and the new entries hold it ${want}`);
   }
+  problems.push(...changelogRestProblems(core, compareUrl, changelogBefore, changelogAfter));
+  return problems;
+}
+
+/**
+ * The parts of CHANGELOG.md that outputProblems' other checks do not read, held against the file before the cut
+ * (SMD-5341): the older sections, what is left under `## [Unreleased]`, and the links. Read as lines, blank lines
+ * included, with no call to insertChangelogSection. The links are the run of `[label]: url` lines, blank lines among
+ * them, that ends the file, with any space after the colon or none, as check 17a and insertChangelogSection take; a
+ * line of that shape anywhere else is body, and a file whose `[Unreleased]` link is not in that run is refused, not
+ * compared. A problem names the first line that differs, or where the lines end too soon, or the first not blank of
+ * the lines past the last, with its line number in the file the cut writes; an empty list is a match:
+ *   - the body after the cut, its first `## [<core>] - ` section taken out, is the body before it with every line
+ *     under `## [Unreleased]` replaced by one blank line — as each of the 14 cuts from 1.0.0 to 2.3.0 left it. The
+ *     section runs to the next `## [` heading, a line beginning `[Unreleased]:` (where outputProblems' own read of it
+ *     stops, so a line past that is read here as body), or the links;
+ *   - a blank line parts that section from an older one, or the links, after it;
+ *   - that section sits under `## [Unreleased]` and one blank line;
+ *   - the links are the old ones, the `[Unreleased]` line comparing from `v<core>` to HEAD on the base it had, and
+ *     the `[<core>]` line, the URL the plan computed, right after it;
+ *   - that URL compares from where the `[Unreleased]` link before the cut did, to `v<core>`, so a plan that read the
+ *     wrong last release is seen too;
+ *   - the newlines that end the file are as they were.
+ */
+export function changelogRestProblems(core: string, compareUrl: string, before: string, after: string): string[] {
+  const clip = (s: string) => JSON.stringify(s.length > 80 ? `${s.slice(0, 80)}…` : s);
+  const problems: string[] = [];
+  // A file's lines, each with its number, cut into the body, the links and the newlines after them. The blank lines
+  // before the first link are the body's: under a first cut's Unreleased heading they are its body, which the cut
+  // replaces, writing one.
+  const split = (text: string) => {
+    const lines = text.split("\n").map((t, i) => ({ n: i + 1, t }));
+    let end = lines.length;
+    while (end > 0 && lines[end - 1].t === "") end--;
+    let start = end;
+    while (start > 0 && (lines[start - 1].t === "" || /^\[[^\]\n]+\]:\s*\S/.test(lines[start - 1].t))) start--;
+    while (start < end && lines[start].t === "") start++;
+    return { body: lines.slice(0, start), links: lines.slice(start, end), tail: lines.length - end };
+  };
+  const was = split(before);
+  const is = split(after);
+  // Two lists of lines compared: the first line that differs named, or where `got` ends too soon, or its extra lines.
+  const differ = (what: string, want: string[], got: { n: number; t: string }[]) => {
+    const i = want.findIndex((t, k) => got[k]?.t !== t);
+    if (i >= 0 && got[i]) problems.push(`CHANGELOG.md: ${what} differs at line ${got[i].n}: ${clip(got[i].t)}, where the cut should write ${clip(want[i])}`);
+    else if (i >= 0) problems.push(`CHANGELOG.md: ${what} ends ${got.length ? `after line ${got[got.length - 1].n}` : "before its first line"}, where the cut should next write ${clip(want[i])}`);
+    else if (got.length > want.length) {
+      // The lines past the last the cut should write: named by the first that is not blank, which says what they are.
+      const extra = got.slice(want.length);
+      const shown = extra.find((l) => l.t.trim()) ?? extra[0];
+      problems.push(`CHANGELOG.md: ${what} holds ${extra.length} line(s) the cut should not write, from line ${extra[0].n}; the first not blank, at line ${shown.n}: ${clip(shown.t)}`);
+    }
+  };
+
+  const heading = (t: string) => t.startsWith("## [");
+  const u = was.body.findIndex((l) => l.t === "## [Unreleased]");
+  if (u < 0) return ["CHANGELOG.md: no ## [Unreleased] line before the cut, so its body and links are not compared"];
+  // The cut rewrites an [Unreleased] link wherever it sits; this reads one only in the links that end the file.
+  const stray = was.body.find((l) => l.t.startsWith("[Unreleased]:"));
+  if (stray && !was.links.some((l) => l.t.startsWith("[Unreleased]:"))) return [`CHANGELOG.md: the [Unreleased] link before the cut, at line ${stray.n}, is not in the run of links that ends the file, so the rest of the file is not compared`];
+  let next = was.body.findIndex((l, k) => k > u && heading(l.t));
+  if (next < 0) next = was.body.length;
+  const wantBody = [...was.body.slice(0, u + 1), { n: 0, t: "" }, ...was.body.slice(next)].map((l) => l.t);
+
+  const s = is.body.findIndex((l) => l.t.startsWith(`## [${core}] - `));
+  if (s < 0) problems.push(`CHANGELOG.md: no ## [${core}] section, so the rest of the file is compared with nothing taken out`);
+  let e = is.body.findIndex((l, k) => k > s && (heading(l.t) || l.t.startsWith("[Unreleased]:")));
+  if (e < 0) e = is.body.length;
+  const gotBody = s < 0 ? is.body : [...is.body.slice(0, s), ...is.body.slice(e)];
+  // The line the section stops at: an older section's heading, a stray `[Unreleased]:` line, or the first link.
+  const follows = e < is.body.length ? is.body[e] : is.links[0];
+  if (s >= 0 && follows && (e === is.body.length || heading(follows.t)) && is.body[e - 1].t !== "") problems.push(`CHANGELOG.md: the [${core}] section runs into line ${follows.n}, ${clip(follows.t)}, with no blank line before it`);
+  if (s >= 0 && !(s >= 2 && is.body[s - 1].t === "" && is.body[s - 2].t === "## [Unreleased]")) problems.push(`CHANGELOG.md: the [${core}] section, at line ${is.body[s].n}, is not under ## [Unreleased] and one blank line`);
+  differ(`outside the [${core}] section and the link block, the file`, wantBody, gotBody);
+
+  const r = was.links.findIndex((l) => l.t.startsWith("[Unreleased]:"));
+  const base = r < 0 ? null : /^\[Unreleased\]:[ \t]*(\S+?)\/compare\/(\S+?)\.\.\.\S+$/.exec(was.links[r].t);
+  if (r < 0) problems.push("CHANGELOG.md: the links before the cut hold no [Unreleased] line, so the links are not compared");
+  else if (!base) problems.push(`CHANGELOG.md: the [Unreleased] link before the cut, ${clip(was.links[r].t)}, is not \`[Unreleased]: <url>/compare/<from>...<to>\`, so the links are not compared`);
+  else {
+    const wantLinks = was.links.map((l) => l.t);
+    wantLinks.splice(r, 1, `[Unreleased]: ${base[1]}/compare/v${core}...HEAD`, `[${core}]: ${compareUrl}`);
+    differ("the link block", wantLinks, is.links);
+    const from = `${base[1]}/compare/${base[2]}...v${core}`;
+    if (compareUrl !== from) problems.push(`CHANGELOG.md: the plan's [${core}] link, ${clip(compareUrl)}, does not compare from where the [Unreleased] link before the cut did: ${clip(from)}`);
+  }
+  if (is.tail !== was.tail) problems.push(`CHANGELOG.md: ends in ${is.tail} newline(s) after its links, where it ended in ${was.tail}`);
   return problems;
 }
 
@@ -429,15 +533,14 @@ function buildPlan() {
   if (placeholder && !(/^_[\s\S]*_[.!]?$/.test(placeholder) && !/\n\s*\n/.test(placeholder))) {
     throw new Error("CHANGELOG.md carries hand-written lines under ## [Unreleased]; the release step replaces that body — move them into a fragment's ## Changelog first");
   }
-  const changelogAfter = insertChangelogSection(
-    changelogBefore,
-    renderChangelogSection(version, date, numbered),
-    core,
-    releases.length ? `${REPO_URL}/compare/v${releases[releases.length - 1].version.split("+")[0]}...v${core}` : `${REPO_URL}/compare/upstream-pin-${UPSTREAM_PIN}...v${core}`,
-  );
-  // The output read back against the fragments before a file is written, so a cut that would say something other
-  // than they do is refused, by the dry run too (SMD-5296).
-  const wrong = outputProblems(numbered, numbered.map((f) => f.file), core, changelogBefore, changelogAfter);
+  // The new version's compare link, from the last release's tag (or the upstream pin, for the first): the output
+  // check holds the link the cut writes to it (SMD-5341).
+  const compareUrl = releases.length ? `${REPO_URL}/compare/v${releases[releases.length - 1].version.split("+")[0]}...v${core}` : `${REPO_URL}/compare/upstream-pin-${UPSTREAM_PIN}...v${core}`;
+  const changelogAfter = insertChangelogSection(changelogBefore, renderChangelogSection(version, date, numbered), core, compareUrl);
+  // The output read back against the fragments and the file before the cut, before a file is written, so a cut that
+  // would say something other than they do, or change what it should keep, is refused, by the dry run too (SMD-5296,
+  // SMD-5341).
+  const wrong = outputProblems(numbered, numbered.map((f) => f.file), core, changelogBefore, changelogAfter, compareUrl, date);
   if (wrong.length) throw new Error(`the cut would not write what its fragments say, so it writes nothing:\n  - ${wrong.join("\n  - ")}`);
   const entry: Release = { version, range, server: gitHead(), upstream: UPSTREAM_PIN, date, tickets, changes: changeRange };
   if (range) entry.frozenShas = frozenShasForRange(range[0], range[1], readMig);
@@ -578,7 +681,7 @@ function selfCheck() {
   const outBefore = "# Changelog\n\nAll notable changes, newest first.\n\n## [Unreleased]\n\n_Nothing yet._\n\n## [1.0.0] - 2026-01-01\n\n### Added\n- the first (SMD-0)\n\n[Unreleased]: https://x/compare/v1.0.0...HEAD\n[1.0.0]: https://x/compare/p...v1.0.0\n";
   const outSection = renderChangelogSection("1.1.0", "2026-02-02", outFrags);
   const outAfter = insertChangelogSection(outBefore, outSection, "1.1.0", "https://x/compare/v1.0.0...v1.1.0");
-  const outOf = (written: { name: string; text: string }[] = outFiles, after = outAfter) => outputProblems(outFrags, written, "1.1.0", outBefore, after);
+  const outOf = (written: { name: string; text: string }[] = outFiles, after = outAfter) => outputProblems(outFrags, written, "1.1.0", outBefore, after, "https://x/compare/v1.0.0...v1.1.0", "2026-02-02");
   const says = (problems: string[], ...parts: string[]) => problems.some((p) => parts.every((part) => p.includes(part)));
   ok(outOf().length === 0, "a cut's change files and changelog section, as the cut renders them, say what its fragments do (SMD-5296)");
   ok(says(outOf([{ ...outFiles[0], text: outFiles[0].text.replace("Its body.", "Its bo") }, outFiles[1]]), "smd-1.md", "none of the change files"), "a record cut short in its change file is refused, naming the fragment (SMD-5296)");
@@ -593,12 +696,58 @@ function selfCheck() {
   const shortFrag = [{ name: "smd-3.md", fm: { type: "fixed" }, body: "## Changelog\nA fragment's `## Changelog` is read whole (SMD-3).\n\n## Record\nA third title (SMD-3)\n" }];
   const shortBefore = "# Changelog\n\n## [Unreleased]\n\n_Nothing yet._\n\n[Unreleased]: https://x/compare/v1.0.0...HEAD\n";
   const shortAfter = insertChangelogSection(shortBefore, renderChangelogSection("1.1.0", "2026-02-02", shortFrag), "1.1.0", "https://x/compare/v1.0.0...v1.1.0");
-  ok(outputProblems(shortFrag, [renderChangeFile(300, fragmentRecord(shortFrag[0].body)!)], "1.1.0", shortBefore, shortAfter).length === 0, "an entry naming `## Changelog` holds a short preamble's `# Changelog` and is no second copy of it (SMD-5296)");
+  ok(outputProblems(shortFrag, [renderChangeFile(300, fragmentRecord(shortFrag[0].body)!)], "1.1.0", shortBefore, shortAfter, "https://x/compare/v1.0.0...v1.1.0", "2026-02-02").length === 0, "an entry naming `## Changelog` holds a short preamble's `# Changelog` and is no second copy of it (SMD-5296)");
   // SMD-5294's cut, replayed: it inserted the section with a replacement string, which read the entry's `$`` as
   // "the text before the match" and pasted the preamble into the section.
   const oldInsert = outBefore.replace(/(## \[Unreleased\]\n)([\s\S]*?)(?=\n## \[|\n\[Unreleased\]:)/, `$1\n${outSection}`);
   const replayed = outOf(outFiles, oldInsert);
   ok(says(replayed, "smd-1.md", "no bullet") && says(replayed, "appears 2 times"), "SMD-5294's replacement string on a `$tag$` entry is refused, naming the fragment and the preamble found twice (SMD-5296)");
+  // SMD-5341: the rest of CHANGELOG.md held against the file before the cut, and the new section's heading and blank
+  // lines. Each wrong cut below passed outputProblems before SMD-5341.
+  const rest = (after: string) => outOf(outFiles, after);
+  const restWrong = (after: string, ...parts: string[]) => { const p = rest(after); return after !== outAfter && says(p, ...parts); };
+  const oldSection = "## [1.0.0] - 2026-01-01\n\n### Added\n- the first (SMD-0)\n";
+  ok(restWrong(outAfter.replace("- the first (SMD-0)\n", ""), "outside the [1.1.0] section", "the first (SMD-0)"), "a bullet dropped from an older section is refused, naming it (SMD-5341)");
+  ok(restWrong(outAfter.replace(oldSection, `${oldSection}\n${oldSection}`), "outside the [1.1.0] section", "should not write", "## [1.0.0] - 2026-01-01"), "an older section doubled is refused, naming its heading (SMD-5341)");
+  ok(restWrong(outAfter.replace("- the first (SMD-0)\n", "- the first (SMD-0)\n\n\nA stray paragraph.\n"), "holds 3 line(s) the cut should not write", "A stray paragraph."), "lines past the last the cut writes, a blank one first, are named by the first that is not blank (SMD-5341)");
+  ok(restWrong(outAfter.replace("## [Unreleased]\n", "## [Unreleased]\n\n_Nothing yet._\n"), "outside the [1.1.0] section", "_Nothing yet._"), "a line left under ## [Unreleased] is refused, naming it (SMD-5341)");
+  ok(restWrong(outAfter.replace("[1.1.0]: https://x/compare/v1.0.0...v1.1.0", "[1.1.0]: https://x/compare/v0.9.0...v1.1.0"), "the link block", "v0.9.0...v1.1.0"), "the new version's compare link on the wrong base is refused, naming it (SMD-5341)");
+  ok(restWrong(outAfter.replace("[Unreleased]: https://x/compare/v1.1.0...HEAD", "[Unreleased]: https://x/compare/v1.0.0...HEAD"), "the link block", "v1.1.0...HEAD"), "the [Unreleased] link left at the old tag is refused, naming the line it should be (SMD-5341)");
+  ok(says(outputProblems(outFrags, outFiles, "1.1.0", outBefore, outAfter, "https://x/compare/v0.9.0...v1.1.0", "2026-02-02"), "the link block", "v0.9.0...v1.1.0"), "the new compare link is held to the URL the plan computed, not to what the cut rendered (SMD-5341)");
+  const links = "[Unreleased]: https://x/compare/v1.1.0...HEAD\n[1.1.0]: https://x/compare/v1.0.0...v1.1.0\n[1.0.0]: https://x/compare/p...v1.0.0\n";
+  ok(outAfter.endsWith(links), "the fixture's links are the three the cut writes, in order (SMD-5341)");
+  ok(restWrong(outAfter.replace(links, "[Unreleased]: https://x/compare/v1.1.0...HEAD\n[1.0.0]: https://x/compare/p...v1.0.0\n[1.1.0]: https://x/compare/v1.0.0...v1.1.0\n"), "the link block"), "the links out of order are refused (SMD-5341)");
+  ok(restWrong(outAfter.replace("[1.1.0]: https://x/compare/v1.0.0...v1.1.0\n", ""), "the link block", "[1.1.0]: https://x/compare/v1.0.0...v1.1.0"), "the new version's link missing is refused, naming it (SMD-5341)");
+  const movedUp = outAfter.replace("[1.0.0]: https://x/compare/p...v1.0.0\n", "").replace("### Added\n- the first", "### Added\n[1.0.0]: https://x/compare/p...v1.0.0\n- the first");
+  ok(restWrong(movedUp, "outside the [1.1.0] section", "[1.0.0]: https://x/compare/p...v1.0.0") && restWrong(movedUp, "the link block ends after line", "[1.0.0]: https://x/compare/p...v1.0.0"), "a link line moved up into an older section is body, and its link missing from the end (SMD-5341)");
+  // The section holds `$tag$`: it goes into a replacement as a function, or `$`` pastes the preamble in (SMD-5294).
+  const newSection = /## \[1\.1\.0\][\s\S]*?\n(?=## \[)/.exec(outAfter)![0];
+  ok(restWrong(outAfter.replace(newSection, "").replace("[Unreleased]: ", () => `${newSection}[Unreleased]: `), "is not under ## [Unreleased]"), "the new section below an older one is refused (SMD-5341)");
+  ok(restWrong(outAfter.replace(newSection, () => newSection + newSection), "outside the [1.1.0] section"), "the new section written twice is refused: the second copy is no older section (SMD-5341)");
+  ok(restWrong(outAfter + "\n", "ends in 2 newline(s)", "ended in 1"), "a blank line added after the links is refused, the newlines counted (SMD-5341)");
+  // outputProblems' read of the new section stops at a line beginning `[Unreleased]:`; what follows it is body here.
+  // After the section's last bullet, where outputProblems' read of the section ended and took the lines after it unread.
+  ok(restWrong(outAfter.replace("no longer hides a function (SMD-1).\n", "no longer hides a function (SMD-1).\n[Unreleased]: stale\nA line no fragment wrote.\n- a bullet no fragment wrote\n"), "outside the [1.1.0] section", "[Unreleased]: stale"), "a stray [Unreleased] line in the new section, and the lines after it, are refused (SMD-5341)");
+  ok(restWrong(outAfter.replace("### Fixed\n", "### Fixed\n \n"), "a line of white space alone") && restWrong(outAfter.replace("### Fixed\n", "\n### Fixed\n"), "two blank lines together"), "a line of white space, or a second blank line, in the new section is refused (SMD-5341)");
+  ok(restWrong(outAfter.replace("\n### Fixed\n", "### Fixed\n"), "### \"Fixed\" has no blank line before it") && restWrong(outAfter.replace("2026-02-02\n\n", "2026-02-02\n"), "### \"Added\" has no blank line before it")
+     && restWrong(outAfter.replace("### Fixed\n- A", "### Fixed\n\n- A"), "a blank line before \"- A"), "a blank line missing before a ### heading, or one before a bullet, in the new section is refused (SMD-5341)");
+  ok(restWrong(outAfter.replace("(SMD-1).\n\n## [1.0.0]", "(SMD-1).\n## [1.0.0]"), "runs into line", "## [1.0.0] - 2026-01-01"), "the new section running into an older one with no blank line is refused (SMD-5341)");
+  const behind = insertChangelogSection(outBefore, outSection, "1.1.0", "https://x/compare/v0.9.0...v1.1.0");
+  ok(says(outputProblems(outFrags, outFiles, "1.1.0", outBefore, behind, "https://x/compare/v0.9.0...v1.1.0", "2026-02-02"), "the plan's [1.1.0] link", "https://x/compare/v1.0.0...v1.1.0"), "a plan's compare URL from the wrong release is refused, though the cut wrote what it computed (SMD-5341)");
+  const spaced = outBefore.replace("v1.0.0...HEAD\n", "v1.0.0...HEAD \n");
+  ok(says(outputProblems(outFrags, outFiles, "1.1.0", spaced, insertChangelogSection(spaced, outSection, "1.1.0", "https://x/compare/v1.0.0...v1.1.0"), "https://x/compare/v1.0.0...v1.1.0", "2026-02-02"), "the [Unreleased] link before the cut", "is not"), "an [Unreleased] link the cut cannot read is refused, the message naming it (SMD-5341)");
+  // Link blocks the cut can read: a blank line among the links, and no space after a link's colon, as check 17a takes.
+  const oddBefore = outBefore.replace("...HEAD\n[1.0.0]: https", "...HEAD\n\n[1.0.0]:https");
+  ok(oddBefore !== outBefore && outputProblems(outFrags, outFiles, "1.1.0", oddBefore, insertChangelogSection(oddBefore, outSection, "1.1.0", "https://x/compare/v1.0.0...v1.1.0"), "https://x/compare/v1.0.0...v1.1.0", "2026-02-02").length === 0, "a link block with a blank line among its links, and a link with no space after its colon, is read as links (SMD-5341)");
+  ok(says(outputProblems(outFrags, outFiles, "1.1.0", outBefore.replace(/\[Unreleased\]: .*\n/, ""), outAfter, "https://x/compare/v1.0.0...v1.1.0", "2026-02-02"), "hold no [Unreleased] line"), "a file before the cut with no [Unreleased] link is refused, not read as a match (SMD-5341)");
+  ok(restWrong(outAfter.replace("## [1.1.0] - 2026-02-02", "## [1.1.0] - 2026-02-03"), "heading is", "## [1.1.0] - 2026-02-02") && restWrong(outAfter.replace("## [1.1.0] - 2026-02-02", "## [1.1.0] - 2026-02-02 and more"), "heading is"), "the new section's heading on another day, or with more on its line, is refused (SMD-5341)");
+  // A first cut: its Unreleased body runs to the links, and the cut writes one blank line before them, however many
+  // there were.
+  const firstOf = (before: string) => outputProblems(shortFrag, [renderChangeFile(300, fragmentRecord(shortFrag[0].body)!)], "1.1.0", before, insertChangelogSection(before, renderChangelogSection("1.1.0", "2026-02-02", shortFrag), "1.1.0", "https://x/compare/v1.0.0...v1.1.0"), "https://x/compare/v1.0.0...v1.1.0", "2026-02-02");
+  ok([shortBefore.replace("_\n\n[", "_\n["), shortBefore.replace("_\n\n[", "_\n\n\n[")].every((b) => b !== shortBefore && firstOf(b).length === 0), "a first cut with no blank line, or two, before the links is read as the cut writes it (SMD-5341)");
+  ok(says(outputProblems(shortFrag, [renderChangeFile(300, fragmentRecord(shortFrag[0].body)!)], "1.1.0", shortBefore, shortAfter.replace(").\n\n[Unreleased]", ").\n[Unreleased]"), "https://x/compare/v1.0.0...v1.1.0", "2026-02-02"), "runs into line", "[Unreleased]: https://x/compare/v1.1.0...HEAD"), "a first cut's section running into the links with no blank line is refused (SMD-5341)");
+  const trailed = outBefore + "\nSee the archive for older changes.\n";
+  ok(says(outputProblems(outFrags, outFiles, "1.1.0", trailed, insertChangelogSection(trailed, outSection, "1.1.0", "https://x/compare/v1.0.0...v1.1.0"), "https://x/compare/v1.0.0...v1.1.0", "2026-02-02"), "is not in the run of links that ends the file"), "an [Unreleased] link before a line of text is refused as unread, not called missing (SMD-5341)");
   // SMD-5342: the advice on the version stamp. v2.3.0's stamp, 168, is frozen; the dry run after it said to add 168.
   const frozenStamp = versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", true) ?? "";
   ok(frozenStamp.includes("168, writes schema_version '2.3.0', and a release froze it — add db/migrations/169_schema_version.sql upserting '2.4.0'") && frozenStamp.includes("move db/README.md's migration count, its map and its sentence naming what each stamp writes") && frozenStamp.includes("the stamp's number in db/version.mjs's \"(NNN today)\" to 169"), "a frozen highest stamp: the advice adds the next migration, never the frozen one, and moves README's count, map and stamp sentence (SMD-5342)");

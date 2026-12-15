@@ -443,7 +443,7 @@ To try it by hand instead:
 - **An outage mid-pass** is handled like the judge's: a follower checks the
   writer's chat endpoint and then the tier's `/info` before it claims anything,
   and waits out an outage of either.
-- **The pass key** is `consolidate:h2o-lightning-4b+<writer>@p4d6`, so turning
+- **The pass key** is `consolidate:h2o-lightning-4b+<writer>@p4d7`, so turning
   decide mode on, or moving to a new decide version, starts a fresh pass over
   the pool. Since version 6 (SMD-4446) the writer names the settled parts of
   a pair the tier calls outdates, each recorded as a proposal for review
