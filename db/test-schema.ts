@@ -11071,8 +11071,8 @@ console.log("\n[64] Migration 070: a proposal standing on a lineage pair is visi
   // reader one SQL function (fourth review pass, cold read).
   const PREDICATE = "COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false) OR COALESCE(o.derived_from @> jsonb_build_array(n.id::text), false)";
   const spelled = (file: string) => readFileSync(join(HERE, file), "utf8").split(PREDICATE).length - 1;
-  assert(spelled("../server-portable/proposal-review.ts") === 1 && spelled("consolidate.ts") === 1 && spelled("../server-portable/preflight.ts") === 1 && (await src(SIG)).split("COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false)").length - 1 === 2,
-    `the TypeScript readers spell 066's predicate as the body does — once each in proposal-review.ts (the accept guard), consolidate.ts (--status) and preflight.ts (the census) (${spelled("../server-portable/proposal-review.ts")}, ${spelled("consolidate.ts")}, ${spelled("../server-portable/preflight.ts")})`);
+  assert(spelled("../server-portable/proposal-review.ts") === 1 && spelled("consolidate-review.ts") === 1 && spelled("../server-portable/preflight.ts") === 1 && (await src(SIG)).split("COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false)").length - 1 === 2,
+    `the TypeScript readers spell 066's predicate as the body does — once each in proposal-review.ts (the accept guard), consolidate-review.ts (--status, since SMD-4313) and preflight.ts (the census) (${spelled("../server-portable/proposal-review.ts")}, ${spelled("consolidate-review.ts")}, ${spelled("../server-portable/preflight.ts")})`);
   // A re-apply of the last definer is a no-op: one form, the flag reading the
   // same. (070 re-applied lands its form beside 110's: [97]'s case.)
   await reapply("110");

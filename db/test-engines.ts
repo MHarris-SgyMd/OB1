@@ -206,14 +206,14 @@ for (const [lib, entry] of [["subject-sweep.ts", "sweepSubjects"]] as const) {
 }
 // Engine code moved out of an engine into a module of its own: migrate.ts's
 // plugin phase and --grant's helpers (SMD-4747), and the status halves of
-// extract-entities.ts and reembed.ts (SMD-4313). Each is held to the census
-// over the whole file, as its engine's code is. None names consoleWriter: the
-// plugin phase and the status halves write through the writer they are
-// handed, and --grant's helpers print nothing. That each one's import does
+// extract-entities.ts, reembed.ts and consolidate.ts (SMD-4313). Each is held
+// to the census over the whole file, as its engine's code is. None names
+// consoleWriter: the plugin phase and the status halves write through the
+// writer they are handed, and --grant's helpers print nothing. That each one's import does
 // nothing is read in a child process of its own: this process imported the
 // engines above, and with them these modules, so an import here would run
 // none of them again.
-for (const [lib, entry] of [["migrate-plugins.ts", "migratePlugins"], ["migrate-grant.ts", "exactTransaction"], ["extract-status.ts", "printStatus"], ["reembed-status.ts", "printStatus"]] as const) {
+for (const [lib, entry] of [["migrate-plugins.ts", "migratePlugins"], ["migrate-grant.ts", "exactTransaction"], ["extract-status.ts", "printStatus"], ["reembed-status.ts", "printStatus"], ["consolidate-review.ts", "printStatus"]] as const) {
   const text = code(readFileSync(join(HERE, lib), "utf8"));
   ok(!text.includes("import.meta.main"), `${lib} is a library: no CLI block of its own`);
   for (const [re, what] of FORBIDDEN) {
