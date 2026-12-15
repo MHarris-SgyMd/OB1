@@ -24,8 +24,8 @@
  */
 
 import { SQL } from "bun";
-import { createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, servedByMcpServer, SUITE_CARRIER } from "./test-support.ts";
+import { createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { bootBrain, stubProvider, SUITE_CARRIER } from "./test-support.ts";
 import { hashKey, type Principal } from "./auth.ts";
 import { AgentResolver } from "./agents.ts";
 import type { AgentResolution, ThoughtStore } from "./store.ts";
@@ -35,62 +35,29 @@ const URL_ = requireDatabaseUrl("test-agents.ts");
 const { assert, report } = createAssert();
 
 const DIM = 64;
-const EMB_MODEL = "stub-embed";
-
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
 
 /** Deterministic provider — this suite is about identity, not about models. */
-const provider = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  async fetch(req) {
-    const url = new URL(req.url);
-    const body = (await req.json()) as Record<string, unknown>;
-    if (url.pathname.endsWith("/embeddings")) {
-      const v = new Array(DIM).fill(0);
-      v[String(body.input ?? "").length % DIM] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
-    }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["identity"], type: "observation", people: [] }) } }],
-    });
-  },
-});
+const provider = stubProvider({ dim: DIM, metadata: { topics: ["identity"], type: "observation", people: [] } });
 
 const KEY_A = "a".repeat(64);
 const KEY_B = "b".repeat(64);
 const HASH_A = hashKey(KEY_A);
 const HASH_B = hashKey(KEY_B);
 
-process.env.MCP_ACCESS_KEYS = [
-  `laptop:write:${HASH_A}`,
-  `importer:write:${HASH_B}`,
-].join(",");
-delete process.env.MCP_ACCESS_KEY;
-
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = `http://127.0.0.1:${provider.port}/v1`;
-// Declared local to the egress gate (SMD-1903): the stub is on this box, and
-// the gate reads the flag, never the address — without it the default, deny,
-// refuses every call to it. test-egress.ts holds that case.
-process.env.OB1_LLM_LOCAL = "1";
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_METADATA_MODEL = "stub-meta";
-// Resolve on every request. The cache's own behaviour is tested in [8] with an
-// injected clock; leaving a 60-second TTL here would make [6] assert nothing —
-// a revocation would not be visible within the run, and the test would pass
-// while proving the opposite of what it says.
-process.env.OB1_AGENT_CACHE_TTL_MS = "0";
-delete process.env.OPENROUTER_API_KEY;
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-const laptop = mcpClient(BASE, KEY_A);
-const importer = mcpClient(BASE, KEY_B);
+const { server, base: BASE, client } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: "stub-embed", provider: provider.base,
+  env: {
+    MCP_ACCESS_KEYS: [`laptop:write:${HASH_A}`, `importer:write:${HASH_B}`].join(","),
+    MCP_ACCESS_KEY: undefined,
+    // Resolve on every request. The cache's own behaviour is tested in [8] with an
+    // injected clock; leaving a 60-second TTL here would make [6] assert nothing —
+    // a revocation would not be visible within the run, and the test would pass
+    // while proving the opposite of what it says.
+    OB1_AGENT_CACHE_TTL_MS: "0",
+  },
+});
+const laptop = client(KEY_A);
+const importer = client(KEY_B);
 
 const sql = new SQL({ url: URL_, max: 2 });
 
@@ -803,5 +770,5 @@ console.log("\n[17] The registry's revocations read fresh, for callers who are n
 
 await sql.close();
 server.stop();
-provider.stop();
+provider.server.stop();
 report();

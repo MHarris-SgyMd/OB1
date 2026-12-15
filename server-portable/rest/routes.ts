@@ -152,6 +152,9 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   // maintainer's, 2026-12-14; a name is PR 2's listing's, at /v1/entities).
   thought_entities: { method: "GET", path: "/v1/thoughts/{id}/entities", ok: 200, call: CALLS.thought_entities },
   entity: { method: "GET", path: "/v1/entities/{id}", ok: 200, call: CALLS.entity },
+  // The listing and the counts (SMD-2993 PR 2): the counts at a path of their own, so no entity id is ever taken for them.
+  list_entities: { method: "GET", path: "/v1/entities", ok: 200, call: CALLS.list_entities },
+  entity_counts: { method: "GET", path: "/v1/entity-counts", ok: 200, call: CALLS.entity_counts },
   list_thought_ids: { method: "GET", path: "/v1/thought-ids", ok: 200, call: CALLS.list_thought_ids },
   list_logged_searches: { method: "GET", path: "/v1/logged-searches", ok: 200, call: CALLS.list_logged_searches },
   list_supersession_proposals: { method: "GET", path: "/v1/proposals", ok: 200, call: CALLS.list_supersession_proposals },

@@ -70,6 +70,9 @@ export const TOOLS = [
   // SMD-2993 PR 1: the entity graph, read — a thought's entities, and an entity with its thoughts and neighbours.
   { name: "thought_entities", scope: "read" },
   { name: "entity", scope: "read" },
+  // SMD-2993 PR 2: the entity listing (by type, by name, the most recently seen or the most mentioned) and its counts.
+  { name: "list_entities", scope: "read" },
+  { name: "entity_counts", scope: "read" },
   { name: "capture_thought", scope: "capture" },
   // A capture-only key states a priority on a thought it captured (decision 10, migration 116), and 116 refuses it any other.
   { name: "set_priority", scope: "capture" },

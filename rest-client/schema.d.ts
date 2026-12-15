@@ -182,9 +182,49 @@ export interface paths {
         };
         /**
          * Read an Entity
-         * @description Read one entity of the brain's entity graph — a person, organization, project, tool, topic or place the entity extraction or a caller of record_thought_mentions recorded — by its `id`: the Entity ID thought_entities lists, or a neighbour's here. To reach an entity by its name, find a thought that names it (search_thoughts_keyword with the name) and read that thought's entities; one a caller of record_thought_mentions stated but no thought's text names is reached through another entity's neighbours. The reply is `{entity, role, extractionKey, total, thoughts, cursor, neighbours, neighboursTotal}`. `entity` is its id, type, name (the first form written) and when the brain first and last recorded a mention of it (not when the thoughts were written: a backfill records old thoughts' mentions on its own day); `role` and `extractionKey` echo the filters asked (null for none). `thoughts` are the thoughts that mention it, newest first (an undated one first of all), each with its id, title, time, trust, the thought superseding it (`supersededBy`; a superseded thought is listed all the same) and its mention's role, confidence and recording pass (`extractionKey`); `role` and `extraction_key` keep the mentions of one role or one pass alone (e.g. `source:api:gmail` for what a caller recorded under the source gmail), and `total` counts every thought under them. A thought holds one mention of an entity, with one role and one pass: where another pass's row on the entity stood when a source stated it (record_thought_mentions' `heldElsewhere`), the thought is that pass's, with its role, and not the source's. `limit` thoughts a page; when more follow the reply carries a `cursor`, passed as `after` with the same entity, role and extraction_key for the next page. A walk reads each thought mentioning it throughout once, whatever is captured meanwhile: a newer thought lands before the walk's place, and one backdated past it (an importer's) is read in its turn. `neighbours` are the entities it is related to, by relation (works_on, uses, member_of, located_in, depends_on, related_to, co_occurs_with), each with its direction (`out` from this entity, `in` to it, `both` for related_to and co_occurs_with), its support (how many thoughts state the relation; today every one, a superseded one's included, read at the call — it may come to count current thoughts alone when it is read from a precomputed table) and the highest confidence among them; the most supported first, `neighbours` of them (0 for none), and `neighboursTotal` how many there are (null when none were asked for). Every neighbour is counted to find the most supported, so for an entity on a large share of the brain they cost seconds (2 to 4 s for one on 40% of a million thoughts): pass `neighbours: 0` when paging its thoughts. MCP's structured value leaves out each entity's name and each thought's title: the text carries them, quoted. Refused: no entity by that id (ENTITY_NOT_FOUND); a cursor that is not this tool's, or one made for another entity, role or extraction key (REFUSED_CURSOR, `reason` shape or filters). A brain before migration 162 (the mention's role), or a server role that cannot read ob1_entities, thought_entities or ob1_entity_edges (the extraction group's grants), faults it, the error naming the column or the table.
+         * @description Read one entity of the brain's entity graph — a person, organization, project, tool, topic or place the entity extraction or a caller of record_thought_mentions recorded — by its `id`: the Entity ID list_entities or thought_entities lists, or a neighbour's here. To reach an entity by its name, list_entities with `name` lists the entities it stands for, one a type, each with its id. The reply is `{entity, role, extractionKey, total, thoughts, cursor, neighbours, neighboursTotal}`. `entity` is its id, type, name (the first form written) and when the brain first and last recorded a mention of it (not when the thoughts were written: a backfill records old thoughts' mentions on its own day); `role` and `extractionKey` echo the filters asked (null for none). `thoughts` are the thoughts that mention it, newest first (an undated one first of all), each with its id, title, time, trust, the thought superseding it (`supersededBy`; a superseded thought is listed all the same) and its mention's role, confidence and recording pass (`extractionKey`); `role` and `extraction_key` keep the mentions of one role or one pass alone (e.g. `source:api:gmail` for what a caller recorded under the source gmail), and `total` counts every thought under them. A thought holds one mention of an entity, with one role and one pass: where another pass's row on the entity stood when a source stated it (record_thought_mentions' `heldElsewhere`), the thought is that pass's, with its role, and not the source's. `limit` thoughts a page; when more follow the reply carries a `cursor`, passed as `after` with the same entity, role and extraction_key for the next page. A walk reads each thought mentioning it throughout once, whatever is captured meanwhile: a newer thought lands before the walk's place, and one backdated past it (an importer's) is read in its turn. `neighbours` are the entities it is related to, by relation (works_on, uses, member_of, located_in, depends_on, related_to, co_occurs_with), each with its direction (`out` from this entity, `in` to it, `both` for related_to and co_occurs_with), its support (how many thoughts state the relation; today every one, a superseded one's included, read at the call — it may come to count current thoughts alone when it is read from a precomputed table) and the highest confidence among them; the most supported first, `neighbours` of them (0 for none), and `neighboursTotal` how many there are (null when none were asked for). Every neighbour is counted to find the most supported, so for an entity on a large share of the brain they cost seconds (2 to 4 s for one on 40% of a million thoughts): pass `neighbours: 0` when paging its thoughts. MCP's structured value leaves out each entity's name and each thought's title: the text carries them, quoted. Refused: no entity by that id (ENTITY_NOT_FOUND); a cursor that is not this tool's, or one made for another entity, role or extraction key (REFUSED_CURSOR, `reason` shape or filters). A brain before migration 162 (the mention's role), or a server role that cannot read ob1_entities, thought_entities or ob1_entity_edges (the extraction group's grants), faults it, the error naming the column or the table.
          */
         get: operations["entity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/entities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Entities
+         * @description List the brain's entities — people, organizations, projects, tools, topics and places the entity extraction or a caller of record_thought_mentions recorded — each with its id (pass it to the `entity` tool for its thoughts and neighbours), type, name (the first form written), when the brain first and last recorded a mention of it, and `mentions`: how many thoughts mention it, under `role` and `extraction_key` when given (a superseded thought's mention counted too; it is the `total` the entity tool gives under the same filters). `name` lists the entities that name stands for, as the writer resolves it (case, spacing and punctuation folded; a name a person merged into an entity finds that entity): at most one a type, in type order (person, organization, project, tool, topic, place), so a name under two types lists both — give `type` for one. A name's entities come whole, whatever `order` and `limit` say, with no cursor; `min_mentions` (1 by default) still keeps those at it, and the reply's `nameMatched` says how many the name stands for before it. Otherwise the listing is of `type` (all six when omitted), in `order`: `recent` (default), the most recently seen first (last_seen_at, ties by id), or `mentions`, the most mentioned first (ties by id). `min_mentions` (default 1) keeps the entities with at least that many mentions under the filters; 0 lists an entity none mentions too, under `recent` (the most mentioned are counted from the mentions, so there 0 reads as 1, and the reply's `minMentions` says so). An entity nothing holds — no mention, edge, merge record or priority statement — is never listed, nor found by name. A source's counts can fall short of what it stated, and a person in two roles of one thought counts once (entity_counts says why). `limit` entities a page; when more follow the reply carries a `cursor`, passed as `after` with the same selection for the next page. The most recently seen are walked a bounded number of entities a call, so under sparse filters or a high minimum a page can come back short with a cursor (`partial` true): pass it on for the rest. A walk lists each entity once while its last sighting holds; one mentioned again meanwhile moves to the front and is listed by a walk from the start, and rarely one is listed twice. Under `mentions` an entity whose count moves meanwhile may be listed twice or missed. Under sparse filters — a role with no source key, an extraction's key, a high minimum — the walk can take many calls to its end; order `mentions`, or a source's key (source:…), counts every entity under the filters in one call (under no key, 1 to 2 s at a million thoughts). The reply is `{name, nameMatched, type, role, extractionKey, minMentions, order, entities, cursor, partial}`. MCP's structured value leaves out each entity's name and the name asked: the text carries them, quoted. Refused: a cursor that is not this tool's (REFUSED_CURSOR, `reason` shape), or one made under another order, type, role, extraction key or minimum, or given with a name (`reason` filters). A brain before migration 162 (the mention's role), or a server role that cannot read ob1_entities or thought_entities (the extraction group's grants), faults it, the error naming the column or the table.
+         */
+        get: operations["list_entities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/entity-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count Entities
+         * @description Count the brain's entities and their mentions: for each type (all six, or `type` alone) how many entities it holds (`entities`, every row of the type whatever `role` and `extraction_key` say, a deleted thought's residue included), how many of them have a mention under `role` and `extraction_key` (`mentioned`), and those mentions (`mentions`, one a thought and entity; a superseded thought's counted too); the same by role (`roles`: author, recipient, cc, participant, and null for a plain mention — those present); and in all (`total`). Under `extraction_key` a source's statements count alone — `source:api:gmail` for what callers recorded under the source gmail, with `roles` its authors, recipients and copies. A thought holds one mention of an entity, with one role and one pass: where another structured pass's row (another `source:` key) stood when a source stated it (record_thought_mentions' `heldElsewhere`, given only to the writer), the mention is that pass's, so a source's counts can fall short of what it stated, and no read shows by how much; a person stated in two roles of one thought (To and Cc) counts once, in the first. The three counts are read in one statement, so one snapshot. Cost: the mentions under the filters are read twice, by type and by role — a source's key by migration 170's index, 0.2 to 0.6 s at a million thoughts; under no key or an extraction's, every mention of the brain, 4 to 17 s there. The reply is `{type, role, extractionKey, types, roles, total}`. A brain before migration 162 (the mention's role), or a server role that cannot read ob1_entities or thought_entities (the extraction group's grants), faults it, the error naming the column or the table.
+         */
+        get: operations["entity_counts"];
         put?: never;
         post?: never;
         delete?: never;
@@ -626,7 +666,7 @@ export interface paths {
         };
         /**
          * Claimed Neighbours
-         * @description The tickets near one ticket that hold an unreleased work claim (SMD-5137), as the agenda's `claimedNeighbours` note says them for its rows: one Linear link away (parent or child, blocks, relates, duplicate), or two through a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates or blocks links at each hop. Use it before claiming or starting a ticket: a live claim next door is code another session may be changing, and a lapsed one, never released, may be work paused elsewhere. Answers `ticket` (read as claim_work reads one: case, surrounding white space and invisible marks don't matter; a value that is no ticket key is refused REFUSED_CLAIM_INPUT, never answered with none) and `neighbours`, the nearest first (one link ahead of two; among the equally near, one holding a lapsed claim first), each with its `key`, `relation` (how it stands to the ticket, or at two links to `via`), `via` (`{key, relation}`, the settled ticket between and how it stands to the ticket; null at one link) and `claims`, a lapsed one first (`holder`, `piece`, `label`, `state` live or lapsed, `expiresAt`, `waiting`); none is an empty list. `known` says whether the brain holds the ticket's own Linear row: false, the brain holds no row of its own for it (for example, board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), and an empty list then says nothing about the board; neighbours other links reach are still listed. A ticket counts as known only where its source row's thought still carries its key, the key its links are read under. `known` is not freshness: it says the brain holds the row, not that board-sync has read the board lately. Needs SELECT on thought_sources, as the agenda does. `waitingRead` false means the claims' `waiting` state could not be read, `waitingUnread` saying why (`before_158`, `ungranted`), as list_claims says it. Refused CLAIMS_UNREADABLE where this server's database role may not read claims. The read runs under a 2-second ceiling, as the agenda's does; past it the call fails rather than answer none. Never a token.
+         * @description The tickets near one ticket that hold an unreleased work claim (SMD-5137), as the agenda's `claimedNeighbours` note says them for its rows: one Linear link away (parent or child, blocks, relates, duplicate), or two through a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates or blocks links at each hop. Use it before claiming or starting a ticket: a live claim next door is code another session may be changing, and a lapsed one, never released, may be work paused elsewhere. Answers `ticket` (read as claim_work reads one: case, surrounding white space and invisible marks don't matter; a value that is no ticket key is refused REFUSED_CLAIM_INPUT, never answered with none) and `neighbours`, the nearest first (one link ahead of two; among the equally near, one holding a lapsed claim first), each with its `key`, `relation` (how it stands to the ticket, or at two links to `via`), `via` (`{key, relation}`, the settled ticket between and how it stands to the ticket; null at one link) and `claims`, a lapsed one first (`holder`, `piece`, `label`, `state` live or lapsed, `expiresAt`, `waiting`, and `worktree`, `branch` and `session`, where its holder last said it works: each the last value a claim or renewal recorded, null where none was or on a brain before migration 167, and no proof of which session holds it now); none is an empty list. `known` says whether the brain holds the ticket's own Linear row: false, the brain holds no row of its own for it (for example, board-sync has not taken it in, it is no ticket of this board, or its row was deleted or forgotten), and an empty list then says nothing about the board; neighbours other links reach are still listed. A ticket counts as known only where its source row's thought still carries its key, the key its links are read under. `known` is not freshness: it says the brain holds the row, not that board-sync has read the board lately. Needs SELECT on thought_sources, as the agenda does. `waitingRead` false means the claims' `waiting` state could not be read, `waitingUnread` saying why (`before_158`, `ungranted`), as list_claims says it. Refused CLAIMS_UNREADABLE where this server's database role may not read claims. The read runs under a 2-second ceiling, as the agenda's does; past it the call fails rather than answer none. Never a token.
          */
         get: operations["claimed_neighbours"];
         put?: never;
@@ -706,7 +746,7 @@ export interface paths {
         };
         /**
          * Review List
-         * @description Of the work already claimed, what the maintainer should review or merge next: the live work claims that wait on the maintainer, in the order to take them. A claim waits on the maintainer by a stamp (set_claim_waiting), or is read so from its week's lease when no fresh stamp speaks; each row's `waiting` says which (`source`: `stamp` or `lease`), and a state read from the lease is never shown as a stamp. A claim in work and a parked one are left out and counted (`leftOut`: `inWork`, `parked`); a claim whose state nothing says (`source: "unknown"`) is listed after the ranked rows, unranked (`rank` null), the oldest claim first. The order of the ranked rows: the level of the claim's ticket as the agenda counts it (`level`, with `levelTerm`, the term that gave it: stated, inherited, or unknown, read as medium), higher first; then a row past the rise age (`risen`: its stamp is at least `rise_hours` old, 24 by default; a row read from its lease never rises, since its wait is not known); then its key (`gates`): the higher level, then the sooner due time, of one item among what its ticket gates along blocks links, as the agenda reads it (`from: "gated"`), and the tickets of the rows queued behind it (`from: "queued"`, with that row's `piece`); then the size, a large change later (`size`, null until a size is stated); then a stamped row before one read from its lease, the longer wait first (`waitedSeconds`) among stamped rows and the older claim first among the others; then ticket, piece and claim id. A row whose stamp names the work it waits behind (`behind`: `ticket`, `piece`) is placed after its front, the ranked row whose claim is on exactly that work (`behind.front`, its claim id), whatever its own level, so a chain stands at its front's level and a higher-level row behind a lower-level front is listed below the rows between; `queued` counts the ranked rows placed behind a row, at any depth. A row is ranked on its own where its front is not on the list (`front` null: that work is unclaimed, in work, parked or merged), where rows wait behind each other (`ring`), and past 10 links back in a chain (`deep`). `total` counts the rows, `ranked` and `unknown` each kind; `riseHours` is the rise age applied; `weights` echoes the call's own priority weights (null: the brain's defaults), which reweigh the level as the agenda's do. A note, a label and a piece are their writers' words, shown as data. A claim is a row while it is live: the brain holds no pull request's state, so a claim whose pull request merged and which was not released is listed until its lease runs out. It orders and explains; the maintainer decides.
+         * @description Of the work already claimed, what the maintainer should review or merge next: the live work claims that wait on the maintainer, in the order to take them. A claim waits on the maintainer by a stamp (set_claim_waiting), or is read so from its week's lease when no fresh stamp speaks; each row's `waiting` says which (`source`: `stamp` or `lease`), and a state read from the lease is never shown as a stamp. A claim in work and a parked one are left out and counted (`leftOut`: `inWork`, `parked`); a claim whose state nothing says (`source: "unknown"`) is listed after the ranked rows, unranked (`rank` null), the oldest claim first. The order of the ranked rows: the level of the claim's ticket as the agenda counts it (`level`, with `levelTerm`, the term that gave it: stated, inherited, or unknown, read as medium), higher first; then a row past the rise age (`risen`: its stamp is at least `rise_hours` old, 24 by default; a row read from its lease never rises, since its wait is not known); then its key (`gates`): the higher level, then the sooner due time, of one item among what its ticket gates along blocks links, as the agenda reads it (`from: "gated"`), and the tickets of the rows queued behind it (`from: "queued"`, with that row's `piece`); then the size, a large change later (`size`, null until a size is stated); then a stamped row before one read from its lease, the longer wait first (`waitedSeconds`) among stamped rows and the older claim first among the others; then ticket, piece and claim id. A row whose stamp names the work it waits behind (`behind`: `ticket`, `piece`) is placed after its front, the ranked row whose claim is on exactly that work (`behind.front`, its claim id), whatever its own level, so a chain stands at its front's level and a higher-level row behind a lower-level front is listed below the rows between; `queued` counts the ranked rows placed behind a row, at any depth. A row is ranked on its own where its front is not on the list (`front` null: that work is unclaimed, in work, parked or merged), where rows wait behind each other (`ring`), and past 10 links back in a chain (`deep`). Each row carries its claim's place, `worktree`, `branch` and `session`, as list_claims says them: the last values recorded, null where none was or on a brain before migration 167. `total` counts the rows, `ranked` and `unknown` each kind; `riseHours` is the rise age applied; `weights` echoes the call's own priority weights (null: the brain's defaults), which reweigh the level as the agenda's do. A note, a label and a piece are their writers' words, shown as data. A claim is a row while it is live: the brain holds no pull request's state, so a claim whose pull request merged and which was not released is listed until its lease runs out. It orders and explains; the maintainer decides.
          */
         get: operations["review_list"];
         put?: never;
@@ -2574,6 +2614,225 @@ export interface operations {
             path: {
                 id: string;
             };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The operation's value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, unknown>;
+                };
+            };
+            /** @description The input does not fit the schema, or is sent the way the route does not read it (REFUSED_INPUT); or a refusal the caller can mend: REFUSED_FILTER, REFUSED_SINCE, REFUSED_CURSOR, REFUSED_THREAD_INPUT, REFUSED_SUPERSEDES_SHAPE, REFUSED_DERIVED_FROM_SHAPE, REFUSED_METADATA_SHAPE, REFUSED_CLIENT_KEY_SHAPE, REFUSED_SOURCE_RESERVED, REFUSED_NOTHING_TO_UPDATE, REFUSED_CONFIRM, REFUSED_MENTION, REFUSED_CLAIM_INPUT, REFUSED_SUBJECT_REPO_INPUT, REFUSED_PRIORITY_INPUT, REFUSED_ITEM_INPUT, REFUSED_WEIGHTS, REFUSED_FINDING_INPUT, REFUSED_REVIEW_ARGUMENT, REFUSED_DIRECTION_REQUIRED, REFUSED_EMPTY_WORK_TYPE, REFUSED_LIVE_LEASE_NEEDS_WORKER. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No key, a wrong key (UNAUTHORIZED) or a revoked one (REVOKED, naming the key as `name` where the forwarder slot holds a forward-scope key); with `credential: "forwarder"`, the forwarder slot held something other than a forward-scope key, or a revoked one; with `credential: "token"` (and `WWW-Authenticate: Bearer error="invalid_token"`), a bearer token that is not one the authorization server issued for this REST core (SMD-2286); and REVOKED with `credential: "token"`, a token whose subject the agent registry revoked, which no new sign-in clears. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Nothing there: NOT_FOUND, ENTITY_NOT_FOUND, CLAIM_NOT_FOUND, ITEM_NOT_FOUND, ORIGIN_NOT_FOUND, EVIDENCE_NOT_FOUND, PROPOSAL_NOT_FOUND, NOT_A_DELIVERABLE. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A method this path does not take (METHOD_NOT_ALLOWED); `Allow` names those it does. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The state conflicts: REFUSED_STALE_READ, REFUSED_DUPLICATE_CONTENT, REFUSED_WOULD_CYCLE, REFUSED_CITED, FORGOTTEN, REFUSED_NOT_CAPTURE_STAMP, REFUSED_THOUGHT_EVIDENCE, WORK_CLAIMED, CLAIM_LIMIT, CLAIM_RELEASED, SUBJECT_REPO_TOO_MANY_KEYS, LISTEN_ORDER_TOO_SOON, ITEM_SETTLED, PROPOSAL_DECIDED, SPEC_IS_SELF, ALREADY_A_DELIVERABLE, OUTPUT_EXISTS, ILLEGAL_TRANSITION, REFUSED_FINDING_DECISION, REFUSED_EDITED_SINCE, REFUSED_LINEAGE_PAIR, REFUSED_WRITER, REFUSED_ALREADY_ACCEPTED, REFUSED_ALREADY_SUPERSEDES, REFUSED_PROPOSAL_WOULD_CYCLE, REFUSED_PART_STALE_READ, REFUSED_PART_ALREADY_DECIDED, REFUSED_PART_WRITER. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A reference to nothing, or a refusal the store named: REFUSED_SUPERSEDES_UNKNOWN, DERIVED_FROM_MISSING, REFUSED, SPEC_NOT_FOUND, REFUSED_SUPERSEDED_GONE. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A fault (FAILED, with its message; no retryable until SMD-2461). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Retry, after Retry-After: the agent registry is busy (BUSY, naming the caller's key as `name` to a forwarder; with `credential: "forwarder"` on the forwarder's lookup), capture's store fault (STORE_UNAVAILABLE), a bearer token while the authorization server's keys cannot be read (BUSY with `credential: "token"`, Retry-After 30), or EMBEDDING_PROVIDER_UNAVAILABLE, EMBEDDING_PROVIDER_ERROR, SUPERSEDES_UNJUDGED, REPLAYING, THOUGHT_EVIDENCE_BUSY, THOUGHT_MENTIONS_BUSY, CLAIM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIMS_UNREADABLE, ORDER_UNAVAILABLE — CLAIM_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED and LOGGED_SEARCHES_UNATTRIBUTED with Retry-After for `registry_away` alone, and EMBEDDING_PROVIDER_ERROR while the embedding provider does not answer; their other causes, EMBEDDING_PROVIDER_ERROR's provider answering an error (its key, its model, its address, a gateway's body, or a setting it will not take), and CLAIMS_UNREADABLE (the database role lacks the claims group) and ORDER_UNAVAILABLE (order due on a brain before migration 129), wait on an operator and carry none. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    list_entities: {
+        parameters: {
+            query?: {
+                name?: string;
+                type?: "person" | "organization" | "project" | "tool" | "topic" | "place";
+                role?: "author" | "recipient" | "cc" | "participant";
+                extraction_key?: string;
+                min_mentions?: number;
+                order?: "recent" | "mentions";
+                after?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The operation's value. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, unknown>;
+                };
+            };
+            /** @description The input does not fit the schema, or is sent the way the route does not read it (REFUSED_INPUT); or a refusal the caller can mend: REFUSED_FILTER, REFUSED_SINCE, REFUSED_CURSOR, REFUSED_THREAD_INPUT, REFUSED_SUPERSEDES_SHAPE, REFUSED_DERIVED_FROM_SHAPE, REFUSED_METADATA_SHAPE, REFUSED_CLIENT_KEY_SHAPE, REFUSED_SOURCE_RESERVED, REFUSED_NOTHING_TO_UPDATE, REFUSED_CONFIRM, REFUSED_MENTION, REFUSED_CLAIM_INPUT, REFUSED_SUBJECT_REPO_INPUT, REFUSED_PRIORITY_INPUT, REFUSED_ITEM_INPUT, REFUSED_WEIGHTS, REFUSED_FINDING_INPUT, REFUSED_REVIEW_ARGUMENT, REFUSED_DIRECTION_REQUIRED, REFUSED_EMPTY_WORK_TYPE, REFUSED_LIVE_LEASE_NEEDS_WORKER. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description No key, a wrong key (UNAUTHORIZED) or a revoked one (REVOKED, naming the key as `name` where the forwarder slot holds a forward-scope key); with `credential: "forwarder"`, the forwarder slot held something other than a forward-scope key, or a revoked one; with `credential: "token"` (and `WWW-Authenticate: Bearer error="invalid_token"`), a bearer token that is not one the authorization server issued for this REST core (SMD-2286); and REVOKED with `credential: "token"`, a token whose subject the agent registry revoked, which no new sign-in clears. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The key's scope does not reach this operation (FORBIDDEN, naming the scope it needs), or a bearer token's scopes name no key scope (FORBIDDEN with `credential: "token"`, `WWW-Authenticate: Bearer error="insufficient_scope"`); or a rule: REFUSED_EGRESS, REFUSED_CLIENT_KEY_SCOPE, REFUSED_NOT_OPERATOR, CLAIM_NOT_YOURS, REFUSED_CLAIM_KEY, ITEM_NOT_YOURS, READ_ONLY_KEY, ITEM_UNOWNABLE, PROPOSAL_YOURS, CONFIRM_NOT_YOURS, WRITE_SCOPE_REQUIRED, VERIFY_NOT_YOURS. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Nothing there: NOT_FOUND, ENTITY_NOT_FOUND, CLAIM_NOT_FOUND, ITEM_NOT_FOUND, ORIGIN_NOT_FOUND, EVIDENCE_NOT_FOUND, PROPOSAL_NOT_FOUND, NOT_A_DELIVERABLE. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A method this path does not take (METHOD_NOT_ALLOWED); `Allow` names those it does. */
+            405: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description The state conflicts: REFUSED_STALE_READ, REFUSED_DUPLICATE_CONTENT, REFUSED_WOULD_CYCLE, REFUSED_CITED, FORGOTTEN, REFUSED_NOT_CAPTURE_STAMP, REFUSED_THOUGHT_EVIDENCE, WORK_CLAIMED, CLAIM_LIMIT, CLAIM_RELEASED, SUBJECT_REPO_TOO_MANY_KEYS, LISTEN_ORDER_TOO_SOON, ITEM_SETTLED, PROPOSAL_DECIDED, SPEC_IS_SELF, ALREADY_A_DELIVERABLE, OUTPUT_EXISTS, ILLEGAL_TRANSITION, REFUSED_FINDING_DECISION, REFUSED_EDITED_SINCE, REFUSED_LINEAGE_PAIR, REFUSED_WRITER, REFUSED_ALREADY_ACCEPTED, REFUSED_ALREADY_SUPERSEDES, REFUSED_PROPOSAL_WOULD_CYCLE, REFUSED_PART_STALE_READ, REFUSED_PART_ALREADY_DECIDED, REFUSED_PART_WRITER. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A reference to nothing, or a refusal the store named: REFUSED_SUPERSEDES_UNKNOWN, DERIVED_FROM_MISSING, REFUSED, SPEC_NOT_FOUND, REFUSED_SUPERSEDED_GONE. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description A fault (FAILED, with its message; no retryable until SMD-2461). */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+            /** @description Retry, after Retry-After: the agent registry is busy (BUSY, naming the caller's key as `name` to a forwarder; with `credential: "forwarder"` on the forwarder's lookup), capture's store fault (STORE_UNAVAILABLE), a bearer token while the authorization server's keys cannot be read (BUSY with `credential: "token"`, Retry-After 30), or EMBEDDING_PROVIDER_UNAVAILABLE, EMBEDDING_PROVIDER_ERROR, SUPERSEDES_UNJUDGED, REPLAYING, THOUGHT_EVIDENCE_BUSY, THOUGHT_MENTIONS_BUSY, CLAIM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED, LOGGED_SEARCHES_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIMS_UNREADABLE, ORDER_UNAVAILABLE — CLAIM_UNATTRIBUTED, PRIORITY_UNATTRIBUTED, ITEM_UNATTRIBUTED, CLAIM_CAP_UNATTRIBUTED, RELEASE_HOLDER_UNATTRIBUTED, SUBJECT_REPO_UNATTRIBUTED, LISTEN_ORDER_UNATTRIBUTED and LOGGED_SEARCHES_UNATTRIBUTED with Retry-After for `registry_away` alone, and EMBEDDING_PROVIDER_ERROR while the embedding provider does not answer; their other causes, EMBEDDING_PROVIDER_ERROR's provider answering an error (its key, its model, its address, a gateway's body, or a setting it will not take), and CLAIMS_UNREADABLE (the database role lacks the claims group) and ORDER_UNAVAILABLE (order due on a brain before migration 129), wait on an operator and carry none. */
+            503: {
+                headers: {
+                    /** @description Seconds to wait before retrying. */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refusal"];
+                };
+            };
+        };
+    };
+    entity_counts: {
+        parameters: {
+            query?: {
+                type?: "person" | "organization" | "project" | "tool" | "topic" | "place";
+                role?: "author" | "recipient" | "cc" | "participant";
+                extraction_key?: string;
+            };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;

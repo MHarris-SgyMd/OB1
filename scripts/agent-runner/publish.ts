@@ -36,7 +36,7 @@ import type { SuiteResult, SuitesOutcome } from "./suites.ts";
 import { shownText } from "./guard.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
 import type { Gql } from "../../db/linear-api.ts";
-import { maskTokens, scrubHost, scrubUser, type HostPath } from "./text.ts";
+import { maskTokens, scrubHost, scrubNames, type HostPath } from "./text.ts";
 import { rawText, scrubToken } from "./github.ts";
 
 // ── The PR body ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -84,6 +84,8 @@ export type PrBodyInput = {
   hostPaths: HostPath[];
   /** The runner's own user name (live.ts: run.ts `RunDeps.hostUser`), shown as `<user>` in outside free text (SMD-5247); null when none is known, and then no name is replaced. */
   hostUser: string | null;
+  /** This host's names (live.ts: run.ts `RunDeps.hostNames`, text.ts hostNameSpellings), shown as `<host>` in outside free text, before the user name (SMD-5270); none, and no name is replaced. */
+  hostNames: string[];
 };
 
 /**
@@ -350,8 +352,8 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   return parts.join("\n\n");
 }
 
-/** Outside free text bound for the body (the worker's, a session's, a tool's) with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247): the paths first, so a path holding the name shows as its placeholder. */
-const scrubBody = (t: string, input: PrBodyInput): string => scrubUser(scrubHost(t, input.hostPaths), input.hostUser);
+/** Outside free text bound for the body (the worker's, a session's, a tool's) with this host's paths replaced (scrubHost), then its names and the runner's own user name (scrubNames, SMD-5247, SMD-5270): the paths first, so a path holding a name shows as its placeholder. */
+const scrubBody = (t: string, input: PrBodyInput): string => scrubNames(scrubHost(t, input.hostPaths), input.hostUser, input.hostNames);
 
 /**
  * The body's inputs with this host's paths replaced by their placeholders (SMD-5179), and in outside free text the
@@ -609,7 +611,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   // Step 8 — confirm the claim with a day-lease renewal; publish only on a clean renewal (the week lease waits for the PR).
   let renewReply: ClaimReply;
   try {
-    renewReply = await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseDaySeconds });
+    renewReply = await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseDaySeconds, branch: input.branch });
   } catch (e) {
     return owedPublish(`the renewal before publishing threw: ${errText(e)}`, "renew");
   }
@@ -668,7 +670,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   }
   // The brain is live at the day lease the step-8 renewal set, so this renewal is a best-effort immediate bump.
   try {
-    await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseWeekSeconds });
+    await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseWeekSeconds, branch: input.branch });
   } catch {
     // Best-effort: the token now targets the week lease, so step 0's next renewal bumps the brain to it.
   }

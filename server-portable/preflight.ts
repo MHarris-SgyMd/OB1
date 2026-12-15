@@ -3867,7 +3867,7 @@ if (configFailed) {
          *   - 053's record_source_links drops a parent_of link, and closes a stored one at its parent's next sync;
          *   - 079's rule judges a parent and a child its row names as unlinked, where the child's own row holds no
          *     child_of.
-         * The writes of parent_of are the items file adapter's today and board-sync's after SMD-5218 PR 2. A warning in
+         * The writes of parent_of are board-sync's (SMD-5218 PR 2) and the items file adapter's. A warning in
          * every case, the first too (review pass 3): no row read these bodies before, a brain holding an older one starts
          * today, and test-preflight's own fixtures hold 053's validator for whole stretches; a failure would refuse to
          * start them, where the warning says what fails. Nothing to read where 169's guard would refuse it (053's

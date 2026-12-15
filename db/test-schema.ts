@@ -3161,8 +3161,9 @@ console.log("\n[27] Migration 028: thought_work_claims.last_error and release_th
 {
   // SMD-1021 gave last_error a second meaning — on a succeeded row, when set, a
   // caveat: the write stands, and this is what the worker could not do — and
-  // reembed.ts reads every such row as one shape (withCaveat for the list and
-  // --retry-fallbacks, a FILTER in counts()). Until 028 the schema said nothing:
+  // reembed.ts reads every such row as one shape (through reembed-status.ts:
+  // withCaveat for the list and --retry-fallbacks, a FILTER in counts()). Until 028
+  // the schema said nothing:
   // 015 commented work_type, worker_id and attempt_count and not this column,
   // and release_thought's comment did not mention p_error at all. A reader of
   // the table (\d+, a future consumer) must be able to learn the rule from the
@@ -22944,7 +22945,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
   try {
     // The shape: the table with its comment, two indexes beside the key's, three triggers (the reviewer's is 114's function),
     // the four functions and the three carried bodies, the sentinels, the kind in a validated CHECK.
-    const REC = "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)", REV = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";  // the form the decision's later file leaves ([154])
+    const REC = "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)", REV = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";  // the form the decision's later file leaves ([155])
     const WALK = "derivation_descendants(uuid, int, int)";
     const named = new RegExp(`Migration ${NUM} / SMD-4446`);
     const tableComment = (await one<{ c: string | null }>(TABLE_COMMENT_SQL, ["settled_parts"])).c ?? "";
@@ -22958,7 +22959,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     assert(named.test(tableComment) && idx.map((i) => i.n).join() === "settled_parts_accepted_holder_idx,settled_parts_listing_idx,settled_parts_newer_idx,settled_parts_one_statement,settled_parts_pkey"
         && cols === "id,older_id,newer_id,holder,holder_id,statement,shown_by,word,word_group,reason,older_fingerprint,newer_fingerprint,judge_key,judged_at,canonical_agent_id,status,reviewed_at,review_note,reviewed_by,reviewed_by_agent_id,reviewed_by_kind,accepted_forced,accepted_older_fingerprint,accepted_newer_fingerprint"
         && trg === "settled_parts_clear_accept_record=ob1_clear_part_accept_record,settled_parts_drop_derivation=ob1_drop_part_derivation,settled_parts_keep_judgement=ob1_keep_part_judgement,settled_parts_stamp_reviewer=ob1_stamp_proposal_reviewer",
-      `the table, commented, its twenty-one columns, then the three an accept records, which the decision's later file adds ([154]), and no other; its two indexes beside the key's, and the listing's and the read's, which later files add; three triggers, the reviewer's running 114's function, and the one that later file adds to clear an accept's record (${idx.map((i) => i.n).join()}; ${trg}; ${cols.split(",").length} columns)`);
+      `the table, commented, its twenty-one columns, then the three an accept records, which the decision's later file adds ([155]), and no other; its two indexes beside the key's, and the listing's and the read's, which later files add; three triggers, the reviewer's running 114's function, and the one that later file adds to clear an accept's record (${idx.map((i) => i.n).join()}; ${trg}; ${cols.split(",").length} columns)`);
     // Each index by what it is, not by its name: the identity unique over the statement's fingerprint, and the newer side.
     assert(/^CREATE UNIQUE INDEX settled_parts_one_statement ON public\.settled_parts USING btree \(older_id, newer_id, holder, content_fingerprint_of\(statement\)\)$/.test(idxOf("settled_parts_one_statement"))
         && /USING btree \(newer_id\)$/.test(idxOf("settled_parts_newer_idx")),
@@ -23250,7 +23251,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
 
     // Accepted: the reviewer stamped from the envelope, and no thought written — no pointer, no edit, no audit row, nothing superseded.
     type Rev = { ok: boolean; error?: string; id?: string; status?: string; was?: string; older_edited?: boolean; newer_edited?: boolean };
-    // The sixth argument is the status the caller read (p_was), or none. Since the decision's later file ([154]) a
+    // The sixth argument is the status the caller read (p_was), or none. Since the decision's later file ([155]) a
     // decided status comes with the time of the decision read (p_was_at): the row's own as it stands when the case
     // is made, which is a caller that has just read it, or a time long past where the row has no decision.
     const review = async (id: string, decision: string, actor: unknown, force: boolean | null = false, note: string | null = "note", was: string | null = null) => {
@@ -23648,7 +23649,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     assert(grants === "SELECT,UPDATE | SELECT,INSERT,UPDATE,DELETE |  |  | ", `the proposals' grants are carried to the roles that can decide or record one: a deciding role reads and updates parts, the pass's also inserts and deletes, which is how an undecided part is judged again; a reader of the queue gains nothing, and nor does a role holding UPDATE or INSERT there alone (${grants})`);
     const trgAfter = await count(`SELECT count(*)::int AS c FROM pg_trigger WHERE tgrelid = 'settled_parts'::regclass AND NOT tgisinternal`);
     const checkAfter = await count(`SELECT count(*)::int AS c FROM pg_constraint WHERE conrelid = 'derivations'::regclass AND contype = 'c' AND convalidated AND pg_get_constraintdef(oid) LIKE '%''part''%'`);
-    // The decision's later file changed review_settled_part's arguments ([154]), so this file applied again alone
+    // The decision's later file changed review_settled_part's arguments ([155]), so this file applied again alone
     // puts its six-argument form back beside that one, and a call that gives six arguments or fewer is then
     // ambiguous: the later file is applied over it before the rows below decide a part.
     const formsAtReapply = await functionsNamed("review_settled_part");
@@ -26664,11 +26665,12 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
 
     // Review pass 2. The helper is held to the pass's own code. For a text and a quote as a model types it, the run
     // the pass records (evidenceIn, then ownWords) is found by the helper in the text it was taken from, at the run's
-    // own place. The first case is the review's: the pass takes an identifier's underscore into the run, which then
-    // begins on a mark beside a letter, and the listing said of the unmoved text "no longer in its text". That case
-    // is recorded as a part and listed.
+    // own place. The first case is the review's: the pass took an identifier's underscore into the run, which then
+    // began on a mark beside a letter, and the listing said of the unmoved text "no longer in its text". Since
+    // SMD-4529 the pass takes in only markup its fold dropped, so the run is `count to 5`, after the underscore. That
+    // case is recorded as a part and listed.
     const RUNS: [string, string, string][] = [
-      ["[148] Config: we set retry_count to 5 for the exporter.", "count to 5", "_count to 5"],
+      ["[148] Config: we set retry_count to 5 for the exporter.", "count to 5", "count to 5"],
       ["[148] It is **done** now, and stays so.", "done", "**done**"],
       ["[148] The __bold__ claim stands.", "bold claim", "__bold__ claim"],
       ["[148] Run `make all` first, then test.", "make all", "`make all`"],
@@ -26686,8 +26688,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     const RO = await cap(RUNS[0][0], 110), RN = await cap("[148] the retry count was raised to 8 for the exporter", 111);
     const pRun = await part(RO, RN, "older", RUNS[0][2], "raised to 8", "updates", "[148] reason run");
     const ran = byId(await list("pending", 50, JUDGE)).get(pRun)!;
-    assert(runs.length === 0 && !ran.older_edited && ran.statement_in_text && ran.statement_before === "we set retry" && ran.statement_after === " for the exp",
-      `every run the pass records from these ${RUNS.length} texts is found by the helper where the text holds it, a run that begins or ends on a mark the pass took in among them; and a part recorded with such a run is listed in its unmoved text, with its context (${runs.length ? runs.join("; ") : `${ran.statement_in_text}: ${JSON.stringify(ran.statement_before)}`})`);
+    assert(runs.length === 0 && !ran.older_edited && ran.statement_in_text && ran.statement_before === "e set retry_" && ran.statement_after === " for the exp",
+      `every run the pass records from these ${RUNS.length} texts is found by the helper where the text holds it, a run that begins or ends on a mark the pass took in among them; and a part recorded with the first case's run is listed in its unmoved text, with its context (${runs.length ? runs.join("; ") : `${ran.statement_in_text}: ${JSON.stringify(ran.statement_before)}`})`);
 
     // Review pass 3. A text the part was judged at is not judged again (ob1_part_quote_place). The helper asks the
     // database's classes what stands beside a quote, and the pass asks its own: a vowel sign or a circled letter is a
@@ -27000,7 +27002,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     // stands. In a text that has not moved it is shown where its characters stand, its own spaces among them. Once
     // the text has moved it is asked for whole words as recorded, which a letter beside its space fails; then it is
     // read through the fold, its ends trimmed, and is still in its text, with no context, though the text holds its
-    // characters as they were. Whether a row may carry such a quote, and how one is read, is SMD-4529's.
+    // characters as they were. The pass writes no such run since SMD-4529 (a run never starts or ends on white
+    // space); whether the store refuses a raw caller's is SMD-5350.
     const ENDS_O = await cap("[148] ends: plan the count stands at 40 now, and the rest", 136), ENDS_N = await cap("[148] ends: status the count is 52 by June", 137);
     const pEnds = await part(ENDS_O, ENDS_N, "older", " the count stands at 40 ", " the count is 52 ", "updates", "[148] reason ends");
     const endsUnmoved = await quotesOf(pEnds);
@@ -27060,7 +27063,7 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
       `…and one its text holds from its first character in other capitals is in its text too, with no context (${await kiln(12)})`);
     // Review pass 5. A moved text is read as it is written, through 016's fold of capitals and white space alone, and
     // not through the fold of markup and typography the pass reads a quote by: an edit that only sets one word of the
-    // statement in bold reads as having taken the statement out. Said in the file's header; SMD-4529 has the cure.
+    // statement in bold reads as having taken the statement out. Said in the file's header; SMD-5351 is the cure.
     const VANE_O = await cap("[148] the vane points north today", 134), VANE_N = await cap("[148] the vane was turned south at noon", 135);
     const pVane = await part(VANE_O, VANE_N, "older", "the vane points north", "the vane was turned south", "updates", "[148] reason vane");
     await edit(VANE_O, "[148] the **vane** points north today");
@@ -28583,7 +28586,71 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
   }
 }
 
-console.log("\n[154] Migration 171: what a settled part's decision proves and records — review_settled_part under one more argument, the six-argument form gone and its grants carried; a decision with no actor that names a reviewer refused before anything is read, whatever the session holds; p_was the decision read, a decided status with its reviewed_at and an undecided one with none, compared to the millisecond, so a decision made in between is a stale read whatever status it left; two decisions on one row never at one time; an accept recording whether it was forced and each text's fingerprint, a reject clearing them, and the three columns held together and to an accepted row (SMD-4446 PR 3b-1)");
+console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_entities (entity_type, last_seen_at DESC, id DESC), which reads a type's newest page with no sort, and thought_entities (extraction_key, mention_role, entity_id) partial on a source: key, which a generic plan uses where the reader states the predicate beside the key and not where it does not; each commented; a re-apply a no-op; anything else under either name refused by name, an INVALID one too; dropped, built again (SMD-2993 PR 2)");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_entity_listing_indexes.sql")) ?? "no _entity_listing_indexes.sql";
+  const NAMES = ["ob1_entities_type_seen_idx", "thought_entities_source_key_idx"] as const;
+  const defs = async () => Object.fromEntries(await Promise.all(NAMES.map(async (n) => [n, (await db.query<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass($1)) AS d`, [n])).rows[0].d ?? ""] as const)));
+  const SHAPES = {
+    ob1_entities_type_seen_idx: /^CREATE INDEX ob1_entities_type_seen_idx ON public\.ob1_entities USING btree \(entity_type, last_seen_at DESC, id DESC\)$/,
+    thought_entities_source_key_idx: /^CREATE INDEX thought_entities_source_key_idx ON public\.thought_entities USING btree \(extraction_key, mention_role, entity_id\) WHERE \(extraction_key ~~ 'source:%'::text\)$/,
+  };
+  const refusal = async () => { try { await reapply(file); return "applied"; } catch (e) { return (e as Error).message; } };
+  try {
+    const d = await defs();
+    const notes = await Promise.all(NAMES.map(async (n) => (await db.query<{ c: string | null }>(`SELECT obj_description(to_regclass($1), 'pg_class') AS c`, [n])).rows[0].c ?? ""));
+    assert(NAMES.every((n) => SHAPES[n].test(d[n])) && notes.every((c) => /Migration 170 \/ SMD-2993/.test(c)),
+      `both indexes in their shapes, each commented naming the migration (${JSON.stringify(d)})`);
+    // The plans they are for, the planner kept off a sequential or bitmap scan of the suite's few rows: a type's
+    // newest page read from the index with no sort; a count under a source's key from the partial index in a generic
+    // plan where the statement states the predicate, and not where it leaves it to the parameter.
+    const plan = async (sql: string) => (await db.query<{ "QUERY PLAN": string }>(`EXPLAIN (COSTS OFF) ${sql}`)).rows.map((r) => r["QUERY PLAN"]).join(" | ");
+    await db.exec(`SET enable_seqscan = off; SET enable_bitmapscan = off; SET plan_cache_mode = force_generic_plan;
+      PREPARE s154(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1 AND m.extraction_key LIKE 'source:%';
+      PREPARE n154(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1`);
+    let newest = "", stated = "", unstated = "";
+    try {
+      newest = await plan(`SELECT id FROM ob1_entities WHERE entity_type = 'person' ORDER BY last_seen_at DESC, id DESC LIMIT 5`);
+      stated = await plan(`EXECUTE s154('source:api:gmail')`);
+      unstated = await plan(`EXECUTE n154('source:api:gmail')`);
+    } finally {
+      await db.exec(`DEALLOCATE s154; DEALLOCATE n154; RESET enable_seqscan; RESET enable_bitmapscan; RESET plan_cache_mode`);
+    }
+    assert(/ob1_entities_type_seen_idx/.test(newest) && !/Sort/.test(newest) && /thought_entities_source_key_idx/.test(stated) && !/thought_entities_source_key_idx/.test(unstated),
+      `a type's newest page reads the entities' index unsorted; a generic plan counting a source's key reads the partial index when the statement states its predicate, and cannot when it does not (${newest} || ${stated} || ${unstated})`);
+    let again: string;
+    try { again = await reapply(file); } catch (e) { again = `threw: ${(e as Error).message}`; }
+    const n = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = ANY($1::text[])`, [[...NAMES]])).rows[0].n;
+    assert(again === file && n === 2 && JSON.stringify(await defs()) === JSON.stringify(d), `170 applied again changes nothing: the two indexes, the same definitions (${again.slice(0, 80)}, ${n})`);
+    // Anything else under either name refused, never recorded as applied over it (100's rule).
+    await db.exec(`DROP INDEX ob1_entities_type_seen_idx; CREATE INDEX ob1_entities_type_seen_idx ON ob1_entities (entity_type, last_seen_at)`);
+    const wrongOrder = await refusal();
+    await db.exec(`DROP INDEX ob1_entities_type_seen_idx`);
+    await reapply(file);
+    await db.exec(`DROP INDEX thought_entities_source_key_idx; CREATE INDEX thought_entities_source_key_idx ON thought_entities (extraction_key, mention_role, entity_id)`);
+    const noPredicate = await refusal();
+    await db.exec(`DROP INDEX thought_entities_source_key_idx; CREATE TABLE thought_entities_source_key_idx (x int)`);
+    const table = await refusal();
+    await db.exec(`DROP TABLE thought_entities_source_key_idx`);
+    await reapply(file);
+    assert(/migration 170: ob1_entities_type_seen_idx exists but is not a btree on ob1_entities \(entity_type, last_seen_at DESC, id DESC\): CREATE INDEX ob1_entities_type_seen_idx ON public\.ob1_entities USING btree \(entity_type, last_seen_at\)\. Drop it \(an index: DROP INDEX CONCURRENTLY, which leaves writes to ob1_entities running\) and re-run/.test(wrongOrder)
+        && /migration 170: thought_entities_source_key_idx exists but is not a btree on thought_entities \(extraction_key, mention_role, entity_id\) WHERE extraction_key LIKE 'source:%': CREATE INDEX thought_entities_source_key_idx ON public\.thought_entities USING btree \(extraction_key, mention_role, entity_id\)\. /.test(noPredicate)
+        && /migration 170: thought_entities_source_key_idx exists but is not .*: a relation of kind r\./.test(table)
+        && JSON.stringify(await defs()) === JSON.stringify(d),
+      `an index of another order, one without the predicate, and a table under a name: each refused, naming it and what to do; dropped, the file builds each again in its shape (${wrongOrder.slice(0, 100)} | ${noPredicate.slice(0, 100)} | ${table.slice(0, 100)})`);
+    // Last, and put back in place: a DROP after this catalog write fails inside PGlite.
+    await db.exec(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'thought_entities_source_key_idx'::regclass`);
+    const invalid = await refusal();
+    await db.exec(`UPDATE pg_index SET indisvalid = true WHERE indexrelid = 'thought_entities_source_key_idx'::regclass`);
+    assert(/migration 170: thought_entities_source_key_idx exists but is INVALID — a CONCURRENTLY build or drop that did not finish/.test(invalid),
+      `an INVALID index in the shape: refused, naming it (${invalid.slice(0, 120)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  }
+}
+
+console.log("\n[155] Migration 171: what a settled part's decision proves and records — review_settled_part under one more argument, the six-argument form gone and its grants carried; a decision with no actor that names a reviewer refused before anything is read, whatever the session holds; p_was the decision read, a decided status with its reviewed_at and an undecided one with none, compared to the millisecond, so a decision made in between is a stale read whatever status it left; two decisions on one row never at one time; an accept recording whether it was forced and each text's fingerprint, a reject clearing them, and the three columns held together and to an accepted row (SMD-4446 PR 3b-1)");
 {
   const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
@@ -28595,7 +28662,7 @@ console.log("\n[154] Migration 171: what a settled part's decision proves and re
   const OLD = "review_settled_part(uuid, text, text, jsonb, boolean, text)", SIG = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
   await restoreShipped("record_settled_part", "review_settled_part", "update_thought");
-  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[154]%'`);
+  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[155]%'`);
 
   try {
     // The shape: one form, the later one, not SECURITY DEFINER; its comment names this file; the three sentinels in
@@ -28630,8 +28697,8 @@ console.log("\n[154] Migration 171: what a settled part's decision proves and re
     type T = { id: string; fingerprint: string };
     const cap = async (content: string, at: number) =>
       (await one<{ r: T }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`, [content, JSON.stringify({ metadata: { source: "mcp" }, embedding_model: EMBEDDING_MODEL }), unit(at)])).r;
-    const O = await cap("[154] the plan: ship the importer by Friday; the count stands at 40; the review is open; the door is red", 60);
-    const N = await cap("[154] the importer shipped on Thursday; the count is 52 now; the review closed; the door is blue now", 61);
+    const O = await cap("[155] the plan: ship the importer by Friday; the count stands at 40; the review is open; the door is red", 60);
+    const N = await cap("[155] the importer shipped on Thursday; the count is 52 now; the review closed; the door is blue now", 61);
     await db.query(`UPDATE thoughts SET created_at = now() - interval '3 days' WHERE id = $1::uuid`, [O.id]);
     const RECIPE = JSON.stringify({ deterministic: false, model: "stub-writer", prompt_version: 6 });
     // A part judged at the texts as they stand when it is made.
@@ -28641,8 +28708,8 @@ console.log("\n[154] Migration 171: what a settled part's decision proves and re
       if (r.action !== "recorded") throw new Error(`not recorded: ${JSON.stringify(r)}`);
       return r.id;
     };
-    const agId = (await one<{ id: string }>(`INSERT INTO ob1_agents (label, kind) VALUES ('[154] agent key', 'agent') RETURNING canonical_agent_id::text AS id`)).id;
-    const WHO = { name: "[154] a reviewer", via: "test" };
+    const agId = (await one<{ id: string }>(`INSERT INTO ob1_agents (label, kind) VALUES ('[155] agent key', 'agent') RETURNING canonical_agent_id::text AS id`)).id;
+    const WHO = { name: "[155] a reviewer", via: "test" };
     type Rev = { ok: boolean; error?: string; id?: string; status?: string; was?: string; was_at?: string | null; reviewed_at?: string | null; forced?: boolean; older_edited?: boolean; newer_edited?: boolean };
     // A decision as SQL sends it: the actor as given (undefined: the argument left out), then p_force, p_was, p_was_at.
     const review = async (id: string, decision: string, actor: unknown, o: { force?: boolean | null; note?: string | null; was?: string | null; wasAt?: string | null } = {}) =>
@@ -28682,7 +28749,7 @@ console.log("\n[154] Migration 171: what a settled part's decision proves and re
       if (r.ok !== false || r.error !== "ACTOR_REQUIRED" || Object.keys(r).sort().join() !== "error,id,ok") actorMisses.push(`${what}: ${JSON.stringify(r)}`);
     }
     const unread = await review(GONE, "reject", undefined);
-    await db.exec(`SELECT set_config('ob1.actor', '{"name": "[154] the session"}', false)`);
+    await db.exec(`SELECT set_config('ob1.actor', '{"name": "[155] the session"}', false)`);
     const sessionAlone = await review(p1, "accept", undefined);
     await db.exec(`SELECT set_config('ob1.actor', '', false)`);
     const afterNone = await row(p1);
@@ -28710,14 +28777,14 @@ console.log("\n[154] Migration 171: what a settled part's decision proves and re
     // Two decisions in one transaction each name their own reviewer: the first's envelope does not stamp the second.
     const p1c = await made("the door is red", "the door is blue now", "revises");
     const inOne = await db.transaction(async (tx) => {
-      const a = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'reject', 'the first', $2::jsonb) AS r`, [p1c, JSON.stringify({ name: "[154] the first" })])).rows[0].r;
+      const a = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'reject', 'the first', $2::jsonb) AS r`, [p1c, JSON.stringify({ name: "[155] the first" })])).rows[0].r;
       const b = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'accept', 'no actor of its own') AS r`, [p1c])).rows[0].r;
-      const c = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'accept', 'the second', $2::jsonb) AS r`, [p1c, JSON.stringify({ name: "[154] the second" })])).rows[0].r;
+      const c = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'accept', 'the second', $2::jsonb) AS r`, [p1c, JSON.stringify({ name: "[155] the second" })])).rows[0].r;
       return { a, b, c };
     });
     const inOneRow = await row(p1c);
     assert(byName.ok === true && named.by === WHO.name && named.agent === null && byAgent.ok === true && byAgentRow.by === null && byAgentRow.agent === agId
-        && inOne.a.ok === true && inOne.b.ok === false && inOne.b.error === "ACTOR_REQUIRED" && inOne.c.ok === true && inOneRow.by === "[154] the second"
+        && inOne.a.ok === true && inOne.b.ok === false && inOne.b.error === "ACTOR_REQUIRED" && inOne.c.ok === true && inOneRow.by === "[155] the second"
         && byAgentUnseenName.ok === true && byOneLetter.ok === true
         && unseenNameRow.by === null && unseenNameRow.agent === agId && byAgentObjectName.ok === true && objectNameRow.by === null && objectNameRow.agent === agId && seenRefused.length === 0
         && UNSEEN.every((cp) => !visibleIn(String.fromCodePoint(cp))) && SEEN.every((cp) => visibleIn(String.fromCodePoint(cp))),
@@ -28768,8 +28835,8 @@ console.log("\n[154] Migration 171: what a settled part's decision proves and re
     const p2 = await made("the count stands at 40", "the count is 52 now", "updates");
     const firstAccept = await review(p2, "accept", WHO, { was: "pending" });
     const readAt = (await row(p2)).at;
-    const between1 = await review(p2, "reject", { name: "[154] another" }, { was: "accepted", wasAt: readAt });
-    const between2 = await review(p2, "accept", { name: "[154] another" }, { was: "rejected", wasAt: (await row(p2)).at });
+    const between1 = await review(p2, "reject", { name: "[155] another" }, { was: "accepted", wasAt: readAt });
+    const between2 = await review(p2, "accept", { name: "[155] another" }, { was: "rejected", wasAt: (await row(p2)).at });
     const nowRow = await row(p2);
     const late = await review(p2, "reject", WHO, { was: "accepted", wasAt: readAt });
     const afterLate = await row(p2);
@@ -28784,7 +28851,7 @@ console.log("\n[154] Migration 171: what a settled part's decision proves and re
     const asPending = await review(p2s, "reject", WHO, { was: "pending" });
     const asStale = await review(p2s, "reject", WHO, { was: "stale" });
     assert(firstAccept.ok === true && between1.ok === true && between2.ok === true && nowRow.status === "accepted" && nowRow.at !== readAt
-        && late.ok === false && late.error === "STALE_READ" && late.status === "accepted" && Object.keys(late).sort().join() === "error,id,ok,reviewed_at,status" && afterLate.at === nowRow.at && afterLate.by === "[154] another"
+        && late.ok === false && late.error === "STALE_READ" && late.status === "accepted" && Object.keys(late).sort().join() === "error,id,ok,reviewed_at,status" && afterLate.at === nowRow.at && afterLate.by === "[155] another"
         && new Date(String(late.reviewed_at)).getTime() === new Date(String(nowRow.at).replace(" ", "T").replace(/\+00$/, "Z")).getTime()
         && onTime.ok === true && onTime.was === "accepted" && wrongStatus.ok === false && wrongStatus.error === "STALE_READ" && wrongStatus.status === "rejected" && unsaid2.ok === true && unsaid2.was === "rejected"
         && asPending.ok === false && asPending.error === "STALE_READ" && asPending.status === "stale" && asPending.reviewed_at === null && asStale.ok === true && asStale.was === "stale" && asStale.was_at === null,
@@ -28843,7 +28910,7 @@ console.log("\n[154] Migration 171: what a settled part's decision proves and re
     const p5 = await made("the door", "is blue now", "revises");
     const beforeEdit = await review(p5, "accept", WHO, { force: true });
     const unforced = await row(p5);
-    const movedText = "[154] the importer shipped on Thursday; the count is 53 now; the review closed; the door is blue now";
+    const movedText = "[155] the importer shipped on Thursday; the count is 53 now; the review closed; the door is blue now";
     await db.query(`SELECT update_thought($1::uuid, $2::text, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`, [N.id, movedText]);
     const nowFp = (await one<{ f: string }>(`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = $1::uuid`, [N.id])).f;
     const refusedEdit = await review(p4, "accept", WHO);
@@ -28926,8 +28993,8 @@ console.log("\n[154] Migration 171: what a settled part's decision proves and re
   } finally {
     await db.exec(`SELECT set_config('ob1.actor', '', false)`).catch(() => {});
     await restoreShipped("record_settled_part", "review_settled_part").catch(() => {});
-    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[154]%'`).catch(() => {});
-    await db.exec(`DELETE FROM ob1_agents WHERE label = '[154] agent key'`).catch(() => {});
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[155]%'`).catch(() => {});
+    await db.exec(`DELETE FROM ob1_agents WHERE label = '[155] agent key'`).catch(() => {});
     await db.exec(`DROP ROLE IF EXISTS ob1_t152_decider`).catch(() => {});
   }
 }
