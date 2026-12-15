@@ -176,12 +176,13 @@ jobs:
           PR_TO: ${{ github.event.pull_request.head.sha }}
         run: bun scripts/check-landing.ts --from "$PR_FROM" --to "$PR_TO"
 
-      # A migration main has is never edited (SMD-5347): a brain that runs main
-      # has applied it, migrate.ts refuses an applied file whose text changed,
-      # and a deleted or renamed one leaves brains with different schemas.
-      # Check 17c holds the frozen ones; this holds the rest, comparing HEAD with
-      # its merge base with origin/main, so it runs on every event (on main the
-      # change is empty) and db/ci-parity.sh runs the same line.
+      # A migration main has, the core's or a plugin's, is never edited
+      # (SMD-5347): a brain that runs main has applied it, both migrators refuse
+      # an applied file whose text changed, and a deleted or renamed one leaves
+      # brains with different schemas. Check 17c holds the frozen core ones;
+      # this holds the rest, comparing the working tree with HEAD's merge base
+      # with origin/main, so it runs on every event (on main the change is
+      # empty) and db/ci-parity.sh runs the same line.
       - name: No migration main has is modified, deleted or renamed
         run: bun scripts/check-migration-edits.ts
 

@@ -2,12 +2,13 @@
 /**
  * check-migration-edits.ts — a migration main has is never edited (SMD-5347).
  *
- * Every brain that runs main (the canary) has applied each migration on it. migrate.ts refuses a recorded migration
- * whose text changed since it was applied ("ALREADY APPLIED BUT FILE CHANGED"), so an edited one stops those brains
- * migrating; a deleted one stays applied there while a new brain never applies it, and a renamed one is applied a
- * second time under its new name. Check 17c holds every migration a release froze to its sha; a migration on main that
- * no release has frozen yet was held by nothing, and a pull request could modify, delete or rename one and pass CI. A
- * release cut's branch is one way in: a version commit that edits main's highest stamp, rather than adding one.
+ * Every brain that runs main (the canary) has applied each migration on it, a plugin's among them where it enables the
+ * plugin. migrate.ts, and migrate-plugins.ts for a plugin's, refuse a recorded migration whose text changed since it
+ * was applied ("ALREADY APPLIED BUT FILE CHANGED"), so an edited one stops those brains migrating; a deleted one stays
+ * applied there while a new brain never applies it, and a renamed one is applied a second time under its new name.
+ * Check 17c holds every core migration a release froze to its sha; a migration on main that no release has frozen yet,
+ * and every plugin's, was held by nothing, and a pull request could modify, delete or rename one and pass CI. A release
+ * cut's branch is one way in: a version commit that edits main's highest stamp, rather than adding one.
  *
  * The rule is editProblems, one pure function over the change list; the git reading is the thin part around it. The
  * change is the working tree's tracked files against HEAD's merge base with origin/main: in CI's pull_request checkout
@@ -17,7 +18,7 @@
  * last fetch, merged into the branch, reads as the branch's own, so a local pass says to fetch first.
  * `--name-status -z --no-renames`, as check-landing.ts reads a landing: a renamed migration shows as its deletion, and
  * a migration only the branch has, renumbered before it merged, shows as an addition alone. A modification that leaves
- * the text as it was (its mode alone changed) is no edit: migrate.ts hashes the text.
+ * the text as it was (its mode alone changed) is no edit: both migrators hash the text.
  *
  * Run: bun scripts/check-migration-edits.ts
  * Exit: 0 no migration main has is changed; 1 one is (each named); 2 origin/main or the merge base could not be read,
@@ -32,8 +33,11 @@ import { parseNameStatus, type Change } from "./check-landing.ts";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 /** The ref whose migrations are held: the project's main as this checkout last fetched it. */
 export const BASE_REF = "origin/main";
-/** A migration file as db/migrate.ts reads one: `db/migrations/NNN_<name>.sql`. */
-export const MIGRATION_FILE = /^db\/migrations\/\d{3,}_[^/]+\.sql$/;
+/**
+ * A migration file as a migrator reads one: the core's, `db/migrations/NNN_<name>.sql` (db/migrate.ts), or a plugin's,
+ * `plugins/<plugin>/migrations/NNN_<name>.sql` (db/migrate-plugins.ts, under the core's naming rule).
+ */
+export const MIGRATION_FILE = /^(?:db|plugins\/[^/]+)\/migrations\/\d{3,}_[^/]+\.sql$/;
 
 /**
  * The migrations main has that `changes` alters, each as a sentence naming the file and what was done to it; an empty
@@ -59,10 +63,11 @@ export const EDIT_PROBES: [why: string, changes: Change[], names: string[]][] = 
   ["a migration added", [["A", "db/migrations/170_x.sql"]], []],
   ["a migration only the branch has, renumbered before it merged: an addition alone", [["A", "db/migrations/171_x.sql"]], []],
   ["a release cut adding its own stamp", [["A", "db/migrations/170_schema_version.sql"], ["M", "db/version.mjs"], ["M", "releases.json"]], []],
+  ["a plugin's migration main has, modified, deleted or turned into a link", [["M", "plugins/example/migrations/001_notes.sql"], ["D", "plugins/home-maintenance/migrations/002_priority_chosen.sql"], ["T", "plugins/example/migrations/002_deliveries.sql"]], ["plugins/example/migrations/001_notes.sql: main has it, and this change modifies it", "plugins/home-maintenance/migrations/002_priority_chosen.sql: main has it, and this change deletes (or renames) it", "plugins/example/migrations/002_deliveries.sql: main has it, and this change changes the type of it"]],
+  ["a plugin's migration added", [["A", "plugins/example/migrations/003_x.sql"]], []],
   ["files under db/migrations/ that are no migration", [["M", "db/migrations/README.md"], ["M", "db/migrations/169_parent_of_link.sql.bak"], ["D", "db/migrations/x.sql"]], []],
-  // A plugin's migrations (plugins/<name>/migrations/, db/migrate-plugins.ts's) are not this rule's: the record's
-  // "Not done" says why.
-  ["a migration-shaped name elsewhere, a plugin's migration among them", [["M", "plugins/p/migrations/001_a.sql"], ["M", "plugins/p/db/migrations/001_a.sql"], ["M", "db/old/migrations/001_a.sql"], ["M", "db/migrations/sub/001_a.sql"], ["M", "db/migrations/001_old/a.sql"]], []],
+  ["files beside a plugin's migrations that are none: its manifest, a note, a file with no number", [["M", "plugins/example/plugin.json"], ["M", "plugins/example/migrations/README.md"], ["M", "plugins/example/migrations/notes.sql"]], []],
+  ["a migration-shaped name elsewhere", [["M", "plugins/p/db/migrations/001_a.sql"], ["M", "plugins/p/q/migrations/001_a.sql"], ["M", "plugins/p/migrations/sub/001_a.sql"], ["M", "integrations/x/migrations/001_a.sql"], ["M", "db/old/migrations/001_a.sql"], ["M", "db/migrations/sub/001_a.sql"], ["M", "db/migrations/001_old/a.sql"]], []],
   ["nothing", [], []],
 ];
 
@@ -108,7 +113,7 @@ if (import.meta.main) {
   if (problems.length) {
     console.error(`FAIL — ${label} changes ${problems.length} migration(s) main already has:\n`);
     for (const p of problems) console.error(`  ${p}`);
-    console.error(`\nA brain that runs main may have applied each. migrate.ts refuses an applied file whose text changed ("ALREADY APPLIED BUT FILE CHANGED"); a deleted one stays applied on those brains while a new brain never applies it; a renamed one is applied a second time under its new name. Leave main's file as it is and add a new migration that makes the change (SMD-5347).`);
+    console.error(`\nA brain that runs main may have applied each (a plugin's where it enables the plugin). migrate.ts, and migrate-plugins.ts for a plugin's, refuse an applied file whose text changed ("ALREADY APPLIED BUT FILE CHANGED"); a deleted one stays applied on those brains while a new brain never applies it; a renamed one is applied a second time under its new name. Leave main's file as it is and add a new migration that makes the change (SMD-5347).`);
     process.exit(1);
   }
   console.log(`PASS — ${label}: ${changes.length} file(s) changed, no migration main has among them.`);
