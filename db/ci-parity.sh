@@ -461,6 +461,7 @@ free_rows() {
   nodb jev                test-jev.ts
   nodb db                 test-cli.ts
   typecheck scripts
+  nodb .                 scripts/check-unused.ts
   nodb .                 deploy/forwarder.ts --self-check
   nodb .                 scripts/agent-runner/bundle-check.ts --self-check
   nodb rest-client        test-client.ts
