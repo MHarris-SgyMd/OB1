@@ -161,7 +161,7 @@ export type Refusal =
   | { code: "REFUSED_ALREADY_SUPERSEDES"; retryable: false; id: string; supersedingId: string; currentId: string } // the side to stand supersedes a third thought
   | { code: "REFUSED_PROPOSAL_WOULD_CYCLE"; retryable: false; id: string; supersedingId: string; supersededId: string; chainTooLong: boolean } // the pointer would close a loop, or the chain passes update_thought's walk (chainTooLong)
   | { code: "REFUSED_SUPERSEDED_GONE"; retryable: false; id: string; supersededId: string } // the thought to be superseded was deleted
-  // review_settled_part (167; SMD-4446 PR 3b-2): `id` the part's. It also answers REFUSED_EDITED_SINCE, which `force`
+  // review_settled_part (171; SMD-4446 PR 3b-2): `id` the part's. It also answers REFUSED_EDITED_SINCE, which `force`
   // waives on an accept, and REFUSED_REVIEW_ARGUMENT.
   // A stale read carries the part's status now and whether that is the status the caller gave (then the decision's
   // time is what differs). Not the time of the part's decision (review pass 1: with it the refusal was itself the

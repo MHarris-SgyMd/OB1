@@ -3727,10 +3727,10 @@ export interface ThoughtStore {
     actor?: Actor;
   }): Promise<ReviewResult>;
   /**
-   * A settled part's decision (SMD-4446 PR 3b-2): migration 167's review_settled_part and the reviewer the row
+   * A settled part's decision (SMD-4446 PR 3b-2): migration 171's review_settled_part and the reviewer the row
    * records, in one transaction (part-review.ts), the one decision db/consolidate.ts makes too. `was` and `wasAt`
    * are the decision the caller read. The function runs as the caller (SECURITY INVOKER): a role without UPDATE on
-   * settled_parts throws, as does a brain short of 167, whose form of the function this does not call.
+   * settled_parts throws, as does a brain short of 171, whose form of the function this does not call.
    */
   reviewSettledPart(opts: { id: string; decision: "accept" | "reject"; note?: string; force?: boolean; was: PartStatus; wasAt?: string; actor?: Actor }): Promise<PartReviewResult>;
 

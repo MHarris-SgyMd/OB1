@@ -1537,7 +1537,7 @@ accepts or rejects a part `list_settled_parts` listed. Any write key may decide,
 the key that recorded the part included (the maintainer's answer of 2026-12-13:
 no bar, as a proposal's). A read or capture key does not see it.
 
-It runs migration 167's `review_settled_part` and the read of who decided, in
+It runs migration 171's `review_settled_part` and the read of who decided, in
 one transaction (`part-review.ts`). The function is always called with its
 seven arguments. `db/consolidate.ts --accept-part` and `--reject-part` make the
 same decision at a terminal (`db/README.md`).
@@ -1567,7 +1567,7 @@ same decision at a terminal (`db/README.md`).
   Each refusal that sends its reader there says so.
 - **A decision time written by hand as `infinity`** prints no `decided at:`
   line, and `was_at` takes no such word: that part is decided in SQL, where
-  migration 167 steps the next decision past it.
+  migration 171 steps the next decision past it.
 - **An accept** writes no thought, sets no `supersedes` and demotes nothing. It
   is refused, `REFUSED_EDITED_SINCE` (409), when either thought's text was edited
   since the part was judged. The caller then has three choices: `force: true`,
@@ -1595,11 +1595,11 @@ same decision at a terminal (`db/README.md`).
 - **The listing gives the time:** a decided part's block has a `decided at:`
   line with the time whole, and its value `reviewedAt`.
 
-On a brain short of migration 167 the tool faults: the MCP reply names the
+On a brain short of migration 171 the tool faults: the MCP reply names the
 file, and REST answers `FAILED` with Postgres's words, as it does for every
 operation. The decision's transaction is READ COMMITTED by name, so a role or
 database whose default is stricter still decides. Where 151 was applied again
-by hand over 167, its six-argument form
+by hand over 171, its six-argument form
 stands beside the seven-argument one: this server's decisions are still made,
 and preflight's `settled parts` row warns and names the file to apply.
 

@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 167: what a settled part's decision proves and records —
+-- Migration 171: what a settled part's decision proves and records —
 --                review_settled_part asks an actor, reads the decision its
 --                caller read and not its status alone, and an accept records
 --                whether it was forced and each text's fingerprint when it
@@ -114,8 +114,8 @@
 --   let through, and one that gave a p_was of accepted or rejected raises
 --   for want of p_was_at. One trigger and its function added to
 --   settled_parts. MINOR under MAINTAINING.md's
---   versioning: a new argument and new columns. test-schema [152],
---   test-upgrade [20db].
+--   versioning: a new argument and new columns. test-schema [153],
+--   test-upgrade [20dc].
 --   Re-applying 151 alone, by hand or in a suite, puts the six-argument form
 --   back beside this one, and a call that gives six arguments or fewer is
 --   then ambiguous: apply this file after it, as a full `--reapply` does.
@@ -156,7 +156,7 @@ BEGIN
   ) m;
   IF v_missing IS NOT NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 167 needs 016, 151 and 166; this schema lacks ' || v_missing,
+      MESSAGE = 'migration 171 needs 016, 151 and 166; this schema lacks ' || v_missing,
       -- ASCII only: Bun's client hands a HINT holding a non-ASCII character back mis-decoded (030's fourth review pass).
       HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
@@ -182,11 +182,11 @@ ALTER TABLE settled_parts ADD CONSTRAINT settled_parts_accept_record CHECK (
   AND (accepted_forced IS NULL OR (accepted_older_fingerprint <> '' AND accepted_newer_fingerprint <> '')));
 
 COMMENT ON COLUMN settled_parts.accepted_forced IS
-  'Whether the accept that stands waived a moved text (p_force, with either text edited since the part was judged): written by review_settled_part''s accept with the two fingerprints beside it, cleared by its reject and by any move of the status off accepted (settled_parts_clear_accept_record). NULL on a row that is not accepted, and on one accepted before migration 167, whose accept recorded nothing. Migration 167 / SMD-4446.';
+  'Whether the accept that stands waived a moved text (p_force, with either text edited since the part was judged): written by review_settled_part''s accept with the two fingerprints beside it, cleared by its reject and by any move of the status off accepted (settled_parts_clear_accept_record). NULL on a row that is not accepted, and on one accepted before migration 171, whose accept recorded nothing. Migration 171 / SMD-4446.';
 COMMENT ON COLUMN settled_parts.accepted_older_fingerprint IS
-  '016''s fingerprint of the older thought''s text as the accept that stands read it: the row''s older_fingerprint where the text had not moved since the part was judged, another where the accept was forced over an edit of it. Set and cleared with accepted_forced. Migration 167 / SMD-4446.';
+  '016''s fingerprint of the older thought''s text as the accept that stands read it: the row''s older_fingerprint where the text had not moved since the part was judged, another where the accept was forced over an edit of it. Set and cleared with accepted_forced. Migration 171 / SMD-4446.';
 COMMENT ON COLUMN settled_parts.accepted_newer_fingerprint IS
-  '016''s fingerprint of the newer thought''s text as the accept that stands read it. Set and cleared with accepted_forced. Migration 167 / SMD-4446.';
+  '016''s fingerprint of the newer thought''s text as the accept that stands read it. Set and cleared with accepted_forced. Migration 171 / SMD-4446.';
 
 -- A status moved off `accepted` takes the accept's record with it. The
 -- function's reject clears the three itself; this is for a move by hand,
@@ -210,7 +210,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION ob1_clear_part_accept_record() IS
-  'BEFORE UPDATE OF status on settled_parts (settled_parts_clear_accept_record, 167): a row whose status is no longer accepted holds none of what an accept recorded (accepted_forced and the two accepted fingerprints), whoever moved it. review_settled_part''s reject clears them itself; this holds a status moved by hand, which 151 allows, inside settled_parts_accept_record. Migration 167 / SMD-4446.';
+  'BEFORE UPDATE OF status on settled_parts (settled_parts_clear_accept_record, 171): a row whose status is no longer accepted holds none of what an accept recorded (accepted_forced and the two accepted fingerprints), whoever moved it. review_settled_part''s reject clears them itself; this holds a status moved by hand, which 151 allows, inside settled_parts_accept_record. Migration 171 / SMD-4446.';
 
 DROP TRIGGER IF EXISTS settled_parts_clear_accept_record ON settled_parts;
 CREATE TRIGGER settled_parts_clear_accept_record
@@ -221,7 +221,7 @@ CREATE TRIGGER settled_parts_clear_accept_record
 -- 2. review_settled_part — the reviewer's decision, under one more argument
 -- ---------------------------------------------------------------------------
 -- The grants of the form that stands, read before it is dropped (166).
-SELECT set_config('ob1.acl_review_settled_part', ob1_capture_function_acl(167, 'review_settled_part',
+SELECT set_config('ob1.acl_review_settled_part', ob1_capture_function_acl(171, 'review_settled_part',
          ARRAY['uuid, text, text, jsonb, boolean, text, timestamp with time zone',
                'uuid, text, text, jsonb, boolean, text']), false);
 
@@ -393,7 +393,7 @@ BEGIN
   -- convention), read by db/test-schema.ts: the acceptance is this one
   -- UPDATE of the part's own row. No thought is written, so no pointer is
   -- set and nothing is demoted (docs/subject-anchored-claims.md, row 8).
-  -- What the accept read goes on the row with it (167): each text's
+  -- What the accept read goes on the row with it (171): each text's
   -- fingerprint now, and whether p_force waived a refusal. An accept given
   -- p_force of texts that have not moved waived nothing, and is not forced.
   v_forced := COALESCE(p_force, false) AND (COALESCE(v_old_edited, false) OR COALESCE(v_new_edited, false));
@@ -409,4 +409,4 @@ SELECT ob1_replay_function_acl('review_settled_part(uuid, text, text, jsonb, boo
          current_setting('ob1.acl_review_settled_part', true));
 
 COMMENT ON FUNCTION review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz) IS
-  'The reviewer''s decision on one settled part (151, as 167 leaves it; SMD-4446): accept or reject, with a note. Refuses, as values, each {ok: false, error, id}: ACTOR_REQUIRED, before anything is read, when p_actor is not an object that names a reviewer a reader will see (a name that is a JSON string and shows something, not white space, control, format or private-use characters alone; or a well-formed agent_id; a name that names nobody beside an agent_id is not stamped), whatever envelope the session or the transaction already holds; NOT_FOUND, which is also the answer for the id of a part a later judgement has replaced (a row is one judgement: record_settled_part deletes an undecided row that is no longer a judgement of the texts as they stand, and records another); STALE_READ, with the row''s status and reviewed_at, when p_was is given and the row is no longer the decision the caller read: another status, or for a decided row another reviewed_at, compared to the millisecond (a second reviewer decided, or a rebuild set it stale, since the caller read it; a decision made in between is seen whatever status it left); ALREADY_ACCEPTED and ALREADY_REJECTED, for a decision that repeats the row''s status; EDITED_SINCE, with older_edited and newer_edited, for an accept when either text has moved since it was judged, unless p_force. A reject reads no text. A reviewer may reverse a decision, and may decide a stale row as one may a stale proposal: reject it, or accept it, which a moved text refuses unless p_force. The row keeps the last decision alone, its note or none with it. An accept records what it read: accepted_forced, true only where p_force waived a moved text, and each text''s fingerprint as it stood (accepted_older_fingerprint, accepted_newer_fingerprint); a reject clears the three. A decision''s reviewed_at is now() to the millisecond, or one millisecond after the row''s last where that is not later (a last time that is not finite is stepped over), so two decisions made through this function on one row, one after the other, never share one (a time cleared by hand is no last time). p_was with accepted or rejected needs p_was_at, the reviewed_at the caller read; with pending or stale it takes none. A decision that gives no p_was is made on the row as it stands. An acceptance updates the part''s own row and writes no thought: no supersedes pointer is set and nothing is demoted. p_actor is set on ob1.actor, from which settled_parts_stamp_reviewer stamps who decided. Raises (invalid_parameter_value) on a decision that is neither, a p_was that is no status, a p_was_at with no decided p_was or a decided p_was with no p_was_at, without echoing any of them, and (feature_not_supported) above READ COMMITTED, where an accept that waited would read the texts as they were. Takes the supersession advisory lock, then the row, as review_supersession_proposal does. Returns {ok, id, status, was, was_at, reviewed_at}, an accept with forced. Migration 167 / SMD-4446.';
+  'The reviewer''s decision on one settled part (151, as 171 leaves it; SMD-4446): accept or reject, with a note. Refuses, as values, each {ok: false, error, id}: ACTOR_REQUIRED, before anything is read, when p_actor is not an object that names a reviewer a reader will see (a name that is a JSON string and shows something, not white space, control, format or private-use characters alone; or a well-formed agent_id; a name that names nobody beside an agent_id is not stamped), whatever envelope the session or the transaction already holds; NOT_FOUND, which is also the answer for the id of a part a later judgement has replaced (a row is one judgement: record_settled_part deletes an undecided row that is no longer a judgement of the texts as they stand, and records another); STALE_READ, with the row''s status and reviewed_at, when p_was is given and the row is no longer the decision the caller read: another status, or for a decided row another reviewed_at, compared to the millisecond (a second reviewer decided, or a rebuild set it stale, since the caller read it; a decision made in between is seen whatever status it left); ALREADY_ACCEPTED and ALREADY_REJECTED, for a decision that repeats the row''s status; EDITED_SINCE, with older_edited and newer_edited, for an accept when either text has moved since it was judged, unless p_force. A reject reads no text. A reviewer may reverse a decision, and may decide a stale row as one may a stale proposal: reject it, or accept it, which a moved text refuses unless p_force. The row keeps the last decision alone, its note or none with it. An accept records what it read: accepted_forced, true only where p_force waived a moved text, and each text''s fingerprint as it stood (accepted_older_fingerprint, accepted_newer_fingerprint); a reject clears the three. A decision''s reviewed_at is now() to the millisecond, or one millisecond after the row''s last where that is not later (a last time that is not finite is stepped over), so two decisions made through this function on one row, one after the other, never share one (a time cleared by hand is no last time). p_was with accepted or rejected needs p_was_at, the reviewed_at the caller read; with pending or stale it takes none. A decision that gives no p_was is made on the row as it stands. An acceptance updates the part''s own row and writes no thought: no supersedes pointer is set and nothing is demoted. p_actor is set on ob1.actor, from which settled_parts_stamp_reviewer stamps who decided. Raises (invalid_parameter_value) on a decision that is neither, a p_was that is no status, a p_was_at with no decided p_was or a decided p_was with no p_was_at, without echoing any of them, and (feature_not_supported) above READ COMMITTED, where an accept that waited would read the texts as they were. Takes the supersession advisory lock, then the row, as review_supersession_proposal does. Returns {ok, id, status, was, was_at, reviewed_at}, an accept with forced. Migration 171 / SMD-4446.';

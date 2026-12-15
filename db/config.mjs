@@ -2723,7 +2723,7 @@ export const ROLE_GRANTS = Object.freeze({
     // thought_validity, which takes a part's lineage row by its part (154)
     // and marks a thought with its accepted parts through 164's read (165,
     // PR 3c-3). The decision is review_settled_part's (SMD-4446 PR 3b-2,
-    // through 167's function, which runs as the caller), and 151 carries this
+    // through 171's function, which runs as the caller), and 151 carries this
     // grant to the roles that hold the proposals' (SELECT and UPDATE both) so
     // it needs no grant of its own. An accept reads both thoughts' texts, which is
     // the capture group's SELECT on `thoughts`: with this group alone a
