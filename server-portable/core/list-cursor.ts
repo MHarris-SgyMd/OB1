@@ -8,7 +8,7 @@
 import { PASS_KEY_CHARS } from "../pass-key.ts";
 import { PART_STATUSES } from "../part-listing.ts";
 import { PROPOSAL_STATUS_WORDS, RELATION_WORDS, UUID_RE, type FindingPosition, type ListSort, type RelationWord } from "../store.ts";
-import { MENTION_ROLES } from "../mentions.ts";
+import { MENTION_ROLES, MENTION_TYPES } from "../mentions.ts";
 import { isFindingKind, isFindingStatus, type FindingKind, type FindingStatus } from "../priority-kinds.ts";
 
 /**
@@ -147,6 +147,44 @@ export function parseEntityCursor(raw: string): EntityCursorAt | null {
   if (extractionKey !== null && (typeof extractionKey !== "string" || !PASS_KEY_CHARS.test(extractionKey))) return null;
   if (at !== null && !pgStamp(at)) return null;
   return { entity: entity.toLowerCase(), role: role as string | null, extractionKey: extractionKey as string | null, at: at as string | null, id: id.toLowerCase() };
+}
+
+/** list_entities' orders (SMD-2993 PR 2): the most recently seen first, or the most mentioned. */
+export const ENTITY_LIST_ORDERS = ["recent", "mentions"] as const;
+export type EntityListOrder = (typeof ENTITY_LIST_ORDERS)[number];
+/** The largest minimum mention count list_entities takes: past a brain's mentions it names nothing, and the bound keeps a cursor's number a number. */
+export const ENTITY_MIN_MENTIONS_MAX = 1_000_000_000;
+
+/**
+ * What a list_entities cursor was made under and where its page ended (SMD-2993 PR 2): the order, the type (null for
+ * every type), the role and extraction-key filters (null for none) and the minimum mention count, and the place — the
+ * last entity walked's last_seen_at under `recent`, its mention count under `mentions`, and its id.
+ */
+export type EntitiesCursorAt = { order: EntityListOrder; type: string | null; role: string | null; extractionKey: string | null; minMentions: number; at: string | null; n: number | null; id: string };
+
+/**
+ * list_entities' cursor (SMD-2993 PR 2), as base64url of `["entities", order, type, role, extraction key, minimum,
+ * at, n, id]`: `at` Postgres's text of last_seen_at under `recent` (n null), `n` the mention count under `mentions`
+ * (at null). It carries its selection so a cursor passed with another is refused.
+ */
+export function entitiesCursor(c: EntitiesCursorAt): string {
+  return Buffer.from(JSON.stringify(["entities", c.order, c.type, c.role, c.extractionKey, c.minMentions, c.at, c.n, c.id])).toString("base64url");
+}
+
+/** A list_entities cursor read back, or null for anything that is not one: a type one of 016's, a role one of 162's, a key a pass key, the place its order's. */
+export function parseEntitiesCursor(raw: string): EntitiesCursorAt | null {
+  const v = decodeCursor(raw, 9);
+  if (!v || v[0] !== "entities") return null;
+  const [, order, type, role, extractionKey, minMentions, at, n, id] = v;
+  if (!(ENTITY_LIST_ORDERS as readonly unknown[]).includes(order) || typeof id !== "string" || !UUID_RE.test(id)) return null;
+  if (type !== null && !(MENTION_TYPES as readonly unknown[]).includes(type)) return null;
+  if (role !== null && !(MENTION_ROLES as readonly unknown[]).includes(role)) return null;
+  if (extractionKey !== null && (typeof extractionKey !== "string" || !PASS_KEY_CHARS.test(extractionKey))) return null;
+  if (typeof minMentions !== "number" || !Number.isSafeInteger(minMentions) || minMentions < 0 || minMentions > ENTITY_MIN_MENTIONS_MAX) return null;
+  // The place its order reads: a time under `recent`, a count under `mentions` — never both. A count is Postgres's int,
+  // as the listing counts: one past it is no cursor of the listing's (review pass 1, run: a 500 on the cast).
+  if (order === "recent" ? !(n === null && pgStamp(at)) : !(at === null && typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 2_147_483_647)) return null;
+  return { order: order as EntityListOrder, type: type as string | null, role: role as string | null, extractionKey: extractionKey as string | null, minMentions, at: at as string | null, n: n as number | null, id: id.toLowerCase() };
 }
 
 /**
