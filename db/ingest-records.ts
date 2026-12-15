@@ -648,7 +648,9 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
         // (cold read, SMD-1731's second review pass).
         await tx`DELETE FROM derivations WHERE artifact_kind = 'chunks' AND artifact_id = ${doc.id}::uuid`;
       }
-      const structure = doc.structure ? await recordStructure(tx, doc.id, doc.structure, run) : undefined;
+      // A partial view (keepLinks) with nothing to write is no newer than the row: its canonical is not written over the
+      // row's (SMD-5218 review pass 3).
+      const structure = doc.structure ? await recordStructure(tx, doc.id, doc.structure, run, { keepCanonical: outcome === "unchanged" && (doc.structure.keepLinks?.length ?? 0) > 0 }) : undefined;
       // The record's priority, stated as the run's actor in the record's own transaction, once its row stands
       // (SMD-3666): the row's thought is there for 116's existence check, and a ticket's head is the trigger's.
       const priority = priorities && doc.priority ? await statePriority(tx, doc.priority, actor) : undefined;

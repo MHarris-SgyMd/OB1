@@ -24956,8 +24956,9 @@ if (want("22")) {
     WHERE f.thought_id = ${docA.id}::uuid AND f.kind = 'link' AND f.payload->>'relation' = 'parent_of' ORDER BY 1`) as { l: string }[]).map((r) => r.l).join(" ");
   const kidsWritten = await kidLinks();
   const oldView = await upsertRecord(sql, docOf(corpusIngested(dumpOf(moved, viewOfMoved))), "test-live@dumpB-fourth");
-  assert(kidsWritten === "SMD-90012" && oldView.outcome === "unchanged" && oldView.structure?.links.closed === 0 && (await kidLinks()) === "SMD-90012",
-    `a view built before children were fetched records its structure and closes no parent_of: the sub-issue the sync wrote stays the parent's (${kidsWritten} -> ${await kidLinks()}; ${JSON.stringify(oldView)})`);
+  const canonicalKids = async () => (((await sql`SELECT canonical FROM thought_sources WHERE system = 'linear' AND identity = 'SMD-90010'`) as { canonical: string }[])[0]?.canonical ?? "").includes("SMD-90012");
+  assert(kidsWritten === "SMD-90012" && oldView.outcome === "unchanged" && oldView.structure?.links.closed === 0 && oldView.structure.canonical === "unchanged" && (await kidLinks()) === "SMD-90012" && (await canonicalKids()),
+    `a view built before children were fetched records its structure and closes no parent_of, and leaves the canonical that read them (review pass 3): the sub-issue the sync wrote stays the parent's (${kidsWritten} -> ${await kidLinks()}; canonical names it: ${await canonicalKids()}; ${JSON.stringify(oldView)})`);
   // …and a view that carries the children speaks for them: one built since, naming none, closes the link.
   const noKidsNow = await upsertRecord(sql, docOf(corpusIngested(dumpOf({ ...withKids, children: { nodes: [] } }, await dbNow()))), "test-live@dumpB-fifth");
   assert(noKidsNow.structure?.links.closed === 1 && (await kidLinks()) === "SMD-90012 (closed)",
