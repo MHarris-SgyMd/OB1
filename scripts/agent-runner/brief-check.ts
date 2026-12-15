@@ -11,7 +11,7 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BriefTicket, briefNeighbours, buildBrief, buildResumeBrief, buildReviewBrief, fence, ticketProblem, type BriefNeighbours } from "./brief.ts";
+import { BriefTicket, briefNeighbours, buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, fence, ticketProblem, type BriefNeighbours } from "./brief.ts";
 import { prepareClone } from "./clone.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { checkWork, fragmentFor, type GateInput } from "./gate.ts";
@@ -195,7 +195,9 @@ export async function selfCheck(): Promise<number> {
       // The house rules' last line as written, whole, for SMD-9: the record's path for the ticket, its shape's README, and
       // that the gate fails a branch without it, which is the gate's own check (gate.ts checkFragment, gate-check.ts). The
       // section's first rule is held only as being there: its words name a file the checker's check 47 watches.
-      const RULE = "- Add your change's record, `changes/smd-9.md`, in the shape `changes/README.md` gives: its front matter, then a `## Changelog` section and a `## Record` section, saying what your branch does. If the base already holds that file, from an earlier pull request of this ticket, add your section to it or write `changes/smd-9-<piece>.md`, as that README says. The gate fails a branch that adds or edits neither.";
+      // Review pass 2: the rule names the README's two sections, as the whole file is past one Read, and the shape's
+      // rules a worker misses most easily, since CI's checker, which the worker can't run, fails a record out of it.
+      const RULE = "- Add your change's record, `changes/smd-9.md`, in the shape `changes/README.md` gives in two of its sections, \"A fragment (what a PR adds)\" and \"The shape of the record\" (read those, not the whole file, which is long): its front matter, then a `## Changelog` section of one to three lines with no bullet, naming the ticket, then a `## Record` section whose first line is its title, ending in (SMD-9), and which says what your branch does; the whole file at most 150 lines. Name no record by its path inside it, this one's included: name a record by its ticket. If the base already holds that file, from an earlier pull request of this ticket, add your section to it or write `changes/smd-9-<piece>.md`, as that README says. The gate fails a branch that adds or edits neither, and CI's checker fails a record out of that shape.";
       const brief = (identifier: string) => buildBrief({ ticket: cleanTicket({ identifier }), clonePath: "/c", branch: "agent/smd-9-x", base: "b", claimId: "cl", bundlePath: "/t/b.bundle", installed: [] });
       const house = (text: string): string => text.slice(text.indexOf("# House rules"), text.indexOf("\n\n", text.indexOf("# House rules")));
       const lines = house(brief("SMD-9")).split("\n");
@@ -204,7 +206,9 @@ export async function selfCheck(): Promise<number> {
       ok(fragmentFor("SMD-9").check.includes("changes/smd-9.md") && RULE.includes(`\`${fragmentFor("SMD-9").path}\``) && RULE.includes(`\`${fragmentFor("SMD-9").piecePath}\``), "and it is the path the gate looks for");
       const review = buildReviewBrief({ ticket: cleanTicket(), diff: "diff --git a/x b/x", reviewCheckout: "/r", code: "RV1" });
       const look = review.slice(review.indexOf("# What to look for"), review.indexOf("# Your report"));
-      ok(look.includes("- The change's record, `changes/smd-9.md` or a piece's `changes/smd-9-<piece>.md` (`changes/README.md` gives its shape): does the diff add or edit one, and do its Changelog line and its Record say what the diff does, and nothing it doesn't?"), "the review is asked whether the diff adds the record, and whether it says what the diff does");
+      ok(look.includes("- The change's record, `changes/smd-9.md` or a piece's `changes/smd-9-<piece>.md` (`changes/README.md` gives its shape, in its sections \"A fragment (what a PR adds)\" and \"The shape of the record\"): does the diff add or edit one, and do its Changelog line and its Record say what the diff does, and nothing it doesn't?"), "the review is asked whether the diff adds the record, and whether it says what the diff does");
+      const second = buildSecondReviewBrief({ findings: ["a finding"], diff: "diff --git a/x b/x", code: "RV2" });
+      ok(second.includes("- Anything these changes break, or add outside the findings and the ticket's scope. The change's record brought up to date with these changes is within it."), "the review's second read takes the record brought up to date as within scope, as the resume asks for it (review pass 2)");
       const resume = buildResumeBrief({ findings: ["a finding"], branch: "agent/smd-9-x", bundlePath: "/t/b.bundle" });
       const todo = resume.slice(resume.indexOf("# What to do"), resume.indexOf("# Before you stop"));
       ok(todo.includes("- Keep your change's record saying what the branch does once these changes are in, and keep it in the branch: the gate fails a branch without it."), "the resumed worker is asked to keep the record true to its changes, and in the branch");

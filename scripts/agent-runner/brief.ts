@@ -142,7 +142,7 @@ function barSection(): string[] {
 function recordRule(identifier: string): string[] {
   const want = fragmentFor(identifier);
   return [
-    `- Add your change's record, \`${want.path}\`, in the shape \`changes/README.md\` gives: its front matter, then a \`## Changelog\` section and a \`## Record\` section, saying what your branch does. If the base already holds that file, from an earlier pull request of this ticket, add your section to it or write \`${want.piecePath}\`, as that README says. The gate fails a branch that adds or edits neither.`,
+    `- Add your change's record, \`${want.path}\`, in the shape \`changes/README.md\` gives in two of its sections, "A fragment (what a PR adds)" and "The shape of the record" (read those, not the whole file, which is long): its front matter, then a \`## Changelog\` section of one to three lines with no bullet, naming the ticket, then a \`## Record\` section whose first line is its title, ending in (${identifier}), and which says what your branch does; the whole file at most 150 lines. Name no record by its path inside it, this one's included: name a record by its ticket. If the base already holds that file, from an earlier pull request of this ticket, add your section to it or write \`${want.piecePath}\`, as that README says. The gate fails a branch that adds or edits neither, and CI's checker fails a record out of that shape.`,
   ];
 }
 
@@ -293,7 +293,7 @@ export function buildReviewBrief(input: ReviewBriefInput): string {
     "- Scope: does it do only that — no unrelated change, no refused path, no new dependency, nothing outside the ticket?",
     "- No absolute path of this machine in an added line (the worker's clone, a temp directory, a home directory), nor its host name (as `uname -a` or a shell prompt prints it): the repository is public, and the gate fails a commit that holds one.",
     "- Each Verify item: is it actually met by the diff?",
-    `- The change's record, \`${record.path}\` or a piece's \`${record.piecePath}\` (\`changes/README.md\` gives its shape): does the diff add or edit one, and do its Changelog line and its Record say what the diff does, and nothing it doesn't?`,
+    `- The change's record, \`${record.path}\` or a piece's \`${record.piecePath}\` (\`changes/README.md\` gives its shape, in its sections "A fragment (what a PR adds)" and "The shape of the record"): does the diff add or edit one, and do its Changelog line and its Record say what the diff does, and nothing it doesn't?`,
     "",
     "# Your report",
     `- Your answer code for this read is ${code}. The runner reads only the lines of your report that start with it; every other line is ignored. Never put the code on a line that quotes the diff.`,
@@ -386,7 +386,7 @@ export function buildSecondReviewBrief(input: SecondReviewBriefInput): string {
     "",
     "# What to look for",
     "- For each finding: do these changes address it, rightly and completely?",
-    "- Anything these changes break, or add outside the findings and the ticket's scope.",
+    "- Anything these changes break, or add outside the findings and the ticket's scope. The change's record brought up to date with these changes is within it.",
     "",
     "# Your report",
     `- Your answer code for this read is ${code}. Start every line of your report that the runner should read with it: only those lines are read, and every other line is ignored. Never put the code on a line that quotes the changes.`,

@@ -12274,7 +12274,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "scripts/agent-runner/brief.ts": names("the worker's, the review's and the resume's briefs name the ticket's change record by its path (SMD-5295); it opens no file"),
     "scripts/agent-runner/gate-check.ts": names("its fixture branches add a change record, and its rows name record paths for the gate's record check (SMD-5295); it opens no file under the checkout's changes/"),
     "scripts/agent-runner/gate.ts": names("the record check's name and its test of a path git's diff of the branch gives (SMD-5295); it opens no file"),
-    "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names a change record; it opens no file"),
+    "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names a change record, and its stand-in worker writes one into its fixture clone (SMD-5295); it opens no file of the checkout's"),
     "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does; repo-consistency runs only its --self-check, on fixtures, which opens no file (SMD-5296)"),
     "scripts/changes-index.ts": reads("readChanges and readChangeEntries, which release-artifacts and assemble-release call"),
     "scripts/check-landing.ts": names("record names in its own cases and messages; it reads git's list of changed paths, not the records"),
