@@ -6379,7 +6379,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
   const path = (o: Record<string, string | number>, key: string = KEYS.writer) => rest("GET", `/v1/entity-path?${q(o)}`, undefined, key);
   type PEntity = { id: string; type: string; name?: string };
   type PLink = { relation: string; direction: string; support: number; confidence: number };
-  type PPage = { from: string; to: string; maxHops: number; outcome: string; hops: number | null; entities: PEntity[]; links: PLink[]; read: number };
+  type PPage = { from: string; to: string; maxHops: number; outcome: string; hops: number | null; capReached: boolean | null; entities: PEntity[]; links: PLink[]; read: number };
   const page = (r: { body: unknown }) => r.body as PPage;
   const own = async (content: string) => String((await rest("POST", "/v1/thoughts", { content })).body.id);
   const KEY = "extract:test38@p1";
@@ -6434,8 +6434,8 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     const twoMcp = await mcp("entity_path", { from: ids.alan, to: ids.echo, max_hops: 2 });
     const viaProject = (p: PPage) => [ids.delta, ids.deltaB].includes(p.entities[2]?.id);
     assert(page(three).outcome === "found" && page(three).hops === 3 && page(three).entities[0].id === ids.alan && page(three).entities[1].id === ids.harbour && viaProject(page(three)) && page(three).entities[3].id === ids.echo
-        && page(two).outcome === "none" && page(two).hops === null && page(two).entities.length === 0 && twoMcp.text.startsWith(`No path of 2 hops or fewer between entity ${ids.alan} and entity ${ids.echo}: none stands within 2 hops`) && twoMcp.text.endsWith("max_hops up to 4 looks further.")
-        && page(four3).outcome === "none" && page(four4).outcome === "found" && page(four4).hops === 4 && same(page(four4).links.at(-1) && [page(four4).links.at(-1)!.relation, page(four4).links.at(-1)!.direction], ["co_occurs_with", "both"])
+        && page(two).outcome === "none" && page(two).hops === null && page(two).capReached === true && page(three).capReached === null && page(two).entities.length === 0 && twoMcp.text.startsWith(`No path of 2 hops or fewer between entity ${ids.alan} and entity ${ids.echo}: none stands within 2 hops`) && twoMcp.text.endsWith("max_hops up to 4 looks further.")
+        && page(four3).outcome === "none" && page(four3).capReached === true && page(four4).outcome === "found" && page(four4).hops === 4 && same(page(four4).links.at(-1) && [page(four4).links.at(-1)!.relation, page(four4).links.at(-1)!.direction], ["co_occurs_with", "both"])
         && page(back4).hops === 4 && same(page(back4).entities.map((e) => e.id), [...page(four4).entities.map((e) => e.id)].reverse())
         && same(page(back4).links.map((l) => l.direction), [...page(four4).links.map((l) => l.direction)].reverse().map((d) => d === "out" ? "in" : d === "in" ? "out" : d)),
       `three hops found at the default cap and none at two (said so); four found only at four, ending in a symmetric relation; read from the other end, the same path reversed, each direction turned (${JSON.stringify([page(three).hops, page(two).outcome, page(four3).outcome, page(four4).hops, page(back4).links.map((l) => l.direction)])})`);
@@ -6443,14 +6443,15 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     // One entity both ends; an entity with no relation; ids no entity has, or none.
     const [self, alone, noUuid, unknown, unknownMcp] = await Promise.all([path({ from: ids.alan, to: ids.alan }), path({ from: ids.gale, to: ids.alan, max_hops: 4 }),
       path({ from: "not-an-entity", to: ids.alan }), path({ from: ids.alan, to: "00000000-0000-4000-8000-000000000038" }), mcp("entity_path", { from: ids.alan, to: "00000000-0000-4000-8000-000000000038" })]);
-    const selfMcp = await mcp("entity_path", { from: ids.alan, to: ids.alan });
+    const [selfMcp, aloneMcp] = await Promise.all([mcp("entity_path", { from: ids.alan, to: ids.alan }), mcp("entity_path", { from: ids.gale, to: ids.alan, max_hops: 2 })]);
     assert(page(self).outcome === "found" && page(self).hops === 0 && same(page(self).entities.map((e) => e.id), [ids.alan]) && page(self).links.length === 0
         && selfMcp.text === `Entity "Alan Brook" — person (ID ${ids.alan}) is both ends: a path of no hops.`
-        && page(alone).outcome === "none" && page(alone).read === 0
+        && page(alone).outcome === "none" && page(alone).read === 0 && page(alone).capReached === false
+        && aloneMcp.text === `No path between entity ${ids.gale} and entity ${ids.alan}: the search reached every entity one of them connects to, and none stands at any length (it read 0 edge rows).`
         && noUuid.status === 404 && noUuid.body.code === "ENTITY_NOT_FOUND" && !("id" in noUuid.body)
         && unknown.status === 404 && unknown.body.code === "ENTITY_NOT_FOUND" && unknown.body.id === "00000000-0000-4000-8000-000000000038"
         && unknownMcp.isError && unknownMcp.text.startsWith(`Refused: no entity with id "00000000-0000-4000-8000-000000000038".`),
-      `one entity both ends, a path of no hops; an entity with no relation, none, nothing read; an id that is no uuid refused 404 with no id among the facts, an id no entity has refused 404 naming it (${JSON.stringify([page(self).hops, page(alone).outcome, noUuid.status, unknown.body.id])})`);
+      `one entity both ends, a path of no hops; an entity with no relation, none, nothing read, the cap not what ended it and no larger one named; an id that is no uuid refused 404 with no id among the facts, an id no entity has refused 404 naming it (${JSON.stringify([page(self).hops, page(alone).outcome, noUuid.status, unknown.body.id])})`);
 
     // The budget reached: bound, said so.
     const saved = { ...ENTITY_PATH };
@@ -6489,7 +6490,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
 
     // A chain into the hub, Chain Start - Chain Link - spoke 7 - hub: the start's side expands three times running, and
     // `read` is the rows each expanded frontier had, 1 + 2 + 2 (review pass 1: a count kept past its side's expansion
-    // read 1 + 1 + 1, and nothing held it).
+    // read 1 + 1 + 1, and nothing held it; the next row holds that now).
     const t8 = await own("[38] path: note 8, the chain to the hub station");
     await record(t8, [E("Chain Start", "tool"), E("Chain Link", "tool"), E("Spoke 7 of 38", "topic")],
       [{ from: "Chain Start", to: "Chain Link", relation: "uses", confidence: 0.5 }, { from: "Chain Link", to: "Spoke 7 of 38", relation: "uses", confidence: 0.5 }]);
@@ -6497,6 +6498,47 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     const chain = page(await path({ from: chainStart, to: hub }));
     assert(chain.outcome === "found" && chain.hops === 3 && chain.entities.at(-1)?.id === hub && chain.read === 5,
       `a chain into the hub, its start's side expanded three times running: found in three hops, \`read\` the rows of each frontier expanded, 1 + 2 + 2 (${chain.outcome} ${chain.hops} read ${chain.read})`);
+
+    // A side's count dropped once it expands (review pass 2: since \`read\` counts the rows read, the row above no longer
+    // saw a kept count): from spoke 3, on the hub alone, to the chain's start, four hops through the hub. Spoke 3's side
+    // expands first (one row each, the tie to the asking end), then the chain's side three times, its rows fewer than
+    // the hub's thirty: found within twenty rows, 1 + 1 + 2 + 2. A count kept past spoke 3's expansion took its side
+    // again, into the hub's thirty, and answered bound.
+    const [{ spoke3 }] = await sql`SELECT id::text AS spoke3 FROM ob1_entities WHERE normalized_name = 'spoke 3 of 38'`;
+    const keptSaved = { ...ENTITY_PATH };
+    let around: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 20 });
+      around = page(await path({ from: spoke3, to: chainStart, max_hops: 4 }));
+    } finally {
+      Object.assign(ENTITY_PATH, keptSaved);
+    }
+    assert(around?.outcome === "found" && around.hops === 4 && around.entities[1]?.id === hub && around.read === 6,
+      `from a spoke to the chain's start through the hub, within twenty rows: found in four hops, each side's count taken again after it expands, 1 + 1 + 2 + 2 read (${around?.outcome} ${around?.hops} read ${around?.read})`);
+
+    // A write between a side's count and the read of its neighbours (review pass 2, run): the chain's start counted at
+    // one row, then thirty more written to it; the read stops one row past the ten left and answers bound, rather than
+    // reading the thirty-one and finding spoke 7 a hop away on rows the budget never held.
+    const [{ spoke7 }] = await sql`SELECT id::text AS spoke7 FROM ob1_entities WHERE normalized_name = 'spoke 7 of 38'`;
+    const capSaved = { ...ENTITY_PATH };
+    const fronts: string[][] = [];
+    let grown: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 10 });
+      ENTITY_PATH.beforeExpand = async (front) => {
+        fronts.push(front);
+        if (fronts.length === 1) {
+          await sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key)
+                    SELECT ${t8}::uuid, ${chainStart}::uuid, e.id, 'related_to', 0.5, ${KEY} FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38'`;
+        }
+      };
+      grown = page(await path({ from: chainStart, to: spoke7 }));
+    } finally {
+      Object.assign(ENTITY_PATH, capSaved);
+      await sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t8}::uuid AND relation = 'related_to'`;
+    }
+    assert(grown?.outcome === "bound" && grown.hops === null && grown.read === 0 && same(fronts, [[chainStart]]),
+      `a side grown past the budget between its count and its read: bound, nothing counted read, the frontier never expanded (${grown?.outcome} ${grown?.hops} read ${grown?.read} ${JSON.stringify(fronts)})`);
 
     // A hop withdrawn between the search and its links: searched again, the other route found; withdrawn again, changed.
     const middle = async (nodes: string[]) => sql`DELETE FROM ob1_entity_edges WHERE (from_entity_id = ${nodes[1]}::uuid AND to_entity_id = ${nodes[2]}::uuid) OR (from_entity_id = ${nodes[2]}::uuid AND to_entity_id = ${nodes[1]}::uuid)`;
@@ -6517,8 +6559,9 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
       ENTITY_PATH.beforeLinks = null;
       await restore();
     }
-    assert(once?.outcome === "found" && once.hops === 3 && viaProject(once) && twice?.outcome === "changed" && calls === 2 && twiceText === "The entity graph changed while the search ran, twice: ask again.",
-      `a hop withdrawn between the search and its links: searched again, the other route of three hops found; withdrawn the second time too, changed, said so (${once?.outcome} ${twice?.outcome} ${calls})`);
+    assert(once?.outcome === "found" && once.hops === 3 && viaProject(once) && once.read > page(three).read && twice?.outcome === "changed" && calls === 2 && twice.read > page(three).read
+        && twiceText.startsWith("The entity graph changed while the search ran, twice: ask again (the two searches read "),
+      `a hop withdrawn between the search and its links: searched again, the other route of three hops found; withdrawn the second time too, changed, said so; \`read\` both searches' rows, more than one search's (${once?.outcome} ${twice?.outcome} ${calls} read ${once?.read} ${twice?.read} against ${page(three).read})`);
 
     // The schema's bounds; scope.
     const shaped = await Promise.all([path({ from: ids.alan, to: ids.bea, max_hops: 0 }), path({ from: ids.alan, to: ids.bea, max_hops: 5 }), path({ from: ids.alan }), path({ from: "", to: ids.bea })]);
@@ -6527,6 +6570,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
       `a cap of 0 or 5, no other end, an empty id: 400; a read key reads it, a capture key is refused 403 (${JSON.stringify(shaped.map((x) => x.status))} ${r.status} ${h.status})`);
   } finally {
     ENTITY_PATH.beforeLinks = null;
+    ENTITY_PATH.beforeExpand = null;
     await sql`DELETE FROM thoughts WHERE content LIKE '[38] path:%'`;
     await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id)`;
     await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('alan brook', 'bea cole', 'harbour board', 'delta survey', 'delta bathymetry', 'echo sounder', 'fern quay', 'gale solo', 'hub station', 'chain start', 'chain link') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;

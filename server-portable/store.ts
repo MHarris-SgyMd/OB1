@@ -1261,11 +1261,13 @@ export type EntityCounts = {
 export type EntityPathLink = { relation: string; direction: "out" | "in" | "both"; support: number; confidence: number };
 /**
  * A bounded path between two entities (SMD-2993 PR 3): `found` with the entities in order and a link a hop; `none` when
- * no path of `maxHops` or fewer stands; `bound` when the search read its budget of edge rows first (a path may still
- * exist); `changed` when a hop it found was gone by the time its links were read, twice; `missing`, the ids no entity
- * has (no search run). `read` counts the edge rows the search read.
+ * no path of `maxHops` or fewer stands, `capReached` saying whether the cap ended the search (false: an end's entities
+ * ran out, so none stands at any length; null for another outcome); `bound` when the search's next step would read
+ * past its budget of edge rows (a path may still exist); `changed` when a hop it found was gone by the time its links
+ * were read, twice; `missing`, the ids no entity has (no search run). `read` counts the edge rows the search read, both
+ * attempts' when it searched again.
  */
-export type EntityPath = { outcome: "found" | "none" | "bound" | "changed"; entities: EntityRecord[]; links: EntityPathLink[]; read: number; missing: string[] };
+export type EntityPath = { outcome: "found" | "none" | "bound" | "changed"; entities: EntityRecord[]; links: EntityPathLink[]; read: number; missing: string[]; capReached: boolean | null };
 
 const numberOr = (v: unknown, fallback: number): number => {
   const n = Number(v);

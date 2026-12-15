@@ -152,8 +152,9 @@ function guard(v: unknown, key = ""): unknown {
   // so no sentence — as the entity read's input took it.
   if (typeof v === "string" && key === "extractionKey") return PASS_KEY_CHARS.test(v) ? v : null;
   // entity_path's two ends (SMD-2993 PR 3): entity ids, held as uuids (review pass 1: the token rule, which needs a
-  // leading letter, nulled the 10 ids in 16 that start with a digit).
-  if (typeof v === "string" && (key === "from" || key === "to")) return UUID.test(v) ? v : null;
+  // leading letter, nulled the 10 ids in 16 that start with a digit); beside the token any field takes, so another
+  // tool's `from` and `to` keep their word — ILLEGAL_TRANSITION's statuses (review pass 2).
+  if (typeof v === "string" && (key === "from" || key === "to")) return UUID.test(v) || TOKEN.test(v) ? v : null;
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
@@ -1679,7 +1680,7 @@ export function renderEntityCounts(o: Outcome<EntityCountsResult>): Reply {
 
 /** entity_path: the ends, the cap, the outcome, each entity's typed fields and each link — no name. */
 const safeEntityPath: Safe<EntityPathResult> = (v) => ({
-  from: v.from, to: v.to, maxHops: v.maxHops, outcome: v.outcome, hops: v.hops, read: v.read,
+  from: v.from, to: v.to, maxHops: v.maxHops, outcome: v.outcome, hops: v.hops, capReached: v.capReached, read: v.read,
   entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt })),
   links: v.links.map((l) => ({ relation: l.relation, direction: l.direction, support: l.support, confidence: l.confidence })),
 });
@@ -1689,11 +1690,13 @@ const linkSaid = (l: EntityPathLink) =>
   `${l.direction === "out" ? `→ ${l.relation}` : l.direction === "in" ? `← ${l.relation} (to it)` : `↔ ${l.relation}`}: ${counted(l.support, "thought", "thoughts")}, confidence up to ${l.confidence.toFixed(2)}`;
 
 export function renderEntityPath(o: Outcome<EntityPathResult>): Reply {
-  return render(o, ({ from, to, maxHops, outcome, entities, links, read }) => {
+  return render(o, ({ from, to, maxHops, outcome, capReached, entities, links, read }) => {
     const within = `${counted(maxHops, "hop", "hops")} or fewer`;
+    // The nudge to a larger cap only where the cap ended the search: an end whose entities ran out has no path at all (review pass 2).
+    if (outcome === "none" && !capReached) return `No path between entity ${from} and entity ${to}: the search reached every entity one of them connects to, and none stands at any length (it read ${counted(read, "edge row", "edge rows")}).`;
     if (outcome === "none") return `No path of ${within} between entity ${from} and entity ${to}: none stands within ${counted(maxHops, "hop", "hops")} (the search read ${counted(read, "edge row", "edge rows")}).${maxHops < 4 ? ` max_hops up to 4 looks further.` : ""}`;
-    if (outcome === "bound") return `No path of ${within} found between entity ${from} and entity ${to} before the search reached its bound (${counted(read, "edge row", "edge rows")} read): an entity at either end or on the way relates to very many others, so a path may still exist. A smaller max_hops finds no shorter one; to go on, ask for a path from one of an end's neighbours (the entity tool lists them).`;
-    if (outcome === "changed") return `The entity graph changed while the search ran, twice: ask again.`;
+    if (outcome === "bound") return `No path of ${within} found between entity ${from} and entity ${to} before the search reached its bound (${counted(read, "edge row", "edge rows")} read, its next step past the budget): an entity at either end or on the way relates to very many others, so a path may still exist. A smaller max_hops finds no shorter one; to go on, ask for a path from one of an end's neighbours (the entity tool lists them).`;
+    if (outcome === "changed") return `The entity graph changed while the search ran, twice: ask again (the two searches read ${counted(read, "edge row", "edge rows")}).`;
     if (entities.length === 1) return `Entity ${entityName(entities[0].name)} — ${entities[0].type} (ID ${entities[0].id}) is both ends: a path of no hops.`;
     // Each name as recorded, said before the names, as the listing says it (PR 2's review pass 3).
     const rows = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type} (ID ${e.id})${i < links.length ? `\n   ${linkSaid(links[i])}` : ""}`);

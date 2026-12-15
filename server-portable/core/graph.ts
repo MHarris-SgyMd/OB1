@@ -160,13 +160,14 @@ export async function entityCounts(ctx: Ctx, _principal: Principal, { type, role
 
 /**
  * The `entity_path` read (SMD-2993 PR 3): the two entities asked and the hop cap; `found` with the path's entities in order
- * and a link a hop (`hops` their count), `none` when no path of `maxHops` or fewer stands, `bound` when the search read
- * its budget of edge rows first (a path may still exist), `changed` when the graph moved under it twice; and how many edge
- * rows it read.
+ * and a link a hop (`hops` their count), `none` when no path of `maxHops` or fewer stands (`capReached` true when the cap
+ * ended the search, false when an end's entities ran out, so none stands at any length; null for another outcome),
+ * `bound` when the search's next step would read past its budget of edge rows (a path may still exist), `changed` when
+ * the graph moved under it twice; and how many edge rows it read, both attempts' when it searched again.
  */
 export type EntityPathResult = {
   from: string; to: string; maxHops: number; outcome: "found" | "none" | "bound" | "changed"; hops: number | null;
-  entities: EntityRecord[]; links: EntityPathLink[]; read: number;
+  capReached: boolean | null; entities: EntityRecord[]; links: EntityPathLink[]; read: number;
 };
 
 export async function entityPath(ctx: Ctx, _principal: Principal, { from, to, max_hops }: Input<"entity_path">): Promise<Outcome<EntityPathResult>> {
@@ -180,6 +181,6 @@ export async function entityPath(ctx: Ctx, _principal: Principal, { from, to, ma
   if (path.missing.length) return refuse({ code: "ENTITY_NOT_FOUND", retryable: false, id: path.missing[0].toLowerCase() });
   return ok({
     from: a, to: b, maxHops: max_hops, outcome: path.outcome, hops: path.outcome === "found" ? path.links.length : null,
-    entities: path.entities, links: path.links, read: path.read,
+    capReached: path.outcome === "none" ? path.capReached : null, entities: path.entities, links: path.links, read: path.read,
   });
 }
