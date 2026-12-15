@@ -775,7 +775,7 @@ const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/165_partly_settle
  * hand apply ahead of 166's helpers. The file by the name the tree gives it: test-preflight reads the name from the
  * tree, so a renumber fails its row until this follows.
  */
-const PART_DECISIONS_FILE = "167_part_decisions.sql";
+const PART_DECISIONS_FILE = "171_part_decisions.sql";
 const THEN_PART_DECISIONS = ` Then apply db/migrations/${PART_DECISIONS_FILE}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
 /** 067's by-hand remedy, by what the schema holds: the parts' table (151), 164's read of the parts standing on a thought, and the part decisions' form of the decision. */
 const apply067 = (hasParts: boolean, hasPartsOn: boolean, hasPartDecisions: boolean): string =>

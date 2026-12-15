@@ -8538,22 +8538,22 @@ console.log("\n[20da] Migration 165: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20db] Migration 167: onto a populated brain at the file before it — refused by name without 166's helpers, 151's table or a column of it, nothing made; then applied: every part as it was and none holding an accept's record, the six-argument decision gone and the seven-argument one holding its grants, on Postgres; a decision with no actor refused where the file before made one; a part decided before the file, its time in microseconds, decided by the reader of that decision as the client holds it; a decision that waits behind two others, which leave the status it read, a stale read once they commit; a re-apply is a no-op (SMD-4446 PR 3b-1)");
+console.log("\n[20dc] Migration 171: onto a populated brain at the file before it — refused by name without 166's helpers, 151's table or a column of it, nothing made; then applied: every part as it was and none holding an accept's record, the six-argument decision gone and the seven-argument one holding its grants, on Postgres; a decision with no actor refused where the file before made one; a part decided before the file, its time in microseconds, decided by the reader of that decision as the client holds it; a decision that waits behind two others, which leave the status it read, a stale read once they commit; a re-apply is a no-op (SMD-4446 PR 3b-1)");
 {
-  const the167 = MIGRATIONS.find((f) => /^\d{3}_part_decisions\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  const NUM = the167.slice(0, 3);
+  const the171 = MIGRATIONS.find((f) => /^\d{3}_part_decisions\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the171.slice(0, 3);
   await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the167 });
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the171 });
   const sql = new SQL({ url: URL_, max: 1 });
   const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
   const fp = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
   const KEY = "consolidate:stub+writer@p4d6";
-  const O = await thought("upgrade 167: the count stands at 40; the review is open; the rota is Ana's; the gate opens at nine; the door is red");
-  const N = await thought("upgrade 167: the count is 52 now; the review closed; the rota went to Cy; the gate opens at ten now; the door is blue");
+  const O = await thought("upgrade 171: the count stands at 40; the review is open; the rota is Ana's; the gate opens at nine; the door is red");
+  const N = await thought("upgrade 171: the count is 52 now; the review closed; the rota went to Cy; the gate opens at ten now; the door is blue");
   const part = async (statement: string, shown: string) =>
     String(((await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fp(O)}, ${await fp(N)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
   const OLD = "review_settled_part(uuid, text, text, jsonb, boolean, text)", SIG = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";
-  const WHO = `{"name": "upgrade-167-op"}`;
+  const WHO = `{"name": "upgrade-171-op"}`;
   type Decided = { ok: boolean; error?: string; status?: string; was?: string; was_at?: string | null; reviewed_at?: string | null; forced?: boolean };
 
   // A brain at the file before it: a part accepted with no actor, as that file's decision allowed; one accepted and
@@ -8569,14 +8569,14 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   await sql`SELECT review_settled_part(${raced}::uuid, 'accept', 'right', (${WHO}::text)::jsonb)`;
   // A time with microseconds, which the file before wrote (now()) and a client's Date does not hold.
   await sql`UPDATE settled_parts SET reviewed_at = date_trunc('milliseconds', reviewed_at) + interval '456 microseconds' WHERE id IN (${accepted}::uuid, ${raced}::uuid)`;
-  const DECIDER = "ob1_upgrade_167_decider", OTHER = "ob1_upgrade_167_other";
+  const DECIDER = "ob1_upgrade_171_decider", OTHER = "ob1_upgrade_171_other";
   await sql.unsafe(`DROP ROLE IF EXISTS ${DECIDER}; DROP ROLE IF EXISTS ${OTHER}; CREATE ROLE ${DECIDER} NOLOGIN; CREATE ROLE ${OTHER} NOLOGIN; REVOKE ALL ON FUNCTION ${OLD} FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${OLD} TO ${DECIDER}`);
   const parts = async () => JSON.stringify(await sql`SELECT id::text AS id, status, statement, shown_by, older_fingerprint, newer_fingerprint, judged_at::text AS judged_at, reviewed_at::text AS reviewed_at, reviewed_by, review_note FROM settled_parts ORDER BY id`);
   const forms = async () => (await sql`SELECT pg_get_function_identity_arguments(oid) AS a FROM pg_proc WHERE proname = 'review_settled_part' ORDER BY 1`).map((r: { a: string }) => r.a.split(", ").length).join();
   const columns = async () => Number((await sql`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = current_schema() AND table_name IN ('settled_parts', 'settled_parts_away') AND column_name LIKE 'accepted\_%'`)[0].n);
   const checks = async () => Number((await sql`SELECT count(*)::int AS n FROM pg_constraint WHERE conname = 'settled_parts_accept_record'`)[0].n)
     + 10 * Number((await sql`SELECT count(*)::int AS n FROM pg_trigger WHERE tgname = 'settled_parts_clear_accept_record'`)[0].n);  // 11: the CHECK and the trigger
-  const apply167 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the167 }).then(() => "applied", (e: Error) => e.message);
+  const apply171 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the171 }).then(() => "applied", (e: Error) => e.message);
   const partsBefore = await parts();
   assert(unnamedSaid.ok === true && unnamedSaid.status === "accepted" && (await forms()) === "6" && (await columns()) === 0,
     `at the file before it the decision is the six-argument one, an accept with no actor is made, and no part holds an accept's record (${JSON.stringify(unnamedSaid)}; ${await forms()} arguments; ${await columns()} columns)`);
@@ -8587,7 +8587,7 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   const unrefused: string[] = [];
   const tryWithout = async (away: string, back: string, lacks: string) => {
     await sql.unsafe(away);
-    const got = await apply167();
+    const got = await apply171();
     await sql.unsafe(back).catch((e: Error) => unrefused.push(`${lacks} could not be put back: ${e.message.slice(0, 60)}`));
     if (got !== `${NEEDS}${lacks}` || (await columns()) !== 0 || (await checks()) !== 0 || (await forms()) !== "6") unrefused.push(`${lacks}: ${got.slice(0, 90)}`);
   };
@@ -8599,7 +8599,7 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   assert(unrefused.length === 0 && (await parts()) === partsBefore && (await can(DECIDER, OLD)) && !(await can(OTHER, OLD)),
     `without either of 166's helpers, 151's table or a column the decision reads, the file is refused and names what is missing; no column and no CHECK made, the six-argument decision standing with its grants, every part as it was (${unrefused.join(" | ") || "4 tried"})`);
 
-  const applied = await apply167();
+  const applied = await apply171();
   const record = await sql`SELECT count(*)::int AS n, count(*) FILTER (WHERE accepted_forced IS NULL AND accepted_older_fingerprint IS NULL AND accepted_newer_fingerprint IS NULL)::int AS none, count(*) FILTER (WHERE status = 'accepted')::int AS accepted FROM settled_parts`;
   const formRow = await sql`SELECT migration, arg_types FROM ob1_function_forms WHERE function_name = 'review_settled_part'`;
   assert(applied === "applied" && (await parts()) === partsBefore && (await columns()) === 3 && (await checks()) === 11 && Number(record[0].n) === 5 && Number(record[0].none) === 5 && Number(record[0].accepted) === 3,
@@ -8617,10 +8617,10 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   // Review pass 2: the name rule on Postgres, whose pattern engine reads white space by the database's ctype and
   // takes the class's eight-digit escapes: a name of one character the listing reads as nothing is no actor, U+1680
   // and the supplementary planes' among them, and the character after is a name (the id of no part: NOT_FOUND).
-  const nameSaid = async (cp: number) => String(((await sql`SELECT review_settled_part('00000000-0000-4000-8000-0000000020db'::uuid, 'reject', 'a note', (${JSON.stringify({ name: String.fromCodePoint(cp) })}::text)::jsonb) AS r`)[0].r as Decided).error);
+  const nameSaid = async (cp: number) => String(((await sql`SELECT review_settled_part('00000000-0000-4000-8000-0000000020dc'::uuid, 'reject', 'a note', (${JSON.stringify({ name: String.fromCodePoint(cp) })}::text)::jsonb) AS r`)[0].r as Decided).error);
   const unseenNames = [0x9, 0xa0, 0x200b, 0x600, 0x1680, 0xe000, 0xfff9, 0x110bd, 0x1d173, 0xe0061, 0xf0000, 0x10fffd], seenNames = [0x606, 0x1681, 0xf900, 0xfffc, 0x110be, 0xe0100];
   const unseenSaid: string[] = [], seenSaid: string[] = [];
-  // Review pass 3: and the class's whole extent on this engine, as test-schema [152] asks it of PGlite's.
+  // Review pass 3: and the class's whole extent on this engine, as test-schema [153] asks it of PGlite's.
   const NAME_RUNS = "1-20 7f-a0 ad 600-605 61c 6dd 70f 890-891 8e2 1680 180e 2000-200f 2028-202f 205f-206f 3000 e000-f8ff feff fff9-fffb 110bd 110cd 13430-1343f 1bca0-1bca3 1d173-1d17a e0001 e0020-e007f f0000-ffffd 100000-10fffd";
   const nameClass = /regexp_replace\(p_actor->>'name', '(\[[^']+\])', '', 'g'\)/.exec(String((await sql`SELECT prosrc FROM pg_proc WHERE proname = 'review_settled_part' AND pronargs = 7`)[0].prosrc))?.[1] ?? "";
   const pgRuns = (await sql`WITH hit AS (SELECT cp FROM generate_series(1, 1114111) cp WHERE cp NOT BETWEEN 55296 AND 57343 AND regexp_replace(chr(cp), ${nameClass}, '', 'g') = ''),
@@ -8666,8 +8666,8 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   let noActorWaited = "not asked", noActorCall: Promise<Decided> = Promise.resolve({ ok: true });
   try {
     await other.begin(async (held) => {
-      between.push((await held`SELECT review_settled_part(${raced}::uuid, 'reject', 'the second, first', '{"name": "upgrade-167-second"}'::jsonb, false, 'accepted', ${read}::timestamptz) AS r`)[0].r as Decided);
-      between.push((await held`SELECT review_settled_part(${raced}::uuid, 'accept', 'the second, again', '{"name": "upgrade-167-second"}'::jsonb, false, 'rejected', ${String(between[0].reviewed_at)}::timestamptz) AS r`)[0].r as Decided);
+      between.push((await held`SELECT review_settled_part(${raced}::uuid, 'reject', 'the second, first', '{"name": "upgrade-171-second"}'::jsonb, false, 'accepted', ${read}::timestamptz) AS r`)[0].r as Decided);
+      between.push((await held`SELECT review_settled_part(${raced}::uuid, 'accept', 'the second, again', '{"name": "upgrade-171-second"}'::jsonb, false, 'rejected', ${String(between[0].reviewed_at)}::timestamptz) AS r`)[0].r as Decided);
       // Review pass 1: a decision with no actor is refused before anything is locked. Sent now, while this
       // transaction holds the lock every decision waits on, it answers without waiting. (The row for it asked a part
       // that is not there, which no lock keeps a caller from: with the check moved after the lock every row passed.)
@@ -8687,7 +8687,7 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
     `on Postgres, a decision with no actor answers ACTOR_REQUIRED while another session holds the lock a decision waits on: it is refused before anything is locked (${noActorWaited}; ${noActorSaid.error ?? "made"})`);
   assert(between.length === 2 && between.every((b) => b.ok === true) && new Date(String(between[1].reviewed_at)).getTime() > new Date(String(between[0].reviewed_at)).getTime() && waitedOn !== "answered without waiting" && waitedOn !== "never seen waiting"
          && lateSaid.ok === false && lateSaid.error === "STALE_READ" && lateSaid.status === "accepted" && new Date(String(lateSaid.reviewed_at)).getTime() === racedRow.reviewed_at.getTime() && racedRow.reviewed_at.toISOString() !== read
-         && racedRow.status === "accepted" && racedRow.reviewed_by === "upgrade-167-second" && racedRow.review_note === "the second, again",
+         && racedRow.status === "accepted" && racedRow.reviewed_by === "upgrade-171-second" && racedRow.review_note === "the second, again",
     `on Postgres, a reject by the reader of an accept waits on the lock behind another session's reject and accept of that part, each at its own time; once they commit it is STALE_READ, told the row's status, the one it read, and the row's time, which is not; the row is as the other session left it (waited on ${waitedOn}; ${lateSaid.error ?? "made"} ${lateSaid.status}; ${racedRow.reviewed_by}: ${racedRow.review_note})`);
 
   // Review pass 1: a part whose last decision is ahead of the clock, at a time with microseconds, is decided one
@@ -8702,7 +8702,7 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
   // A re-apply is a no-op: the parts and what each accept recorded, the one form and its grants.
   const whole = async () => `${await parts()} ${JSON.stringify(await sql`SELECT id::text AS id, accepted_forced, accepted_older_fingerprint, accepted_newer_fingerprint FROM settled_parts ORDER BY id`)}`;
   const wholeBefore = await whole();
-  const again = await apply167();
+  const again = await apply171();
   assert(again === "applied" && (await whole()) === wholeBefore && (await forms()) === "7" && (await checks()) === 11 && (await can(DECIDER, SIG)) && !(await can(OTHER, SIG)),
     `applied again is a no-op: every part and what its accept recorded as they were, one decision of seven arguments, one CHECK and one trigger, the grants kept (${again}; ${await forms()} arguments; ${await can(DECIDER, SIG)}/${await can(OTHER, SIG)})`);
 
