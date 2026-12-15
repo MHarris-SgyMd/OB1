@@ -102,11 +102,15 @@ export const SESSION_UNENDED = "unknown";
  *   - `sessionStarted`, whether its worker session started. Only such a round counts toward `limits.reworkRounds`, and
  *     only its `readAt` moves the feedback's window: a round that ended before its session (a conflict at the merge, a
  *     service not answering) counts neither, and its feedback is still unread;
- *   - `pushedHead`, the head the round pushed to the PR, written before the push (as a run's `pushed` is), or null while
- *     it has pushed none. The head the runner last pushed is the latest round's that has one, else the record's `head`;
+ *   - `pushedHead`, the head the round would push to the PR, written before the push, or null while it has none;
+ *   - `pushed`, what came of that push: `yes`, GitHub took it; `no`, it didn't land (GitHub refused it, or it never ran,
+ *     `main`'s branch moved since); `maybe`, it ran and threw or failed in a way that leaves it unknown, until a read of
+ *     the PR's head settles it. Absent while the round hasn't pushed. Only a `yes` makes `pushedHead` the head the
+ *     runner last pushed: the latest counted round's, by `n`, whose push is `yes`, else the record's `head`; a later
+ *     `maybe` leaves that unknown (rework-reads.ts `publishedRun`);
  *   - `endedAt` and `ended`, when the round ended and how, in the runner's words; absent while it runs.
  */
-export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; endedAt?: string; ended?: string };
+export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string };
 
 /**
  * A run's facts, the whole of `record.json`. The runner writes it; the agent can't. Every field a later cut needs is

@@ -388,7 +388,7 @@ Records are pruned after 90 days.
 
 ## Responding to review
 
-Decided by the maintainer 2026-12-14 (SMD-5324). Only the selection is built: the rule for which ticket a round would take (SMD-5325 PR 1), and its reads and the dry run's lines (PR 2); and, offline, the round's base and the rounds a published run's record keeps (SMD-5327 PR 1). No tick takes a rework ticket until SMD-5327 builds the round. The cuts are SMD-5325, SMD-5327 and SMD-5328 ("Cuts", item 5).
+Decided by the maintainer 2026-12-14 (SMD-5324). Built so far: the selection (the rule for which ticket a round would take, SMD-5325 PR 1, and its reads and the dry run's lines, PR 2); and, offline, the round's base and the rounds a published run's record keeps (SMD-5327 PR 1). No tick takes a rework ticket until SMD-5327 builds the round. The cuts are SMD-5325, SMD-5327 and SMD-5328 ("Cuts", item 5).
 
 Without this, a draft PR the runner opened can be merged as it is, fixed by a person under the runner's claim, or closed and run again from `main`. A new run redoes the work and never sees the review, since its brief is the ticket's text alone. A rework round takes the PR back instead: the runner works the maintainer's review on the PR's own branch and pushes the result to the same PR.
 

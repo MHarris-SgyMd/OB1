@@ -61,8 +61,10 @@ function lastAddOf(t: Ticket, labelId: string): number | null {
  * relabels the ticket for a person, whether a relabel for a person is still owed in the record (an owed `label` step,
  * step 0 retrying it), and whether its PR is open as GitHub last answered (null when not read). `tokenOdd` when the
  * token's path is there but isn't a file, or can't be looked at (claims.ts `tokenState` `odd`; PR 2 review pass 8).
+ * `pushUnsettled`, the round whose push may have landed or not (record.ts `ReworkRound.pushed` `maybe`), when it is
+ * the latest round's push: its `pushedHead` is then empty, and the ticket held (SMD-5327 PR 1 review pass 1).
  */
-export type PublishedRun = { run: string; pr: number; branch: string; pushedHead: string; claimId: string; tokenKept: boolean; tokenOdd?: true; rounds: number; lastReadAt: string | null; ciFailed: boolean; relabelOwed: boolean; prOpen: boolean | null };
+export type PublishedRun = { run: string; pr: number; branch: string; pushedHead: string; claimId: string; tokenKept: boolean; tokenOdd?: true; pushUnsettled?: number; rounds: number; lastReadAt: string | null; ciFailed: boolean; relabelOwed: boolean; prOpen: boolean | null };
 
 /** One piece of feedback on a PR: a PR comment, a review's body, or a review's comment on a line. */
 export type FeedbackItem = {
@@ -257,7 +259,8 @@ export function reworkFirstReasons(t: Ticket, runs: PublishedRun[] | { unreadabl
   const reasons: string[] = [];
   if (!run.tokenKept) reasons.push(run.tokenOdd ? `its published run's (${run.run}) claim's token can't be read: its path is there but isn't a file` : `its published run (${run.run}) no longer keeps its claim's token`);
   // A record with no head can't tell the runner's push from anyone's (PR 2 review pass 7).
-  if (run.pushedHead === "") reasons.push(`its published run's record (${run.run}) names no pushed head, so whose push its PR's head is can't be told`);
+  if (run.pushUnsettled !== undefined) reasons.push(`its published run's round ${run.pushUnsettled} may or may not have pushed, so whose push its PR's head is can't be told until a read of GitHub settles it`);
+  else if (run.pushedHead === "") reasons.push(`its published run's record (${run.run}) names no pushed head, so whose push its PR's head is can't be told`);
   // Step 0 relabels for a person on a CI failure; while that write is owed the ticket still reads agent-ready, and the
   // relabel could land under a round (review pass 2).
   if (run.relabelOwed) reasons.push(`its published run (${run.run}) still owes a relabel for a person, which step 0 retries: no round until it lands`);
