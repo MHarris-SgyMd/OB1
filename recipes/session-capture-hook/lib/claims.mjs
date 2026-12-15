@@ -42,8 +42,9 @@ import { CONNECTOR_RE } from "./config.mjs";
 // nothing at a turn's end. A stamp is not a renewal, and writes no marker.
 //
 // Each renewal also passes where the session works (SMD-5193, migration 167):
-// the worktree's name, its branch and the session's id, so a reader of the
-// claim needn't parse its label. The brain keeps the latest place it is told.
+// the worktree's name, the session's id, and its branch once renewClaims
+// reads it as the claim's own, so a reader of the claim needn't parse its
+// label. The brain keeps the latest place it is told.
 
 export const CLAIMS_DIRNAME = ".work-claims";
 const CLAIM_TOKEN_RE = /^wc_[0-9a-f]{64}$/i;
@@ -129,7 +130,8 @@ export function worktreeRoot(dir) {
 // ── The claim's place (SMD-5193, migration 167) ──────────────────────────────
 //
 // Each renewal passes where its holder works: the worktree's directory name, its
-// git branch, and the session's id where the hook was given one. The brain keeps
+// git branch (only once renewClaims reads it as the claim's own), and the
+// session's id where the hook was given one. The brain keeps
 // the latest it was told, so a renewal from a worktree keeps a claim's place
 // current. A field past the server's own bound is not sent: one there is not
 // recorded and only adds a line, and one over 4000 characters would refuse the
@@ -363,7 +365,9 @@ const toolRefused = (text) => (SDK_ERROR_RE.test(text) || /^JSON-RPC -3260[12]\b
  * registry away, a key that is not the holder's, a claim this brain does not
  * have. Each with a line for the log: the code first, the token never.
  * `place` (placeOf) goes with the call, and a landed renewal's line says
- * where it was not recorded (SMD-5193).
+ * where it was not recorded (SMD-5193). A renewal that landed but was
+ * answered `claim_changed` is `ended` where the reply's claim reads released,
+ * else `keep` with `due`: not counted as renewed, and tried again in a minute.
  */
 export async function renewClaim(cfg, claim, place = {}) {
   const what = claimLabel(claim);
@@ -386,9 +390,9 @@ export async function renewClaim(cfg, claim, place = {}) {
     const coveredTail = () => ` — but ${coveredSaid.replace(new RegExp(`^CLAIMED_WHILE_LAPSED: Renewed your claim .*?\\(claim ${UUID}\\)\\.\\s*`, "i"), "").replace(/^(It|Whether) /, (w) => w.toLowerCase())} (renewals wait until the .blocked.json beside its token file is deleted)`;
     // The renewal landed, but the claim ended or changed hands before its place was recorded (SMD-5193 PR 2 review
     // passes 1-3): the reply's claim is the claim as it stands now. Released there, it ended, as CLAIM_RELEASED says,
-    // in the hook's words first (the server's begin "Renewed"). Else no renewal is counted: kept with the reply's expiry
-    // (the old one may read as a lapse), tried again in a minute (`due`), and marked first if the renewal revived it
-    // after claims were made on its work, so that warning isn't lost.
+    // in the hook's words first (the server's own begin "Renewed", which would read as good news). Else no renewal is
+    // counted: kept with the reply's expiry (the old one may read as a lapse), tried again in a minute (`due`), and
+    // marked first if the renewal revived it after claims were made on its work, so that warning isn't lost.
     const facts = resultFacts(result);
     // Read off the facts, or the server's words where a harness or proxy dropped them, as the agent's own call is (review pass 5).
     if (facts?.placeUnrecorded === "claim_changed" || CLAIM_CHANGED_RE.test(text)) {
@@ -727,8 +731,8 @@ function noteAgentClaimCall(hook, brains) {
   if (renewed && renewed[2].toLowerCase() === f.claim.id) {
     const until = isTime(renewed[1]) ? renewed[1] : undefined; // a time, or none (review pass 3)
     // Renewed, then the claim ended or changed hands before its place was recorded (claim_changed, read off the facts or
-    // the server's words): no landed renewal recorded, and due at once, so this run's own renewal finds where it stands
-    // and ends the file if it ended (SMD-5193 PR 2 review pass 2).
+    // the server's words): no landed renewal recorded, and due at once with any pending retry (`retryAt`) cleared, so
+    // this run's own renewal finds where it stands and ends the file if it ended (SMD-5193 PR 2 review passes 2 and 8).
     if (resultFacts(answer)?.placeUnrecorded === "claim_changed" || CLAIM_CHANGED_RE.test(text)) {
       const line = `the agent's own ${m[2]} renewed ${claimLabel(f.claim)}, then the brain said it ended or changed hands before its place was recorded (claim_changed); made due, so the hook's renewal finds where it stands`;
       writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: 0, retryAt: undefined, ok: undefined, ...(until ? { expiresAt: until } : {}), last: line });
@@ -741,6 +745,7 @@ function noteAgentClaimCall(hook, brains) {
       }
       return;
     }
+    // A landed renewal ends a pending claim_changed retry (`retryAt`), as the hook's own does (review pass 11).
     writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: Date.now(), ok: Date.now(), retryAt: undefined, expiresAt: until, last: `the agent renewed ${claimLabel(f.claim)}${until ? ` until ${until}` : ""}` });
     // A renewal that revived a lapsed claim after claims were made or renewed on its work meanwhile, or couldn't read them or the lapse (the server says so since SMD-3654): marked as a covered claim is.
     if (REVIVED_COVERED_RE.test(text) && !existsSync(markerPath(f.path, "blocked"))) {
@@ -796,8 +801,10 @@ function noteAgentClaimCall(hook, brains) {
  * stamp is in no outcome: its fate is the log's, and it changes no exit code.
  *
  * Each renewal passes the claim's place (placeOf, SMD-5193): the worktree's
- * name, its branch, and `session`, the harness's session id, where the caller
- * gives one. A detached child is told it as `--session`.
+ * name, `session`, the harness's session id, where the caller gives one, and
+ * the branch only where the worktree holds that one claim and the branch
+ * reads as its own (below). A detached child that renews is told the session
+ * as `--session`.
  */
 export async function renewClaims(cwd, brains, { force = false, now: atOnce = false, detach = false, only, stamp = false, stampOnly, stampBudgetMs = STAMP_BUDGET_MS, session } = {}) {
   const root = worktreeRoot(cwd);
@@ -863,18 +870,18 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
   for (const { brain, f } of stamps) {
     try { await stampOne(brain, f, stampBudgetMs); } catch (e) { useStateRoot(brain.root); log(`claims: stamp dropped: ${claimLabel(f.claim)} — ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}`); }
   }
+  const place = placeOf(root, sessionArg);
   // The branch checked out names a claim's own branch only where the worktree holds that claim alone: in a stack of
   // pull requests it is one claim's, and sending it with the others' renewals would record it on every claim, so a
   // merged piece's claim would point a stale check at the open piece's PR (review pass 4). The worktree and session
   // hold for every claim there.
-  // And only where it names that claim's ticket (review pass 5): a worktree switched to `main`, or to a scratch branch,
-  // would otherwise replace the branch the agent claimed with. A branch that names no ticket is left to the agent's own.
-  const place = placeOf(root, sessionArg);
   // Counted among the claims the hook renews here: a token file held back by its .blocked.json, or for a brain with no
   // claim key, is no second claim in work (review pass 6).
   const held = files.filter((f) => f.claim && !existsSync(markerPath(f.path, "blocked")) && brainForClaim(f.claim, brains).brain);
-  // And only once the branch differs from the one checked out at the claim's first renewal here (`firstBranch`, review
-  // passes 9 and 10): an agent claims a stack's next piece and writes its token before it checks the piece's branch out,
+  // And only where it names that claim's ticket (review pass 5): a worktree switched to `main`, or to a scratch branch,
+  // would otherwise replace the branch the agent claimed with. A branch that names no ticket is left to the agent's own.
+  // And only once the branch differs from the first one read for the claim here (`firstBranch`, review passes 9, 10
+  // and 11): an agent claims a stack's next piece and writes its token before it checks the piece's branch out,
   // perhaps a night before, so the branch checked out then is the merged piece's, which names the same ticket. A branch
   // checked out since is the claim's own; the first one is left to the agent, which passes its own when it claims.
   let sendBranch = false;

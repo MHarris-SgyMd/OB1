@@ -198,7 +198,7 @@ export async function selfCheck(): Promise<number> {
       const past = await bodyOf("b".repeat(CLAIM_BRANCH_MAX + 1));
       const blank = await bodyOf("  ");
       ok(!("branch" in past) && !("branch" in blank) && past.ticket === "SMD-9", "one past the bound, or blank, is left out, and the claim is still made");
-      // Made, then ended or changed hands before its branch was recorded (review pass 1): not a claim to run under.
+      // Made, then released before its branch was recorded (claim_changed, review passes 1 and 2): not a claim to run under.
       const changed = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row({ releasedAt: "t3", state: "released" }), token: "wc_" + "a".repeat(64), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
       ok(changed.kind === "error" && changed.detail.includes("claim_changed") && !changed.detail.includes("wc_"), "a claim answered claim_changed is no claim: an error, the run not started, no token in the detail");
       const notFilled = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_" + "a".repeat(64), placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
@@ -235,6 +235,7 @@ export async function selfCheck(): Promise<number> {
       ok(renewClosed.kind === "ended" && renewClosed.ticketClosed && renewReleased.kind === "ended" && !renewReleased.ticketClosed, "…saying the ticket closed where the reply does, as CLAIM_RELEASED's refusal does (review pass 11)");
       // The bound counted in characters as Postgres counts them: 200 emoji (400 UTF-16 units) fit; 256 don't (review pass 9).
       ok((await bodyOf("🌿".repeat(200))).branch === "🌿".repeat(200) && !("branch" in (await bodyOf("🌿".repeat(256)))), "the branch's bound counts characters, not UTF-16 units");
+      // Back to the check renewal of a live claim_changed claim (changedRoute): refused, and its release refused too.
       const lost = changedRoute({ status: 409, body: { code: "CLAIM_RELEASED", message: "released" } });
       const lostReply = await claimWork(lost.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
       ok(lostReply.kind === "error" && lostReply.detail.includes("claim_changed") && lost.calls.some((c) => c.url.endsWith("/release")) && !lostReply.detail.includes("wc_"),

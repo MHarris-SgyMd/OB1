@@ -85,7 +85,7 @@ export const PUBLISH_BASE = "main";
 
 /**
  * The claim's own facts in what `runTaken` hands `liveRun`: a day's lease, the label naming the runner, its user and the
- * branch, and the branch again as the claim's place (SMD-5193). Apart, so the self-check holds what a run claims with.
+ * branch, and the branch again as the claim's place (SMD-5193). Its own function so the self-check can test what a run claims with (review pass 7).
  */
 export const claimFactsFor = (user: string, branch: string): { leaseSeconds: number; claimLabel: string; claimBranch: string } =>
   ({ leaseSeconds: 86400, claimLabel: `agent-runner@${user} ${branch}`, claimBranch: branch });

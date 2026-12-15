@@ -24,13 +24,13 @@ import { maskTokens, oneLine } from "./text.ts";
 /** The server's bound on a claim's branch (migration 167's ob1_work_claim_place), in characters as Postgres counts them (code points). */
 export const CLAIM_BRANCH_MAX = 255;
 
-/** A branch the claim may carry: not blank, and inside the server's bound counted as it counts (review pass 9: UTF-16 units refused what it takes). */
+/** A branch the claim may carry: not blank, and inside the server's bound counted as it counts (review pass 9: counted in UTF-16 units, a branch it takes was left out). */
 const branchToSend = (b: string | undefined): string | undefined => (b !== undefined && b.trim() !== "" && [...b].length <= CLAIM_BRANCH_MAX ? b : undefined);
 
 /**
- * Whether a claim's answer is a REST core before 2.3.0 refusing `branch` as an unknown key: 400 REFUSED_INPUT whose
- * issues name it in zod's words for a strict object's extra key ("Unrecognized key(s) in object: 'branch'", or
- * zod 4's `Unrecognized key: "branch"`). Any other refusal is the claim's own.
+ * Whether a claim's or a renewal's answer is a REST core before 2.3.0 refusing `branch` as an unknown key: 400
+ * REFUSED_INPUT whose issues name it in zod's words for a strict object's extra key ("Unrecognized key(s) in object:
+ * 'branch'", or zod 4's `Unrecognized key: "branch"`). Any other refusal is the call's own.
  */
 function refusedBranchKey(status: number, body: unknown): boolean {
   if (status !== 400 || !isObject(body) || body.code !== "REFUSED_INPUT" || !Array.isArray(body.issues)) return false;
@@ -252,8 +252,9 @@ export async function renewClaim(fetchImpl: Fetch, base: string, key: string, in
   if (r.status === 200 && isObject(r.body)) {
     const claim = rowOf(r.body.claim);
     if (!claim) return { kind: "error", detail: "renew_claim answered 200 in a shape the runner doesn't know" };
-    // Renewed, then the claim ended before its place was recorded (claim_changed): the reply's claim is the claim as it
-    // stands now, and one that reads released is ended, as CLAIM_RELEASED is (review pass 10: a publish went on under it).
+    // Renewed, then the claim ended or changed hands before its place was recorded (claim_changed): the reply's claim
+    // is the claim as it stands now, and one that reads released is ended, as CLAIM_RELEASED is (review pass 10: a
+    // publish went on under it). One that reads live is taken as renewed: what that leaves open is SMD-5346's.
     if (r.body.placeUnrecorded === "claim_changed" && (typeof claim.releasedAt === "string" || claim.state === "released")) {
       // A ticket the reply says closed is said, as CLAIM_RELEASED's refusal says it: board-sync may have been what released it.
       return { kind: "ended", ticketClosed: closedOf(r.body.ticketClosed) !== null, detail: "renew_claim renewed the claim, then it was released before its place was recorded (claim_changed): stop work on it" };

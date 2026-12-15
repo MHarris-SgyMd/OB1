@@ -712,7 +712,7 @@ export function prsOf(v: unknown, ticketKeys: ReadonlySet<string>): Pr[] | null 
 /** The report's tally of claims naming no worktree, recorded or in the label, and of those that recorded theirs (SMD-5193). */
 export const noWorktreeTally = (claims: Claim[]): { none: number; of: number; recorded: number } =>
   ({ none: claims.filter((c) => c.worktree === null).length, of: claims.length, recorded: claims.filter((c) => c.recorded).length });
-/** A claim's worktree is the one it recorded (SMD-5193), read as a working directory is (a name, or the last part of a path), else its label's. */
+/** A claim's worktree is the one it recorded (SMD-5193), read as a working directory is (a name, or the worktree a path names, case folded), else its label's. */
 export const claimOf = (c: ClaimRow): Claim => {
   const recorded = c.worktree ? worktreeOfCwd(c.worktree) : null;
   return {

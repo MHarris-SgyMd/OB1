@@ -4732,7 +4732,7 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   // rpcEnvelopeForMissingTool: answer a tool the key can't call as the real server does, a JSON-RPC -32602 error
   // envelope (review pass 4, run against a stack of this branch), rather than the SDK's isError result.
   let away = false, slowRenewMs = 0, rpcEnvelopeForMissingTool = false;
-  /** A claim's place keys as a brain since migration 167 echoes them, none recorded (SMD-5193): their absence means an older server. */
+  /** A claim's place keys with none recorded, as a brain since migration 167 echoes them (SMD-5193); a server before it echoes none. */
   const NO_PLACE = { worktree: null, branch: null, session: null };
   const listed = new Map(); // ticket → the claims list_claims answers (review pass 5's lapse check)
   const unattributedText = (id, cause, lapsedAt) => `Refused: claim ${id} was made under this key's agent id, which ${cause === "registry_away" ? "the agent registry did not give just now; retry shortly" : "the agent registry cannot give this server until an operator acts (the server's log says why)"}. The token given is this claim's: keep it.${!lapsedAt ? ""
@@ -4799,7 +4799,7 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
     if (c.state === "place-changed-noexpiry") return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 (claim ${args.id}). ${changedWords}` }], structuredContent: { claim: { id: args.id, issue: "SMD-9001", piece: null, ...c.place }, placeUnrecorded: "claim_changed" } } }));
     // not_filled naming every field the call sent: none recorded.
     if (c.state === "place-all-past") return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}).` }], structuredContent: { claim: claimSc, placeUnrecorded: "not_filled", placeFields: Object.fromEntries(["worktree", "branch", "session"].filter((k) => k in args).map((k) => [k, "past_bound"])) } } }));
-    // …and the renewal revived it after another claim was made on its work meanwhile: the lapse facts beside claim_changed.
+    // claim_changed beside a revival after another claim was made on its work meanwhile: the lapse facts beside it.
     if (c.state === "place-changed-revived") {
       const was = new Date(Date.now() - 600_000).toISOString();
       return Response.json(envelope({ result: { content: [{ type: "text", text: `Renewed your claim on SMD-9001 until ${expiresAt} (claim ${args.id}). It had lapsed at ${was}, and since then another claim was made or renewed on its work: SMD-9001 by codex, claimed at ${was} (released, claim ${uuid(8996)}). Another agent may have built part of the work: stop, and tell the user before carrying on. Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }],
@@ -4945,8 +4945,9 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
     "the bounds count characters as Postgres does: 200 emoji (400 UTF-16 units) are sent, 201 are not (review pass 9)");
   assert(["a b", "../x", "a/b", tok(9), "", undefined, 7].every((s) => !("session" in placeOf(WTB, s))), "a session id with white space or a path, a claim token, or no text is not sent");
   // Through the hook: a worktree whose branch can be read passes it.
-  // The hook sends a branch checked out since the first it read for the claim (review passes 10 and 11): `main` first
-  // here, as a worktree made from it reads before its branch is created.
+  // The hook sends a branch checked out since the first it read for the claim (review passes 10 and 11), once read at
+  // two renewals in a row (review pass 12): `main` first here, as a worktree made from it reads before its branch is
+  // created.
   writeFileSync(join(WT, ".git"), `gitdir: ${GITDIR}\n`);
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/main\n");
   age(1, 61);
@@ -4996,7 +4997,8 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(!("branch" in renews().at(-1).args) && renews().at(-1).args.worktree === "wt", "a worktree switched to main sends no branch with its one claim's renewal");
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-place\n");
   // A stack's next piece: its token is written before its branch is checked out, so its first renewal here sends no
-  // branch (the merged piece's names the same ticket); from the next, the branch is its own (review pass 9).
+  // branch (the merged piece's names the same ticket); its own, once checked out, is sent when read at two renewals in a
+  // row (review passes 9 and 12).
   rmSync(join(CLAIMS, `${C(1)}.json`));
   putClaim(151, { piece: "PR 2" });
   await claimsHook();
@@ -5009,7 +5011,8 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   assert(firstPiece?.args.id === C(151) && !("branch" in firstPiece.args) && firstPiece.args.worktree === "wt" && renews().at(-1)?.args.branch === "me/smd-9001-pr2",
     "a claim's first renewal here sends no branch, as the merged piece's may still be checked out; the next sends its own");
   // …however long the wait before the checkout: a renewal an hour on, still on the branch checked out at the first,
-  // sends none; one after the checkout sends the claim's own (review pass 10: "second renewal" sent the merged one).
+  // sends none; the claim's own is sent once read at two renewals after the checkout (review pass 10: "second renewal"
+  // sent the merged one; pass 12: two in a row).
   rmSync(join(CLAIMS, `${C(151)}.json`));
   putClaim(152, { piece: "PR 3" });
   await claimsHook();
@@ -5077,8 +5080,9 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook();
   assert(new RegExp(`claims: renewed SMD-9001 \\(claim ${C(133)}\\) until \\S+ \\(its place not recorded: before_167\\)$`, "m").test(logText()),
     "a database without migration 167 (before_167) says none of the place was recorded, not \"not all\" (review pass 1)");
-  // The renewal landed, then the claim ended before its place was recorded (claim_changed): no renewal counted, due
-  // again at once, no prompt stamps it, and the next run's renewal meets the end and ends the file (review pass 1).
+  // The renewal landed, then the brain said the claim ended or changed hands before its place was recorded
+  // (claim_changed), the claim still live: kept, no renewal counted, tried again in a minute, no prompt stamps it; once
+  // released, the next renewal meets the end and ends the file (review passes 1 to 3).
   clearClaims();
   // A landed renewal first, so the record holds one the claim_changed reply must take away.
   const pChanged = putClaim(134);
@@ -5117,7 +5121,7 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   writeFileSync(join(STATE, "claims", `${C(146)}.json`), JSON.stringify({ ...stateOf(146), retryAt: Date.now() + 40_000 }));
   await claimsHook({ tool_name: "mcp__open-brain__renew_claim", tool_input: { id: C(146), token: tok(146) }, tool_response: [{ type: "text", text: `Renewed your claim on SMD-9001 until 2099-01-01T00:00:00.000Z (claim ${C(146)}).` }] });
   assert(stateOf(146)?.retryAt === undefined, "the agent's own renewal that lands clears a retry of the hook's still to come");
-  // Two runs at once once the retry comes due renew the claim once: the stamp before the call takes the retry time
+  // Two runs together, when the retry comes due, renew the claim once: the stamp before the call takes the retry time
   // with it (review pass 8: a past retry time left beside the stamp made the second run renew too).
   clearClaims();
   putClaim(149);

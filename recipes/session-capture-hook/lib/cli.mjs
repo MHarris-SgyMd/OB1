@@ -254,7 +254,7 @@ export async function main(argv) {
     // by hand would say work resumed when no prompt came, so it is refused, and its value, like --claim's, never shown.
     const stampIds = flagAll(args, "--stamp").map((s) => s.toLowerCase());
     if (stampIds.length && (!has(args, "--from-hook") || stampIds.some((id) => !UUID_ONLY_RE.test(id)))) { console.error("session-capture: --stamp is not a by-hand flag — the hook stamps a claim in work when a prompt arrives, and the agent stamps with set_claim_waiting"); return 2; }
-    // --session: the session id a renewal passes as the claim's place (SMD-5193); the hook's child is told it. One not shaped as an id is refused unechoed, as --claim's is.
+    // --session: the session id a renewal passes as the claim's place (SMD-5193); the hook's child is told it. More than one, or one not shaped as an id, is refused unechoed, as --claim's is.
     const sessions = flagAll(args, "--session");
     if (sessions.length > 1 || sessions.some((v) => !sessionIdOk(v))) { console.error("session-capture: --session takes one session id (letters, digits, and . _ : -, at most 100) — the value given is not one, and is not shown"); return 2; }
     let brains;
