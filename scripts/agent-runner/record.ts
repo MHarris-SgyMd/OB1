@@ -74,8 +74,8 @@ export type SessionCost = {
    * The Claude Code version and the model the session's start event named (session.ts `InitSummary`), shown as text and
    * capped (CLAUDE_CODE_CAP), so runs on different versions can be told apart (SMD-5250). Null for a session that never
    * started (no start event). A session whose start event named another version or model than the pinned ones was
-   * ended at once, and its entry keeps what it named. An entry written before, or for a session still running, has no
-   * such field.
+   * ended at once, and its entry keeps what it named. An entry written before, or one whose end the run never recorded
+   * (`SESSION_UNENDED`: still running, or the session's call threw), has no such field.
    */
   claudeCode?: { version: string; model: string } | null;
 };

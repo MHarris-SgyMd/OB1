@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, installCommit, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, installCommit, runnerFor, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -184,6 +184,16 @@ export async function selfCheck(): Promise<number> {
     installCommit(g, "/i");
     return calls.length === 1 && calls[0]!.join(" ") === "-C /i rev-parse --verify --end-of-options HEAD^{commit}";
   }, "it asks git one thing, the commit HEAD names, in the install");
+  await ok(() => {
+    const read: GitRun = () => ({ code: 0, stdout: `${"d".repeat(40)}\n`, stderr: "" });
+    const on = runnerFor(read, "/i", "2.1.329");
+    return on.runner.commit === "d".repeat(40) && on.runner.pinned === "2.1.329" && on.problem === null && on.said === null;
+  }, "runnerFor: what --execute records, the install's commit and the pinned version it is given, and nothing said (SMD-5250)");
+  await ok(() => {
+    const failing: GitRun = () => ({ code: 128, stdout: "", stderr: "fatal: not a git repository" });
+    const on = runnerFor(failing, "/i", "2.1.329");
+    return on.runner.commit === null && on.runner.pinned === "2.1.329" && on.problem?.includes("/i") === true && on.said === `live-run: ${on.problem}: the run's record keeps it as null`;
+  }, "runnerFor with the commit unread: null recorded, the pinned version kept, and the line --execute prints says why and that the run goes on");
 
   console.log("the bare-repo provisioning");
   const tmp = mkdtempSync(join(tmpdir(), "obr-live-run-"));
