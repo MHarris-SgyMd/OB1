@@ -479,10 +479,14 @@ function ownRead(text: string): OwnRead | null {
  *      the quote once that link's tail is taken off. Tried only where rule 1 gives none, rule 1's characters before
  *      it the same way. A start inside a code span that runs past it is read so too, its closing backtick taken off,
  *      which read alone would pair with a later backtick (`` `Omega gamma` ~~beta~~ x9, `Omega` ``, "gamma x9,
- *      omega"); and so is every span a place starts inside, a code span inside a link's text with the link.
- * Then emphasis marks at either edge are taken in, OWN_EMPHASIS deep, where the fold dropped them and the run still
- * reads as the quote, and a run that ends on a link's text takes the link's tail. A mark the fold kept (the underscore
- * of `x_max`, a word's own character) is never taken in.
+ *      omega"); and so is every span a place starts inside, a code span inside a link's text with the link. A place
+ *      at a link text's first word behind more than OWN_MARKUP_EDGE marks is read so too, rule 1 not reaching the
+ *      bracket: `[****Cutover****](…) is planned` gives `***Cutover****](…) is planned`.
+ * An image's run takes its `!` with its bracket. Then emphasis marks at either edge are taken in, OWN_EMPHASIS deep
+ * from the run's edges as they stand, where the fold dropped them, no backslash escapes them and the run still reads
+ * as the quote; a run that ends on a link's text takes the link's tail, and then the marks that close around the link
+ * (`**see [the form](…)**`). A mark the fold kept (the underscore of `x_max`, a word's own character) is never taken
+ * in. Every widening is taken only while the run stays within OWN_MAX.
  *
  * Of the places read (OWN_READS), the shortest run is the answer, the earliest of the shortest. Null when the check
  * would not find the quote (shorter than three characters, or no place), when no place read gives a run by these
@@ -509,8 +513,6 @@ export function ownWords(quote: string, content: string): string | null {
   if (!read) return null;
   const { folded, kept } = read;
   const from = folded.from as number[], to = folded.to as number[];
-  const lead = q.indexOf(words[0]), last = words[words.length - 1];
-  const tail = q.length - q.lastIndexOf(last) - last.length;
   /** A character of markup the fold dropped: nothing of the folded text came from it, and it is not white space. */
   const dropped = (x: number) => x >= 0 && x < text.length && kept[x] === 0 && !/\s/.test(text[x]);
   /** A character rule 1 may take in at a run's start: dropped markup, or a mark forQuote takes off a quote's start (`.env`'s dot, an opening quote mark). */
@@ -552,24 +554,40 @@ export function ownWords(quote: string, content: string): string | null {
       if (!fit) continue;
       [a, b] = fit;
     }
+    // An image's run takes its `!` with its bracket: rule 1 takes the fewest characters, and `[` alone reads.
+    const opened = folded.spans.find((l) => l.open < a && a < l.textStart);
+    if (opened && reads(opened.open, b)) a = opened.open;
     // A run the store would refuse is no run (OWN_MAX); the widenings below are taken only while it stays within it.
     if (b - a > OWN_MAX) continue;
-    // Emphasis marks at either edge, where the fold dropped them, while the run still reads as the quote: all of them
-    // at once where that reads (one fold for `***a b***`, where one at a time cost six), else one at a time.
-    const markLeft = (x: number) => x > 0 && a0 - x < OWN_EMPHASIS + lead && EMPHASIS.test(text[x - 1]) && dropped(x - 1);
-    const markRight = (y: number) => y < text.length && y - b0 < OWN_EMPHASIS + tail && EMPHASIS.test(text[y]) && dropped(y);
-    let wideA = a, wideB = b;
-    while (markLeft(wideA)) wideA--;
-    while (markRight(wideB)) wideB++;
-    if ((wideA < a || wideB > b) && wideB - wideA <= OWN_MAX && reads(wideA, wideB)) [a, b] = [wideA, wideB];
-    else {
-      while (markLeft(a) && b - a < OWN_MAX && reads(a - 1, b)) a--;
-      while (markRight(b) && b - a < OWN_MAX && reads(a, b + 1)) b++;
-    }
+    // Emphasis marks at either edge, where the fold dropped them and no backslash escapes them, OWN_EMPHASIS deep from
+    // the run's edges as they stand, while the run still reads as the quote: all of them at once where that reads (one
+    // fold for `***a b***`, where one at a time cost six), else one at a time.
+    const mark = (x: number) => EMPHASIS.test(text[x] ?? "") && dropped(x) && text[x - 1] !== "\\";
+    const widen = (from: number, to: number) => {
+      const markLeft = (x: number) => x > 0 && from - x < OWN_EMPHASIS && mark(x - 1);
+      const markRight = (y: number) => y - to < OWN_EMPHASIS && mark(y);
+      let wideA = from, wideB = to;
+      while (markLeft(wideA)) wideA--;
+      while (markRight(wideB)) wideB++;
+      if (wideA === from && wideB === to) return [from, to];
+      if (wideB - wideA <= OWN_MAX && reads(wideA, wideB)) return [wideA, wideB];
+      let x = from, y = to;
+      while (markLeft(x) && y - x < OWN_MAX && reads(x - 1, y)) x--;
+      while (markRight(y) && y - x < OWN_MAX && reads(x, y + 1)) y++;
+      return [x, y];
+    };
+    [a, b] = widen(a, b);
     // A run that ends on a link's text takes the link's tail with it, so its bracket is not left open, where the
-    // run with it stays within OWN_MAX; past that, the run ends at the link's text.
+    // run with it stays within OWN_MAX (past that, the run ends at the link's text); and then the marks that close
+    // around the link, as those that open before it were taken (`**see [the form](…)**`).
     const link = linkEndingAt(b);
-    if (link && link.tailEnd - a <= OWN_MAX && reads(a, link.tailEnd)) b = link.tailEnd;
+    if (link && link.tailEnd - a <= OWN_MAX && reads(a, link.tailEnd)) {
+      b = link.tailEnd;
+      let y = b;
+      while (y - link.tailEnd < OWN_EMPHASIS && mark(y)) y++;
+      if (y > b && y - a <= OWN_MAX && reads(a, y)) b = y;
+      else while (b - link.tailEnd < OWN_EMPHASIS && mark(b) && b - a < OWN_MAX && reads(a, b + 1)) b++;
+    }
     const run = text.slice(a, b);
     if (found === null || run.length < found.length) found = run;
   }

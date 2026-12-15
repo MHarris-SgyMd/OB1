@@ -2421,6 +2421,15 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // starts inside the link's text (rule 2, below), its marks taken in three deep.
   assert(ownWords("a b c", `[***a b](${UL}) c.`) === `[***a b](${UL}) c` && ownWords("a b c", `[****a b](${UL}) c.`) === `***a b](${UL}) c`,
     "…rule 1's characters beside a place, four at most: three marks and the bracket take the whole link, four do not");
+  // Review pass 2 of SMD-4529, each the same on main: an image's run takes its `!` (rule 1's fewest characters took
+  // the bracket alone, and the row showed a link); emphasis marks are counted three deep from the run's edges as rule
+  // 1 left them (they were counted from the place's start, so the bracket used up the depth and one of `**` was left
+  // outside, and a quote's own bracket added a fourth); the marks that close around a link are taken after its tail
+  // (the closing `**` was left out); and an escaped mark is no emphasis (the run began on `*` without its backslash).
+  assert(ownWords("beta gamma", `alpha ![beta](${UL}) gamma`) === `![beta](${UL}) gamma` && ownWords("Cutover is planned", `**[*Cutover*](${UL})** is planned`) === `**[*Cutover*](${UL})** is planned`
+      && ownWords("(foo bar)", "x ****(foo bar)**** y") === "***(foo bar)***" && ownWords("see the form", `x **see [the form](${UL})** y`) === `**see [the form](${UL})**`
+      && ownWords("the gate is shut", "see \\*the gate is shut\\* now") === "the gate is shut",
+    "…an image taken with its `!`, emphasis marks three deep from the run's edges, the marks that close around a link taken after its tail, and an escaped mark left out");
   // Rule 2, the maintainer's (2026-12-15): a quote that starts inside a link's text and runs past the link is the text
   // as it stands, the link's tail inside it, a run that reads as the quote once that tail is taken off. Tried only
   // where rule 1 gives none: a start that only markup or a mark forQuote takes off stands before is rule 1's, the

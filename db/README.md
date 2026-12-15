@@ -5338,10 +5338,14 @@ tier gives each pair's verdict, not the judge:
         code span that runs past it is read the same way, its closing
         backtick taken off, and a start inside both, a code span in a
         link's text, with both taken off.
-      - Then emphasis marks the fold dropped are taken in at either edge,
-        three deep, and a run that ends on a link's text takes the link's
-        target. A mark the fold kept (the underscore of `x_max`) is never
-        taken in.
+      - Then an image's run takes its `!` with its bracket, and emphasis
+        marks the fold dropped are taken in at either edge, three deep from
+        the run's edges, an escaped one (`\*`) not; a run that ends on a
+        link's text takes the link's target, and then the marks that close
+        around the link (`**see [the form](…)**`). A mark the fold kept
+        (the underscore of `x_max`) is never taken in. A place at a link
+        text's first word behind more than four marks is read as a start
+        inside the link's text: rule 1 does not reach the bracket.
       - Of the places, the shortest run is the answer, the earliest of the
         shortest. The places are read in order until 256 folds of a run are
         spent (`OWN_READS`): a text made to cost every place long folds took
