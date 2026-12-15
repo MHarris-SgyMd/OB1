@@ -749,6 +749,11 @@ export async function selfCheck(): Promise<number> {
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-colourhost" })); return hostCheck(r)?.pass === false && /, s\.cast \(<host>\)$/.test(named(r)); }, "a coloured prompt holding the host name in an added line fails the host-path check");
       branchOf("agent/smd-9-colouronly", { "c.cast": `[0.1, "o", "${esc}[1mExample-MacBook-Pros"]\n` }, "[core] a longer word (SMD-9)");
       await ok(() => hostCheck(gate(input({ branch: "agent/smd-9-colouronly" })))?.pass === true, "after a colour code, a longer word holding the name still passes");
+      // Review pass 4: a file padding a long run of white space after the computer name's first word met the regex
+      // engine's backtracking limit, so no name in the commit was found and the gate passed.
+      // The name is in a file git lists after the padding, so the commit's lines read whole meet the run first.
+      branchOf("agent/smd-9-padhost", { "pad.txt": `Example’s${"\n".repeat(921_600)}`, "z-notes.md": "uname: Example-MacBook-Pro\n" }, "[core] padding (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-padhost" })); return hostCheck(r)?.pass === false && /, z-notes\.md \(<host>\)/.test(named(r)); }, "a long run of white space after the computer name's first word hides no host name from the gate");
       // Review pass 1: a name the base holds only inside longer words (`bas` in `base`) is not public: looked for.
       branchOf("agent/smd-9-wordhost", { "n.md": "uname -n: bas\n" }, "[core] a word (SMD-9)");
       await ok(() => !gate(input({ branch: "agent/smd-9-wordhost", hostNames: ["bas"] })).pass && JSON.stringify(hostNamesToFind(input({ hostNames: ["bas", "Base"] }))) === JSON.stringify(["bas"]), "a name the base holds only inside a longer word is looked for: the base is searched for whole words, as commits are");

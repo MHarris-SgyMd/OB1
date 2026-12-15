@@ -100,10 +100,12 @@ export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>"
 /**
  * What may stand before the user name or a host name: no letter or digit, or a backslash escape's letter (`\n`, `\t`),
  * as JSON writes a line end or a tab inside a string, so a prompt at a line's start in a JSON-encoded transcript is
- * found (SMD-5270 review pass 2); or a terminal colour code, as raw (`ESC[01;32m`) or as JSON escapes it, since it ends
- * in a letter, so a coloured prompt in a report or a recorded session is found (review pass 3).
+ * found (SMD-5270 review pass 2); or a terminal control sequence, raw or as JSON escapes it, since it ends in a letter:
+ * a colour code (`ESC[01;32m`, review pass 3), and any other CSI sequence (`ESC[K`, as `grep --color` writes before a
+ * match; bash's bracketed paste `ESC[?2004h` before a prompt; `:` between a colour's parts) or a character-set choice
+ * (`ESC(B`, as `tput sgr0` writes), so a coloured prompt in a report or a recorded session is found (review pass 4).
  */
-const NAME_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf]|\x1b\[[0-9;]*m|\\[uU]001[bB]\[[0-9;]*m)`;
+const NAME_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf]|(?:\x1b|\\[uU]001[bB])(?:\[[0-9;:?]*[A-Za-z]|[()][0-9A-Za-z]))`;
 
 /**
  * Text bound for the PR body with the runner's own user name replaced by `<user>` (SMD-5247), as `ls -l`, `whoami`, a
@@ -151,17 +153,23 @@ export function hostNameSpellings(given: readonly (string | null | undefined)[])
   return out.sort((a, b) => b.length - a.length);
 }
 
+/** The longest run of white space matched between the computer name's words (hostNamePattern, review pass 4). */
+const WHITE_RUN = 64;
+
 /**
  * The pattern of this host's names (hostNameSpellings), or null for none: the longest first, so a name and its first
  * label are matched whole; each name's own characters as themselves, but an apostrophe as any of its spellings (the
  * computer name's is the curly one, a tool or a person may write it straight, and a JSON encoder escapes the curly one,
  * as some escape a path: SMD-5199), and a space as any run of white space, a line end or a no-break space among them
- * (review pass 1), or of a JSON escape's line end or tab (`\n`, review pass 3). A URL's percent-encoding is not matched.
+ * (review pass 1), or of a JSON escape's line end or tab (`\n`, review pass 3). A run of spaces in the name is one, and
+ * the run it matches is at most WHITE_RUN long: an unbounded run of white space after the computer name's first word
+ * met the regex engine's backtracking limit, which reads as no match for the whole text, a name later in it included,
+ * so the gate passed (review pass 4). A URL's percent-encoding is not matched.
  */
 const hostNamePattern = (names: readonly string[]): string | null => {
   const kept = names.filter((n) => n.length >= USER_MIN).sort((a, b) => b.length - a.length);
   if (kept.length === 0) return null;
-  return kept.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’‘]/g, String.raw`(?:['’‘]|\\[uU]201[89])`).replace(/ /g, String.raw`(?:\s|\\[nrt])+`)).join("|");
+  return kept.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’‘]/g, String.raw`(?:['’‘]|\\[uU]201[89])`).replace(/ +/g, String.raw`(?:\s|\\[nrt]){1,${WHITE_RUN}}`)).join("|");
 };
 
 /**

@@ -463,6 +463,15 @@ export async function selfCheck(): Promise<number> {
     const esc = String.fromCharCode(27);
     ok(scrubNames(`${esc}[01;32m${FAKE_USER}@Example-MacBook-Pro${esc}[0m ${esc}[1mExample-MacBook-Pro`, FAKE_USER, HOST_NAMES) === `${esc}[01;32m<user>@<host>${esc}[0m ${esc}[1m<host>` && scrubHostName(`"${bs}u001b[32mExample-MacBook-Pro"`, HOST_NAMES) === `"${bs}u001b[32m<host>"` && hostNameIn(`${esc}[1mExample-MacBook-Pro`, HOST_NAMES), "a name after a terminal colour code, raw or JSON-escaped, shows <host> or <user>, and the gate finds it");
     ok(scrubHostName(`Example’s${bs}nMacBook Pro`, HOST_NAMES) === "<host>", "the computer name with a JSON-escaped line end between its words shows <host>");
+    // Review pass 4: an unbounded run of white space after the computer name's first word met the regex engine's
+    // backtracking limit, which read as no match for the whole text, a name later in it included.
+    const padded = `Example’s${" ".repeat(1_000_000)}x, then ${FAKE_USER}@Example-MacBook-Pro`;
+    ok(scrubNames(padded, FAKE_USER, HOST_NAMES).endsWith("x, then <user>@<host>") && hostNameIn(padded, HOST_NAMES), "a million spaces after the computer name's first word don't hide a host name later in the text");
+    ok(hostNameIn("Example’s MacBook Pro", ["Example’s  MacBook Pro"]), "a run of spaces in the computer name is one: found with one space in the text");
+    // Review pass 4: other terminal control sequences before a name: grep's ESC[K, bash's bracketed paste, `:` in a
+    // colour, the character-set choice `tput sgr0` writes, and JSON's escape of them.
+    const shapes = [`${esc}[01;31m${esc}[K`, `${esc}[?2004h`, `${esc}[38:5:208m`, `${esc}(B`, `${bs}u001b[K`, `${bs}u001b(B`];
+    ok(shapes.every((sh) => hostNameIn(`${sh}Example-MacBook-Pro`, HOST_NAMES) && scrubNames(`${sh}${FAKE_USER}`, FAKE_USER, HOST_NAMES).endsWith("<user>")), "a name after ESC[K, a bracketed paste's ESC[?2004h, a colour with :, ESC(B, or their JSON escapes, is found");
     ok(scrubHostName(escaped, HOST_NAMES) === `{"name":"<host>"}` && scrubHostName(`Example’s  MacBook\nPro, Example’s${String.fromCharCode(0xa0)}MacBook Pro`, HOST_NAMES) === "<host>, <host>", "the computer name's apostrophe JSON-escaped, and its spaces as other white space, show <host>");
     ok(scrubHostName("a Example-MacBook-Prox, xExample-MacBook-Pro, Example-MacBook-Pro-2", HOST_NAMES) === "a Example-MacBook-Prox, xExample-MacBook-Pro, <host>-2", "a longer word holding a name is another; past a - the name is replaced");
     ok(scrubHostName("<run> <host> <user> run", ["run"]) === "<run> <host> <user> <host>" && scrubHostName(scrubHostName(`at ${FAKE_HOST}`, HOST_NAMES), HOST_NAMES) === "at <host>", "a placeholder holding the name's word is passed over whole, and a second pass changes nothing");
