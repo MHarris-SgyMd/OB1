@@ -253,7 +253,10 @@ export async function selfCheck(): Promise<number> {
       const unflagged = await drive({ execArgv: [] });
       ok(unflagged.code === 2 && unflagged.err.includes("--no-env-file") && unflagged.sent.length === 0, "started without Bun's --no-env-file --config=/dev/null --no-install: refused, nothing asked");
       const older = await drive({ execArgv: ["--no-env-file", "--config=/dev/null"] });
-      ok(older.code === 2 && older.err.includes("--no-install") && older.err.includes("fetches from the registry") && older.err.includes("setup.ts schedule") && older.sent.length === 0 && older.awakeCalls.length === 0, "started as a launchd job written before --no-install joined the flags starts it: refused before any lock or request, the refusal naming the flag, why, and that the job is to be written again (SMD-5376)");
+      ok(older.code === 2 && older.err.includes("--no-install") && older.err.includes("fetches from the registry") && older.err.includes("setup.ts schedule") && older.sent.length === 0 && older.awakeCalls.length === 0, "started as a launchd job written before --no-install joined the flags starts it: refused, nothing asked and the machine not kept awake, the refusal naming the flag, why, and that the job is to be written again (SMD-5376)");
+      const olderPublishing = await drive({ argv: [...PINNED, "--publish"], execArgv: ["--no-env-file", "--config=/dev/null"] });
+      const ownSetup = join(import.meta.dir, "setup.ts");
+      ok(older.err.includes(`(bun ${ownSetup} schedule)`) && olderPublishing.code === 2 && olderPublishing.err.includes(`(bun ${ownSetup} schedule --publish)`) && olderPublishing.sent.length === 0, "that refusal names this install's own setup.ts, which holds the flags, and keeps --publish for a job that publishes: `setup.ts schedule` alone would write one that doesn't (review pass 1)");
       const noClaude = await drive({ argv: ["--claude", join(root, "no-such-claude"), "--sha256", "a".repeat(64), "--version", "1"] });
       ok(noClaude.code === 2 && noClaude.err.includes("doesn't resolve to a file") && noClaude.sent.length === 0 && noClaude.awakeCalls.length === 0, "a --claude that doesn't resolve: refused before any lock or request");
       const help = await drive({ argv: ["--help"] });

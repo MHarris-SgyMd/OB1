@@ -601,6 +601,18 @@ export async function selfCheck(): Promise<number> {
       edited("another Claude Code checksum", (s) => s.replace(`<string>${h.claude.sha256}</string>`, `<string>${"f".repeat(64)}</string>`), "not the probe stamp's");
       edited("another Claude Code version", (s) => s.replace("<string>2.1.329</string>", "<string>2.1.330</string>"), "not the probe stamp's");
       edited("written before --no-install joined the start flags", (s) => s.replace("    <string>--no-install</string>\n", ""), "starts Bun without --no-install, so every tick would be refused: setup.ts schedule again");
+      // A job that publishes is sent to be written again with --publish: `setup.ts schedule` alone writes one that
+      // doesn't, and the runs would go on and open no PR (review pass 1).
+      const asPublishing = (s: string): string => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--publish</string>\n");
+      edited("a publishing job written before --no-install joined", (s) => asPublishing(s).replace("    <string>--no-install</string>\n", ""), "starts Bun without --no-install, so every tick would be refused: setup.ts schedule --publish again, from a checkout that holds this change");
+      edited("a publishing job edited by hand", (s) => asPublishing(s).replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), "written for another state directory): setup.ts schedule --publish again");
+      edited("a flag of Bun's own put in by hand", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>-i</string>\n"), "gives Bun -i before any script, which setup.ts schedule never writes: setup.ts schedule again");
+      edited("no script at all", (s) => s.replace(`    <string>${join(h.install, TICK_SCRIPT)}</string>\n`, ""), "gives Bun --claude before any script, which setup.ts schedule never writes");
+      // The job's flags are what stands between Bun and its script, and nothing else (review pass 1).
+      const tickLine = `    <string>${join(h.install, TICK_SCRIPT)}</string>\n`;
+      edited("--no-install put after the script, where Bun hands it to the tick", (s) => s.replace("    <string>--no-install</string>\n", "").replace(tickLine, `${tickLine}    <string>--no-install</string>\n`), "starts Bun without --no-install, so every tick would be refused");
+      edited("the script put before the flags", (s) => s.replace(tickLine, "").replace("    <string>--no-env-file</string>\n", `${tickLine}    <string>--no-env-file</string>\n`), "starts Bun without --no-env-file --config=/dev/null --no-install, so every tick would be refused");
+      edited("Bun and its flags alone", (s) => s.replace(/(    <string>--no-install<\/string>\n)(?:    <string>[^\n]*<\/string>\n)+/, "$1"), "the job starts nothing, not the install's tick");
       edited("an argument added", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--help</string>\n"), "isn't as setup.ts schedule writes it");
       edited("another working directory", (s) => s.replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), "isn't as setup.ts schedule writes it");
       edited("kept alive", (s) => s.replace("  <key>RunAtLoad</key>", "  <key>KeepAlive</key>\n  <true/>\n  <key>RunAtLoad</key>"), "isn't as setup.ts schedule writes it");

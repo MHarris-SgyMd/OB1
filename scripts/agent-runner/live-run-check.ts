@@ -683,7 +683,7 @@ export async function selfCheck(): Promise<number> {
     writeConfig({});
     for (const [what, flags] of [["no flag", []], ["the two older flags and no --no-install", ["--no-env-file", "--config=/dev/null"]]] as const) {
       const unflagged = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], [...flags]);
-      await ok(() => unflagged.code === 2 && unflagged.err.includes("--no-install") && unflagged.err.includes("fetches from the registry") && unflagged.fetches === 0 && unflagged.spawns === 0, `started with ${what}: refused before any request or session, the refusal naming the flags and what Bun does without them (SMD-5376)`);
+      await ok(() => unflagged.code === 2 && unflagged.err.includes(`start it with ${START_FLAGS.join(" ")}`) && unflagged.err.includes("fetches from the registry") && unflagged.fetches === 0 && unflagged.spawns === 0, `started with ${what}: refused before any request or session, the refusal naming the flags and what Bun does without them (SMD-5376)`);
     }
     const noPin = await drive(["--ticket", "SMD-9", "--execute", "--publish"]);
     const badSha = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "ABC", "--version", "1"]);

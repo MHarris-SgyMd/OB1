@@ -571,20 +571,27 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
     const stamp = stampOf(io.state);
     if (stamp.claude === null) return bad("the probe stamp names no Claude Code: run the probes again");
     const tick = join(installPath(io.state), TICK_SCRIPT);
-    // The job's flags are what stands between Bun and its script. A job written before a flag joined the start flags
-    // lacks it, and every tick it starts is refused (tick.ts): said by the flag, not by what stands where the script
-    // used to (SMD-5376).
-    const scriptAt = job.argv.findIndex((a, i) => i > 0 && !a.startsWith("--"));
+    // How to write the job again, as each line below says it. A job that publishes is written again with --publish:
+    // `setup.ts schedule` alone writes one that doesn't, and the runs would go on spending and open no PR (review pass
+    // 1). And by a checkout that holds this code: `schedule` takes the job's flags from the copy that runs it.
+    const publish = job.argv.at(-1) === "--publish";
+    const again = `setup.ts schedule${publish ? " --publish" : ""} again`;
+    // What stands between Bun and its script is the job's flags: the leading arguments that start with a hyphen. A
+    // job written before a flag joined the start flags lacks it, and every tick it starts is refused (tick.ts): said
+    // by the flag, not by what then stands where the script used to (SMD-5376). Anything else among them is none
+    // `setup.ts schedule` writes: an option of Bun's put in by hand, or the tick's own options with no script before them.
+    const scriptAt = job.argv.findIndex((a, i) => i > 0 && !a.startsWith("-"));
     const flags = job.argv.slice(1, scriptAt < 0 ? job.argv.length : scriptAt);
     const missing = START_FLAGS.filter((f) => !flags.includes(f));
-    if (missing.length > 0) return bad(`the job starts Bun without ${missing.join(" ")}, so every tick would be refused: setup.ts schedule again`);
+    if (missing.length > 0) return bad(`the job starts Bun without ${missing.join(" ")}, so every tick would be refused: ${again}, from a checkout that holds this change (the install's own does once it is moved)`);
+    const extra = flags.filter((f) => !START_FLAGS.includes(f));
+    if (extra.length > 0) return bad(`the job gives Bun ${extra.join(" ")} before any script, which setup.ts schedule never writes: ${again}`);
     const script = scriptAt < 0 ? undefined : job.argv[scriptAt];
-    if (script !== tick) return bad(`the job starts ${script ?? "nothing"}, not the install's tick (${tick}): setup.ts schedule again`);
-    if (after(job.argv, "--claude") !== stamp.claude.path || after(job.argv, "--sha256") !== stamp.claude.sha256 || after(job.argv, "--version") !== stamp.claude.version) return bad(`the job's Claude Code (${after(job.argv, "--claude") ?? "none"}) is not the probe stamp's (${stamp.claude.path}), so every run would be refused: setup.ts schedule again`);
-    const publish = job.argv.at(-1) === "--publish";
+    if (script !== tick) return bad(`the job starts ${script ?? "nothing"}, not the install's tick (${tick}): ${again}`);
+    if (after(job.argv, "--claude") !== stamp.claude.path || after(job.argv, "--sha256") !== stamp.claude.sha256 || after(job.argv, "--version") !== stamp.claude.version) return bad(`the job's Claude Code (${after(job.argv, "--claude") ?? "none"}) is not the probe stamp's (${stamp.claude.path}), so every run would be refused: ${again}`);
     const want = jobPlist({ bun: job.argv[0], install: installPath(io.state), state: io.state, claude: stamp.claude, publish, log: logPath(io.home) });
-    if (text !== want) return bad(`${plist} isn't as setup.ts schedule writes it (edited by hand, or written for another state directory): setup.ts schedule again`);
-    if (!existsSync(job.argv[0]) || !statSync(job.argv[0]).isFile()) return bad(`the job's Bun is gone (${job.argv[0]}), so launchd can't start a tick: setup.ts schedule again`);
+    if (text !== want) return bad(`${plist} isn't as setup.ts schedule writes it (edited by hand, or written for another state directory): ${again}`);
+    if (!existsSync(job.argv[0]) || !statSync(job.argv[0]).isFile()) return bad(`the job's Bun is gone (${job.argv[0]}), so launchd can't start a tick: ${again}`);
     let bunSha: string;
     try {
       bunSha = sha256Hex(readFileSync(job.argv[0]));
@@ -597,8 +604,8 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
     if (start !== null) return bad(start);
     const seen = printed(io.launchctl, io.uid);
     if (seen.state === "unknown") return bad(`${seen.why}: whether the job is loaded can't be told`);
-    if (seen.state === "none") return bad(`${plist} is written but launchd hasn't loaded it: setup.ts schedule again`);
-    if (seen.args !== null && JSON.stringify(seen.args) !== JSON.stringify(job.argv)) return bad(`launchd runs other arguments than ${plist} names: setup.ts schedule again`);
+    if (seen.state === "none") return bad(`${plist} is written but launchd hasn't loaded it: ${again}`);
+    if (seen.args !== null && JSON.stringify(seen.args) !== JSON.stringify(job.argv)) return bad(`launchd runs other arguments than ${plist} names: ${again}`);
     return { ok: true, text: `schedule: ${JOB_LABEL} loaded${seen.args === null ? " (launchd showed no arguments)" : ""}, a tick each quarter hour, ${publish ? "publishing" : "not publishing"}` };
   } catch (e) {
     return bad(`reading the job threw: ${(e as Error).message}`);

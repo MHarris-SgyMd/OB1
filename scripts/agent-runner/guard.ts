@@ -56,7 +56,10 @@ export const REAL_FS: Fs = {
 };
 
 /**
- * The flags every command of the runner must be started with, the guard among them. The first two keep Bun from
+ * The flags the runner's commands are started with. Seven refuse a start without them: the dry run, the tick, the live
+ * run, the report, the probes, the checks' probe and the guard. Each refusal is made in the command's own `main`, after
+ * Bun has resolved the file's static imports, so the flag is what stops a fetch and the refusal only makes a start
+ * without it fail aloud. `setup.ts` and `suites.ts --probe` don't check (SMD-5376's second PR). The first two keep Bun from
  * reading a .env and a bunfig.toml where it starts, either of which can load code. The third keeps it from fetching a
  * package it can't find: with no `node_modules` above the importing file Bun asks the registry at import time, and
  * runs what it is served (SMD-5376; measured on Bun 1.4.3, where the two flags alone left the registry asked).
@@ -467,7 +470,7 @@ export function globProblem(glob: unknown): string | null {
 /**
  * Whether a Bash command's words are one of the listed shapes. `cd` into the root or temp directory; a local git
  * subcommand, given first (so no `-c`, `-C` or `--git-dir` comes before it), with `git bundle create` writing into the
- * temp directory alone; `bun` running a script of the root (after at most the two start flags), `bun test`,
+ * temp directory alone; `bun` running a script of the root (after any of the start flags), `bun test`,
  * `bun run <script or file>`; `bunx tsc` or `bun x tsc`.
  */
 export function shapeVerdict(argv: string[], cwd: string, cfg: GuardConfig, fs: Fs): { deny: boolean; why: string } {

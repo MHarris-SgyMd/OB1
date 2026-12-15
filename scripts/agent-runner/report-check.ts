@@ -706,7 +706,7 @@ export async function selfCheck(): Promise<number> {
       ok(nope.code === 2 && nope.out === "" && nope.err.startsWith("report: unknown option --nope"), "a refusal exits 2 and prints nothing but its reason");
       for (const flag of START_FLAGS) {
         const r = await drive(d, [], { execArgv: START_FLAGS.filter((f) => f !== flag) });
-        ok(r.code === 2 && r.err.includes("start it as bun"), `Bun started without ${flag} alone is refused`);
+        ok(r.code === 2 && r.err.includes("start it as bun") && r.err.includes("fetches from the registry"), `Bun started without ${flag} alone is refused, the refusal saying what Bun does without the flags`);
       }
       const oddDay = await drive(d, ["--since", "+010000-01"]);
       ok(oddDay.code === 2 && oddDay.err.includes("--since takes a day"), "--since +010000-01, which reads back as itself, is not a day");

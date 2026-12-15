@@ -104,7 +104,7 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./tick-check.ts")).selfCheck();
   if (opts["--help"]) { io.out(USAGE); return 0; }
-  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it with ${START_FLAGS.join(" ")}: ${START_WHY}. A launchd job written before a flag joined them starts a tick without it: write the job again (setup.ts schedule)`);
+  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it with ${START_FLAGS.join(" ")}: ${START_WHY}. A launchd job written before a flag joined them starts a tick without it: write the job again with this install's own setup.ts, which holds them (bun ${join(import.meta.dir, "setup.ts")} schedule${opts["--publish"] ? " --publish" : ""})`);
   const claudeOpt = opts["--claude"], sha256 = opts["--sha256"], version = opts["--version"];
   if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse("a tick needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)");
   if (!/^[0-9a-f]{64}$/.test(sha256)) return refuse("--sha256 must be 64 hex characters");

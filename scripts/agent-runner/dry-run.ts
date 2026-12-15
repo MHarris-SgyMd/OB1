@@ -10,8 +10,9 @@
  *   bun scripts/agent-runner/dry-run.ts --self-check                       # every rule and reader on fixtures, offline
  *
  * Bun otherwise reads a .env and a bunfig.toml from the working directory: a .env can set a proxy, TLS or logging
- * setting that reaches every request, and a bunfig.toml can preload code before this file runs. The two flags keep
- * both out, and the dry run refuses to start without them, or with any setting in its environment that could reroute
+ * setting that reaches every request, and a bunfig.toml can preload code before this file runs. Two of the start
+ * flags keep both out and the third keeps Bun from fetching a package (guard.ts `START_FLAGS`); the dry run refuses to
+ * start without the three, or with any setting in its environment that could reroute
  * a request, change what TLS trusts, log headers or load code (RISKY_ENV). Until the stable brain answers claims over
  * its REST core (v2.0.0, with its proxy's /api route), every ticket's claims can't be read: the dry run says so and
  * takes nothing. It reads the runner's own keys alone, at fixed paths in ~/.config/open-brain/agent-runner/ (0700):
@@ -107,11 +108,9 @@ export const KEY_SHAPES = {
   brain: /^[0-9a-f]{64}$/,
   github: /^(ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})$/,
 } as const;
-// The flags every command of the runner must be started with, and why: guard.ts's, under the names this module's callers know.
+// The runner's start flags, and why: guard.ts's, under the names this module's callers know.
 export { START_FLAGS, START_WHY };
 const START = `bun ${START_FLAGS.join(" ")} scripts/agent-runner/dry-run.ts`;
-/** A package no install holds and no registry has a reason to serve, for the self-check's measure of `--no-install`. */
-const MISSING_PACKAGE = "ob1-agent-runner-self-check-no-such-package";
 
 /**
  * The environment's families that can reroute a request, change what TLS trusts, log a request's headers (the keys
@@ -1260,30 +1259,6 @@ async function selfCheck(): Promise<number> {
       const nothingSent = () => mainSent.length === 0;
       await ok(async () => (await main(io({ execArgv: ["--no-env-file"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("bun --no-env-file --config=/dev/null --no-install") === true, "a start with --no-env-file alone is refused before anything is read");
       await ok(async () => (await main(io({ execArgv: ["--no-env-file", "--config=/dev/null"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("--no-install") === true && errs.at(-1)?.includes("fetches from the registry a package it can't find") === true, "a start with the two older flags and no --no-install is refused too, and the refusal says what Bun does without it (SMD-5376)");
-      // What the third flag is for, measured, not read off the refusal: a child Bun on a module with no node_modules
-      // above it, importing a package nothing holds, pointed at a registry of the check's own that records what it is
-      // asked. The child's exit and words are the same with the flag and without it, so only the registry tells.
-      {
-        const asked: string[] = [];
-        const registry = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) { asked.push(new URL(r.url).pathname); return new Response("{}", { status: 404 }); } });
-        const probe = join(root, "probe-missing.ts");
-        writeFileSync(probe, `await import(${JSON.stringify(MISSING_PACKAGE)});\n`);
-        const start = async (flags: readonly string[]): Promise<{ code: number; asked: string[]; said: string }> => {
-          asked.length = 0;
-          const child = Bun.spawn([process.execPath, ...flags, probe], { cwd: root, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", BUN_CONFIG_REGISTRY: `http://127.0.0.1:${registry.port}/` }, stdout: "ignore", stderr: "pipe" });
-          const timer = setTimeout(() => child.kill(), 120_000);
-          const said = await new Response(child.stderr).text();
-          const code = await child.exited;
-          clearTimeout(timer);
-          return { code, asked: [...asked], said };
-        };
-        const control = await start(START_FLAGS.filter((f) => f !== "--no-install"));
-        const held = await start(START_FLAGS);
-        registry.stop(true);
-        await ok(() => control.asked.includes(`/${MISSING_PACKAGE}`), `the control: started with the two older flags, Bun asks the registry for a package it can't find, so this check can see a fetch (asked ${JSON.stringify(control.asked)})`);
-        await ok(() => held.asked.length === 0 && held.code === 1 && held.said.includes("Cannot find package") && held.said.includes(MISSING_PACKAGE), `started with the runner's flags, it fails naming the package and the registry is asked nothing (asked ${JSON.stringify(held.asked)}, exit ${held.code})`);
-        await ok(() => control.code === held.code && control.said.includes("Cannot find package"), "the two fail alike in their exit and their words: without a registry that records, the flag's work can't be seen");
-      }
       await ok(async () => (await main(io({ argv: ["--bogus"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("unknown option") === true, "an unknown option is refused before anything is read");
       await ok(async () => (await main(io({ argv: ["--help"] }))) === 0 && lines.at(-1)?.startsWith("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/dry-run.ts") === true && nothingSent(), "--help prints how to start it, and sends nothing");
       writeFileSync(join(runnerDir, "brain.key"), "not-a-brain-key\n", { mode: 0o600 });

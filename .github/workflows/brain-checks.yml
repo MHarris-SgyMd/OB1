@@ -277,6 +277,17 @@ jobs:
       # and a whole dry run on stubs that sends nothing but reads.
       - name: The agent runner's selection and dry run
         run: bun scripts/agent-runner/dry-run.ts --self-check
+      # SMD-5376 PR 1: what the runner's third start flag is for, measured — a
+      # child Bun on a module with no node_modules above it imports a package
+      # nothing holds, pointed at a registry of the check's own on 127.0.0.1
+      # that records what it is asked. The control, with the two older flags,
+      # must ask it for the package, or the check could not see a fetch; with
+      # the runner's three flags the import fails naming the package and the
+      # registry is asked nothing. Not by the child's exit and words, which
+      # are the same both times. Needs a loopback socket, so it is a check of
+      # its own. No key, and nothing reaches the real registry.
+      - name: The agent runner's Bun fetches no package at run time
+        run: bun scripts/agent-runner/start-flags-check.ts --self-check
       # SMD-4088 (SMD-4087 cut 2a): the runner sessions' profile on fixtures —
       # the guard's decisions, the settings, environment and command line, the
       # launcher's checks on a stand-in for Claude Code, and the probes' mock.
