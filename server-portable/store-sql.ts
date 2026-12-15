@@ -795,7 +795,7 @@ export class SqlStore implements ThoughtStore {
     // can never read negative under a concurrent delete of a pooled thought (a
     // separate count query is a torn read that could — review pass 2). `unpooled` =
     // corpus − pooled; the PK (thought_id, work_type) makes a work_type's claim rows
-    // exactly its pooled thoughts, so this equals db/extract-entities.ts counts()'s
+    // exactly its pooled thoughts, so this equals db/extract-status.ts counts()'s
     // `NOT EXISTS` without the correlated scan. (reembed/consolidate keys pool by
     // model-aware rules; this generic definition matches extraction — fragment.)
     const rows = await this.sql`

@@ -381,7 +381,7 @@ export const ACCEPTED_BY_MODEL_SQL =
 
 /**
  * What returning a claim row to its pool sets — reembed.ts's requeue() for
- * --retry-fallbacks and --retry-failed, and extract-entities.ts's returnRows().
+ * --retry-fallbacks and --retry-failed, and extract-status.ts's returnRows().
  * One spelling (the seventh review pass of SMD-1193 counted four; the statement
  * migrate.ts printed as a way back went with SMD-1421, and nothing prints it
  * now). claimed_at stays: 030's bound is the enqueue, and readers of an

@@ -22,7 +22,7 @@
 
 import { SQL } from "bun";
 import { childPort, createAssert, guarded, resetSchema } from "../db/test-support.ts";
-import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { mcpClient, mcpUnderTest, replyOf, servedByMcpServer } from "./test-support.ts";
 import { authenticate, CLIENT_SCOPES, hashKey } from "./auth.ts";
 import { z } from "zod";
 import { META_SCALAR_KEYS, ok } from "./core/refusal.ts";
@@ -121,17 +121,12 @@ const MCP = `http://127.0.0.1:${mcpServer.port}`;
 const API = `http://127.0.0.1:${apiServer.port}`;
 
 type Reply = { text: string; sc: Record<string, unknown>; isError: boolean };
-let rpcId = 1;
+const client = mcpClient(MCP, KEYS.writer);
 async function mcp(name: string, args: Record<string, unknown>, key: string = KEYS.writer): Promise<Reply> {
-  const r = await fetch(MCP, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": key },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const t = await r.text();
-  const body = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
+  const body = await client.rpc("tools/call", { name, arguments: args }, { key });
   if (body.error) throw new Error(`JSON-RPC error on ${name}: ${JSON.stringify(body.error)}`);
-  return { text: (body.result.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n"), sc: body.result.structuredContent ?? {}, isError: body.result.isError === true };
+  const reply = replyOf(body);
+  return { ...reply, sc: reply.sc ?? {} };
 }
 type Answer = { status: number; body: Record<string, unknown>; headers: Headers };
 async function rest(method: string, path: string, body?: unknown, key: string = KEYS.writer, carrier?: string): Promise<Answer> {
@@ -3938,12 +3933,7 @@ console.log("\n[21] Deliverables through both doors (SMD-1715 PR 2, migration 13
     `a read key reads the history over both doors: three events in order, the finding named apart from any outcome (${hist.status} ${events.map((e) => e.status).join(",")})`);
 
   // The ticket's Verify: a read key sees neither writer, and is refused them; a capture key may call neither.
-  const listed = async (key: string) => {
-    const r = await fetch(MCP, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": key }, body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/list", params: {} }) });
-    const t = await r.text();
-    const b = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
-    return ((b.result?.tools ?? []) as { name: string }[]).map((x) => x.name);
-  };
+  const listed = async (key: string) => ((await client.rpc("tools/list", {}, { key })).result?.tools ?? []).map((x) => x.name);
   const readerTools = await listed(KEYS.reader), writerTools = await listed(KEYS.writer);
   const [readerCap, readerVer, hookCap] = [await rest("POST", "/v1/deliverables", { content: "[21] a reader's output", spec, checkpoint: "r" }, KEYS.reader),
     await rest("POST", `/v1/deliverables/${id}/verifications`, { status: "verified", method: "m", finding: "f" }, KEYS.reader),

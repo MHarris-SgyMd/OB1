@@ -552,8 +552,9 @@ twin chain). A second facet kind, `link` — `{relation, system, target, origin}
 relation one of `references | child_of | parent_of | blocks | blocked_by |
 relates_to | duplicate_of` (`parent_of` since 169, SMD-5218: the parent's side
 of `child_of`, as `blocked_by` is of `blocks`, so a parent's row names a child
-the brain holds no row for), the target named by identity, never by id — is
-written as a SET
+the brain holds no row for; board-sync writes it from Linear's sub-issues, up to
+25 an issue, and its census re-reads a parent whose sub-issues changed), the
+target named by identity, never by id — is written as a SET
 by `record_source_links(thought, system, links)`: a link the source no longer
 states is closed (`valid_until`, history), one already active is kept, a new
 one added; a partial unique index holds one active row per (thought, system,
@@ -9084,9 +9085,15 @@ re-embedded). A record that carries the source's clock (the contract's
 row's stored value is not newer, and at an equal value only when the row was
 not written — by anyone — after the record's view was taken (the dump's
 `fetchedAt`);
-otherwise it is `stale`, nothing is written, structure included, and the run
-says how many — the board sync had moved those tickets past the dump (SMD-1958,
-"Two writers of one identity" below).
+otherwise, when it had something to write, it is `stale`, nothing is written,
+structure included, and the run says how many — the board sync had moved those
+tickets past the dump (SMD-1958, "Two writers of one identity" below). A record
+with nothing to write is `unchanged` and records its structure, so a re-run
+brings a link or mention a mapping has learned since. Its links go as the
+source's whole set, closing what it leaves out, except a relation it does not
+speak for: a Linear dump built before the issues' children were fetched keeps
+the row's `parent_of` links (`keepLinks`, SMD-5218) and, when it had nothing to
+write, the canonical the row holds.
 
 **The ingestion contract (SMD-1867).** The `linear` and `markdown` sources go
 through an **adapter** — `ingest-linear.ts`, `ingest-markdown.ts`, each a pure
@@ -9608,7 +9615,7 @@ to lose; a pass killed halfway is finished by the next.
 
 **What a write is.** New: `captureThought` with the vector, the extracted tags and
 the facets Linear knows over them (`source: linear`, `issue`, `project`, `status`,
-`status_type`, `priority`, `labels`, `parent`, `url`, `linear_updated_at`).
+`status_type`, `priority`, `labels`, `parent`, `children`, `url`, `linear_updated_at`).
 Changed text: `updateThought` with a fresh vector, fresh tags, and every facet over
 them, one statement. Same text, facets behind (the adoption case): a metadata patch and no
 model call — on the dogfood brain 224 of 268 hand captures rendered byte-identical
@@ -9620,10 +9627,11 @@ facets and the structure are the Linear adapter's (`ingest-linear.ts`, SMD-1867)
 Linear's autolink markup (`<issue …>SMD-x</issue>`) is stripped to the identifier
 in the text, and once the head row is settled — captured, adopted, patched or
 edited — the pass records beside it, with no model call, the issue as fetched as
-its canonical (`thought_sources`), its cross-references, parent and relations
-(`blocks`, `blocked_by`, `relates_to`, `duplicate_of`, from both sides of each
-relation) as `link` facets, a set that follows the board — a relation removed in
-Linear is closed, not deleted — and its project and labels as mentions under
+its canonical (`thought_sources`), its cross-references, parent, sub-issues
+(`parent_of`, up to 25, SMD-5218) and relations (`blocks`, `blocked_by`,
+`relates_to`, `duplicate_of`, from both sides of each relation) as `link`
+facets, a set that follows the board — a relation removed in Linear is closed,
+not deleted — and its project and labels as mentions under
 `source:linear`, which 016's extractor leaves standing (migration 053; SMD-1865's
 second item). So "the issues blocking X" and "everything under epic Y" are
 answered from the edges, not the prose. "Same
@@ -9657,9 +9665,10 @@ row already holds (a paste the header grammar did not recognise) adopts that row
 with a patch of the facets that differ. One issue the API refuses in a batch fails
 that identifier alone, under *errors*; a batch Linear refuses whole (a rate limit)
 ends the fetch and the batches behind it are reported not attempted, for the next
-pass. The census carries each issue's project, state and label names beside its
-`updatedAt`, so a rename — which never bumps `updatedAt` — makes the ticket stale
-on the next pass. When the text moves, the tags are extracted
+pass. The census carries each issue's project, state and label names and its
+sub-issues beside its `updatedAt`, so a rename — which never bumps `updatedAt` —
+or a sub-issue added or moved away makes the ticket stale on the next pass.
+When the text moves, the tags are extracted
 again with the vector (a fallback tag set, or a provider outage's marker alone —
 SMD-2888 — would otherwise stand on current text forever), every facet goes over them (a `status` or an
 `issue` the model read out of the description must not win), and a stale
