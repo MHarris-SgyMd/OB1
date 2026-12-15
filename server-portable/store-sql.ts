@@ -35,7 +35,7 @@ import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type Deliverabl
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { visibleIn } from "./one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
-import { faultCode, missingFunction, sqlState } from "./sqlstate.ts";
+import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
 import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
@@ -1856,14 +1856,33 @@ export class SqlStore implements ThoughtStore {
     return checked(normaliseAgenda(rows[0]?.a, "agenda"));
   }
 
-  // SMD-4596 PR 3, migration 159: the review list, one statement. Each argument is given by name, so the rise age the
-  // call leaves out is the function's own default and not a second copy of it here. The weights ride as JSON text.
+  // SMD-4596 PR 3, migration 159: the review list, one statement, then its rows' place (below). Each argument is
+  // given by name, so the rise age the call leaves out is the function's own default and not a second copy of it here.
+  // The weights ride as JSON text.
   async reviewList(opts: { limit: number; riseHours?: number; weights?: Partial<PriorityWeights>; now?: string }): Promise<ReviewListResult> {
     const rows = await this.sql`
       SELECT review_list(p_limit => ${opts.limit}::int,
                          p_weights => (${opts.weights === undefined ? null : JSON.stringify(opts.weights)}::text)::jsonb,
                          p_now => COALESCE(${opts.now ?? null}::timestamptz, now())${opts.riseHours === undefined ? this.sql`` : this.sql`, p_rise_hours => ${opts.riseHours}::numeric`}) AS r` as { r: unknown }[];
-    return normaliseReviewList(rows[0]?.r, "review_list");
+    const list = normaliseReviewList(rows[0]?.r, "review_list");
+    if (!list.items.length) return list;
+    // Each row's place (migration 167, SMD-5193 PR 3): 159 builds its rows by name and carries none, so it is read here,
+    // by the rows' claim ids, as list_claims reads it: through the claim's row as jsonb, built once a claim (review
+    // pass 2), so a brain before 167 reads null, not a missing column. It runs after review_list, whose own check says
+    // which claims table a role may not read. The place is detail beside the list: a read of it that fails leaves each
+    // place null and the list stands, as on a brain before 167 (review pass 1: a failure failed the whole list).
+    let places: { id: string; worktree: string | null; branch: string | null; session: string | null }[];
+    try {
+      places = await this.sql`
+      SELECT w.id::text AS id, x.j ->> 'worktree' AS worktree, x.j ->> 'branch' AS branch, x.j ->> 'session' AS session
+        FROM work_claims w CROSS JOIN LATERAL (SELECT to_jsonb(w) AS j) x
+       WHERE w.id = ANY (${this.sql.array(list.items.map((i) => i.id), "TEXT")}::uuid[])` as typeof places;
+    } catch (e) {
+      console.error(`${readFailedLine("review_list: the claims' place could not be read", e)}; each row's place is null`);
+      return list;
+    }
+    const at = new Map(places.map((p) => [p.id, p]));
+    return { ...list, items: list.items.map((i) => ({ ...i, worktree: at.get(i.id)?.worktree ?? null, branch: at.get(i.id)?.branch ?? null, session: at.get(i.id)?.session ?? null })) };
   }
 
   async logPlanContext(row: QueryPlanContextLog): Promise<void> {
