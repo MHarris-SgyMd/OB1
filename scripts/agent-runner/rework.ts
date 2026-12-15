@@ -236,21 +236,18 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
 }
 
 /**
- * A rework ticket's reasons (docs, "Which ticket a tick takes"), and the feedback a round would be handed. The labels
- * and the board first; then the published run (exactly one, its claim's token kept, no relabel owed, under the round
- * cap) and the maintainer's login; its PR (the one the run names, open, the App's, from the run's branch, at the commit
- * the runner last pushed); the run's claim, live; the "nobody's work" and neighbour checks counting none of the run's
- * own branch, PR or claim; and the feedback.
+ * The reasons a rework ticket gives before any read of its work (SMD-5325 review pass 2: the dry run reads claims,
+ * branches and git only for a ticket that passes them): the labels and the board, the published runs (exactly one, its
+ * claim's token kept, no relabel owed, under the round cap) and the maintainer's login. `run` is that one published run
+ * and `lastAdd` the label's last add; both null when a check before the run's own held the ticket.
  */
-export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules): { reasons: string[]; notes: string[]; pr: number | null; items: FeedbackItem[] } {
-  const none = { notes: [] as string[], pr: null, items: [] as FeedbackItem[] };
-  const runs = facts.published(t.identifier);
-  if ("unreadable" in runs) return { ...none, reasons: [`the runner's records can't be read: ${runs.unreadable}`] };
+export function reworkFirstReasons(t: Ticket, runs: PublishedRun[] | { unreadable: string }, rules: ReworkRules): { reasons: string[]; run: PublishedRun | null; lastAdd: number | null } {
+  if ("unreadable" in runs) return { reasons: [`the runner's records can't be read: ${runs.unreadable}`], run: null, lastAdd: null };
   const run = runs.length === 1 ? runs[0] : null;
   const labels = reworkLabelReasons(t, rules, run);
   const first = [...labels.reasons, ...reworkBoardReasons(t)];
   if (runs.length !== 1) first.push(runs.length ? `${runs.length} published runs of it in the runner's records, where a round needs one` : "no published run of it in the runner's records");
-  if (first.length || run === null || labels.lastAdd === null) return { ...none, reasons: first };
+  if (first.length || run === null || labels.lastAdd === null) return { reasons: first, run: null, lastAdd: null };
   const reasons: string[] = [];
   if (!run.tokenKept) reasons.push(`its published run (${run.run}) no longer keeps its claim's token`);
   // Step 0 relabels for a person on a CI failure; while that write is owed the ticket still reads agent-ready, and the
@@ -258,8 +255,24 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   if (run.relabelOwed) reasons.push(`its published run (${run.run}) still owes a relabel for a person, which step 0 retries: no round until it lands`);
   if (run.rounds >= rules.rounds) reasons.push(rules.rounds === 0 ? "rework is off (limits.reworkRounds is 0)" : `its PR has had ${run.rounds} round(s), the most limits.reworkRounds allows`);
   if (rules.maintainerLogin === null) reasons.push("the config names no maintainerGithubLogin, so no feedback can be told the maintainer's");
+  return { reasons, run, lastAdd: labels.lastAdd };
+}
+
+/**
+ * A rework ticket's reasons (docs, "Which ticket a tick takes"), and the feedback a round would be handed. The checks
+ * before any read first (reworkFirstReasons); then its PR (the one the run names, open, the App's, from the run's
+ * branch, at the commit the runner last pushed); the run's claim, live; the "nobody's work" and neighbour checks
+ * counting none of the run's own branch, PR or claim; and the feedback.
+ */
+export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules): { reasons: string[]; notes: string[]; pr: number | null; items: FeedbackItem[] } {
+  const none = { notes: [] as string[], pr: null, items: [] as FeedbackItem[] };
+  const head = reworkFirstReasons(t, facts.published(t.identifier), rules);
+  if (head.run === null || head.lastAdd === null) return { ...none, reasons: head.reasons };
+  const run = head.run;
+  const labels = { lastAdd: head.lastAdd };
+  const reasons: string[] = [];
   // Held already: no read of GitHub (PR 2's is a GraphQL call on the read token's rate limit; review pass 1).
-  if (reasons.length) return { ...none, pr: run.pr, reasons };
+  if (head.reasons.length) return { ...none, pr: run.pr, reasons: head.reasons };
   const pr = facts.feedback(run.pr);
   if ("unread" in pr) return { ...none, pr: run.pr, reasons: [`its PR ${run.pr}'s feedback can't be read: ${pr.unread}`] };
   if (pr.number !== run.pr) reasons.push(`the read answered PR ${pr.number} for PR ${run.pr}`);

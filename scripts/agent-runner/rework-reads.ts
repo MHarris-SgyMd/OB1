@@ -19,7 +19,7 @@ import { shownText } from "./guard.ts";
 import { branchLookups } from "./precheck.ts";
 import { classify } from "./reconcile.ts";
 import { listRuns, readRecord, runDir, runsDir, type RunRecord } from "./record.ts";
-import { selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
+import { reworkFirstReasons, selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
 import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 
 // ── Published runs, from the runner's records ─────────────────────────────────────────────────────────────────────
@@ -77,7 +77,11 @@ export function readPublished(state: string, runnerDir: string): PublishedRecord
     } catch {
       return { unreadable: `the run record ${shownText(name, 60)} can't be read` };
     }
-    // `head` absent is a record from before cut 3b-2a, which record.ts reads as null.
+    // `head` absent is a record from before cut 3b-2a, which record.ts reads as null. `ci`, absent or step 0's object, and
+    // each owed step, an object of a kind, are read below (review pass 2).
+    const ci = (r as { ci?: unknown }).ci;
+    if (ci !== undefined && (ci === null || typeof ci !== "object" || typeof (ci as { head?: unknown }).head !== "string" || !Array.isArray((ci as { failed?: unknown }).failed))) return { unreadable: `the run record ${shownText(name, 60)} isn't one the runner writes` };
+    if (Array.isArray(r.owed) && !r.owed.every((o: unknown) => o !== null && typeof o === "object" && typeof (o as { kind?: unknown }).kind === "string")) return { unreadable: `the run record ${shownText(name, 60)} isn't one the runner writes` };
     if (typeof r.ticket !== "string" || typeof r.branch !== "string" || !Array.isArray(r.owed) || (r.pr !== null && typeof r.pr !== "number") || (r.claimId !== null && typeof r.claimId !== "string") || (r.outcome !== null && typeof r.outcome !== "string") || (r.head !== undefined && r.head !== null && typeof r.head !== "string")) return { unreadable: `the run record ${shownText(name, 60)} isn't one the runner writes` };
     if (classify(r, r.claimId === null ? "none" : tokenState(dir, r.claimId)) !== "published") continue;
     runs.push({ record: r, tokenKept: r.claimId !== null && hasToken(dir, r.claimId) });
@@ -290,9 +294,9 @@ export type ReworkRead = { tickets: number; note: string | null; taken: string |
 export type SelectionReads = { readyLabelId: string; handedBackLabelId: string; initiativeId: string; work: Facts; candidates: string[]; claimsNote: string | null };
 
 /**
- * The rework verdicts, after the selection. The rework board; the records; the claims of rework tickets the selection
- * didn't read; their branches' PRs; the open PRs when the selection read none; the worktrees on their published runs'
- * branches. Then the rule, asking GitHub's GraphQL API only for the PRs it reaches, the brain only for the neighbours
+ * The rework verdicts, after the selection. The rework board; the records; then, only for the rework tickets that pass
+ * the checks before any read, the claims the selection didn't read, their branches' PRs, the open PRs when the
+ * selection read none, and the worktrees on their published runs' branches. Then the rule, asking GitHub's GraphQL API only for the PRs it reaches, the brain only for the neighbours
  * it reaches, and GitHub whether a PR is open only for a neighbour's published run whose live claim the runner holds:
  * the one place the rule reads it (rework.ts `runnersOwn`; review pass 1). Every other run's `prOpen` stays null.
  */
@@ -300,7 +304,6 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
   const board = await readReworkBoard(deps.gql, cfg, sel.initiativeId);
   if (board.reworkLabelId === null) return { tickets: 0, note: board.note, taken: null, verdicts: [] };
   if (!board.tickets.length) return { tickets: 0, note: null, taken: null, verdicts: [] };
-  const ids = board.tickets.map((t) => t.identifier);
 
   const records = readPublished(deps.state, deps.runnerDir);
   const byTicket = new Map<string, PublishedRun[]>();
@@ -308,6 +311,12 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
     for (const { record, tokenKept } of records.runs) byTicket.set(record.ticket, [...(byTicket.get(record.ticket) ?? []), publishedRun(record, tokenKept, null)]);
   }
   const published = (id: string): PublishedRun[] | { unreadable: string } => ("unreadable" in records ? { unreadable: records.unreadable } : (byTicket.get(id) ?? []));
+  // Only a ticket that passes the checks before any read (rework.ts reworkFirstReasons) has its work read: one held by
+  // its labels, its board state or its published run asks the brain, GitHub and git nothing (review pass 2). The
+  // runner's holder doesn't enter those checks.
+  const labelIds = { reworkLabelId: board.reworkLabelId, readyLabelId: sel.readyLabelId, handedBackLabelId: sel.handedBackLabelId };
+  const firstRules = reworkRulesOf(cfg, labelIds, null);
+  const ids = board.tickets.filter((t) => { const f = reworkFirstReasons(t, published(t.identifier), firstRules); return f.run !== null && f.reasons.length === 0; }).map((t) => t.identifier);
 
   // The claims of rework tickets the selection didn't read; with claims unreadable there, they are here too.
   const extra = ids.filter((id) => !sel.candidates.includes(id));
@@ -325,14 +334,14 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
       if (sel.work.prsOfBranch(b) === undefined) prs.set(b, await readBranchPrs(deps.fetch, cfg, deps.keys.github, b));
     }
   }
-  const openPrs = sel.candidates.length ? sel.work.openPrs : await readOpenPrs(deps.fetch, cfg, deps.keys.github);
+  const openPrs = sel.candidates.length || !ids.length ? sel.work.openPrs : await readOpenPrs(deps.fetch, cfg, deps.keys.github);
   const clean = await readWorktreeClean(deps.run, sel.work.worktrees.filter((w) => w.branch !== null && runBranches.includes(w.branch)).map((w) => w.path));
 
   const holderRuns = ids.flatMap((id) => {
     const runs = published(id);
     return "unreadable" in runs ? [] : runs.map((r) => ({ ticket: id, claimId: r.claimId }));
   });
-  const rules = reworkRulesOf(cfg, { reworkLabelId: board.reworkLabelId, readyLabelId: sel.readyLabelId, handedBackLabelId: sel.handedBackLabelId }, runnerHolderOf(holderRuns, claims));
+  const rules = reworkRulesOf(cfg, labelIds, runnerHolderOf(holderRuns, claims));
   const base: Omit<ReworkFacts, "feedback"> = {
     ...sel.work,
     openPrs,

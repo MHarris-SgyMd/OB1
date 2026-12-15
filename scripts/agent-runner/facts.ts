@@ -156,6 +156,14 @@ export const BOARD_QUERY = `query($team: String!, $label: String!, $initiative: 
 }`;
 
 /**
+ * The agent-rework label by its name at any level, each with its team (null for a workspace label), as
+ * REWORK_BOARD_QUERY matches it by name (SMD-5325 review pass 2): the reader keeps the team's and the workspace's.
+ */
+export const REWORK_LABEL_QUERY = `query($name: String!) {
+  issueLabels(first: 50, filter: { name: { eq: $name } }) { pageInfo { hasNextPage } nodes { id name team { key } } }
+}`;
+
+/**
  * The rework board (SMD-5325): every ticket of the team labelled agent-rework in a started state, in a project of the
  * initiative, with BOARD_QUERY's fields (its history and relations), so rework.ts reads a rework ticket as select.ts
  * reads a ready one.
@@ -241,15 +249,16 @@ export async function readBoard(gql: Gql, cfg: Config): Promise<{ readyLabelId: 
 
 /**
  * The agent-rework label's id and every ticket the rework board holds (REWORK_BOARD_QUERY), SMD-5325, in the initiative
- * readBoard found (`initiative`, its id: review pass 1, not asked again). The label is the maintainer's to make, so a
- * team without it, or with two of the name, is no failure: `note` says so, and no ticket is read. Any other read that
- * fails throws, as readBoard's do.
+ * readBoard found (`initiative`, its id: review pass 1, not asked again). The label is the team's or the workspace's
+ * (review pass 2), and the maintainer's to make, so none of the name, or more than one, is no failure: `note` says so,
+ * and no ticket is read. Any other read that fails throws, as readBoard's do.
  */
 export async function readReworkBoard(gql: Gql, cfg: Config, initiative: string): Promise<{ reworkLabelId: string | null; note: string | null; tickets: Ticket[] }> {
-  const labels = await strict<{ issueLabels: { nodes: { id: string; name: string }[] } }>(gql, LABELS_QUERY, { team: cfg.team, names: [REWORK_LABEL] });
-  const hits = labels.issueLabels.nodes.filter((l) => l.name === REWORK_LABEL);
-  if (hits.length !== 1) {
-    const why = hits.length === 0 ? `team ${cfg.team} has no label named ${REWORK_LABEL} yet (the maintainer makes it)` : `team ${cfg.team} has ${hits.length} labels named ${REWORK_LABEL}, not one`;
+  const labels = await strict<{ issueLabels: { pageInfo: { hasNextPage: boolean }; nodes: { id: string; name: string; team: { key: string } | null }[] } }>(gql, REWORK_LABEL_QUERY, { name: REWORK_LABEL });
+  // Another team's label of the name is not this team's; one Linear answers with no team is the workspace's.
+  const hits = labels.issueLabels.nodes.filter((l) => l.name === REWORK_LABEL && (l.team === null || l.team?.key === cfg.team));
+  if (hits.length !== 1 || labels.issueLabels.pageInfo.hasNextPage) {
+    const why = labels.issueLabels.pageInfo.hasNextPage ? `Linear has more labels named ${REWORK_LABEL} than the dry run reads` : hits.length === 0 ? `neither team ${cfg.team} nor the workspace has a label named ${REWORK_LABEL} yet (the maintainer makes it)` : `team ${cfg.team} and the workspace have ${hits.length} labels named ${REWORK_LABEL}, not one`;
     return { reworkLabelId: null, note: `${why}, so no rework ticket is read`, tickets: [] };
   }
   const tickets: Ticket[] = [];

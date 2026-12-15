@@ -7,6 +7,10 @@ supabase/
 .local/
 .agent/
 .claude.json
+# Claude Code's per-worktree session files. Ignored here, not only in a global ignore: the agent runner's git reads no
+# global config, and its dry run counts any other untracked file as a person's change (SMD-5325).
+**/.claude/settings.local.json
+**/.claude/.cc-writes/
 
 # Python caches
 __pycache__/
