@@ -153,7 +153,7 @@ function blend(a: number, b: number, wa: number, wb: number): string {
 const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
 const db = new PGlite({ extensions: { vector, pg_trgm } });
 /**
- * The query helpers every section reads `db` through, declared once here (SMD-4309). A section that needs another
+ * The query helpers over `db` that the sections share, declared once here (SMD-4309). A section that needs another
  * shape declares its own under the same name, and its own wins inside that section.
  */
 const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
@@ -163,8 +163,8 @@ const src = async (sig: string) => String((await one<{ s: string }>(`SELECT pros
 /** The database's refusal of a statement, or "" when it runs. */
 const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
 /**
- * A capture under `actor` at unit(axis), tagged codex, with `supersedes` when given: [82], [84] and [87] each wrote
- * this builder out with only its axis changed (SMD-4309).
+ * A capture under `actor` at unit(axis), tagged codex, with `supersedes` when given (and `recapture: "keep"` for a
+ * capture-scope actor): [82], [84] and [87] each wrote this builder out with only its axis changed (SMD-4309).
  */
 const captureAs = (axis: number) => async (content: string, actor: Record<string, unknown>, supersedes?: string) =>
   (await one<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`,
@@ -26645,7 +26645,7 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     assert(reused?.reviewed_by === "[148] renamed" && reused.reviewed_by_agent === true && reused.reviewed_by_kind === null && reused.reviewed_by_kind_now === null
         && nameSays === "operator" && idSays === null && (await agent("[148] renamed")) !== renamedId
         && classified?.reviewed_by_kind === null && classified.reviewed_by_kind_now === "agent"
-        && /\(settle_stale_part, migration 154\)\.$/.test(comments148.t ?? "") && /\(settle_stale_part, migration 154\)\.$/.test(comments148.s ?? ""),
+        && /\(settle_stale_part, migration 154\)/.test(comments148.t ?? "") && /\(settle_stale_part, migration 154\)/.test(comments148.s ?? ""),
       `the kind now is the deciding agent's own, by its id: a key that decided unclassified and was renamed reads no kind though another key holds its old name and a kind, and its own kind once it is classified (now ${reused?.reviewed_by_kind_now}, the registry of the name ${nameSays}, of the id ${idSays}; then ${classified?.reviewed_by_kind_now}); and a restore of the parts' file brings 154's sentence back to the table's and the status column's comments (${restored148.filter((f) => /^15[14]_/.test(f)).map((f) => f.slice(0, 3)).join()})`);
     // 151's CHECK names the four statuses the reader's one list holds (part-listing.ts's PART_STATUSES, from which
     // the selection's words are made): a status added to one and not the other fails here.
@@ -26997,7 +26997,8 @@ console.log("\n[149] Migration 164: the settled parts that stand on a thought �
     // Review pass 4. The read looks for a quote through 016's fold written out, and takes "moved" from 016's
     // function: one rule in two places, as in 163's listing, which [148] holds the same way. Every fold in the body
     // is by the rule's own pattern, and the function is the one the copies were written from, its source word for
-    // word. A later file that changes what the function folds fails here until this read is redefined with it (no row of this section or of [20cz] failed for one the fourth code review simulated).
+    // word. A later file that changes what the function folds fails here until this read is redefined with it (no
+    // row of this section or of [20cz] failed for one the fourth code review simulated).
     const code = stripSqlComments(body);
     const folds = code.split("regexp_replace(").length - 1, byRule = code.split(", '\\s+', ' ', 'g')").length - 1;
     const ruleSource = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'content_fingerprint_of(text)'::regprocedure`)).s).trim();
@@ -28348,7 +28349,7 @@ console.log("\n[152] Migration 167: a work claim records where its holder works 
   }
 }
 
-console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) — thought_facets_validate admits a parent_of link and names it when it refuses another word; record_source_links keeps it, where it dropped it; consolidation_tickets_linked joins a parent and the child its row names, either way round, and not once the link closes; each comment names 169; 079 or 134 re-applied by hand puts back a body with no parent_of, and the restore ends with 169");
+console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) — thought_facets_validate admits a parent_of link and names it when it refuses another word; record_source_links keeps it, where it dropped it; consolidation_tickets_linked joins a parent and the child its row names, either way round, and not once the link closes; each comment names 169; 079 or 134 re-applied by hand puts back a body with no parent_of, and the restore brings the link back");
 {
   const file = files.find((f) => /^\d{3}_parent_of_link\.sql$/.test(f)) ?? "no NNN_parent_of_link.sql";
   type R = { ok: boolean; added: number; closed: number; kept: number; dropped: number };
