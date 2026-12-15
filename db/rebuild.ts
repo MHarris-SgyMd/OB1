@@ -113,11 +113,12 @@ type Report = {
 };
 
 /**
- * The worker that drains a pool, by the key's prefix (db/config.mjs's four key shapes, and subject.ts's
- * subjectPoolKey). A subject pool (113, SMD-3306) is drained only while ob1_config.subject_pool_key names it, by the
- * run its key's question names: none for the rules', reasoning off for one without its `r`. Any other subject pool
- * is one no run takes (review pass 5: a pool left by a switch read as the rules' run, which --switch-key would name
- * again, sending the model's next run back to pool and ask again what it had named nothing for).
+ * The worker that drains a pool, by the key's prefix: db/pass-keys.mjs's four (the `subjects:` one built by
+ * subject.ts's subjectPoolKey), and entities.ts's extractionKey's `extract:`. A subject pool (113, SMD-3306) is
+ * drained only while ob1_config.subject_pool_key names it, by the run its key's question names: none for the rules',
+ * reasoning off for one without its `r`. Any other subject pool is one no run takes (review pass 5: a pool left by a
+ * switch read as the rules' run, which --switch-key would name again, sending the model's next run back to pool and
+ * ask again what it had named nothing for).
  */
 export function drainer(pool: string, subjectPool: string | null = null): string {
   if (pool.startsWith("reembed:")) return "bun db/reembed.ts --url <url>";

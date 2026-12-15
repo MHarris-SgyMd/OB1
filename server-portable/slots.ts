@@ -101,6 +101,7 @@
  */
 import { SQL } from "bun";
 import { noteSlotWait, setModelCallHook, type ModelCallHook, type ModelType, type ResolvedModelCall } from "./model-call.ts";
+import { sqlState } from "./sqlstate.ts";
 
 /** A parsed OB1_BACKGROUND_SLOTS: each type's share, and per-model overrides keyed `type:model`. */
 export type BackgroundSlots = ReadonlyMap<string, number>;
@@ -276,8 +277,8 @@ function bounded<T>(p: PromiseLike<T>, ms: number, signal?: AbortSignal): Promis
  * (review pass 5: any error but a timeout was asked again, a refusal in a tight loop).
  */
 function sessionEnded(e: unknown): boolean {
-  const { code, errno } = (e ?? {}) as { code?: unknown; errno?: unknown };
-  return code === "ERR_POSTGRES_CONNECTION_CLOSED" || (typeof errno === "string" && /^(08|57P0)/.test(errno));
+  const { code } = (e ?? {}) as { code?: unknown };
+  return code === "ERR_POSTGRES_CONNECTION_CLOSED" || /^(08|57P0)/.test(sqlState(e));
 }
 
 /**

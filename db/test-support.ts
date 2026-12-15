@@ -14,7 +14,8 @@
  */
 
 import { SQL } from "bun";
-import { alignVectorSearchPath, DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, HNSW_BOUNDS, MATCH_THOUGHTS_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, SUPERSEDED_SIGNATURES, UPDATE_THOUGHT_SIGNATURE, grantedTables, migrationValues, quoteIdent, substituteMigration } from "./config.mjs";
+import { DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, grantedTables, migrationValues, substituteMigration } from "./config.mjs";
+import { alignVectorSearchPath, HNSW_BOUNDS, MATCH_THOUGHTS_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, SUPERSEDED_SIGNATURES, UPDATE_THOUGHT_SIGNATURE, quoteIdent } from "./plan-config.mjs";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { basename, join, dirname, relative } from "node:path";
@@ -455,6 +456,9 @@ const FUNCTIONS = [
   "ob1_work_claim_lease_waits(work_claims, timestamp with time zone, timestamp with time zone)",
   "ob1_work_claim_waiting(work_claims, timestamp with time zone)",
   "set_work_claim_waiting(uuid, text, text, text, text, text, jsonb)",
+  // 167 (SMD-5193): a claim's place — its validator and the holder's fill.
+  "ob1_work_claim_place(jsonb, text)",
+  "fill_work_claim_place(uuid, text, jsonb, jsonb)",
   // 159 (SMD-4596): the review list over the claims that wait on the maintainer.
   "review_list(integer, numeric, jsonb, timestamp with time zone)",
   // 153 (SMD-3887): the subject-key repository — the value's refusal, a bare key scoped, the setting's guard, the

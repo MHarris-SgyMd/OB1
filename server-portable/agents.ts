@@ -59,6 +59,7 @@
 
 import type { Principal } from "./auth.ts";
 import type { AgentResolution, ThoughtStore } from "./store.ts";
+import { sqlState } from "./sqlstate.ts";
 
 /**
  * How long a successful resolution is reused, in milliseconds.
@@ -392,11 +393,6 @@ export class AgentResolver {
 function retryable(e: unknown): boolean {
   const state = sqlState(e);
   return state === "55P03" || state === "57014" || state === "40P01" || state === "40001";
-}
-
-/** A failed lookup's SQLSTATE, from `errno` (Bun's SQL), or "". */
-function sqlState(e: unknown): string {
-  return String((e as { errno?: unknown })?.errno ?? "");
 }
 
 /**

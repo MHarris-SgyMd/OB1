@@ -22,8 +22,9 @@ import type { AgendaItem, AgendaOther, AgendaWaiting, ThoughtHybridMatch } from 
 import { TOOLS, unlocks, visibleToolNames, type ToolScope } from "../tools.ts";
 import type { Ctx } from "./context.ts";
 import { loadPlugins } from "./plugins.ts";
-import { knownMarks, labelHitsRead, markItems, runSearch, sqlState, ticketsNamedBy, type MarkOpts, type QueryVectorFailed, type SearchHit } from "./reads.ts";
+import { knownMarks, labelHitsRead, markItems, runSearch, ticketsNamedBy, type MarkOpts, type QueryVectorFailed, type SearchHit } from "./reads.ts";
 import { snipText } from "../consolidate.ts";
+import { faultCode, faultMessage, readFailedLine } from "../sqlstate.ts";
 import { itemKey, marksOn, showsFailure } from "./marks.ts";
 import type { Unreviewed, WaitingUnread } from "../store.ts";
 import { claimsUnread, holdsLapsed, namesLiveClaim, neighboursOf, ticketKeys, withNeighbours } from "./neighbours.ts";
@@ -475,11 +476,11 @@ export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; 
       // Open named tickets past the list's 100: in total alone (review pass 2).
       named = { ...named, notRead: named.notRead + Math.max(0, a.total - a.items.length) };
     } catch (e) {
-      const code = sqlState(e);
+      const code = faultCode(e);
       if (code === "57014") board = { available: false, reason: "deadline", waitsOn: [] };
-      else if (code === "22023" && /not an agenda scope: keys/.test(String((e as Error)?.message ?? ""))) board = { available: false, reason: "no_keys_scope", waitsOn: [] };
+      else if (code === "22023" && /not an agenda scope: keys/.test(faultMessage(e))) board = { available: false, reason: "no_keys_scope", waitsOn: [] };
       else {
-        console.error(`plan_context: the board's agenda read failed (${code || "no code"}): ${String((e as Error)?.message ?? e).slice(0, 200)}; the board is a gap`);
+        console.error(`${readFailedLine("plan_context: the board's agenda read failed", e)}; the board is a gap`);
         board = { available: false, reason: "failed", waitsOn: [] };
       }
     }

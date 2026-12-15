@@ -8,6 +8,7 @@
 import { PASS_KEY_CHARS } from "../pass-key.ts";
 import { PART_STATUSES } from "../part-listing.ts";
 import { PROPOSAL_STATUS_WORDS, RELATION_WORDS, UUID_RE, type FindingPosition, type ListSort, type RelationWord } from "../store.ts";
+import { MENTION_ROLES } from "../mentions.ts";
 import { isFindingKind, isFindingStatus, type FindingKind, type FindingStatus } from "../priority-kinds.ts";
 
 /**
@@ -98,6 +99,54 @@ export function parseRelationsCursor(raw: string): RelationsCursorAt | null {
   // numeric's text of a value rounded to six places: a sign, digits and a fraction, never an exponent; -1 the absent.
   if (typeof rank !== "string" || !/^-?[0-9]{1,20}(?:\.[0-9]{1,6})?$/.test(rank)) return null;
   return pgStamp(at) ? { thought: thought.toLowerCase(), relation: relation as RelationWord | null, rank, at, id: id.toLowerCase() } : null;
+}
+
+/** What a thought_entities cursor was made under and where its page ended (SMD-2993 PR 1): the thought, and the last entity's confidence and id. */
+export type ThoughtEntitiesCursorAt = { thought: string; confidence: string; id: string };
+
+/**
+ * thought_entities' cursor (SMD-2993 PR 1): the thought it was read under and the last entity's position in that
+ * thought's order, as base64url of `["thought_entities", thought, confidence, id]` — `confidence` Postgres's text of
+ * the mention's numeric(3,2). It carries its thought so a cursor passed with another is refused.
+ */
+export function thoughtEntitiesCursor(c: ThoughtEntitiesCursorAt): string {
+  return Buffer.from(JSON.stringify(["thought_entities", c.thought, c.confidence, c.id])).toString("base64url");
+}
+
+/** A thought_entities cursor read back, or null for anything that is not one. */
+export function parseThoughtEntitiesCursor(raw: string): ThoughtEntitiesCursorAt | null {
+  const v = decodeCursor(raw, 4);
+  if (!v || v[0] !== "thought_entities") return null;
+  const [, thought, confidence, id] = v;
+  if (typeof thought !== "string" || !UUID_RE.test(thought) || typeof id !== "string" || !UUID_RE.test(id)) return null;
+  // numeric(3,2)'s text: 0.00 to 1.00, as 016's CHECK holds it.
+  if (typeof confidence !== "string" || !/^(?:0\.[0-9]{2}|1\.00)$/.test(confidence)) return null;
+  return { thought: thought.toLowerCase(), confidence, id: id.toLowerCase() };
+}
+
+/** What an entity cursor was made under and where its page ended (SMD-2993 PR 1): the entity, its role and extraction-key filters (null for none), and the last thought's position (`at` null for an undated thought). */
+export type EntityCursorAt = { entity: string; role: string | null; extractionKey: string | null; at: string | null; id: string };
+
+/**
+ * entity's cursor (SMD-2993 PR 1): the entity and filters it was read under and the last thought's position in its
+ * newest-first order, as base64url of `["entity", entity, role, extraction key, at, id]` — `at` Postgres's text of the
+ * thought's created_at, null for an undated one. It carries its entity and filters so a cursor passed with
+ * others is refused.
+ */
+export function entityCursor(c: EntityCursorAt): string {
+  return Buffer.from(JSON.stringify(["entity", c.entity, c.role, c.extractionKey, c.at, c.id])).toString("base64url");
+}
+
+/** An entity cursor read back, or null for anything that is not one: a role one of 162's, a key a pass key. */
+export function parseEntityCursor(raw: string): EntityCursorAt | null {
+  const v = decodeCursor(raw, 6);
+  if (!v || v[0] !== "entity") return null;
+  const [, entity, role, extractionKey, at, id] = v;
+  if (typeof entity !== "string" || !UUID_RE.test(entity) || typeof id !== "string" || !UUID_RE.test(id)) return null;
+  if (role !== null && !(MENTION_ROLES as readonly unknown[]).includes(role)) return null;
+  if (extractionKey !== null && (typeof extractionKey !== "string" || !PASS_KEY_CHARS.test(extractionKey))) return null;
+  if (at !== null && !pgStamp(at)) return null;
+  return { entity: entity.toLowerCase(), role: role as string | null, extractionKey: extractionKey as string | null, at: at as string | null, id: id.toLowerCase() };
 }
 
 /**
