@@ -341,6 +341,29 @@ locally (`bun scripts/install-hooks.ts` for the commit hook), and both are
 *required* on `main` (SMD-1856), through "Brain Checks passed" since SMD-3168
 (below).
 
+**Unused code fails the build (SMD-5379).** `repo-consistency` runs
+`bun scripts/check-unused.ts`: oxlint, pinned in `scripts/package.json`, with
+`no-unused-vars` on and every other rule off, over every TS and JS file git
+tracks, the vendored ones too. Its config is a constant in the script, and no
+file beside it can change it. A leading `_` marks a variable, a parameter or a
+caught error as meant; a parameter before one that is used passes as it is
+(`args: after-used`); and a rest sibling may drop a key
+(`({ d, ...pub }) => pub`). A disable comment marks nothing: oxlint reads a
+copy of each file in which every `eslint-disable` and `oxlint-disable` is
+defused, so a comment of any form hides no unused name. A file oxlint does not
+read is a finding (it skips a name it takes for minified, such as `x.min.js`,
+without a word), and so is a file it cannot open or parse. The script first
+runs a probe, read the same way as the tree, that must make each finding at its
+line, so an upgrade or a pin that reads otherwise fails there, not by passing
+the tree. Not checked: a declaration file (`.d.ts`, `.d.mts`; oxlint reads it
+and checks nothing in it) and a `.svelte` component (oxlint 1.98.0 reads no
+component's script for this rule). Only this rule runs, not a whole linter: on
+2026-12-15, oxlint's default rules gave 1,185 warnings over the 596 TS and JS
+files (82 of them this rule's) and Biome's recommended set 3,270, and none of
+the bug-shaped ones read was a bug.
+Dependabot does not move the pin: bump it in `scripts/package.json`, run
+`bun install` there, and run the check.
+
 **The runner image and every action are pinned (SMD-2093).** Every job runs on
 `ubuntu-24.04`, not `ubuntu-latest`, which GitHub moves to Ubuntu 26 from
 2026-10-19. Moving to the next image is a PR of its own, with the stack job's

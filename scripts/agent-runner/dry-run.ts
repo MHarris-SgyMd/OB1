@@ -1530,7 +1530,6 @@ async function selfCheck(): Promise<number> {
       await ok(() => !sentW.some((s) => /\/pulls\/\d+$/.test(s.url)), "with no runner's claim next door, no PR is read for whether it is open: only rework.ts runnersOwn reads that (review pass 1)");
       const w = withRework.rework;
       const v31 = w?.verdicts.find((v) => v.identifier === "SMD-31");
-      const v32 = w?.verdicts.find((v) => v.identifier === "SMD-32");
       await ok(() => withRework.taken === "SMD-30" && w?.taken === "SMD-31" && v31?.take === true && v31.pr === 300 && JSON.stringify(v31.feedback) === JSON.stringify({ comments: 1, reviews: 0, lines: 0 }), "Verify: a fixture ticket with the label and the maintainer's feedback is taken by rework, its PR and its one comment counted");
       const text = render(withRework, rcfg);
       const at = (s: string) => text.indexOf(s);
