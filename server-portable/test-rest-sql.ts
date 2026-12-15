@@ -50,7 +50,7 @@ process.env.OB1_EMBEDDING_MODEL = EMBEDDING_MODEL;
 
 const { assert, report } = createAssert();
 
-// ── Stub only the model provider (test-e2e-sql.ts's stub) ────────────────────
+// ── Stub only the model provider (stubFetch, as test-e2e-sql.ts's) ───────────
 const STUB_BASE = "https://stub.invalid/v1";
 let inferCalls = 0;
 const realFetch = stubFetch(STUB_BASE, {
@@ -83,7 +83,7 @@ const KEYS = { writer: "writer-raw", reader: "reader-raw", hook: "hook-raw", gon
 // Both doors in one process, over the one process root (root.ts): one store. The MCP server is the REST core's
 // client (SMD-2287), so its reply is render.ts over the REST answer by construction; [2] holds both to a core of this
 // suite's own besides (`directly`).
-const { server: mcpServer, base: MCP, client: clientOf } = await bootBrain(assert, {
+const { server: mcpServer, client: clientOf } = await bootBrain(assert, {
   url: URL_, dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, provider: STUB_BASE,
   env: {
     OB1_STORE: undefined,

@@ -200,20 +200,23 @@ export function oneHot(dim: number, axis: number): number[] {
 }
 
 /**
- * The sentinel family's axis: the index of the first sentinel a text holds, in any letters' case, or one past the
- * last for a text holding none. A text embeds onto its sentinel's axis, so a query for that sentinel ranks it first,
- * and only when the sentinel was in the text that was embedded. Sentinels are given in lower case. Texts holding no
- * sentinel share one axis, so they match each other fully. A search whose embedding got no answer (the provider
- * unreachable, timed out or answering 5xx; core/reads.ts's answerWithoutVector) still finds a sentinel by its words,
- * where one the provider or the egress gate refused is refused: a row that means the vectors reads a hit's
- * similarity, not only that it was found.
+ * The sentinel family's axis: the index of the first of `sentinels`, in their order, that a text holds, in any
+ * letters' case, or one past the last for a text holding none. A text embeds onto its sentinel's axis, so a query for
+ * that sentinel ranks it first, and only when the sentinel was in the text that was embedded. Sentinels are given in
+ * lower case. Texts holding no sentinel share one axis, so they match each other fully. A search whose embedding got
+ * no answer (an outage, as embed.ts's providerDown reads one: core/reads.ts's answerWithoutVector) still finds a
+ * sentinel by its words; one the provider or the egress gate refused is refused. So a row meant to read the vectors
+ * reads a hit's similarity, not only that it was found.
  */
 export const axisFor = (sentinels: readonly string[]) => (text: string): number => {
   const i = sentinels.findIndex((s) => text.toLowerCase().includes(s));
   return i >= 0 ? i : sentinels.length;
 };
 
-/** One request to a stub, as a suite's own answer reads it: its path, its body parsed (`{}` for none), and its text. */
+/**
+ * One request to a stub, as a suite's own answer reads it: its path, its body parsed (`{}` for none), its text, and
+ * the request itself.
+ */
 export type StubRequest = { path: string; body: Record<string, any>; raw: string; request: Request };
 
 export type StubOptions = {
@@ -221,7 +224,10 @@ export type StubOptions = {
   dim: number;
   /** The axis a text's embedding takes: by default its length, wrapped at `dim`. */
   axis?: (input: string) => number;
-  /** The metadata a chat call answers with, as JSON in the message's content: a function is read at each call. */
+  /**
+   * The metadata a chat call answers with, as JSON in the message's content, `{ topics: ["stubbed"], type: "idea" }`
+   * by default: a function is read at each call.
+   */
   metadata?: Record<string, unknown> | (() => Record<string, unknown>);
   /**
    * The suite's own answer, asked first: a Response ends the request, and none leaves it to the stub. Where it
@@ -234,7 +240,7 @@ export type StubOptions = {
  * A stub provider's answer to one request. The suite's own answer is asked first. Then a GET (a server's re-probe of
  * `/models`, SMD-2890) is answered with an empty list, `/embeddings` with `oneHot` at the text's axis, and anything
  * else as a chat call answering with the metadata. The body is parsed before the suite's answer is asked, so one that
- * is not JSON throws as `answer` does (every provider call the server makes sends JSON).
+ * is not JSON throws as a throwing `answer` does (every provider call the server makes sends JSON).
  */
 export function stubAnswer(opts: StubOptions): (request: Request) => Promise<Response> {
   const axis = opts.axis ?? ((input: string) => input.length);
@@ -260,8 +266,8 @@ export function stubProvider(opts: StubOptions): { server: Served; base: string 
 /**
  * A stub provider on the fetch path instead of a port, for a suite whose provider is a host it names (`base`, given to
  * bootBrain as its `provider` too): a request for `base` or a path under it is answered as stubAnswer answers, and any
- * other goes out, the suite's own requests to the server among them. Returns the fetch it replaced, for the suite's
- * own requests out and to put back at its end.
+ * other goes out, the suite's own requests to the server among them. Returns the fetch it replaced, for the suite to
+ * call directly and to put back at its end.
  */
 export function stubFetch(base: string, opts: StubOptions): typeof fetch {
   const real = globalThis.fetch;
@@ -279,9 +285,9 @@ export type Booted = { worker: ServerUnderTest; server: Served; base: string };
 
 /**
  * The MCP server under test, loaded once the suite has set its environment (mcpUnderTest), held to be the MCP server
- * (one row of the suite's own), and listening on 127.0.0.1 at a port of its own. Served with every field its export
- * declares, so what the export says about the runtime, and what it leaves at the default, is what a suite measures
- * (test-server's [17]); the port and the address are the suite's (SMD-3323), not the export's.
+ * (one row of the suite's own), and listening on 127.0.0.1 at a port of its own (SMD-3323), whatever its export says.
+ * Served with every other field its export declares, so what the export says about the runtime, and what it leaves
+ * at the default, is what a suite measures (test-server's [17]).
  */
 export async function serveMcp(assert: (cond: unknown, label: string) => void): Promise<Booted> {
   const worker = await mcpUnderTest();
@@ -300,9 +306,9 @@ export type BootOptions = {
   /** OB1_LLM_BASE_URL: the stub's base, to which the server adds `/embeddings`, `/chat/completions` and `/models`. */
   provider: string;
   /**
-   * The suite's own variables, set after the common ones: a value replaces one of theirs (a width or a URL that then
-   * disagrees with the reset schema among them), and undefined deletes it. Keys go here, as `MCP_ACCESS_KEYS`
-   * (`name:scope:${hashKey(raw)}`, auth.ts's hashKey) or `MCP_ACCESS_KEY`.
+   * The suite's own variables, set after the common ones: a value replaces one of theirs, and undefined deletes it.
+   * A width or a URL replaced here no longer matches the schema bootBrain reset. Keys go here, as
+   * `MCP_ACCESS_KEYS` (`name:scope:${hashKey(raw)}`, auth.ts's hashKey) or `MCP_ACCESS_KEY`.
    */
   env?: Record<string, string | undefined>;
 };
@@ -318,9 +324,9 @@ let brainBooted = false;
  * OpenRouter credential. Every other variable of the process reaches the server as it stands: a suite that needs one
  * unset deletes it in `env` (test-egress's list). Set everything through `env`. The server reads most of its
  * environment once, at its first request (root.ts's initEnv), so most knobs changed after that are ignored without a
- * word (root.ts's Env doc names the few read where they are used); and `MCP_ACCESS_KEYS` is never
- * replaced after this returns, since loading the server added the stack's own key to it (servedByMcpServer). Once a
- * process: a second call would reset the schema under the server already running, so it throws.
+ * word (root.ts's Env doc names the few read where they are used). Nor may `MCP_ACCESS_KEYS` be replaced after this
+ * returns: loading the server added the stack's own key to it (servedByMcpServer). Once a process: a second call
+ * would reset the schema under the server already running, so it throws.
  */
 export async function bootBrain(assert: (cond: unknown, label: string) => void, opts: BootOptions): Promise<Booted & { client: (key: string) => McpClient }> {
   if (brainBooted) throw new Error("bootBrain runs once a process: the server is loaded once, and a second reset would clear the schema under it");

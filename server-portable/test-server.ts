@@ -69,7 +69,7 @@ process.env.MCP_ACCESS_KEYS += `,contract-capture:capture:${createHash("sha256")
 // told to answer an embedding slowly — the server's env is read once, at the
 // first request, so the stub's address is set before it. Declared local to the
 // egress gate (SMD-1903), as every suite that boots the server against a stub
-// does. One-hot, like test-local-provider's, at the width the server expects.
+// does. One-hot (stubProvider's), at the width the server expects.
 let embedDelayMs = 0;
 /** [13d]'s hold on one embedding, by its input: a tool call kept running past its client and the stop (SMD-3201). */
 let embedHold: ((input: string) => Promise<void>) | undefined;

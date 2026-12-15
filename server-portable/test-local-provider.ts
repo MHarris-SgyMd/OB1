@@ -75,8 +75,8 @@ const provider = stubProvider({
     if (path.endsWith("/info")) return Response.json(JEV_INFO);
     if (path.endsWith("/embeddings")) {
       lastEmbedBody = body;
-      // Honour `dimensions` the way Ollama and OpenAI do, so the test exercises a
-      // provider that supports it; `ignoreDimensions` models one that does not.
+      // At the width the stub is set to (`replyDim`), whatever `dimensions` the request
+      // names: the mismatch case sets it to another.
       return Response.json({ data: [{ embedding: oneHot(replyDim, String(body.input ?? "").length) }], model: body.model });
     }
     return undefined;
@@ -85,7 +85,6 @@ const provider = stubProvider({
 const PROVIDER = provider.base;
 
 // ── Boot the server pointed at it, with NO credential anywhere ──────────────
-// The schema at 768.
 const { server, client } = await bootBrain(assert, {
   url: URL_, dim: DIM, model: EMB_MODEL, provider: PROVIDER,
   env: { OB1_METADATA_MODEL: META_MODEL, MCP_ACCESS_KEY: "local-key", OB1_LLM_API_KEY: undefined },

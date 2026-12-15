@@ -34,11 +34,7 @@ const EMB_MODEL = "stub-embed";
 
 const { assert, report } = createAssert();
 
-/**
- * Sentinels, each owning one axis of the vector. A text containing a sentinel
- * embeds onto its axis, so a query for that sentinel ranks it first — and only if
- * the sentinel was actually inside the text that got embedded.
- */
+/** Sentinels, each owning one axis of the vector: a query for one ranks first the texts embedded with it (axisFor). */
 const SENTINELS = ["zeppelin", "marzipan", "quicksilver", "harpsichord", "gramophone"];
 
 let overBatch = 0;
