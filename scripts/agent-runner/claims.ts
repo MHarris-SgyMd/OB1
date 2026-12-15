@@ -220,8 +220,11 @@ export async function claimWork(fetchImpl: Fetch, base: string, key: string, inp
       if (typeof claim.releasedAt === "string" || claim.state === "released") return { kind: "error", detail: "claim_work made the claim, then it was released before its branch was recorded (claim_changed): not run" };
       const check = await renewClaim(fetchImpl, base, key, { id: claim.id, token, lease_seconds: input.lease_seconds });
       if (check.kind === "renewed") return { kind: "claimed", claim: check.claim, token, ticketClosed: closedOf(r.body.ticketClosed) ?? check.ticketClosed };
-      await releaseClaim(fetchImpl, base, key, { id: claim.id, token, reason: "claim_work answered claim_changed and a renewal to check it did not land: not run" });
-      return { kind: "error", detail: `claim_work made the claim, then said it ended or changed hands before its branch was recorded (claim_changed), and a renewal to check it answered ${check.kind}: not run` };
+      const rel = await releaseClaim(fetchImpl, base, key, { id: claim.id, token, reason: "claim_work answered claim_changed and a renewal to check it did not land: not run" });
+      // A release that didn't land leaves a claim of this key that may be live with no token kept: said, so a person can
+      // release it with the operator key or let its lease run out (review pass 8).
+      const left = rel.kind === "released" ? "" : `; its release did not land either (${rel.kind}), so claim ${claim.id} may stay live with no token kept until its lease ends or an operator releases it`;
+      return { kind: "error", detail: `claim_work made the claim, then said it ended or changed hands before its branch was recorded (claim_changed), and a renewal to check it answered ${check.kind}: not run${left}` };
     }
     // A ticket already closed still mints a token (the claim is made): keep it and release at once (docs step 3), never drop it unreleased.
     if (claim && token) return { kind: "claimed", claim, token, ticketClosed: closedOf(r.body.ticketClosed) };

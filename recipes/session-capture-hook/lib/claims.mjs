@@ -731,7 +731,7 @@ function noteAgentClaimCall(hook, brains) {
     // and ends the file if it ended (SMD-5193 PR 2 review pass 2).
     if (resultFacts(answer)?.placeUnrecorded === "claim_changed" || CLAIM_CHANGED_RE.test(text)) {
       const line = `the agent's own ${m[2]} renewed ${claimLabel(f.claim)}, then the brain said it ended or changed hands before its place was recorded (claim_changed); made due, so the hook's renewal finds where it stands`;
-      writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: 0, ok: undefined, ...(until ? { expiresAt: until } : {}), last: line });
+      writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: 0, retryAt: undefined, ok: undefined, ...(until ? { expiresAt: until } : {}), last: line });
       log(`claims: ${line}`);
       // A revival with claims made on its work meanwhile is marked too, as below (review pass 3: the warning was lost).
       if (REVIVED_COVERED_RE.test(text) && !existsSync(markerPath(f.path, "blocked"))) {
@@ -828,7 +828,9 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
     // A claim_changed retry (`retryAt`) holds the claim back until it passes, checkpoint or not, and is due then.
     const retrying = Number.isFinite(st.retryAt) && st.retryAt > now;
     if (renewIt && (atOnce || (!retrying && (Number.isFinite(st.retryAt) || now - (st.at ?? 0) >= (force ? CHECKPOINT_RENEW_MS : renewEveryMs(f.claim.lease ?? DEFAULT_LEASE_S)))))) {
-      next = { ...next, at: now };
+      // The retry time goes with the stamp: one left past would make the claim due again for a run that starts after
+      // this one, and at every event if this one dies before its renewal is recorded (review pass 8).
+      next = { ...next, at: now, retryAt: undefined };
       work.push({ brain, f });
     }
     if (next !== st) writeClaimState(f.claim.id, next);

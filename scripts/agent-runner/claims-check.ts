@@ -225,6 +225,12 @@ export async function selfCheck(): Promise<number> {
       const lostReply = await claimWork(lost.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
       ok(lostReply.kind === "error" && lostReply.detail.includes("claim_changed") && lost.calls.some((c) => c.url.endsWith("/release")) && !lostReply.detail.includes("wc_"),
         "…and when that renewal is refused the run stops, the token given back with a release");
+      // A release that doesn't land either is said: the claim may stay live with no token kept (review pass 8).
+      const stuck = stub((u) => (u.endsWith("/renew") ? { status: 409, body: { code: "CLAIM_RELEASED", message: "released" } } : u.endsWith("/release") ? { status: 500, body: { code: "FAILED", message: "boom" } } : { body: { outcome: "claimed", claim: row(), token: "wc_" + "e".repeat(64), placeUnrecorded: "claim_changed" } }));
+      const stuckReply = await claimWork(stuck.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(stuckReply.kind === "error" && stuckReply.detail.includes("may stay live with no token kept") && !stuckReply.detail.includes("wc_"),
+        "…and when the release does not land either, the detail says a claim may stay live with no token kept");
+      ok(lostReply.kind === "error" && !lostReply.detail.includes("may stay live"), "…which a release that lands does not say");
     });
 
     await section("a server message is masked and shortened: no token leaks into a reply detail", async () => {

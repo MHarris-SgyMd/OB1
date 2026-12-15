@@ -5032,6 +5032,23 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook();
   assert(retrySet && stateOf(146)?.retryAt === undefined && Number.isFinite(stateOf(146)?.ok) && renews().length === afterRetry,
     "a renewal that lands after the retry clears the retry time, so the claim is not due at every event after (mutation pass)");
+  // Two runs at once once the retry comes due renew the claim once: the stamp before the call takes the retry time
+  // with it (review pass 8: a past retry time left beside the stamp made the second run renew too).
+  clearClaims();
+  putClaim(149);
+  mkdirSync(join(STATE, "claims"), { recursive: true });
+  writeFileSync(join(STATE, "claims", `${C(149)}.json`), JSON.stringify({ at: Date.now() - 1000, retryAt: Date.now() - 1 }));
+  const beforeTwins = renews().length;
+  await Promise.all([renewClaims(SUB, brainsHere), renewClaims(SUB, brainsHere)]);
+  assert(renews().length === beforeTwins + 1 && stateOf(149)?.retryAt === undefined, "two runs at once when a retry comes due renew the claim once");
+  // The agent's own claim_changed is renewed in the same run even while a retry of the hook's is still to come.
+  clearClaims();
+  putClaim(150);
+  await claimsHook();
+  writeFileSync(join(STATE, "claims", `${C(150)}.json`), JSON.stringify({ ...stateOf(150), retryAt: Date.now() + 40_000 }));
+  const beforeAgent150 = renews().length;
+  await claimsHook({ tool_name: "mcp__open-brain__renew_claim", tool_input: { id: C(150), token: tok(150) }, tool_response: [{ type: "text", text: `Renewed your claim on SMD-9001 until 2099-01-01T00:00:00.000Z (claim ${C(150)}). Its place (worktree, branch, session) was not recorded: the claim ended or changed hands between this call and the place's. list_claims shows it now.` }] });
+  assert(renews().length === beforeAgent150 + 1, "the agent's own renewal answered claim_changed is renewed in the same run, a retry of the hook's still to come notwithstanding (review pass 8)");
   // Answered claim_changed with the claim released: ended at once, as CLAIM_RELEASED is (review pass 2).
   clearClaims();
   const pReleased = putClaim(135, {}, "place-changed");
