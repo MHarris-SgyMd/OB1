@@ -100,10 +100,11 @@ const TICKET_RE = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,15})-([1-9][0-9]{0,9})
 const BRANCH_TICKET_RE = /(?:^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,15})-([1-9][0-9]{0,9})(?![0-9])/;
 /**
  * A PR, in the forms SMD-5185's census reads: a GitHub url's `owner/repo/pull/N`; `PR N` or `PR #N`, in either case,
- * with three digits or more (`PR 2` is a ticket's piece); `#N` with three digits or more, not after a word character
- * or `&`. A gh command's own number is ghPrsIn's.
+ * with three digits or more (`PR 2` is a ticket's piece); `#N` with three to five digits, not after a word character
+ * or `&`. Neither is followed by `-` and a digit: `pr 2026-12-15` is a date. A six-digit `#336699` is a colour, so
+ * `#N` stops at five digits; `PR N` and a url take more (review pass 4). A gh command's own number is ghPrsIn's.
  */
-const PR_RE = /github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/pull\/(\d{1,9})\b|\b[Pp][Rr] #?(\d{3,9})\b|(?<![\w&])#(\d{3,9})\b/g;
+const PR_RE = /github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/pull\/(\d{1,9})\b|\b[Pp][Rr] #?(\d{3,9})\b(?!-\d)|(?<![\w&])#(\d{3,5})\b(?!-\d)/g;
 /** One gh command's PR: `gh … pr <verb> N …`, in one command of a line (cut at `;`, `&`, `|`). */
 const GH_PR_RE = /\bgh\b([^;&|\n]*?)\bpr\s+(?:view|checks|diff|merge|close|ready|reopen|edit|comment|review)\s+#?(\d{1,9})\b([^;&|\n]*)/g;
 /** A gh command's repository flag, before or after the verb: `-R o/r`, `--repo o/r`, `--repo=o/r`, quoted or not; a `host/o/r` read as its last two parts. */
@@ -277,17 +278,19 @@ export async function brainClaims(cfg, { names, tokens }, deadline) {
 /**
  * One PR's state on GitHub, by `gh pr view` in the session's directory (or `-R owner/repo` for a url's): `{ pr }`, or
  * `{ missing: true }` when there is no gh to run, or null when it answered nothing usable in time. Never a prompt:
- * GH_PROMPT_DISABLED, and stdin closed. A directory that is gone is null, never spawned in: a spawn's ENOENT there
- * reads as no gh.
+ * GH_PROMPT_DISABLED, and stdin closed. With no repository, the directory must be there: one that is gone is null,
+ * never spawned in, since a spawn's ENOENT there reads as no gh. With one (`-R`), the directory is not needed and not
+ * used (review pass 4).
  */
 export function ghPr({ n, repo }, cwd, ms, gh = "gh") {
   return new Promise((resolve) => {
-    if (typeof cwd === "string" && cwd) {
-      try { if (!statSync(cwd).isDirectory()) { resolve(null); return; } } catch { resolve(null); return; }
+    const dir = !repo && typeof cwd === "string" && cwd ? cwd : undefined;
+    if (dir) {
+      try { if (!statSync(dir).isDirectory()) { resolve(null); return; } } catch { resolve(null); return; }
     }
     let child;
     const args = ["pr", "view", String(n), "--json", "number,state,isDraft,mergedAt,closedAt,headRefName,url", ...(repo ? ["-R", repo] : [])];
-    try { child = spawn(gh, args, { cwd: typeof cwd === "string" && cwd ? cwd : undefined, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1", GH_NO_UPDATE_NOTIFIER: "1" } }); }
+    try { child = spawn(gh, args, { cwd: dir, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1", GH_NO_UPDATE_NOTIFIER: "1" } }); }
     catch { resolve({ missing: true }); return; }
     let out = "";
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } resolve(null); }, Math.max(1, ms));
@@ -409,7 +412,8 @@ const shortId = (id) => String(id).slice(0, 8);
 function claimLine(c, who) {
   const bits = [`claim ${shortId(c.id)}`];
   const holder = cleanText(c.holder);
-  if (who.kind !== "own" && holder) bits[0] += ` by ${clip(holder, 40)}`;
+  // The holder is a key's name, free text as a label is: quoted, cut and masked (review pass 4).
+  if (who.kind !== "own" && holder) bits[0] += ` by ${quoted(holder, 40)}`;
   if (who.kind === "own") bits.push("its token is in this worktree's .work-claims/");
   if (who.kind === "session") bits.push("recorded for this session, its token not in this worktree");
   if (who.kind === "samename") bits.push(`${who.fromLabel ? "its label names" : "recorded for"} worktree ${quoted(who.worktree, 80)}, its token not here`);
@@ -533,23 +537,28 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
  * up at once, under one deadline. Returns the text to print, or null; logs one line of what it did. Never throws.
  */
 export async function restore(hook, brains, { budgetMs = RESTORE_BUDGET_MS, gh = "gh", now } = {}) {
-  const deadline = Date.now() + budgetMs;
   try {
+    const parseStart = Date.now();
     const window = windowLines(hook?.transcript_path);
     if (!window) { log("restore: the transcript could not be read; nothing restored"); return null; }
     const names = namesOf(window.lines);
     const root = worktreeRoot(hook?.cwd);
     const tokens = root ? claimFiles(root).filter((f) => f.claim).map((f) => f.claim) : [];
     const withKey = brains.filter((b) => b.cfg.claimKey);
+    // The reads' deadline starts once the window is read: a long window's parse must not eat the brain's and gh's
+    // time (review pass 4). The window is capped at WINDOW_MAX_BYTES, which bounds the parse.
+    const parseMs = Date.now() - parseStart;
+    const deadline = Date.now() + budgetMs;
     // A bare number is a PR of the session's own repository: where the checkout's origin says which that is, a url
-    // naming the same PR is one lookup with it, not two of the six (review passes 2 and 3). Another repository's PR of
-    // the same number stays its own; with no origin read, the two are looked up apart.
+    // naming the same PR is one lookup with it, not two of the six (review passes 2 and 3), and it is looked up there
+    // by `-R`, since gh with no default set picks an `upstream` remote over `origin` (review pass 4). Another
+    // repository's PR of the same number stays its own; with no origin read, the two are looked up apart.
     const here = repoOfCheckout(root);
     const merged = new Map();
     for (const r of names.prs.values()) {
       const key = `${(r.repo ?? here ?? "").toLowerCase()}#${r.n}`;
       const had = merged.get(key);
-      merged.set(key, had ? { ...had, repo: had.repo ?? r.repo, at: Math.max(had.at, r.at) } : { ...r });
+      merged.set(key, had ? { ...had, repo: had.repo ?? r.repo ?? here, at: Math.max(had.at, r.at) } : { ...r, repo: r.repo ?? here });
     }
     const refs = [...merged.values()].sort((a, b) => b.at - a.at).slice(0, RESTORE_LIMITS.prs);
     const [claimReads, prReads] = await Promise.all([
@@ -568,7 +577,7 @@ export async function restore(hook, brains, { budgetMs = RESTORE_BUDGET_MS, gh =
     const text = renderRestore({ names, brains: claimReads, prs: prReads, root, session: hook?.session_id, tokens, now, several: withKey.length > 1, repo: here });
     const errors = claimReads.filter((r) => r.error).map((r) => `${withKey.length > 1 ? `[${r.name}] ` : ""}${r.error}`);
     const ghMissing = prReads.some((x) => x.got?.missing);
-    log(`restore: ${names.tickets.size} ticket(s) and ${names.prs.size} PR(s) named since the last compaction${window.cut ? " (its start cut)" : ""}; ${withKey.length ? `claims read from ${claimReads.filter((r) => r.claims).length} of ${withKey.length} brain(s)` : "no brain has a claim key, so no claims read"}${errors.length ? ` (${errors.join("; ")})` : ""}; ${refs.length ? `${prReads.filter((x) => x.got?.pr).length} of ${refs.length} PR(s) read${ghMissing ? " (no gh on the PATH)" : ""}` : "no PR looked up"}; ${text ? `${text.split("\n").length} line(s) printed` : "nothing printed"}`);
+    log(`restore: ${names.tickets.size} ticket(s) and ${names.prs.size} PR(s) named since the last compaction${window.cut ? " (its start cut)" : ""}, read in ${parseMs} ms; ${withKey.length ? `claims read from ${claimReads.filter((r) => r.claims).length} of ${withKey.length} brain(s)` : "no brain has a claim key, so no claims read"}${errors.length ? ` (${errors.join("; ")})` : ""}; ${refs.length ? `${prReads.filter((x) => x.got?.pr).length} of ${refs.length} PR(s) read${ghMissing ? " (no gh on the PATH)" : ""}` : "no PR looked up"}; ${text ? `${text.split("\n").length} line(s) printed` : "nothing printed"}`);
     return text;
   } catch (e) {
     try { log(`restore: error: ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}; nothing restored`); } catch { /* no log */ }

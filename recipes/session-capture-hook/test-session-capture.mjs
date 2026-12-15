@@ -7425,7 +7425,7 @@ try {
     const hookIn = { session_id: "sess-r", transcript_path: T3, cwd: RWT, hook_event_name: "SessionStart", source: "compact" };
     const env = { OB1_SESSION_CAPTURE_CONFIG: RCFG, PATH: `${GH}:${process.env.PATH}` };
     const r1 = await runHook(hookIn, env, ["--restore"]);
-    assert(r1.code === 0 && /^\[session-capture restore\] /.test(r1.out) && /- SMD-12: claim 00009101 by claude-code, worktree "calm-fox"/.test(r1.out) && /- SMD-30: .*"eager-otter"/.test(r1.out)
+    assert(r1.code === 0 && /^\[session-capture restore\] /.test(r1.out) && /- SMD-12: claim 00009101 by "claude-code", worktree "calm-fox"/.test(r1.out) && /- SMD-30: .*"eager-otter"/.test(r1.out)
       && /- SMD-20: claim 00009103, its token is in this worktree/.test(r1.out) && /- PR 101: merged/.test(r1.out) && /- PR 102: open, branch "me\/smd-91-y"/.test(r1.out) && listed.some((a) => a.limit === 1000 && !a.include_ended && !a.ticket) && listed.some((a) => a.ticket === "SMD-95" && a.include_ended === true) && !listed.some((a) => a.include_ended && !a.ticket),
       `as a SessionStart(compact) hook it prints the restore on stdout, exit 0: another worktree's claims marked, this worktree's, and the PRs' states (${r1.code}; ${r1.out.split("\n").length} lines; ${r1.err.slice(0, 200)})`);
     assert(r1.ms < 4000, `the restore returns well inside the printed hook's timeout (${r1.ms} ms)`);
@@ -7473,7 +7473,7 @@ try {
     writeFileSync(join(R15, "gh-calls"), "");
     await restore({ ...hookIn, transcript_path: T5 }, [], { gh: join(GH, "gh") });
     const lookups5 = readFileSync(join(R15, "gh-calls"), "utf8").trim().split("\n").filter(Boolean);
-    assert(lookups5.length === 2 && lookups5.some((l) => /-R cli\/cli/.test(l)) && lookups5.some((l) => /^pr view 101 --json \S+$/.test(l)),
+    assert(lookups5.length === 2 && lookups5.some((l) => /-R cli\/cli/.test(l)) && lookups5.some((l) => /^pr view 101 --json \S+ -R o\/r$/.test(l)),
       `another repository's PR of the same number does not swallow the session's own (review pass 3) (${lookups5.join(" | ")})`);
     const { repoOfCheckout } = await import(SCRIPT);
     const PLAIN = join(R15, "plain-checkout");
@@ -7484,6 +7484,13 @@ try {
     writeFileSync(join(ELSE, ".git", "config"), '[remote "origin"]\n\turl = https://gitlab.com/a/b.git\n');
     assert(repoOfCheckout(RWT) === "o/r" && repoOfCheckout(PLAIN) === "own/repo" && repoOfCheckout(ELSE) === null && repoOfCheckout(join(R15, "nowhere")) === null,
       "the session's repository is its checkout's origin, read from a linked worktree's commondir or a checkout's own config; none off GitHub or with no git (review pass 3)");
+    // Review pass 4: a url's PR needs no directory; a --harness typo on the restore hook exits 0; a date or a colour is
+    // no PR; a long window's parse does not eat the reads' time.
+    const g6 = await ghPr({ n: 101, repo: "o/r" }, join(R15, "gone-dir"), 3000, join(GH, "gh"));
+    const badHarness = await runHook(hookIn, env, ["--restore", "--harness", "claude"]);
+    const dated = namesOf([JSON.stringify(userText("pr 2026-12-15 shipped; colour #336699 and #333-4; see #12345 and PR 1234567"))]);
+    assert(g6?.pr?.number === 101 && badHarness.code === 0 && badHarness.out === "" && [...dated.prs.keys()].sort().join() === "#12345,#1234567",
+      `a url's PR is read with its directory gone; the restore hook exits 0 on a --harness typo; a date, a six-digit colour and a #N before -digit are no PR (review pass 4) (${g6 ? "read" : "null"}, ${badHarness.code}, ${[...dated.prs.keys()].join()})`);
     const r3 = await runHook({ ...hookIn, source: "startup" }, env, ["--restore"]);
     const r4 = await runHook({ ...hookIn, hook_event_name: "PreCompact" }, env, ["--restore"]);
     const r5 = await runHook(hookIn, { ...env, OB1_SESSION_CAPTURE_CONFIG: join(R15, "no-config.json") }, ["--restore"]);

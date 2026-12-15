@@ -182,7 +182,12 @@ export async function main(argv) {
   }
   const harness = flag(args, "--harness");
   // Exit 1, not 2: on a Stop hook 2 would block the assistant's turn over a typo in the command line (seventh review pass).
-  if (harness !== undefined && !HARNESSES.includes(harness)) { console.error(`--harness takes ${HARNESSES.join(" or ")}, not "${harness}" (omit it: the transcript's first line says which)`); return 1; }
+  // The restore hook exits 0 even here (SMD-5217 review pass 4), the log saying why.
+  if (harness !== undefined && !HARNESSES.includes(harness)) {
+    if (has(args, "--restore")) log(`restore: --harness takes ${HARNESSES.join(" or ")}; nothing restored`);
+    console.error(`--harness takes ${HARNESSES.join(" or ")}, not "${harness}" (omit it: the transcript's first line says which)`);
+    return has(args, "--restore") ? 0 : 1;
+  }
   const { mode: onSecret, error: modeError } = secretMode(); // judged where it is read: --check, --dry-run, the hook (SMD-2127)
   if (has(args, "--print-hook")) {
     if (modeError) { console.error(modeError); return 2; } // a by-hand form, exit 2 as on a bad flag (first review pass: the one path that let a typo by)
