@@ -380,7 +380,7 @@ export const ACCEPTED_BY_MODEL_SQL =
   "AND COALESCE(t.updated_at, t.created_at) <= COALESCE(k.claimed_at, k.finished_at, '-infinity'::timestamptz)) GROUP BY 1";
 
 /**
- * What returning a claim row to its pool sets — reembed.ts's requeue() for
+ * What returning a claim row to its pool sets — reembed-status.ts's requeue() for
  * --retry-fallbacks and --retry-failed, and extract-status.ts's returnRows().
  * One spelling (the seventh review pass of SMD-1193 counted four; the statement
  * migrate.ts printed as a way back went with SMD-1421, and nothing prints it
