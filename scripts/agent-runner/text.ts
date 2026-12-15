@@ -134,7 +134,8 @@ export function hostNameSpellings(given: readonly (string | null | undefined)[])
   for (const g of given) {
     const name = g?.trim() ?? "";
     for (const n of name.includes(".") ? [name, name.split(".")[0]!] : [name]) {
-      if (n.length < USER_MIN || /^localhost(?:\.|$)/i.test(n) || /^[0-9.:]+$/.test(n)) continue;
+      // A colon is in no host name, only an address (`fe80::1`), as an address's digits and dots are.
+      if (n.length < USER_MIN || /^localhost(?:\.|$)/i.test(n) || /^[0-9.]+$/.test(n) || n.includes(":")) continue;
       if (!out.some((o) => o.toLowerCase() === n.toLowerCase())) out.push(n);
     }
   }
@@ -143,13 +144,15 @@ export function hostNameSpellings(given: readonly (string | null | undefined)[])
 
 /**
  * The pattern of this host's names (hostNameSpellings), or null for none: the longest first, so a name and its first
- * label are matched whole; each name's own characters as themselves, but an apostrophe as any of its spellings, since
- * the computer name's is the curly one and a tool or a person may write it straight.
+ * label are matched whole; each name's own characters as themselves, but an apostrophe as any of its spellings (the
+ * computer name's is the curly one, a tool or a person may write it straight, and a JSON encoder escapes the curly one,
+ * as some escape a path: SMD-5199), and a space as any run of white space, a line end or a no-break space among them
+ * (review pass 1). A URL's percent-encoding is not matched.
  */
 const hostNamePattern = (names: readonly string[]): string | null => {
   const kept = names.filter((n) => n.length >= USER_MIN).sort((a, b) => b.length - a.length);
   if (kept.length === 0) return null;
-  return kept.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’‘]/g, "['’‘]")).join("|");
+  return kept.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’‘]/g, String.raw`(?:['’‘]|\\[uU]201[89])`).replace(/ /g, String.raw`\s+`)).join("|");
 };
 
 /**

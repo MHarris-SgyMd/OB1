@@ -738,6 +738,9 @@ export async function selfCheck(): Promise<number> {
       branchOf("agent/smd-9-basehost", { "b.md": "the base copy\n" }, "[core] base words (SMD-9)");
       await ok(() => gate(input({ branch: "agent/smd-9-basehost", hostNames: ["base"] })).pass && !gate(input({ branch: "agent/smd-9-basehost", hostNames: ["copy"] })).pass, "a name the base holds is not looked for; one it doesn't hold is");
       await ok(() => { const i = input({ hostNames: ["Base", "copy", "Example-MacBook-Pro"] }); return JSON.stringify(hostNamesToFind(i)) === JSON.stringify(["copy", "Example-MacBook-Pro"]); }, "hostNamesToFind: the base is searched in any case");
+      // Review pass 1: a name the base holds only inside longer words (`bas` in `base`) is not public: looked for.
+      branchOf("agent/smd-9-wordhost", { "n.md": "uname -n: bas\n" }, "[core] a word (SMD-9)");
+      await ok(() => !gate(input({ branch: "agent/smd-9-wordhost", hostNames: ["bas"] })).pass && JSON.stringify(hostNamesToFind(input({ hostNames: ["bas", "Base"] }))) === JSON.stringify(["bas"]), "a name the base holds only inside a longer word is looked for: the base is searched for whole words, as commits are");
       const noGrep = deps({ git: (args) => (args.includes("grep") ? { code: 128, stdout: "", stderr: "fatal: x" } : git(args, fixture)) });
       await ok(() => !gate(input({ branch: "agent/smd-9-basehost", hostNames: ["base"], deps: noGrep })).pass, "a name the base's search couldn't answer for is looked for");
       await ok(() => gate(input({ branch: "agent/smd-9-msghost", hostNames: [] })).pass, "with no host names given, the check finds none (the live run gives them: live-run.ts hostNamesOf)");

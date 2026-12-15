@@ -451,7 +451,10 @@ export async function selfCheck(): Promise<number> {
     const names = hostNameSpellings([FAKE_HOST, `${FAKE_COMPUTER}\n`, "Example-MacBook-Pro\n", null, undefined, "", "mb"]);
     ok(JSON.stringify(names) === JSON.stringify([FAKE_HOST, FAKE_COMPUTER, "Example-MacBook-Pro"]), "the host name, the computer name and the host name's first label, each once and trimmed, the longest first; none shorter than USER_MIN");
     ok(JSON.stringify(hostNameSpellings(["Example-Mini.lan", "example-mini"])) === JSON.stringify(["Example-Mini.lan", "Example-Mini"]), "a name in another case is the same name: kept once");
-    ok(hostNameSpellings(["localhost", "localhost.localdomain", "LOCALHOST", "192.168.1.5", "::1"]).length === 0, "localhost and an address name no one: none kept");
+    ok(hostNameSpellings(["localhost", "localhost.localdomain", "LOCALHOST", "192.168.1.5", "::1", "fe80::1", "fe80::1%en0"]).length === 0, "localhost and an address, an IPv6 one with letters among them, name no one: none kept");
+    // Review pass 1: the computer name as a JSON encoder escapes its apostrophe, and with other white space between its words.
+    const escaped = `{"name":"Example${"\\"}u2019s MacBook Pro"}`;
+    ok(scrubHostName(escaped, HOST_NAMES) === `{"name":"<host>"}` && scrubHostName(`Example’s  MacBook\nPro, Example’s${String.fromCharCode(0xa0)}MacBook Pro`, HOST_NAMES) === "<host>, <host>", "the computer name's apostrophe JSON-escaped, and its spaces as other white space, show <host>");
     ok(scrubHostName("a Example-MacBook-Prox, xExample-MacBook-Pro, Example-MacBook-Pro-2", HOST_NAMES) === "a Example-MacBook-Prox, xExample-MacBook-Pro, <host>-2", "a longer word holding a name is another; past a - the name is replaced");
     ok(scrubHostName("<run> <host> <user> run", ["run"]) === "<run> <host> <user> <host>" && scrubHostName(scrubHostName(`at ${FAKE_HOST}`, HOST_NAMES), HOST_NAMES) === "at <host>", "a placeholder holding the name's word is passed over whole, and a second pass changes nothing");
     ok(scrubHostName("Ex(1).b Exa1b", ["Ex(1).b"]) === "<host> Exa1b", "a name's own . or ( is matched as itself, not as a pattern");

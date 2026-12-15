@@ -576,13 +576,15 @@ export function checkSecrets(input: GateInput, commits: CommitInfo[], read = rea
 }
 
 /**
- * This host's names a commit could add (SMD-5270): those the base doesn't already hold, in any case, anywhere in its
- * files. One the base holds is public already, and refusing it would refuse an edit near it, as the user name would
- * be (run.ts `RunDeps.hostUser`); a name of an ordinary word, which ordinary text holds, is left to the PR body's
- * scrub so. A name the base's search couldn't answer for is looked for.
+ * This host's names a commit could add (SMD-5270): those the base doesn't already hold as a word of its own, in any
+ * case, in its files' text. One the base holds is public already, and refusing it would refuse an edit near it, as the
+ * user name would be (run.ts `RunDeps.hostUser`); a name of an ordinary word, which ordinary text holds, is left to
+ * the PR body's scrub. Held only inside longer words (`ian` in `median`) is not held: the commit check finds the name
+ * where no letter or digit adjoins it (text.ts hostNameIn), so the base is searched for whole words too (`-w`; review
+ * pass 1). A name the base's search couldn't answer for is looked for.
  */
 export function hostNamesToFind(input: GateInput): string[] {
-  return input.hostNames.filter((n) => input.deps.git(["-C", input.bareRepo, "grep", "-q", "-I", "-i", "-F", "-e", n, input.base, "--"]).code !== 0);
+  return input.hostNames.filter((n) => input.deps.git(["-C", input.bareRepo, "grep", "-q", "-I", "-i", "-w", "-F", "-e", n, input.base, "--"]).code !== 0);
 }
 
 /**
