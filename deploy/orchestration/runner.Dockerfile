@@ -34,7 +34,7 @@ WORKDIR /app
 # (SMD-2435 PR 3c-3).
 COPY db/config.mjs db/config.d.mts db/pass-keys.mjs db/pass-keys.d.mts db/plan-config.mjs db/plan-config.d.mts db/version.mjs db/version.d.mts db/cli.ts db/connect.ts db/worker-bootstrap.ts \
      db/ingest-contract.ts db/ingest-items.ts db/ingest-linear.ts db/ingest-markdown.ts db/ingest-records.ts db/ingest-structure.ts \
-     db/reembed.ts db/weekly-digest.ts db/sensitivity.ts db/lease.ts db/claim-loop.ts db/pass-stamp.ts db/priority-writers.ts /app/db/
+     db/reembed.ts db/reembed-status.ts db/weekly-digest.ts db/sensitivity.ts db/lease.ts db/claim-loop.ts db/pass-stamp.ts db/priority-writers.ts /app/db/
 COPY server-portable/*.ts /app/server-portable/
 # The trust words (core/filter.ts; the line above copies its one import,
 # is-record.ts), which the store's proposal guard ranks WRITER flags by
