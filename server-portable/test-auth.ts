@@ -196,7 +196,7 @@ assert(servedByMcpServer(), "the server under test is the MCP server, the REST c
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
 const BASE = `http://127.0.0.1:${server.port ?? 0}`;
 
-// Each request names its key, and whether it rides in the header or the URL.
+// A client with no key of its own: each request names its key, and whether it rides in the header or the URL.
 const client = mcpClient(BASE, "");
 /** The key in the URL goes after a `/`, as a connector's URL carries it. */
 const viaKey = (key: string, via: "header" | "query") => ({ key, via, path: via === "query" ? "/" : "" });

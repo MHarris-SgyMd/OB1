@@ -142,7 +142,7 @@ const builtinLiteral = (text: string, fn: string): string | undefined =>
 /** Every response the server sends, success or refusal, carries the permissive CORS header. */
 const corsOk =(r: Response) => r.headers.get("access-control-allow-origin") === "*";
 
-/** WebStandardStreamableHTTPServerTransport answers with raw JSON (a batch's array among them) or an SSE frame. */
+/** WebStandardStreamableHTTPServerTransport answers with raw JSON, a batch's array too, or an SSE frame: null for no message. */
 async function mcpBody(r: Response): Promise<Record<string, unknown> | null> {
   const text = await r.text();
   if (text.startsWith("[")) return JSON.parse(text);

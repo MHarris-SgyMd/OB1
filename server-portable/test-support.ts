@@ -1,5 +1,5 @@
 /**
- * test-support.ts — driving the server over MCP, once instead of five times.
+ * test-support.ts — driving the server over MCP, once instead of a copy in each suite.
  *
  * Five files carried a near-identical JSON-RPC client: build the envelope, POST
  * it, cope with the response arriving either as JSON or as an SSE `data:` line,
@@ -86,11 +86,17 @@ export const replyOf = (body: McpEnvelope): McpReply => ({
 export type McpSend = { key?: string; via?: "header" | "query" | "bearer"; path?: string; headers?: Record<string, string> };
 
 export type McpClient = {
-  /** Call a tool and return its joined text content. Throws on a JSON-RPC error or a tool error. */
+  /** Call a tool and return its joined text content. Throws where `result` does, and on a tool error. */
   call: (name: string, args?: Record<string, unknown>, send?: McpSend) => Promise<string>;
-  /** Call a tool and return its whole reply, a tool error included. Throws on a JSON-RPC error, and on an answer holding no message. */
+  /**
+   * Call a tool and return its whole reply, a tool error included. Throws on a JSON-RPC error, and on an answer
+   * holding no message.
+   */
   result: (name: string, args?: Record<string, unknown>, send?: McpSend) => Promise<McpReply>;
-  /** Issue a raw JSON-RPC method, for `tools/list`, the handshake, and an answer read whatever it is. */
+  /**
+   * Issue a raw JSON-RPC method and return its answer, a JSON-RPC error included: for `tools/list`, the handshake,
+   * and a call whose error a suite reads as an answer. Throws on an answer holding no message.
+   */
   rpc: (method: string, params?: Record<string, unknown>, send?: McpSend) => Promise<McpEnvelope>;
   readonly base: string;
 };
@@ -98,7 +104,7 @@ export type McpClient = {
 /**
  * `key` goes in the `x-brain-key` header rather than the query string unless a request says otherwise. Both work,
  * but a header keeps the credential out of anything that logs a URL — which is the habit the suites should
- * demonstrate.
+ * demonstrate. A `key` of `""` sends none, for a client whose every request names its own.
  */
 export function mcpClient(base: string, key: string): McpClient {
   let id = 1;
