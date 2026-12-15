@@ -38,7 +38,8 @@
 
 import { SQL } from "bun";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { BITMAP_BYTES_PER_PAGE, BOUNDS_IN_FORCE_SQL, DB_LEVEL_SETTINGS_SQL, EMBEDDING_DIM, EMBEDDING_MODEL, HNSW_BOUNDS, MATCH_COUNT_CEILING, MIGRATE_LOCK, MATCH_THOUGHTS_SIGNATURE, ROUTE_ESTIMATE_MIN_PAGES, ROUTE_SAMPLE_PAGES, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, grantedFunctions, grantedSequences, grantedTables, grantedViews, grantStatements, parseSetConfig, ROLE_GRANTS, versionAtLeast } from "./config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL, MIGRATE_LOCK, grantedFunctions, grantedSequences, grantedTables, grantedViews, grantStatements, ROLE_GRANTS, versionAtLeast } from "./config.mjs";
+import { BITMAP_BYTES_PER_PAGE, BOUNDS_IN_FORCE_SQL, DB_LEVEL_SETTINGS_SQL, HNSW_BOUNDS, MATCH_COUNT_CEILING, MATCH_THOUGHTS_SIGNATURE, ROUTE_ESTIMATE_MIN_PAGES, ROUTE_SAMPLE_PAGES, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, parseSetConfig } from "./plan-config.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostname, tmpdir } from "node:os";
@@ -68,7 +69,7 @@ import { ENTITY_EXTRACTION_PROMPT, ENTITY_PROMPT_VERSION, extractionKey } from "
 import { CHUNK_ESTIMATOR, chunkRecipe, metadataRecipe, promptHash, subjectRecipe } from "../server-portable/lineage.ts";
 import { METADATA_PROMPT, METADATA_PROMPT_VERSION, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
 import { run as runRetag, SHAPE_NOTE, type RetagOptions } from "./retag.ts";
-import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./config.mjs";
+import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./pass-keys.mjs";
 import { reachabilityReport, readHnswGraph, reachableFromEntry, type HnswElement, type HnswGraph } from "./hnsw-graph.ts";
 import { corpusIngested, docOf, docsOf, INGEST_ACTOR, ingestActor, recordId, recordStructure, runName, stampTier, upsertRecord, type Doc } from "./ingest-records.ts";
 import { identityHash, readForgottenIdentities } from "./ingest-structure.ts";
@@ -664,7 +665,7 @@ if (want("5b")) {
 
   // match_count is clamped inside the function, as 012 clamps its p_limit: the
   // cost of a call is now proportional to it, and direct callers are unbounded.
-  // The ceiling is the one config.mjs defines, so the doc and the body agree.
+  // The ceiling is the one plan-config.mjs defines, so the doc and the body agree.
   const many = await sql.unsafe(`SELECT count(*)::int AS c FROM match_thoughts('${random()}'::vector, -1.0, ${MATCH_COUNT_CEILING * 2}, '{}'::jsonb)`);
   assert(Number(many[0].c) === MATCH_COUNT_CEILING, `match_count ${MATCH_COUNT_CEILING * 2} over ${N} rows returns ${MATCH_COUNT_CEILING} — the function's own ceiling (got ${many[0].c})`);
 
@@ -19257,8 +19258,11 @@ if (want("16")) {
     }
     const tideWaits = lines.filter((l) => /^ {2}the provider is not answering \(/.test(l));
     const firstAsked = tideSeen.filter((p) => p.includes("newest reading") && p.includes("first neighbour")).length;
-    assert(twice && firstAsked >= 2 && !/ \(back within /.test(tideWaits[0] ?? "") && (tideWaits[1] ?? "").endsWith(" (back within a minute and a poll of its last answer, its pauses aside, nothing got past it since, so the last wait's schedule goes on)"),
-           `a thought whose first pair is judged each cycle and its second never carries the schedule on: pairs asked again are no work got past (SMD-2636 PR 2, review pass 5; first pair asked ${firstAsked} times; ${tideWaits.map((l) => l.slice(-110)).join(" | ")})`);
+    // Match the second wait's line from "for one token" on: the end of consolidation's own calls text, the schedule and
+    // the carry note. SMD-5170 removed the row that held the calls text; SMD-5228 found no other row that held it.
+    assert(twice && firstAsked >= 2 && !/ \(back within /.test(tideWaits[0] ?? "")
+           && /for one token after \d+ s and then twice as long each time, up to 5 min \(back within a minute and a poll of its last answer, its pauses aside, nothing got past it since, so the last wait's schedule goes on\)$/.test(tideWaits[1] ?? ""),
+           `a thought whose first pair is judged each cycle and its second never carries the schedule on: pairs asked again are no work got past (SMD-2636 PR 2, review pass 5; first pair asked ${firstAsked} times; ${tideWaits.map((l) => l.slice(-220)).join(" | ")})`);
     const loneAt = loneSeed ? ((await sql`SELECT extract(epoch FROM finished_at) * 1000 AS at, status FROM thought_work_claims WHERE thought_id = ${loneSeed}::uuid AND work_type = ${KEY}`)[0] as { at: number | null; status: string } | undefined) : undefined;
     assert(loneAt?.status === "succeeded" && loneAt.at !== null && Number(loneAt.at) < (waitAt[1] ?? 0),
            `…a thought with no candidate finished between the two outages, so the carry above held a finish with no call uncounted (review pass 6; ${loneAt?.status}, ${loneAt?.at !== undefined && loneAt?.at !== null ? Math.round(Number(loneAt.at) - (waitAt[1] ?? 0)) : "?"} ms from the second wait)`);
@@ -26149,6 +26153,12 @@ if (want("26")) {
         port: 0,
         hostname: "127.0.0.1",
         async fetch(req) {
+          // The mode as the call arrives, and the only one it answers by. A "slow" call sleeps 2.5 s, past its run's 1 s
+          // OB1_LLM_TIMEOUT: by the time it wakes its run may have exited and the next case set its own mode, and a read of
+          // `mode` then could take the one-shot "half" answer meant for the next run's first call (SMD-5269). A one-shot
+          // mode ("half", "flaky") is spent in the same step it is read, so two calls arriving together never both take it.
+          const asked = mode;
+          if (asked === "half" || asked === "flaky") mode = "answer";
           const body = (await req.json()) as { messages?: { content?: string }[] };
           bodies.push(body as Record<string, unknown>);
           prompts.push(String(body.messages?.at(-1)?.content ?? ""));
@@ -26158,24 +26168,18 @@ if (want("26")) {
             await act();
           }
           // A provider's error body that would forge report lines: carriage returns are line ends in markdown.
-          if (mode === "refuse") return new Response(`bad request\r# zq3 forged heading\r---\r**Safety:** zq3 forged <img src=x> [x](javascript:x) ${String.fromCharCode(27)}[31m`, { status: 400 });
-          if (mode === "number") return Response.json({ choices: [{ message: { content: 7 } }] });
-          if (mode === "null") return new Response("null", { headers: { "content-type": "application/json" } });
-          if (mode === "slow") await Bun.sleep(2500);
+          if (asked === "refuse") return new Response(`bad request\r# zq3 forged heading\r---\r**Safety:** zq3 forged <img src=x> [x](javascript:x) ${String.fromCharCode(27)}[31m`, { status: 400 });
+          if (asked === "number") return Response.json({ choices: [{ message: { content: 7 } }] });
+          if (asked === "null") return new Response("null", { headers: { "content-type": "application/json" } });
+          if (asked === "slow") await Bun.sleep(2500);
           // Prose once, then the answer: some answers unreadable, not every one.
-          if (mode === "half") {
-            mode = "answer";
-            return Response.json({ choices: [{ message: { content: "I could not find any issues worth naming." } }] });
-          }
-          if (mode === "cut") return Response.json({ choices: [{ message: { content: '{"contradictions": [{"refs": ["t1", "t2"], "issue": "cut sh' }, finish_reason: "length" }] });
+          if (asked === "half") return Response.json({ choices: [{ message: { content: "I could not find any issues worth naming." } }] });
+          if (asked === "cut") return Response.json({ choices: [{ message: { content: '{"contradictions": [{"refs": ["t1", "t2"], "issue": "cut sh' }, finish_reason: "length" }] });
           // Transient every time: the retries run out (review pass 8, mutant).
-          if (mode === "down") return new Response("busy", { status: 503 });
+          if (asked === "down") return new Response("busy", { status: 503 });
           // Transient once: a 503, then the answer.
-          if (mode === "flaky") {
-            mode = "answer";
-            return new Response("busy", { status: 503 });
-          }
-          if (mode === "refs") {
+          if (asked === "flaky") return new Response("busy", { status: 503 });
+          if (asked === "refs") {
             return Response.json({ choices: [{ message: { content: JSON.stringify({ stale_facts: [
               { refs: [2], issue: "zq3 two" }, { refs: ["3"], issue: "zq3 three" }, { refs: ["T4"], issue: "zq3 four" },
               { refs: [" t5 "], issue: "zq3 five" }, { thought_ids: ["t6"], issue: "zq3 six" }, { refs: ["t7"], issue: 7 }, { refs: ["t8"], issue: "y".repeat(300) },
@@ -26183,7 +26187,7 @@ if (want("26")) {
               { refs: ["t11"], issue: `zq3 tag${String.fromCodePoint(0xe0049, 0xe0047, 0xe004e)}` }, { refs: ["t12"], issue: `zq3 key wc_${"a1".repeat(32)}` },
             ] }) } }] });
           }
-          const content = mode === "prose" ? "I could not find any issues worth naming."
+          const content = asked === "prose" ? "I could not find any issues worth naming."
             : "```json\n" + JSON.stringify({
               contradictions: [{ refs: ["t1", "t2"], issue: `zq3 <i>conflict</i> \`x\` ${"z".repeat(400)}`, suggested_action: "merge them" }],
               stale_facts: [{ refs: [2, "t2", "t77"], issue: "zq3 old news" }],
@@ -26431,13 +26435,23 @@ if (want("26")) {
         // the read stops at its cap exactly; a read that fails (here its fetch, as a statement bound would)
         // fails Tier 3 alone, the report written with tiers 1 and 2; and the patterns' whole-text read ends a batch at
         // 16 MB.
-        const { run: lintRun } = await import("./lint-sweep.ts");
+        const { run: runLint } = await import("./lint-sweep.ts");
         const { resolveEmbedConfig } = await import("../server-portable/embed.ts");
         const { heldByPatterns } = await import("./sensitivity.ts");
         const one = new SQL({ url: URL_!, max: 1 });
         try {
           const lines: string[] = [];
-          const writer = { out: (l: string) => lines.push(l), err: (l: string) => lines.push(l) };
+          // Every line of every in-process run, never cleared: a run that fails whole says why only in its own lines,
+          // which the next run clears (SMD-4509). Each run is marked here with its report's name as it is called, so
+          // a failure is named by its run even when it failed before printing a line of its own (SMD-4509 review pass 3).
+          const said: string[] = [];
+          const write = (l: string) => { lines.push(l); said.push(l); };
+          const writer = { out: write, err: write };
+          const RUN_MARK = "[in-process run] ";
+          const lintRun: typeof runLint = (o) => {
+            said.push(`${RUN_MARK}${o.report.split("/").pop()}`);
+            return runLint(o);
+          };
           const cfg = resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_LLM_API_KEY: "zq3-test-key", OB1_EGRESS_ALLOW: "marker:zq3-private" } as unknown as Parameters<typeof resolveEmbedConfig>[0]);
           const o3 = { cfg, model: "stub", sampleSize: 10, maxCalls: 5, days: 365, includePersonal: false };
           const capCode = await lintRun({ sql: one, tier: "3", report: join(scratch, "t3cap.md"), tier3: { ...o3, readMax: 7 }, writer });
@@ -26470,18 +26484,19 @@ if (want("26")) {
           const flakyCode = await lintRun({ sql: one, tier: "3", report: join(scratch, "t3fl.md"), tier3: { ...o3, cfg: allowAll, maxCalls: 1, pausesMs: [10] }, writer });
           const flakyLines = lines.join(" / ");
           const flakyCalls = prompts.length - flakyFrom;
-          const retryDropped = (prompts[flakyFrom] ?? "").includes("zq3 late twenty") && !(prompts[flakyFrom + 1] ?? "").includes("zq3 late twenty");
+          const flakySent = prompts.slice(flakyFrom);
+          const retryDropped = (flakySent[0] ?? "").includes("zq3 late twenty") && !(flakySent[1] ?? "").includes("zq3 late twenty");
           // The cap: a read of the whole window counts W rows; capped at W it was not cut, at W - 1 it was.
           const none = resolveEmbedConfig({ OB1_LLM_BASE_URL: `http://127.0.0.1:${stub.port}/v1`, OB1_LLM_API_KEY: "zq3-test-key", OB1_EGRESS_ALLOW: "marker:zq3-none" } as unknown as Parameters<typeof resolveEmbedConfig>[0]);
-          const readOf = async (readMax?: number) => {
+          const readOf = async (report: string, readMax?: number) => {
             lines.length = 0;
-            await lintRun({ sql: one, tier: "3", report: join(scratch, "t3w.md"), tier3: { ...o3, cfg: none, ...(readMax ? { readMax } : {}) }, writer });
+            await lintRun({ sql: one, tier: "3", report: join(scratch, report), tier3: { ...o3, cfg: none, ...(readMax ? { readMax } : {}) }, writer });
             return lines.find((l) => l.startsWith("[tier 3] skipped")) ?? "";
           };
-          const whole = await readOf();
+          const whole = await readOf("t3w-whole.md");
           const window = Number(/of (\d+) read/.exec(whole)?.[1] ?? 0);
-          const atWindow = await readOf(window);
-          const belowWindow = await readOf(window - 1);
+          const atWindow = await readOf("t3w-at.md", window);
+          const belowWindow = await readOf("t3w-under.md", window - 1);
           const { readTier3Answer } = await import("./lint-sweep.ts");
           const b5 = Array.from({ length: 5 }, (_, i) => ({ id: `0000000${i + 1}-0000-0000-0000-000000000000`, created: "2026-11-01", content: "x", metadata: null }));
           const good = JSON.stringify({ contradictions: [{ refs: ["t1", "t2"], issue: "zq3 a" }] });
@@ -26557,13 +26572,16 @@ if (want("26")) {
             setModelCallHook(before);
           }
           const slotText = read(join(scratch, "t3slot.md"));
-          const slotDropped = waited && prompts.length - slotFrom === 1 && !(prompts[slotFrom] ?? "").includes("typed, long enough");
+          const slotCalls = prompts.length - slotFrom;
+          const slotSent = prompts.slice(slotFrom);
+          const slotDropped = waited && slotCalls === 1 && !(slotSent[0] ?? "").includes("typed, long enough");
           // The cap's peek: a cap at a full fetch's last row with rows left is cut; a window that fills one fetch exactly,
           // capped at its size, is not.
           lines.length = 0;
           await lintRun({ sql: one, tier: "3", report: join(scratch, "t3pk.md"), tier3: { ...o3, cfg: none, readMax: 20 }, writer });
           const capAtFetchEnd = lines.some((l) => /of 20 read .*\(the read stopped at 20\)/.test(l));
-          let span = Number(/of (\d+) read/.exec(await readOf())?.[1] ?? 0);
+          const peekLine = lines.find((l) => l.startsWith("[tier 3]")) ?? "no tier 3 line";
+          let span = Number(/of (\d+) read/.exec(await readOf("t3w-span.md"))?.[1] ?? 0);
           if (span % 2 === 1) {
             await sql`DELETE FROM thoughts WHERE content = 'zq3 thought 30 on the release train'`;
             span -= 1;
@@ -26571,6 +26589,7 @@ if (want("26")) {
           lines.length = 0;
           await lintRun({ sql: one, tier: "3", report: join(scratch, "t3ev.md"), tier3: { ...o3, cfg: none, sampleSize: span / 2, readMax: span }, writer });
           const evenWindowCapped = span > 50 || lines.some((l) => /stopped at/.test(l));
+          const evenLine = lines.find((l) => l.startsWith("[tier 3]")) ?? "no tier 3 line";
           let statements = 0;
           const counting = { unsafe: (q: string, params?: unknown[]) => { statements++; return one.unsafe(q, params); }, array: one.array.bind(one) } as unknown as SQL;
           const big = 10 * 1024 * 1024;
@@ -26582,29 +26601,52 @@ if (want("26")) {
           const unsized = statements;
           statements = 0;
           await heldByPatterns(counting, [{ id: ids[0], sent: "", bytes: 17 * 1024 * 1024 }], ["restricted"]);
+          // One row a case (SMD-4509): these were one row of 58 terms, whose message printed about a dozen values, and it
+          // failed under load with every printed value as expected.
+          const tier3Lines = (text: string) => (text.split("## Tier 3")[1] ?? "").split("\n").filter((l) => l.startsWith("- ") && !l.startsWith("- batch ")).map((l) => l.slice(0, 300)).join(" | ");
+          // The run's own [tier 3] lines (a report path in between can be long), and its "tiers 1 and 2" line.
+          const tier3Said = (joined: string) => joined.split(" / ").filter((l) => /^\[tier 3\]|tiers 1 and 2/.test(l)).join(" / ") || "no [tier 3] line";
+          const stopOf = (text: string) => text.split("\n").find((l) => l.startsWith("*Stopped")) ?? "no stop";
+          // A run that failed whole (`lint-sweep FAILED`, no report), named by its run's mark.
+          const failedWhole = said.flatMap((l, i) => (l.startsWith("lint-sweep FAILED")
+            ? [`${said.slice(0, i).filter((p) => p.startsWith(RUN_MARK)).pop()?.slice(RUN_MARK.length) ?? "a run"}: ${l.slice(0, 300)}`] : [])).join(" / ") || "none";
+          const codePoints = (t: string) => [...t].map((c) => c.codePointAt(0)!.toString(16)).join(" ");
+          const withheld = "(withheld: the model's words read as a secret)";
           assert(capCode === 0 && /\[tier 3\] skipped: 1 thought\(s\) left to send of 7 read in the last 365 days \(the read stopped at 7\)/.test(capLine)
-                 && failCode === 1 && /## Tier 1 — thoughts/.test(failText) && /## Tier 2 — the entity graph/.test(failText) && /\*Stopped: its sample's read: 22012 division by zero\.\*/.test(failText)
+                 && /\(the read stopped at its cap\)/.test(read(join(scratch, "t3cap.md"))),
+            `…in process: the read stops at its cap, 7 of 7, and its report says so (exit ${capCode}; ${capLine}; the report says so: ${/\(the read stopped at its cap\)/.test(read(join(scratch, "t3cap.md")))}; runs failed whole: ${failedWhole})`);
+          assert(failCode === 1 && /## Tier 1 — thoughts/.test(failText) && /## Tier 2 — the entity graph/.test(failText) && /\*Stopped: its sample's read: 22012 division by zero\.\*/.test(failText)
                  && /newest first, until the read failed\): \*\*20\*\*/.test(failText) && !/findings below|### Contradictions/.test(failText)
-                 && /\[tier 3\] failed: its sample's read: 22012 division by zero \(20 read,/.test(failLines) && /The report was written with tiers 1 and 2\./.test(failLines)
-                 && bySize === 3 && unsized === 1 && statements === 1
-                 && recheckCode === 1 && /\*Stopped: batch 1 of 1, read again before its call: 22012 division by zero/.test(recheckText) && /when read again just before their call: \*\*0\*\*/.test(recheckText)
-                 && flakyCode === 0 && flakyCalls === 2 && retryDropped
-                 && window > 10 && !/stopped at/.test(atWindow) && new RegExp(`of ${window - 1} read .*\\(the read stopped at ${window - 1}\\)`).test(belowWindow)
-                 && shapesRead.join(",") === shapesWant.join(",") && accountWords === "t2 says the staging AWS account is owned by the platform team; t3.large"
-                 && hosts === "11111111100000" && lateKey === "(withheld: the model's words read as a secret)" && splitKey === "(withheld: the model's words read as a secret)" && sanitizePreview(`a${supplement}b`) === "ab" && sensitivityText(`a${supplement}b`) === "ab"
-                 && /until the sample filled or the window ended\): /.test(recheckText)
+                 && /\[tier 3\] failed: its sample's read: 22012 division by zero \(20 read,/.test(failLines) && /The report was written with tiers 1 and 2\./.test(failLines),
+            `…in process: a read that fails on the server fails Tier 3 alone under its savepoint, the rows it read counted, tiers 1 and 2 reported, exit 1 (exit ${failCode}; ${stopOf(failText)}; tiers 1 and 2 in the report ${/## Tier 1 — thoughts/.test(failText)}, ${/## Tier 2 — the entity graph/.test(failText)}, findings in it ${/findings below|### Contradictions/.test(failText)}; ${tier3Lines(failText)}; ${tier3Said(failLines)}; runs failed whole: ${failedWhole})`);
+          assert(recheckCode === 1 && /\*Stopped: batch 1 of 1, read again before its call: 22012 division by zero/.test(recheckText) && /when read again just before their call: \*\*0\*\*/.test(recheckText)
+                 && /until the sample filled or the window ended\): /.test(recheckText),
+            `…in process: so does a batch's second read, before its call (exit ${recheckCode}; ${stopOf(recheckText)}; ${tier3Lines(recheckText)}; runs failed whole: ${failedWhole})`);
+          assert(flakyCode === 0 && flakyCalls === 2 && retryDropped && /\[tier 3\] a transient failure .*503.*retrying/.test(flakyLines) && /10 sent in 1 call\(s\): 2 finding\(s\)/.test(flakyLines),
+            `…in process: a 503 is retried, the retry reading its batch again, so a thought deleted while the 503 was out is not in it (exit ${flakyCode}; ${flakyCalls} call(s); the deleted thought in the first ${flakySent[0]?.includes("zq3 late twenty") ?? "no call"}, in the retry ${flakySent[1]?.includes("zq3 late twenty") ?? "no retry"}; ${tier3Said(flakyLines)}; runs failed whole: ${failedWhole})`);
+          assert(downCode === 1 && downCalls === 2 && /\*Stopped: batch 1 of 1's call: 127\.0\.0\.1:\d+ answered 503/.test(downText),
+            `…in process (review pass 8): a 503 every time stops once the pauses run out, one retry for one pause, exit 1 (exit ${downCode}; ${downCalls} call(s); ${stopOf(downText)}; runs failed whole: ${failedWhole})`);
+          assert(oddCode === 1 && /127\.0\.0\.1:\d+: the request failed/.test(oddText) && !/zq3 provider words|zq3 bad code/.test(oddText),
+            `…in process (review pass 8): a failure off the allowlist is said in this code's words, never the error's (exit ${oddCode}; ${stopOf(oddText)}; the error's words printed: ${/zq3 provider words|zq3 bad code/.test(oddText)}; runs failed whole: ${failedWhole})`);
+          assert(slotDropped && /when read again just before their call: \*\*1\*\*/.test(slotText) && purposes.length > 0 && purposes.every((p) => p === "lint"),
+            `…in process (review pass 5): a thought deleted while the call waits for a model slot is not in it, the batch read again inside the seam; (review pass 8) the call's purpose "lint" (waited ${waited}; ${slotCalls} call(s); the deleted thought sent ${slotSent[0]?.includes("typed, long enough") ?? "no call"}; purposes ${purposes.join(", ") || "none"}; ${tier3Lines(slotText)}; runs failed whole: ${failedWhole})`);
+          assert(cappedCode === 0 && /The read stopped at its cap with the sample not full/.test(cappedText) && /Read \(dated, the last 365 days, 20 characters or more, newest first, until the sample filled or the window ended\): \*\*15\*\*/.test(cappedText) && /\*\*13\*\* in \*\*1\*\* call/.test(cappedText),
+            `…in process: a capped read that still sends says so (exit ${cappedCode}; ${tier3Lines(cappedText)}; runs failed whole: ${failedWhole})`);
+          assert(window > 10 && !/stopped at/.test(atWindow) && new RegExp(`of ${window - 1} read .*\\(the read stopped at ${window - 1}\\)`).test(belowWindow),
+            `…in process: a window of exactly the cap is not called cut, and one row under it is (window ${window}; at it: ${atWindow}; under it: ${belowWindow}; runs failed whole: ${failedWhole})`);
+          assert(capAtFetchEnd && !evenWindowCapped,
+            `…in process (review pass 5): the cap's peek both ways, a cap at a full fetch's last row with rows left cut, a window filling one fetch exactly and capped at its size not (span ${span}; at the fetch's end: ${peekLine}; the even window: ${evenLine}; runs failed whole: ${failedWhole})`);
+          assert(bySize === 3 && unsized === 1 && statements === 1,
+            `…the patterns' whole-text read: three 10 MB rows read one a statement, three unsized in one, a 17 MB row alone (${bySize}, ${unsized}, ${statements})`);
+          assert(shapesRead.join(",") === shapesWant.join(",") && readTier3Answer(`${good.slice(0, 30)}`, b5) === null
+                 && readTier3Answer(JSON.stringify({ contradictions: [{ refs: ["t1"], issue: "a } in it" }] }), b5)?.findings[0]?.issue === "a } in it"
+                 && accountWords === "t2 says the staging AWS account is owned by the platform team; t3.large"
                  && nonRefs?.issue === "see /t3, t1.5, T2, t01 and ?d=t2" && nonRefs.ids.length === 1
-                 && readTier3Answer(`${good.slice(0, 30)}`, b5) === null
-                 && readTier3Answer(JSON.stringify({ contradictions: [{ refs: ["t1"], issue: "a } in it" }] }), b5)?.findings[0]?.issue === "a } in it" && /\[tier 3\] a transient failure .*503.*retrying/.test(flakyLines) && /10 sent in 1 call\(s\): 2 finding\(s\)/.test(flakyLines)
-                 && cappedCode === 0 && /The read stopped at its cap with the sample not full/.test(cappedText) && /Read \(dated, the last 365 days, 20 characters or more, newest first, until the sample filled or the window ended\): \*\*15\*\*/.test(cappedText) && /\*\*13\*\* in \*\*1\*\* call/.test(cappedText)
-                 && slotDropped && /when read again just before their call: \*\*1\*\*/.test(slotText) && purposes.length > 0 && purposes.every((p) => p === "lint")
-                 && actionKey?.issue === "(withheld: the model's words read as a secret)" && actionKey.action === "" && rawKey === "(withheld: the model's words read as a secret)"
-                 && personalWords === "budget says $1200, the plan $900" && sanitizePreview(`a${String.fromCharCode(0xfe0f)}b`) === "ab"
-                 && downCode === 1 && downCalls === 2 && /\*Stopped: batch 1 of 1's call: 127\.0\.0\.1:\d+ answered 503/.test(downText)
-                 && oddCode === 1 && /127\.0\.0\.1:\d+: the request failed/.test(oddText) && !/zq3 provider words|zq3 bad code/.test(oddText)
-                 && /\(the read stopped at its cap\)/.test(read(join(scratch, "t3cap.md")))
-                 && capAtFetchEnd && !evenWindowCapped,
-            `…in process (review pass 8: a key in the action alone, or one the report's cleaning would join to a word, withheld; personal words printed; a 503 every time stops once the pauses run out; a failure off the allowlist said in this code's words; the call's purpose "lint"; and review pass 5: a thought deleted while the call waits for a model slot is not in it, the batch read again inside the seam; the cap's peek both ways): the read stops at its cap, 7 of 7, and a capped read that still sends says so; a read that fails on the server fails Tier 3 alone under its savepoint, the rows it read counted, tiers 1 and 2 reported, exit 1, and so does a batch's second read; a 503 is retried, the retry reading its batch again; a window of exactly the cap is not called cut; the reader takes one JSON document (a fence or reasoning before </think> taken off) and nothing else, and words safe as written are not withheld for the ids beside them; three 10 MB rows read whole one a statement, three unsized in one, a 17 MB row alone (${capCode}, ${failCode}, ${recheckCode}, ${flakyCode}, ${cappedCode}; ${capLine}; ${bySize}, ${unsized}, ${statements}; ${flakyLines.slice(-160)}; ${(cappedText.split("## Tier 3")[1] ?? "").split("\n").filter((l) => l.startsWith("- ")).join(" | ").slice(0, 400)}; ${recheckText.split("\n").find((l) => l.startsWith("*Stopped")) ?? "no stop"}; ${failText.split("\n").find((l) => l.startsWith("*Stopped")) ?? "no stop"})`);
+                 && lateKey === withheld && splitKey === withheld && actionKey?.issue === withheld && actionKey.action === "" && rawKey === withheld
+                 && personalWords === "budget says $1200, the plan $900",
+            `…the reader takes one JSON document (a fence or reasoning before </think> taken off) and nothing else; words safe as written are not withheld for the ids beside them; a key withheld wherever it starts, or split by a character the report drops; (review pass 8) a key in the action alone, or where the report's cleaning would join it to a word, withheld, and personal words printed (${shapesRead.join(", ")}; a cut document ${readTier3Answer(`${good.slice(0, 30)}`, b5) === null ? "none" : "read"}; ${readTier3Answer(JSON.stringify({ contradictions: [{ refs: ["t1"], issue: "a } in it" }] }), b5)?.findings[0]?.issue ?? "none"}; ${accountWords}; ${nonRefs?.issue}, ${nonRefs?.ids.length} id(s); ${lateKey}; ${splitKey}; ${actionKey?.issue}, action "${actionKey?.action}"; ${rawKey}; ${personalWords})`);
+          assert(sanitizePreview(`a${supplement}b`) === "ab" && sensitivityText(`a${supplement}b`) === "ab" && sanitizePreview(`a${String.fromCharCode(0xfe0f)}b`) === "ab" && hosts === "11111111100000",
+            `…variation selectors taken off a preview and the patterns' text, and the private hosts told from the public (code points ${codePoints(sanitizePreview(`a${supplement}b`))}, ${codePoints(sensitivityText(`a${supplement}b`))}, ${codePoints(sanitizePreview(`a${String.fromCharCode(0xfe0f)}b`))}; hosts ${hosts})`);
         } finally {
           await one.close();
         }

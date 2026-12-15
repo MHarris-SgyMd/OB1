@@ -15,6 +15,7 @@ import { mayCall, scopeOf, TOOL_NAMES, type ToolName } from "../tools.ts";
 import type { GuiPage, HookAnswer, HookRequest, Method, PluginContext, PluginHook, PluginManifest, PluginOperation, PluginOutcome, PluginScope, Shape, Trust } from "../plugin-sdk.ts";
 import { CALLS, pathFields, type CallOptions } from "./calls.ts";
 import { failure } from "./refusal.ts";
+import { isRecord } from "../is-record.ts";
 import { withSpan } from "../spans.ts";
 import { asBackground } from "../model-call.ts";
 import { SPECS } from "./schemas.ts";
@@ -454,7 +455,7 @@ export async function runHook(hook: LoadedHook, deps: { core: Core; secret: stri
     const status = answer?.status;
     const body = answer?.body;
     if (!answer || !HOOK_STATUSES.has(status)) throw new Error(`${hook.path} answered status ${status}: a webhook answers 200, 202, 204, 400, 401, 403, 404, 409, 413, 422 or 503`);
-    if (body !== undefined && (body === null || typeof body !== "object" || Array.isArray(body))) throw new Error(`${hook.path} answered a body that is not a JSON object`);
+    if (body !== undefined && !isRecord(body)) throw new Error(`${hook.path} answered a body that is not a JSON object`);
     // Serialised here, so a body JSON cannot write (a BigInt, a cycle) is this
     // hook's fault before its work starts, not the route's after (review pass 2).
     const text = status === 204 ? null : (body === undefined ? undefined : JSON.stringify(body)) ?? "{}";

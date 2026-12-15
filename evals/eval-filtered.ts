@@ -69,7 +69,8 @@ import { createHash } from "node:crypto";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chunkContent, DEFAULT_MAX_TOKENS } from "../server-portable/chunk.ts";
-import { BOUNDS_IN_FORCE_SQL, DEFAULT_EMBEDDING_MODEL } from "../db/config.mjs";
+import { DEFAULT_EMBEDDING_MODEL } from "../db/config.mjs";
+import { BOUNDS_IN_FORCE_SQL } from "../db/plan-config.mjs";
 import { applyMigrations, assertThrowawayDatabase, requireDatabaseUrl, resetSchema, seededRandom } from "../db/test-support.ts";
 import { embed, cosine, parseSpec } from "./lib.ts";
 

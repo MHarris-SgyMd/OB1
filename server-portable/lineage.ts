@@ -34,7 +34,8 @@
  * still reads as a different recipe.
  */
 import { createHash } from "node:crypto";
-import { CHUNK_CONTEXT_PROMPTS, CONSOLIDATE_KEY_PREFIX } from "../db/config.mjs";
+import { CHUNK_CONTEXT_PROMPTS } from "../db/config.mjs";
+import { CONSOLIDATE_KEY_PREFIX } from "../db/pass-keys.mjs";
 import type { EmbedConfig, EmbeddedCapture } from "./embed.ts";
 import { ENTITY_EXTRACTION_PROMPT, ENTITY_PROMPT_VERSION, type Extraction } from "./entities.ts";
 import { CONSOLIDATE_PROMPT, CONSOLIDATE_PROMPT_VERSION, CONTENT_LIMIT_CHARS } from "./consolidate.ts";

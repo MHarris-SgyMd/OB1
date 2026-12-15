@@ -23,6 +23,7 @@ import { providerCall, providerDown, ProviderError, type EmbedConfig } from "./e
 import type { EgressSubject } from "./egress.ts";
 import { normaliseType } from "./thoughts.ts";
 import { gatePeople } from "./entity-gate.ts";
+import { isRecord } from "./is-record.ts";
 
 /**
  * What a capture records when the egress gate did not let its text reach the
@@ -161,7 +162,7 @@ export async function extractMetadata(text: string, subject: EgressSubject, cfg:
 
   try {
     const parsed = JSON.parse(content);
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    if (!isRecord(parsed)) {
       console.error("extractMetadata: model returned JSON that is not an object");
       return fallback("unexpected_json_shape");
     }

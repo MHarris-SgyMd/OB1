@@ -84,10 +84,16 @@ export function runBot(cfg: Config): { name: string; email: string; app: boolean
 export const PUBLISH_BASE = "main";
 
 /**
+ * A live run's outcome as `--execute` says it: a stage that ran nothing (not claimed, a closed ticket, a claim next
+ * door) is "not run", never the gate's pass (SMD-5137 PR 3b review passes 2 and 3).
+ */
+export const outcomeWords = (r: Pick<LiveResult, "stage" | "outcome">): string => r.outcome ?? (r.stage === "claim" || r.stage === "closed" || r.stage === "neighbour" ? "not run" : "gate passed");
+
+/**
  * `--execute`'s exit code by how far the live run got: 0 once it ran (handed back, closed, published, or its publish
  * owed for step 0 to retry, its claim held, cut 3b-3c), 1 when it stopped at the brain or the claim.
  */
-export const exitOf = (stage: LiveResult["stage"]): number => stage === "ran" || stage === "closed" || stage === "published" || stage === "owed" ? 0 : 1;
+export const exitOf = (stage: LiveResult["stage"]): number => stage === "ran" || stage === "closed" || stage === "neighbour" || stage === "published" || stage === "owed" ? 0 : 1;
 
 /** The App as the publish uses it: its ids, this repo, its bot's login, and its key. */
 export type PublishSetup = { app: App & { botLogin: string }; pem: string };
@@ -816,8 +822,8 @@ function makeRunSession(ctx: ExecCtx, role: "worker" | "review"): RunSession {
   };
 }
 
-/** Assemble the real RunDeps for a run: the runner's own git for the bare repo, the two session seams, the worker's temp directory, the house commitlint, the session hook's secret scanner, and the clock. */
-function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
+/** Assemble the real RunDeps for a run: the runner's own git for the bare repo, the two session seams, the worker's temp directory, the house commitlint, the session hook's secret scanner, this host's paths and user name, and the clock. Exported for the self-check, which reads what it hands on; it starts nothing. */
+export function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   return {
     git: ctx.runnerGit,
     install: bunInstaller(ctx.bun, ctx.installHome, ctx.installCache),
@@ -828,8 +834,15 @@ function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
     commitlint: commitlintFor(ctx.install),
     scanSecrets,
     hostPaths: ctx.hostPaths,
+    hostUser: ctx.user,
     now: () => new Date(),
   };
+}
+
+/** The run's deps with `mainNow` (SMD-5306), the App client's fetch of `main`, when the run publishes through a client that has one; else as they were. Exported for the self-check. */
+export function withMainNow(deps: RunDeps, publish: LivePublish | undefined): RunDeps {
+  const fetchMain = publish?.github.fetchMain;
+  return fetchMain ? { ...deps, mainNow: () => fetchMain() } : deps;
 }
 
 /**
@@ -840,7 +853,7 @@ function suitesRunner(ctx: ExecCtx): RunDeps["suites"] {
   return async (req) => {
     const podman = findPodman();
     if (podman === null) return { kind: "not-run", why: `there is no podman at ${PODMAN_PATHS.join(", ")}` };
-    const problem = podmanProblem(podman, ctx.home);
+    const problem = podmanProblem(podman, ctx.home, undefined, req.hostUser);
     if (problem) return { kind: "not-run", why: problem };
     return runSuites({ ...req, git: ctx.runnerGit, container: podmanRunner(podman, ctx.home), cacheDir: ctx.suitesCache, now: () => new Date(), name: `obr-suites-${randomHex(4)}`, home: ctx.home });
   };
@@ -1289,7 +1302,9 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     bareRepo, base, workerTmp, reviewTmp, installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
     hostPaths: hostPathsFor({ home: homedir(), state, runnerDir: io.runnerDir, install, mainCheckout: cfg.mainCheckout, bareRepo, tmps: [workerTmp, reviewTmp], tmpdir: tmpdir() }),
   };
-  const deps = runDepsFor(ctx, scanSecrets);
+  // A run asked to publish reads `main` as GitHub has it once its gate passes, through the App (SMD-5306): its commits
+  // are put on it when its workflow files differ from the gated commit's, which GitHub would otherwise refuse to push.
+  const deps = withMainNow(runDepsFor(ctx, scanSecrets), publish);
   const runInput = runInputFor({ state, ticket: built, base, bareRepo, bot, cfg, deps });
   const liveDeps = liveDepsFor({ fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) });
 
@@ -1301,7 +1316,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     rmSync(ctx.workerTmp, { recursive: true, force: true });
     rmSync(ctx.reviewTmp, { recursive: true, force: true });
   }
-  io.out(mask(`live-run: ${result.stage} — outcome ${result.outcome ?? "gate passed"}, claim ${result.claimId ?? "none"}, released ${result.released}, handed-back ${result.handedBack}, commented ${result.commented}. ${result.detail}`));
+  io.out(mask(`live-run: ${result.stage} — outcome ${outcomeWords(result)}, claim ${result.claimId ?? "none"}, released ${result.released}, handed-back ${result.handedBack}, commented ${result.commented}. ${result.detail}`));
   if (result.owed.length) io.out(mask(`owed (step 0 would retry): ${result.owed.join("; ")}`));
   if (result.notes.length) io.out(mask(`notes: ${result.notes.join("; ")}`));
   if (result.prUrl !== null) io.out(mask(`draft PR: ${result.prUrl}`));

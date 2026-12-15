@@ -18,7 +18,7 @@
  *   bun scripts/agent-runner/publish-check.ts --self-check
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir, readToken, type ClaimReply } from "./claims.ts";
@@ -26,7 +26,8 @@ import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
-import { hostPathList, hostPathsIn, scrubHost, type HostPath } from "./text.ts";
+import { PLACEHOLDERS, USER_MIN, hostPathList, hostPathsIn, scrubHost, scrubUser, type HostPath } from "./text.ts";
+import { OUTSIDE_CLONE } from "./run.ts";
 
 const DAY = 86_400;
 const WEEK = 604_800;
@@ -43,6 +44,8 @@ const FAKE_HOME = "/Users/maintainer-5199";
 const FAKE_RUN = `${FAKE_HOME}/.local/share/open-brain/agent-runner/runs/2026-12-13T05-33-01-817Z`;
 const FAKE_TMP = "/private/tmp/obr-9b299e5d";
 const HOST_PATHS: HostPath[] = [[FAKE_RUN, "<run>"], [FAKE_HOME, "~"], [FAKE_TMP, "<tmp>"], [FAKE_TMP.slice("/private".length), "<tmp>"]];
+/** The runner's user name a body's input names (SMD-5247): the fake home's own. */
+const FAKE_USER = "maintainer-5199";
 
 /** A PrBodyInput with the given model text, the rest fixed. */
 function body(over: Partial<PrBodyInput>): PrBodyInput {
@@ -50,6 +53,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     ticket: "SMD-1234",
     branch: "agent/smd-1234-fix-the-thing",
     base: "abc1234",
+    runBase: null,
     diffStat: " foo.ts | 2 +-\n bar.ts | 1 +\n 2 files changed",
     gate: CLEAN_GATE,
     sessions: SESSIONS,
@@ -64,6 +68,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     reviewUnread: null,
     suites: { kind: "not-run", why: "podman isn't there" },
     hostPaths: HOST_PATHS,
+    hostUser: FAKE_USER,
     ...over,
   };
 }
@@ -148,7 +153,7 @@ function stubGql(commentSuccess = true, seq: string[] = []): { gql: Gql; calls: 
 /** A GitHub client stub that records its arguments, so the test asserts publish passes the right branch/commit/head/base/body. */
 type PushArg = { branch: string; commit: string };
 type PrArg = { title: string; head: string; base: string; body: string };
-function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean } = {}, seq: string[] = []): { client: GitHubClient; pushes: PushArg[]; prs: PrArg[] } {
+function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean; workflow?: boolean } = {}, seq: string[] = []): { client: GitHubClient; pushes: PushArg[]; prs: PrArg[] } {
   const pushes: PushArg[] = [];
   const prs: PrArg[] = [];
   const client: GitHubClient = {
@@ -156,7 +161,7 @@ function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; 
       seq.push("push");
       pushes.push(o);
       if (opts.pushThrows) throw new Error("git push: connection reset");
-      return opts.push === false ? { ok: false, detail: opts.pushDetail ?? "remote rejected", ...(opts.final ? { final: true } : {}), ...(opts.unsent ? { unsent: true as const } : {}) } : { ok: true };
+      return opts.push === false ? { ok: false, detail: opts.pushDetail ?? "remote rejected", ...(opts.final ? { final: true } : {}), ...(opts.unsent ? { unsent: true as const } : {}), ...(opts.workflow ? { workflow: true as const } : {}) } : { ok: true };
     },
     openDraftPr: async (o) => {
       seq.push("pr");
@@ -171,7 +176,7 @@ function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; 
 /** Make a PublishInput over a fresh record, and the deps, for a scenario. */
 function makePublish(
   state: string,
-  opts: { renew?: RenewScenario; stamp?: StampScenario; push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean; comment?: boolean; precheck?: boolean | "throw" } = {},
+  opts: { renew?: RenewScenario; stamp?: StampScenario; push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean; workflow?: boolean; comment?: boolean; precheck?: boolean | "throw" } = {},
 ): { input: PublishInput; deps: PublishDeps; dir: string; seq: string[]; pushes: PushArg[]; prs: PrArg[]; fetchCalls: string[]; gqlCalls: string[]; leases: number[]; stamps: StampCall[] } {
   const n = runSeq++;
   const run = `2026-01-02T03-04-05-${String(n).padStart(3, "0")}Z`;
@@ -180,7 +185,7 @@ function makePublish(
   const seq: string[] = [];
   const f = stubFetch(opts.renew ?? "clean", seq, opts.stamp ?? "stamped");
   const g = stubGql(opts.comment ?? true, seq);
-  const gh = stubGithub({ push: opts.push, pr: opts.pr, pushThrows: opts.pushThrows, prThrows: opts.prThrows, pushDetail: opts.pushDetail, final: opts.final, unsent: opts.unsent }, seq);
+  const gh = stubGithub({ push: opts.push, pr: opts.pr, pushThrows: opts.pushThrows, prThrows: opts.prThrows, pushDetail: opts.pushDetail, final: opts.final, unsent: opts.unsent, workflow: opts.workflow }, seq);
   const deps: PublishDeps = { github: gh.client, fetch: f.fetch, base: "http://127.0.0.1:8010/api", brainKey: `bk${"0".repeat(60)}`, runnerDir: state, gql: g.gql, now: () => new Date("2026-01-02T03:04:05Z") };
   const precheck: PublishInput["precheck"] =
     opts.precheck === "throw"
@@ -249,6 +254,9 @@ export async function selfCheck(): Promise<number> {
     const withheld = buildPrBody(body({ reviewUnread: "unparsed", openFindings: ["token ghp_" + "a".repeat(36)] }), (t) => (t.includes("ghp_") ? ["github token"] : []));
     ok(withheld.includes("The runner couldn't read the review's report as findings") && !withheld.includes("ghp_"), "with the listed text withheld by the scan, the runner's line still says so");
     ok(b.includes("2 files changed"), "includes the diff stat");
+    ok(!b.includes("Put on `main`"), "a commit published on the run's base draws no line about main");
+    const moved = buildPrBody(body({ base: "e".repeat(40), runBase: "abc1234" }), clean);
+    ok(moved.includes(`**Base:** \`${"e".repeat(40)}\``) && moved.includes(`**Put on \`main\`:** \`main\` changed a workflow file after the run's base \`abc1234\`, so the runner put the branch's commits on \`main\` at \`${"e".repeat(40)}\` and gated them again. The worker and the review worked on the run's base.`), "commits put on main after the gate: the base is main's, and a line says why and what the review read (SMD-5306)");
   });
 
   await section("buildPrBody: the packages installed and the checks the worker ran, as the runner read them (SMD-4973)", () => {
@@ -353,6 +361,73 @@ export async function selfCheck(): Promise<number> {
     ok(grown.length <= BODY_CAP && !grown.includes("`/q`"), `a body a longer placeholder grows past the cap is still under ${BODY_CAP} characters`);
     // The scan reads the replaced text: a scanner flagging the home withholds nothing once it is ~.
     ok(!buildPrBody(body({ workerReport: `at ${FAKE_HOME}/x` }), scanFor(FAKE_HOME)).includes("_Withheld"), "the secret scan reads what is shown, the path already replaced");
+  });
+
+  await section("buildPrBody: the runner's user name is <user> in outside text, replaced before any cut, and the runner's own words keep it (SMD-5247)", () => {
+    // `ls -l` and `whoami` in the worker's report: the Verify's case.
+    const listing = buildPrBody(body({ workerReport: `ls -l:\n-rw-r--r--  1 ${FAKE_USER}  staff  12 Dec 13 a.ts\nwhoami: ${FAKE_USER}` }), clean);
+    ok(listing.includes(`-rw-r--r--  1 <user>  staff  12 Dec 13 a.ts\nwhoami: <user>`) && !listing.includes(FAKE_USER), "a report's ls -l and whoami show <user>, and no row of the body holds the name");
+    // The repository's owner: the same letters in another case, in a GitHub URL, is left whole.
+    const owner = "Maintainer-5199";
+    const url = buildPrBody(body({ workerReport: `see https://github.com/${owner}/OB1/pull/1 for ${FAKE_USER}` }), clean);
+    ok(url.includes(`https://github.com/${owner}/OB1/pull/1 for <user>`), "the repository's owner, the name's letters in another case, is left whole in a GitHub URL");
+    // Where a letter or digit runs on, the word is another; past a -, . or @ the name is replaced.
+    const words = buildPrBody(body({ workerReport: `${FAKE_USER}x ${FAKE_USER}2 ${FAKE_USER}-mbp.local @${FAKE_USER} (${FAKE_USER}).` }), clean);
+    ok(words.includes(`${FAKE_USER}x ${FAKE_USER}2 <user>-mbp.local @<user> (<user>).`), "a longer word holding the name is left whole; a host name, a mention and a parenthesis show <user>");
+    // The paths go first: the home is ~, not /Users/<user>.
+    ok(buildPrBody(body({ workerReport: `read ${FAKE_HOME}/x` }), clean).includes("read ~/x"), "a path holding the name is the path's placeholder, ~, since the paths go first");
+    // Every section of outside text.
+    const all = buildPrBody(body({
+      checks: [{ command: `sudo -u ${FAKE_USER} bun x.ts`, dir: ".", ok: true, resumed: false }],
+      suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `EACCES: ${FAKE_USER} can't write` }] },
+    }), clean);
+    ok(!all.includes(FAKE_USER) && all.includes("sudo -u <user> bun x.ts") && all.includes("EACCES: <user> can't write"), "a check's command and a suite's tail show <user>");
+    // Review pass 4: the findings come framed in the runner's words, the name already replaced in the review's
+    // (run.ts): the body gives them the paths alone, so a user named review leaves the framing whole.
+    const framed = buildPrBody(body({ hostUser: "review", openFindings: ["x is owed (the review's second read answered: open)"], addressed: ["y (the review's words)"] }), clean);
+    ok(framed.includes("x is owed (the review's second read answered: open)") && framed.includes("y (the review's words)") && !framed.includes("<user>"), "the findings get the paths alone: a user named review leaves the runner's framing whole");
+    // Review pass 2: the runner's own words in the inputs (a suite's note, a check's label, the step's reason) and the
+    // directories installed get the paths alone, however its user is named.
+    const notRun = buildPrBody(body({ hostUser: "run", suites: { kind: "ran", results: [{ suite: "a", ok: null, ms: 0, note: "not run: the step's time ran out first", tail: "" }] } }), clean);
+    ok(/not run\s+a: the step's time ran out first/.test(notRun) && !notRun.includes("<user>") && notRun.includes("started none of its container suites"), "a user named run leaves a suite not run as not run");
+    ok(buildPrBody(body({ hostUser: "clone", checks: [{ command: "bun x.ts", dir: OUTSIDE_CLONE, ok: true, resumed: false }] }), clean).includes(`in ${OUTSIDE_CLONE}: bun x.ts`), "a user named clone leaves the runner's own label for a check's directory whole");
+    ok(buildPrBody(body({ hostUser: "auth", installed: ["deploy/auth"] }), clean).includes("`deploy/auth`"), "a user named auth leaves the directories installed whole");
+    ok(buildPrBody(body({ hostUser: "podman", suites: { kind: "not-run", why: "there is no podman at /opt/podman/bin/podman" } }), clean).includes("there is no podman at /opt/podman/bin/podman"), "a user named podman leaves the suites step's reason whole: the step replaced the name in the tools' words it holds");
+    // Review pass 3: the branch's own file names are left as the pushed branch shows them, however the user is named.
+    const ci = buildPrBody(body({ hostUser: "test", gate: { pass: true, failed: [], ciCheckFiles: ["scripts/check-test.ts"] }, diffStat: " server-portable/test-rest.ts | 2 +-\n 1 file changed" }), clean);
+    ok(ci.includes("`scripts/check-test.ts`") && ci.includes("server-portable/test-rest.ts | 2 +-") && !ci.includes("<user>"), "a user named test leaves the CI-check files and the diff's stat as the branch names them");
+    // Review pass 1: a name that is a placeholder's word leaves the placeholder whole, and a second pass changes nothing.
+    const runs = buildPrBody(body({ hostUser: "run", workerReport: `ran ${FAKE_RUN}/clone; whoami: run` }), clean);
+    ok(runs.includes("ran <run>/clone; whoami: <user>"), "a user named run leaves <run> whole and replaces the name");
+    ok(buildPrBody(body({ hostUser: "user", workerReport: "whoami: user" }), clean).includes("whoami: <user>\n"), "a user named user is <user>, not <<user>>");
+    // Review pass 1: the runner's own words are left whole, however its user is named; only outside text is replaced.
+    const runner = buildPrBody(body({ hostUser: "runner", workerReport: "the runner's clone" }), clean);
+    ok(runner.includes("The agent runner produced this branch") && runner.includes("## Agent runner — automated draft") && runner.includes("the <user>'s clone"), "a user named runner leaves the runner's own words whole; the worker's report shows <user>");
+    ok(buildPrBody(body({ hostUser: "agent" }), clean).includes("**Branch:** `agent/smd-1234-fix-the-thing`"), "a user named agent leaves the runner's branch name whole");
+    // A name cut by a section's cap is replaced first, so no piece of it is left.
+    // 205 characters with the name, 196 with <user>: over the command's cap of 200 before the pass, under it after.
+    const cut = buildPrBody(body({ checks: [{ command: `bun ${"x".repeat(185)} ${FAKE_USER}`, dir: ".", ok: true, resumed: false }] }), clean);
+    // "maintainer-5", the name's first part, which the body's own prose ("a maintainer reviews") can't hold.
+    ok(!cut.includes(FAKE_USER.slice(0, 12)) && cut.includes("x <user>"), "a name the command's cap would cut is replaced first");
+    ok(!buildPrBody(body({ hostUser: null, workerReport: `whoami: ${FAKE_USER}` }), clean).includes("<user>"), "with no user name known, nothing is replaced");
+  });
+
+  await section("text.ts: the runner's user name (SMD-5247)", () => {
+    ok(scrubUser("for me, as me", "me") === "for me, as me" && scrubUser(`a${"b".repeat(USER_MIN - 2)} x`, `a${"b".repeat(USER_MIN - 2)}`) === `a${"b".repeat(USER_MIN - 2)} x`, `a name shorter than ${USER_MIN} replaces nothing: it is an ordinary word`);
+    ok(scrubUser("bob and bob.", "bob") === "<user> and <user>." && scrubUser("x", null) === "x" && scrubUser("x bob", undefined) === "x bob", `a name of ${USER_MIN} is replaced; null or undefined replaces nothing`);
+    // Review pass 2: only the runner's placeholders are passed over; the name in brackets of its own is replaced.
+    // An all-letters name too, which pass 1's bracket pattern took for a placeholder.
+    ok(scrubUser(`<${FAKE_USER}> <${FAKE_USER}-mbp> <main-checkout>`, FAKE_USER) === "<<user>> <<user>-mbp> <main-checkout>" && scrubUser("<bob> <bob-mbp> <run>", "bob") === "<<user>> <<user>-mbp> <run>", "the name in brackets of its own is replaced; a placeholder is passed over");
+    // Review pass 2's choice: the name in another case shows, as it does in the repository owner's mixed-case name.
+    ok(scrubUser(`Maintainer-5199 ${FAKE_USER}`, FAKE_USER) === "Maintainer-5199 <user>", "the name is matched in its own case only");
+    ok(scrubUser("a.b+c a_b+c", "a.b+c") === "<user> a_b+c", "a name's own . or + is matched as itself, not as a pattern");
+    ok(scrubUser("<main-checkout>/x <run> <user> main", "main") === "<main-checkout>/x <run> <user> <user>" && scrubUser("<main-checkout> checkout", "checkout") === "<main-checkout> <user>", "a placeholder holding the name's word is passed over whole");
+    ok(scrubUser(scrubUser("whoami: user", "user"), "user") === "whoami: <user>", "a second pass changes nothing");
+    // Review pass 4: every placeholder the runner's scrubs write is one scrubUser passes over, so a new one can't be
+    // garbled by a user named after its word unseen.
+    const written = ["suites.ts", "run.ts", "live-run.ts", "live.ts", "text.ts"].flatMap((f) => [...readFileSync(join(import.meta.dir, f), "utf8").matchAll(/"(<[a-z][a-z-]*>)"/g)].map((m) => m[1]!));
+    const missing = [...new Set(written)].filter((w) => !(PLACEHOLDERS as readonly string[]).includes(w));
+    ok(written.length > 10 && missing.length === 0, `every placeholder the scrubs write is in PLACEHOLDERS${missing.length ? `: missing ${missing.join(", ")}` : ""}`);
   });
 
   await section("text.ts: the host's paths and their placeholders (SMD-5199)", () => {
@@ -759,6 +834,17 @@ export async function selfCheck(): Promise<number> {
       const r = await publish(m.input, m.deps);
       ok(!r.published && !r.pushed && r.leaseRenewed && r.handToPerson && r.owed.length === 0, "not pushed, handed to a person, nothing owed to retry");
       ok(r.reason.startsWith("the push was refused") && !m.seq.includes("pr"), "the reason says the push was refused, and no PR was asked for");
+      ok(r.workflow === false, "a refusal the client doesn't mark is not said to be a workflow's");
+    });
+
+    await section("publish: a push GitHub refused for a workflow file the App may not write is said so (SMD-5306)", async () => {
+      const m = makePublish(root, { push: false, final: true, workflow: true, pushDetail: "GitHub refused the push of agent/smd-1234-fix-the-thing: [remote rejected] (refusing to allow a GitHub App to create or update workflow `.github/workflows/x.yml` without `workflows` permission)" });
+      const r = await publish(m.input, m.deps);
+      ok(!r.published && !r.pushed && r.handToPerson && r.owed.length === 0 && r.step === "push" && r.workflow === true, "not pushed, handed to a person, nothing owed, marked `workflow`");
+      ok(!m.seq.includes("pr"), "no PR was asked for");
+      const owed = makePublish(root, { push: false, workflow: true });
+      const o = await publish(owed.input, owed.deps);
+      ok(!o.handToPerson && o.workflow === false && o.owed.some((x) => x.kind === "publish"), "a push left to retry is never marked, whatever the client says: only a final refusal is the workflow's");
     });
 
     await section("publish: a draft PR GitHub refused for good (final) — pushed, a person's, nothing owed", async () => {

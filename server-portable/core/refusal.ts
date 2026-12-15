@@ -27,6 +27,8 @@ export type Refusal =
   | { code: "REFUSED_EGRESS"; retryable: false; rule: string; reason: string; actor: string } // the query may not leave for its embedding (SMD-1903)
   | { code: "REFUSED_THREAD_INPUT"; retryable: false; problem: "key_or_id" | "key_shape" | "after_needs_key"; value?: string } // thread (SMD-3306 PR 7a-2a): neither or both of key and id; a key that is no subject key (value: it, in the text alone); after without key
   | { code: "REFUSED_SINCE"; retryable: false; value: string }        // a `since` that is neither a time nor a cursor
+  // The entity graph's reads (SMD-2993 PR 1; by id alone since PR 1b, a name being the listing's).
+  | { code: "ENTITY_NOT_FOUND"; retryable: false; id: string }  // entity: no entity has that id (a fact only where it is a uuid, else the text's)
   | { code: "REFUSED_CURSOR"; retryable: false; value: string; reason?: "shape" | "sort" | "filters"; sort?: "newest" | "oldest"; made?: ProposalSelection | FindingSelection | PartSelection } // list_thought_ids' `after` is not a thought id; list_thoughts' is none of this tool's cursors (shape) or was made under the other `sort` (sort: the one it was made under); list_supersession_proposals' is none of its cursors (shape, SMD-3249) or was made under other filters (filters, made: the status, lineage and judge_key it was made under — tokens, a boolean and a pass key, review pass 1); list_priority_findings' is none of its cursors (shape) or was made under another status or kind (filters, made: the status and kind it was made under, SMD-3671 PR 2); list_settled_parts' is none of its cursors (shape) or was made under another status or judge key (filters, made: the list, parts, with the status and judge_key it was made under, SMD-4446 PR 3a-2)
   // The compat search found nothing while its query's embedding provider did not answer (SMD-2891): what was
   // matched without a vector (the query's literals, or with none the query as one text) and why nothing came of it.
@@ -73,7 +75,7 @@ export type Refusal =
   | { code: "THOUGHT_MENTIONS_BUSY"; retryable: true; id: string } // a lock the statement waits for (the thought's row, an entity it names, the supersession lock) was held past 162's second, Postgres ended the statement as a deadlock's victim (40P01, mapped in the store), or the statement waited past the store's one-at-a-time gate (MentionsGate); nothing was written, and the same call can land a moment later
   // Work claims (115, SMD-3598): claim_work, renew_claim, release_claim. Never a token: 115 returns one only to the
   // caller who claimed, in the value, and no refusal carries one.
-  | { code: "WORK_CLAIMED"; retryable: false; ticket: string; piece: string | null; heldBy: HeldClaim[] } // live claims cover the work: another key's, the same key's without its token, or the caller's own on overlapping work
+  | { code: "WORK_CLAIMED"; retryable: false; ticket: string; piece: string | null; heldBy: HeldClaim[]; renewal?: true | "unread" } // live claims cover the work: another key's, the same key's without its token, or the caller's own on overlapping work; renewal, claim_work's alone: its token proved the caller's own unreleased claim on exactly this work, a renewal to 115, so that claim lapsed and another covers its work (SMD-5097) — "unread" where the read that says so failed
   | { code: "CLAIM_LIMIT"; retryable: false; ticket: string; piece: string | null; cap: number; held: number } // the holder already holds `held` live claims, the operator's cap (set_work_claim_cap); a new claim is refused until one ends or the cap is raised (SMD-3606)
   | { code: "CLAIM_NOT_FOUND"; retryable: false; id: string }         // no claim with that id
   | { code: "CLAIM_NOT_YOURS"; retryable: false; id: string; holder: string; forced: boolean; ownKey: boolean; expiresAt: string | null } // not this key with this token; forced: a force refused (the key is no operator named by its agent id); ownKey: the caller's own key holds it, under a token this call did not give
@@ -247,6 +249,8 @@ const FACTS: Facts = {
   REFUSED_SINCE: none,
   // Which rule; a key that is no subject key is the caller's raw input, and stays in the text.
   REFUSED_THREAD_INPUT: (r) => ({ problem: r.problem }),
+  // The id only where it is a uuid: the caller's other text rides the words alone, so both doors give one value (review pass 1).
+  ENTITY_NOT_FOUND: (r) => (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(r.id) ? { id: r.id } : {}),
   // list_thoughts' (SMD-2995): which way the cursor would not do, and the sort it was made under — never the cursor itself;
   // list_supersession_proposals' (SMD-3249), list_priority_findings' and list_settled_parts' the filters it was made under.
   REFUSED_CURSOR: (r) => ({ ...(r.reason ? { reason: r.reason } : {}), ...(r.sort ? { sort: r.sort } : {}), ...(r.made ? { made: r.made } : {}) }),
@@ -290,8 +294,8 @@ const FACTS: Facts = {
   REFUSED_MENTION: (r) => ({ index: r.index, problem: r.problem }),
   THOUGHT_MENTIONS_BUSY: none,
   // The claims in the way, as values a client acts on: ids, holders (a key's name, the env's), kinds and times — the
-  // piece rides the text, being another key's words (SMD-3598).
-  WORK_CLAIMED: (r) => ({ heldBy: r.heldBy.map((c) => ({ id: c.id, holder: c.holder, holderKind: c.holderKind, claimedAt: c.claimedAt, expiresAt: c.expiresAt, ownKey: c.ownKey })) }),
+  // piece rides the text, being another key's words (SMD-3598). claim_work's renewal mark too, which its words say (SMD-5097).
+  WORK_CLAIMED: (r) => ({ heldBy: r.heldBy.map((c) => ({ id: c.id, holder: c.holder, holderKind: c.holderKind, claimedAt: c.claimedAt, expiresAt: c.expiresAt, ownKey: c.ownKey })), ...(r.renewal !== undefined ? { renewal: r.renewal } : {}) }),
   // The holder's cap and how many live claims it holds, as values a client acts on; the ticket and piece ride the text (the piece is the caller's own words).
   CLAIM_LIMIT: (r) => ({ cap: r.cap, held: r.held }),
   CLAIM_NOT_FOUND: none,
