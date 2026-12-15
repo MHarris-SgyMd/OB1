@@ -19,7 +19,9 @@ import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { handbackComment, installFailedOf, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
 import type { GitHubClient, PublishDeps, PublishInput, PublishResult } from "./publish.ts";
-import { bundleFile, diffFile, isFinished, prBodyFile, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
+import { readReading } from "./reading.ts";
+import { bundleFile, diffFile, isFinished, prBodyFile, readRecord, recordFile, reportFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
+import { besideOf, readRun, reportOf } from "./report.ts";
 import type { RunInput, RunResult } from "./run.ts";
 
 const CFG = { team: "SMD", restUrl: "http://127.0.0.1:8010/api" } as unknown as Config;
@@ -301,6 +303,41 @@ export async function selfCheck(): Promise<number> {
       await liveRun(owing.input);
       const rec2 = readRecord(run2.dir);
       ok(rec2.outcome === "passed" && rec2.owed.some((o) => o.kind === "release") && !isFinished(rec2), "one whose release didn't land settles too, the release owed, so it isn't finished until the reconcile retries it");
+    });
+
+    await section("a run that ran has its report kept beside its record, as the run left it; one that can't be kept is a note (SMD-4091 PR 2)", async () => {
+      /** A live run over a real record under `root`, the run's state directory given as the live run's own. */
+      const over = (name: string, run: RunResult, runs: () => Promise<RunResult> = async () => run) => {
+        const m = makeInput(join(root, name), { brain: "stable", claim: "claimed", release: "released" }, {}, null, { claimId: undefined });
+        m.input.deps.run = runs;
+        (m.input.runInput as { state: string }).state = join(root, `${name}-run`);
+        return m;
+      };
+      const run = passedRun(root, "report-run");
+      updateRecord(run.dir, (rec) => { rec.step = "gate"; });
+      const m = over("report", run);
+      const r = await liveRun(m.input);
+      const kept = readReading(run.dir);
+      const rec = readRun(join(root, "report-run"), "r-report-run");
+      ok(kept !== null && kept.at === "end" && kept.github === false && kept.report.run === "r-report-run" && kept.report.fate === "gate passed, not published", "a run that passed and was handed back: runs/<run>/report.json, made at the run's end with GitHub unread");
+      ok(kept !== null && rec.outcome === "passed" && JSON.stringify(kept.report) === JSON.stringify(reportOf(rec, besideOf(join(root, "report-run"), join(root, "report"), rec), null, new Date(kept.madeAt))) && kept.report.rules.length === 0, "it is the report of the record as the live run left it, settled and its token gone, not as the run returned it");
+      ok(!r.notes.some((n) => n.includes("report")), "and nothing is noted of it");
+
+      // A run that threw gave no directory: its record is found by its claim.
+      const thrown = passedRun(root, "report-thrown-run");
+      updateRecord(thrown.dir, (rr) => { rr.claimId = "claim-1"; rr.step = "work"; });
+      const t = await liveRun(over("report-thrown", thrown, async () => { throw new Error("record unwritable"); }).input);
+      ok(t.outcome === "work-failure" && readReading(thrown.dir)?.report.fate === "work failure" && readReading(thrown.dir)?.at === "end", "a run that threw: the record that names its claim has its report kept too");
+
+      const stuck = passedRun(root, "report-stuck-run");
+      updateRecord(stuck.dir, (rr) => { rr.step = "gate"; });
+      mkdirSync(join(reportFile(stuck.dir), "x"), { recursive: true });
+      const s = await liveRun(over("report-stuck", stuck).input);
+      const notes = s.notes.filter((n) => n.startsWith("the run's report couldn't be kept beside its record: "));
+      ok(notes.length === 1 && s.stage === r.stage && s.outcome === r.outcome && s.released === r.released && s.handedBack === r.handedBack && s.commented === r.commented && s.owed.length === 0 && readRecord(stuck.dir).outcome === "passed", "a report that can't be written is one note, and the run ends as it would have");
+
+      const none = makeInput(join(root, "report-brain"), { brain: "down" }, {}, null, { claimId: undefined });
+      ok((await liveRun(none.input)).notes.length === 0, "a live run that never ran keeps none and notes nothing");
     });
 
     await section("a work failure relabels for a person and releases", async () => {

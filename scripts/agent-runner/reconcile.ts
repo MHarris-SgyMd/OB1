@@ -39,6 +39,7 @@ import { SETTLED_STATE_TYPES } from "./select.ts";
 import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
 import { bundleFile, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
+import { keepReading, type ReportGitHub } from "./report.ts";
 import { removeWorkTrees } from "./run.ts";
 import { maskTokens } from "./text.ts";
 import type { Config, Fetch } from "./facts.ts";
@@ -105,6 +106,12 @@ export type ReconcileDeps = {
    * held: its claim renewed, nothing written to its ticket, until a tick that reads GitHub (cut 3b-3d review pass 1).
    */
   github?: PublishedGitHub;
+  /**
+   * The reads a run's report makes of its PR (report.ts `githubFacts`: the PR, its commits, CI's first go), for the
+   * report kept beside a record whose PR this tick finds merged or closed (SMD-4091 PR 2). Without them the kept
+   * report is made from the record alone.
+   */
+  reportReads?: ReportGitHub;
   /** Delete a run's clone, review checkout and the suites' two checkouts, or say why it couldn't (`removeWorkTrees` unless the self-check stands in). */
   removeWorkTrees?: (dir: string) => string | null;
   /**
@@ -488,6 +495,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
     } catch (e) {
       did.push(`stopped on an error: ${errLine(e, 200)}`);
     }
+    await keepReport(d, dir, now, did);
     let left = r.owed.length;
     try {
       left = readRecord(dir).owed.length;
@@ -501,6 +509,25 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
   // nor while the runs directory itself can't be read or isn't there (a runner whose records live elsewhere).
   if (clear && listed.exists && unreadable.length === 0) reports.push(...(await orphans(d, tokens, named, brain)));
   return { reports, unreadable, ended };
+}
+
+/**
+ * Keeps the report of a run step 0 just handled beside its record (reading.ts, SMD-4091 PR 2), written only when it
+ * says something the kept one doesn't. GitHub is read for it once in a run's life: in a tick that finds its PR merged
+ * or closed, the record keeping what GitHub said then (`kept`). A read that fails is made again at each tick that
+ * still handles the run, so until it owes nothing; after that the report made on demand reads GitHub itself. A PR the
+ * runner let go while it was open is read by nothing here. Never throws: a report that can't be kept is said, and
+ * changes nothing of what step 0 did.
+ */
+async function keepReport(d: ReconcileDeps, dir: string, now: () => Date, did: string[]): Promise<void> {
+  try {
+    const r = readRecord(dir);
+    const ended = r.prEnd?.state === "merged" || r.prEnd?.state === "closed";
+    const res = await keepReading({ state: d.state, runnerDir: d.runnerDir, dir, at: "step 0", gh: ended && r.kept === undefined ? (d.reportReads ?? null) : null, now: now() });
+    if (res.keptRecord) did.push(`what GitHub says of PR #${r.pr} now is kept in its record, for its report`);
+  } catch (e) {
+    did.push(`its report couldn't be kept beside its record (${errLine(e, 120)})`);
+  }
 }
 
 /**

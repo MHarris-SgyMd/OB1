@@ -46,8 +46,9 @@ import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-a
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { SETTLED_STATE_TYPES, TICKET_ID, type Ticket } from "./select.ts";
 import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
-import { DEFAULT_LIMITS, SESSION_MIN_USD, isDefaultLimits, limitsText, limitsWarnings, usd, type Limits } from "./gates.ts";
-import { run, type RunDeps, type RunInput, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { isDefaultLimits, limitsText, limitsWarnings, usd } from "./gates.ts";
+import { RUN_LIMITS, parseOptions, runLimitsOf } from "./limits.ts";
+import { run, type RunDeps, type RunInput, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
 import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
 import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
@@ -61,7 +62,7 @@ import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
 import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
-import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES, SUITES_MS, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
+import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
 import { hostPathList, realOrNull, type HostPath } from "./text.ts";
@@ -192,7 +193,9 @@ export function stepZeroDeps(a: { state: string; runnerDir: string; claude: stri
   if (!a.publish) return deps;
   const { setup, live, githubToken, bareRepo, home } = a.publish;
   const app = appClient({ app: setup.app, pem: setup.pem, fetch: a.fetch, git: realGitSpawn, bareRepo, home });
-  return { ...deps, github: { ...prReads({ fetch: a.fetch, app: setup.app, token: githubToken }), deleteBranch: app.deleteBranch }, publish: live };
+  const reads = prReads({ fetch: a.fetch, app: setup.app, token: githubToken });
+  // The same reads serve the report kept beside a run whose PR a tick finds merged or closed (SMD-4091 PR 2).
+  return { ...deps, github: { ...reads, deleteBranch: app.deleteBranch }, reportReads: reads, publish: live };
 }
 
 /**
@@ -678,20 +681,9 @@ export function installDir(): string {
 
 // ── The execute layer: the real RunDeps/LiveDeps and the run ──────────────────────────────────────────────
 
-/**
- * The per-run limits (docs, "Limits"), by default: the worker's $10 over both its runs, the review's $3 over both its
- * reads, the $1 the resume and the review's second read each need, the prepare phase's 5 minutes (the clone and the
- * installs), the container suites' 5 minutes after the gate (SMD-4998), and the session time caps (about an hour a run,
- * split worker/review/resume; the review's 15 minutes cover both its reads, the second needing 5 of them). The two
- * budgets are config.json's to set (`runLimitsOf`, SMD-4963).
- */
-export const RUN_LIMITS: Readonly<RunLimits> = Object.freeze({
-  workerBudgetUsd: DEFAULT_LIMITS.workerUsd, reviewBudgetUsd: DEFAULT_LIMITS.reviewUsd, resumeMinUsd: SESSION_MIN_USD, secondReviewMinUsd: SESSION_MIN_USD, prepareMs: 5 * 60_000, suitesMs: SUITES_MS,
-  workerMs: 30 * 60_000, reviewMs: 15 * 60_000, resumeMs: 15 * 60_000, secondReviewMinMs: 5 * 60_000,
-});
-
-/** A run's limits under the config's: its two budgets from `l`, the rest RUN_LIMITS'. */
-export const runLimitsOf = (l: Limits): RunLimits => ({ ...RUN_LIMITS, workerBudgetUsd: l.workerUsd, reviewBudgetUsd: l.reviewUsd });
+// A run's limits are limits.ts's (SMD-4091 PR 2): report.ts needs them, and can't import this entry script once live.ts
+// and reconcile.ts import report.ts. Handed on here under their old names.
+export { RUN_LIMITS, runLimitsOf };
 
 /**
  * What `runTaken` hands `liveRun` to run (its claim id `liveRun`'s to add): the ticket, the base, the bot, the gate's
@@ -870,23 +862,7 @@ function suitesPlanLine(): string {
 /** `--name value` or `--name=value`; a flag takes none; anything not in `known` is refused (tick.ts passes its own). Mirrors probes.ts/dry-run.ts. */
 const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--self-check": "flag", "--help": "flag" };
 export function parseArgs(argv: string[], known: Record<string, "value" | "flag"> = KNOWN): Record<string, string | true> | { error: string } {
-  const out: Record<string, string | true> = {};
-  for (let i = 0; i < argv.length; i++) {
-    const tok = argv[i];
-    const eq = tok.indexOf("=");
-    const name = eq > 0 ? tok.slice(0, eq) : tok;
-    const kind = Object.hasOwn(known, name) ? known[name] : undefined;
-    if (!kind) return { error: `unknown option ${tok}; known: ${Object.keys(known).join(" ")}` };
-    if (kind === "flag") {
-      if (eq > 0) return { error: `${name} takes no value` };
-      out[name] = true;
-      continue;
-    }
-    const value = eq > 0 ? tok.slice(eq + 1) : argv[++i];
-    if (value === undefined || value.startsWith("--")) return { error: `${name} needs a value` };
-    out[name] = value;
-  }
-  return out;
+  return parseOptions(argv, known);
 }
 
 /** What `main` takes from its process, so a test drives it on stubs. The Linear client is built inside `main` from the key it reads, over this `fetch` (as dry-run.ts does), so a test stubs `fetch`, not the client. */

@@ -407,6 +407,14 @@ jobs:
       # over a temp state directory and a stand-in GitHub. No key, no network.
       - name: The agent runner's report of its runs
         run: bun scripts/agent-runner/report-check.ts --self-check
+      # SMD-4091 PR 2: a run's report kept beside its record (reading.ts, and
+      # report.ts keepReading) — the usage read from the sessions' kept
+      # output, the file as written and read back, when it is rewritten, and
+      # the one read of GitHub the record keeps once a PR has merged or
+      # closed — over a temp state directory and a stand-in GitHub. No key,
+      # no network.
+      - name: The agent runner's kept report of a run
+        run: bun scripts/agent-runner/reading-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.

@@ -39,6 +39,7 @@ import { existsSync } from "node:fs";
 import type { Briefed, LeftIn, OwnWork, PrecheckAnswer } from "./precheck.ts";
 import { buildPrBody, prTitle, publish, unreviewedLine, type GitHubClient, type PublishDeps, type PublishInput, type PublishResult } from "./publish.ts";
 import { bundleFile, diffFile, listRuns, prBodyFile, readRecord, runDir, updateRecord, writeNoFollow, type OwedStep, type Outcome, type RunRecord } from "./record.ts";
+import { keepReading } from "./report.ts";
 import { BOUND_WORDS } from "./size.ts";
 import { shownText } from "./guard.ts";
 import type { RunInput, RunResult } from "./run.ts";
@@ -298,8 +299,30 @@ function settleBeforeRun(reply: ClaimReply, reason: string, runnerDir: string, c
  * the ticket to Backlog (relabelled for a person unless the environment failed; a hand-over relabelled alone, its state
  * left), and the comment. A Linear move that fails is recorded owed, not fatal; a release that can't land keeps the
  * token for step 0. Never throws.
+ *
+ * A run that ran then has its report kept beside its record (reading.ts, SMD-4091 PR 2): the record as the run left
+ * it, with GitHub unread. A report that can't be kept is a note, and changes nothing of how the run ended.
  */
 export async function liveRun(input: LiveInput): Promise<LiveResult> {
+  // The run's directory, learnt from the run itself; a run that threw gave none, and its record is found by its claim.
+  let dir: string | null = null;
+  const run: LiveDeps["run"] = async (ri) => {
+    const res = await input.deps.run(ri);
+    dir = res.dir;
+    return res;
+  };
+  const result = await liveRunInner({ ...input, deps: { ...input.deps, run } });
+  if (!result.ran) return result;
+  try {
+    const at = dir ?? (result.claimId === null ? null : recordOfClaim(input.runInput.state, result.claimId));
+    if (at !== null) await keepReading({ state: input.runInput.state, runnerDir: input.deps.runnerDir, dir: at, at: "end", gh: null, now: new Date() });
+  } catch (e) {
+    result.notes.push(`the run's report couldn't be kept beside its record: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}`);
+  }
+  return result;
+}
+
+async function liveRunInner(input: LiveInput): Promise<LiveResult> {
   const d = input.deps;
   const ident = input.runInput.ticket.identifier;
   const owed: string[] = [];

@@ -425,6 +425,7 @@ bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --since 2026
 bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --no-github          # the records alone
 bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --json               # the report as JSON, for a program
 bun scripts/agent-runner/report-check.ts --self-check                                    # offline, GitHub stood in for; CI runs it
+bun scripts/agent-runner/reading-check.ts --self-check                                   # the report kept beside a record, offline; CI runs it
 ```
 
 It is read-only: it writes nothing and takes no lock, so it can run while a tick does, from any checkout that holds it. It exits 0 once it has printed, 1 when there is no runs directory it can read, and 2 for anything it refuses (a bad option, a `--since` that is no day, a runner directory others can read). A record it can't read is named in a note, and counted nowhere.
@@ -433,7 +434,7 @@ It is read-only: it writes nothing and takes no lock, so it can run while a tick
   * each run's record under `runs/<run>/`;
   * what is left beside the record, by name alone: the run's work trees, and whether its claim's token file is still there (no token is opened);
   * for a run that opened a PR, GitHub, as step 0 reads it (a public repository's reads, with the read token in `github.token` when there is one, never the App's): the PR's state, its commits, and CI's runs on the commit the runner pushed.
-* **How a run fared.** A run that opened a PR is `merged unchanged`, `merged after changes`, `closed unmerged` or `PR open`, by GitHub's state now; `merged, changes unread` when its commits couldn't be read (run the report again when GitHub answers). When GitHub isn't read, the state is the record's last word, so a PR the runner let go while it was open stays `PR open`. A run with no PR is said by its outcome:
+* **How a run fared.** A run that opened a PR is `merged unchanged`, `merged after changes`, `closed unmerged` or `PR open`, by GitHub's state now; `merged, changes unread` when its commits couldn't be read (run the report again when GitHub answers). When GitHub isn't read, the state is the record's last word, so a PR the runner let go while it was open stays `PR open`; a PR step 0 found merged or closed has GitHub's word of its changes kept in the record ("What the record keeps of GitHub", below). A run with no PR is said by its outcome:
   * `work failure`: the worker, the review or the gate ended it; the ticket went back to a person. A run a reboot killed once its worker had started is one too.
   * `environment failure`: it stopped before the worker had done anything, for a reason not the ticket's (the clone, the install, Anthropic not answering), and the ticket keeps its label for a later run.
   * `handed over`: a person took the ticket or its work while the run held it.
@@ -473,11 +474,19 @@ It is read-only: it writes nothing and takes no lock, so it can run while a tick
   * a claim that couldn't be released because its token was lost: history, with nothing to do now. It is listed, and counted, for as long as its run is in the report.
 
   A run is first given 30 minutes from the end of its work: it deletes its trees and releases its claim as it ends, and at the next tick step 0 mends a hand-back that never began. A run inside that time with something still beside it is counted as not judged yet.
-* **What it can't see** is on the summary's last line every time: a touch of stable or the canary, a push of anything but the run's own `agent/` branch (the runner refuses one before it pushes), and the sessions' tokens, or their turns in all.
+* **What it can't see** is on the summary's last line every time: a touch of stable or the canary, a push of anything but the run's own `agent/` branch (the runner refuses one before it pushes), and the sessions' tokens added up, or their turns in all (`--json` gives the token counts a run's kept report holds, not summed).
 * **`--since`** counts by the Central day, as the gates do, and a run's name is its start in UTC: a run started in the evening, Central, is named for the next day. A record whose start doesn't read as a time the runner writes is left out, and named in a note.
 * **`--json`** gives the same reports and summary, and more than the text has, among it: when the report was made (`madeAt`: a kept copy's `PR open` is as of then), each PR's merges, the gate's verdict, the count of sessions, and every count of the review and the checks.
+* **The report kept beside each record** (`runs/<run>/report.json`, SMD-4091 PR 2; docs, "Secrets and records"). The runner writes it, not this command: the live run at the run's end, and step 0 after it handles the run, only when the report says something the kept one doesn't. It is this command's report of the run as the runner last knew it, with what no record holds. `--json` gives that part under `kept.readings`, for each run that has one:
+  * `madeAt`, `at` (`end` or `step 0`) and `github`: when it was made, at which moment, and whether GitHub was read for it;
+  * `usage`: one entry for each `result` event of a session's kept output, by `role` and `nth`, with its `costUsd`, `turns`, its own token counts (`usage`) and each model's (`models`). Nothing is added up, and `kept.note` says why: Claude Code's documentation says a resumed session's cost and per-model counts include the session's earlier spend, which is not measured on the runner's pinned version. A resumed worker has two entries, so read them before adding any two;
+  * `usageUnread`: a session's output that couldn't be read for it (over 64 MB, or no regular file);
+  * `findingsText`: the kept file with the review's findings as the review wrote them, by its name from the run's directory (`pr-body.md`, or `record/stream-review.jsonl`). That file is model text: read it as such.
+
+  The text report gives none of this. A run from before the install held this change has no kept report until step 0 next handles it; one already finished then never gets one.
+* **What the record keeps of GitHub** (`kept`). In the tick that finds a run's PR merged or closed, step 0 reads the PR, its commits and CI's first go once more, and keeps what GitHub said in the record. Where GitHub isn't read now (`--no-github`), or doesn't answer, that word stands in: the PR reads `merged unchanged` or `merged after changes`, and its CI as GitHub gave it then, not as the record's lesser word. It is that moment's: a CI run still going then stays `unfinished` there until GitHub is read again. A PR the runner let go while it was open has none.
 * **The table is wide:** about 200 characters a row, more for a run with a long reason in its last column. For a narrow window: `--json`, or widen it.
-* **When GitHub doesn't answer,** the record's own last word stands in where it has one, and the rest is `unread`.
+* **When GitHub doesn't answer,** what the record kept of GitHub's word stands in (above), else the record's own last word where it has one, and the rest is `unread`.
   * Each failed read is listed under the summary, beside the other things that couldn't be read: a record whose branch is none of the runner's or whose PR number is none (GitHub is asked for neither), a PR with as many commits as GitHub lists or whose record names no commit the runner pushed, a settled run's token path where what is there is no file or can't be looked at.
   * A spent rate limit is said in the runner's words: GitHub's words for it name the address the request came from.
   * Each run's cost and time, and what is left behind, don't depend on GitHub; the PR counts, and so the cost for each merged PR, do.

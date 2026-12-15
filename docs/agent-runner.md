@@ -233,6 +233,7 @@ A ticket whose draft PR the runner opened, and which the maintainer labelled for
 10. **End.**
     * Delete the clone, the review's checkout and the suites' two checkouts (SMD-4998).
     * Keep the bundle, the diff, the transcripts and the logs.
+    * Keep the run's report beside its record (`report.json`, SMD-4091 PR 2; "Secrets and records"): the record as the run left it, once its hand-back or its publish is done, with GitHub unread. A report that can't be kept is a note in the tick's log, and changes nothing of how the run ended.
     * Capture the run's summary on stable.
     * Release the lock.
 
@@ -362,6 +363,11 @@ Step 0 of every tick, under the lock and after the brain check, for every run wh
     * A retryable refusal, or the brain unreachable, is retried next tick.
   * **CI finished** on the head the runner pushed, while the PR's head is still that one: comment its result on the ticket, once (the record keeps it, `ci`). Finished means each workflow's newest run on that commit has completed with a conclusion (an older one cancelled when a newer started on the same commit was superseded; one awaiting approval, or `stale`, hasn't finished, nor has a commit with an older run still in progress or re-run; an older run left queued or waiting on its first attempt, superseded, doesn't count); a failure (any that didn't pass, skip or end neutral) names the runs and labels the ticket for a person; the runner doesn't try again. A head someone else pushed since is theirs to watch.
   * **The reads** are a public repository's, made as the dry run's are: with the runner's read token (`github.token`) when it has one, else unauthenticated; never with the App's token, which holds no read of CI.
+* **The report beside the record** (SMD-4091 PR 2): after step 0 has handled a run, whatever it did, it makes the run's report again and writes `report.json` only when the report says something the kept one doesn't, so a tick that changes nothing of a run rewrites nothing. A run finished before the tick is not handled, and its kept report stays as it is.
+  * **GitHub is read for it once in a run's life:** in a tick that finds its PR merged or closed, the report's own three reads (the PR, its commits, CI's first go at the commit the runner pushed), after the tick's own steps for the run. What they gave is kept in the record (`kept`: the PR's state and the changes made on it, CI's first go, what the read couldn't tell, and when), so the kept report, and any report made later with GitHub unread, still says merged unchanged or after changes. They are that moment's words: a CI run still going then stays `unfinished` there.
+  * **A read that fails** keeps nothing, and is made again at each tick that still handles the run, so until it owes nothing. After that the report made on demand reads GitHub itself.
+  * **A PR the runner let go while it was open** (handed to a person, or its claim taken) is read by nothing here: its kept report says it was let go, and how it ended is the report command's to read.
+  * A report that can't be written is one line in the tick's log, and changes nothing of what step 0 did.
 
 Records are pruned after 90 days.
 
@@ -435,7 +441,13 @@ Unchanged: merges stay the maintainer's (SMD-2682 step 4); step 0 reads the PR a
   Only the maintainer updates it, and no session can write there.
 * **Records:** one directory per run under `~/.local/share/open-brain/agent-runner/runs/<run>/`:
   * the clone and the review's checkout, while the run lasts. Each session's temp directory is `/private/tmp/obr-<8 hex>` instead (layer 2), made by the runner for that session alone and removed when the run ends;
-  * the record, which the agent can't write: the run's facts as JSON (ticket, base, branch, PR, process group, outcome, steps owed, time, turns, cost, gate results), its profiles, the guard's log, the transcripts, the bundle and the diff.
+  * the record, which the agent can't write: the run's facts as JSON (ticket, base, branch, PR, process group, outcome, steps owed, time, turns, cost, gate results), its profiles, the guard's log, the transcripts, the bundle and the diff;
+  * the run's report, `report.json` (SMD-4091 PR 2), which the agent can't write either: the report `report.ts` makes of the run, key for key, as the runner last knew it, written whole or not at all as the record is. The live run writes it at the run's end and step 0 after it handles the run ("Reconciling open runs"). Beside the report it holds:
+    * when it was made, at which of those two moments, and whether GitHub was read for it;
+    * the usage of each session, read from the sessions' kept output: each `result` event's cost, turns and token counts (input, output, cache read, cache write), in all and by model, as Claude Code wrote them. Nothing is added up. Claude Code's documentation says a resumed session's cost and per-model counts include what the session spent before the resume, and that is not measured on the runner's pinned version, so a worker that was resumed has two entries, given as they stand;
+    * the name of the kept file that holds the review's findings as the review wrote them: the PR body the runner built (`pr-body.md`) when it kept one, else the review's own output.
+
+    It holds counts and the runner's own words, as a record does: no finding's text, no command, no model output. Nothing reads it but `report.ts --json`, and it stays on the Mac.
 
   SMD-4091's summary reads these (`report.ts`, "The pilot" below). Each run's summary is also captured on stable as a thought (decided 2026-11-06), through the REST core with the runner's own key; that capture is not built yet (SMD-5297).
 * **Stopping it:** a `disabled` file beside the secrets stops new runs, while step 0 goes on renewing and releasing. `setup.ts unschedule` stops the schedule (`launchctl bootout gui/<uid>/local.ob1.agent-runner`, and its plist deleted).
@@ -458,7 +470,7 @@ SMD-2682 step 4 widens acting further only with step 3's numbers in hand; this r
 * **Time** is from a run's start to the end of its own work, and **cost** is what its sessions reported. The summary gives every run's cost over the PRs merged so far, decision 4's measure.
 * **Left behind** is read as far as a record shows: a work tree still there 30 minutes after a run's work ended, a claim's token still kept then by a settled run that owes no release, and a claim that couldn't be released because its token was lost. A touch of stable or the canary is not read: the sessions have no network, and no record could show one. Nor is a push of anything but an `agent/` branch: the runner refuses one before it pushes, and a record names only the branch it made.
 
-For these a run's record keeps the review and the worker's checks as counts, and when the run's own work ended. The tokens a session used are not kept: a record has each session's cost.
+For these a run's record keeps the review and the worker's checks as counts, and when the run's own work ended. A record has each session's cost, not its tokens: those are in the report kept beside it (`report.json`, SMD-4091 PR 2; "Secrets and records"), each session's counts as Claude Code wrote them and not added up, which `report.ts --json` gives. Once step 0 finds a run's PR merged or closed it keeps what GitHub said of it in the record, so `--no-github`, and a report made while GitHub doesn't answer, still read such a PR as merged unchanged or after changes.
 
 ## Cuts
 

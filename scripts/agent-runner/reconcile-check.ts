@@ -17,7 +17,9 @@ import { classify, commentFor, diedComment, endStrays, parsePs, PUBLISH_STALL_GA
 import type { LivePublish } from "./live.ts";
 import type { PublishInput, PublishResult } from "./publish.ts";
 import { ticketNow } from "./board.ts";
-import { clonePath, isFinished, prBodyFile, readRecord, recordFile, reviewCheckout, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
+import { readReading } from "./reading.ts";
+import { clonePath, isFinished, prBodyFile, readRecord, recordFile, reportFile, reviewCheckout, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
+import type { ReportGitHub } from "./report.ts";
 
 const READY = "label-ready";
 const HANDED = "label-handed-back";
@@ -1714,6 +1716,98 @@ export async function selfCheck(): Promise<number> {
       const closing = owedWorld();
       await reconcile(withPub(pubDeps(closing, { renew: "closed" }, {}, { prs: "fail" }), stubPub(closing, OWED()).pub).d);
       ok(readRecord(closing.dir).claimLost?.closed === true, "a renewal meanwhile finding the ticket closed: its claim recorded lost to the closing (review pass 1)");
+    });
+
+    await section("a run step 0 handles has its report kept beside its record; GitHub is read for it once, when its PR has merged or closed (SMD-4091 PR 2)", async () => {
+      /** The report's three reads of GitHub, each said in `seq` as it is asked; `fail` has the PR's read fail. */
+      const reads = (seq: string[], o: { fail?: boolean; state?: "merged" | "closed" } = {}): ReportGitHub => ({
+        pr: async (prN) => {
+          seq.push(`report:pr ${prN}`);
+          return o.fail ? { ok: false, detail: "GitHub answered 502 (PR #12)" } : { ok: true, state: o.state ?? "merged", head: H };
+        },
+        commits: async () => {
+          seq.push("report:commits");
+          return { ok: true, commits: [{ sha: H, parents: 1 }], more: false };
+        },
+        ciFirst: async () => {
+          seq.push("report:ci");
+          return { ok: true, runs: 1, first: [{ name: "Brain Checks", result: "passed", rerun: false }], passingNow: true };
+        },
+      });
+      const asked = (seq: string[]): string[] => seq.filter((s) => s.startsWith("report:"));
+      const KEPT_SAID = "what GitHub says of PR #12 now is kept in its record, for its report";
+
+      const w = pubWorld();
+      const x = pubDeps(w, {}, {}, { pr: "merged" });
+      const res = await reconcile({ ...x.d, reportReads: reads(x.seq) });
+      const rec = readRecord(w.dir);
+      const kept = readReading(w.dir);
+      ok(asked(x.seq).join() === "report:pr 12,report:commits,report:ci" && x.seq.indexOf("report:pr 12") > x.seq.indexOf("comment"), "a PR found merged: GitHub is asked once each for the PR, its commits and CI's first go, after the tick's own steps for the run");
+      ok(rec.kept?.pr.state === "merged" && rec.kept.pr.changes === "none" && rec.kept.ci?.result === "passed" && rec.kept.readAt === "2026-12-02T00:00:00.000Z" && isFinished(rec), "the record keeps what GitHub said, and is finished all the same");
+      ok(kept !== null && kept.at === "step 0" && kept.github === true && kept.madeAt === "2026-12-02T00:00:00.000Z" && kept.report.run === w.run && kept.report.fate === "merged unchanged" && kept.report.ci?.result === "passed", "its report is kept beside it, made from that read at the tick's time");
+      ok(res.reports[0]?.did.includes(KEPT_SAID) && reconcileLines(res).some((l) => l.includes(KEPT_SAID)), "the tick's log says the record keeps GitHub's word");
+      const text = readFileSync(reportFile(w.dir), "utf8");
+      const again = pubDeps(w, {}, {}, { pr: "merged" });
+      await reconcile({ ...again.d, reportReads: reads(again.seq) });
+      ok(again.seq.length === 0 && readFileSync(reportFile(w.dir), "utf8") === text, "the next tick, the record finished, reads nothing and writes nothing");
+
+      const plain = pubWorld();
+      const p = pubDeps(plain, {}, {}, { pr: "merged" });
+      const pres = await reconcile(p.d);
+      const pk = readReading(plain.dir);
+      ok(pk !== null && pk.github === false && pk.report.fate === "merged, changes unread" && readRecord(plain.dir).kept === undefined && !pres.reports[0]?.did.some((d) => d.includes("report")), "with no reads for the report (a tick without them): the report is kept from the record alone, and nothing is said of it");
+
+      const open = pubWorld();
+      const o = pubDeps(open, {}, {}, { pr: "open" });
+      await reconcile({ ...o.d, reportReads: reads(o.seq) });
+      const openText = readFileSync(reportFile(open.dir), "utf8");
+      ok(asked(o.seq).length === 0 && readReading(open.dir)?.report.fate === "PR open" && readRecord(open.dir).kept === undefined, "a PR still open: its report kept from the record, GitHub not read for it");
+      const o2 = pubDeps(open, {}, {}, { pr: "open" });
+      await reconcile({ ...o2.d, reportReads: reads(o2.seq), now: () => new Date("2026-12-02T00:15:00Z") });
+      ok(o2.seq.includes("renew") && readFileSync(reportFile(open.dir), "utf8") === openText, "the next tick, which changes nothing of the run, rewrites nothing");
+
+      const handed = pubWorld();
+      const h = pubDeps(handed, {}, { assignee: "Ada Lovelace" }, { pr: "open" });
+      await reconcile({ ...h.d, reportReads: reads(h.seq) });
+      const hk = readReading(handed.dir);
+      ok(asked(h.seq).length === 0 && readRecord(handed.dir).kept === undefined && hk?.report.pr?.letGo === "handed" && hk.github === false, "a PR the runner let go while it was open: its report says so, and GitHub is read for it by nothing");
+
+      const shut = pubWorld();
+      const c = pubDeps(shut, {}, {}, { pr: "closed" });
+      await reconcile({ ...c.d, reportReads: reads(c.seq, { state: "closed" }) });
+      ok(asked(c.seq).length === 3 && readRecord(shut.dir).kept?.pr.state === "closed" && readReading(shut.dir)?.report.fate === "closed unmerged" && readReading(shut.dir)?.github === true, "a PR found closed without merging is read the same way, and kept as closed");
+
+      // A read that fails is made again while step 0 still handles the run.
+      const owing = pubWorld();
+      const f1 = pubDeps(owing, {}, {}, { pr: "merged", del: "fail" });
+      const r1 = await reconcile({ ...f1.d, reportReads: reads(f1.seq, { fail: true }) });
+      ok(asked(f1.seq).join() === "report:pr 12" && readRecord(owing.dir).kept === undefined && !r1.reports[0]?.did.includes(KEPT_SAID) && readReading(owing.dir)?.report.unread.includes("GitHub answered 502 (PR #12)") === true && readReading(owing.dir)?.github === false, "a PR GitHub doesn't answer for when the report asks: nothing kept in the record, the report saying the read failed");
+      const f2 = pubDeps(owing, {}, {}, { pr: "merged" });
+      await reconcile({ ...f2.d, reportReads: reads(f2.seq) });
+      ok(asked(f2.seq).length === 3 && readRecord(owing.dir).kept?.pr.state === "merged" && isFinished(readRecord(owing.dir)) && readReading(owing.dir)?.github === true && readReading(owing.dir)?.report.unread.length === 0, "the next tick, its branch's deletion still owed, asks again and keeps it");
+
+      // Once the record keeps GitHub's word, a run still handled is read no more.
+      const keptOwing = pubWorld();
+      const k1 = pubDeps(keptOwing, {}, {}, { pr: "merged", del: "fail" });
+      await reconcile({ ...k1.d, reportReads: reads(k1.seq) });
+      const k2 = pubDeps(keptOwing, {}, {}, { pr: "merged", del: "fail" });
+      await reconcile({ ...k2.d, reportReads: reads(k2.seq) });
+      ok(asked(k1.seq).length === 3 && readRecord(keptOwing.dir).kept !== undefined && k2.seq.includes("gh:delete") && asked(k2.seq).length === 0 && !isFinished(readRecord(keptOwing.dir)), "a run whose record already keeps GitHub's word, its branch's deletion still owed: handled again, and GitHub not asked again for its report");
+
+      const dead = world(work);
+      const dd = deps(dead);
+      await reconcile({ ...dd.d, reportReads: reads(dd.seq) });
+      ok(readReading(dead.dir)?.report.fate === "work failure" && readReading(dead.dir)?.at === "step 0" && asked(dd.seq).length === 0, "a run found dead and handed back: its report kept as step 0 left it, with no PR to read");
+
+      const stuck = pubWorld();
+      mkdirSync(join(reportFile(stuck.dir), "x"), { recursive: true });
+      const s = pubDeps(stuck, {}, {}, { pr: "merged" });
+      const sres = await reconcile(s.d);
+      ok(isFinished(readRecord(stuck.dir)) && comments(s.gqlCalls) === 1 && sres.reports[0]?.did.some((d) => d.startsWith("its report couldn't be kept beside its record (")) === true && !sres.reports[0]?.did.some((d) => d.startsWith("stopped on an error")), "a report that can't be written is said in the tick's log, and changes nothing of what step 0 did");
+
+      const done = world(settled("passed"), false);
+      await reconcile(deps(done).d);
+      ok(!existsSync(reportFile(done.dir)), "a run finished before the tick is not handled, so step 0 writes no report for it");
     });
 
     await section("ticketNow: whom a ticket is assigned or delegated to, as Linear names them", async () => {

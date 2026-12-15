@@ -278,6 +278,15 @@ export type RunRecord = {
    * was kept.
    */
   checks?: { ran: number; passed: number; failed: number; unended: number };
+  /**
+   * What GitHub said of the run's PR when step 0 settled it as merged or closed (reconcile.ts, SMD-4091 PR 2): the
+   * facts report.ts reads from GitHub, kept once they can no longer change by the runner's hand, so the run's kept
+   * report and a report made with GitHub unread still give them. `ci` is null when GitHub gave no word of CI then;
+   * `unread` is what that read couldn't tell, in the runner's words. They are that moment's: a CI run still going
+   * then stays `unfinished` here. Absent until then, when that read fails until the run has nothing owed, and for a PR
+   * the runner let go while it was open, which nothing reads again.
+   */
+  kept?: { readAt: string; pr: { state: "merged" | "closed"; changes: "none" | "some" | "unread"; commitsAfter: number | null; mergesAfter: number | null }; ci: { result: string; failed: string[] } | null; unread: string[] };
   /** The gate's verdict, once it has run. */
   gate: GateSummary | null;
   /**
@@ -313,6 +322,10 @@ export const bundleFile = (dir: string): string => join(dir, "branch.bundle");
 export const diffFile = (dir: string): string => join(dir, "diff.txt");
 /** The PR body a publish built, kept for a retry (cut 3b-3c, `publishInput`): the runner's own, masked, scanned and fenced. */
 export const prBodyFile = (dir: string): string => join(dir, "pr-body.md");
+/** The run's kept report (reading.ts, SMD-4091 PR 2): what the runner knew of the run when it last wrote, as `report.ts` reads one. */
+export const reportFile = (dir: string): string => join(dir, "report.json");
+/** A session's whole output as Claude Code wrote it, kept by session.ts as it reads (`record/stream-<role>.jsonl`). */
+export const streamFile = (dir: string, role: "worker" | "review"): string => join(dir, "record", `stream-${role}.jsonl`);
 
 /** A run id from a time: the ISO string with ':' and '.' made '-', so it is a safe, sortable directory name. */
 export const runId = (at: Date = new Date()): string => at.toISOString().replace(/[:.]/g, "-");
@@ -363,15 +376,15 @@ export function startRecord(state: string, fields: { run: string; ticket: string
 }
 
 /**
- * Writes a record to its directory's `record.json`, pretty and newline-terminated, owner-only and never through a link,
- * whole or not at all (cut 3b-3a review pass 2): the text goes to a temp file beside it, created new (never through a
- * link), written in full and synced, then renamed over `record.json`. A runner that stops mid-write, or a disk that
- * fills, leaves the old record whole, never a torn one step 0 can't read.
+ * Writes a value as JSON to a file of a run's directory, pretty and newline-terminated, owner-only and never through a
+ * link, whole or not at all (cut 3b-3a review pass 2): the text goes to a temp file beside it, created new (never
+ * through a link), written in full and synced, then renamed over the file. A runner that stops mid-write, or a disk
+ * that fills, leaves the old file whole, never a torn one. The record is written so (`writeRecord`), and the run's
+ * kept report (reading.ts, SMD-4091 PR 2).
  */
-export function writeRecord(dir: string, record: RunRecord): void {
-  const file = recordFile(dir);
+export function writeJsonWhole(dir: string, file: string, value: unknown): void {
   const tmp = `${file}.${process.pid}.tmp`;
-  const text = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
+  const text = Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
   rmSync(tmp, { force: true });
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
@@ -400,6 +413,11 @@ export function writeRecord(dir: string, record: RunRecord): void {
   } catch {
     // A directory that can't be opened or synced here: the rename stands, as the system keeps it.
   }
+}
+
+/** Writes a record to its directory's `record.json`, whole or not at all (`writeJsonWhole`): step 0 never reads a torn one. */
+export function writeRecord(dir: string, record: RunRecord): void {
+  writeJsonWhole(dir, recordFile(dir), record);
 }
 
 /** Reads a run's record. Throws if it isn't there or isn't a record. */
