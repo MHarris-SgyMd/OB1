@@ -155,10 +155,10 @@ process.env.OB1_HOOK_SECRETS = `readwise=${READWISE_SECRET}`;
 process.env.DATABASE_URL = URL_;
 process.env.OB1_PLUGINS = PORTED.join(",");
 process.env.OB1_PLUGIN_DB_PASSWORD = PLUGIN_PW;
-// `away` is agent-memory's registry-outage key alone (SMD-3982): its first lookup is made while the registry fails.
-const KEYS = { writer: "writer-raw", reader: "reader-raw", capture: "capture-raw", writer2: "writer2-raw", away: "away-raw" } as const;
+// `away` and `awayCapture` are agent-memory's registry-outage keys alone (SMD-3982): their first lookup is made while the registry fails.
+const KEYS = { writer: "writer-raw", reader: "reader-raw", capture: "capture-raw", writer2: "writer2-raw", away: "away-raw", awayCapture: "away-capture-raw" } as const;
 process.env.MCP_ACCESS_KEYS = [`writer:write:${hashKey(KEYS.writer)}`, `reader:read:${hashKey(KEYS.reader)}`, `capturer:capture:${hashKey(KEYS.capture)}`,
-  `second-writer:write:${hashKey(KEYS.writer2)}`, `registry-away:write:${hashKey(KEYS.away)}`].join(",");
+  `second-writer:write:${hashKey(KEYS.writer2)}`, `registry-away:write:${hashKey(KEYS.away)}`, `registry-away-capturer:capture:${hashKey(KEYS.awayCapture)}`].join(",");
 const mcpServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (await mcpUnderTest()).fetch });
 assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
 const apiServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (await import("./api.ts")).default.fetch });
@@ -3331,20 +3331,27 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
     const awayBefore = [await rows("memories"), await rows("audit_events"), await rows("review_actions")];
     const awayRow = JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayTarget}::uuid`));
     await sql`ALTER FUNCTION resolve_agent(text, text, text) RENAME TO resolve_agent_smd3982_real`;
-    await sql.unsafe(`CREATE FUNCTION resolve_agent(p_key_hash text, p_label text, p_scope text DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $f$
-      BEGIN RAISE EXCEPTION 'the registry is away (SMD-3982 test)' USING ERRCODE = '08006'; END $f$`);
     try {
+      // Inside the try, so a stand-in that fails to be made still has the real one renamed back.
+      await sql.unsafe(`CREATE FUNCTION resolve_agent(p_key_hash text, p_label text, p_scope text DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $f$
+        BEGIN RAISE EXCEPTION 'the registry is away (SMD-3982 test)' USING ERRCODE = '08006'; END $f$`);
       const awayWrite = await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "user_confirmed", requires_review: false },
         memory_payload: { decisions: ["am_claim while the registry is away."] } }, { as: KEYS.away });
       const awayConfirm = await am("review_memory", { memory_id: awayTarget, action: "confirm" }, { as: KEYS.away });
       const after = [await rows("memories"), await rows("audit_events"), await rows("review_actions")];
       assert(awayWrite.status === 503 && awayWrite.body.code === "MEMORY_UNATTRIBUTED" && awayWrite.body.cause === "registry_away" && awayWrite.body.retryable === true && awayWrite.body.key === "registry-away"
-        && awayConfirm.status === 503 && awayConfirm.body.code === "MEMORY_UNATTRIBUTED" && awayConfirm.body.cause === "registry_away"
+        && awayConfirm.status === 503 && awayConfirm.body.code === "MEMORY_UNATTRIBUTED" && awayConfirm.body.cause === "registry_away" && awayConfirm.body.retryable === true
         && JSON.stringify(after) === JSON.stringify(awayBefore)
         && JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayTarget}::uuid`)) === awayRow,
         `the registry away: a person's word and a confirm answer 503 MEMORY_UNATTRIBUTED registry_away, retryable, nothing written (${JSON.stringify([awayWrite.status, awayWrite.body, awayConfirm.status, awayConfirm.body.code, after, awayBefore])})`);
+      // A capture key is no approver whatever its kind, so an unknown kind changes nothing: its word is a claim, kept.
+      const awayCapture = await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "user_confirmed", requires_review: false },
+        memory_payload: { decisions: ["am_claim by a capture key while the registry is away."] } }, { as: KEYS.awayCapture });
+      const awayCaptured = await claimOf(ids(awayCapture)[0]);
+      assert(awayCapture.status === 200 && awayCaptured?.status === "generated" && JSON.stringify(awayCaptured.claimed) === JSON.stringify({ status: "user_confirmed", requires_review: false }),
+        `…while a capture key's person's word, the registry away, is stored generated with its claim kept, as any capture key's (${awayCapture.status} ${JSON.stringify(awayCapture.body.code ?? awayCaptured)})`);
     } finally {
-      await sql`DROP FUNCTION resolve_agent(text, text, text)`;
+      await sql`DROP FUNCTION IF EXISTS resolve_agent(text, text, text)`;
       await sql`ALTER FUNCTION resolve_agent_smd3982_real(text, text, text) RENAME TO resolve_agent`;
     }
   }
@@ -3565,7 +3572,7 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   const agentConfirm = await am("review_memory", { memory_id: agentTarget, action: "confirm", actor_label: "Jane (human reviewer)" }, { as: KEYS.writer2 });
   const agentConfirmMcp = await am("review_memory", { memory_id: agentTarget, action: "confirm", actor_label: "Jane (human reviewer)" }, { as: KEYS.writer2, door: "mcp" });
   assert(agentConfirm.status === 403 && agentConfirm.body.code === "REFUSED_NOT_OPERATOR" && agentConfirm.body.key === "second-writer" && agentConfirm.body.kind === "agent"
-    && agentConfirm.body.unidentified === undefined && agentConfirmMcp.viaMcp.result?.isError === true && JSON.stringify(agentConfirmMcp.viaMcp).includes("REFUSED_NOT_OPERATOR")
+    && agentConfirm.body.unidentified === undefined && agentConfirmMcp.viaMcp.result?.isError === true && JSON.stringify(agentConfirmMcp.viaMcp).includes("REFUSED_NOT_OPERATOR") && JSON.stringify(agentConfirmMcp.viaMcp).includes("second-writer")
     && JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${agentTarget}::uuid`)) === untouched
     && (await reviewOf(agentTarget)) === undefined && (await reviewAuditOf(agentTarget)).length === 0,
     `confirm from an agent's write key, over REST and MCP: refused REFUSED_NOT_OPERATOR with its key and kind, the memory unchanged, no review or audit row (${JSON.stringify([agentConfirm.status, agentConfirm.body, agentConfirmMcp.status])})`);
@@ -4337,6 +4344,13 @@ print(json.dumps(out))
   assert(writerEvents.length > 0 && writerEvents.every((e) => e.actor_kind === "user" && e.key === "writer" && e.key_kind === "operator" && e.agent === writerAgent && writerAgent !== null)
     && ["memory_confirmed", "memory_ignored", "memory_rejected", "memory_used", "memory_written", "recall_requested"].every((t) => writerTypes.includes(t)),
     `every audit row of the approver's key, of each event, names it a person's, its kind and agent id in the payload (${JSON.stringify(writerEvents)})`);
+  // …the unsafe write-back's rejection by itself (a review's reject is a memory_rejected too, so the row above would hold
+  // without it): every one names its key, none left to the table's default.
+  const unsafeRows = (await sql`
+    SELECT actor_kind, actor_label, payload->>'key_kind' AS key_kind FROM plugin_agent_memory.audit_events
+     WHERE event_type = 'memory_rejected' AND payload->>'reason' = 'unsafe_writeback' ORDER BY created_at, id`) as Body[];
+  assert(unsafeRows.length > 0 && unsafeRows.every((r) => r.actor_label === "writer" && r.actor_kind === "user" && r.key_kind === "operator"),
+    `every unsafe write-back's rejection names its key, the approver's here, as a person's (${JSON.stringify(unsafeRows)})`);
   await sql`UPDATE ob1_agents SET kind = NULL WHERE label IN ('writer', 'second-writer', 'capturer')`;
 }
 

@@ -12,7 +12,8 @@
 // Under a write key a recall is traced, so the runtime can say which memories
 // it used. Only an approver makes a memory instruction-grade (SMD-3982): a
 // write key whose registry kind is operator. Any other caller's claim to a
-// person's word is kept as a claim, and its memory waits for review.
+// person's word is kept as a claim, and its memory waits for review; a write
+// key the agent registry could not identify is refused, its kind unknown.
 
 import { definePlugin, ok, operation, refuse, z, type Caller, type PluginOutcome, type PluginSql, type Trust } from "../../server-portable/plugin-sdk.ts";
 
@@ -321,7 +322,7 @@ const WritebackInput = {
     confidence: z.number().min(0).max(1).default(0.5),
     requires_review: z.boolean().default(true),
   }).default({ default_status: "generated", confidence: 0.5, requires_review: true })
-    .describe("Where the memories stand: from an approver (a write key of kind operator), user_confirmed or imported with requires_review false are confirmed at once, usable as instructions; anything else waits for review, and another key's user_confirmed or imported is recorded as generated"),
+    .describe("Where the memories stand: from an approver (a write key of kind operator), user_confirmed or imported with requires_review false are confirmed at once, usable as instructions; anything else waits for review, and another key's user_confirmed or imported is recorded as generated (a write key the agent registry could not identify is refused MEMORY_UNATTRIBUTED)"),
   retention: z.object({ ttl_days: z.number().int().positive().nullish(), stale_after_days: z.number().int().positive().max(36_500).nullish() }).default({})
     .describe("stale_after_days sets each memory's stale_after"),
   visibility: z.object({ workspace: Id.nullish(), project: Id.nullish(), channel: Id.nullish() }).default({}).describe("Accepted for the old clients; unused"),
@@ -466,10 +467,11 @@ export default definePlugin({
         // Each memory is a capture with its model calls, run in turn in this one request.
         if (rows.length > LIMITS.items) return refuse(400, "TOO_MANY_MEMORIES", { count: rows.length, limit: LIMITS.items });
         const actor = await actorOf(ctx.caller);
-        // A person's word from a key whose kind the registry could not say is neither taken nor lowered: whether it is an
-        // approver's is unknown, and a memory stored lowered would stand under its idempotency key when the write-back is
-        // sent again. Refused before anything is written, so the same write-back sent once the registry answers lands.
-        if (actor.unattributed && PERSONS_WORD.includes(req.provenance.default_status)) return notApprover(actor);
+        // A person's word from a write key whose kind the registry could not say is neither taken nor lowered: whether it is
+        // an approver's is unknown, and a memory stored lowered would stand under its idempotency key when the write-back is
+        // sent again. Refused before anything is written, so the same write-back sent once the registry answers lands. A
+        // capture key is no approver whatever its kind, so its word is a claim, kept, as any non-approver's is.
+        if (ctx.caller.scope === "write" && actor.unattributed && PERSONS_WORD.includes(req.provenance.default_status)) return notApprover(actor);
         const unsafe = rows.flatMap((row) => unsafeReasons(row.content).map((reason) => ({ reason, memory_type: row.memory_type })));
         if (unsafe.length > 0) {
           await ctx.db.tx((sql) => audit(sql, "memory_rejected", { workspace_id: req.workspace_id, project_id: req.project_id, runtime_name: req.runtime.name, task_id: req.task_id, ...actorAt(actor) },
