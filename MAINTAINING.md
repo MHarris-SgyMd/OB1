@@ -175,10 +175,11 @@ ship at any time for an urgent fix, but carries no migration.
    range the cut freezes ends on the migration that names the release (check 17d
    holds the two equal). Its comment names `BRAIN_VERSION` and `check-consistency`;
    the frozen stamps' say `FORK_VERSION` and `check-fork-consistency`, their
-   names before SMD-3765. Move `db/README.md`'s migration count, its map and its
-   sentence naming what each stamp writes with it, the two lines of
-   `db/version.mjs`'s self-check that name the version, and run
-   `bun scripts/gen-version.ts` to regenerate `server-portable/version.ts` (17e).
+   names before SMD-3765. With it, move `db/README.md`'s migration count, its map
+   and its sentence naming what each stamp writes, and in `db/version.mjs` the
+   doc comment's release list and "(NNN today)" and the two lines of its
+   self-check that name the version; then run `bun scripts/gen-version.ts` to
+   regenerate `server-portable/version.ts` (17e).
    The stamp takes the next migration number, so a branch adding a migration
    renumbers past it when it merges `main` after the cut; a stamp the cut's
    branch wrote with the wrong value, not yet on `main`, is changed in place
