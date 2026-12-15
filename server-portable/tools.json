@@ -122,6 +122,14 @@
       "scope": "read"
     },
     {
+      "name": "list_entities",
+      "scope": "read"
+    },
+    {
+      "name": "entity_counts",
+      "scope": "read"
+    },
+    {
       "name": "capture_thought",
       "scope": "capture"
     },

@@ -15,14 +15,14 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import {
   CI_CHECK_EXTRA, CI_CHECK_FILE, CI_CHECK_RUN_FROM_TEXT, DEP_FILE, FILE_CHECK, GateDeps, GateInput, type GateResult, type GitRun, HOST_PATH_CHECK, HOST_PATH_PLACES, MESSAGE_CHECK, PATH_CHECK, RENDER_FILE, REFUSED_EXT, checkDiff, checkWork, gate,
-  SCAN_WHERE, ciCheckSet, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
+  SCAN_WHERE, ciCheckSet, hostNamesToFind, importClosure, mentionsVerify, parseCommits, parseNameStatus, parseRaw, pathProblem, rawMessage,
 } from "./gate.ts";
 import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
 } from "./record.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { FILE_CAP, GROWTH_CAP, fileCapProblem, parseTree, sizeProblem } from "./size.ts";
-import type { HostPath } from "./text.ts";
+import { hostNameSpellings, type HostPath } from "./text.ts";
 
 const BOT = { name: "Agent Runner Bot", email: "bot@agent-runner.invalid" };
 /** The host's paths the gate's input names (SMD-5199): a home, the run's directory under it, and a run's temp directory. */
@@ -30,6 +30,8 @@ const FAKE_HOME = "/Users/host-fixture-5199";
 const FAKE_RUN = `${FAKE_HOME}/.local/share/open-brain/agent-runner/runs/R1`;
 const FAKE_TMP = "/private/tmp/obr-0123abcd";
 const HOST_PATHS: HostPath[] = [[FAKE_HOME, "~"], [FAKE_RUN, "<run>"], [FAKE_TMP, "<tmp>"]];
+/** A made-up host's names (SMD-5270), as text.ts hostNameSpellings gives them: never this machine's own. */
+const HOST_NAMES = hostNameSpellings(["Example-MacBook-Pro.local", "Example’s MacBook Pro", "Example-MacBook-Pro"]);
 
 export async function selfCheck(): Promise<number> {
   let passed = 0;
@@ -110,6 +112,18 @@ export async function selfCheck(): Promise<number> {
       await ok(() => REFUSED_EXT.test("x.zip") && REFUSED_EXT.test("a/b.tar.gz") && REFUSED_EXT.test("i.png") && !REFUSED_EXT.test("x.ts") && !REFUSED_EXT.test("readme.md"), "REFUSED_EXT catches archives, binaries and images, not source");
       await ok(() => DEP_FILE.test("package.json") && DEP_FILE.test("x/bun.lock") && DEP_FILE.test("yarn.lock") && !DEP_FILE.test("x/config.json"), "DEP_FILE catches manifests and lockfiles");
       await ok(() => mentionsVerify("the report checks the sandbox denies the socket", "the sandbox denies the socket") && !mentionsVerify("unrelated text here entirely", "the sandbox denies the socket entirely"), "mentionsVerify is a loose word-overlap check");
+      // The reader's definition, as docs/agent-runner.md, "The gate", states it and the worker's brief relies on it
+      // (SMD-4091 PR 3 review pass 1: a reader with a share of 0.9, with words of two or six characters, that minded
+      // case, that matched whole words alone, or that left a wordless item unanswered passed every row; pass 2: so
+      // did one with a share of 0.3, one that rounded to the nearest, and one whose words held no digit).
+      const five = "alpha bravo charlie delta echoes";
+      const ten = `${five} foxtrot golfer hotel india juliet`;
+      const twenty = `${ten} kilos limas mikes novembers oscars papas quebecs romeos sierras tangos`;
+      await ok(() => mentionsVerify("alpha bravo", five) && !mentionsVerify("alpha", five) && mentionsVerify("alpha bravo charlie delta", ten) && !mentionsVerify("alpha bravo charlie", ten) && mentionsVerify("alpha bravo", "alpha bravo charlie") && !mentionsVerify("alpha", "alpha bravo charlie") && mentionsVerify(`${five} foxtrot golfer hotel`, twenty) && !mentionsVerify(`${five} foxtrot golfer`, twenty) && !mentionsVerify("zulu", "alpha bravo"), "an item is answered at two in five of its words, rounded up: two of five, four of ten, two of three, eight of twenty, and never one fewer; none of two is none");
+      await ok(() => mentionsVerify("defg", "abc defg") && !mentionsVerify("abc", "abc defg") && mentionsVerify("defg", "defg hijklm") && mentionsVerify("abc1", "abc1 wxyz") && mentionsVerify("ab_c", "ab_c wxyz") && !mentionsVerify("ab.cd ef-gh", "ab.cd ef-gh wxyz"), "a word is a run of four or more of a to z, digits and underscores: three don't count, a digit or an underscore makes a fourth, and a dot or a dash ends a run");
+      await ok(() => mentionsVerify("THE SUITE PASSES", "the suite passes") && mentionsVerify("suite thing", "SUITE THING passes"), "case doesn't matter, the report's or the item's");
+      await ok(() => mentionsVerify("all reruns went green", "the test runs") && !mentionsVerify("all rerun went green", "the test runs"), "a word is looked for anywhere in the report, inside another word too");
+      await ok(() => mentionsVerify("", "It is ok.") && mentionsVerify("anything", "a b c"), "an item with no such word counts as answered, whatever the report says");
     });
 
     // A real fixture: a bare "runner" repo, a base commit, and a session branch the bot committed, so the whole gate runs.
@@ -143,7 +157,7 @@ export async function selfCheck(): Promise<number> {
       bareRepo: bare, base, branch: "agent/smd-9-x", bot: BOT,
       ticket: { identifier: "SMD-9", verify: ["the change is in feature.txt"] },
       workerReport: "I added the change to feature.txt and checked it.", reviewFindings: [{ summary: "a nit", fixed: true }],
-      sizeCapBytes: 1_000_000, hostPaths: HOST_PATHS, deps: deps(), ...over,
+      sizeCapBytes: 1_000_000, hostPaths: HOST_PATHS, hostNames: HOST_NAMES, deps: deps(), ...over,
     });
 
     await section("the gate passes a clean branch", async () => {
@@ -350,6 +364,16 @@ export async function selfCheck(): Promise<number> {
       const between = gate(input({ branch: "agent/smd-9-between" }));
       await ok(() => fails("agent/smd-9-between", "no symlink or submodule", "link (symlink)") && fails("agent/smd-9-between", "no symlink or submodule", "sub (submodule)"), "a symlink and a submodule one commit adds and the next removes fail, though the net diff has neither");
       await ok(() => fails("agent/smd-9-between", "no binary file in the diff", "data.dat") && fails("agent/smd-9-between", "no refused file type", "tool.exe"), "so do a binary file and a refused type an intermediate commit carries");
+      // Every commit's subject names the ticket, as the worker's brief says (SMD-4091 PR 3 review passes 2 to 4: a
+      // gate that read one commit's subject alone, the first and the last, all but the newest or the oldest, a [core]
+      // subject alone, or the whole message for the id passed the rows before). Three branches of three commits: in
+      // each a different one's subject is not [core] and names no ticket, though its body does.
+      const trees = [plainTree, treeOf([{ mode: "100644", id: blobOf("more\n"), name: "more.txt" }]), treeOf([{ mode: "100644", id: blobOf("most\n"), name: "most.txt" }])];
+      for (const unnamed of [0, 1, 2]) {
+        let parent = base;
+        for (const n of [0, 1, 2]) parent = commitOn(`agent/smd-9-subject${unnamed}`, parent, trees[n], n === unnamed ? `[docs] number ${n + 1} of three\n\nFor SMD-9.\n` : `[core] number ${n + 1} of three (SMD-9)\n`);
+      }
+      await ok(() => [0, 1, 2].every((unnamed) => { const r = gate(input({ branch: `agent/smd-9-subject${unnamed}` })); return !r.pass && r.checks.some((x) => x.name.includes("names SMD-9") && !x.pass); }), "every commit's subject must name the ticket: of three commits, whichever one's subject is not [core] and names none fails the branch, though its body names it");
       await ok(() => (between.checks.find((c) => c.name === "no symlink or submodule")?.detail ?? "").includes(`[${c1.slice(0, 8)}]`), "each finding names the commit that carried it");
 
       // Names a pathspec or a UTF-8 read would miss: a symlink named with pathspec magic, and one with a byte that isn't UTF-8.
@@ -702,6 +726,66 @@ export async function selfCheck(): Promise<number> {
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-msgpath", hostPaths: [] })); return r.pass; }, "with no host paths given, the check finds none (the live run gives them: live-run.ts hostPathsFor)");
     });
 
+    await section("the gate's host-path check: one of this host's names the base doesn't hold, in a commit's message or added lines, fails it as <host>, never the name (SMD-5270)", async () => {
+      const branchOf = (name: string, files: Record<string, string>, msg: string): void => {
+        const w = join(fixture, `work-${name.replace(/\W+/g, "-")}`);
+        git(["clone", "-q", bare, w], fixture);
+        git(["switch", "-q", "-c", name], w);
+        for (const [f, t] of Object.entries(files)) {
+          mkdirSync(join(w, f, ".."), { recursive: true });
+          writeFileSync(join(w, f), t);
+          git(["add", f], w);
+        }
+        git(["commit", "-q", "-m", msg], w);
+        git(["push", "-q", "origin", name], w);
+      };
+      const hostCheck = (r: GateResult) => r.checks.find((c) => c.name === HOST_PATH_CHECK);
+      const named = (r: GateResult): string => hostCheck(r)?.detail ?? "";
+      const leaks = (d: string): boolean => /example/i.test(d);
+      await ok(() => HOST_NAMES.length === 3 && HOST_NAMES[0] === "Example-MacBook-Pro.local", "the fixture's names: the host name, the computer name and the first label once, the longest first");
+
+      // `uname -a` in a commit message: the Verify's case at the gate.
+      branchOf("agent/smd-9-msghost", { "m.txt": "m\n" }, "[core] the fix (SMD-9)\n\nuname -a: Darwin Example-MacBook-Pro.local 25.0.0 arm64");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-msghost" })); const d = named(r); return !r.pass && /^[0-9a-f]{8}'s message \(<host>\)$/.test(d) && !leaks(d); }, "a commit message holding the host name fails, its detail naming the commit's message and <host>, not the name");
+      branchOf("agent/smd-9-linehost", { "notes.md": "a prompt: user@Example-MacBook-Pro ~ %\nand Example’s MacBook Pro\n" }, "[core] notes (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-linehost" })); const d = named(r); return !r.pass && /^[0-9a-f]{8}, notes\.md \(<host>\)$/.test(d) && !leaks(d); }, "an added line holding the local host name in a prompt, or the computer name, fails, naming the file and <host> once");
+      branchOf("agent/smd-9-casehost", { "c.md": "ssh example-macbook-pro.local\nExample's MacBook Pro\n" }, "[core] case (SMD-9)");
+      await ok(() => !gate(input({ branch: "agent/smd-9-casehost" })).pass && gate(input({ branch: "agent/smd-9-casehost", hostNames: ["Example-MacBook-Pro.local"] })).pass === false && gate(input({ branch: "agent/smd-9-casehost", hostNames: ["Example’s MacBook Pro"] })).pass === false, "a name in another case, and the computer name with a straight apostrophe, fail too");
+      branchOf("agent/smd-9-filehost", { "logs/Example-MacBook-Pro.txt": "out\n" }, "[core] a log (SMD-9)");
+      await ok(() => { const d = named(gate(input({ branch: "agent/smd-9-filehost" }))); return /, logs\/<host>\.txt \(<host>\)$/.test(d) && !leaks(d); }, "a file whose name holds the host name is named with it replaced, so the detail holds no name");
+      branchOf("agent/smd-9-inwordhost", { "w.md": "Example-MacBook-Pros and xExample-MacBook-Pro\n" }, "[core] words (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-inwordhost" })); return r.pass && hostCheck(r)?.pass === true; }, "a longer word holding the name passes: it is another word");
+
+      // A name the base holds is public already: not looked for (the README holds `base`); one it doesn't is.
+      branchOf("agent/smd-9-basehost", { "b.md": "the base copy\n" }, "[core] base words (SMD-9)");
+      await ok(() => gate(input({ branch: "agent/smd-9-basehost", hostNames: ["base"] })).pass && !gate(input({ branch: "agent/smd-9-basehost", hostNames: ["copy"] })).pass, "a name the base holds is not looked for; one it doesn't hold is");
+      await ok(() => { const i = input({ hostNames: ["Base", "copy", "Example-MacBook-Pro"] }); return JSON.stringify(hostNamesToFind(i)) === JSON.stringify(["copy", "Example-MacBook-Pro"]); }, "hostNamesToFind: the base is searched in any case");
+      // Review pass 2: the computer name a file wraps across two lines, and a name after a JSON escape's \n in a fixture.
+      branchOf("agent/smd-9-wraphost", { "w.md": "this ran on Example’s\nMacBook Pro today\n" }, "[core] a wrapped name (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-wraphost" })); const d = named(r); return !r.pass && /^[0-9a-f]{8}, w\.md \(<host>\)$/.test(d) && !leaks(d); }, "the computer name wrapped across two added lines fails, naming the file and <host>");
+      branchOf("agent/smd-9-jsonhost", { "t.json": `{"out":"Last login\\nExample-MacBook-Pro:~ me$ ls"}\n` }, "[core] a transcript (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-jsonhost" })); return !r.pass && /, t\.json \(<host>\)$/.test(named(r)); }, "a name after a JSON escape's \\n in an added line fails");
+      // Review pass 3: a recorded session whose prompt is coloured (a terminal colour code ends in a letter).
+      const esc = String.fromCharCode(27);
+      branchOf("agent/smd-9-colourhost", { "s.cast": `[0.1, "o", "${esc}[01;32mExample-MacBook-Pro${esc}[0m:~ me$ ls"]\n` }, "[core] a recording (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-colourhost" })); return hostCheck(r)?.pass === false && /, s\.cast \(<host>\)$/.test(named(r)); }, "a coloured prompt holding the host name in an added line fails the host-path check");
+      branchOf("agent/smd-9-colouronly", { "c.cast": `[0.1, "o", "${esc}[1mExample-MacBook-Pros"]\n` }, "[core] a longer word (SMD-9)");
+      await ok(() => hostCheck(gate(input({ branch: "agent/smd-9-colouronly" })))?.pass === true, "after a colour code, a longer word holding the name still passes");
+      // Review pass 4: a file padding a long run of white space after the computer name's first word met the regex
+      // engine's backtracking limit, so no name in the commit was found and the gate passed. The name is in a file git
+      // lists after the padding, so the commit's lines read whole meet the run first.
+      // 950,000 line ends, the file under the gate's 1,000,000-byte cap: the commit's lines read whole meet the limit
+      // from about 700,000 (Bun 1.4), so there is room for an engine with a higher one (review pass 6).
+      branchOf("agent/smd-9-padhost", { "pad.txt": `Example’s${"\n".repeat(950_000)}`, "z-notes.md": "uname: Example-MacBook-Pro\n" }, "[core] padding (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-padhost" })); return hostCheck(r)?.pass === false && /, z-notes\.md \(<host>\)/.test(named(r)); }, "a long run of white space after the computer name's first word hides no host name from the gate");
+      // Review pass 1: a name the base holds only inside longer words (`bas` in `base`) is not public: looked for.
+      branchOf("agent/smd-9-wordhost", { "n.md": "uname -n: bas\n" }, "[core] a word (SMD-9)");
+      await ok(() => !gate(input({ branch: "agent/smd-9-wordhost", hostNames: ["bas"] })).pass && JSON.stringify(hostNamesToFind(input({ hostNames: ["bas", "Base"] }))) === JSON.stringify(["bas"]), "a name the base holds only inside a longer word is looked for: the base is searched for whole words, as commits are");
+      const noGrep = deps({ git: (args) => (args.includes("grep") ? { code: 128, stdout: "", stderr: "fatal: x" } : git(args, fixture)) });
+      await ok(() => !gate(input({ branch: "agent/smd-9-basehost", hostNames: ["base"], deps: noGrep })).pass, "a name the base's search couldn't answer for is looked for");
+      await ok(() => gate(input({ branch: "agent/smd-9-msghost", hostNames: [] })).pass, "with no host names given, the check finds none (the live run gives them: live-run.ts hostNamesOf)");
+    });
+
     await section("the gate's secret, size, work and CI-file checks", async () => {
       await ok(() => { const r = gate(input({ deps: deps({ scanSecrets: (t) => (t.includes("the change") ? ["a wc_ token"] : []) }) })); return !r.pass && r.checks.some((c) => c.name.startsWith("no secret") && !c.pass); }, "a secret in the diff fails");
       await ok(() => { const r = gate(input({ workerReport: "a wc_ token leaked here", deps: deps({ scanSecrets: (t) => (t.includes("wc_") ? ["a wc_ token"] : []) }) })); return !r.pass && r.checks.find((c) => c.name.startsWith("no secret") && !c.pass)?.detail.includes("report"); }, "a secret in the worker's report fails, named as the report's");
@@ -720,6 +804,11 @@ export async function selfCheck(): Promise<number> {
       await ok(() => { const r = gate(input({ sizeCapBytes: 10 })); return !r.pass && r.checks.some((c) => c.name === "diff under the size cap" && !c.pass); }, "a diff over the size cap fails");
       await ok(() => { const r = gate(input({ workerReport: "" })); return !r.pass && r.checks.some((c) => c.name === "the worker left a report" && !c.pass); }, "an empty report fails");
       await ok(() => { const r = gate(input({ ticket: { identifier: "SMD-9", verify: ["something the report never mentions at all anywhere"] } })); return !r.pass && r.checks.some((c) => c.name === "the report addresses each Verify item" && !c.pass); }, "a Verify item the report never addresses fails");
+      // Every Verify item is looked for, wherever it stands in the list (SMD-4091 PR 3 review passes 1 to 4: a check
+      // that read the first item alone, the first three, the last alone, or skipped one place passed the rows before).
+      const unaddressed = (verify: string[]) => checkWork(input({ workerReport: "the first thing changed again, twice, thrice, and once more", ticket: { identifier: "SMD-9", verify } })).find((x) => x.name === "the report addresses each Verify item");
+      const answeredItems = ["the first thing changed", "the first thing changed again", "the first thing changed twice", "the first thing changed thrice", "the first thing changed once more"];
+      await ok(() => unaddressed(answeredItems)?.pass === true && [0, 1, 2, 3, 4, 5].every((at) => { const c = unaddressed([...answeredItems.slice(0, at), "another matter entirely unaddressed", ...answeredItems.slice(at)]); return c?.pass === false && c.detail.startsWith("1 unaddressed: another matter"); }), "every Verify item is looked for: of six, the one left unanswered fails the check and is named at each of the six places; five all answered pass");
       await ok(() => { const r = gate(input({ reviewFindings: [{ summary: "", fixed: false }] })); return !r.pass && r.checks.some((c) => c.name === "every review finding is fixed or listed" && !c.pass); }, "an open finding with no text to list fails");
       await ok(() => checkWork(input({ reviewFindings: [{ summary: "x", fixed: false }, { summary: "y", fixed: true }] })).every((c) => c.pass), "an open finding WITH text, and a fixed one, pass the work check");
       // A CI-check file touched: named for the PR body.

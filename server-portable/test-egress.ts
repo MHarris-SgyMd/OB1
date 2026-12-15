@@ -27,8 +27,8 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, resetSchema } from "../db/test-support.ts";
-import { mcpUnderTest, quietPort, servedByMcpServer } from "./test-support.ts";
+import { childPort, createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { bootBrain, mcpClient, quietPort, replyOf, stubAnswer } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 import {
   DEFAULT_EGRESS_MODE, decideCalls, describeEgress, flagOn, localKnob, mayLeaveBox, parseEgressTerms, refusesEverything, resolveEgressPolicy, termMatches,
@@ -41,11 +41,7 @@ import { extractEntities } from "./entities.ts";
 
 const { assert, report } = createAssert();
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-egress.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-egress.ts");
 
 const DIM = 768;
 const EMB_MODEL = "nomic-embed-text";
@@ -56,21 +52,15 @@ type Seen = { path: string; model: string; input?: string };
 const seen: Seen[] = [];
 // A named handler, so [9] can stop the stub and bring it back on its port.
 const stubOpts = {
-  async fetch(req: Request) {
-    const url = new URL(req.url);
+  fetch: stubAnswer({
+    dim: DIM,
+    metadata: { topics: ["stubbed"], type: "idea", people: [], verdict: "unrelated", supersedes: "unknown", confidence: 0.9, reason: "", entities: [], relations: [] },
     // A server's re-probe (SMD-2890) asks GET /models: an answer, not counted among the calls.
-    if (req.method === "GET") return Response.json({ object: "list", data: [] });
-    const body = (await req.json()) as { model: string; input?: string };
-    seen.push({ path: url.pathname, model: body.model, input: body.input });
-    if (url.pathname.endsWith("/embeddings")) {
-      const v = new Array(DIM).fill(0);
-      v[String(body.input ?? "").length % DIM] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
-    }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["stubbed"], type: "idea", people: [], verdict: "unrelated", supersedes: "unknown", confidence: 0.9, reason: "", entities: [], relations: [] }) } }],
-    });
-  },
+    answer: ({ path, body, request }) => {
+      if (request.method !== "GET") seen.push({ path, model: body.model, input: body.input });
+      return undefined;
+    },
+  }),
 };
 let stub = Bun.serve({ port: 0, ...stubOpts, hostname: "127.0.0.1" });
 const STUB = `http://127.0.0.1:${stub.port}/v1`;
@@ -314,16 +304,8 @@ console.log("\n[5] The diallers refuse BEFORE the request: the stub sees nothing
 }
 
 // ── The server, under the default, with the stub NOT declared local ─────────
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
 const GATED_KEY = "g".repeat(64);
 const OPEN_KEY = "o".repeat(64);
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = STUB;
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_METADATA_MODEL = META_MODEL;
-process.env.MCP_ACCESS_KEYS = `gated:write:${hashKey(GATED_KEY)},open:write:${hashKey(OPEN_KEY)}`;
 // The frozen policy (deny mode) names three allow terms, each for a reason:
 // actor:open lets the open key's capture leave; type:idea — a type only a row
 // already tagged can carry — reaches an EDIT of such a row and never a first
@@ -333,26 +315,17 @@ process.env.MCP_ACCESS_KEYS = `gated:write:${hashKey(GATED_KEY)},open:write:${ha
 // omits the claim and the term matches nothing. The policy is set HERE, at
 // module load: env() snapshots process.env once at the first request (initEnv's
 // `if (ENV) return`), so a write after that first request is dead.
-process.env.OB1_EGRESS_ALLOW = "actor:open,type:idea,source:claude-code";
-for (const k of ["OB1_LLM_LOCAL", "OB1_CHAT_LOCAL", "OB1_EGRESS_POLICY", "OB1_EGRESS_DENY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY", "OB1_CHAT_BASE_URL", "OB1_CHAT_API_KEY", "MCP_ACCESS_KEY", "SUPABASE_SERVICE_ROLE_KEY", "OB1_EMBEDDING_DIMENSIONS", "OB1_CHUNK_CONTEXT"]) delete process.env[k];
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-let rpcId = 1;
-async function call(key: string, name: string, args: Record<string, unknown> = {}): Promise<{ text: string; isError: boolean; sc?: Record<string, unknown> }> {
-  const r = await fetch(BASE, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": key },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const b = JSON.parse(line);
-  if (b.error) throw new Error(JSON.stringify(b.error));
-  return { text: (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n"), isError: b.result?.isError === true, sc: b.result?.structuredContent };
-}
+const { server, client: clientOf } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: EMB_MODEL, provider: STUB,
+  env: {
+    OB1_METADATA_MODEL: META_MODEL,
+    MCP_ACCESS_KEYS: `gated:write:${hashKey(GATED_KEY)},open:write:${hashKey(OPEN_KEY)}`,
+    OB1_EGRESS_ALLOW: "actor:open,type:idea,source:claude-code",
+    ...Object.fromEntries(["OB1_LLM_LOCAL", "OB1_CHAT_LOCAL", "OB1_EGRESS_POLICY", "OB1_EGRESS_DENY", "OB1_LLM_API_KEY", "OB1_CHAT_BASE_URL", "OB1_CHAT_API_KEY", "MCP_ACCESS_KEY", "OB1_EMBEDDING_DIMENSIONS", "OB1_CHUNK_CONTEXT"].map((k) => [k, undefined])),
+  },
+});
+const client = clientOf("");
+const call = (key: string, name: string, args: Record<string, unknown> = {}) => client.result(name, args, { key });
 const sql = new SQL({ url: URL_, max: 1 });
 
 console.log("\n[6] The server under deny: a refused capture lands without a vector and says why, at zero requests; the allowed key's reaches the stub");
@@ -564,11 +537,10 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
   const mcp = mcpEntry(apiPort);
   const mcpPort = (await childPort(mcp, 20_000)).port;
   const at = `http://127.0.0.1:${mcpPort}`;
+  const atMcp = mcpClient(`${at}/mcp`, OPEN_KEY);
   const rpc = async (name: string, args: Record<string, unknown>) => {
-    const r = await fetch(`${at}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": OPEN_KEY }, body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }) });
-    const t = await r.text();
-    const b = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
-    return { text: (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n") as string, isError: b.result?.isError === true };
+    const { text, isError } = replyOf(await atMcp.rpc("tools/call", { name, arguments: args }));
+    return { text, isError };
   };
   let provider: ReturnType<typeof Bun.serve> | undefined;
   let mended = false;
@@ -679,11 +651,10 @@ console.log("\n[11] The ticket's Verify, through the server's own process (SMD-2
   const mcp = mcpEntry(serverPort);
   const mcpPort = (await childPort(mcp, 20_000)).port;
   const at = `http://127.0.0.1:${mcpPort}`;
+  const atMcp = mcpClient(`${at}/mcp`, OPEN_KEY);
   const rpc = async (name: string, args: Record<string, unknown>) => {
-    const r = await fetch(`${at}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": OPEN_KEY }, body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }) });
-    const t = await r.text();
-    const b = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
-    return { text: (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n") as string, isError: b.result?.isError === true };
+    const { text, isError } = replyOf(await atMcp.rpc("tools/call", { name, arguments: args }));
+    return { text, isError };
   };
   type Provider = { status: string; since?: string; reason?: string; clears?: string; by?: string; reprobeS?: number | null; reprobeByCall?: boolean };
   // A keyed /health that misses its deadline answers plain `ok`: no record, said as such rather than thrown (review pass 1).

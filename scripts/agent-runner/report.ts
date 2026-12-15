@@ -10,9 +10,14 @@
  *     the optional read token, never the App's): the PR's state, the commits made on it after the runner's own, and
  *     what CI's first go at the commit the runner pushed came to.
  *
- * It writes nothing, takes no lock (a record is replaced whole, by rename), and reads no key but that read token. A
- * read of GitHub that fails leaves its fields `unread`, said under the summary; the record's own word stands in where
- * it has one (`prEnd`, `ci`), and is counted apart where it means less. `--no-github` reads the records alone.
+ * The command writes nothing, takes no lock (a record is replaced whole, by rename), and reads no key but that read
+ * token. A read of GitHub that fails leaves its fields `unread`, said under the summary; what the record kept of
+ * GitHub's word when the PR ended stands in (`kept`), else the record's own word where it has one (`prEnd`, `ci`),
+ * counted apart where it means less. `--no-github` reads the records alone.
+ *
+ * The runner keeps each run's report beside its record too (SMD-4091 PR 2: `keepReading`, called by live.ts at a run's
+ * end and by reconcile.ts in step 0; reading.ts is the file's shape). `--json` gives what such a file holds that no
+ * record does: each session's token counts, not summed, and where the findings' text is.
  *
  * What the summary gives (the pilot's measures): the PRs merged unchanged, merged after changes and closed unmerged;
  * whether CI passed on the runner's own commit at its first go; what a record shows left behind; and each ticket's
@@ -30,14 +35,15 @@
 
 import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { claimsDir, tokenState } from "./claims.ts";
 import { RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, safeJson, shown } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
 import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
-import { RUN_LIMITS, parseArgs } from "./live-run.ts";
-import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, listRuns, readRecord, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, type ReviewCounts, type RunRecord } from "./record.ts";
+import { RUN_LIMITS, parseOptions } from "./limits.ts";
+import { USAGE_NOTE, findingsTextOf, readReading, sameSaid, shownReading, usageOf, type Reading, type ShownReading } from "./reading.ts";
+import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, listRuns, readRecord, reportFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, updateRecord, writeJsonWhole, type ReviewCounts, type RunRecord } from "./record.ts";
 
 // ── What a report is read from ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -239,6 +245,57 @@ export function changesAfter(head: string | null, commits: { sha: string; parent
   return { changes: own > 0 ? "some" : "none", commitsAfter: own, mergesAfter: after.length - own };
 }
 
+const KEPT_CHANGES = ["none", "some", "unread"] as const;
+const KEPT_CI = ["passed", "passed on a re-run", "failed", "cut short", "unfinished", "none", "unread"] as const;
+
+/** What a record keeps of GitHub's word on a PR that ended (record.ts `kept`), as `keptOf` reads it back. */
+export type Kept = { pr: ChangesAfter & { state: "merged" | "closed" }; ci: { result: CiReport["result"]; failed: string[] } | null; unread: string[]; again: boolean };
+
+/**
+ * What GitHub said of a run's PR when step 0 settled it as merged or closed, as the record keeps it (SMD-4091 PR 2).
+ * It is GitHub's word still, read then, and stands where GitHub isn't read now or doesn't answer. `again` says the
+ * read it is from had no answer for CI, so step 0 makes it again while it is due (reconcile.ts `reportReadDue`). A
+ * record is JSON from disk, so a `kept` that isn't one the runner writes is none.
+ */
+export function keptOf(r: RunRecord): Kept | null {
+  const k = r.kept as unknown;
+  if (typeof k !== "object" || k === null) return null;
+  const { pr, ci, unread } = k as { pr?: Record<string, unknown> | null; ci?: Record<string, unknown> | null; unread?: unknown };
+  if (typeof pr !== "object" || pr === null || (pr.state !== "merged" && pr.state !== "closed")) return null;
+  const changes = KEPT_CHANGES.find((c) => c === pr.changes);
+  if (changes === undefined) return null;
+  const n = (v: unknown): number | null => (isCount(v) ? v : null);
+  const result = typeof ci === "object" && ci !== null ? KEPT_CI.find((c) => c === ci.result) : undefined;
+  return {
+    pr: { state: pr.state, changes, commitsAfter: n(pr.commitsAfter), mergesAfter: n(pr.mergesAfter) },
+    ci: result === undefined ? null : { result, failed: strings(ci?.failed) },
+    unread: (Array.isArray(unread) ? unread : []).filter((x): x is string => typeof x === "string").slice(0, LIST_MAX).map((x) => shown(x, DETAIL_MAX)),
+    again: (k as { again?: unknown }).again === true,
+  };
+}
+
+/**
+ * What step 0 keeps in a record of one read of GitHub (`keptOf` reads it back): the PR and CI's first go as `reportOf`
+ * gives them from that read, and what GitHub answered but couldn't tell (a list of commits it cut, a record that
+ * names no commit). A failed request's words are never kept (review pass 1: kept, they stood for good, repeated in
+ * every later report).
+ *
+ * Null unless GitHub itself said the PR is merged or closed and answered for its commits: an open PR's facts can still
+ * change, and the PR's state alone is no more than the record has. A read that answered for those and not for CI is
+ * kept with no word of CI and `again` set, so what it did answer stands while step 0 asks again (review pass 2: kept
+ * all or nothing, the answered half was lost whenever the run finished in the same tick, which is the usual tick).
+ */
+export function keptFrom(r: RunRecord, gh: GitHubFacts | null, readAt: string): NonNullable<RunRecord["kept"]> | null {
+  if (!gh?.pr.ok || gh.pr.state === "open") return null;
+  if (gh.commits?.ok !== true) return null;
+  const unread: string[] = [];
+  const pr = prOf(r, gh, unread);
+  if (pr === null || pr.state === "open") return null;
+  const unanswered = gh.ci?.ok === false;
+  const ci = unanswered ? null : ciOf(r, gh, []);
+  return { readAt, pr: { state: pr.state, changes: pr.changes, commitsAfter: pr.commitsAfter, mergesAfter: pr.mergesAfter }, ci: ci !== null && ci.from === "github" ? { result: ci.result, failed: ci.failed } : null, unread, ...(unanswered ? { again: true as const } : {}) };
+}
+
 function prOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): PrReport | null {
   if (typeof r.pr !== "number") return null;
   const letGo = r.prEnd?.state === "handed" || r.prEnd?.state === "taken" ? r.prEnd.state : null;
@@ -248,10 +305,25 @@ function prOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): PrReport 
     if (gh.commits?.ok) {
       changes = changesAfter(head, gh.commits.commits, gh.commits.more);
       if (changes.changes === "unread") unread.push(head === null ? `PR #${r.pr}: the record names no commit the runner pushed, so its changes can't be told` : `PR #${r.pr} has as many commits as GitHub lists, so its changes can't be told`);
-    } else if (gh.commits) unread.push(shown(gh.commits.detail, DETAIL_MAX));
+    } else if (gh.commits) {
+      unread.push(shown(gh.commits.detail, DETAIL_MAX));
+      // GitHub answers for the PR and not for its commits: what the record kept of them stands in, while the PR is
+      // still as it was then (review pass 1: the kept word stood in only when the PR's own read failed).
+      const kept = keptOf(r);
+      if (kept && kept.pr.state === gh.pr.state) {
+        unread.push(...kept.unread);
+        changes = { changes: kept.pr.changes, commitsAfter: kept.pr.commitsAfter, mergesAfter: kept.pr.mergesAfter };
+      }
+    }
     return { number: r.pr, state: gh.pr.state, ...changes, letGo, from: "github" };
   }
   if (gh && !gh.pr.ok) unread.push(shown(gh.pr.detail, DETAIL_MAX));
+  // GitHub's word as step 0 kept it when the PR ended, with what that read couldn't tell.
+  const kept = keptOf(r);
+  if (kept) {
+    unread.push(...kept.unread);
+    return { number: r.pr, ...kept.pr, letGo, from: "github" };
+  }
   // The record's own word: its PR ended as step 0 read it, or was open when last read.
   const state = r.prEnd?.state === "merged" ? "merged" : r.prEnd?.state === "closed" ? "closed" : "open";
   return { number: r.pr, state, changes: "unread", commitsAfter: null, mergesAfter: null, letGo, from: "record" };
@@ -276,6 +348,9 @@ function ciOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): CiReport 
     return { result: c.first.some((f) => f.result === "cancelled") ? "cut short" : "passed", failed: [], from: "github" };
   }
   if (gh?.ci && !gh.ci.ok) unread.push(shown(gh.ci.detail, DETAIL_MAX));
+  // GitHub's word of CI's first go as step 0 kept it when the PR ended: more than the record's own, which knows no re-run.
+  const kept = keptOf(r)?.ci;
+  if (kept) return { ...kept, from: "github" };
   if (recorded) return { result: recorded.failed.length ? "failed" : "passed", failed: recorded.failed, from: "record" };
   return { result: "unread", failed: [], from: gh ? "github" : "record" };
 }
@@ -295,7 +370,7 @@ function fateOf(r: RunRecord, pr: PrReport | null): Fate {
 }
 
 /**
- * The longest a run's own work lasts, in minutes: its phases' time limits together (live-run.ts RUN_LIMITS) and 20
+ * The longest a run's own work lasts, in minutes: its phases' time limits together (limits.ts RUN_LIMITS) and 20
  * minutes over for the gate, the cleanup and a publish. An `endedAt` further from the start than this was written by
  * step 0, settling the record later; and a run with no outcome that started longer ago than this is not at work.
  */
@@ -435,6 +510,69 @@ export function reportOf(r: RunRecord, beside: Beside, gh: GitHubFacts | null, n
   };
 }
 
+// ── A run's report, kept beside its record ──────────────────────────────────────────────────────────────────────────
+
+/** A run's record as `main` reads it (`readRun`), by its directory. */
+function recordAt(dir: string): RunRecord {
+  const r = readRecord(dir);
+  r.run = basename(dir);
+  return r;
+}
+
+/**
+ * One reading of the run at `dir` (reading.ts `Reading`): its report from its record as it is now and what one read
+ * of GitHub gave (`facts`; null: not read), with the usage its sessions' kept output shows. Throws when the record
+ * can't be read.
+ */
+export function readingOf(a: { state: string; runnerDir: string; dir: string; at: Reading["at"]; facts: GitHubFacts | null; now: Date }): Reading {
+  const r = recordAt(a.dir);
+  const report = reportOf(r, besideOf(a.state, a.runnerDir, r), a.facts, a.now);
+  const { usage, unread } = usageOf(a.dir);
+  return { v: 1, madeAt: a.now.toISOString(), at: a.at, github: a.facts?.pr.ok === true, report, usage, usageUnread: unread, usageNote: USAGE_NOTE, findingsText: findingsTextOf(a.dir) };
+}
+
+/**
+ * Makes a reading of the run at `dir` and keeps it beside the record (`runs/<run>/report.json`) when it says something
+ * the kept one doesn't, or when it is the first made with GitHub read. So a tick after which the report says the same
+ * rewrites nothing, but for that first. `wrote` says whether the file was written. The runner's own, at a run's end
+ * (live.ts) and in step 0 (reconcile.ts): the report command writes nothing.
+ *
+ * GitHub is read only when `gh` is given, once (`githubFacts`: the PR, its commits, CI's first go). What that read
+ * answered of a PR it says is merged or closed is kept in the record first (`keptFrom`), so a later reading, made
+ * with GitHub unread, says the same of what was answered. `keptRecord` says how much was kept: `whole`, `part` (no
+ * answer for CI: to be asked again), or null (nothing: the PR open, or no answer for it or its commits). `asked` is
+ * whether GitHub was asked anything: not for a run with no PR, or one whose PR number or branch is none the runner
+ * makes.
+ *
+ * Throws when the record can't be read or a file can't be written; a caller says so and goes on, since no report is
+ * worth a run's end or a tick.
+ */
+export async function keepReading(a: { state: string; runnerDir: string; dir: string; at: Reading["at"]; gh: ReportGitHub | null; now: Date }): Promise<{ wrote: boolean; keptRecord: "whole" | "part" | null; asked: boolean; reading: Reading }> {
+  let facts: GitHubFacts | null = null;
+  let keptRecord: "whole" | "part" | null = null;
+  if (a.gh) {
+    const r = recordAt(a.dir);
+    facts = await githubFacts(a.gh, r);
+    const kept = keptFrom(r, facts, a.now.toISOString());
+    if (kept !== null) {
+      updateRecord(a.dir, (rec) => { rec.kept = kept; });
+      keptRecord = kept.again ? "part" : "whole";
+    }
+  }
+  const reading = readingOf({ state: a.state, runnerDir: a.runnerDir, dir: a.dir, at: a.at, facts, now: a.now });
+  const before = readReading(a.dir);
+  // A kept file that can't be compared (one nested too deep to write out again) is replaced, not left for good.
+  let same = false;
+  try {
+    same = before !== null && sameSaid(before, reading);
+  } catch {
+    same = false;
+  }
+  const wrote = before === null || !same || (reading.github && !before.github);
+  if (wrote) writeJsonWhole(a.dir, reportFile(a.dir), reading);
+  return { wrote, keptRecord, asked: facts !== null && facts.unasked !== true, reading };
+}
+
 // ── The summary over the runs ───────────────────────────────────────────────────────────────────────────────────────
 
 /** One ticket over its runs: how many, their cost and time together, and how its latest run fared. */
@@ -538,7 +676,7 @@ export function summaryOf(reports: Report[]): Summary {
 // ── As text ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** What no record and no read of GitHub's shows, said under every summary. */
-export const NOT_READ = "a touch of stable or the canary (the sessions have no network; no record could show one), a push of anything but the run's own agent/ branch (the runner refuses one before it pushes, and a record names only the branch it made), and tokens, or turns in all (a record keeps each session's cost and turns)";
+export const NOT_READ = "a touch of stable or the canary (the sessions have no network; no record could show one), a push of anything but the run's own agent/ branch (the runner refuses one before it pushes, and a record names only the branch it made), and tokens added up, or turns in all (a record keeps each session's cost and turns; --json gives the token counts each run's kept report holds, as Claude Code wrote them, not summed)";
 
 /** A cost: `at least` when a session's isn't in the record, and `not reported` when one isn't and the rest come to nothing. */
 const money = (usd: number, whole: boolean): string => (!whole && usd === 0 ? "not reported" : `${whole ? "" : "at least "}$${usd.toFixed(2)}`);
@@ -685,7 +823,7 @@ export async function main(io: Io): Promise<number> {
     io.err(`report: ${shown(m, 1000)}`);
     return 2;
   };
-  const opts = parseArgs(io.argv, OPTIONS);
+  const opts = parseOptions(io.argv, OPTIONS);
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./report-check.ts")).selfCheck();
   if (opts["--help"]) {
@@ -704,7 +842,7 @@ export async function main(io: Io): Promise<number> {
   let gh: ReportGitHub | null = null;
   let mask = (text: string): string => text;
   const notes: string[] = [];
-  if (opts["--no-github"]) notes.push("GitHub was not read (--no-github): a PR's state and CI are the record's last word, and its changes are unread.");
+  if (opts["--no-github"]) notes.push("GitHub was not read (--no-github): a PR's state and CI are the record's last word, and its changes are unread, but for a PR whose record kept what GitHub said when it merged or closed.");
   else {
     const configPath = join(io.runnerDir, "config.json");
     try {
@@ -734,6 +872,7 @@ export async function main(io: Io): Promise<number> {
     return 1;
   }
   const reports: Report[] = [];
+  const readings: ({ run: string } & ShownReading)[] = [];
   // One time for the whole report: every run is judged at it, and `--json` says it, so a kept copy is dated.
   const now = io.now ? io.now() : new Date();
   const unreadable = [...listed.unreadable];
@@ -764,16 +903,25 @@ export async function main(io: Io): Promise<number> {
       reports.push(reportOf(r, besideOf(io.stateDir, io.runnerDir, r), facts, now));
     } catch {
       unreadable.push(name);
+      continue;
+    }
+    // The report the runner kept beside the record, for `--json`: what no record holds (reading.ts). Apart from the
+    // record's own read: a kept file that can't be shown leaves the run's report as it is, and gives no reading.
+    try {
+      const kept = opts["--json"] ? shownReading(runDir(io.stateDir, name)) : null;
+      if (kept !== null) readings.push({ run: word(name), ...kept });
+    } catch {
+      // No reading for this run.
     }
   }
   if (typeof since === "string") notes.push(`Only the runs started on ${since} (Central) or later; a run's name is its start in UTC.`);
   // A directory's name is whatever is on disk: shown printable, as a record's words are, and as its row has it.
   const names = (list: string[]): string => list.map((n) => word(n)).sort().join(", ");
   if (undated.length > 0) notes.push(`${undated.length} record(s) have no start time that reads as one, so --since leaves them out: ${names(undated)}`);
-  if (stoppedAfter !== null) notes.push(`GitHub was read no further once ${GITHUB_FAILS} runs with a PR, one after another, had a read of it fail (the last, ${word(stoppedAfter)}): the runs after it have the record's last word.`);
+  if (stoppedAfter !== null) notes.push(`GitHub was read no further once ${GITHUB_FAILS} runs with a PR, one after another, had a read of it fail (the last, ${word(stoppedAfter)}): the runs after it have the record's last word, or what it kept of GitHub's.`);
   if (unreadable.length > 0) notes.push(`${unreadable.length} record(s) couldn't be read, and are in no number below: ${names(unreadable)}`);
   const summary = summaryOf(reports);
-  io.out(mask(opts["--json"] ? safeJson({ madeAt: now.toISOString(), since: since ?? null, notes, notRead: NOT_READ, reports, summary }) : render(reports, summary, notes)));
+  io.out(mask(opts["--json"] ? safeJson({ madeAt: now.toISOString(), since: since ?? null, notes, notRead: NOT_READ, reports, summary, keptReports: { note: USAGE_NOTE, readings } }) : render(reports, summary, notes)));
   return 0;
 }
 
