@@ -19,10 +19,11 @@
  * gained after the last fetch, merged into the branch, reads as the branch's own, so a local pass says to fetch first.
  * `--name-status -z --no-renames`, as check-landing.ts reads a landing: a renamed migration shows as its deletion, and
  * a migration only the branch has, renumbered before it merged, shows as an addition alone. A conflicted migration,
- * mid-merge, shows as a modification (its markers are no text main had). A modification that leaves the text as it
+ * mid-merge, is refused as a modification: the working tree's list says M (its markers are no text main had), the
+ * index's says U, which is no status here. A modification that leaves the text as it
  * was, at HEAD, in the index and on disk (its mode alone changed), is no edit: both migrators hash the text. A plugin
- * retired or renamed whole (its directory gone at HEAD) deletes its migrations, and is refused too: the refusal says
- * that is a maintainer's call.
+ * retired or renamed whole (no file of its directory left in the index, committed or staged) deletes its migrations,
+ * and is refused too: the refusal says that is a maintainer's call.
  *
  * Run: bun scripts/check-migration-edits.ts
  * Exit: 0 no migration main has is changed; 1 one is (each named); 2 origin/main or the merge base could not be read,
@@ -35,8 +36,8 @@ import { fileURLToPath } from "node:url";
 import { parseNameStatus, type Change } from "./check-landing.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-/** The ref whose migrations are held: the project's main as this checkout last fetched it. */
-export const BASE_REF = "origin/main";
+/** The ref whose migrations are held: the project's main as this checkout last fetched it, not the event's base ref. */
+export const MAIN_REF = "origin/main";
 /**
  * A migration file as a migrator reads one: the core's, `db/migrations/NNN_<name>.sql` (db/migrate.ts), or a plugin's,
  * `plugins/<plugin>/migrations/NNN_<name>.sql` (db/migrate-plugins.ts, under the core's naming rule).
@@ -74,7 +75,6 @@ export const EDIT_PROBES: [why: string, changes: Change[], names: string[]][] = 
   ["a release cut's version commit editing main's highest stamp", [["M", "db/migrations/168_schema_version.sql"], ["M", "db/version.mjs"], ["D", "changes/smd-1.md"], ["M", "releases.json"]], ["db/migrations/168_schema_version.sql: main has it, and this change modifies it"]],
   ["two edited, both named in order", [["M", "db/migrations/100_a.sql"], ["M", "server-portable/store.ts"], ["D", "db/migrations/101_b.sql"]], ["db/migrations/100_a.sql: main has it, and this change modifies it", "db/migrations/101_b.sql: main has it, and this change deletes (or renames) it"]],
   ["a migration added", [["A", "db/migrations/170_x.sql"]], []],
-  ["an addition and nothing beside it, the list a branch-only migration renumbered before it merged gives (the clone holds the renumbering)", [["A", "db/migrations/171_x.sql"]], []],
   ["one file in two lists, named once", [["M", "db/migrations/169_parent_of_link.sql"], ["M", "db/migrations/169_parent_of_link.sql"]], ["db/migrations/169_parent_of_link.sql: main has it, and this change modifies it"]],
   ["one file modified at HEAD and deleted on disk, named once, by HEAD's", [["M", "db/migrations/169_parent_of_link.sql"], ["D", "db/migrations/169_parent_of_link.sql"]], ["db/migrations/169_parent_of_link.sql: main has it, and this change modifies it"]],
   ["a release cut adding its own stamp", [["A", "db/migrations/170_schema_version.sql"], ["M", "db/version.mjs"], ["M", "releases.json"]], []],
@@ -116,17 +116,17 @@ if (import.meta.main) {
   }
   let main: string, base: string, changes: Change[];
   try {
-    main = git(["rev-parse", "--verify", "--quiet", `${BASE_REF}^{commit}`]).trim();
+    main = git(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`]).trim();
     base = git(["merge-base", main, "HEAD"]).trim();
     // HEAD against the base, as CI reads it; the index, an edit staged; and the working tree, an edit not staged. A
     // change one of them has put back is still read in the others. In CI the three lists are one.
     const list = (...a: string[]) => parseNameStatus(git(["diff", "--name-status", "-z", "--no-renames", ...a]));
     changes = [...list(base, "HEAD"), ...list("--cached", base), ...list(base)];
   } catch {
-    console.error(`cannot read ${BASE_REF} or its merge base with HEAD — this check needs main's history (CI: fetch-depth 0; locally: git fetch origin)`);
+    console.error(`cannot read ${MAIN_REF} or its merge base with HEAD — this check needs main's history (CI: fetch-depth 0; locally: git fetch origin)`);
     process.exit(2);
   }
-  const label = `HEAD, the index and the working tree against HEAD's merge base ${base.slice(0, 9)} with ${BASE_REF} (${main.slice(0, 9)}, as last fetched)`;
+  const label = `HEAD, the index and the working tree against HEAD's merge base ${base.slice(0, 9)} with ${MAIN_REF} (${main.slice(0, 9)}, as last fetched)`;
   // A file whose text at the base is its text at HEAD, in the index and on disk was changed in its mode alone.
   const sameText = (f: string) => {
     try {
@@ -141,13 +141,14 @@ if (import.meta.main) {
     console.error(`FAIL — ${label} changes ${problems.length} migration(s) main already has:\n`);
     for (const p of problems) console.error(`  ${p}`);
     console.error(`\nA brain that runs main may have applied each (a plugin's where it enables the plugin). migrate.ts, and migrate-plugins.ts for a plugin's, refuse an applied file whose text changed ("ALREADY APPLIED BUT FILE CHANGED"); a deleted one stays applied on those brains while a new brain never applies it; a renamed one is applied a second time under its new name. Leave main's file as it is and add a new migration that makes the change (SMD-5347).`);
-    // A plugin retired or renamed whole (its directory gone at HEAD) deletes its migrations: no new migration answers that.
-    const retired = pluginsRetired(changes, (d) => git(["ls-tree", "HEAD", "--", d]).trim() !== "");
-    if (retired.length) console.error(`\n${retired.join(", ")} ${retired.length > 1 ? "are" : "is"} gone at HEAD: a plugin retired or renamed whole deletes its migrations too, and is refused here. A brain that enables it keeps its schema and its ledger rows, so retiring one is a maintainer's call this step does not make (SMD-5347's record, "Not done").`);
+    // A plugin retired or renamed whole (no file of its directory left in the index) deletes its migrations: no new
+    // migration answers that.
+    const retired = pluginsRetired(changes, (d) => git(["ls-files", "--", `${d}/`]).trim() !== "");
+    if (retired.length) console.error(`\n${retired.join(", ")} ${retired.length > 1 ? "are" : "is"} gone (no file of it left in the index): a plugin retired or renamed whole deletes its migrations too, and is refused here. A brain that enables it keeps its schema and its ledger rows, so retiring one is a maintainer's call this step does not make (SMD-5347's record, "Not done").`);
     process.exit(1);
   }
   console.log(`PASS — ${label}: ${new Set(changes.map(([, f]) => f)).size} file(s) changed, none of them an edit to a migration main has.`);
   // Off CI, main may have moved since the last fetch: a migration it gained since, merged into this branch, reads here
   // as the branch's own addition.
-  if (!process.env.GITHUB_ACTIONS) console.log(`(Read against ${BASE_REF} as last fetched: fetch the project's main into it first if main may have moved — \`git fetch origin\` where origin is the project's repository, not a copy of it.)`);
+  if (!process.env.GITHUB_ACTIONS) console.log(`(Read against ${MAIN_REF} as last fetched: fetch the project's main into it first if main may have moved — \`git fetch origin\` where origin is the project's repository, not a copy of it.)`);
 }
