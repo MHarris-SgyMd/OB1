@@ -79,7 +79,7 @@ export default definePluginEntry({
     registerTool(api, {
       name: "openbrain_writeback",
       label: "NBJ OB1 write-back",
-      description: "Write compact, provenance-labeled Nate Jones OB1 Agent Memory after work finishes.",
+      description: "Write compact, provenance-labeled Nate Jones OB1 Agent Memory after work finishes. Each memory waits for a person's review, usable as evidence, until a person confirms it.",
       parameters: writebackParameters,
       run: (client, input) => client.writeback(input),
     });
@@ -124,7 +124,7 @@ export default definePluginEntry({
     registerTool(api, {
       name: "openbrain_review_memory",
       label: "NBJ OB1 review memory",
-      description: "Confirm, edit, evidence-only, restrict, stale, dispute, merge, supersede, or reject a memory. An edit gives content, summary or both; merge and supersede name related_memory_id; restrict_scope narrows to visibility.",
+      description: "Confirm, edit, evidence-only, restrict, stale, dispute, merge, supersede, or reject a memory. An edit gives content, summary or both; merge and supersede name related_memory_id; restrict_scope narrows to visibility. Only a person's key (one the brain classifies operator) may confirm: a runtime's key is refused REFUSED_NOT_OPERATOR, so leave confirming to the person. An edit of a confirmed memory's text by a runtime's key sends it back for review. Who reviewed is recorded as the key; actor_label is kept as a note.",
       parameters: Type.Object({
         memory_id: Type.String(),
         action: Type.Union([
