@@ -17,7 +17,7 @@ import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
 import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
-import { START_FLAGS } from "./dry-run.ts";
+import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
 import { prepareClone } from "./clone.ts";
 import { prepareReviewCheckout } from "./run.ts";
 import { fixtureGit } from "./fixture-git.ts";
@@ -681,10 +681,8 @@ export async function selfCheck(): Promise<number> {
     };
     const PINNED = ["--claude", join(pubRoot, "claude"), "--sha256", "a".repeat(64), "--version", "2.1.319"];
     writeConfig({});
-    for (const [what, flags] of [["no flag", []], ...START_FLAGS.map((f): [string, string[]] => [`every flag but ${f}`, START_FLAGS.filter((x) => x !== f)])] as [string, string[]][]) {
-      const unflagged = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], [...flags]);
-      await ok(() => unflagged.code === 2 && unflagged.err.includes(`start it with ${START_FLAGS.join(" ")}`) && unflagged.err.includes("fetches from the registry") && unflagged.fetches === 0 && unflagged.spawns === 0, `started with ${what}: refused before any request or session, the refusal naming the flags and what Bun does without them (SMD-5376)`);
-    }
+    const unflagged = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], ["--no-env-file", "--config=/dev/null"]);
+    await ok(() => unflagged.code === 2 && unflagged.err.includes(startFlagsProblem(["--no-env-file", "--config=/dev/null"]) ?? "no problem") && unflagged.fetches === 0 && unflagged.spawns === 0, "started with the two older flags: refused before any request or session, in the words every command gives (guard.ts startFlagsProblem, SMD-5376)");
     const noPin = await drive(["--ticket", "SMD-9", "--execute", "--publish"]);
     const badSha = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "ABC", "--version", "1"]);
     const noVersion = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "a".repeat(64)]);

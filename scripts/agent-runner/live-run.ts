@@ -40,7 +40,7 @@ import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { KEY_FILES, RUNNER_DIR, START_FLAGS, START_WHY, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, type SpawnImpl } from "./dry-run.ts";
+import { KEY_FILES, RUNNER_DIR, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, startFlagsProblem, type SpawnImpl } from "./dry-run.ts";
 import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
 import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
@@ -950,7 +950,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     io.out("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]");
     return 0;
   }
-  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it with ${START_FLAGS.join(" ")}: ${START_WHY}`);
+  const flags = startFlagsProblem(io.execArgv);
+  if (flags) return refuse(flags);
   if (opts["--plan"] && opts["--execute"]) return refuse("--plan and --execute are exclusive");
   const mode = opts["--execute"] ? "execute" : "plan";
   const publishing = opts["--publish"] === true;

@@ -456,6 +456,15 @@ export async function selfCheck(): Promise<number> {
       const pub = schedule(io(p, plc.run), true);
       ok(pub.ok && plc.argv()?.at(-1) === "--publish" && text(pub).includes("publishing (--publish)"), "with the App's config and key, --publish is written into the job");
       ok((statSync(logPath(p.home)).mode & 0o777) === 0o600 && readFileSync(logPath(p.home), "utf8") === "an earlier tick's line\n", "a log others could read is made 0600, its lines kept");
+      // schedule's own failure lines say how to run it again as it was run (review pass 3: each said `setup.ts schedule
+      // again` to a `schedule --publish` that failed, and followed, the job came back as one that doesn't publish).
+      const stuck = fakeLaunchctl({ loaded: plc.argv() ?? [], lagging: 99 });
+      const stuckPub = schedule(io(p, stuck.run, []), true);
+      ok(!stuckPub.ok && text(stuckPub).includes("launchd may yet unload it: wait a moment, then setup.ts schedule --publish again.") && !stuck.calls.some((c) => c[0] === "bootstrap"), "a schedule --publish whose bootout never finishes: says to run setup.ts schedule --publish again");
+      const strange = fakeLaunchctl({ args: ["/another/job"] });
+      const strangePub = schedule(io(p, strange.run), true);
+      ok(!strangePub.ok && text(strangePub).includes("setup.ts unschedule --now, then setup.ts schedule --publish again."), "a schedule --publish after which launchd shows other arguments: the same");
+      schedule(io(p, plc.run), true);
       const off = schedule(io(p, plc.run), false);
       ok(off.ok && !plc.argv()?.includes("--publish") && verifyOf(p, plc.run).text.includes("not publishing"), "scheduled again without --publish: launchd runs it without, and verify says so");
     });
@@ -566,7 +575,7 @@ export async function selfCheck(): Promise<number> {
       const none = report();
       ok(none.ok === null && none.text.includes("setup.ts schedule installs it"), "no job: said, and no failure (it is optional)");
       const orphan = report(fakeLaunchctl({ loaded: ["/the/old/bun"] }).run);
-      ok(orphan.ok === false && orphan.text.includes("loaded with no plist"), "a job loaded with no plist: a failure");
+      ok(orphan.ok === false && orphan.text.includes("loaded with no plist") && orphan.text.endsWith("setup.ts unschedule, then schedule (with --publish if its runs were published)"), "a job loaded with no plist: a failure, sent to unschedule and schedule, with --publish if its runs were published");
       const blindNone = report(fakeLaunchctl({ printFails: 1 }).run);
       ok(blindNone.ok === false && blindNone.text.includes("can't be told"), "no plist and a print that fails: a failure, never read as no job");
       schedule(io(h, lc.run), false);
@@ -602,36 +611,26 @@ export async function selfCheck(): Promise<number> {
         ok(edit(good0) !== good0 && r.ok === false && r.text.includes(says), `${name}: a failure (${says})`);
         writeFileSync(plist, good0);
       };
-      edited("another tick", (s) => s.replace(join(h.install, TICK_SCRIPT), join(h.home, "a-worktree", TICK_SCRIPT)), "not the install's tick");
-      edited("another Claude Code path", (s) => s.replace(`<string>${h.claude.path}</string>`, "<string>/elsewhere/claude</string>"), "not the probe stamp's");
-      edited("another Claude Code checksum", (s) => s.replace(`<string>${h.claude.sha256}</string>`, `<string>${"f".repeat(64)}</string>`), "not the probe stamp's");
-      edited("another Claude Code version", (s) => s.replace("<string>2.1.329</string>", "<string>2.1.330</string>"), "not the probe stamp's");
-      edited("written before --no-install joined the start flags", (s) => s.replace("    <string>--no-install</string>\n", ""), "has no --no-install between Bun and its script, and this checkout's tick refuses a start without: setup.ts schedule again");
-      // A job that publishes is sent to be written again with --publish: `setup.ts schedule` alone writes one that
-      // doesn't, and the runs would go on and open no PR (review pass 1).
+      // Whatever differs from what this checkout's schedule would write is said by one line, which shows the lines each
+      // has alone; each row holds the line whole, from its plist's path to its command.
+      const tickPath = join(h.install, TICK_SCRIPT);
+      const differs = (job: string, mine: string, publishing = false): string => `schedule: ${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${job}. Only this checkout's would have: ${mine}. If a checkout newer than this one calls this job good with its setup.ts verify, leave the job: the install is to move to that checkout. If none does: setup.ts schedule${publishing ? " --publish" : ""} again`;
       const asPublishing = (s: string): string => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--publish</string>\n");
-      edited("a publishing job written before --no-install joined", (s) => asPublishing(s).replace("    <string>--no-install</string>\n", ""), "has no --no-install between Bun and its script, and this checkout's tick refuses a start without: setup.ts schedule --publish again");
-      edited("a publishing job on another tick", (s) => asPublishing(s).replace(join(h.install, TICK_SCRIPT), join(h.home, "a-worktree", TICK_SCRIPT)), `not the install's tick (${join(h.install, TICK_SCRIPT)}): setup.ts schedule --publish again`);
-      edited("a publishing job on another Claude Code version", (s) => asPublishing(s).replace("<string>2.1.329</string>", "<string>2.1.330</string>"), "so every run would be refused: setup.ts schedule --publish again");
-      edited("a publishing job edited by hand", (s) => asPublishing(s).replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), "written for another state directory): setup.ts schedule --publish again");
-      edited("a flag of Bun's own put in by hand", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>-i</string>\n"), "gives Bun -i before its script, which this checkout's setup.ts schedule doesn't write. If a newer checkout wrote the job, read it with that one's setup.ts verify and leave the job; if none did, setup.ts schedule again");
-      edited("no script at all", (s) => s.replace(`    <string>${join(h.install, TICK_SCRIPT)}</string>\n`, ""), "gives Bun --claude before its script, which this checkout's setup.ts schedule doesn't write");
-      // The job's flags are what stands between Bun and its script, and nothing else (review pass 1).
-      const tickLine = `    <string>${join(h.install, TICK_SCRIPT)}</string>\n`;
-      edited("--no-install put after the script, where Bun hands it to the tick", (s) => s.replace("    <string>--no-install</string>\n", "").replace(tickLine, `${tickLine}    <string>--no-install</string>\n`), "has no --no-install between Bun and its script, and this checkout's tick refuses a start without: setup.ts schedule again");
-      edited("the script put before the flags", (s) => s.replace(tickLine, "").replace("    <string>--no-env-file</string>\n", `${tickLine}    <string>--no-env-file</string>\n`), "has no --no-env-file --config=/dev/null --no-install between Bun and its script");
-      edited("Bun and its flags alone", (s) => s.replace(/(    <string>--no-install<\/string>\n)(?:    <string>[^\n]*<\/string>\n)+/, "$1"), "the job starts nothing, not the install's tick");
-      // --publish out of its place is still a job that publishes: it is sent to be written again with --publish
-      // (review pass 2: read by its last word alone, such a job was sent to `setup.ts schedule`, which writes one that doesn't).
-      edited("a publishing job with --publish moved before --claude", (s) => asPublishing(s).replace("    <string>--publish</string>\n", "").replace("    <string>--claude</string>\n", "    <string>--publish</string>\n    <string>--claude</string>\n"), "isn't as setup.ts schedule writes it (edited by hand, or written for another state directory): setup.ts schedule --publish again");
-      edited("a publishing job with --publish put among Bun's flags", (s) => asPublishing(s).replace("    <string>--publish</string>\n", "").replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>--publish</string>\n"), "gives Bun --publish before its script, which this checkout's setup.ts schedule doesn't write. If a newer checkout wrote the job, read it with that one's setup.ts verify and leave the job; if none did, setup.ts schedule --publish again");
-      edited("a flag missing and another put in", (s) => s.replace("    <string>--no-install</string>\n", "    <string>-i</string>\n"), "has no --no-install between Bun and its script, and this checkout's tick refuses a start without: setup.ts schedule again");
-      edited("two flags put in by hand", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>-i</string>\n    <string>--smol</string>\n"), "gives Bun -i --smol before its script, which");
-      edited("an argument added", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--help</string>\n"), "isn't as setup.ts schedule writes it");
-      edited("another working directory", (s) => s.replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), "isn't as setup.ts schedule writes it");
-      edited("kept alive", (s) => s.replace("  <key>RunAtLoad</key>", "  <key>KeepAlive</key>\n  <true/>\n  <key>RunAtLoad</key>"), "isn't as setup.ts schedule writes it");
-      edited("an environment variable added", (s) => s.replace("    <key>PATH</key>", "    <key>DYLD_INSERT_LIBRARIES</key>\n    <string>/x.dylib</string>\n    <key>PATH</key>"), "isn't as setup.ts schedule writes it");
-      edited("no calendar interval", (s) => s.replace(/<key>StartCalendarInterval<\/key>\s*<array>[\s\S]*?<\/array>/, ""), "isn't as setup.ts schedule writes it");
+      edited("another tick", (s) => s.replace(tickPath, join(h.home, "a-worktree", TICK_SCRIPT)), differs(join(h.home, "a-worktree", TICK_SCRIPT), tickPath));
+      edited("another Claude Code path", (s) => s.replace(`<string>${h.claude.path}</string>`, "<string>/elsewhere/claude</string>"), differs("/elsewhere/claude", h.claude.path));
+      edited("another Claude Code checksum", (s) => s.replace(`<string>${h.claude.sha256}</string>`, `<string>${"f".repeat(64)}</string>`), differs("f".repeat(64), h.claude.sha256));
+      edited("another Claude Code version", (s) => s.replace("<string>2.1.329</string>", "<string>2.1.330</string>"), differs("2.1.330", "2.1.329"));
+      edited("written before --no-install joined the start flags", (s) => s.replace("    <string>--no-install</string>\n", ""), differs("nothing", "--no-install"));
+      // A job that publishes is sent to be written again with --publish, wherever --publish stands in it.
+      edited("a publishing job written before --no-install joined", (s) => asPublishing(s).replace("    <string>--no-install</string>\n", ""), differs("nothing", "--no-install", true));
+      edited("a publishing job with --publish moved before --claude", (s) => asPublishing(s).replace("    <string>--publish</string>\n", "").replace("    <string>--claude</string>\n", "    <string>--publish</string>\n    <string>--claude</string>\n"), differs("nothing", "nothing (the same lines, in another order)", true));
+      edited("a flag this checkout doesn't write, as a newer checkout's job might hold", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>--fourth-flag</string>\n"), differs("--fourth-flag", "nothing"));
+      edited("an argument added", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--help</string>\n"), differs("--help", "nothing"));
+      edited("an argument written twice", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>2.1.329</string>\n"), differs("2.1.329", "nothing"));
+      edited("another working directory", (s) => s.replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), differs("/tmp", h.state));
+      edited("kept alive", (s) => s.replace("  <key>RunAtLoad</key>", "  <key>KeepAlive</key>\n  <true/>\n  <key>RunAtLoad</key>"), differs("<key>KeepAlive</key> <true/>", "nothing"));
+      edited("an environment variable added", (s) => s.replace("    <key>PATH</key>", "    <key>DYLD_INSERT_LIBRARIES</key>\n    <string>/x.dylib</string>\n    <key>PATH</key>"), differs("<key>DYLD_INSERT_LIBRARIES</key> /x.dylib", "nothing"));
+      edited("no calendar interval", (s) => s.replace(/<key>StartCalendarInterval<\/key>\s*<array>[\s\S]*?<\/array>/, ""), "isn't as setup.ts schedule writes it: write it again with that (with --publish if its runs were published)");
       const goneBun = join(h.home, "gone-bun");
       writeFileSync(plist, jobPlist({ ...jobOf(h), bun: goneBun }));
       const bunGone = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: goneBun }) }).run);

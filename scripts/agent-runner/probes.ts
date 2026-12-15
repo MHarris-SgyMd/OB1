@@ -26,7 +26,7 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { START_FLAGS, START_WHY, shownText, type Role } from "./guard.ts";
+import { START_FLAGS, shownText, startFlagsProblem, type Role } from "./guard.ts";
 import { callId, requestText, startMock, type Mock, type Step } from "./mock-api.ts";
 import { guardLog, profileHashes, settingsFor, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { fileSha256, loggedIds, runSession, writeNoFollow, type Pinned, type SessionOutcome } from "./session.ts";
@@ -1539,8 +1539,9 @@ export async function main(argv: string[], execArgv: string[]): Promise<number> 
     console.log("  add --brief-probe --anthropic-key <file> to run the brief probe (cut 2c): one real-model worker session (≈$1), apart from the offline sweep");
     return 0;
   }
-  if (!START_FLAGS.every((f) => execArgv.includes(f))) {
-    console.error(`start the probes with ${START_FLAGS.join(" ")}: ${START_WHY}`);
+  const flags = startFlagsProblem(execArgv);
+  if (flags) {
+    console.error(flags);
     return 2;
   }
   for (const k of ["--claude", "--sha256", "--version"]) {

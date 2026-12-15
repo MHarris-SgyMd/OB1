@@ -37,7 +37,7 @@ import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { claimsDir, tokenState } from "./claims.ts";
-import { RUNNER_DIR, START_FLAGS, START_WHY, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, safeJson, shown } from "./dry-run.ts";
+import { RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, safeJson, shown, startFlagsProblem } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
 import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
@@ -830,7 +830,8 @@ export async function main(io: Io): Promise<number> {
     io.out(USAGE);
     return 0;
   }
-  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it as ${USAGE}: ${START_WHY}`);
+  const flags = startFlagsProblem(io.execArgv);
+  if (flags) return refuse(flags);
   const risky = riskyEnv(io.env);
   if (risky.length) return refuse(`the environment sets ${risky.join(", ")}: unset it for the report`);
   const since = opts["--since"];

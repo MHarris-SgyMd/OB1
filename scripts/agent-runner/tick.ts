@@ -32,7 +32,7 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { RUNNER_DIR, START_FLAGS, START_WHY, dryRun, spawner, type DryRun, type SpawnImpl } from "./dry-run.ts";
+import { RUNNER_DIR, dryRun, spawner, startFlagsProblem, type DryRun, type SpawnImpl } from "./dry-run.ts";
 import { SAFE_REQUEST, TIME_LIMITS, readBoard, type Config, type Fetch } from "./facts.ts";
 import { isRateLimited, type Gql } from "../../db/linear-api.ts";
 import { takenFirst } from "./select.ts";
@@ -104,7 +104,8 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./tick-check.ts")).selfCheck();
   if (opts["--help"]) { io.out(USAGE); return 0; }
-  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it with ${START_FLAGS.join(" ")}: ${START_WHY}. If launchd started this tick, its job was written before a flag joined them: write the job again with the setup.ts beside this tick (bun ${join(import.meta.dir, "setup.ts")} schedule${opts["--publish"] ? " --publish" : ""}). If you started it by hand, the job is not at fault: add the flags`);
+  const flags = startFlagsProblem(io.execArgv);
+  if (flags) return refuse(`${flags}. If the launchd job started it, this reads the job and says how to write it again: bun ${join(import.meta.dir, "setup.ts")} verify`);
   const claudeOpt = opts["--claude"], sha256 = opts["--sha256"], version = opts["--version"];
   if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse("a tick needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)");
   if (!/^[0-9a-f]{64}$/.test(sha256)) return refuse("--sha256 must be 64 hex characters");

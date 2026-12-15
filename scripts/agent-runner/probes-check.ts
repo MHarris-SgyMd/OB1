@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
+  startFlagsProblem,
   GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, main as guardMain, parseGuardArgs, linkWalk, MAX_LINKS, pathProblem, plainPath, realOf, refusedPart, shapeVerdict, shownText, underAutomount, within, words,
   type Fs, type GuardConfig, type Role,
 } from "./guard.ts";
@@ -339,9 +340,7 @@ export async function selfCheck(): Promise<number> {
       await ok(async () => (await run(JSON.stringify(bash("git status")))) === 0 && JSON.parse(lines.at(-1) ?? "{}").decision === "pass" && JSON.parse(lines.at(-1) ?? "{}").id === "toolu_1", "a pass exits 0, says nothing and logs the pass by id");
       await ok(async () => (await run(JSON.stringify(bash("ls /")))) === 2 && (errs.at(-1) ?? "").startsWith("The agent runner's guard refused this call") && JSON.parse(lines.at(-1) ?? "{}").decision === "deny", "a deny exits 2, its reason on stderr, and logs the deny");
       await ok(async () => (await run("{not json")) === 2 && JSON.parse(lines.at(-1) ?? "{}").id === null, "input that isn't JSON is denied and logged without an id");
-      await ok(async () => (await run(JSON.stringify(bash("git status")), { execArgv: [] })) === 2 && (errs.at(-1) ?? "").includes("--no-env-file"), "a guard started without the start flags denies");
-      await ok(async () => (await run(JSON.stringify(bash("git status")), { execArgv: ["--no-env-file", "--config=/dev/null"] })) === 2 && (errs.at(-1) ?? "").includes("--no-install") && (errs.at(-1) ?? "").includes("fetches from the registry"), "a guard started with the two older flags and no --no-install denies, and says what Bun does without it (SMD-5376)");
-      for (const flag of START_FLAGS) await ok(async () => (await run(JSON.stringify(bash("git status")), { execArgv: START_FLAGS.filter((f) => f !== flag) })) === 2 && (errs.at(-1) ?? "").includes(`the guard must be started with ${START_FLAGS.join(" ")}`), `a guard started with every flag but ${flag} denies: no one flag stands for the three`);
+      await ok(async () => (await run(JSON.stringify(bash("git status")), { execArgv: ["--no-env-file", "--config=/dev/null"] })) === 2 && (errs.at(-1) ?? "").includes(`the guard's own start is wrong: ${startFlagsProblem(["--no-env-file", "--config=/dev/null"])}`), "a guard started with the two older flags and no --no-install denies, in the words every command gives (guard.ts startFlagsProblem, SMD-5376)");
       await ok(async () => (await run(JSON.stringify(bash("git status")), { argv: ["--role", "worker"] })) === 2, "a guard with wrong options denies");
       await ok(async () => (await run(JSON.stringify(bash("git status")), { append: () => { throw new Error("disk full"); } })) === 2 && (errs.at(-1) ?? "").includes("couldn't log"), "a decision it can't log is a deny");
       const throwing: Fs = { ...REAL_FS, isDir: (d) => { if (d.endsWith("/sub")) throw new Error("boom"); return REAL_FS.isDir(d); } };
@@ -1030,12 +1029,10 @@ if (scenario === "turn-first") {
         }
       };
       const pinnedArgs = ["--claude", "/obr-nonexistent-xyz-probe", "--sha256", "x".repeat(64), "--version", "2.1.319", "--state", join(fixture, "exit2-state")];
-      for (const [what, flags] of [["no flag", []], ...START_FLAGS.map((f): [string, string[]] => [`every flag but ${f}`, START_FLAGS.filter((x) => x !== f)])] as [string, string[]][]) {
-        const sweep = await refusal(() => probesMain(pinnedArgs, [...flags]));
-        await ok(() => sweep.code === 2 && sweep.said.includes("start the probes with --no-env-file --config=/dev/null --no-install") && sweep.said.includes("fetches from the registry"), `the probes started with ${what}: refused, the refusal naming the three flags and what Bun does without them (SMD-5376)`);
-        const one = await refusal(() => checksProbeMain(pinnedArgs.slice(0, 6), [...flags]));
-        await ok(() => one.code === 2 && one.said.includes("start the probe with --no-env-file --config=/dev/null --no-install") && one.said.includes("fetches from the registry"), `the checks' probe started with ${what}: refused the same way`);
-      }
+      const sweep = await refusal(() => probesMain(pinnedArgs, ["--no-env-file", "--config=/dev/null"]));
+      await ok(() => sweep.code === 2 && sweep.said === startFlagsProblem(["--no-env-file", "--config=/dev/null"]), "the probes started with the two older flags: refused, in the words every command gives (SMD-5376)");
+      const one = await refusal(() => checksProbeMain(pinnedArgs.slice(0, 6), ["--no-env-file", "--config=/dev/null"]));
+      await ok(() => one.code === 2 && one.said === startFlagsProblem(["--no-env-file", "--config=/dev/null"]), "the checks' probe started with the two older flags: refused the same way");
     });
 
     await section("the brief probe (the model probe, brief-step-1)", async () => {

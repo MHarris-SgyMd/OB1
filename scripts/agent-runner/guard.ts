@@ -67,6 +67,15 @@ export const REAL_FS: Fs = {
 export const START_FLAGS = ["--no-env-file", "--config=/dev/null", "--no-install"];
 /** What Bun does without them, for a refusal's words. */
 export const START_WHY = "Bun otherwise reads a .env and a bunfig.toml where it starts, which can load code, and fetches from the registry a package it can't find";
+/**
+ * Why a start with `execArgv` is refused for its flags, or null when it has them all: the flags to start Bun with, the
+ * ones this start lacked, and what Bun does without them. The one check and the one wording for every command that
+ * refuses (SMD-5376); a flag more than these is no fault.
+ */
+export function startFlagsProblem(execArgv: readonly string[]): string | null {
+  const lacking = START_FLAGS.filter((f) => !execArgv.includes(f));
+  return lacking.length === 0 ? null : `start Bun with ${START_FLAGS.join(" ")} (this start had no ${lacking.join(" ")}): ${START_WHY}`;
+}
 
 /**
  * Each role's tools. The worker has no Grep or Glob (SMD-5114): the guard checks a path once, and a Grep given a name
@@ -646,7 +655,8 @@ export async function main(io: GuardIo): Promise<number> {
     return 2;
   };
   try {
-    if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return deny(`the guard must be started with ${START_FLAGS.join(" ")}: ${START_WHY}`);
+    const flags = startFlagsProblem(io.execArgv);
+    if (flags) return deny(`the guard's own start is wrong: ${flags}`);
     const cfg = parseGuardArgs(io.argv, fs);
     if ("error" in cfg) return deny(`its own options are wrong: ${cfg.error}`);
     let raw: unknown;

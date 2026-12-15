@@ -21,7 +21,7 @@ import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { START_FLAGS, START_WHY, shownText } from "./guard.ts";
+import { shownText, startFlagsProblem } from "./guard.ts";
 import { callId, startMock, type Step } from "./mock-api.ts";
 import { settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { runSession, type Pinned, type SessionOutcome } from "./session.ts";
@@ -148,8 +148,9 @@ export async function main(argv: string[], execArgv: string[]): Promise<number> 
     }
     opts[name] = value;
   }
-  if (!START_FLAGS.every((f) => execArgv.includes(f))) {
-    console.error(`start the probe with ${START_FLAGS.join(" ")}: ${START_WHY}`);
+  const flags = startFlagsProblem(execArgv);
+  if (flags) {
+    console.error(flags);
     return 2;
   }
   for (const k of ["--claude", "--sha256", "--version"]) {

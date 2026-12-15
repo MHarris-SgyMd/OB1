@@ -50,7 +50,7 @@ import {
   type Fetch,
   type Runner,
 } from "./facts.ts";
-import { START_FLAGS, START_WHY, printable, shownText } from "./guard.ts";
+import { START_FLAGS, printable, shownText, startFlagsProblem } from "./guard.ts";
 import { parseLimits } from "./gates.ts";
 import { readWorkFacts } from "./precheck.ts";
 import {
@@ -108,8 +108,8 @@ export const KEY_SHAPES = {
   brain: /^[0-9a-f]{64}$/,
   github: /^(ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})$/,
 } as const;
-// The runner's start flags, and why: guard.ts's, under the names this module's callers know.
-export { START_FLAGS, START_WHY };
+// The runner's start flags and their one check: guard.ts's, under the names this module's callers know.
+export { START_FLAGS, startFlagsProblem };
 const START = `bun ${START_FLAGS.join(" ")} scripts/agent-runner/dry-run.ts`;
 
 /**
@@ -437,7 +437,8 @@ export async function main(io: Io): Promise<number> {
     io.out(`${START} [--config <path>] [--json] | bun scripts/agent-runner/dry-run.ts --self-check   (the README beside this script has the config)`);
     return 0;
   }
-  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it as ${START}: ${START_WHY}`);
+  const flags = startFlagsProblem(io.execArgv);
+  if (flags) return refuse(flags);
   const risky = riskyEnv(io.env);
   if (risky.length) return refuse(`the environment sets ${risky.join(", ")}, which could reroute a request, change what TLS trusts, log headers or load code: unset it for the run`);
   const dirProblem = privateDirProblem(io.runnerDir);
@@ -1257,9 +1258,7 @@ async function selfCheck(): Promise<number> {
       };
       const io = (over: Partial<Io> = {}): Io => ({ argv: [], env: {}, runnerDir, home: root, tmpRoot, platform: "darwin", execArgv: [...START_FLAGS], cwd: root, fetch: mainFetch, spawnImpl: mainSpawn, out: (s) => lines.push(s), err: (s) => errs.push(s), ...over });
       const nothingSent = () => mainSent.length === 0;
-      await ok(async () => (await main(io({ execArgv: ["--no-env-file"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("bun --no-env-file --config=/dev/null --no-install") === true, "a start with --no-env-file alone is refused before anything is read");
-      await ok(async () => (await main(io({ execArgv: ["--no-env-file", "--config=/dev/null"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("--no-install") === true && errs.at(-1)?.includes("fetches from the registry a package it can't find") === true, "a start with the two older flags and no --no-install is refused too, and the refusal says what Bun does without it (SMD-5376)");
-      for (const flag of START_FLAGS) await ok(async () => (await main(io({ execArgv: START_FLAGS.filter((f) => f !== flag) }))) === 2 && nothingSent(), `a start with every flag but ${flag} is refused before anything is sent: no one flag stands for the three`);
+      await ok(async () => (await main(io({ execArgv: ["--no-env-file", "--config=/dev/null"] }))) === 2 && nothingSent() && errs.at(-1)?.endsWith(startFlagsProblem(["--no-env-file", "--config=/dev/null"]) ?? "no problem") === true, "a start with the two older flags and no --no-install is refused before anything is read, in the words every command gives (guard.ts startFlagsProblem, SMD-5376)");
       await ok(async () => (await main(io({ argv: ["--bogus"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("unknown option") === true, "an unknown option is refused before anything is read");
       await ok(async () => (await main(io({ argv: ["--help"] }))) === 0 && lines.at(-1)?.startsWith("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/dry-run.ts") === true && nothingSent(), "--help prints how to start it, and sends nothing");
       writeFileSync(join(runnerDir, "brain.key"), "not-a-brain-key\n", { mode: 0o600 });

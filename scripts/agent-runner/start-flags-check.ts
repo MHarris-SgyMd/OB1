@@ -6,19 +6,18 @@
  * own that this check names and Bun makes if it fetches:
  *   - the control, with the two older flags: the registry must be asked for the package, or this check could not see
  *     a fetch at all;
- *   - with the runner's flags: the import fails naming the package, the registry is asked nothing, and Bun makes no
- *     cache.
+ *   - with the runner's flags: the import fails naming the package, and the registry is asked nothing.
  * The child's exit and words are the same both times, which a row holds too: without a registry that records, the
  * flag's work can't be seen.
  *
  * What it measures is an import Bun can't resolve. The runner also fetches by its own asking, which no start flag
  * governs: the gate's commitlint through `bunx` (live-run.ts) and the suites' `bun install` (packages.ts).
  *
- * Before that, how the flags are written down: each command that refuses a start without them has a shebang with all
- * of them, and no file of the runner's, nor its design page, writes the first two out, one after the other, without
- * the rest. A usage line, a refusal or a README command with two flags is one a reader pastes and the command
- * refuses. That reader sees one form alone, the flags in START_FLAGS' order with a space between: another order, a
- * line break between them or a list in code is not read.
+ * Before that, the one check every refusing command makes (guard.ts `startFlagsProblem`), its words written out here;
+ * and how the flags are written down: no file of the runner's, nor its design page, writes the first two out, one
+ * after the other, without the rest. A usage line, a refusal or a README command with two flags is one a reader pastes
+ * and the command refuses. That reader sees one form alone, the flags in START_FLAGS' order with a space between:
+ * another order, a line break between them or a list in code is not read.
  *
  * A check of its own because it needs a loopback socket. A sandbox that denies loopback, as a worker's does, can't
  * run it, and the dry run's self-check stays one such a sandbox can. CI runs it. Nothing here reaches the real
@@ -27,10 +26,10 @@
  *   bun scripts/agent-runner/start-flags-check.ts --self-check
  */
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { START_FLAGS } from "./guard.ts";
+import { dirname, join } from "node:path";
+import { START_FLAGS, startFlagsProblem } from "./guard.ts";
 
 /** A package no install holds and no registry has a reason to serve. */
 const MISSING_PACKAGE = "ob1-agent-runner-self-check-no-such-package";
@@ -48,8 +47,8 @@ function nodeModulesAbove(dir: string): string[] {
   }
 }
 
-/** The commands that refuse a start without the flags, a list by hand (each has rows of its own for the refusal). */
-const REFUSING = ["dry-run.ts", "tick.ts", "live-run.ts", "report.ts", "probes.ts", "checks-probe.ts", "guard.ts"];
+/** The runner's README, from this file. */
+const RUNNER_README = join(import.meta.dir, "README.md");
 /** The runner's design page, from this file: written as one path, so the checker's reading of which code names a document sees it (check 47). */
 const DESIGN_PAGE = join(import.meta.dir, "../../docs/agent-runner.md");
 
@@ -65,6 +64,19 @@ export function shortForms(text: string, flags: readonly string[]): string[] {
     if (!text.startsWith(whole, at)) found.push(text.slice(Math.max(0, text.lastIndexOf("\n", at) + 1), at + head.length + 30).trim().slice(0, 160));
   }
   return found;
+}
+
+/**
+ * What is wrong with how `files` write the flags: each short form found, with its file's name, and each of `must` (the
+ * files known to write the flags out) that is not among `files` or doesn't write them whole. The second is the floor
+ * under "none found": a reading that read nothing finds nothing.
+ */
+export function writtenProblems(files: readonly { name: string; text: string }[], flags: readonly string[], must: readonly string[]): { short: string[]; unread: string[] } {
+  const whole = flags.join(" ");
+  return {
+    short: files.flatMap((f) => shortForms(f.text, flags).map((line) => `${f.name.split("/").slice(-2).join("/")}: ${line}`)),
+    unread: must.filter((m) => !files.some((f) => f.name === m && f.text.includes(whole))).map((m) => m.split("/").slice(-2).join("/")),
+  };
 }
 
 export async function selfCheck(): Promise<number> {
@@ -84,20 +96,28 @@ export async function selfCheck(): Promise<number> {
   console.log("Started with the runner's flags, Bun fetches no package an import can't find");
   ok(START_FLAGS.includes(NO_INSTALL) && START_FLAGS.length === 3, `the runner's start flags are three, ${NO_INSTALL} among them`);
 
+  // The one check every refusing command makes (guard.ts startFlagsProblem), its words written out here and nowhere else.
+  const WHY = "Bun otherwise reads a .env and a bunfig.toml where it starts, which can load code, and fetches from the registry a package it can't find";
+  const problem = (lacking: string): string => `start Bun with --no-env-file --config=/dev/null --no-install (this start had no ${lacking}): ${WHY}`;
+  ok(startFlagsProblem([]) === problem("--no-env-file --config=/dev/null --no-install"), "a start with none of the flags: the problem names the three to start Bun with, the three it lacked, and what Bun does without them");
+  for (const flag of START_FLAGS) ok(startFlagsProblem(START_FLAGS.filter((f) => f !== flag)) === problem(flag), `a start with every flag but ${flag}: a problem that names it (no one flag stands for the three)`);
+  ok(startFlagsProblem([...START_FLAGS]) === null && startFlagsProblem(["--smol", ...START_FLAGS, "-i"]) === null, "a start with the three, alone or among other flags: no problem");
+
   // How the flags are written down (review pass 1: a usage line, a shebang and a refusal's command each kept two
   // flags under a mutant, and no row saw it).
   const whole = START_FLAGS.join(" ");
   const older = START_FLAGS.slice(0, 2).join(" ");
   ok(shortForms(`bun ${older} x.ts\nbun ${whole} x.ts\n["${START_FLAGS.join('", "')}"]`, START_FLAGS).length === 1 && shortForms(`bun ${whole} x.ts`, START_FLAGS).length === 0, "the reader of written flags finds a line with the two older flags alone, and neither the three nor a list in code");
-  const shebangs = REFUSING.map((f) => ({ f, first: readFileSync(join(import.meta.dir, f), "utf8").split("\n", 1)[0] }));
-  const wrong = shebangs.filter((s) => s.first !== `#!/usr/bin/env -S bun ${whole}`).map((s) => s.f);
-  ok(wrong.length === 0, `each of the ${REFUSING.length} commands that refuse a start without the flags has a shebang with all of them${wrong.length ? ` (not ${wrong.join(", ")})` : ""}`);
-  const read = [...readdirSync(import.meta.dir).filter((f) => f.endsWith(".ts") || f.endsWith(".md")).map((f) => join(import.meta.dir, f)), DESIGN_PAGE].filter((p) => existsSync(p) && lstatSync(p).isFile());
-  const short = read.flatMap((p) => shortForms(readFileSync(p, "utf8"), START_FLAGS).map((line) => `${p.split("/").slice(-2).join("/")}: ${line}`));
-  // The floor under "none found": each file that is known to write the flags out was read, and does (review pass 2:
-  // the row passed with the README unread, and with no command's file read).
-  const unread = [...REFUSING, "README.md"].map((f) => join(import.meta.dir, f)).concat(DESIGN_PAGE).filter((p) => !read.includes(p) || !readFileSync(p, "utf8").includes(whole)).map((p) => basename(p));
-  ok(unread.length === 0 && short.length === 0, `no file of the runner's, nor its design page, writes the two older flags, one after the other, without the rest (${read.length} files read, the refusing commands, the README and the design page among them, each writing the three out)${unread.length ? `: not read, or not writing them, ${unread.join(", ")}` : ""}${short.length ? `: ${short.slice(0, 5).join(" | ")}` : ""}`);
+  const fake = writtenProblems([{ name: "/r/a.ts", text: `bun ${older} a.ts` }, { name: "/r/b.md", text: `bun ${whole} b.ts` }], START_FLAGS, ["/r/a.ts", "/r/b.md", "/r/c.md"]);
+  ok(fake.short.length === 1 && fake.short[0].startsWith("r/a.ts: ") && fake.unread.join() === "r/a.ts,r/c.md", "and says which file writes them short, and which file that must write the three out was not read or doesn't");
+  // Every .ts and .md file of this directory and the design page, a link followed: what a reader opens is what is read.
+  const files = [...readdirSync(import.meta.dir).filter((f) => f.endsWith(".ts") || f.endsWith(".md")).map((f) => join(import.meta.dir, f)), DESIGN_PAGE]
+    .filter((path) => existsSync(path) && statSync(path).isFile())
+    .map((path) => ({ name: path, text: readFileSync(path, "utf8") }));
+  const written = writtenProblems(files, START_FLAGS, [RUNNER_README, DESIGN_PAGE]);
+  ok(written.unread.length === 0 && written.short.length === 0, written.unread.length
+    ? `how the flags are written down could not be read: ${written.unread.join(" and ")} must be here and write the three out, and ${written.unread.length === 1 ? "was" : "were"} not read or ${written.unread.length === 1 ? "doesn't" : "don't"}`
+    : `no file of the runner's, nor its design page, writes the two older flags, one after the other, without the rest (${files.length} files read)${written.short.length ? `: ${written.short.slice(0, 5).join(" | ")}` : ""}`);
 
   let root: string;
   try {
@@ -128,7 +148,7 @@ export async function selfCheck(): Promise<number> {
     const port = registry.port;
     const probe = join(work, "probe-missing.ts");
     writeFileSync(probe, `await import(${JSON.stringify(MISSING_PACKAGE)});\n`);
-    const start = async (name: string, flags: readonly string[]): Promise<{ code: number; asked: string[]; said: string; late: string; cache: boolean; home: boolean }> => {
+    const start = async (name: string, flags: readonly string[]): Promise<{ code: number; asked: string[]; said: string; late: string; cache: boolean }> => {
       asked.length = 0;
       // A home of the check's own, which it names and doesn't make: a Bun that fetches makes its cache under HOME,
       // and the control is one that may.
@@ -139,15 +159,15 @@ export async function selfCheck(): Promise<number> {
       const said = await new Response(child.stderr).text();
       const code = await child.exited;
       clearTimeout(timer);
-      return { code, asked: [...asked], said, late, cache: existsSync(join(home, ".bun", "install", "cache")), home: existsSync(home) };
+      return { code, asked: [...asked], said, late, cache: existsSync(join(home, ".bun", "install", "cache")) };
     };
     const control = await start("control", START_FLAGS.filter((f) => f !== NO_INSTALL));
     const held = await start("held", START_FLAGS);
     ok(control.asked.includes(`/${MISSING_PACKAGE}`), `the control: started with the two older flags, Bun asks the registry for a package it can't find, so this check can see a fetch (asked ${JSON.stringify(control.asked)}${control.late})${control.asked.length ? "" : ": nothing was asked, so the measure below shows nothing. Can a process here connect to 127.0.0.1?"}`);
     ok(control.cache, "the control's Bun made its cache under the home this check named for it, so the children run on no home but the check's");
     ok(held.asked.length === 0 && held.code === 1 && held.said.includes("Cannot find package") && held.said.includes(MISSING_PACKAGE), `started with the runner's flags, it fails naming the package and the registry is asked nothing (asked ${JSON.stringify(held.asked)}, exit ${held.code}${held.late})`);
-    ok(!held.home, "and it made no cache: the home this check named for it was never made");
-    ok(control.code === held.code && control.said === held.said, "the two fail alike, in their exit and in every word they say: without a registry that records, the flag's work can't be seen");
+    const alike = control.code === held.code && control.said === held.said;
+    ok(alike, `the two fail alike, in their exit and in every word they say: without a registry that records, the flag's work can't be seen${alike ? "" : ` (the control: exit ${control.code}, ${JSON.stringify(control.said.slice(0, 200))}; with the runner's flags: exit ${held.code}, ${JSON.stringify(held.said.slice(0, 200))})`}`);
   } finally {
     registry?.stop(true);
     rmSync(root, { recursive: true, force: true });

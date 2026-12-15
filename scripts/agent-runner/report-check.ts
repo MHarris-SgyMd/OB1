@@ -11,7 +11,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
-import { START_FLAGS } from "./dry-run.ts";
+import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
 import { USAGE_NOTE } from "./reading.ts";
 import { FATES, GITHUB_FAILS, NOT_READ, REST_MIN, RUN_MAX_MIN, besideOf, changesAfter, githubFacts, keepReading, main, readRun, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
@@ -427,7 +427,7 @@ export async function selfCheck(): Promise<number> {
       const d = dirs();
       const refused = async (argv: string[], over: Partial<Io> = {}, at = d): Promise<string> => { const r = await drive(at, argv, over); return r.code === 2 && r.out === "" ? r.err : `NOT REFUSED AS IT SHOULD BE: exit ${r.code}, ${r.out.length} character(s) printed`; };
       ok((await refused(["--nope"])).includes("unknown option --nope"), "an option it doesn't know");
-      ok((await refused([], { execArgv: [] })).includes("start it as bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/report.ts"), "Bun started without the flags that keep it from reading a .env or a bunfig");
+      ok((await refused([], { execArgv: ["--no-env-file", "--config=/dev/null"] })).includes(startFlagsProblem(["--no-env-file", "--config=/dev/null"]) ?? "no problem"), "Bun started with the two older flags: refused in the words every command gives (guard.ts startFlagsProblem)");
       ok((await refused([], { env: { NODE_OPTIONS: "--require x" } })).includes("the environment sets NODE_OPTIONS"), "an environment that could load code or reroute a request");
       for (const bad of ["yesterday", "2026-13-01", "2026-02-30", "26-12-14"]) ok((await refused(["--since", bad])).includes("--since takes a day, as YYYY-MM-DD"), `--since ${bad}: not a day`);
       const open = dirs();
@@ -704,10 +704,6 @@ export async function selfCheck(): Promise<number> {
       const d = dirs();
       const nope = await drive(d, ["--nope"]);
       ok(nope.code === 2 && nope.out === "" && nope.err.startsWith("report: unknown option --nope"), "a refusal exits 2 and prints nothing but its reason");
-      for (const flag of START_FLAGS) {
-        const r = await drive(d, [], { execArgv: START_FLAGS.filter((f) => f !== flag) });
-        ok(r.code === 2 && r.err.includes("start it as bun") && r.err.includes("fetches from the registry"), `Bun started without ${flag} alone is refused, the refusal saying what Bun does without the flags`);
-      }
       const oddDay = await drive(d, ["--since", "+010000-01"]);
       ok(oddDay.code === 2 && oddDay.err.includes("--since takes a day"), "--since +010000-01, which reads back as itself, is not a day");
       const early = await drive(dirs(null), ["--since", "yesterday"]);
