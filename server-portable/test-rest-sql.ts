@@ -2662,6 +2662,8 @@ console.log("\n[16b] Work threads, review pass 1 (SMD-3306 PR 7a-2a): a thread w
 
   // Every link arm. SMD-9800's own row: child_of 9801, blocks 9802, blocked_by 9803, relates_to 9804, a link to itself,
   // relates_to 9809 written then closed, and another system's link. Other rows: 9805 child_of, 9806 blocks, 9807 blocked_by, 9808 relates_to 9800.
+  // SMD-5218 (169): its own row's parent_of 9811 (a child with no row) and parent_of 9805 (whose row says child_of too:
+  // one link), and 9812's row parent_of 9800.
   const ticketRow = async (key: string) => {
     const id = await capture(`Ticket ${key}: a board row for the links case`);
     await sql`UPDATE thoughts SET metadata = metadata || jsonb_build_object('source', 'linear', 'linear_updated_at', '2026-01-01T00:00:00.000Z', 'issue', ${key}::text, 'status', 'Todo', 'status_type', 'unstarted') WHERE id = ${id}::uuid`;
@@ -2670,24 +2672,25 @@ console.log("\n[16b] Work threads, review pass 1 (SMD-3306 PR 7a-2a): a thread w
   const links = (id: string, system: string, ls: { relation: string; target: string }[]) => sql`SELECT record_source_links(${id}::uuid, ${system}::text, ${JSON.stringify(ls)}::text::jsonb)`;
   const hub = await ticketRow("SMD-9800");
   await subject(hub, "ticket:SMD-9800", "metadata");
-  const hubLinks = [{ relation: "child_of", target: "SMD-9801" }, { relation: "blocks", target: "SMD-9802" }, { relation: "blocked_by", target: "SMD-9803" }, { relation: "relates_to", target: "SMD-9804" }];
+  const hubLinks = [{ relation: "child_of", target: "SMD-9801" }, { relation: "blocks", target: "SMD-9802" }, { relation: "blocked_by", target: "SMD-9803" }, { relation: "relates_to", target: "SMD-9804" }, { relation: "parent_of", target: "SMD-9811" }, { relation: "parent_of", target: "SMD-9805" }];
   await links(hub, "linear", [...hubLinks, { relation: "relates_to", target: "SMD-9809" }]);
   await links(hub, "linear", hubLinks);
   await links(hub, "jira", [{ relation: "relates_to", target: "SMD-9810" }]);
   // The self link: 053 refuses a link naming the thought's own id, not its ticket; written raw, as a write key could.
   await sql`INSERT INTO thought_facets (thought_id, kind, payload) VALUES (${hub}::uuid, 'link', jsonb_build_object('system', 'linear', 'relation', 'relates_to', 'target', 'SMD-9800'))`;
-  for (const [key, relation] of [["SMD-9805", "child_of"], ["SMD-9806", "blocks"], ["SMD-9807", "blocked_by"], ["SMD-9808", "relates_to"]] as const) await links(await ticketRow(key), "linear", [{ relation, target: "SMD-9800" }]);
+  for (const [key, relation] of [["SMD-9805", "child_of"], ["SMD-9806", "blocks"], ["SMD-9807", "blocked_by"], ["SMD-9808", "relates_to"], ["SMD-9812", "parent_of"]] as const) await links(await ticketRow(key), "linear", [{ relation, target: "SMD-9800" }]);
   // SMD-9801's thread: one standing member, one whose subject closed.
   const p1 = await ticketRow("SMD-9801"); await subject(p1, "ticket:SMD-9801", "metadata");
   const p2 = await capture("A note on SMD-9801 that moved to another subject"); await subject(p2, "ticket:SMD-9801", "model"); await subject(p2, null, "model");
   const hubT = threadsOf((await rest("GET", "/v1/thread?key=SMD-9800")).body)[0];
   assert(same(hubT?.linked, [
-    { key: "ticket:SMD-9801", relation: "parent", total: 1 }, { key: "ticket:SMD-9805", relation: "child", total: 0 },
+    { key: "ticket:SMD-9801", relation: "parent", total: 1 }, { key: "ticket:SMD-9812", relation: "parent", total: 0 },
+    { key: "ticket:SMD-9805", relation: "child", total: 0 }, { key: "ticket:SMD-9811", relation: "child", total: 0 },
     { key: "ticket:SMD-9803", relation: "blocks", total: 0 }, { key: "ticket:SMD-9806", relation: "blocks", total: 0 },
     { key: "ticket:SMD-9802", relation: "blocked_by", total: 0 }, { key: "ticket:SMD-9807", relation: "blocked_by", total: 0 },
     { key: "ticket:SMD-9804", relation: "relates_to", total: 0 }, { key: "ticket:SMD-9808", relation: "relates_to", total: 0 },
   ]) && hubT.linkedMore === false,
-    `every arm, each as it stands to this ticket — the parent's thread counting its standing subject alone — and no self link, closed link or other system's (${JSON.stringify(hubT?.linked.map((l) => `${l.relation}:${l.key}:${l.total}`))})`);
+    `every arm, each as it stands to this ticket — the parent's thread counting its standing subject alone; parent_of a child on its own row and a parent on another's, and a child both rows name listed once (SMD-5218) — and no self link, closed link or other system's (${JSON.stringify(hubT?.linked.map((l) => `${l.relation}:${l.key}:${l.total}`))})`);
   // The cap: 53 relates_to links, 50 shown.
   const wide = await ticketRow("SMD-9850");
   await subject(wide, "ticket:SMD-9850", "metadata");
