@@ -174,19 +174,20 @@ export function unsafeReasons(t: string): string[] {
 const createdByOf = (status: string) => (status === "imported" ? `import` : "agent");
 
 /** The provenance words that say a person stands behind a memory: only an approver's are taken as said. */
-const PERSONS_WORD = ["user_confirmed", "imported"];
+const PERSONS_WORD = ["user_confirmed", "imported"] as const;
+const isPersonsWord = (status: string) => (PERSONS_WORD as readonly string[]).includes(status);
 /**
  * Whether a memory stands on a person's word: usable as an instruction, confirmed, or its provenance a person's.
  * An edit of what it tells a reader by any key but an approver's drops that word (SMD-3988): the new text is the
  * editor's, never the person's who confirmed the old.
  */
 const onPersonsWord = (m: { can_use_as_instruction: boolean; review_status: string; provenance_status: string }) =>
-  m.can_use_as_instruction || m.review_status === "confirmed" || PERSONS_WORD.includes(m.provenance_status);
+  m.can_use_as_instruction || m.review_status === "confirmed" || isPersonsWord(m.provenance_status);
 /** Whether an edit changes what a reader is told: a content or a summary other than the memory's. */
 const editChanges = (m: { content: string; summary: string }, content: string | null, summary: string | null) =>
   (content !== null && content !== m.content) || (summary !== null && summary !== m.summary);
 /** A write-back's claim to a person's word that no approver gave, as the memory keeps it (metadata.claimed) and get_memory answers it. */
-const Claimed = z.object({ status: z.enum(["user_confirmed", "imported"]), requires_review: z.boolean() });
+const Claimed = z.object({ status: z.enum(PERSONS_WORD), requires_review: z.boolean() });
 /** A memory's kept claim, or null: none, or one that is not the shape a write-back keeps (a memory migrated, a row written by hand). */
 const claimedOf = (m: Pick<Row, "metadata">) => {
   const said = Claimed.safeParse(m.metadata?.claimed);
@@ -203,7 +204,7 @@ const claimedOf = (m: Pick<Row, "metadata">) => {
  * key an id (ctx.caller.unattributed): its kind is then unknown, not none, and what only an approver
  * may do is answered unattributed (below), never "not an operator" (132's rule).
  */
-type Actor = { name: string; kind: Trust | null; agentId: string | null; approver: boolean; unattributed: Caller["unattributed"] | null };
+type Actor = { name: string; kind: Trust | null; agentId: string | null; approver: boolean; unattributed: NonNullable<Caller["unattributed"]> | null };
 export async function actorOf(caller: Caller): Promise<Actor> {
   const kind = await caller.kind();
   return { name: caller.name, kind, agentId: caller.agentId ?? null, approver: caller.scope === "write" && kind === "operator", unattributed: caller.unattributed ?? null };
@@ -464,7 +465,7 @@ export default definePlugin({
     }),
     writeback: operation({
       title: "Write back agent memories",
-      description: "Keeps what a task decided, produced, learnt, was constrained by, left open, means to do next, failed at and made (memory_payload): each item one memory, its text captured as a thought (source agent-memory, trust as given, never above your key's) and its provenance, scope and review kept beside it. A memory is confirmed at once, usable as an instruction, only when your key is an approver (a write key of kind operator) and provenance.default_status is user_confirmed or imported with requires_review false; any other waits for review, usable as evidence. Any other key's user_confirmed or imported (an agent's, an unclassified key's, a capture key's) is recorded as generated, waiting for review, and kept beside the memory as a claim. A key that can only capture is answered each memory's memory_id and thought_id alone. Each memory has an idempotency key, its workspace's own, so the same write-back sent again answers the memories it wrote and writes nothing. Each memory is a capture with its model calls, one after another in this request: a write-back cut off by the connection keeps the memories written, and sent again finishes. Refused: no memory in the payload (NO_MEMORIES), more than 50 (TOO_MANY_MEMORIES), user_confirmed or imported from a key the agent registry gave no id, so whose kind is unknown (MEMORY_UNATTRIBUTED, 503, with the core's cause; nothing written), a memory that looks like a private key, an API key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK, which lists why, and writes nothing), and an idempotency key already holding other text (IDEMPOTENCY_KEY_REUSED). While the brain's embedding provider does not answer, a memory is kept all the same, and recall finds it once the brain's vector mender has filled its thought's vector in; so is one whose text the brain's egress policy keeps from a provider that is not local. no_vector names each memory whose capture in this request made no vector, and why: refused (the egress policy, which no retry changes: under OB1_EGRESS_POLICY=deny an OB1_EGRESS_ALLOW term actor:<the access key's name> lets it out, and the brain's vector mender then fills in the memories already kept, so don't send them again; under allow, a matching OB1_EGRESS_DENY term, the key or a marker in the text, keeps it in by design) or provider_down (filled in once the provider answers). It says what this request's capture did: a text already a thought keeps any vector it had, a memory a write-back sent earlier answers from its idempotency key is not in it, and a write-back refused part way names none of the memories it kept.",
+      description: "Keeps what a task decided, produced, learnt, was constrained by, left open, means to do next, failed at and made (memory_payload): each item one memory, its text captured as a thought (source agent-memory, trust as given, never above your key's) and its provenance, scope and review kept beside it. A memory is confirmed at once, usable as an instruction, only when your key is an approver (a write key of kind operator) and provenance.default_status is user_confirmed or imported with requires_review false; any other waits for review, usable as evidence. Any other key's user_confirmed or imported (an agent's, an unclassified key's, a capture key's) is recorded as generated, waiting for review, and kept beside the memory as a claim. A key that can only capture is answered each memory's memory_id and thought_id alone. Each memory has an idempotency key, its workspace's own, so the same write-back sent again answers the memories it wrote and writes nothing. Each memory is a capture with its model calls, one after another in this request: a write-back cut off by the connection keeps the memories written, and sent again finishes. Refused: no memory in the payload (NO_MEMORIES), more than 50 (TOO_MANY_MEMORIES), user_confirmed or imported from a write key the agent registry gave no id, so whose kind is unknown (MEMORY_UNATTRIBUTED, 503, with the core's cause; nothing written; a capture key's is kept as a claim, as any capture key's), a memory that looks like a private key, an API key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK, which lists why, and writes nothing), and an idempotency key already holding other text (IDEMPOTENCY_KEY_REUSED). While the brain's embedding provider does not answer, a memory is kept all the same, and recall finds it once the brain's vector mender has filled its thought's vector in; so is one whose text the brain's egress policy keeps from a provider that is not local. no_vector names each memory whose capture in this request made no vector, and why: refused (the egress policy, which no retry changes: under OB1_EGRESS_POLICY=deny an OB1_EGRESS_ALLOW term actor:<the access key's name> lets it out, and the brain's vector mender then fills in the memories already kept, so don't send them again; under allow, a matching OB1_EGRESS_DENY term, the key or a marker in the text, keeps it in by design) or provider_down (filled in once the provider answers). It says what this request's capture did: a text already a thought keeps any vector it had, a memory a write-back sent earlier answers from its idempotency key is not in it, and a write-back refused part way names none of the memories it kept.",
       scope: "capture",
       annotations: ADDS,
       method: "POST",
@@ -481,7 +482,7 @@ export default definePlugin({
         // an approver's is unknown, and a memory stored lowered would stand under its idempotency key when the write-back is
         // sent again. Refused before anything is written, so the same write-back sent once the registry answers lands. A
         // capture key is no approver whatever its kind, so its word is a claim, kept, as any non-approver's is.
-        if (ctx.caller.scope === "write" && actor.unattributed && PERSONS_WORD.includes(req.provenance.default_status)) return notApprover(actor);
+        if (ctx.caller.scope === "write" && actor.unattributed && isPersonsWord(req.provenance.default_status)) return notApprover(actor);
         const unsafe = rows.flatMap((row) => unsafeReasons(row.content).map((reason) => ({ reason, memory_type: row.memory_type })));
         if (unsafe.length > 0) {
           await ctx.db.tx((sql) => audit(sql, "memory_rejected", { workspace_id: req.workspace_id, project_id: req.project_id, runtime_name: req.runtime.name, task_id: req.task_id, ...actorAt(actor) },
@@ -494,11 +495,11 @@ export default definePlugin({
         // requires_review false confirms its memories at once. Any other caller's (an agent's write key, an unclassified
         // one, a key that can only capture) is recorded as generated, waiting for review, and the claim is kept as a
         // claim: on the memory (metadata.claimed) and on its audit row, as the core records a trust raise it refused.
-        const claimed = PERSONS_WORD.includes(req.provenance.default_status) && !actor.approver
+        const claimed = isPersonsWord(req.provenance.default_status) && !actor.approver
           ? { status: req.provenance.default_status, requires_review: req.provenance.requires_review }
           : null;
         const status = claimed ? "generated" : req.provenance.default_status;
-        const confirmed = actor.approver && PERSONS_WORD.includes(status) && !req.provenance.requires_review;
+        const confirmed = actor.approver && isPersonsWord(status) && !req.provenance.requires_review;
         // A key that can only capture reads no memory: it is answered ids alone (below).
         const reads = ctx.caller.scope === "write";
         const createdBy = createdByOf(status);
@@ -689,7 +690,7 @@ export default definePlugin({
     }),
     get_memory: operation({
       title: "One agent memory",
-      description: "A memory with where it came from (source_refs), the models that made it, the memories a review merged or superseded it with or into, and the person's word its write-back claimed and no approver gave (claimed: the status, user_confirmed or imported, and requires_review as sent; null for none), for its reviewer to weigh. Refused: an id no memory has (NO_SUCH_MEMORY).",
+      description: "A memory with where it came from (source_refs), the models that made it, the memories a review merged or superseded it with or into, and the person's word its write-back claimed though its key was no approver (claimed: the status, user_confirmed or imported, and requires_review as sent; kept after a confirm; null for none), for its reviewer to weigh. Refused: an id no memory has (NO_SUCH_MEMORY).",
       scope: "read",
       annotations: CLOSED,
       method: "GET",
@@ -724,7 +725,7 @@ export default definePlugin({
     }),
     review_memory: operation({
       title: "Review an agent memory",
-      description: "A person's verdict on a memory: confirm (user_confirmed, active again from any lifecycle, usable as an instruction and as evidence), evidence_only (usable as evidence, never as an instruction), restrict_scope (to visibility, personal by default, never wider than the memory's own: personal, channel, project, workspace, organization, narrowest first), mark_stale, reject (used for neither), dispute, edit (content and summary; new content is captured as a thought of its own, which the memory then names, and its old thought is left; new content with no summary, if it differs from the old, takes its own first 140 characters as the summary; from a key that is no approver, an edit that changes a memory standing on a person's word — confirmed, usable as an instruction, or user_confirmed or imported — drops that word: pending, generated, no instruction until an approver confirms the new text), merge or supersede (with related_memory_id, recorded as a relation; neither changes either memory's status). Only an approver confirms: a write key the registry classifies operator (set_agent_kind); any write key may take the other actions. Each review is kept with the memory before and after it, under your key's name and kind; actor_label is kept as your note, never as who reviewed. Refused: confirm from a key that is no approver (REFUSED_NOT_OPERATOR, 403, with the key and the kind the registry gives it; the memory unchanged) or one the agent registry gave no id, so whose kind is unknown (MEMORY_UNATTRIBUTED, 503, with the core's cause, as is such a key's edit that would drop a person's word), an id no memory has (NO_SUCH_MEMORY), an edit with nothing to change (NOTHING_TO_CHANGE), a restriction to a wider visibility (NOT_NARROWER), an edit's text that looks like a key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK), a merge or supersede with no related_memory_id (NO_RELATED_MEMORY), one naming the memory itself (SAME_MEMORY) or no memory (NO_SUCH_MEMORY), and the core refusing the new text's capture (CORE_REFUSED).",
+      description: "A person's verdict on a memory: confirm (user_confirmed, active again from any lifecycle, usable as an instruction and as evidence), evidence_only (usable as evidence, never as an instruction), restrict_scope (to visibility, personal by default, never wider than the memory's own: personal, channel, project, workspace, organization, narrowest first), mark_stale, reject (used for neither), dispute, edit (content and summary; new content is captured as a thought of its own, which the memory then names, and its old thought is left; new content with no summary, if it differs from the old, takes its own first 140 characters as the summary; from a key that is no approver, an edit that changes a memory standing on a person's word — confirmed, usable as an instruction, or user_confirmed or imported — drops that word: no instruction, waiting for a person's word again until an approver confirms the new text, a confirmed or evidence_only verdict back to pending, a person's provenance generated; a rejected, stale or restricted verdict, a lifecycle and a dispute stand), merge or supersede (with related_memory_id, recorded as a relation; neither changes either memory's status). Only an approver confirms: a write key the registry classifies operator (set_agent_kind); any write key may take the other actions. Each review is kept with the memory before and after it, under your key's name and kind; actor_label is kept as your note, never as who reviewed. Refused: confirm from a key that is no approver (REFUSED_NOT_OPERATOR, 403, with the key and the kind the registry gives it; the memory unchanged) or one the agent registry gave no id, so whose kind is unknown (MEMORY_UNATTRIBUTED, 503, with the core's cause, as is such a key's edit that would drop a person's word), an id no memory has (NO_SUCH_MEMORY), an edit with nothing to change (NOTHING_TO_CHANGE), a restriction to a wider visibility (NOT_NARROWER), an edit's text that looks like a key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK), a merge or supersede with no related_memory_id (NO_RELATED_MEMORY), one naming the memory itself (SAME_MEMORY) or no memory (NO_SUCH_MEMORY), and the core refusing the new text's capture (CORE_REFUSED).",
       scope: "write",
       annotations: CHANGES,
       method: "PATCH",
@@ -786,18 +787,22 @@ export default definePlugin({
           const locked = before.row as { content: string; summary: string; can_use_as_instruction: boolean; review_status: string; provenance_status: string };
           const reset = a === "edit" && !actor.approver && onPersonsWord(locked) && editChanges(locked, newContent, newSummary);
           if (reset && actor.unattributed) return notApprover(actor);
-          // A non-approver's edit of a memory on a person's word drops it (SMD-3988): waiting for review again, its
-          // provenance the editor's (generated), never an instruction until an approver confirms the new text.
+          // A non-approver's edit of a memory on a person's word drops it (SMD-3988): never an instruction, waiting for a
+          // person's word again, until an approver confirms the new text. A verdict on the old text that let it be used
+          // (confirmed, evidence_only) goes back to pending; one that holds it back (rejected, stale, restricted) stands,
+          // as does a lifecycle. A person's provenance becomes the editor's (generated); any other (disputed) stands. The
+          // text is an agent's now (created_by, from a person's or an import's), and no person confirmed it (last_confirmed_at).
           await sql`
             UPDATE memories SET
-              review_status = CASE WHEN ${reset} THEN 'pending' ELSE CASE ${a} WHEN 'confirm' THEN 'confirmed' WHEN 'evidence_only' THEN 'evidence_only' WHEN 'reject' THEN 'rejected'
+              review_status = CASE WHEN ${reset} AND review_status IN ('confirmed', 'evidence_only') THEN 'pending' ELSE CASE ${a} WHEN 'confirm' THEN 'confirmed' WHEN 'evidence_only' THEN 'evidence_only' WHEN 'reject' THEN 'rejected'
                                         WHEN 'mark_stale' THEN 'stale' WHEN 'restrict_scope' THEN 'restricted' ELSE review_status END END,
               lifecycle_status = CASE ${a} WHEN 'reject' THEN 'rejected' WHEN 'mark_stale' THEN 'stale' WHEN 'dispute' THEN 'disputed' WHEN 'confirm' THEN 'active' ELSE lifecycle_status END,
-              provenance_status = CASE WHEN ${reset} THEN 'generated' ELSE CASE ${a} WHEN 'confirm' THEN 'user_confirmed' WHEN 'dispute' THEN 'disputed' ELSE provenance_status END END,
+              provenance_status = CASE WHEN ${reset} AND provenance_status IN ('user_confirmed', 'imported') THEN 'generated' ELSE CASE ${a} WHEN 'confirm' THEN 'user_confirmed' WHEN 'dispute' THEN 'disputed' ELSE provenance_status END END,
               can_use_as_instruction = CASE WHEN ${reset} THEN false WHEN ${a} = 'confirm' THEN true WHEN ${a} IN ('evidence_only', 'reject', 'mark_stale', 'dispute') THEN false ELSE can_use_as_instruction END,
               can_use_as_evidence = CASE ${a} WHEN 'evidence_only' THEN true WHEN 'confirm' THEN true WHEN 'reject' THEN false ELSE can_use_as_evidence END,
               requires_user_confirmation = CASE WHEN ${reset} THEN true WHEN ${a} IN ('confirm', 'evidence_only') THEN false ELSE requires_user_confirmation END,
-              last_confirmed_at = CASE ${a} WHEN 'confirm' THEN now() ELSE last_confirmed_at END,
+              last_confirmed_at = CASE WHEN ${reset} THEN NULL ELSE CASE ${a} WHEN 'confirm' THEN now() ELSE last_confirmed_at END END,
+              created_by = CASE WHEN ${reset} AND created_by IN ('user', ${`import`}::text) THEN 'agent' ELSE created_by END,
               visibility = CASE ${a} WHEN 'restrict_scope' THEN ${r.visibility ?? "personal"} ELSE visibility END,
               content = coalesce(${newContent}::text, content),
               thought_id = coalesce(${thoughtId}::uuid, thought_id),

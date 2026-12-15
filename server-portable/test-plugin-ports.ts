@@ -3631,6 +3631,35 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   assert(graded(sameEdit) && graded(approverEdit) && approverEdit?.content === "am_reset by the approver, reworded." && (await droppedAudit(byApprover.memory_id)) === null
     && observedEdit?.review_status === "pending" && observedEdit.provenance.status === "observed" && observedEdit.content === "am_reset observed, reworded." && (await droppedAudit(observed?.memory_id ?? NO_ROW)) === null,
     `an edit that changes nothing a reader is told, and the approver's edit, keep the person's word; a runtime's edit of a memory on none changes no grade (${JSON.stringify([sameEdit?.review_status, approverEdit?.review_status, observedEdit?.review_status, observedEdit?.provenance])})`);
+  // Each way a memory stands on a person's word, and the verdicts since: the runtime's edit drops the person's word
+  // (provenance, instruction, last_confirmed_at, created_by) and sends back to pending only a verdict that let the old
+  // text be used (confirmed, evidence_only); one that holds it back (rejected) stands, and a dispute's provenance too.
+  const writeAs = async (text: string, provenance: Body) => mems(await am("writeback", { ...base, workspace_id: "ws-reset", provenance, memory_payload: { decisions: [text] } }))[0]!;
+  const agentEdits = async (memory_id: string, content: string) => (await am("review_memory", { memory_id, action: "edit", content }, { as: KEYS.writer2 })).body.memory as Body | undefined;
+  const heldPending = await writeAs("am_reset held for review.", { default_status: "user_confirmed", requires_review: true });
+  const importedOne = await writeAs("am_reset imported.", { default_status: "imported", requires_review: false });
+  const evidenced = await writeAs("am_reset evidence only.", { default_status: "user_confirmed", requires_review: false });
+  await am("review_memory", { memory_id: evidenced.memory_id, action: "evidence_only" }, { as: KEYS.writer2 });
+  const rejectedOne = await writeAs("am_reset rejected.", { default_status: "user_confirmed", requires_review: false });
+  await am("review_memory", { memory_id: rejectedOne.memory_id, action: "reject" });
+  const disputedOne = await writeAs("am_reset disputed.", { default_status: "user_confirmed", requires_review: false });
+  await am("review_memory", { memory_id: disputedOne.memory_id, action: "dispute" });
+  const [heldE, importedE, evidencedE, rejectedE, disputedE] = [await agentEdits(heldPending.memory_id, "am_reset held, rewritten."), await agentEdits(importedOne.memory_id, "am_reset imported, rewritten."),
+    await agentEdits(evidenced.memory_id, "am_reset evidence, rewritten."), await agentEdits(rejectedOne.memory_id, "am_reset rejected, rewritten."), await agentEdits(disputedOne.memory_id, "am_reset disputed, rewritten.")];
+  const fields = (m: Body | undefined) => m && [m.review_status, m.lifecycle_status, m.provenance?.status, m.provenance?.created_by, m.use_policy?.can_use_as_instruction, m.use_policy?.requires_user_confirmation, m.freshness?.last_confirmed_at];
+  const want = {
+    held: ["pending", "active", "generated", "agent", false, true, null],
+    imported: ["pending", "active", "generated", "agent", false, true, null],
+    evidenced: ["pending", "active", "generated", "agent", false, true, null],
+    rejected: ["rejected", "rejected", "generated", "agent", false, true, null],
+    disputed: ["pending", "disputed", "disputed", "agent", false, true, null],
+  };
+  const resetGot = { held: fields(heldE), imported: fields(importedE), evidenced: fields(evidencedE), rejected: fields(rejectedE), disputed: fields(disputedE) };
+  assert(importedOne.provenance && (importedOne as Body).provenance.created_by === "import" && JSON.stringify(resetGot) === JSON.stringify(want),
+    `a runtime's edit of a memory on a person's word, by each way it stands so and each verdict since: the word dropped, a verdict that held the text back standing (${JSON.stringify(resetGot)})`);
+  const queued = ids(await am("review_queue", { workspace_id: "ws-reset" }, { as: KEYS.reader }));
+  assert(queued.includes(byContent.memory_id) && queued.includes(importedOne.memory_id) && !queued.includes(rejectedOne.memory_id),
+    `a memory whose person's word an edit dropped is back in the review queue (a rejected one is not) (${JSON.stringify(queued.length)})`);
   const edited = await review(w[0]!.memory_id, { action: "edit", content: "am_ledger keeps the ledger in Postgres, replayed hourly.", summary: "Postgres, hourly" });
   const em = edited.body.memory as Mem | undefined;
   assert(edited.status === 200 && em?.content === "am_ledger keeps the ledger in Postgres, replayed hourly." && em.summary === "Postgres, hourly" && UUID.test(em.thought_id ?? "") && em.thought_id !== w[0]?.thought_id
@@ -3745,17 +3774,12 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
       `a write-back's columns: the first model, the confidence, the summary's 140 characters, confirmed now when confirmed, stale after its days (${JSON.stringify([col.provenance, col.summary.length, col.freshness])})`);
 
     // The trust a runtime declares reaches its thought, lowering the key's (writer is classified operator for this section).
-    const kindBefore = await one<{ kind: string | null } | undefined>(sql`SELECT kind FROM ob1_agents WHERE label = 'writer'`);
-    await sql`SELECT set_agent_kind('writer', 'operator')`;
-    try {
+    {
       await am("writeback", { ...X, trust: "ingested", memory_payload: { decisions: ["xmem_trust declared."] } });
       await am("writeback", { ...X, memory_payload: { decisions: ["xmem_trust undeclared."] } });
       const trustOf = async (text: string) => (await one<{ t: string | null } | undefined>(sql`SELECT metadata->>'trust' AS t FROM thoughts WHERE content = ${text}`))?.t ?? null;
       const [declared, undeclared] = [await trustOf("xmem_trust declared."), await trustOf("xmem_trust undeclared.")];
       assert(declared === "ingested" && undeclared === "operator", `the runtime's trust is each memory's thought's, the key's when it declares none (${declared}, ${undeclared})`);
-    } finally {
-      if (kindBefore?.kind) await sql`SELECT set_agent_kind('writer', ${kindBefore.kind})`;
-      else await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'writer'`;
     }
 
     // The default idempotency key: the workspace, runtime, task, step and the memory's type and text.
