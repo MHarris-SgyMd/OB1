@@ -2548,10 +2548,19 @@ no stream names one, so that it ends when the authorization server answers
 again; `mcp` restarted holds no outage. A grant that ends meanwhile is listed
 all the same: its streams are ended at the first pass that is answered, and
 until then `end_listen_streams` ends them, by their caller's name.
-The two lines and their records are all that tell of this outage:
-the gauge above, `listen`'s `pass` on keyed `/health` and the
-alert read the REST core's question alone; the second question is
-to have its own (SMD-5037). With `auth` stopped for four
+Where the server sends metrics, a gauge of its own says how long
+(SMD-5037): `ob1.mcp.listen_pass.grants_unanswered`, in seconds with no
+label. It is this outage's age, counted from the pass that first had no
+answer, and read while a held stream names a grant. It reads 0 once a pass
+is answered whole, while no held stream names a grant, and from the end of
+the stop's drain. As with the gauge above, it is not one stream's age: a
+stream opened under a grant late in an outage reads the whole of it. A
+server that trades no OAuth token has no such question, and sends no such
+series. `listen`'s `pass` on keyed `/health` says since when, under
+`grants` (below), a stream held or not. The dashboard's panel and the alert
+still read the REST core's question alone: a panel and an alert for this
+one are SMD-5037's second pull request, which also reads the gauge's name
+in the profile's Prometheus. With `auth` stopped for four
 and a half minutes on a scratch stack, the cause read `no answer within 10
 s`, every stream was kept, and the line that ended it read 300 s (measured
 once, SMD-4493).
@@ -2807,7 +2816,14 @@ counts in name order; `open` is their sum. And `pass`, of the asking above:
 `unanswered_since`, when the pass was made that first had a request with no
 answer, set until a pass is answered whole. `answered` is null until a pass
 has been answered, which a server that has held no stream has never had, and
-`unanswered_since` whenever no outage is open.
+`unanswered_since` whenever no outage is open. Where the server trades OAuth
+tokens, `pass` has `grants` too (SMD-5037): the same two, of the pass's
+second question ("The same pass asks a second question", above). There
+`answered` is when the authorization server last answered a request of that
+question, and `unanswered_since` when the pass was made that first had one
+with no answer. A pass with no grant to ask of and no such outage open asks
+nothing, and leaves both as they were. A server that trades none has no
+`grants`.
 It stands through a time with no stream held, the REST core still
 being asked then, of no caller. It rides on the brain's record,
 so where the route answers `ok` there is no count, and the metric is the only
@@ -3255,12 +3271,15 @@ What it holds, from the servers (the workers send nothing, SMD-2910):
   a classic histogram (`_bucket`, `_count`, `_sum`), each label the attribute
   underscored (`ob1_tool`, `gen_ai_request_model`, `error_type`); `job` is the
   service's name, `instance` its `service.instance.id`, new at each start, and
-  a pipeline tier's `deployment_environment_name` its tier. Three more are
+  a pipeline tier's `deployment_environment_name` its tier. Four more are
   single series with no label of their own: `process_uptime_seconds`, which
   every server sends from its start; `ob1_mcp_listen_streams`, which a
   server sends only where it holds listen streams (none does yet;
-  SMD-4458); and `ob1_mcp_listen_pass_unanswered_seconds`, which such a
-  server sends too (SMD-4493), its name measured on a scratch stack. Such a
+  SMD-4458); `ob1_mcp_listen_pass_unanswered_seconds`, which such a
+  server sends too (SMD-4493), its name measured on a scratch stack; and
+  `ob1_mcp_listen_pass_grants_unanswered_seconds`, which such a server
+  sends where it trades OAuth tokens (SMD-5037), its name by the rule the
+  others follow and not yet read on a stack. Such a
   server also sends one more histogram (`ob1.mcp.listen_stream.duration`,
   SMD-4459), the seconds each stream was held, by how it ended. Neither its
   name here nor its label's was measured: by the rule the six above follow,

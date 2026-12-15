@@ -65,13 +65,21 @@ export interface HeldAlone {
   out: TransformStreamDefaultController<Uint8Array>;
 }
 
+/**
+ * What keyed /health says of the pass (listen-pass.ts). `answered` and `unanswered_since` are of its first
+ * question, to the REST core. `grants` is of its second, to the authorization server (SMD-5037): when a request of
+ * that question was last answered, and since when one has had no answer. It is there only where the pass has that
+ * question to ask, which is where this server trades OAuth tokens.
+ */
+export type PassSeen = { answered: string | null; unanswered_since: string | null; grants?: { answered: string | null; unanswered_since: string | null } };
+
 /** What keyed /health says of the listen streams (SMD-4458): `view`. */
 export interface ListenView {
   open: number;
   max: number;
   perCaller: number;
   callers: { name: string; open: number }[];
-  pass: { answered: string | null; unanswered_since: string | null } | null;
+  pass: PassSeen | null;
 }
 
 /** The listen streams of one app: its settings, its record of the streams held, and what ends them. */
@@ -132,7 +140,7 @@ export interface ListenStreams {
    * the pass asks the authorization server, `listed`. Each one given replaces the one given before; a `listed` left
    * out keeps the one before.
    */
-  setPass: (pass: { passed: () => { answered: string | null; unanswered_since: string | null }; listed?: (grant: string) => boolean }) => void;
+  setPass: (pass: { passed: () => PassSeen; listed?: (grant: string) => boolean }) => void;
   /**
    * Ends every open stream with the SDK's closing frame: for the entry's stop, which calls it after its flush, or at
    * its cut. It closes the SDK's handler with them, so no 2026-07-28 request is served after it.
@@ -221,10 +229,10 @@ export interface ListenStreams {
   listed: (grant: string) => boolean;
   /**
    * What keyed /health says of the pass (listen-pass.ts): when the REST core last answered a request of one, and
-   * since when one has had a request with no answer. The pass's, given as it is made (`setPass`); null where no pass
-   * is, as in an app that holds no stream.
+   * since when one has had a request with no answer; and the same of its second question, where it has one. The
+   * pass's, given as it is made (`setPass`); null where no pass is, as in an app that holds no stream.
    */
-  passed: () => { answered: string | null; unanswered_since: string | null } | null;
+  passed: () => PassSeen | null;
 }
 
 /** One stream held open: its caller, what it is ended alone by, and what ends it so. */
@@ -337,7 +345,8 @@ export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: nu
       max,
       perCaller,
       callers: [...listening].map(([name, open]) => ({ name, open })).sort((a, b) => b.open - a.open || (a.name < b.name ? -1 : 1)),
-      // The pass that asks whether each caller still stands (SMD-4493): when a request of one was last answered, and since when one has had none.
+      // The pass that asks whether each caller still stands (SMD-4493): when a request of one was last answered, and
+      // since when one has had none; and, under `grants`, the same of its question to the authorization server (SMD-5037).
       pass: streams.passed(),
     }),
     attach: (app) => {
