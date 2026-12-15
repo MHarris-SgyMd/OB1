@@ -12,16 +12,23 @@
 import { lstatSync } from "node:fs";
 import type { Gql } from "../../db/linear-api.ts";
 import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, readBranchPrs, readClaims, readNeighbours, readOpenPrs, readReworkBoard, type Config, type Fetch } from "./facts.ts";
-import { claimsDir, hasToken, tokenState } from "./claims.ts";
+import { claimsDir, hasToken } from "./claims.ts";
 import { botLogin, prReads } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { branchLookups } from "./precheck.ts";
-import { classify } from "./reconcile.ts";
 import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, type RunRecord } from "./record.ts";
 import { reworkFirstReasons, selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
 import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 
 // ── Published runs, from the runner's records ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Whether a record is a published run: a PR and no outcome, reconcile.ts `classify`'s first answer, which it gives
+ * before it reads the token or anything else. Written here rather than imported: reconcile.ts imports report.ts, which
+ * reads dry-run.ts's START_FLAGS as it loads, so an import of reconcile.ts from here (dry-run.ts imports this file)
+ * makes a cycle that throws at load. reconcile-check.ts holds the two to one answer.
+ */
+export const isPublished = (r: RunRecord): boolean => r.pr !== null && r.outcome === null;
 
 /**
  * A published run as the rework rule reads it, from its record (reconcile.ts `classify` says `published`: a PR and no
@@ -112,7 +119,7 @@ export function readPublished(state: string, runnerDir: string): PublishedRecord
       if (all) return all;
       continue;
     }
-    if (classify(r, r.claimId === null ? "none" : tokenState(dir, r.claimId)) !== "published") continue;
+    if (!isPublished(r)) continue;
     runs.push({ record: r, tokenKept: r.claimId !== null && hasToken(dir, r.claimId) });
   }
   return { runs, held };
