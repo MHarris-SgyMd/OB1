@@ -2845,7 +2845,7 @@ export function normaliseReviewList(r: unknown, what: string): ReviewListResult 
     const { term: termName, value: termValue, ...detail } = term;
     return {
       rank: i.rank === null ? null : num(i.rank), id: i.id, issue: i.issue, piece: text(i.piece), holder: i.holder, holderKind: text(i.holder_kind), label: text(i.label),
-      // 159 builds no place: the store reads it beside the call (reviewList) and puts it here; null until then (SMD-5193 PR 3).
+      // 159 builds no place: the store reads it beside the call (reviewList) and fills it in; null until then (SMD-5193 PR 3).
       worktree: text(i.worktree), branch: text(i.branch), session: text(i.session),
       claimedAt: isoTimestamp(i.claimed_at), expiresAt: isoTimestamp(i.expires_at), waiting,
       level: num(i.level), levelTerm: { term: termName as PriorityTerm["term"], value: num(termValue), detail },
@@ -3798,8 +3798,9 @@ export interface ThoughtStore {
   }): Promise<AgendaResult>;
   /**
    * The review list (migration 159, SMD-4596): the live claims that wait on the maintainer, ranked, then those of
-   * unknown state; the ones in work and parked counted. `riseHours` absent is the database's default, 24. One
-   * statement. A database before 159 throws (42883), and so does any raise of 159's: 22023 for a weight 122
+   * unknown state; the ones in work and parked counted. `riseHours` absent is the database's default, 24. The list
+   * is one statement; each row's place is a second read by claim id (SMD-5193 PR 3), whose failure leaves each
+   * place null. A database before 159 throws (42883), and so does any raise of 159's: 22023 for a weight 122
    * refuses, which the core answers REFUSED_WEIGHTS, and 42501 for a role that may not read the claims (naming the
    * table and the claims group) or what the score reads (naming the priority and items groups).
    */

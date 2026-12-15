@@ -1847,8 +1847,9 @@ export class SqlStore implements ThoughtStore {
     return checked(normaliseAgenda(rows[0]?.a, "agenda"));
   }
 
-  // SMD-4596 PR 3, migration 159: the review list, one statement. Each argument is given by name, so the rise age the
-  // call leaves out is the function's own default and not a second copy of it here. The weights ride as JSON text.
+  // SMD-4596 PR 3, migration 159: the review list, one statement, then its rows' place (below). Each argument is
+  // given by name, so the rise age the call leaves out is the function's own default and not a second copy of it here.
+  // The weights ride as JSON text.
   async reviewList(opts: { limit: number; riseHours?: number; weights?: Partial<PriorityWeights>; now?: string }): Promise<ReviewListResult> {
     const rows = await this.sql`
       SELECT review_list(p_limit => ${opts.limit}::int,
@@ -1858,9 +1859,9 @@ export class SqlStore implements ThoughtStore {
     if (!list.items.length) return list;
     // Each row's place (migration 167, SMD-5193 PR 3): 159 builds its rows by name and carries none, so it is read here,
     // by the rows' claim ids, as list_claims reads it: through the claim's row as jsonb, built once a claim (review
-    // pass 2), so a brain before 167 reads null, not a missing column. After review_list, whose own check says which
-    // claims table a role may not read. The place is detail beside the list: a read of it that fails leaves each place
-    // null and the list stands, as a brain before 167 reads (review pass 1: the failure failed the list).
+    // pass 2), so a brain before 167 reads null, not a missing column. It runs after review_list, whose own check says
+    // which claims table a role may not read. The place is detail beside the list: a read of it that fails leaves each
+    // place null and the list stands, as on a brain before 167 (review pass 1: a failure failed the whole list).
     let places: { id: string; worktree: string | null; branch: string | null; session: string | null }[];
     try {
       places = await this.sql`

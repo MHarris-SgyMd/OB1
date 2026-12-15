@@ -3996,7 +3996,8 @@ const claimPlaceWords = (c: { worktree?: string | null; branch?: string | null }
  * keys' words, quoted.
  */
 const neighbourClaimWords = (c: NeighbourClaim): string => {
-  // A piece names a PR of a ticket ("PR 2b-1"): 40 characters keep every one seen, and a board line short.
+  // A piece names a PR of a ticket ("PR 2b-1"): 40 characters keep every one seen, and a board line short. The
+  // claim's place follows it (claimPlaceWords).
   const piece = `${c.piece ? ` (piece ${quoted(c.piece, 40)})` : ""}${claimPlaceWords(c)}`;
   // Where the state comes from, as the claimed label says it (review pass 1: a week's lease, every open PR's, read as
   // waiting with no stamp behind it).
@@ -4181,7 +4182,10 @@ function reviewNotes(i: ReviewItem, places: ReadonlyMap<string, number>): string
     i.queued > 0 ? `${i.queued} queued behind it` : null,
   ].filter((n): n is string => n !== null);
 }
-/** One ranked row: its place, the work and its holder, the level in the agenda's words, its state and wait, and why it stands there. */
+/**
+ * One ranked row: its place in the order, the work and its holder, where the holder works (claimPlaceWords), the level
+ * in the agenda's words, its state and wait, and why it stands there.
+ */
 function reviewLine(i: ReviewItem, places: ReadonlyMap<string, number>): string {
   const waited = i.waiting.source === "stamp" && i.waitedSeconds !== null ? `; it has waited ${waitedWords(i.waitedSeconds)}` : "; how long it has waited is not known";
   const notes = reviewNotes(i, places);

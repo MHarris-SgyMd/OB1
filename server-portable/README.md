@@ -1719,7 +1719,7 @@ and MCP alike:
   or blocks links at each of the two hops. It answers `neighbours`, the nearest
   first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first,
   each with its place, `worktree`, `branch` and `session`, as `list_claims` gives
-  them; SMD-5193 PR 3: the agenda's note leaves the place out),
+  them, since SMD-5193 PR 3; the agenda's note leaves the place out),
   `waitingRead` and `waitingUnread` as `list_claims` says them, and `known`, whether
   the brain holds the ticket's own Linear row (053's source identity; SMD-5137 PR 2):
   false, the brain holds no row of its own for it (for example, not taken in, no

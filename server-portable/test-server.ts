@@ -11984,7 +11984,7 @@ console.log("\n[37e] A claim's place in claimed_neighbours and the review list (
       && listWords.includes('1. SMD-9001, held by "claude-code" in worktree "calm-fox" on branch "me/smd-9001-x" — ') && listWords.includes('2. SMD-9002, held by "claude-code" — ')
       && listWords.includes('- SMD-9003, held by "claude-code" in worktree "old-tree", claimed ') && !listWords.includes("s-1"),
     `159's rows read with no place until the store adds it; a ranked row and an unranked one say a recorded worktree and branch, quoted, and a row with none says nothing of one (${listWords.split("\n")[1]})`);
-  // Review pass 1: a place at 167's bounds is quoted whole, so a name copied from the line is the name.
+  // Review pass 1: a place at 167's bounds is quoted whole, never cut.
   const longPlace = { ...list, items: [{ ...list.items[0], worktree: "w".repeat(200), branch: "b".repeat(255) }], weights: null };
   const longWords = text(say.renderReviewList({ ok: true, value: longPlace } as never));
   assert(longWords.includes(`in worktree "${"w".repeat(200)}" on branch "${"b".repeat(255)}" — `) && !longWords.includes("…\""),
