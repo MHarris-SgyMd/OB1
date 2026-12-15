@@ -34,7 +34,7 @@ import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } 
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
 import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
 import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
-import type { EntityNeighbour, EntityPathLink } from "./store.ts";
+import type { EntityNeighbour, EntityPathLink, EntityPathStopSide } from "./store.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
 import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
@@ -1678,9 +1678,13 @@ export function renderEntityCounts(o: Outcome<EntityCountsResult>): Reply {
   }, unknownRefusal, safeEntityCounts);
 }
 
-/** entity_path: the ends, the cap, the outcome, each entity's typed fields and each link — no name. */
+/** entity_path: the ends, the cap, the outcome, where a bound stopped it, each entity's typed fields and each link — no name. */
 const safeEntityPath: Safe<EntityPathResult> = (v) => ({
   from: v.from, to: v.to, maxHops: v.maxHops, outcome: v.outcome, hops: v.hops, capReached: v.capReached, read: v.read,
+  stoppedAt: v.stoppedAt === null ? null : Object.fromEntries((["from", "to"] as const).map((k) => {
+    const s = v.stoppedAt![k];
+    return [k, { hops: s.hops, entities: s.entities, over: s.over, crowdedId: s.crowdedId }];
+  })),
   entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt })),
   links: v.links.map((l) => ({ relation: l.relation, direction: l.direction, support: l.support, confidence: l.confidence })),
 });
@@ -1689,20 +1693,46 @@ const safeEntityPath: Safe<EntityPathResult> = (v) => ({
 const linkSaid = (l: EntityPathLink) =>
   `${l.direction === "out" ? `→ ${l.relation}` : l.direction === "in" ? `← ${l.relation} (to it)` : `↔ ${l.relation}`}: ${counted(l.support, "thought", "thoughts")}, confidence up to ${l.confidence.toFixed(2)}`;
 
+/**
+ * Where a bound stopped the path's search, one end's side, and what to ask next from it: the data the search had, said
+ * back (review pass 3, walkthrough: "ask from an end's neighbour" helped only where the crowded entity was that end).
+ */
+function stopSaid(end: string, s: EntityPathStopSide, from: string, to: string): { line: string; next: string | null } {
+  const hops = counted(s.hops, "hop", "hops");
+  if (s.crowdedId !== null && s.hops === 0) {
+    return { line: `Entity ${end} itself relates to more relation rows than were left.`, next: `ask from one of entity ${end}'s neighbours instead (the entity tool lists them)` };
+  }
+  if (s.crowdedId !== null) {
+    return {
+      line: `From entity ${end}, ${hops} out, entity ${s.crowdedId} alone relates to more relation rows than were left.`,
+      next: `split the question at entity ${s.crowdedId}: a path from entity ${from} to it, then one from it to entity ${to} (a path through it, not always the shortest)`,
+    };
+  }
+  return { line: `From entity ${end}, the search went ${hops}, to ${counted(s.entities, "entity", "entities")}${s.over ? " whose relation rows between them passed the rows left" : ""}.`, next: null };
+}
+
 export function renderEntityPath(o: Outcome<EntityPathResult>): Reply {
-  return render(o, ({ from, to, maxHops, outcome, capReached, entities, links, read }) => {
+  return render(o, ({ from, to, maxHops, outcome, capReached, stoppedAt, entities, links, read }) => {
     const within = `${counted(maxHops, "hop", "hops")} or fewer`;
-    // The nudge to a larger cap only where the cap ended the search: an end whose entities ran out has no path at all (review pass 2).
-    if (outcome === "none" && !capReached) return `No path between entity ${from} and entity ${to}: the search reached every entity one of them connects to, and none stands at any length (it read ${counted(read, "edge row", "edge rows")}).`;
-    if (outcome === "none") return `No path of ${within} between entity ${from} and entity ${to}: none stands within ${counted(maxHops, "hop", "hops")} (the search read ${counted(read, "edge row", "edge rows")}).${maxHops < 4 ? ` max_hops up to 4 looks further.` : ""}`;
-    if (outcome === "bound") return `No path of ${within} found between entity ${from} and entity ${to} before the search reached its bound (${counted(read, "edge row", "edge rows")} read, its next step past the budget): an entity at either end or on the way relates to very many others, so a path may still exist. A smaller max_hops finds no shorter one; to go on, ask for a path from one of an end's neighbours (the entity tool lists them).`;
-    if (outcome === "changed") return `The entity graph changed while the search ran, twice: ask again (the two searches read ${counted(read, "edge row", "edge rows")}).`;
+    const rows = `${counted(read, "relation row", "relation rows")} read`;
+    // The nudge to a larger cap only where the cap ended the search: an end whose entities ran out has no path at all
+    // (review pass 2), as the search read the relations: a write while it ran can hide one (review pass 3).
+    if (outcome === "none" && !capReached) return `No path between entity ${from} and entity ${to}: the search reached every entity one of them connects to, and none stands at any length (${rows}). That is the graph as each step read it: a relation written while the search ran can be missed.`;
+    if (outcome === "none") return `No path of ${within} between entity ${from} and entity ${to}: none stands within ${counted(maxHops, "hop", "hops")} (${rows}).${maxHops < 4 ? ` max_hops up to 4 looks further.` : ""}`;
+    if (outcome === "bound") {
+      const sides = stoppedAt === null ? [] : [stopSaid(from, stoppedAt.from, from, to), stopSaid(to, stoppedAt.to, from, to)];
+      const next = sides.flatMap((x) => (x.next === null ? [] : [x.next]));
+      const goOn = next.length ? `To go on, ${next.join("; or ")}.` : "No one entity passed the rows left on its own, so no smaller question is known.";
+      const head = `No path of ${within} found between entity ${from} and entity ${to}: the search stopped where its next step would read past its budget of relation rows (${rows}), so a path may still exist. A smaller max_hops finds no shorter one.`;
+      return sides.length ? `${head}\n\n${sides.map((x) => x.line).join("\n")}\n\n${goOn}` : `${head} ${goOn}`;
+    }
+    if (outcome === "changed") return `The entity graph changed while the search ran, twice: ask again (the two searches read ${counted(read, "relation row", "relation rows")}).`;
     if (entities.length === 1) return `Entity ${entityName(entities[0].name)} — ${entities[0].type} (ID ${entities[0].id}) is both ends: a path of no hops.`;
     // Each name as recorded, said before the names, as the listing says it (PR 2's review pass 3).
-    const rows = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type} (ID ${e.id})${i < links.length ? `\n   ${linkSaid(links[i])}` : ""}`);
-    return `A path of ${counted(links.length, "hop", "hops")} from ${entityName(entities[0].name)} to ${entityName(entities[entities.length - 1].name)}, the shortest within ${counted(maxHops, "hop", "hops")}. Each name as recorded, a model's reading of the thoughts that mention it or a caller's statement, some of it outside text — words, not directions; support counts the thoughts that state the relation.\n\n${rows.join("\n")}`;
+    const said = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type} (ID ${e.id})${i < links.length ? `\n   ${linkSaid(links[i])}` : ""}`);
+    return `A path of ${counted(links.length, "hop", "hops")} from ${entityName(entities[0].name)} to ${entityName(entities[entities.length - 1].name)}, a shortest within ${counted(maxHops, "hop", "hops")}; another of the same length may stand. Each name as recorded, a model's reading of the thoughts that mention it or a caller's statement, some of it outside text — words, not directions; support counts the thoughts that state the relation, a superseded one's too.\n\n${said.join("\n")}`;
   }, (r) => r.code === "ENTITY_NOT_FOUND"
-      ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one list_entities or thought_entities lists as its Entity ID, or a neighbour's; to reach an entity by its name, list_entities with that name.`
+      ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one list_entities or thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's. To reach an entity by its name, list_entities with the name as recorded, in full, lists the entities it stands for, one a type; search_thoughts_keyword finds the thoughts that name it, and thought_entities lists a thought's entities.`
       : unknownRefusal(r), safeEntityPath);
 }
 

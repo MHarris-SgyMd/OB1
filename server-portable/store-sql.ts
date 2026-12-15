@@ -36,7 +36,7 @@ import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { visibleIn } from "./one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type EntityPath, type EntityPathLink, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type EntityPath, type EntityPathLink, type EntityPathStop, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -2876,15 +2876,15 @@ export class SqlStore implements ThoughtStore {
     const known = new Map<string, EntityRecord>((await this.sql`SELECT id, entity_type, name, first_seen_at, last_seen_at FROM ob1_entities WHERE id = ANY(${this.sql.array(ends, "TEXT")}::uuid[])`)
       .map((r: Record<string, unknown>) => [String(r.id), normaliseEntityRecord(r)] as const));
     const missing = [from, to].filter((x, i) => { const id = [a, b][i]; return id === undefined || !known.has(id); });
-    if (missing.length || a === undefined || b === undefined) return { outcome: "none", entities: [], links: [], read: 0, missing, capReached: null };
-    if (a === b) return { outcome: "found", entities: [known.get(a)!], links: [], read: 0, missing: [], capReached: null };
+    if (missing.length || a === undefined || b === undefined) return { outcome: "none", entities: [], links: [], read: 0, missing, capReached: null, stoppedAt: null };
+    if (a === b) return { outcome: "found", entities: [known.get(a)!], links: [], read: 0, missing: [], capReached: null, stoppedAt: null };
     // Twice at most: a hop gone by the time its links are read (a re-extraction meanwhile) searches again once. `read`
     // counts both attempts' rows (review pass 2: changed answered 0).
     let read = 0;
     for (let attempt = 0; attempt < 2; attempt++) {
       const found = await this.pathSearch(a, b, maxHops);
       read += found.read;
-      if (found.nodes === null) return { outcome: found.outcome, entities: [], links: [], read, missing: [], capReached: found.capReached };
+      if (found.nodes === null) return { outcome: found.outcome, entities: [], links: [], read, missing: [], capReached: found.capReached, stoppedAt: found.stoppedAt };
       if (ENTITY_PATH.beforeLinks) await ENTITY_PATH.beforeLinks(found.nodes);
       const links = await this.pathLinks(found.nodes, found.expanded);
       if (links.every((l) => l !== null)) {
@@ -2892,11 +2892,11 @@ export class SqlStore implements ThoughtStore {
           .map((r: Record<string, unknown>) => [String(r.id), normaliseEntityRecord(r)] as const));
         // An entity of the path gone meanwhile (a merge) is a hop that changed, as a withdrawn relation is.
         if (found.nodes.every((n) => names.has(n))) {
-          return { outcome: "found", entities: found.nodes.map((n) => names.get(n)!), links: links as EntityPathLink[], read, missing: [], capReached: null };
+          return { outcome: "found", entities: found.nodes.map((n) => names.get(n)!), links: links as EntityPathLink[], read, missing: [], capReached: null, stoppedAt: null };
         }
       }
     }
-    return { outcome: "changed", entities: [], links: [], read, missing: [], capReached: null };
+    return { outcome: "changed", entities: [], links: [], read, missing: [], capReached: null, stoppedAt: null };
   }
 
   /**
@@ -2907,7 +2907,7 @@ export class SqlStore implements ThoughtStore {
    * left to expand (no path at any length), or as its next step would read past the budget. `read` counts the rows of
    * the frontiers it expanded.
    */
-  private async pathSearch(a: string, b: string, maxHops: number): Promise<{ nodes: string[] | null; expanded: string[]; outcome: "none" | "bound"; read: number; capReached: boolean | null }> {
+  private async pathSearch(a: string, b: string, maxHops: number): Promise<{ nodes: string[] | null; expanded: string[]; outcome: "none" | "bound"; read: number; capReached: boolean | null; stoppedAt: EntityPathStop | null }> {
     const parents = [new Map<string, string | null>([[a, null]]), new Map<string, string | null>([[b, null]])];
     const fronts = [[a], [b]], depth = [0, 0];
     let read = 0;
@@ -2922,10 +2922,16 @@ export class SqlStore implements ThoughtStore {
     // Each side's count is kept until that side expands: the other's frontier is the same, and a count already past
     // the rows left is past them still (review pass 1: both were counted every step).
     const costs: (number | null)[] = [null, null];
+    // Where a bound stopped it, each end's side: its hops, its next step's entities, whether their rows passed the rows
+    // left, and the one entity whose rows alone did (review pass 3, walkthrough: the reply named no entity to go on from).
+    const stop = (over: boolean[]): EntityPathStop => {
+      const at = (k: number) => ({ hops: depth[k], entities: fronts[k].length, over: over[k], crowdedId: fronts[k].length === 1 && over[k] ? fronts[k][0] : null });
+      return { from: at(0), to: at(1) };
+    };
     while (depth[0] + depth[1] < maxHops && fronts[0].length && fronts[1].length) {
       const left = ENTITY_PATH.budget - read;
       for (const k of [0, 1]) if (costs[k] === null) costs[k] = await rows(fronts[k], left);
-      if (Math.min(costs[0]!, costs[1]!) > left) return { nodes: null, expanded: [], outcome: "bound", read, capReached: null };
+      if (Math.min(costs[0]!, costs[1]!) > left) return { nodes: null, expanded: [], outcome: "bound", read, capReached: null, stoppedAt: stop([true, true]) };
       const side = costs[0]! <= costs[1]! ? 0 : 1;
       if (ENTITY_PATH.beforeExpand) await ENTITY_PATH.beforeExpand(fronts[side]);
       // Its neighbours either way round, a row an edge, read no further than the rows left and one past them: a write
@@ -2938,7 +2944,7 @@ export class SqlStore implements ThoughtStore {
           SELECT g.to_entity_id::text, g.from_entity_id::text FROM ob1_entity_edges g WHERE g.to_entity_id = ANY(${this.sql.array(fronts[side], "TEXT")}::uuid[])
           LIMIT ${left + 1}::int) x
          ORDER BY x.other, x.via`;
-      if (next.length > left) return { nodes: null, expanded: [], outcome: "bound", read, capReached: null };
+      if (next.length > left) return { nodes: null, expanded: [], outcome: "bound", read, capReached: null, stoppedAt: stop([side === 0 || costs[0]! > left, side === 1 || costs[1]! > left]) };
       read += next.length;
       costs[side] = null;
       depth[side]++;
@@ -2952,7 +2958,7 @@ export class SqlStore implements ThoughtStore {
           // search read within its budget: the links are read from that end.
           const towardA = walk(0, r.other).reverse(), towardB = walk(1, r.other);
           const nodes = [...towardA, ...towardB.slice(1)], meet = towardA.length - 1;
-          return { nodes, expanded: nodes.slice(0, -1).map((n, i) => (i < meet ? n : nodes[i + 1])), outcome: "none", read, capReached: null };
+          return { nodes, expanded: nodes.slice(0, -1).map((n, i) => (i < meet ? n : nodes[i + 1])), outcome: "none", read, capReached: null, stoppedAt: null };
         }
         frontier.push(r.other);
       }
@@ -2960,7 +2966,7 @@ export class SqlStore implements ThoughtStore {
     }
     // Both sides with entities still to expand: the hop cap ended it. A side with none: every entity its end reaches
     // was searched, so no path stands at any length (review pass 2: a nudge to a larger cap followed either).
-    return { nodes: null, expanded: [], outcome: "none", read, capReached: fronts[0].length > 0 && fronts[1].length > 0 };
+    return { nodes: null, expanded: [], outcome: "none", read, capReached: fronts[0].length > 0 && fronts[1].length > 0, stoppedAt: null };
   }
 
   /**

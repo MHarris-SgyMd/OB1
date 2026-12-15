@@ -1609,8 +1609,11 @@ the same, slower.
   order, and a link a hop: the relation the most thoughts state between the two, its
   direction from the hop's first entity, its support and highest confidence), `none` (no
   path within the cap; `capReached` false when an end's entities ran out, so none at any
-  length), `bound` (the next step would read past the budget, a write since its count
-  included: a path may still exist) or
+  length, as each step read the relations: one written while the search ran can be
+  missed), `bound` (the next step would read past the budget, a write since its count
+  included: a path may still exist; `stoppedAt` gives each end's hops and next step, and
+  the one entity whose rows alone passed the rows left, an end to ask from a neighbour of
+  or an entity on the way to split the question at) or
   `changed` (a hop withdrawn between the search and the read of its links, twice; once,
   it searches again). By id alone: an id no entity has is `ENTITY_NOT_FOUND` (404). Cost
   (`changes/smd-2993-pr-3.md`): milliseconds at stable's size; at a million thoughts
