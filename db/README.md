@@ -5337,7 +5337,8 @@ tier gives each pair's verdict, not the judge:
         the quote once that link's target is taken off. A start inside a
         code span that runs past it is read the same way, its closing
         backtick taken off, and a start inside both, a code span in a
-        link's text, with both taken off.
+        link's text, with both taken off (the maintainer's, confirmed
+        2026-12-15).
       - Then an image's run takes its `!` with its bracket, and emphasis
         marks the fold dropped are taken in at either edge, three deep from
         the run's edges, an escaped one (`\*`) not; a run that ends on a
