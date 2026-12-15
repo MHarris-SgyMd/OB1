@@ -136,6 +136,20 @@ export type RunRecord = {
    * stopped a publish.
    */
   stop?: { step: string; final: boolean; acted: boolean; pushed: boolean; unsent?: boolean; lost?: true; workflow?: true };
+  /**
+   * What became of the run's commits once `main` as GitHub had it after the gate held other workflow files than the gated
+   * commit (SMD-5306, run.ts `ontoMain`). `onto` is that `main`, and `from` the commit the gate passed on the run's base.
+   * The outcome is one of four:
+   *   - `rebased`: the commits were put on `onto` and gated again, so `head` is the new commit, and the record's `head`
+   *     and `gate` are its;
+   *   - `conflict`: a commit conflicted, `at` naming it;
+   *   - `gate-failed`: the new commit (`head`) failed the gate, `failed` naming the checks;
+   *   - `failed`: git failed.
+   * In the last three the branch stays at `from`, whose push GitHub refuses. A record without the field had no such
+   * difference, or its run never read `main` (a run not asked to publish, or a `main` that couldn't be read, which a
+   * note says).
+   */
+  rebase?: { onto: string; from: string; outcome: "rebased" | "conflict" | "gate-failed" | "failed"; head?: string; at?: string; failed?: string[] };
   /** The worker session's process group, for the signal handling and reconcile (step 0). Nothing writes it yet: step 0's reconcile finds a dead run's processes by its run directory instead (reconcile.ts `strayProcesses`). */
   pgid: number | null;
   /**

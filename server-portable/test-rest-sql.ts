@@ -5673,7 +5673,7 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
   }
 }
 
-console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a thought's entities — GET /v1/thoughts/{id}/entities and MCP thought_entities, one reply — the most confident first, paged, a superseded thought's labelled; an entity by name (any case), by a name a reviewer merged in, and by id — GET /v1/entity and MCP entity, one reply — its thoughts newest first, the undated first, a superseded one labelled and listed, each mention's role, confidence and pass, filtered by role and by extraction key; its neighbours by relation, direction and support, from either end; a name under two types refused 400 ENTITY_AMBIGUOUS naming them, and read with a type; a walk of its thoughts by cursor reads each once while a mention of it is captured; each cursor refused under other filters; arguments that do not go together refused 400, no entity 404; a read key reads both, a capture key is refused");
+console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a thought's entities — GET /v1/thoughts/{id}/entities and MCP thought_entities, one reply — the most confident first, paged, a superseded thought's labelled; an entity by its id (PR 1b: GET /v1/entities/{id}, a name being the listing's) and MCP entity, one reply — its thoughts newest first, the undated first, a superseded one labelled and listed, each mention's role, confidence and pass, filtered by role and by extraction key; its neighbours by relation, direction and support, from either end; the store's name resolution, as the writer resolves names (any case, a merged name, both types of a name under two); a walk of its thoughts by cursor reads each once while a mention of it is captured; each cursor refused under other filters; the old route gone and a name refused by the schema, no entity 404; a read key reads both, a capture key is refused");
 {
   const own = async (content: string) => String((await rest("POST", "/v1/thoughts", { content })).body.id);
   const at = (id: string, ts: string) => sql`UPDATE thoughts SET created_at = ${ts}::timestamptz WHERE id = ${id}::uuid`;
@@ -5685,6 +5685,11 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
   type ENeighbour = { id: string; type: string; name?: string; relation: string; direction: string; support: number; confidence: number };
   type EPage = { entity: { id: string; type: string; name?: string; aliases?: string[] }; role: string | null; extractionKey: string | null; total: number; thoughts: EThought[]; cursor: string | null; neighbours: ENeighbour[]; neighboursTotal: number | null };
   const q = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
+  // An entity's read, by its id in the path (PR 1b).
+  const ent = (id: string, o: Record<string, string | number> = {}) => `/v1/entities/${encodeURIComponent(id)}${Object.keys(o).length ? `?${q(o)}` : ""}`;
+  // The store's name resolution, which PR 2's listing will serve: read directly until then.
+  const { SqlStore: NameStore } = await import("./store-sql.ts");
+  const names = new NameStore(URL_, { max: 1 });
   try {
     const tA = await own("[36] graph: Ada Lovelace worked on the Analytical Engine; Mercury came up");
     const tB = await own("[36] graph: Ada Lovelace wrote the notes on the Analytical Engine");
@@ -5760,9 +5765,8 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
         && noThought.status === 404 && noThought.body.code === "NOT_FOUND" && notUuid.status === 404,
       `a thought's entities paged two at a time, the cursor's page the rest; a cursor under another thought refused (filters), another tool's or none (shape); no thought 404 (${JSON.stringify([otherThought.status, otherThought.body.reason, badCursor.body.reason, entityCursorHere.body.reason, noThought.status, notUuid.status])})`);
 
-    // An entity by name, in another case, through both doors: one reply.
-    const byName = `/v1/entity?${q({ name: "\"ada-LOVELACE.\"" })}`;
-    const [en, enMcp] = await Promise.all([rest("GET", byName), mcp("entity", { name: "\"ada-LOVELACE.\"" })]);
+    // An entity by its id, through both doors: one reply.
+    const [en, enMcp] = await Promise.all([rest("GET", ent(ids.ada)), mcp("entity", { id: ids.ada })]);
     const ep = en.body as unknown as EPage;
     const enR = rendered((v) => say.renderEntity(ok(v)), en.body);
     const near = new Map(ep.neighbours?.map((n) => [`${n.relation} ${n.direction} ${n.id}`, n]) ?? []);
@@ -5778,20 +5782,19 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
         && enMcp.text.startsWith(`Entity "Ada Lovelace" — person (ID ${ids.ada}), first seen `) && enMcp.text.includes("5 thoughts mention it, newest first:")
         && enMcp.text.includes(`→ works_on "Analytical Engine" (project, ID ${ids.engine}): 3 thoughts, confidence up to 0.90`)
         && enMcp.text.includes(`↔ co_occurs_with "Mercury" (person, ID ${ids.mercury_person}): 1 thought`) && enMcp.text.includes(`⚠ superseded by ID ${tC}`),
-      `an entity by name as a caller may write it (quoted, a hyphen, another case, a full stop) through both doors, one reply: its thoughts newest first (the undated first), the superseded one listed and labelled, each mention's role, confidence and pass; its neighbours, works_on out with the support of three thoughts first; names and titles in the text alone (${en.status} ${JSON.stringify(ep.thoughts?.map((t) => t.id === tD ? "D" : t.id === tC ? "C" : t.id === tB ? "B" : t.id === tA ? "A" : t.id === tE ? "E" : "?"))} ${JSON.stringify(ep.neighbours?.map((n) => [n.relation, n.direction, n.support]))} | first difference: ${firstDiff(enR.structuredContent, enMcp.sc)} | ${enMcp.text.slice(0, 200).replace(/\n/g, " | ")})`);
+      `an entity by its id through both doors, one reply: its thoughts newest first (the undated first), the superseded one listed and labelled, each mention's role, confidence and pass; its neighbours, works_on out with the support of three thoughts first; names and titles in the text alone (${en.status} ${JSON.stringify(ep.thoughts?.map((t) => t.id === tD ? "D" : t.id === tC ? "C" : t.id === tB ? "B" : t.id === tA ? "A" : t.id === tE ? "E" : "?"))} ${JSON.stringify(ep.neighbours?.map((n) => [n.relation, n.direction, n.support]))} | first difference: ${firstDiff(enR.structuredContent, enMcp.sc)} | ${enMcp.text.slice(0, 200).replace(/\n/g, " | ")})`);
 
     // One neighbour asked of three: the most supported.
-    const oneNear = (await rest("GET", `/v1/entity?${q({ id: ids.ada, limit: 1, neighbours: 1 })}`)).body as unknown as EPage;
+    const oneNear = (await rest("GET", ent(ids.ada, { limit: 1, neighbours: 1 }))).body as unknown as EPage;
     assert(oneNear.neighboursTotal === 3 && same(oneNear.neighbours.map((n) => [n.id, n.support]), [[ids.engine, 3]]),
       `one neighbour asked of three is the most supported, the count still three (${JSON.stringify(oneNear.neighbours?.map((n) => [n.relation, n.support]))} ${oneNear.neighboursTotal})`);
 
-    // The same entity by id, and by a merged name; its neighbour's side.
-    const [byId, merged, fromEngine] = await Promise.all([
-      rest("GET", `/v1/entity?${q({ id: ids.ada.toUpperCase() })}`), rest("GET", `/v1/entity?${q({ name: "the enchantress of numbers" })}`), rest("GET", `/v1/entity?${q({ id: ids.engine })}`)]);
+    // The same entity by its id in capitals; its neighbour's side.
+    const [byId, fromEngine] = await Promise.all([rest("GET", ent(ids.ada.toUpperCase())), rest("GET", ent(ids.engine))]);
     const fe = fromEngine.body as unknown as EPage;
-    assert(byId.status === 200 && same(byId.body, en.body) && merged.status === 200 && same(merged.body, en.body)
+    assert(byId.status === 200 && same(byId.body, en.body)
         && fe.entity.type === "project" && fe.neighboursTotal === 1 && fe.neighbours[0].id === ids.ada && fe.neighbours[0].direction === "in" && fe.neighbours[0].support === 3,
-      `the same entity by id (in capitals) and by a name merged into it, the same reply; from the project's side the relation runs in (${byId.status} ${merged.status} ${JSON.stringify(fe.neighbours)})`);
+      `the same entity by its id in capitals, the same reply; from the project's side the relation runs in (${byId.status} ${JSON.stringify(fe.neighbours)})`);
 
     // A name standing as one entity's own and merged into another of its type (a raw write's residue, or a merge whose
     // loser came back): read as the writer resolves it, the entity it was merged into — where a mention of it lands.
@@ -5801,57 +5804,61 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
     const tG = await own("[36] graph: a note naming Grace Hopper, written by the extraction");
     await record(tG, [{ name: "Grace Hopper", type: "person", confidence: 0.8 }]);
     const [written] = await sql`SELECT m.entity_id::text AS id, e.normalized_name AS n FROM thought_entities m JOIN ob1_entities e ON e.id = m.entity_id WHERE m.thought_id = ${tG}::uuid`;
-    const grace = (await rest("GET", `/v1/entity?${q({ name: "Grace Hopper", neighbours: 0 })}`)).body as unknown as EPage;
-    assert(written?.n === "amazing grace" && grace.entity?.id === written.id && same(grace.thoughts?.map((t) => t.id), [tG]),
-      `a name standing as one entity's own and merged into another reads as the writer resolves it: the entity it was merged into, where the mention of it was written (${JSON.stringify(written)} ${grace.entity?.name})`);
+    const [graceFound] = await names.findEntities({ name: "Grace Hopper" });
+    const grace = (await rest("GET", ent(graceFound?.id ?? "", { neighbours: 0 }))).body as unknown as EPage;
+    assert(written?.n === "amazing grace" && graceFound?.id === written.id && same(grace.thoughts?.map((t) => t.id), [tG]),
+      `a name standing as one entity's own and merged into another resolves as the writer resolves it: the entity it was merged into, where the mention of it was written, and its read by id lists it (${JSON.stringify(written)} ${graceFound?.name})`);
 
     // Filtered by role and by pass; none asked for no neighbours.
     const [authors, stated36, extracted, noNear, noNearMcp] = await Promise.all([
-      rest("GET", `/v1/entity?${q({ id: ids.ada, role: "author" })}`), rest("GET", `/v1/entity?${q({ id: ids.ada, extraction_key: "source:api:test36" })}`),
-      rest("GET", `/v1/entity?${q({ id: ids.ada, extraction_key: "extract:test36@p1" })}`), rest("GET", `/v1/entity?${q({ id: ids.ada, neighbours: 0 })}`), mcp("entity", { id: ids.ada, neighbours: 0, role: "author" })]);
+      rest("GET", ent(ids.ada, { role: "author" })), rest("GET", ent(ids.ada, { extraction_key: "source:api:test36" })),
+      rest("GET", ent(ids.ada, { extraction_key: "extract:test36@p1" })), rest("GET", ent(ids.ada, { neighbours: 0 })), mcp("entity", { id: ids.ada, neighbours: 0, role: "author" })]);
     const au = authors.body as unknown as EPage, st = stated36.body as unknown as EPage, ex = extracted.body as unknown as EPage, nn = noNear.body as unknown as EPage;
     assert(au.total === 1 && same(au.thoughts.map((t) => t.id), [tB]) && au.role === "author" && st.total === 1 && st.extractionKey === "source:api:test36" && same(st.thoughts.map((t) => t.id), [tB])
         && ex.total === 4 && same(ex.thoughts.map((t) => t.id), [tD, tC, tA, tE]) && nn.neighboursTotal === null && same(nn.neighbours, [])
         && noNearMcp.text.includes("1 thought mentions it in the role author, newest first:") && !noNearMcp.text.includes("Neighbours"),
       `an entity's thoughts filtered by role and by recording pass, each counted under its filter; neighbours 0 reads none (${au.total} ${st.total} ${ex.total} ${nn.neighboursTotal} | ${noNearMcp.text.slice(0, 160).replace(/\n/g, " | ")})`);
 
-    // A name under two types: refused, naming them, through both doors; with a type, read.
-    const [two, twoMcp, place] = await Promise.all([rest("GET", `/v1/entity?${q({ name: "Mercury" })}`), mcp("entity", { name: "Mercury" }), rest("GET", `/v1/entity?${q({ name: "mercury", type: "place" })}`)]);
-    const pl = place.body as unknown as EPage;
-    assert(two.status === 400 && two.body.code === "ENTITY_AMBIGUOUS" && same(two.body.types, ["person", "place"])
-        && twoMcp.isError && twoMcp.sc.code === "ENTITY_AMBIGUOUS" && same(twoMcp.sc.types, ["person", "place"]) && twoMcp.text.startsWith("Refused: that name stands under 2 types — person, place")
-        && place.status === 200 && pl.entity.id === ids.mercury_place && same(pl.thoughts.map((t) => t.id), [tC]),
-      `a name under two types refused 400 ENTITY_AMBIGUOUS naming both, through both doors; asked with a type, read (${two.status} ${JSON.stringify(two.body)} | ${twoMcp.text.slice(0, 100)} | ${place.status})`);
+    // The store's name resolution (the listing's, PR 2): a name as a caller may write it (quoted, a hyphen, another case, a
+    // full stop), a name merged in, a name under two types (each, in type order), one type asked, and names of nothing.
+    const [loose, mergedIn, mercury, placeOnly, punct, nobody] = await Promise.all([
+      names.findEntities({ name: "\"ada-LOVELACE.\"" }), names.findEntities({ name: "the enchantress of numbers" }), names.findEntities({ name: "Mercury" }),
+      names.findEntities({ name: "mercury", type: "place" }), names.findEntities({ name: "--" }), names.findEntities({ name: "Nobody At All" })]);
+    assert(same(loose.map((e) => e.id), [ids.ada]) && same(mergedIn.map((e) => e.id), [ids.ada])
+        && same(mercury.map((e) => [e.type, e.id]), [["person", ids.mercury_person], ["place", ids.mercury_place]]) && same(placeOnly.map((e) => e.id), [ids.mercury_place])
+        && punct.length === 0 && nobody.length === 0,
+      `the store's name resolution, as the writer resolves names: a loosely written name and a merged one find Ada; a name under two types finds each, in type order, and one type asked finds its own; a name of punctuation alone or no entity's finds none (${JSON.stringify(mercury.map((e) => e.type))})`);
 
-    // Arguments that do not go together, and no entity.
+    // An id that is no entity's.
     // An id that is no uuid: no id among the facts, through either door (review pass 1, run: REST gave the text, MCP null).
-    const [notUuidId, notUuidIdMcp] = await Promise.all([rest("GET", `/v1/entity?${q({ id: "not\na uuid" })}`), mcp("entity", { id: "not\na uuid" })]);
+    const [notUuidId, notUuidIdMcp] = await Promise.all([rest("GET", ent("not\na uuid")), mcp("entity", { id: "not\na uuid" })]);
     assert(notUuidId.status === 404 && notUuidId.body.code === "ENTITY_NOT_FOUND" && !("id" in notUuidId.body) && notUuidIdMcp.isError && !("id" in notUuidIdMcp.sc) && notUuidIdMcp.text.startsWith(`Refused: no entity with id "not a uuid". An entity's id is the one thought_entities lists`),
       `an id that is no uuid: 404 ENTITY_NOT_FOUND with no id among its facts through either door, the words quoting it (${JSON.stringify(notUuidId.body)} | ${JSON.stringify(notUuidIdMcp.sc)})`);
-    const [neither, both, idType, noId, noName, gone, noNameMcp] = await Promise.all([
-      rest("GET", "/v1/entity"), rest("GET", `/v1/entity?${q({ id: ids.ada, name: "Ada Lovelace" })}`), rest("GET", `/v1/entity?${q({ id: ids.ada, type: "person" })}`),
-      rest("GET", "/v1/entity?id=00000000-0000-4000-8000-000000000036"), rest("GET", `/v1/entity?${q({ name: "Nobody At All" })}`), rest("GET", `/v1/entity?${q({ name: "--" })}`),
-      mcp("entity", { name: "Nobody At All", type: "person" })]);
-    assert(neither.status === 400 && neither.body.code === "REFUSED_ENTITY_INPUT" && neither.body.problem === "id_or_name" && both.status === 400 && both.body.problem === "id_or_name"
-        && idType.status === 400 && idType.body.problem === "type_needs_name"
+    // PR 1b: the read by its id alone. The old route answers no operation; a name in the query is no input of the read's.
+    const [oldRoute, nameQuery, noId, nameMcp] = await Promise.all([
+      rest("GET", `/v1/entity?id=${ids.ada}`), rest("GET", ent(ids.ada, { name: "Ada Lovelace" })), rest("GET", ent("00000000-0000-4000-8000-000000000036")),
+      mcp("entity", { name: "Ada Lovelace" })]);
+    // An empty id is no input over MCP (review pass 1: it reached the REST client and faulted, FAILED).
+    const emptyMcp = await mcp("entity", { id: "" });
+    assert(oldRoute.status === 404 && oldRoute.body.code === "NO_ROUTE" && nameQuery.status === 400 && nameQuery.body.code === "REFUSED_INPUT"
         && noId.status === 404 && noId.body.code === "ENTITY_NOT_FOUND" && noId.body.id === "00000000-0000-4000-8000-000000000036"
-        && noName.status === 404 && noName.body.code === "ENTITY_NOT_FOUND" && !("id" in noName.body) && gone.status === 404
-        && noNameMcp.isError && noNameMcp.text.startsWith("Refused: no entity by that name"),
-      `neither or both of id and name, and a type with an id, refused 400 REFUSED_ENTITY_INPUT; no entity by id or name (one that normalises to nothing too) 404 ENTITY_NOT_FOUND (${JSON.stringify([neither.status, both.status, idType.body.problem, noId.status, noName.status, gone.status])})`);
+        && nameMcp.isError && /Invalid input/.test(nameMcp.text) && /\bid\b/.test(nameMcp.text)
+        && emptyMcp.isError && /^Input validation error/.test(emptyMcp.text) && emptyMcp.sc.code !== "FAILED",
+      `the old route /v1/entity answers 404; a name in the read's query refused 400 REFUSED_INPUT, and over MCP a name without an id, or an empty id, is no call; no entity by that id 404 ENTITY_NOT_FOUND naming it (${JSON.stringify([oldRoute.status, nameQuery.status, nameQuery.body.code, noId.status])} | ${nameMcp.text.slice(0, 120)})`);
 
     // A walk of Ada's thoughts by cursor while a mention of her is captured between pages: each once, the new one before the walk's place.
     const walk: string[] = [];
-    const w1 = (await rest("GET", `/v1/entity?${q({ id: ids.ada, limit: 2, neighbours: 0 })}`)).body as unknown as EPage;
+    const w1 = (await rest("GET", ent(ids.ada, { limit: 2, neighbours: 0 }))).body as unknown as EPage;
     walk.push(...w1.thoughts.map((t) => t.id));
     const tF = await own("[36] graph: a new note on Ada Lovelace, captured mid-walk");
     await record(tF, [{ ...ada, confidence: 0.8 }]);
     const w2 = await mcp("entity", { id: ids.ada, limit: 2, neighbours: 0, after: w1.cursor });
     walk.push(...(w2.sc.thoughts as EThought[]).map((t) => t.id));
-    const w3 = (await rest("GET", `/v1/entity?${q({ id: ids.ada, limit: 2, neighbours: 0, after: String(w2.sc.cursor) })}`)).body as unknown as EPage;
+    const w3 = (await rest("GET", ent(ids.ada, { limit: 2, neighbours: 0, after: String(w2.sc.cursor) }))).body as unknown as EPage;
     walk.push(...w3.thoughts.map((t) => t.id));
     const [wrongRole, wrongEntity, wrongKey] = await Promise.all([
-      rest("GET", `/v1/entity?${q({ id: ids.ada, role: "author", after: String(w1.cursor) })}`), rest("GET", `/v1/entity?${q({ id: ids.engine, after: String(w1.cursor) })}`),
-      rest("GET", `/v1/entity?${q({ name: "Ada Lovelace", extraction_key: "extract:test36@p1", after: String(w1.cursor) })}`)]);
+      rest("GET", ent(ids.ada, { role: "author", after: String(w1.cursor) })), rest("GET", ent(ids.engine, { after: String(w1.cursor) })),
+      rest("GET", ent(ids.ada, { extraction_key: "extract:test36@p1", after: String(w1.cursor) }))]);
     assert(same(walk, [tD, tC, tB, tA, tE]) && w3.cursor === null && w3.total === 6 && w2.text.includes(`with id ${ids.ada} for the next page`)
         && [wrongRole, wrongEntity, wrongKey].every((r) => r.status === 400 && r.body.code === "REFUSED_CURSOR" && r.body.reason === "filters"),
       `a walk two at a time reads each thought once while one mentioning the entity is captured (newer, before the walk's place; counted at the end); a cursor under another role, entity or pass refused (${JSON.stringify(walk.map((id) => [tA, tB, tC, tD, tE, tF].indexOf(id)))} ${w3.total} ${JSON.stringify([wrongRole.status, wrongEntity.status, wrongKey.status])})`);
@@ -5864,7 +5871,7 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
       const seen: string[][] = [], plans: string[] = [];
       let after: string | null = null;
       do {
-        const p = (await rest("GET", `/v1/entity?${q({ id: ids.ada, limit: 2, neighbours: 0, ...extra, ...(after ? { after } : {}) })}`)).body as unknown as EPage;
+        const p = (await rest("GET", ent(ids.ada, { limit: 2, neighbours: 0, ...extra, ...(after ? { after } : {}) }))).body as unknown as EPage;
         plans.push(String(ENTITY_WALK.lastPlan));
         seen.push((p.thoughts ?? []).map((t) => t.id));
         after = p.cursor;
@@ -5883,7 +5890,7 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
       const seen: string[] = [];
       let after: string | null = null;
       do {
-        const p = (await rest("GET", `/v1/entity?${q({ id: cb, limit: 1, neighbours: 0, ...(after ? { after } : {}) })}`)).body as unknown as EPage;
+        const p = (await rest("GET", ent(cb, { limit: 1, neighbours: 0, ...(after ? { after } : {}) }))).body as unknown as EPage;
         seen.push(...(p.thoughts ?? []).map((t) => t.id));
         after = p.cursor;
       } while (after && seen.length < 10);
@@ -5998,7 +6005,7 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
     let budgeted: string[] = [], budgetPlan = "";
     try {
       Object.assign(ENTITY_WALK, { force: "walk", minWindow: 3, maxWindow: 3, windows: 100_000 });
-      budgeted = (await rest("GET", `/v1/entity?${q({ id: lb, limit: 8, neighbours: 0 })}`)).body.thoughts as unknown as string[];
+      budgeted = (await rest("GET", ent(lb, { limit: 8, neighbours: 0 }))).body.thoughts as unknown as string[];
       budgetPlan = String(ENTITY_WALK.lastPlan);
     } finally {
       Object.assign(ENTITY_WALK, budgetSaved);
@@ -6016,10 +6023,10 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
       Object.assign(ENTITY_WALK, { force: null, minMentions: 1, minShare: 0.0001 });
       chosen = await walkAll();
       Object.assign(ENTITY_WALK, { minShare: 0.5 });
-      await rest("GET", `/v1/entity?${q({ id: ids.ada, limit: 2, neighbours: 0 })}`);
+      await rest("GET", ent(ids.ada, { limit: 2, neighbours: 0 }));
       highShare = String(ENTITY_WALK.lastPlan);
       Object.assign(ENTITY_WALK, { minShare: 0.0001, minWindow: 1, probesPerMention: 0.2 });
-      await rest("GET", `/v1/entity?${q({ id: ids.ada, limit: 2, neighbours: 0 })}`);
+      await rest("GET", ent(ids.ada, { limit: 2, neighbours: 0 }));
       smallBudget = String(ENTITY_WALK.lastPlan);
     } finally {
       Object.assign(ENTITY_WALK, choiceSaved);
@@ -6028,16 +6035,17 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
       `the server's own choice takes the walk for an entity on enough of the brain, page by page the sort's, and the sort for a share below its threshold or a budget too small to fill the page (${JSON.stringify(chosen.plans)} ${highShare} ${smallBudget})`);
 
     // The plan chosen by the entity's mentions and its share of the brain: a few, the sort.
-    await rest("GET", `/v1/entity?${q({ id: ids.ada, neighbours: 0 })}`);
+    await rest("GET", ent(ids.ada, { neighbours: 0 }));
     assert(ENTITY_WALK.lastPlan === "sort", `an entity on six thoughts is read by the sort (${ENTITY_WALK.lastPlan})`);
 
     // Scope: a read key reads both; a capture key is refused both.
     const [rTE, rE, hTE, hE] = await Promise.all([
-      rest("GET", `/v1/thoughts/${tA}/entities`, undefined, KEYS.reader), rest("GET", `/v1/entity?${q({ id: ids.ada })}`, undefined, KEYS.reader),
-      rest("GET", `/v1/thoughts/${tA}/entities`, undefined, KEYS.hook), rest("GET", `/v1/entity?${q({ id: ids.ada })}`, undefined, KEYS.hook)]);
+      rest("GET", `/v1/thoughts/${tA}/entities`, undefined, KEYS.reader), rest("GET", ent(ids.ada), undefined, KEYS.reader),
+      rest("GET", `/v1/thoughts/${tA}/entities`, undefined, KEYS.hook), rest("GET", ent(ids.ada), undefined, KEYS.hook)]);
     assert(rTE.status === 200 && rE.status === 200 && hTE.status === 403 && hTE.body.code === "FORBIDDEN" && hE.status === 403 && hE.body.code === "FORBIDDEN",
       `a read key reads a thought's entities and an entity; a capture key is refused both 403 (${rTE.status} ${rE.status} ${hTE.status} ${hE.status})`);
   } finally {
+    await names.close();
     await sql`DELETE FROM thoughts WHERE content LIKE '[36] graph:%'`;
     await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('ada lovelace', 'analytical engine', 'london', 'mercury', 'grace hopper', 'amazing grace', 'charles babbage', 'lord byron', 'augusta king') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
   }
