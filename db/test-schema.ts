@@ -306,7 +306,18 @@ function definedIn(file: string): string[] {
  * closure would bring back what later files replaced.
  */
 const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
-async function restoreShipped(...fns: string[]): Promise<string[]> {
+/**
+ * The files a restore re-applied, for a row's message only: `${restored}` prints their names. It offers nothing to
+ * compare, so a row cannot hold a restore by the files it ran, which a later migration's redefinition would change
+ * whatever the restore put back (SMD-5232); a row reads what the restore put back from the database. Check 65 holds
+ * that restoreShipped answers one.
+ */
+class Restored {
+  constructor(private readonly files: readonly string[]) {}
+  toString(): string { return this.files.join(", "); }
+  toJSON(): string { return this.toString(); }
+}
+async function restoreShipped(...fns: string[]): Promise<Restored> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
     grew = false;
@@ -320,7 +331,19 @@ async function restoreShipped(...fns: string[]): Promise<string[]> {
   }
   const files = [...latest].sort();
   for (const f of files) await db.exec(subst(readFileSync(join(MIGRATIONS, f), "utf8")));
-  return files;
+  return new Restored(files);
+}
+/**
+ * Apply the last definer of `fn` again with `routeEstimateMinPages` set, the call [8e] and [67] each wrote out to put
+ * match_thoughts' gate at zero. It answers nothing, so no row can hold which file it was (SMD-5232); a row prints
+ * `lastDefinerOf(fn)` in its message.
+ */
+async function applyLastDefiner(fn: string, routeEstimateMinPages: number): Promise<void> {
+  await db.exec(substituteMigration(readFileSync(join(MIGRATIONS, lastDefinerOf(fn)), "utf8"), migrationValues({ dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, trgm: DEFAULT_TRGM_INDEX, backfillLimit: null, routeEstimateMinPages })));
+}
+/** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */
+function lastDefinerText(fn: string): string {
+  return readFileSync(join(MIGRATIONS, lastDefinerOf(fn)), "utf8");
 }
 /** thoughts_embedding_idx as the migrations built it, read by the first withoutWalkIndex call. */
 let shippedWalkIndex: string | null = null;
@@ -811,7 +834,7 @@ console.log("\n[8b] match_thoughts applies the metadata filter inside the candid
   const before = await functionsNamed("match_thoughts");
   const restored = await restoreShipped("match_thoughts");
   assert(before === 2 && (await functionsNamed("match_thoughts")) === 1,
-    `…and the restore (${restored.join(", ")}) drops the 4-argument form 014 put back beside the shipped one (${before} forms before, ${await functionsNamed("match_thoughts")} after)`);
+    `…and the restore (${restored}) drops the 4-argument form 014 put back beside the shipped one (${before} forms before, ${await functionsNamed("match_thoughts")} after)`);
 }
 
 // ── 8c. The walk branch, held to the exact answer ────────────────────────────
@@ -996,9 +1019,8 @@ console.log("\n[8e] Migrations 037 and 038: the routing count is gated by a samp
   // The floor lowered to zero: the gate runs on every filtered call. It cannot
   // skip — condition 1 needs the table at ten times the threshold, and 1,000
   // rows are not — so the collection still runs and the answers hold.
-  const definer = lastDefinerOf("match_thoughts");
-  await db.exec(substituteMigration(readFileSync(join(MIGRATIONS, definer), "utf8"), migrationValues({ dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, trgm: DEFAULT_TRGM_INDEX, backfillLimit: null, routeEstimateMinPages: 0 })));
-  assert(/IF v_pages >= 0 AND v_min = 0 THEN/.test(await shipped()), `${definer.slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: the sample runs on any heap`);
+  await applyLastDefiner("match_thoughts", 0);
+  assert(/IF v_pages >= 0 AND v_min = 0 THEN/.test(await shipped()), `${lastDefinerOf("match_thoughts").slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: the sample runs on any heap`);
   await agree("with the gate reached");
   // The gate's own input on this table, run as the body runs it: the sample
   // statement is read out of the installed body (pg_proc.prosrc) with the two
@@ -2328,13 +2350,13 @@ console.log("\n[20] Migration 019: the row estimates and the plan setting — ca
   const restored = await restoreShipped("match_thoughts", "search_thoughts_keyword");
   const back = await proc(MT);
   assert(Number(back.prorows) === 10 && back.settings["enable_seqscan"] === "off" && back.settings["jit"] === "off" && back.settings["enable_nestloop"] === "on" && back.settings["enable_tidscan"] === "on" && Number((await proc(KW)).prorows) === 25,
-         `re-applying the migrations that last define each (${restored.join(", ")}) restores both — the shipped state, for whatever runs after`);
+         `re-applying the migrations that last define each (${restored}) restores both — the shipped state, for whatever runs after`);
   assert((await functionsNamed("match_thoughts")) === 1 && (await functionsNamed("search_thoughts_keyword")) === 1, "…and the re-applied files' DROPs removed the older forms again: one match_thoughts, one search_thoughts_keyword");
 
   // The migrator's floor line, since whichever file last defines the function
   // redefines it with the hnsw.* clause 014 needed pgvector 0.8 for.
-  const definer = readFileSync(join(MIGRATIONS, lastDefinerOf("match_thoughts")), "utf8");
-  assert(/^--\s*requires:\s*pgvector\s*>=\s*0\.8\.0\s*$/m.test(definer), `${lastDefinerOf("match_thoughts")} declares \`requires: pgvector >= 0.8.0\` for migrate.ts`);
+  const definerText = lastDefinerText("match_thoughts");
+  assert(/^--\s*requires:\s*pgvector\s*>=\s*0\.8\.0\s*$/m.test(definerText), `${lastDefinerOf("match_thoughts")} declares \`requires: pgvector >= 0.8.0\` for migrate.ts`);
 }
 
 // ── 21. Migration 020 — the recency blend ────────────────────────────────────
@@ -7786,7 +7808,7 @@ console.log("\n[51] Migration 055: the capture event carries the payload — a c
   assert(/ob1:audit-amend-redacts-forgotten-only/.test(await src("thought_audit_refuse_mutation()")) && /ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")) && /ob1:projection-checked-against-its-event/.test(await src("thoughts_write_audit()"))
       && shippedUpdate && (await functionsNamed("update_thought")) === 1
       && /ob1:recapture-keep-leaves-the-row/.test(await src("upsert_thought(text, jsonb, vector)")),
-    `…and the last definers re-applied (${restored.join(", ")}) put the refusal trigger back with the redact arm, the audit trigger with 055's payload and the projection's check against its event, the one update_thought, of the shipped signature, and 080's capture with 'keep'`);
+    `…and the last definers re-applied (${restored}) put the refusal trigger back with the redact arm, the audit trigger with 055's payload and the projection's check against its event, the one update_thought, of the shipped signature, and 080's capture with 'keep'`);
   const mismatches = under054.events.map((e, i) => [JSON.stringify(e), JSON.stringify(under046.events[i])]).filter(([x, y]) => x !== y);
   assert(under046.events.length === 7 && mismatches.length === 0,
     `the two logs are equal on every column outside the three additions — action, source, actor, kind, trust, door, stance, cites, window, context, the diff's other keys (${mismatches.length} mismatch(es)${mismatches.length ? `: ${mismatches[0][0].slice(0, 160)} / ${mismatches[0][1].slice(0, 160)}` : ""})`);
@@ -11900,7 +11922,7 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   // The gate reached: 074 applied with the floor at zero, so a min_trust
   // call samples the heap first; the table is not ten times the threshold,
   // so the collection still runs and the exact branch's answers hold.
-  await db.exec(substituteMigration(readFileSync(join(MIGRATIONS, lastDefinerOf("match_thoughts")), "utf8"), migrationValues({ dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, trgm: DEFAULT_TRGM_INDEX, backfillLimit: null, routeEstimateMinPages: 0 })));
+  await applyLastDefiner("match_thoughts", 0);
   assert(/IF v_pages >= 0 AND v_min > 0 THEN/.test(await srcOf(MT)), `${lastDefinerOf("match_thoughts").slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: min_trust's sample runs on any heap`);
   let gateOk = 0;
   for (let i = 0; i < 3; i++) {
@@ -22692,7 +22714,7 @@ console.log("\n[134] Migration 149: thought_validity — a thought's state on th
   const afterReapply = await functionsNamed("thought_validity"), reappliedValidity = await validitySrc();
   const restoredRead = await restoreShipped("thought_validity");
   assert(afterReapply === 1 && reappliedValidity !== shippedValidity && (await validitySrc()) === shippedValidity && (await functionsNamed("thought_validity")) === 1,
-    `149 applied again makes no second thought_validity and puts its own body back, and the restore puts the shipped body back after it (${afterReapply}; restored ${restoredRead.join()})`);
+    `149 applied again makes no second thought_validity and puts its own body back, and the restore puts the shipped body back after it (${afterReapply}; restored ${restoredRead})`);
 }
 
 console.log("\n[135] Migration 150: rebuild_derived hands a stale tags row to the re-tag pool — the metadata arm marks the row and, with ob1_config.retag_key recorded, requeues the thought under it (enqueued, the key in pools), a live claim revoked as every arm's is; with none recorded, marked alone, unqueued; 067's function otherwise verbatim; 067 re-applied marks alone again and the shipped file restores the requeue; a re-apply a no-op (SMD-2298)");
@@ -24342,7 +24364,7 @@ console.log("\n[139] Migration 154: a settled part that is no longer a judgement
     const withArm = await both(VO.id, VN.id);
     assert(without === "stale/stale" && withOwn === "absent/absent" && withArm === "absent/absent"
         && own149.length > 2000 && !own149.includes("settled part") && ownComment === own149 + ADDED,
-      `${validityFile.slice(0, 3)} applied again alone reads a decided part's row stale once its text moved; this file over it puts the arm back, and the shipped file keeps it; this file's comment on the read is ${validityFile.slice(0, 3)}'s whole with one sentence after (${without}; ${withOwn}; ${withArm}; restored ${restored.join()}; ${own149.length} characters and ${ownComment.length - own149.length} more, whole: ${ownComment === own149 + ADDED})`);
+      `${validityFile.slice(0, 3)} applied again alone reads a decided part's row stale once its text moved; this file over it puts the arm back, and the shipped file keeps it; this file's comment on the read is ${validityFile.slice(0, 3)}'s whole with one sentence after (${without}; ${withOwn}; ${withArm}; restored ${restored}; ${own149.length} characters and ${ownComment.length - own149.length} more, whole: ${ownComment === own149 + ADDED})`);
 
     // A re-apply is a no-op: one function of each name, the parts as they were, the read and the settle as before.
     // (It leaves this file's read in place, without the later mark: the section's end restores the shipped one.)
@@ -25217,7 +25239,7 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
       `a re-apply keeps every stamp, and the reads and the writer answer as before (${JSON.parse(kept).length} stamps)`);
     const restored = await restoreShipped("set_work_claim_waiting");
     assert(reappliedWriter !== shippedWriter && (await writerSrc()) === shippedWriter && (await stamp(short.claim!.id, "work", A, short.token)).outcome === "unchanged" && (await all()) === kept,
-      `158 re-applied is put right by the restore: 158's writer replaced by the shipped one, every stamp kept (${restored.join(", ")})`);
+      `158 re-applied is put right by the restore: 158's writer replaced by the shipped one, every stamp kept (${restored})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {
@@ -25808,7 +25830,7 @@ console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece
     assert(body158 !== shippedBody && o1.outcome === "stamped" && o2.outcome === "stamped" && JSON.stringify(await pieces(old.claim!.id)).startsWith('["pr 1","PR 1"') && o3.code === "NOT_OPERATOR" && !("kind" in o3) && /; \[146\] a is agent$/.test(o3.message ?? ""),
       `158 re-applied puts its own body back: the same stamp in another case is written again, and NOT_OPERATOR has no kind field, the message the same (${o1.outcome}, ${o2.outcome}; ${JSON.stringify(Object.keys(o3).sort())})`);
     assert(backBody === shippedBody && r1.outcome === "unchanged" && r2.code === "NOT_OPERATOR" && r2.kind === "agent" && JSON.stringify(await pieces(old.claim!.id)) === '["pr 1","PR 1"]',
-      `the restore puts the shipped body back, the stamp in another case unchanged and the kind answered; the two rows 158's body wrote are kept (${restored.join(", ")}; ${r1.outcome}; ${r2.kind})`);
+      `the restore puts the shipped body back, the stamp in another case unchanged and the kind answered; the two rows 158's body wrote are kept (${restored}; ${r1.outcome}; ${r2.kind})`);
 
     // A re-apply is a no-op: the body, every stamp and the answers as they were.
     const all = async () => JSON.stringify((await db.query(`SELECT w.id, w.claim_id, w.state, w.behind_issue, w.behind_piece, w.note, w.stamped_at FROM work_claim_waits w JOIN work_claims c ON c.id = w.claim_id WHERE c.issue LIKE 'SMD-88%' ORDER BY w.id`)).rows);
@@ -26646,7 +26668,7 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
         && nameSays === "operator" && idSays === null && (await agent("[148] renamed")) !== renamedId
         && classified?.reviewed_by_kind === null && classified.reviewed_by_kind_now === "agent"
         && /\(settle_stale_part, migration 154\)/.test(comments148.t ?? "") && /\(settle_stale_part, migration 154\)/.test(comments148.s ?? ""),
-      `the kind now is the deciding agent's own, by its id: a key that decided unclassified and was renamed reads no kind though another key holds its old name and a kind, and its own kind once it is classified (now ${reused?.reviewed_by_kind_now}, the registry of the name ${nameSays}, of the id ${idSays}; then ${classified?.reviewed_by_kind_now}); and a restore of the parts' file brings 154's sentence back to the table's and the status column's comments (${restored148.filter((f) => /^15[14]_/.test(f)).map((f) => f.slice(0, 3)).join()})`);
+      `the kind now is the deciding agent's own, by its id: a key that decided unclassified and was renamed reads no kind though another key holds its old name and a kind, and its own kind once it is classified (now ${reused?.reviewed_by_kind_now}, the registry of the name ${nameSays}, of the id ${idSays}; then ${classified?.reviewed_by_kind_now}); and a restore of the parts' file brings 154's sentence back to the table's and the status column's comments (${restored148})`);
     // 151's CHECK names the four statuses the reader's one list holds (part-listing.ts's PART_STATUSES, from which
     // the selection's words are made): a status added to one and not the other fails here.
     const { PART_STATUSES } = await import("../server-portable/part-listing.ts");
@@ -27752,7 +27774,7 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
     assert(lessMark(withMark) === JSON.stringify(noMark) && JSON.stringify(withMark) !== JSON.stringify(noMark) && noMark.every((t) => t.validity !== undefined && !("settled" in t.validity))
         && noMark149.every((t) => t.validity !== undefined && !("settled" in t.validity)) && states(noMark149) === states(withMark)
         && JSON.stringify(back) === JSON.stringify(withMark),
-      `the mark moves nothing: ${staleFile.slice(0, 3)} applied again answers as this file does less the one key, for every thought here, superseded, contested and unchallenged; ${validityFile.slice(0, 3)} applied again has no mark and reads each state the same; the shipped file restores the mark (${lessMark(withMark) === JSON.stringify(noMark)}; ${states(noMark149) === states(withMark)}; restored ${restored.join()})`);
+      `the mark moves nothing: ${staleFile.slice(0, 3)} applied again answers as this file does less the one key, for every thought here, superseded, contested and unchallenged; ${validityFile.slice(0, 3)} applied again has no mark and reads each state the same; the shipped file restores the mark (${lessMark(withMark) === JSON.stringify(noMark)}; ${states(noMark149) === states(withMark)}; restored ${restored})`);
 
     // The texts move. Edited elsewhere, a thought keeps its parts and each says its text has moved. A statement
     // edited out leaves the mark and the count. The other thought's words edited out: the part stands, and says so.
@@ -27920,7 +27942,7 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
     const chainStale = await sourceNow();
     const restoredLast = await restoreShipped("thought_validity");
     assert(aloneLast === shippedSource && aloneStale === chainStale && aloneStale !== shippedSource && (await sourceNow()) === shippedSource,
-      `with the function gone, this file alone gives the read as shipped, source and comment; the stale parts' file alone gives what ${validityFile.slice(0, 3)} and then that file give; the shipped file restores the read (${aloneLast === shippedSource}/${aloneStale === chainStale}; restored ${restoredLast.join()})`);
+      `with the function gone, this file alone gives the read as shipped, source and comment; the stale parts' file alone gives what ${validityFile.slice(0, 3)} and then that file give; the shipped file restores the read (${aloneLast === shippedSource}/${aloneStale === chainStale}; restored ${restoredLast})`);
 
     // It reads only: the parts' rows are as they were written and decided, and the one pointer here is the one set.
     const marks = await one<{ pointed: number; accepted: number; rejected: number }>(`SELECT (SELECT count(*)::int FROM thoughts WHERE content LIKE '[150]%' AND supersedes IS NOT NULL) AS pointed,
@@ -28340,7 +28362,7 @@ console.log("\n[152] Migration 167: a work claim records where its holder works 
     assert(again === file && after === before && under152.claim !== null && !("worktree" in under152.claim) && under167.claim!.worktree === "calm-fox"
         && fill152.outcome === "filled" && !("worktree" in (fill152.claim ?? {})) && fill152.place?.session === "sess-152" && fill152.place?.worktree === "calm-fox"
         && (await functionsNamed("claim_work")) === 1 && (await functionsNamed("renew_work_claim")) === 1,
-      `a re-apply keeps every place; 152 re-applied answers without it, and the restore puts back 167's answer, which carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored.join(",")}: ${under167.claim?.worktree})`);
+      `a re-apply keeps every place; 152 re-applied answers without it, and the restore puts back 167's answer, which carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored}: ${under167.claim?.worktree})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {
@@ -28405,7 +28427,7 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
     const after134 = await raw(parent, "parent_of");
     assert(under079 === false && after079 === true
         && under134.startsWith("refused: a link's relation must be references, child_of, blocks") && after134 === "admitted",
-      `079 re-applied reads the parent_of link as no link and 134 re-applied refuses it; each restore brings the link back (${under079} ${restored079.at(-1)} ${after079} | ${under134.slice(0, 80)} | ${restored134.at(-1)} ${after134})`);
+      `079 re-applied reads the parent_of link as no link and 134 re-applied refuses it; each restore brings the link back (${under079} ${restored079} ${after079} | ${under134.slice(0, 80)} | ${restored134} ${after134})`);
     // A re-apply of 169 is a no-op: one body each, the link standing.
     const reapplied = await reapply(file.slice(0, 4));
     assert(reapplied === file && (await functionsNamed("record_source_links")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && (await functionsNamed("thought_facets_validate")) === 1
