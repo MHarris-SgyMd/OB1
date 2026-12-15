@@ -204,6 +204,30 @@ for (const [lib, entry] of [["subject-sweep.ts", "sweepSubjects"]] as const) {
   const named = (noImports.match(/\bconsoleWriter\b/g) ?? []).length, asDefault = (noImports.match(/\?\?\s*consoleWriter\b/g) ?? []).length;
   ok(named === asDefault && asDefault >= 1, `claim-loop.ts names consoleWriter only as the default writer (${named} use(s), ${asDefault} as the default)`);
 }
+// migrate.ts's two modules (SMD-4747): the plugin phase and --grant's helpers,
+// engine code moved out of migrate.ts, held to the census over the whole file
+// as migrate.ts's engine code is. Neither names consoleWriter: the plugin
+// phase writes through the writer it is handed, and --grant's helpers write
+// nothing. Each one's import does nothing, read in a child of its own: this
+// process imported migrate.ts above, and with it both modules, so an import
+// here would run neither again.
+for (const [lib, entry] of [["migrate-plugins.ts", "migratePlugins"], ["migrate-grant.ts", "exactTransaction"]] as const) {
+  const text = code(readFileSync(join(HERE, lib), "utf8"));
+  ok(!text.includes("import.meta.main"), `${lib} is a library: no CLI block of its own`);
+  for (const [re, what] of FORBIDDEN) {
+    const hit = text.match(re);
+    ok(hit === null, `${lib}'s code holds no ${what}${hit ? ` — found ${JSON.stringify(hit[0])}` : ""}`);
+  }
+  const noImports = text.replace(/^import\s[\s\S]*?\sfrom\s*["'][^"']+["'];?$/gm, "");
+  const named = (noImports.match(/\bconsoleWriter\b/g) ?? []).length;
+  ok(named === 0, `${lib} never names consoleWriter: it writes through a writer it is handed, if at all (${named} use(s))`);
+  const quiet = await counted(["-e", `const m = await import("./${lib}"); console.log(typeof m.${entry});`], { DATABASE_URL: AT });
+  ok(quiet.code === 0 && quiet.out === "function\n" && quiet.err === "" && quiet.seen === 0, `${lib} imports with no side effect, nothing printed and no connection opened with DATABASE_URL set (exit ${quiet.code}, ${quiet.seen} connection(s))`);
+  const signals = JSON.stringify(SIGNALS);
+  const listening = await counted(["-e", `const n = () => ${signals}.map((s) => process.listenerCount(s)).join(","); const before = n(); await import("./${lib}"); console.log(before + " → " + n());`]);
+  const [was, now] = listening.out.trim().split(" → ");
+  ok(listening.code === 0 && was !== undefined && was === now, `${lib} installs no process listener when imported, counted in a process that had not loaded it (${listening.out.trim() || listening.err.trim().slice(0, 80)})`);
+}
 // The census has teeth: the shapes a regression would write are seen, and the
 // shapes PRs 2-4's engines will need are not.
 const censusSees = (s: string) => FORBIDDEN.some(([re]) => re.test(s));

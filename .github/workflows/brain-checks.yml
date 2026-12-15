@@ -1209,7 +1209,10 @@ jobs:
       # SMD-2304. The db/ scripts that are engines — migrate.ts first — import
       # with no side effect (no connection, no output, no process listener),
       # keep their engine code free of exits, handlers, argv and console calls,
-      # and refuse through run() in the CLI's words before connecting.
+      # and refuse through run() in the CLI's words before connecting. The
+      # libraries they call are held to the same census over their whole files:
+      # subject-sweep.ts, claim-loop.ts, and migrate.ts's plugin phase and
+      # --grant helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747).
       - name: Engines (importable db/ scripts, no database)
         working-directory: db
         run: bun test-engines.ts

@@ -10,7 +10,7 @@
 # BRAIN_VERSION, and this is what wrote it.
 #
 # No `bun install`: migrate.ts imports only Bun built-ins, node: modules, its
-# plugin phase and --grant --exact's helpers (db/migrate-plugins.ts and
+# plugin phase and --grant's helpers (db/migrate-plugins.ts and
 # db/migrate-grant.ts, SMD-4747), db/config.mjs + db/version.mjs,
 # db/pass-keys.mjs (a pass's keys, which config.mjs imports too, SMD-4745),
 # db/plan-config.mjs (the planner settings, the search path and the core

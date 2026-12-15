@@ -7,13 +7,19 @@
  *
  * Plugins are a contract of their own, curated apart from the core's
  * migrations, so their phase is a module of its own beside db/migrate.ts,
- * which imports it and calls it after the core's files, in the same order and
- * under the same lock as before. Each function takes what it reads of the run
- * as arguments, the run's context (RunContext) among them; none holds state
+ * which imports it and calls each function where it called it before, in the
+ * same order and under the same lock. Two run before the core's files are
+ * applied and before the run takes its lock: loadPluginMigrations, once the
+ * core's files are read, reads the plugins (its options, the substitution
+ * values and the writer's err), and pluginsNeedLogin, after the core's
+ * refusals, asks whether a run would log in (the connection).
+ * The other two run after the core's files, over the run's context
+ * (RunContext), which migrateWith builds once its lock and transactions are
+ * defined. Each takes what it reads of the run as arguments; none holds state
  * of its own between calls.
  *
- * The migrate image (db/Dockerfile) copies it beside migrate.ts; it imports
- * what migrate.ts imports and nothing else.
+ * The migrate image (db/Dockerfile) copies it beside migrate.ts. It imports
+ * only modules migrate.ts imports, so the image needs no other file.
  */
 
 import type { SQL } from "bun";
@@ -124,7 +130,8 @@ export async function pluginsNeedLogin(sql: SQL, found: PluginMigrations[]): Pro
  * (PR 3 review pass 1: a file that said END; ran its rest as the
  * migrator). A plugin not enabled is not read: its schema, tables and rows
  * stay as they are. 0, or 1 on a failure (the line names it; files before
- * it stay applied and recorded, as the core's do) or a drift.
+ * it stay applied and recorded, as the core's do) or a drift, or 2 refused
+ * for the lock.
  */
 export async function migratePlugins(ctx: RunContext, plugins: PluginMigrations[], opts: { url?: string; pluginPassword?: string | null }): Promise<number> {
   const { sql, out, err, dryRun, lock, takeLock, begin } = ctx;

@@ -1,8 +1,9 @@
 /**
- * migrate-grant.ts — --grant --exact's helpers (SMD-2289, SMD-4747): the
- * revokes that make a grant all a role holds in this database, the check of
- * what they leave, the refusal of a role they cannot reach, and the error a
- * refusal throws inside the grant's transaction.
+ * migrate-grant.ts — --grant's helpers (SMD-2289, SMD-4747): --exact's revokes,
+ * which make a grant all a role holds in this database, the check of what they
+ * leave, the refusal of a role they cannot reach, and the error a refusal
+ * throws inside the grant's transaction; and the hint every --grant prints
+ * where its role may not grant an object.
  *
  * db/migrate.ts's --grant runs them in its own transaction, under GRANT_LOCK;
  * they read and write through the transaction they are given and hold

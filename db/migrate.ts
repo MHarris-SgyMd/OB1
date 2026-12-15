@@ -74,9 +74,11 @@
  * on every `compose up` must not stop them.
  *
  * Two parts live in modules of their own beside this file (SMD-4747): the
- * plugin phase in migrate-plugins.ts, and --grant --exact's revokes and checks
- * in migrate-grant.ts. This file calls both, in the order and under the lock
- * described above.
+ * plugin phase in migrate-plugins.ts, and --grant's helpers, --exact's revokes
+ * and checks among them, in migrate-grant.ts. This file calls both: the plugin
+ * phase where it did, its writes under the run's lock above; --exact's helpers
+ * inside --grant's own transaction, under GRANT_LOCK, which takes none of the
+ * run's.
  */
 
 import type { SQL } from "bun";
@@ -694,7 +696,8 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
     return false;
   };
   /**
-   * What the plugin phase (migrate-plugins.ts) and the 096 repair
+   * What the plugin steps after the core's files (migrate-plugins.ts's
+   * migratePlugins and retireSharedLogin) and the 096 repair
    * (confineStatStatements) share with this run (SMD-4747): its connection,
    * its writer, its lock and its transactions.
    */
