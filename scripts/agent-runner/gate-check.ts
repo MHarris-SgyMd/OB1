@@ -752,7 +752,8 @@ export async function selfCheck(): Promise<number> {
       // Review pass 4: a file padding a long run of white space after the computer name's first word met the regex
       // engine's backtracking limit, so no name in the commit was found and the gate passed.
       // The name is in a file git lists after the padding, so the commit's lines read whole meet the run first.
-      branchOf("agent/smd-9-padhost", { "pad.txt": `Example’s${"\n".repeat(921_600)}`, "z-notes.md": "uname: Example-MacBook-Pro\n" }, "[core] padding (SMD-9)");
+      // 1,040,000 line ends: past Bun 1.4's limit (about 921,600) with room, and the file still under 1 MB.
+      branchOf("agent/smd-9-padhost", { "pad.txt": `Example’s${"\n".repeat(1_040_000)}`, "z-notes.md": "uname: Example-MacBook-Pro\n" }, "[core] padding (SMD-9)");
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-padhost" })); return hostCheck(r)?.pass === false && /, z-notes\.md \(<host>\)/.test(named(r)); }, "a long run of white space after the computer name's first word hides no host name from the gate");
       // Review pass 1: a name the base holds only inside longer words (`bas` in `base`) is not public: looked for.
       branchOf("agent/smd-9-wordhost", { "n.md": "uname -n: bas\n" }, "[core] a word (SMD-9)");

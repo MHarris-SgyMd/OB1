@@ -465,13 +465,21 @@ export async function selfCheck(): Promise<number> {
     ok(scrubHostName(`Example’s${bs}nMacBook Pro`, HOST_NAMES) === "<host>", "the computer name with a JSON-escaped line end between its words shows <host>");
     // Review pass 4: an unbounded run of white space after the computer name's first word met the regex engine's
     // backtracking limit, which read as no match for the whole text, a name later in it included.
-    const padded = `Example’s${" ".repeat(1_000_000)}x, then ${FAKE_USER}@Example-MacBook-Pro`;
-    ok(scrubNames(padded, FAKE_USER, HOST_NAMES).endsWith("x, then <user>@<host>") && hostNameIn(padded, HOST_NAMES), "a million spaces after the computer name's first word don't hide a host name later in the text");
+    // Two million: well past the limit (about 921,600 in Bun 1.4), so a later engine with a higher one still fails it.
+    const padded = `Example’s${" ".repeat(2_000_000)}x, then ${FAKE_USER}@Example-MacBook-Pro`;
+    ok(scrubNames(padded, FAKE_USER, HOST_NAMES).endsWith("x, then <user>@<host>") && hostNameIn(padded, HOST_NAMES), "two million spaces after the computer name's first word don't hide a host name later in the text");
+    // Review pass 5: a wrapped line's indent between the computer name's words, up to WHITE_RUN.
+    ok(hostNameIn(`Example’s\n${" ".repeat(255)}MacBook Pro`, HOST_NAMES), "the computer name across a line end and an indent of 255 spaces is found");
     ok(hostNameIn("Example’s MacBook Pro", ["Example’s  MacBook Pro"]), "a run of spaces in the computer name is one: found with one space in the text");
     // Review pass 4: other terminal control sequences before a name: grep's ESC[K, bash's bracketed paste, `:` in a
     // colour, the character-set choice `tput sgr0` writes, and JSON's escape of them.
     const shapes = [`${esc}[01;31m${esc}[K`, `${esc}[?2004h`, `${esc}[38:5:208m`, `${esc}(B`, `${bs}u001b[K`, `${bs}u001b(B`];
     ok(shapes.every((sh) => hostNameIn(`${sh}Example-MacBook-Pro`, HOST_NAMES) && scrubNames(`${sh}${FAKE_USER}`, FAKE_USER, HOST_NAMES).endsWith("<user>")), "a name after ESC[K, a bracketed paste's ESC[?2004h, a colour with :, ESC(B, or their JSON escapes, is found");
+    // Review pass 5: any JSON \uXXXX escape (a curly quote, a dash); a CSI's intermediate bytes (zsh's cursor shape) and
+    // private parameters; a one-letter or line-size escape; the 8-bit CSI; the escape as text writes it.
+    const more = [`${bs}u201c`, `${bs}u2014`, `${esc}[2 q`, `${esc}[>4;2m`, `${esc}7`, `${esc}#8`, `${String.fromCharCode(0x9b)}1m`, `${bs}033[1m`, `${bs}e[1m`, `${bs}x1b[1m`];
+    ok(more.every((sh) => hostNameIn(`${sh}Example-MacBook-Pro`, HOST_NAMES) && scrubNames(`${sh}${FAKE_USER}`, FAKE_USER, HOST_NAMES).endsWith("<user>")), "a name after a JSON \\uXXXX escape, ESC[2 q, ESC[>4;2m, ESC7, ESC#8, the 8-bit CSI, or \\033[1m, \\e[1m and \\x1b[1m as text, is found");
+    ok(scrubUser(`x(B${FAKE_USER} seven7${FAKE_USER} in#8${FAKE_USER}`, FAKE_USER) === `x(B${FAKE_USER} seven7${FAKE_USER} in#8${FAKE_USER}`, "without an ESC before them, the same letters are a longer word: left whole");
     ok(scrubHostName(escaped, HOST_NAMES) === `{"name":"<host>"}` && scrubHostName(`Example’s  MacBook\nPro, Example’s${String.fromCharCode(0xa0)}MacBook Pro`, HOST_NAMES) === "<host>, <host>", "the computer name's apostrophe JSON-escaped, and its spaces as other white space, show <host>");
     ok(scrubHostName("a Example-MacBook-Prox, xExample-MacBook-Pro, Example-MacBook-Pro-2", HOST_NAMES) === "a Example-MacBook-Prox, xExample-MacBook-Pro, <host>-2", "a longer word holding a name is another; past a - the name is replaced");
     ok(scrubHostName("<run> <host> <user> run", ["run"]) === "<run> <host> <user> <host>" && scrubHostName(scrubHostName(`at ${FAKE_HOST}`, HOST_NAMES), HOST_NAMES) === "at <host>", "a placeholder holding the name's word is passed over whole, and a second pass changes nothing");

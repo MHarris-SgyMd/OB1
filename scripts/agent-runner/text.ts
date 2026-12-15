@@ -100,12 +100,17 @@ export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>"
 /**
  * What may stand before the user name or a host name: no letter or digit, or a backslash escape's letter (`\n`, `\t`),
  * as JSON writes a line end or a tab inside a string, so a prompt at a line's start in a JSON-encoded transcript is
- * found (SMD-5270 review pass 2); or a terminal control sequence, raw or as JSON escapes it, since it ends in a letter:
- * a colour code (`ESC[01;32m`, review pass 3), and any other CSI sequence (`ESC[K`, as `grep --color` writes before a
- * match; bash's bracketed paste `ESC[?2004h` before a prompt; `:` between a colour's parts) or a character-set choice
- * (`ESC(B`, as `tput sgr0` writes), so a coloured prompt in a report or a recorded session is found (review pass 4).
+ * found (SMD-5270 review pass 2); or any JSON `\uXXXX` escape, as an encoder writes a curly quote or a dash before a
+ * name (review pass 5); or a terminal escape ending in a letter, so a coloured prompt in a report or a recorded session
+ * is found (review passes 3 to 5):
+ *   - its ESC raw, as JSON escapes it, or as text writes it (`\033`, `\e`, `\x1b`); or the 8-bit CSI byte;
+ *   - a CSI sequence as ECMA-48 shapes it: parameter bytes (`0`-`?`: a colour's `;` and `:`, bash's bracketed paste
+ *     `?2004`, `>4;2`), intermediate bytes (` `-`/`: zsh's cursor shape `ESC[2 q`), a final letter (`ESC[01;32m`,
+ *     `grep --color`'s `ESC[K`); each run bounded, as every repeat here is (the regex engine's backtracking limit reads
+ *     as no match: review pass 4);
+ *   - a character-set or line-size choice (`ESC(B`, as `tput sgr0` writes; `ESC#8`), or a one-letter escape (`ESC7`).
  */
-const NAME_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf]|(?:\x1b|\\[uU]001[bB])(?:\[[0-9;:?]*[A-Za-z]|[()][0-9A-Za-z]))`;
+const NAME_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf]|\\[uU][0-9A-Fa-f]{4}|(?:\x1b|\\(?:[uU]001[bB]|033|e|x1[bB]))(?:\[[0-?]{0,256}[ -\/]{0,16}[A-Za-z]|[()#][0-9A-Za-z]|[0-9A-Za-z])|\x9b[0-?]{0,256}[ -\/]{0,16}[A-Za-z])`;
 
 /**
  * Text bound for the PR body with the runner's own user name replaced by `<user>` (SMD-5247), as `ls -l`, `whoami`, a
@@ -154,7 +159,7 @@ export function hostNameSpellings(given: readonly (string | null | undefined)[])
 }
 
 /** The longest run of white space matched between the computer name's words (hostNamePattern, review pass 4). */
-const WHITE_RUN = 64;
+const WHITE_RUN = 256;
 
 /**
  * The pattern of this host's names (hostNameSpellings), or null for none: the longest first, so a name and its first
