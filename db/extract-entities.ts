@@ -214,6 +214,12 @@
  * reasoning on (OB1_SUBJECT_REASONING), those a model found with it off. A
  * brain before 130, or a role without the grants 130's set door needs, records
  * no subject and says so once; the entities stand either way.
+ *
+ * ── Where the pass stands (SMD-4313) ────────────────────────────────────────
+ * --status and --dry-run, and the counts, lists and row returns the run shares
+ * with them, are db/extract-status.ts's: top-level functions over the run's
+ * StatusContext, which extractWith builds once its job and windowing are
+ * settled. What follows here is the start and the run.
  */
 
 import type { SQL } from "bun";
@@ -223,20 +229,20 @@ import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
 import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followClassify, followedPass, lookupOutage, MAX_CALL_TIMEOUT_S, missingModelIs, modelListed, probeAtStart, probeChat, probeRefusal, ProviderOutage, regateMessage, EXTRACT_REQUEST_FIELDS, requestShapeRefused, throughOutage, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
-import { callsMadeBy, callsOf, describeExtractWindow, extractEntities, extractionKey, MALFORMED_WINDOWS_MARK, OVER_BOUND_MARK, PARTIAL_CAVEAT_PREFIX, partialCaveat, StoppedBetweenWindows, windowingFor, windowList, type AbortedBy, type Extraction, type ExtractionWindow, type ExtractProgress } from "../server-portable/entities.ts";
+import { callsMadeBy, callsOf, describeExtractWindow, extractEntities, extractionKey, MALFORMED_WINDOWS_MARK, OVER_BOUND_MARK, partialCaveat, StoppedBetweenWindows, windowingFor, windowList, type AbortedBy, type Extraction, type ExtractionWindow, type ExtractProgress } from "../server-portable/entities.ts";
 import { entityRecipe, subjectRecipe } from "../server-portable/lineage.ts";
 import { ruleSubject, subjectRuleKey } from "../server-portable/subject.ts";
 import { DOOR_GRANTS, recordSubject, sweepSubjects } from "./subject-sweep.ts";
 import { decideEntities } from "../server-portable/hybrid-extract.ts";
 import { resolveJevConfig, type JevEnv } from "../server-portable/jev.ts";
 import { asPass, withCallWaits, type CallWaits } from "../server-portable/model-call.ts";
-import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { commandLine, flagList, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
 import { EXTRACT_MALFORMED_ALARM_MIN, EXTRACT_MALFORMED_ALARM_SHARE, malformedAlarm } from "./config.mjs";
-import { REQUEUE_SET_SQL } from "./pass-keys.mjs";
 import { passStamper, stampKey, type MalformedBlock, type PassStamper } from "./pass-stamp.ts";
+import { counts, leftOutRow, partialKinds, partialRow, printCounts, printGraph, printPartials, printStatus, readSince, returnRows, unvouched, UNVOUCHED_WORDS, type Counts, type StatusContext } from "./extract-status.ts";
 
 /**
  * Every argument accounted for (db/cli.ts): a flag this worker does not have,
@@ -581,6 +587,12 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   /** The windowing every row is extracted under — its bound is what a partial row's caveat names. */
   const WINDOWING = windowingFor(cfg);
   const JOB = opts.job ?? extractionKey(cfg.metadataModel);
+  /**
+   * What the status half (db/extract-status.ts) reads of this run, built once
+   * its job and windowing are settled: --status and --dry-run print through
+   * it, and the run counts, returns rows and prints its summary through it.
+   */
+  const ctx: StatusContext = { sql, job: JOB, out, err, cfg, windowing: WINDOWING };
 
   say(`  job:    ${JOB}`);
   say(`  model:  ${cfg.metadataModel} via ${cfg.chat.base}, temperature ${cfg.metadataTemperature}`);
@@ -756,201 +768,6 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     }
   }
 
-  // ── Where the pass stands ───────────────────────────────────────────────────
-
-  /**
-   * A succeeded row extracted in part: 028's caveat rule, the caveat this
-   * worker writes for it — over a prefix (SMD-2240), or with windows left out
-   * as malformed (SMD-2260), or both. One predicate for the counts, the lists
-   * and --retry-partial, so they cannot disagree about which rows are partial.
-   */
-  const partialRow = () => sql`status = 'succeeded' AND last_error IS NOT NULL AND starts_with(last_error, ${PARTIAL_CAVEAT_PREFIX})`;
-  /**
-   * Of the partial rows, those with windows left out as malformed — a row that
-   * is also a prefix included, since a model or budget change is what retries
-   * it — and those extracted over a prefix only: the two kinds, apart.
-   */
-  const leftOutRow = () => sql`${partialRow()} AND strpos(last_error, ${MALFORMED_WINDOWS_MARK}) > 0`;
-  const prefixOnlyRow = () => sql`${partialRow()} AND strpos(last_error, ${MALFORMED_WINDOWS_MARK}) = 0`;
-
-  /**
-   * `partial` is a subset of `succeeded`: the rows extracted in part; `leftOut`
-   * is the subset of those with windows left out as malformed, and `leftOutOver`
-   * the subset of THOSE over the bound too — a retry reads them to the bound.
-   */
-  type Counts = { pending: number; claimed: number; succeeded: number; partial: number; leftOut: number; leftOutOver: number; failed: number; unpooled: number; thoughts: number };
-  async function counts(): Promise<Counts> {
-    const rows = (await sql`
-      SELECT status, count(*)::int AS c, count(*) FILTER (WHERE ${partialRow()})::int AS partial, count(*) FILTER (WHERE ${leftOutRow()})::int AS left_out,
-             count(*) FILTER (WHERE ${leftOutRow()} AND strpos(last_error, ${OVER_BOUND_MARK}) > 0)::int AS left_out_over
-      FROM thought_work_claims WHERE work_type = ${JOB} GROUP BY status`) as { status: string; c: number; partial: number; left_out: number; left_out_over: number }[];
-    const by = Object.fromEntries(rows.map((r) => [r.status, Number(r.c)]));
-    const partial = rows.reduce((n, r) => n + Number(r.partial), 0);
-    const leftOut = rows.reduce((n, r) => n + Number(r.left_out), 0);
-    const leftOutOver = rows.reduce((n, r) => n + Number(r.left_out_over), 0);
-    const [{ unpooled, thoughts }] = await sql`
-      SELECT count(*)::int AS thoughts,
-             count(*) FILTER (WHERE NOT EXISTS (
-               SELECT 1 FROM thought_work_claims c WHERE c.thought_id = t.id AND c.work_type = ${JOB}))::int AS unpooled
-      FROM thoughts t`;
-    return { pending: by.pending ?? 0, claimed: by.claimed ?? 0, succeeded: by.succeeded ?? 0, partial, leftOut, leftOutOver, failed: by.failed ?? 0, unpooled: Number(unpooled), thoughts: Number(thoughts) };
-  }
-
-  /**
-   * A finished row of this job (`c`) whose thought another extraction key's
-   * POOL read after it (SMD-2607): that key's finished claim row for the
-   * thought is the later one. Every run returns these to the pool at its
-   * first pass, so a brain whose key was moved back with nothing returned (a
-   * switch before this rule, or the record set by hand) is mended by its
-   * next run. A row read again finishes last, so it is not returned twice.
-   *
-   * The claim row is the only sign (SMD-4579). The other key's lineage on the
-   * thought's entities was a second one, and it is true as well of a thought
-   * another model was run over on purpose, with no pool: both dogfood brains
-   * held 22 the 27B had read once, in September, which an unattended run
-   * would have read again under the recorded key. A reading written outside
-   * the pools is the operator's, and stands until a --switch-key asks for
-   * the brain under this key (unvouched, below). What that gives up: a
-   * thought the other key's pool read and that was then edited, its row
-   * there pending again, on a brain moved back before SMD-2607 — returned by
-   * no run, and by any switch made since.
-   */
-  const readSince = () => sql`c.status = 'succeeded' AND EXISTS (
-    SELECT 1 FROM thought_work_claims o
-     WHERE o.thought_id = c.thought_id AND o.work_type <> c.work_type AND starts_with(o.work_type, 'extract:')
-       AND o.status = 'succeeded' AND o.finished_at > c.finished_at)`;
-  /**
-   * The rows a switch to this key returns as it records it (SMD-2607), the
-   * ones it cannot show are this key's reading of the text their thought
-   * holds: the failed ones and the leases expired with no live holder, as
-   * reembed.ts's model change returns its own; the finished ones another key
-   * read since; and the finished ones with no lineage row of this key at the
-   * thought's fingerprint. 016's trigger pools an edit under the recorded key
-   * alone, so a thought edited while another key was recorded kept its row
-   * here, and a reading that named nothing left no lineage row to compare;
-   * nor has a thought whose entities another key wrote outside its pool one
-   * of this key's, so a switch returns it too (SMD-4579). A finished row its
-   * lineage vouches for is left: a trial of another model over a few
-   * thoughts does not send the rest again.
-   */
-  const unvouched = () => sql`c.status = 'failed' OR (c.status = 'claimed' AND c.ttl_expires_at < now()) OR (${readSince()})
-    OR (c.status = 'succeeded' AND NOT EXISTS (
-      SELECT 1 FROM derivations d JOIN thoughts t ON t.id = d.artifact_id
-       WHERE d.artifact_kind = 'entities' AND d.artifact_id = c.thought_id AND d.produced_by = c.work_type
-         AND d.input_fingerprints[1] = COALESCE(t.content_fingerprint, content_fingerprint_of(t.content))))`;
-  /** unvouched's four kinds in words, for the three lines that count them. */
-  const UNVOUCHED_WORDS = "failed, lapsed, read by another key since, or not shown to be its reading of the text the thought holds";
-  const countRows = async (where: ReturnType<typeof readSince>): Promise<number> =>
-    Number((await sql`SELECT count(*)::int AS n FROM thought_work_claims c WHERE c.work_type = ${JOB} AND (${where})`)[0].n);
-  /**
-   * Return this job's rows a predicate selects to the pool, as if never
-   * tried; how many. `behind`: dated now, not where each was first pooled, so
-   * a run's own mending waits behind the captures already pending (review
-   * pass 2) — reembed.ts's word for it.
-   */
-  const returnRows = async (tx: SQL, where: ReturnType<typeof readSince>, behind = false): Promise<number> =>
-    Number((await tx`
-      WITH back AS (
-        UPDATE thought_work_claims c SET ${tx.unsafe(REQUEUE_SET_SQL)}${behind ? tx`, enqueued_at = GREATEST(enqueued_at, now())` : tx``}
-         WHERE c.work_type = ${JOB} AND (${where}) RETURNING 1)
-      SELECT count(*)::int AS n FROM back`)[0].n);
-
-  /** The two kinds of partial row in words, a kind with no rows omitted, and how many of the second are over the bound too: "1 over a prefix only, 2 with windows left out as malformed, 1 of those also over the bound". */
-  function partialKinds(partial: number, leftOut: number, leftOutOver = 0): string {
-    return [
-      partial - leftOut ? `${partial - leftOut} over a prefix only` : "",
-      leftOut ? `${leftOut} with windows left out as malformed` : "",
-      leftOutOver ? `${leftOutOver} of those also over the bound` : "",
-    ].filter(Boolean).join(", ");
-  }
-
-  function printCounts(c: Counts, label: string): void {
-    out(
-      `  ${label}: ${c.thoughts} thoughts — ${c.succeeded} extracted${c.partial ? ` (${partialKinds(c.partial, c.leftOut, c.leftOutOver)})` : ""}, ${c.failed} failed, ` +
-        `${c.claimed} in flight, ${c.pending} pending, ${c.unpooled} not yet in the pool`
-    );
-  }
-
-  async function printGraph(): Promise<void> {
-    const [g] = await sql`
-      SELECT (SELECT count(*)::int FROM ob1_entities) AS entities,
-             (SELECT count(*)::int FROM thought_entities) AS mentions,
-             (SELECT count(*)::int FROM ob1_entity_edges) AS edges,
-             (SELECT count(DISTINCT thought_id)::int FROM thought_entities) AS thoughts_with_entities`;
-    const byType = (await sql`SELECT entity_type, count(*)::int AS c FROM ob1_entities GROUP BY entity_type ORDER BY c DESC`) as { entity_type: string; c: number }[];
-    out(
-      `  graph: ${g.entities} entities (${byType.map((t) => `${t.c} ${t.entity_type}`).join(", ") || "none"}), ` +
-        `${g.mentions} mentions across ${g.thoughts_with_entities} thoughts, ${g.edges} edges`
-    );
-  }
-
-  /** The rows extracted in part, each with its caveat, one list per kind — succeeded, so on stdout, not among the failures. */
-  async function printPartials(c: Counts, limit = 10): Promise<void> {
-    const prefixOnly = c.partial - c.leftOut;
-    if (prefixOnly > 0) {
-      const rows = (await sql`
-        SELECT thought_id, last_error FROM thought_work_claims
-        WHERE work_type = ${JOB} AND ${prefixOnlyRow()} ORDER BY finished_at DESC LIMIT ${limit}`) as { thought_id: string; last_error: string }[];
-      // Each caveat names the bound its row was read under; the bound in force may
-      // already be wider, so the advice names it rather than saying "raise" (review pass 1).
-      out(`  extracted over a prefix only (${Math.min(prefixOnly, limit)} of ${prefixOnly}) — the rest of each is not in the graph; --retry-partial re-extracts them over at most ${cfg.extractMaxWindows} windows (OB1_EXTRACT_MAX_WINDOWS${cfg.extractMaxWindowsFrom === "default" ? " unset" : ""}), more than a row read under a smaller bound got; raise it for more:`);
-      for (const r of rows) out(`    ${r.thought_id}  ${r.last_error}`);
-    }
-    if (c.leftOut > 0) {
-      const rows = (await sql`
-        SELECT thought_id, last_error FROM thought_work_claims
-        WHERE work_type = ${JOB} AND ${leftOutRow()} ORDER BY finished_at DESC LIMIT ${limit}`) as { thought_id: string; last_error: string }[];
-      // Closer to a failure than a prefix is: the bound decided a prefix, the
-      // model's answers decided these (SMD-2260).
-      // The model is the lever, and a changed OB1_METADATA_MODEL is another
-      // key: --job keeps the retry on this pool's rows (review pass 2 — the
-      // advice without it was refused, or with --switch-key found no rows).
-      // --limit holds the larger model to these rows: the workers claim pending
-      // rows by enqueued_at, and a returned row keeps its own, so a pending row
-      // older than it is claimed in its place (review passes 3 and 4) — and a
-      // worker of this pool running beside it takes returned rows as they land.
-      const backlog = c.pending ? `; ${c.pending} pending row(s) of this pool may be claimed by that model in place of some of these — drain them first` : "";
-      out(`  extracted with windows left out (${Math.min(c.leftOut, limit)} of ${c.leftOut}) — the model's answers for them were ${MALFORMED_WINDOWS_MARK}, and their text is not in the graph; --retry-left-out re-extracts them, and another model kept to this pool may be worth trying (OB1_METADATA_MODEL=<model> … --job ${JOB} --retry-left-out --limit ${c.leftOut}, no other worker of this pool running${backlog}); each over the bound is read to the bound in force, OB1_EXTRACT_MAX_WINDOWS (${cfg.extractMaxWindows}):`);
-      for (const r of rows) out(`    ${r.thought_id}  ${r.last_error}`);
-    }
-  }
-
-  /**
-   * The thoughts with windows kept from a claim that did not finish, or with
-   * stops counted (093, SMD-2694) — pending, in flight or failed, the newest
-   * first, each row of the text and windowing in force (one of earlier text is
-   * replaced at the next claim, review pass 1) — each with how many windows
-   * are kept and how many stops took it, the latest of them in a row with
-   * none gained, and how many of the sleep scheduler's own cuts (101,
-   * SMD-3060; none before it). Nothing on a brain before 093, or under a role
-   * that cannot read it.
-   */
-  async function printKept(limit = 10): Promise<void> {
-    let rows: { thought_id: string; status: string; windows: number | null; kept: number; stops: number; stalled: number; cuts: number; total: number }[];
-    try {
-      // A brain before 101 has no cuts to read: none said. Probed as the read
-      // below resolves the table, unqualified (review pass 3).
-      const [{ cuts }] = (await sql`SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('extraction_progress') AND attname = 'cuts' AND NOT attisdropped) AS cuts`) as { cuts: boolean }[];
-      rows = (await sql`
-        SELECT e.thought_id, c.status, e.windows, (SELECT count(*)::int FROM jsonb_object_keys(e.parts)) AS kept, e.stops, CASE WHEN e.gained > 0 THEN 0 ELSE e.stalled END AS stalled,
-               ${cuts ? sql`e.cuts` : sql`0`} AS cuts, count(*) OVER ()::int AS total
-          FROM extraction_progress e JOIN thought_work_claims c USING (thought_id, work_type) JOIN thoughts t ON t.id = e.thought_id
-         WHERE e.work_type = ${JOB} AND c.status IN ('pending', 'claimed', 'failed') AND e.windowing = ${JSON.stringify(WINDOWING)}
-           AND e.fingerprint = COALESCE(t.content_fingerprint, content_fingerprint_of(t.content))
-         ORDER BY e.updated_at DESC LIMIT ${limit}`) as typeof rows;
-    } catch (e) {
-      const code = (e as { errno?: string; code?: string }).errno ?? (e as { code?: string }).code;
-      if (code === "42P01" || code === "42501") return;
-      throw e;
-    }
-    if (rows.length === 0) return;
-    out(`  windows kept, or stops or the scheduler's cuts counted, on a claim that did not finish (${rows.length} of ${rows[0].total}) — the next claim of the same text sends only the windows still to do (SMD-2694):`);
-    for (const r of rows) {
-      const kept = r.kept ? `${r.kept}${r.windows ? ` of ${r.windows}` : ""} window(s) kept` : "no window kept";
-      out(`    ${r.thought_id}  ${r.status}, ${kept}, ${r.stops} stop(s)${r.stalled ? `, the last ${r.stalled} with none gained` : ""}${r.cuts ? `, and ${r.cuts} cut(s) of the scheduler's own` : ""}`);
-    }
-  }
-
   const recorded = await atStart(async () => ({ key: ((await sql`SELECT value AS key FROM ob1_config WHERE key = 'entity_extraction_key'`) as { key: string }[])[0]?.key }));
   if (recorded === null) return stoppedWaiting();
   const recordedKey: string | undefined = recorded.key;
@@ -983,41 +800,8 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     return 0;
   }
 
-  if (STATUS_ONLY || DRY_RUN) {
-    const c = await counts();
-    // What a run would return to the pool (SMD-2607): under another key than the recorded one, the switch's rows; under the recorded one, the rows another key's pool read since.
-    const switching = !!recordedKey && recordedKey !== JOB;
-    const toReturn = await countRows(switching ? unvouched() : readSince());
-    printCounts(c, STATUS_ONLY ? "status" : "before");
-    if (STATUS_ONLY && toReturn > 0) {
-      out(switching
-        ? `  the brain used ${JOB} before: a --switch-key run returns ${toReturn} of its row(s) to the pool — ${UNVOUCHED_WORDS}`
-        : `  ${toReturn} finished row(s) are of thoughts another extraction key's pool read since: the next run returns them to the pool`);
-    }
-    if (c.claimed > 0) for (const h of await leaseHolders(sql, JOB)) out(describeHolder(h));
-    await printGraph();
-    if (c.partial > 0) await printPartials(c);
-    if (c.failed > 0) {
-      err(`  failed rows (${Math.min(c.failed, 10)} of ${c.failed}):`);
-      await printFailures(sql, JOB, err);
-    }
-    await printKept();
-    if (DRY_RUN) {
-      // A partial row is a finished one, so it can be among the rows a run returns by itself too: then the sum is an upper bound, and the line says so (review pass 2).
-      const retriedPartial = RETRY_PARTIAL ? c.partial : RETRY_LEFT_OUT ? c.leftOut : 0;
-      const todo = c.pending + c.unpooled + toReturn + (RETRY_FAILED && !switching ? c.failed : 0) + retriedPartial;
-      const atMost = toReturn > 0 && retriedPartial > 0 ? "at most " : "";
-      out(
-        `\n  would: ${recordedKey === JOB ? "" : `record ${JOB} in ob1_config so new captures enqueue; `}` +
-          `${toReturn > 0 ? (switching ? `return ${toReturn} of this key's row(s) from an earlier use to the pool (${UNVOUCHED_WORDS}); ` : `return ${toReturn} finished row(s) another extraction key's pool read since to the pool; `) : ""}` +
-          `${RETRY_FAILED && !switching ? `return ${c.failed} failed rows to the pool; ` : ""}` +
-          `${RETRY_PARTIAL ? `return ${c.partial} row(s) extracted in part to the pool${c.partial ? ` (${partialKinds(c.partial, c.leftOut, c.leftOutOver)})` : ""}; ` : RETRY_LEFT_OUT ? `return ${c.leftOut} row(s) with windows left out to the pool${c.leftOut ? ` (${partialKinds(c.leftOut, c.leftOut, c.leftOutOver)})` : ""}; ` : ""}` +
-          `add ${c.unpooled} thoughts to the pool; send ${atMost}${LIMIT ? Math.min(LIMIT, todo) : todo} thought(s) to ${cfg.metadataModel} ` +
-          `with ${WORKERS} worker(s), ${TTL} s leases renewed every ${HEARTBEAT} s. Nothing was written.`
-      );
-    }
-    return 0;
-  }
+  // --status and --dry-run read and print, and write nothing (db/extract-status.ts).
+  if (STATUS_ONLY || DRY_RUN) return printStatus(ctx, { recordedKey, statusOnly: STATUS_ONLY, dryRun: DRY_RUN, retryFailed: RETRY_FAILED, retryPartial: RETRY_PARTIAL, retryLeftOut: RETRY_LEFT_OUT, limit: LIMIT, workers: WORKERS, ttl: TTL, heartbeat: HEARTBEAT });
 
   // ── The run ─────────────────────────────────────────────────────────────────
 
@@ -1053,18 +837,18 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     // for every thought it extracted then, and 015's enqueue adds nothing
     // beside one: the run found nothing to do while the thoughts another key
     // read since held that key's entities. So the record, the return of the
-    // rows this key cannot vouch for (unvouched, above) and the pooling are
-    // one transaction: a record that landed alone would read as this key's at
-    // the next run, which returns only what another key read. The record is
-    // read again under its lock, so a switch another run made meanwhile, or
-    // this one's own lost answer retried, is not made twice.
+    // rows this key cannot vouch for (unvouched, db/extract-status.ts) and the
+    // pooling are one transaction: a record that landed alone would read as
+    // this key's at the next run, which returns only what another key read.
+    // The record is read again under its lock, so a switch another run made
+    // meanwhile, or this one's own lost answer retried, is not made twice.
     const switched = await atStart(() => sql.begin(async (tx: SQL) => {
       const [now] = (await tx`SELECT value FROM ob1_config WHERE key = 'entity_extraction_key' FOR UPDATE`) as { value: string }[];
       if (now?.value === JOB) return { already: true, from: JOB, back: 0, added: 0 };
       await tx`
         INSERT INTO ob1_config (key, value) VALUES ('entity_extraction_key', ${JOB})
         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
-      const back = await returnRows(tx, unvouched());
+      const back = await returnRows(ctx, tx, unvouched(ctx));
       const [{ added }] = await tx`SELECT enqueue_thoughts(${JOB}) AS added`;
       // enqueue_thoughts analyses only when it added rows; a return moves as
       // many into the pending index (migration 015, "Cost of a claim").
@@ -1115,7 +899,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     const [{ n, left_out: leftOut, left_out_over: both }] = await sql`
       WITH old AS (
         SELECT thought_id, strpos(last_error, ${MALFORMED_WINDOWS_MARK}) > 0 AS left_out, strpos(last_error, ${OVER_BOUND_MARK}) > 0 AS over FROM thought_work_claims
-        WHERE work_type = ${JOB} AND ${RETRY_PARTIAL ? partialRow() : leftOutRow()} FOR UPDATE),
+        WHERE work_type = ${JOB} AND ${RETRY_PARTIAL ? partialRow(ctx) : leftOutRow(ctx)} FOR UPDATE),
       retried AS (
         UPDATE thought_work_claims w SET status = 'pending', last_error = NULL, finished_at = NULL, attempt_count = 0
         FROM old WHERE w.work_type = ${JOB} AND w.thought_id = old.thought_id RETURNING old.left_out, old.over)
@@ -2019,15 +1803,15 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     // stop while it waits ends the run with no pass: the summary's counts are
     // read only for a summary.
     if (ADMIT && !(await admitted(ADMIT, gate))) {
-      return SUMMARY ? counts() : { pending: 0, claimed: 0, succeeded: 0, partial: 0, leftOut: 0, leftOutOver: 0, failed: 0, unpooled: 0, thoughts: 0 };
+      return SUMMARY ? counts(ctx) : { pending: 0, claimed: 0, succeeded: 0, partial: 0, leftOut: 0, leftOutOver: 0, failed: 0, unpooled: 0, thoughts: 0 };
     }
     // The backlog is pooled once. While following, the trigger enqueues every
     // new capture, so re-running enqueue_thoughts — a scan of every thought —
     // each poll would find nothing and cost the table.
     // Once a run, before its pool: the finished rows another extraction key
-    // read since (readSince, above). None on a brain that has kept one key,
-    // and none after a switch made here, which returned them.
-    const reread = firstPass ? await returnRows(sql, readSince(), true) : 0;
+    // read since (readSince, db/extract-status.ts). None on a brain that has
+    // kept one key, and none after a switch made here, which returned them.
+    const reread = firstPass ? await returnRows(ctx, sql, readSince(ctx), true) : 0;
     if (reread > 0) out(`  ${reread} finished row(s) returned to the pool, behind what is pending: another extraction key's pool read their thoughts after ${JOB} did, so their entities are not its reading (SMD-2607)`);
     const pooledNow = firstPass ? Number((await sql`SELECT enqueue_thoughts(${JOB}) AS added`)[0].added) : 0;
     // enqueue_thoughts analyses only when it added rows; a return moves as many into the pending index (migration 015, "Cost of a claim").
@@ -2047,7 +1831,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
         .catch((e: unknown) => keepingFailed(e, "prune"));
     }
     firstPass = false;
-    const before = await counts();
+    const before = await counts(ctx);
     if (added > 0 || !FOLLOW) out(`  pool: ${added} thought(s) added`);
     total += before.pending + before.claimed;
     lastPassIdle = before.pending + before.claimed === 0;
@@ -2055,7 +1839,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     isolated = !!FOLLOW && outage.isolating();
     if (lastPassIdle) return before;
     if (!FOLLOW || added > 0 || before.pending > 0) {
-      printCounts(before, "before");
+      printCounts(ctx, before, "before");
     }
     if (isolated) err(`  retrying the last outage's ${outage.suspected} suspect thought(s) one at a time${WORKERS > 1 ? `, one worker, before the pass goes back to ${WORKERS}` : ""}; one that errs again alone is blamed only on a one-token call made at once`);
     // A worker that throws — a Writer that throws, a follower's database error
@@ -2073,7 +1857,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     // A stopping pass's count is read only for the summary: without one, the
     // scan of every thought is not made at a wake (SMD-2752). A stopped run's
     // exit reads none of it.
-    return stopping && !SUMMARY ? before : counts();
+    return stopping && !SUMMARY ? before : counts(ctx);
   }
 
   say(`\n  ${WORKERS} worker(s), ${BATCH} per claim, ${TTL} s leases renewed every ${HEARTBEAT} s, ${TIMEOUT_S} s per model call${LIMIT ? `, stopping after ${LIMIT}` : ""}${FOLLOW ? `, then polling every ${FOLLOW} s` : ""}\n`);
@@ -2182,9 +1966,9 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   // the partial and failed rows — are the run's report, not a pass the
   // scheduler drives: it waits for them at a wake (SMD-2752).
   if (SUMMARY) {
-    printCounts(after, "after");
-    await printGraph();
-    if (after.partial > 0) await printPartials(after);
+    printCounts(ctx, after, "after");
+    await printGraph(ctx);
+    if (after.partial > 0) await printPartials(ctx, after);
     if (after.failed > 0) {
       err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}) — fix the cause and re-run with --retry-failed:`);
       await printFailures(sql, JOB, err);
