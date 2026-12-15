@@ -12063,6 +12063,49 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
     `the words: each neighbour and claim, the nearest first, the hint with a lapsed claim alone, the waiting line beside a live claim alone, none said as none, a ticket that is no key quoted on one line, both refusals (${gotText.split("\n")[0]})`);
 }
 
+console.log("\n[37e] A claim's place in claimed_neighbours and the review list (SMD-5193 PR 3): claimed_neighbours' claims carry worktree, branch and session, the agenda's notes none; each answer's words quote the worktree and branch where recorded, and say nothing where none was");
+{
+  const { groupNeighbours, claimedNeighbours: neighboursOp } = await import("./core/neighbours.ts");
+  const { normaliseReviewList } = await import("./store.ts");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const claim = (issue: string, over: Record<string, unknown> = {}) => ({ id: "00000000-0000-4000-8000-000000000001", issue, piece: null, holder: "claude-code", holderAgentId: null, holderKind: "agent",
+    label: "a branch", claimedAt: "2026-12-12T00:00:00.000Z", renewedAt: null, expiresAt: "2026-12-20T00:00:00.000Z", releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, renewals: 0,
+    worktree: null, branch: null, session: null, state: "live", waiting: null, ...over });
+  const answer = {
+    neighbours: [{ of: "SMD-9", key: "SMD-11", relation: "blocks", via: null }, { of: "SMD-9", key: "SMD-12", relation: "relates_to", via: null }],
+    claims: [claim("SMD-11", { worktree: "calm-fox", branch: "me/smd-11-x", session: "s-11" }), claim("SMD-12")],
+    waitingUnread: null, known: ["SMD-9"],
+  };
+  const agenda = groupNeighbours(answer as never).get("SMD-9") ?? [];
+  const placed = groupNeighbours(answer as never, { place: true }).get("SMD-9") ?? [];
+  const op = await neighboursOp({ store: async () => ({ claimedNeighbours: async () => structuredClone(answer) }) } as never, { name: "k", scope: "read" } as never, { ticket: "SMD-9" } as never);
+  const opClaims = op.ok ? op.value.neighbours.map((n) => n.claims[0]) : [];
+  assert(agenda.every((n) => n.claims.every((c) => !("worktree" in c) && !("branch" in c) && !("session" in c)))
+      && placed[0]?.claims[0]?.worktree === "calm-fox" && placed[0]?.claims[0]?.branch === "me/smd-11-x" && placed[0]?.claims[0]?.session === "s-11" && placed[1]?.claims[0]?.worktree === null
+      && opClaims[0]?.worktree === "calm-fox" && opClaims[1]?.session === null,
+    `claimed_neighbours' claims carry the place as recorded, null where none was; the agenda's notes, grouped without it, carry no place keys at all (${JSON.stringify([agenda[0]?.claims[0], opClaims[0]?.branch])})`);
+  const words = op.ok ? text(say.renderClaimedNeighbours(op as never)) : "";
+  assert(words.includes('SMD-11, which blocks this ticket: claimed by "claude-code" in worktree "calm-fox" on branch "me/smd-11-x" until ') && /SMD-12, which relates to this ticket: claimed by "claude-code" until /.test(words) && !words.includes("s-11"),
+    `the words quote a claim's worktree and branch where it recorded them, say nothing of a place where none was, and leave the session to the value (${words.split("\n")[1]})`);
+  const row = (n: number, over: Record<string, unknown> = {}) => ({ rank: n, id: `${String(n).repeat(8)}-1111-4111-8111-111111111111`, issue: `SMD-900${n}`, piece: null, holder: "claude-code", holder_kind: "agent", label: null,
+    claimed_at: "2026-11-28T10:00:00+00:00", expires_at: "2026-12-05T10:00:00+00:00", waiting: { state: "maintainer", source: "stamp", since: "2026-11-29T09:00:00+00:00", by: "claude-code", by_kind: "agent", note: null, behind: null, under: null },
+    level: 3, level_term: { term: "level", value: 3, level: 3, tier: 1, maker: "the-operator" }, effective: 3, gates: null, waited_s: 7200, risen: false, behind: null, queued: 0, size: null, ...over });
+  const list = normaliseReviewList({ items: [row(1), row(2), row(3, { rank: null, waiting: { state: null, source: "unknown", since: null, by: null, by_kind: null, note: null, behind: null, under: null }, waited_s: null })],
+    total: 3, ranked: 2, unknown: 1, left_out: { in_work: 0, parked: 0 }, rise_hours: 24, now: "2026-11-29T11:00:00+00:00" }, "test");
+  const withPlace = { ...list, items: list.items.map((i, k) => (k === 0 ? { ...i, worktree: "calm-fox", branch: "me/smd-9001-x", session: "s-1" } : k === 2 ? { ...i, worktree: "old-tree" } : i)), weights: null };
+  const listWords = text(say.renderReviewList({ ok: true, value: withPlace } as never));
+  assert(list.items.every((i) => i.worktree === null && i.branch === null && i.session === null)
+      && listWords.includes('1. SMD-9001, held by "claude-code" in worktree "calm-fox" on branch "me/smd-9001-x" — ') && listWords.includes('2. SMD-9002, held by "claude-code" — ')
+      && listWords.includes('- SMD-9003, held by "claude-code" in worktree "old-tree", claimed ') && !listWords.includes("s-1"),
+    `159's rows read with no place until the store adds it; a ranked row and an unranked one say a recorded worktree and branch, quoted, and a row with none says nothing of one (${listWords.split("\n")[1]})`);
+  // Review pass 1: a place at 167's bounds is quoted whole, never cut.
+  const longPlace = { ...list, items: [{ ...list.items[0], worktree: "w".repeat(200), branch: "b".repeat(255) }], weights: null };
+  const longWords = text(say.renderReviewList({ ok: true, value: longPlace } as never));
+  assert(longWords.includes(`in worktree "${"w".repeat(200)}" on branch "${"b".repeat(255)}" — `) && !longWords.includes("…\""),
+    `a worktree of 200 characters and a branch of 255, 167's bounds, are quoted whole, never cut (${longWords.split("\n")[1].length} characters)`);
+}
+
 console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the listing's row as a value, its cursor, a quote in its thought's text and the block every listing prints");
 {
   const { listParts, normalisePart, PART_CONTEXT, PART_STATUSES } = await import("./part-listing.ts");
