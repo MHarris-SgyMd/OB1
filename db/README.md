@@ -5383,7 +5383,8 @@ tier gives each pair's verdict, not the judge:
       typing the check reads alike. Of 475,708 typings of notes dense in
       markup, every one was read back; the search lost 66,810 (14%). The
       costliest text found takes 22 ms a call, and those that cost the search
-      most (up to 149 ms) take 2.3 ms or less.
+      most (up to 149 ms) take 2.3 ms or less. The counts were taken again
+      after the review passes: the same, row for row.
   - **The parts are written first,** before the pair's proposal, its stale
     proposal's settle and its relation. A part's write is the one that reads
     both texts, so it is where the pass learns that a text moved while the
