@@ -833,7 +833,8 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
       next = { ...next, at: now, retryAt: undefined };
       work.push({ brain, f });
     }
-    if (next !== st) writeClaimState(f.claim.id, next);
+    // Read again at the write: a detached child of an earlier event may have written since (its `firstBranch`, review pass 12).
+    if (next !== st) writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: now, retryAt: undefined });
   }
   // A prompt's own choice: the one live claim, if it is due, stamped as an attempt before its call. Several: none, said once.
   if (stamp && !stampOnly) {
@@ -883,8 +884,13 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
     const st = readClaimState(own.claim.id);
     // Recorded only once a branch can be read (review pass 11): a first renewal on a detached HEAD, mid-rebase, recorded
     // "none", and the merged piece's branch, checked out again after, then differed from it and was sent.
-    if (!("firstBranch" in st) || st.firstBranch === null) { if (place.branch) writeClaimState(own.claim.id, { ...st, firstBranch: place.branch }); }
-    else sendBranch = branchNamesTicket(place.branch, own.claim.ticket) && place.branch !== st.firstBranch;
+    // And sent only once it was read at the run before too (`lastBranch`, review pass 12): a look at the merged piece's
+    // branch for a minute, met by one renewal, would otherwise be recorded as the open claim's.
+    const read = place.branch ?? null;
+    const firstKnown = typeof st.firstBranch === "string";
+    sendBranch = firstKnown && branchNamesTicket(read, own.claim.ticket) && read !== st.firstBranch && st.lastBranch === read;
+    if (!firstKnown && read) writeClaimState(own.claim.id, { ...st, firstBranch: read, lastBranch: read });
+    else if (st.lastBranch !== read) writeClaimState(own.claim.id, { ...st, lastBranch: read });
   }
   if (!sendBranch) delete place.branch;
   for (const { brain, f } of work) outcomes.push(await renewOne(brain, f.path, f.claim, place));

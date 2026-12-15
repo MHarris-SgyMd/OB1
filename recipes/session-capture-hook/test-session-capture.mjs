@@ -4955,8 +4955,11 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-place\n");
   age(1, 61);
   await claimsHook();
-  assert(!("branch" in firstRead.args) && renews().at(-1)?.args.branch === "me/smd-9001-place" && renews().at(-1)?.args.worktree === "wt",
-    "…and through the hook a renewal passes a branch checked out since the first the hook read, with the worktree's name");
+  const onceRead = renews().at(-1);
+  age(1, 61);
+  await claimsHook();
+  assert(!("branch" in firstRead.args) && !("branch" in onceRead.args) && renews().at(-1)?.args.branch === "me/smd-9001-place" && renews().at(-1)?.args.worktree === "wt",
+    "…and through the hook a renewal passes a branch checked out since the first the hook read, once read at two renewals in a row (review pass 12), with the worktree's name");
   // A stack: two claims in the worktree, one branch checked out. The branch is one claim's, so neither renewal sends it;
   // the worktree and session still go (review pass 4: every claim recorded the checked-out branch).
   putClaim(140, { piece: "PR 2" });
@@ -5001,6 +5004,8 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr2\n");
   age(151, 61);
   await claimsHook();
+  age(151, 61);
+  await claimsHook();
   assert(firstPiece?.args.id === C(151) && !("branch" in firstPiece.args) && firstPiece.args.worktree === "wt" && renews().at(-1)?.args.branch === "me/smd-9001-pr2",
     "a claim's first renewal here sends no branch, as the merged piece's may still be checked out; the next sends its own");
   // …however long the wait before the checkout: a renewal an hour on, still on the branch checked out at the first,
@@ -5014,8 +5019,21 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr3\n");
   age(152, 61);
   await claimsHook();
+  age(152, 61);
+  await claimsHook();
   assert(stillOld?.args.id === C(152) && !("branch" in stillOld.args) && renews().at(-1)?.args.branch === "me/smd-9001-pr3",
     "a renewal still on the branch checked out at the claim's first sends no branch, an hour on or a night; one checked out since is sent (review pass 10)");
+  // A look at the merged piece's branch, met by one renewal, is not recorded: a branch is sent only once read at two
+  // renewals in a row (review pass 12). `pr1` is neither the claim's first branch nor the one before.
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr1\n");
+  age(152, 61);
+  await claimsHook();
+  const glance = renews().at(-1);
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr3\n");
+  age(152, 61);
+  await claimsHook();
+  assert(glance?.args.id === C(152) && !("branch" in glance.args) && !("branch" in renews().at(-1).args),
+    "a branch checked out for one renewal, as a look at the merged piece's, is not sent, and the claim's own is sent again only once read twice more");
   // A first renewal on a detached HEAD (mid-rebase) records no first branch: the merged piece's, checked out again after,
   // is the first one read, and is not sent (review pass 11).
   rmSync(join(CLAIMS, `${C(152)}.json`));
