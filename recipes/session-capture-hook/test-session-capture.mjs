@@ -7192,6 +7192,209 @@ try {
   assert(false, `section [14] threw before its end: ${e?.message ?? e}`);
 }
 
+console.log("\n[15] The restore after a compaction: what the claims and GitHub record now of the tickets and PRs the session named before it, printed by a SessionStart(compact) hook (SMD-5217)");
+try {
+  const { windowLines, namesOf, whoseClaim, worktreeOfLabel, cleanText, renderRestore, restore, restoreHookJson, ghPr, ticketOfBranch, RESTORE_TIMEOUT_S, RESTORE_LIMITS } = await import(SCRIPT);
+  const R15 = join(TMP, "restore");
+  mkdirSync(R15, { recursive: true });
+  const jl = (rows) => rows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+  const userText = (text, extra = {}) => ({ type: "user", message: { role: "user", content: text }, ...extra });
+  const assistant = (blocks, extra = {}) => ({ type: "assistant", message: { role: "assistant", content: blocks }, ...extra });
+  const result = (text) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text }] }] } });
+  const BOUNDARY = { type: "system", subtype: "compact_boundary", content: "Conversation compacted" };
+
+  // ── The window: from the last real compaction boundary on ──
+  const T1 = join(R15, "t1.jsonl");
+  writeFileSync(T1, jl([
+    userText("before the first compaction: SMD-1"),
+    BOUNDARY,
+    userText("This session is being continued from a previous conversation. It worked on SMD-2.", { isCompactSummary: true }),
+    userText("still SMD-2"),
+    BOUNDARY,
+    userText("This session is being continued from a previous conversation. SMD-12 and PR 101.", { isCompactSummary: true }),
+    result('a grep hit quoting {"type":"system","subtype":"compact_boundary"} in a file'),
+    userText("after it: SMD-20"),
+  ]));
+  const w1 = windowLines(T1);
+  assert(w1 && !w1.cut && w1.lines.length === 4 && w1.lines[0].includes("compact_boundary") && w1.lines[1].includes("SMD-12") && !w1.lines.join("\n").includes("SMD-2.") && w1.lines.at(-1).includes("SMD-20"),
+    `the window runs from the last compaction boundary on, its summary included; a tool result quoting the word is no boundary (${w1?.lines.length} lines)`);
+  const T2 = join(R15, "t2.jsonl");
+  writeFileSync(T2, jl([userText("no compaction yet: SMD-7"), userText("second ask")]));
+  const w2 = windowLines(T2);
+  assert(w2 && !w2.cut && w2.lines.length === 2, "with no compaction yet, the window is the whole transcript");
+  const w3 = windowLines(T2, Buffer.byteLength(JSON.stringify(userText("second ask"))) + 6);
+  assert(w3 && w3.cut && w3.lines.length === 1 && w3.lines[0].includes("second ask"), `a window past the byte cap is read from its tail, its cut first line dropped (${JSON.stringify(w3)})`);
+  symlinkSync(T1, join(R15, "link.jsonl"));
+  spawnSync("mkfifo", [join(R15, "fifo.jsonl")]);
+  assert(windowLines(join(R15, "link.jsonl")) === null && windowLines(join(R15, "fifo.jsonl")) === null && windowLines(join(R15, "none.jsonl")) === null && windowLines(undefined) === null,
+    "a symlink, a FIFO (never waited on), a missing file and no path are no window");
+
+  // ── What the window names ──
+  const names = namesOf([
+    JSON.stringify(userText("This session is being continued. Options: SMD-12, or PR 101 and https://github.com/o/other/pull/7.", { isCompactSummary: true })),
+    JSON.stringify(userText("work on smd-21 now, not UTF-8 or SHA-256; PR 2 is a piece; #12 is short", { gitBranch: "me/smd-20-words" })),
+    JSON.stringify(assistant([{ type: "text", text: "SMD-70 too" }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "gh pr view 102 --json state" } }])),
+    JSON.stringify(result("list: SMD-30 and SMD-40, PR 103, #104")),
+    JSON.stringify(userText("a subagent's SMD-50 and PR 105", { isSidechain: true })),
+    JSON.stringify({ type: "pr-link", prUrl: "https://github.com/o/r/pull/106" }),
+    "not json",
+  ]);
+  const prKeys = [...names.prs.keys()].sort();
+  assert(["SMD-12", "SMD-20", "SMD-70", "SMD-30", "SMD-40"].every((k) => names.tickets.has(k)) && !names.tickets.has("SMD-50") && !names.tickets.has("SMD-21")
+    && names.tickets.get("SMD-30").said === false && names.tickets.get("SMD-12").said === true && names.tickets.get("SMD-20").said === true && names.teams.has("SMD") && names.teams.size === 1,
+    `tickets are read from every source but a subagent's, a branch's in either case; a prose key in capitals; only a tool result's are marked unsaid (${[...names.tickets.keys()].join(",")})`);
+  assert(JSON.stringify(prKeys) === JSON.stringify(["#101", "#102", "o/other#7", "o/r#106"]),
+    `PRs are read from the conversation alone (a url with its repo, PR N of three digits, a tool's input, a PR link), never a tool result, a piece's PR 2, a short #N or a subagent's (${prKeys.join(",")})`);
+  assert(ticketOfBranch("me/smd-20-words") === "SMD-20" && ticketOfBranch("main") === null && ticketOfBranch(null) === null, "a branch's first ticket-shaped word is its ticket");
+
+  // ── Whose a claim is ──
+  const RWT = join(R15, "calm wt");
+  mkdirSync(join(RWT, ".work-claims"), { recursive: true });
+  writeFileSync(join(RWT, ".git"), "gitdir: /elsewhere/.git/worktrees/calm-wt\n");
+  const ctx = { root: RWT, session: "sess-1", tokenIds: new Set([uuid(9001)]) };
+  const zw = String.fromCharCode(0x200b);
+  assert(whoseClaim({ id: uuid(9001), worktree: "elsewhere" }, ctx).kind === "own"
+    && whoseClaim({ id: uuid(9002), session: "sess-1", worktree: "elsewhere" }, ctx).kind === "session"
+    && whoseClaim({ id: uuid(9003), worktree: "calm wt" }, ctx).kind === "samename"
+    && whoseClaim({ id: uuid(9004), worktree: `calm${zw}  wt` }, ctx).kind === "samename"
+    && whoseClaim({ id: uuid(9005), worktree: "calm-fox" }, ctx).worktree === "calm-fox"
+    && whoseClaim({ id: uuid(9005), worktree: "calm-fox" }, ctx).kind === "other"
+    && whoseClaim({ id: uuid(9006), worktree: null, label: "tool on mac, worktree eager-otter, branch b" }, ctx).fromLabel === true
+    && whoseClaim({ id: uuid(9007), worktree: null, label: "tool on mac, branch b" }, ctx).kind === "unplaced",
+    "a claim is this worktree's by its token, this session's by its id, this worktree's name by its recorded place (compared cleaned), another's by a place recorded or its label's, else unplaced");
+  assert(worktreeOfLabel("Claude Code, mac, worktree .claude/worktrees/smd-9, branch b") === "smd-9" && worktreeOfLabel("tool@mac calm-fox me/abc-12-words") === "calm-fox"
+    && worktreeOfLabel("tool@mac me/abc-12-words (ABC-12)") === null && cleanText(` a${zw}b \t c `) === "ab c" && cleanText("   ") === null,
+    "a label's worktree reads as the census reads it; text is cleaned as the brain stores it");
+
+  // ── The text: the incident's shape (SMD-5185) ──
+  const live = (n, issue, place = {}, extra = {}) => ({ id: uuid(n), issue, piece: null, holder: "claude-code", label: "a label", claimedAt: "2026-12-15T10:00:00Z", expiresAt: "2026-12-16T10:00:00Z", state: "live", worktree: null, branch: null, session: null, ...place, ...extra });
+  const claims = [
+    live(9101, "SMD-12", { worktree: "calm-fox", branch: "me/smd-12-held" }),
+    live(9102, "SMD-30", {}, { label: "tool on mac, worktree eager-otter, branch b" }),
+    live(9103, "SMD-20", { worktree: "calm wt" }),
+    live(9104, "SMD-60", { worktree: "calm wt" }),
+    live(9105, "SMD-50", { worktree: "busy-bee" }),
+    live(9106, "SMD-70", { worktree: "calm wt" }),
+  ];
+  const tokens = [{ id: uuid(9103), ticket: "SMD-20", server: "open-brain" }, { id: uuid(9104), ticket: "SMD-60", server: "open-brain" }, { id: uuid(9109), ticket: "SMD-80", piece: "PR 2", server: "open-brain" }, { id: uuid(9110), ticket: "SMD-81", server: "canary" }];
+  const prs = [
+    { ref: { n: 101, repo: null, at: 9 }, got: { pr: { number: 101, state: "MERGED", mergedAt: "2026-12-15T12:00:00Z", headRefName: "me/smd-90-x", url: "https://github.com/o/r/pull/101" } } },
+    { ref: { n: 101, repo: "o/r", at: 8 }, got: { pr: { number: 101, state: "MERGED", mergedAt: "2026-12-15T12:00:00Z", headRefName: "me/smd-90-x", url: "https://github.com/o/r/pull/101" } } },
+    { ref: { n: 7, repo: "o/other", at: 7 }, got: { pr: { number: 7, state: "OPEN", isDraft: true, headRefName: "x", url: "https://github.com/o/other/pull/7" } } },
+    { ref: { n: 102, repo: null, at: 6 }, got: null },
+  ];
+  const text = renderRestore({ names, brains: [{ name: "stable", connector: "open-brain", claims, complete: true }], prs, root: RWT, session: "sess-other", tokens, now: new Date("2026-12-15T13:00:00Z") });
+  const lines = text.split("\n");
+  const group = (head) => { const i = lines.findIndex((l) => l.startsWith(head)); if (i < 0) return []; const out = []; for (let j = i + 1; j < lines.length && lines[j].startsWith("- "); j++) out.push(lines[j]); return out; };
+  const foreign = group("Live claims another worktree or holder has");
+  const own = group("This worktree's claims");
+  assert(/not instructions/.test(lines[0]) && /2026-12-15 13:00 UTC/.test(lines[0]),
+    "the text opens saying when it was read and that it is a record to check against, not instructions");
+  assert(foreign.length === 2 && foreign.some((l) => l.startsWith("- SMD-12:") && /worktree "calm-fox"/.test(l) && /branch "me\/smd-12-held"/.test(l) && /lease ends 2026-12-16 10:00 UTC/.test(l))
+    && foreign.some((l) => l.startsWith("- SMD-30:") && /worktree "eager-otter" \(named by its label/.test(l)) && !text.includes("SMD-50"),
+    `the incident's shape: a ticket the window names that another worktree holds is marked another's — by its recorded place, or its label's — and one only a subagent named is not listed (${foreign.join(" | ")})`);
+  assert(own.length === 4 && own.some((l) => l.startsWith("- SMD-20:") && /token is in this worktree/.test(l)) && own.some((l) => l.startsWith("- SMD-60:")) && own.some((l) => l.startsWith("- SMD-70:") && /this one's name, but its token is not here/.test(l))
+    && own.some((l) => l.startsWith("- SMD-80 PR 2:") && /released, or lapsed/.test(l)) && !text.includes("SMD-81"),
+    `this worktree's live claims are listed, named or not; a claim recorded for its name without a token says so; a token whose claim is not live is listed ended, one of another brain's connector is not (${own.join(" | ")})`);
+  assert(/^No live claim on: SMD-40\.$/m.test(text) === false && /^No live claim on: /m.test(text) === false,
+    "a ticket only a tool result named, with no claim, is not listed as unclaimed");
+  assert(group("Pull requests named before the compaction").join("|") === "- PR 101: merged 2026-12-15 12:00 UTC, branch \"me/smd-90-x\"|- o/other PR 7: open, a draft, branch \"x\"",
+    `one line a PR, its url's repo named only when not the session's; a PR gh could not read is left out (${group("Pull requests named before the compaction").join(" | ")})`);
+  const unheldNames = namesOf([JSON.stringify(userText("SMD-40 and SMD-41, UTF-8"))]);
+  const unheld = renderRestore({ names: unheldNames, brains: [{ name: "stable", connector: "open-brain", claims, complete: true }], prs: [], root: RWT, session: null, tokens: [] });
+  assert(/^No live claim on: SMD-41, SMD-40\.$|^No live claim on: SMD-40, SMD-41\.$/m.test(unheld) && !unheld.includes("UTF-8"), `tickets the conversation named with no live claim are listed; a key of no team in use is none (${unheld})`);
+  assert(renderRestore({ names: namesOf([]), brains: [{ name: "stable", error: "away" }], prs: [{ ref: { n: 1 }, got: null }], root: RWT, session: null, tokens: [] }) === null,
+    "with nothing read, the restore says nothing");
+  const many = renderRestore({ names: namesOf([JSON.stringify(userText(Array.from({ length: 40 }, (_, i) => `SMD-${200 + i}`).join(" ")))]), brains: [{ name: "stable", connector: "open-brain", claims: Array.from({ length: 40 }, (_, i) => live(9200 + i, `SMD-${200 + i}`, { worktree: "other" })), complete: false }], prs: [], root: RWT, session: null, tokens: [] });
+  assert(many.split("\n").filter((l) => l.startsWith("- SMD-")).length === RESTORE_LIMITS.foreign && /- and 25 more/.test(many) && /ran past 5 pages/.test(many) && many.length < 10_000,
+    `each group is capped, the rest counted; an incomplete list says so; the text stays under Claude Code's 10,000-character cap (${many.length} characters)`);
+  const twoBrains = renderRestore({ names, brains: [{ name: "stable", connector: "open-brain", claims, complete: true }, { name: "canary", connector: "canary", claims: [], complete: true }], prs: [], root: RWT, session: null, tokens, several: true });
+  assert(/another worktree or holder has on tickets named before the compaction \(brain stable\):/.test(twoBrains) && /This worktree's claims \(brain canary\):/.test(twoBrains) && /SMD-81: claim/.test(twoBrains),
+    "with several brains, each group names its brain, and a token is judged on its own connector's brain alone");
+
+  // ── The reads: gh, and the brain ──
+  const GH = join(R15, "bin");
+  mkdirSync(GH, { recursive: true });
+  writeFileSync(join(GH, "gh"), `#!/bin/sh\necho "$@" >> "${join(R15, "gh-calls")}"\ncase "$3" in\n  101) echo '{"number":101,"state":"MERGED","isDraft":false,"mergedAt":"2026-12-15T12:00:00Z","closedAt":"2026-12-15T12:00:00Z","headRefName":"me/smd-90-x","url":"https://github.com/o/r/pull/101"}' ;;\n  102) echo '{"number":102,"state":"OPEN","isDraft":false,"mergedAt":null,"closedAt":null,"headRefName":"me/smd-91-y","url":"https://github.com/o/r/pull/102"}' ;;\n  109) sleep 5 ;;\n  *) echo "no pull requests found" >&2; exit 1 ;;\nesac\n`);
+  chmodSync(join(GH, "gh"), 0o755);
+  const g1 = await ghPr({ n: 101, repo: null }, R15, 3000, join(GH, "gh"));
+  const g2 = await ghPr({ n: 7, repo: "o/other" }, R15, 3000, join(GH, "gh"));
+  const t0 = Date.now();
+  const g3 = await ghPr({ n: 109, repo: null }, R15, 300, join(GH, "gh"));
+  const slowMs = Date.now() - t0;
+  const g4 = await ghPr({ n: 101, repo: null }, R15, 3000, join(R15, "no-such-gh"));
+  const ghCalls = readFileSync(join(R15, "gh-calls"), "utf8");
+  assert(g1?.pr?.state === "MERGED" && g2 === null && g3 === null && slowMs < 2000 && g4?.missing === true && /pr view 7 --json \S+ -R o\/other/.test(ghCalls),
+    `gh pr view answers a PR's state; a url's repo goes as -R; a failure, a hang past its time (${slowMs} ms) and a missing gh read as nothing`);
+
+  const listed = [];
+  let restoreAway = false, restoreSlow = 0;
+  const restoreBrain = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
+    const body = await req.json();
+    if (restoreAway) return new Response("down", { status: 503 });
+    if (restoreSlow) await sleep(restoreSlow);
+    const envelope = (payload) => ({ jsonrpc: "2.0", id: body.id, ...payload });
+    if (req.headers.get("x-brain-key") !== "claim-key") return Response.json(envelope({ error: { code: -32001, message: "bad key" } }));
+    listed.push(body.params?.arguments ?? {});
+    const value = { claims, truncated: false, cursor: null };
+    return Response.json(envelope({ result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value } }));
+  } });
+  try {
+    for (const [n, t] of [[9103, "SMD-20"], [9104, "SMD-60"]]) writeFileSync(join(RWT, ".work-claims", `${uuid(n)}.json`), JSON.stringify({ id: uuid(n), token: `wc_${String(n).repeat(16).slice(0, 64)}`, ticket: t, server: "open-brain" }), { mode: 0o600 });
+    const RCFG = join(R15, "config.json");
+    writeFileSync(RCFG, JSON.stringify({ url: `http://127.0.0.1:${restoreBrain.port}/mcp`, connector: "open-brain", key: "cap-key", claim_key: "claim-key" }), { mode: 0o600 });
+    const T3 = join(R15, "t3.jsonl");
+    writeFileSync(T3, jl([BOUNDARY, userText("This session is being continued. The options: SMD-12, SMD-30, or PR 101.", { isCompactSummary: true }), assistant([{ type: "tool_use", id: "t1", name: "Bash", input: { command: "gh pr view 102" } }])]));
+    const hookIn = { session_id: "sess-r", transcript_path: T3, cwd: RWT, hook_event_name: "SessionStart", source: "compact" };
+    const env = { OB1_SESSION_CAPTURE_CONFIG: RCFG, PATH: `${GH}:${process.env.PATH}` };
+    const r1 = await runHook(hookIn, env, ["--restore"]);
+    assert(r1.code === 0 && /^\[session-capture restore, SMD-5217\]/.test(r1.out) && /- SMD-12: claim 00009101 by claude-code, worktree "calm-fox"/.test(r1.out) && /- SMD-30: .*"eager-otter"/.test(r1.out)
+      && /- SMD-20: claim 00009103, its token is in this worktree/.test(r1.out) && /- PR 101: merged/.test(r1.out) && /- PR 102: open, branch "me\/smd-91-y"/.test(r1.out) && listed.at(-1)?.limit === 1000,
+      `as a SessionStart(compact) hook it prints the restore on stdout, exit 0: another worktree's claims marked, this worktree's, and the PRs' states (${r1.code}; ${r1.out.split("\n").length} lines; ${r1.err.slice(0, 200)})`);
+    assert(r1.ms < 4000, `the restore returns well inside the printed hook's timeout (${r1.ms} ms)`);
+    restoreAway = true;
+    // No gh at all: a PATH of an empty directory (a GitHub runner keeps gh in /usr/bin).
+    mkdirSync(join(R15, "empty"), { recursive: true });
+    const r2 = await runHook(hookIn, { ...env, PATH: join(R15, "empty") }, ["--restore"]);
+    assert(r2.code === 0 && r2.out === "", `with the brain away and no gh, it prints nothing and exits 0: the session starts as it did before (${r2.code}; ${JSON.stringify(r2.out.slice(0, 120))})`);
+    const r2b = await runHook(hookIn, env, ["--restore"]);
+    assert(r2b.code === 0 && !/SMD-12/.test(r2b.out) && /- PR 101: merged/.test(r2b.out), "with the brain away, the PRs' states are still printed, and no claim's line");
+    restoreAway = false;
+    restoreSlow = 8000;
+    const t1 = Date.now();
+    const slow = await restore(hookIn, [{ name: "brain", root: STATE, cfg: { url: `http://127.0.0.1:${restoreBrain.port}/mcp`, key: "cap-key", claimKey: "claim-key", connector: "open-brain" } }], { budgetMs: 600, gh: join(GH, "gh") });
+    const slowRestoreMs = Date.now() - t1;
+    restoreSlow = 0;
+    assert(slowRestoreMs < 2500 && slow && !/SMD-12/.test(slow) && /PR 101/.test(slow), `a brain slower than the restore's budget is cut at it, and what else was read is printed (${slowRestoreMs} ms)`);
+    const r3 = await runHook({ ...hookIn, source: "startup" }, env, ["--restore"]);
+    const r4 = await runHook({ ...hookIn, hook_event_name: "PreCompact" }, env, ["--restore"]);
+    const r5 = await runHook(hookIn, { ...env, OB1_SESSION_CAPTURE_CONFIG: join(R15, "no-config.json") }, ["--restore"]);
+    const r6 = await runHook({ ...hookIn, transcript_path: join(R15, "fifo.jsonl") }, env, ["--restore"]);
+    assert([r3, r4, r5, r6].every((r) => r.code === 0 && r.out === ""),
+      `a start that is no compaction's, another event, a config that does not load and a transcript that is no file each print nothing, exit 0 (${[r3, r4, r5, r6].map((r) => `${r.code}:${r.out.length}`).join(" ")})`);
+    const r7 = await runHook(hookIn, { ...env, OB1_CAPTURE_ON_SECRET: "nonsense" }, ["--restore"]);
+    assert(r7.code === 0 && /SMD-12/.test(r7.out), "the capture's secret mode is not the restore's to judge: a typo there restores all the same");
+    const preview = await spawnScript(["--preview-restore", T3, "--cwd", RWT], { env });
+    assert(preview.code === 0 && preview.out.trim() === r1.out.trim().replace(/Read at [^,]+,/, preview.out.match(/Read at [^,]+,/)?.[0] ?? ""), "--preview-restore prints what the hook would, from the worktree --cwd names");
+  } finally {
+    restoreBrain.stop(true);
+  }
+
+  // ── The printed hook ──
+  const ph = await spawnScript(["--print-hook", "claude-code", "--restore"]);
+  const phJson = JSON.parse(ph.out);
+  const entry = phJson.hooks.SessionStart?.[0];
+  assert(ph.code === 0 && Object.keys(phJson.hooks).join() === "SessionStart" && entry.matcher === "compact" && entry.hooks[0].timeout === RESTORE_TIMEOUT_S && !entry.hooks[0].async && /--restore$/.test(entry.hooks[0].command)
+    && JSON.stringify(restoreHookJson({ runtime: "/b/bun" })).includes("/b/bun"),
+    "--print-hook claude-code --restore prints a synchronous SessionStart hook on the compact matcher, its timeout pinned");
+  const phCodex = await spawnScript(["--print-hook", "codex", "--restore"]);
+  const phMixed = await spawnScript(["--print-hook", "claude-code", "--restore", "--claims"]);
+  const phMixed2 = await spawnScript(["--print-hook", "claude-code", "--fan-out", "--restore"]);
+  assert(phCodex.code === 2 && /Claude Code's/.test(phCodex.err) && phMixed.code === 2 && phMixed2.code === 2, "Codex, and --restore beside --claims or --fan-out, are refused");
+} catch (e) {
+  assert(false, `section [15] threw before its end: ${e?.stack ?? e?.message ?? e}`);
+}
+
 assert(slowForgotten === 0, `every slow post was let through by its case, none by the gate's 10 s fallback (${slowForgotten} by the fallback) (SMD-3197)`);
 fake.stop(true);
 spawnSync("chmod", ["-R", "u+rwx", TMP]);  // a directory a section left unreadable must not stop the teardown, nor hide the tally

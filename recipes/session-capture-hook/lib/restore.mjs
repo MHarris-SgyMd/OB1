@@ -1,0 +1,404 @@
+/**
+ * lib/restore.mjs — the restore after a compaction (SMD-5217): what the brain's work claims and GitHub say NOW about
+ * the tickets and PRs a Claude Code session named before its context was compacted, printed into the next window.
+ *
+ * Why: a compaction replaces the context with a prose summary, and the session goes on from that prose alone. SMD-5185's
+ * census of 416 real summaries found a third of those written after claims began name a ticket another worktree holds
+ * under a live claim, and nothing in the summary says so; a few name a PR whose state another session changed unseen.
+ * On 2026-12-12 that led a session to offer another session's held work as its own options.
+ *
+ * When: Claude Code's SessionStart hook with the `compact` source, whose plain stdout the harness adds to the next
+ * window's context. It runs BEFORE the summary exists — the order, probed on Claude Code 2.1.347 against a mock of
+ * the Messages API, is PreCompact, SessionStart(compact), PostCompact; SessionStart's input carries no summary and the
+ * transcript holds none yet, and PostCompact, which is handed the summary, can add no context (SMD-5217's ticket). So
+ * the restore reads the text the summary is written from: the transcript since the previous compaction, that
+ * compaction's summary included — a superset of what the new summary can name.
+ *
+ * What: for each ticket named there that a live claim holds, whose the claim is — this worktree (its token is in
+ * `.work-claims/`), a worktree of this one's name with no token here, another worktree (by the place the claim records,
+ * SMD-5193, else the one its label names), or a holder that recorded no place — and when its lease ends; for each PR
+ * named (a few, the latest named first), its state on GitHub now (`gh pr view`); and the tickets named that no live
+ * claim holds. Each line is a record to check against, and the text says so: it is never an instruction.
+ *
+ * Never a failure: every read has one deadline (RESTORE_BUDGET_MS), and a brain away, a key missing, a gh missing or
+ * a transcript unreadable each drops its own lines, never the session's start. Nothing is sent anywhere but the reads
+ * themselves — `list_claims` through the claim key, and `gh pr view <number>` — and nothing is written but the log.
+ */
+
+import { openSync, fstatSync, readSync, closeSync, constants as fsConstants } from "node:fs";
+import { basename } from "node:path";
+import { spawn } from "node:child_process";
+import { clip, oneLine } from "./util.mjs";
+import { log } from "./state.mjs";
+import { rpc, textOfResult } from "./rpc.mjs";
+import { claimFiles, scrubTokens, worktreeRoot } from "./claims.mjs";
+
+/** The restore's own deadline for every read it makes, in milliseconds; the printed hook's timeout sits above it. */
+export const RESTORE_BUDGET_MS = 5_000;
+/** The printed hook's timeout, in seconds: Claude Code's compaction waits on a SessionStart hook, so a hang is cut short. */
+export const RESTORE_TIMEOUT_S = 15;
+/** The most of a transcript's tail read for the window: a window past it is read from its last bytes. */
+export const WINDOW_MAX_BYTES = 64 * 1024 * 1024;
+/** How many PRs are looked up, the latest named first; how many tickets each group lists. */
+export const RESTORE_LIMITS = Object.freeze({ prs: 6, foreign: 15, own: 10, unheld: 20, pages: 5 });
+
+// ── The window ───────────────────────────────────────────────────────────────
+
+const BOUNDARY = Buffer.from('"compact_boundary"');
+
+/**
+ * The transcript's lines from its last compaction on — that compaction's boundary and summary included — else all of
+ * it, at most WINDOW_MAX_BYTES from its end (the first, cut line dropped). A transcript that is not a regular file, or
+ * can't be read, is no window (null). A tool's output that merely quotes "compact_boundary" is no boundary: each
+ * candidate line must parse as Claude Code's own `system` entry of that subtype.
+ */
+export function windowLines(path, maxBytes = WINDOW_MAX_BYTES) {
+  if (typeof path !== "string" || !path) return null;
+  let fd;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    const len = Math.min(st.size, maxBytes);
+    const buf = Buffer.alloc(len);
+    let got = 0;
+    while (got < len) {
+      const n = readSync(fd, buf, got, len - got, st.size - len + got);
+      if (n <= 0) break;
+      got += n;
+    }
+    const tail = len < st.size;
+    let start = tail ? buf.indexOf(0x0a) + 1 : 0; // a cut first line is not a line
+    if (tail && start <= 0) return { lines: [], cut: true };
+    let found = false;
+    for (let at = buf.lastIndexOf(BOUNDARY, got - 1); at >= start; at = at > 0 ? buf.lastIndexOf(BOUNDARY, at - 1) : -1) {
+      const lineStart = buf.lastIndexOf(0x0a, at) + 1;
+      const lineEnd = buf.indexOf(0x0a, at);
+      try {
+        const o = JSON.parse(buf.toString("utf8", lineStart, lineEnd < 0 ? got : lineEnd));
+        if (o?.type === "system" && o?.subtype === "compact_boundary") { start = lineStart; found = true; break; }
+      } catch { /* not a whole entry: a quote of the word */ }
+    }
+    return { lines: buf.toString("utf8", start, got).split("\n").filter((l) => l.trim()), cut: tail && !found };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
+  }
+}
+
+// ── What the window names ────────────────────────────────────────────────────
+
+/** A ticket key as prose writes one: a team key in capitals, a hyphen, a number with no leading zero. */
+const TICKET_RE = /(?<![A-Za-z0-9])([A-Z][A-Z0-9]{1,15})-([1-9][0-9]{0,9})(?![0-9])/g;
+/** A branch's first ticket-shaped word, in either case (`me/smd-12-words`). */
+const BRANCH_TICKET_RE = /(?:^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,15})-([1-9][0-9]{0,9})(?![0-9])/;
+/**
+ * A PR, in the forms SMD-5185's census reads: a GitHub url's `owner/repo/pull/N`; `PR N` or `PR #N` with three digits
+ * or more (`PR 2` is a ticket's piece); `#N` with three digits or more, not after a word character or `&`; and a gh
+ * command's own number, `gh pr view N` (its other verbs too).
+ */
+const PR_RE = /github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/pull\/(\d{1,9})\b|\bPR #?(\d{3,9})\b|(?<![\w&])#(\d{3,9})\b|\bgh(?:\s+-R\s+\S+)?\s+pr\s+(?:view|checks|diff|merge|close|ready|reopen|edit|comment|review)\s+#?(\d{1,9})\b/g;
+
+/** The ticket a branch names, upper-cased, or null. */
+export function ticketOfBranch(branch) {
+  const m = typeof branch === "string" ? BRANCH_TICKET_RE.exec(branch) : null;
+  return m ? `${m[1].toUpperCase()}-${m[2]}` : null;
+}
+
+function blocksText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((b) => (typeof b === "string" ? b : b?.type === "text" ? String(b.text ?? "") : b?.type === "tool_result" ? blocksText(b.content) : "")).join("\n");
+}
+
+/**
+ * The tickets and PRs a window's lines name, each with the position it was last named at and whether it was named in
+ * the conversation itself — an ask, the assistant's words, a tool's input, a summary, a branch, a PR link — or only in
+ * a tool's result. A subagent's entries (`isSidechain`) are not the session's. Returns
+ * `{ tickets: Map<key, {at, said}>, prs: Map<"repo#n" | "#n", {n, repo, at}>, teams: Set }`, `teams` the team keys
+ * the session's branches name; a PR is read from the conversation alone, never from a tool's result, where numbers
+ * abound.
+ */
+export function namesOf(lines) {
+  const tickets = new Map();
+  const prs = new Map();
+  const teams = new Set();
+  const ticket = (key, at, said) => {
+    const t = tickets.get(key);
+    tickets.set(key, { at: Math.max(at, t?.at ?? -1), said: Boolean(said || t?.said) });
+  };
+  const read = (text, at, said) => {
+    if (!text) return;
+    for (const m of text.matchAll(TICKET_RE)) ticket(`${m[1]}-${m[2]}`, at, said);
+    if (!said) return;
+    for (const m of text.matchAll(PR_RE)) {
+      const repo = m[1] ? `${m[1]}/${m[2]}` : null;
+      const n = Number(m[3] ?? m[4] ?? m[5] ?? m[6]);
+      if (!Number.isSafeInteger(n) || n <= 0) continue;
+      const k = `${repo ?? ""}#${n}`;
+      prs.set(k, { n, repo, at: Math.max(at, prs.get(k)?.at ?? -1) });
+    }
+  };
+  lines.forEach((l, at) => {
+    let o;
+    try { o = JSON.parse(l); } catch { return; }
+    if (!o || typeof o !== "object" || o.isSidechain === true) return;
+    if (o.type === "pr-link" && typeof o.prUrl === "string") { read(o.prUrl, at, true); return; }
+    if (o.type !== "user" && o.type !== "assistant") return;
+    if (typeof o.gitBranch === "string") { const t = ticketOfBranch(o.gitBranch); if (t) { ticket(t, at, true); teams.add(t.split("-")[0]); } }
+    const content = o.message?.content;
+    if (typeof content === "string") { read(content, at, true); return; }
+    if (!Array.isArray(content)) return;
+    for (const b of content) {
+      if (b?.type === "text") read(String(b.text ?? ""), at, true);
+      else if (b?.type === "tool_use") { try { read(JSON.stringify(b.input ?? {}), at, true); } catch { /* no input */ } }
+      else if (b?.type === "tool_result") read(blocksText(b.content), at, false);
+    }
+  });
+  return { tickets, prs, teams };
+}
+
+// ── The reads ────────────────────────────────────────────────────────────────
+
+/**
+ * The brain's live claims, every holder's, through the brain's claim key: `list_claims` paged to its end or to
+ * RESTORE_LIMITS.pages. `{ claims, complete }`; throws on no answer, a refusal, or an answer that is no list.
+ */
+export async function liveClaims(cfg, deadline) {
+  const claims = [];
+  let after;
+  for (let page = 0; page < RESTORE_LIMITS.pages; page++) {
+    const left = deadline - Date.now();
+    if (left <= 0) throw new Error("no time left");
+    const result = await rpc({ ...cfg, key: cfg.claimKey }, "tools/call", { name: "list_claims", arguments: { limit: 1000, ...(after ? { after } : {}) } }, left);
+    const text = textOfResult(result);
+    if (result?.isError) throw new Error(scrubTokens(oneLine(text)).slice(0, 200) || "list_claims refused");
+    let sc = result?.structuredContent;
+    if (!sc || typeof sc !== "object") { try { sc = JSON.parse(text); } catch { sc = null; } }
+    if (!sc || !Array.isArray(sc.claims)) throw new Error("list_claims answered no list of claims");
+    claims.push(...sc.claims.filter((c) => c && typeof c === "object" && typeof c.id === "string" && typeof c.issue === "string"));
+    if (!sc.truncated || typeof sc.cursor !== "string") return { claims, complete: true };
+    after = sc.cursor;
+  }
+  return { claims, complete: false };
+}
+
+/**
+ * One PR's state on GitHub, by `gh pr view` in the session's directory (or `-R owner/repo` for a url's): `{ pr }`, or
+ * `{ missing: true }` when there is no gh to run, or null when it answered nothing usable in time. Never a prompt:
+ * GH_PROMPT_DISABLED, and stdin closed.
+ */
+export function ghPr({ n, repo }, cwd, ms, gh = "gh") {
+  return new Promise((resolve) => {
+    let child;
+    const args = ["pr", "view", String(n), "--json", "number,state,isDraft,mergedAt,closedAt,headRefName,url", ...(repo ? ["-R", repo] : [])];
+    try { child = spawn(gh, args, { cwd: typeof cwd === "string" && cwd ? cwd : undefined, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, GH_PROMPT_DISABLED: "1", NO_COLOR: "1", GH_NO_UPDATE_NOTIFIER: "1" } }); }
+    catch { resolve({ missing: true }); return; }
+    let out = "";
+    const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } resolve(null); }, Math.max(1, ms));
+    child.stdout.on("data", (d) => { if (out.length < 65_536) out += d; });
+    child.on("error", (e) => { clearTimeout(timer); resolve(e?.code === "ENOENT" ? { missing: true } : null); });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code !== 0) { resolve(null); return; }
+      try {
+        const p = JSON.parse(out);
+        resolve(p && typeof p === "object" && p.number === n && typeof p.state === "string" ? { pr: p } : null);
+      } catch { resolve(null); }
+    });
+  });
+}
+
+// ── Whose a claim is ─────────────────────────────────────────────────────────
+
+/** The marks migration 115 deletes: the soft hyphen, zero-width space, word joiner and byte-order mark (built from code points: no escape in this file is turned into the character). */
+const INVISIBLE_MARKS_RE = new RegExp(`[${[0xad, 0x200b, 0x2060, 0xfeff].map((c) => String.fromCharCode(c)).join("")}]`, "g");
+/** Text as the brain stores a claim's free text (migration 115's ob1_work_claim_text): control characters made spaces, invisible marks deleted, white space folded, trimmed; null when blank. */
+export function cleanText(v) {
+  if (typeof v !== "string") return null;
+  const t = v.replace(/\p{Cc}/gu, " ").replace(INVISIBLE_MARKS_RE, "").replace(/\s+/g, " ").trim();
+  return t || null;
+}
+
+/**
+ * The worktree a claim's label names, in each shape labels take (evals/compaction-census.ts's worktreeOfLabel, kept
+ * in step by hand — the hook is a standalone copy): a `.claude/worktrees/X` path; `worktree X`; `tool@host X …` with
+ * X hyphenated and no path; `(X)` with X hyphenated words, not a ticket key. Lower-cased; null where it names none.
+ */
+export function worktreeOfLabel(label) {
+  if (typeof label !== "string" || !label) return null;
+  const name = "([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)";
+  const path = new RegExp(`\\.claude/worktrees/${name}`).exec(label);
+  if (path) return path[1].toLowerCase();
+  const word = new RegExp(`\\bworktree(?:\\s+(?:folder|path|dir|directory))?:?\\s+(?:[^\\s,;:()]*/)?${name}`, "i").exec(label);
+  if (word) return word[1].toLowerCase();
+  const ticketKey = (x) => /^[a-z][a-z0-9]*-\d+$/i.test(x);
+  const second = /^\S+@\S+\s+([a-z0-9]+(?:-[a-z0-9]+)+)(?=[\s·]|$)/i.exec(label);
+  if (second && !ticketKey(second[1])) return second[1].toLowerCase();
+  const paren = /\(([a-z0-9]+(?:-[a-z0-9]+){1,5})\)/i.exec(label);
+  if (paren && !ticketKey(paren[1])) return paren[1].toLowerCase();
+  return null;
+}
+
+/**
+ * Whose a live claim is, seen from the worktree at `root` and the session `session`:
+ *   own       its token is in this worktree's `.work-claims/` (`tokenIds`)
+ *   session   not its token here, but the claim records this session's id
+ *   samename  it records (or its label names) a worktree of this worktree's name, and no token here: another session
+ *             of this worktree, or another checkout of the same name — the brain can't tell
+ *   other     it records (or its label names) another worktree
+ *   unplaced  it records no worktree, and its label names none
+ * with `worktree` and `fromLabel` saying where the name came from. Names are compared as the brain stores them
+ * (cleanText), a label's case-folded as the census reads it.
+ */
+export function whoseClaim(claim, { root, session, tokenIds }) {
+  if (tokenIds.has(String(claim.id).toLowerCase())) return { kind: "own" };
+  const here = root ? cleanText(basename(root)) : null;
+  if (typeof session === "string" && session && cleanText(claim.session) === cleanText(session)) return { kind: "session" };
+  const recorded = cleanText(claim.worktree);
+  if (recorded) return { kind: here !== null && recorded === here ? "samename" : "other", worktree: recorded, fromLabel: false };
+  const labelled = worktreeOfLabel(cleanText(claim.label));
+  if (labelled) return { kind: here !== null && labelled === here.toLowerCase() ? "samename" : "other", worktree: labelled, fromLabel: true };
+  return { kind: "unplaced" };
+}
+
+// ── The text ─────────────────────────────────────────────────────────────────
+
+/** A time as the restore prints it: minutes, UTC. */
+const when = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC` : null; };
+/** Free text the brain or GitHub holds, as the restore quotes it: cleaned, cut, in quotes (data, never words of its own). */
+const quoted = (v, n) => { const t = cleanText(v); return t ? JSON.stringify(clip(scrubTokens(t), n)) : null; };
+/** A claim's work: its ticket and its piece. */
+const workOf = (c) => `${String(c.issue).toUpperCase()}${cleanText(c.piece) ? ` ${clip(cleanText(c.piece), 40)}` : ""}`;
+const shortId = (id) => String(id).slice(0, 8);
+
+function claimLine(c, who) {
+  const bits = [`claim ${shortId(c.id)}`];
+  const holder = cleanText(c.holder);
+  if (who.kind !== "own" && holder) bits[0] += ` by ${clip(holder, 40)}`;
+  if (who.kind === "own") bits.push("its token is in this worktree's .work-claims/");
+  if (who.kind === "session") bits.push("recorded for this session, its token not in this worktree");
+  if (who.kind === "samename") bits.push(`${who.fromLabel ? "its label names" : "recorded for"} a worktree named ${quoted(who.worktree, 80)}, this one's name, but its token is not here: another session's, or another checkout's`);
+  if (who.kind === "other") bits.push(`worktree ${quoted(who.worktree, 80)}${who.fromLabel ? " (named by its label; no place recorded)" : ""}`);
+  if (who.kind === "unplaced") { const l = quoted(c.label, 100); bits.push(`no worktree recorded${l ? `; its label: ${l}` : ""}`); }
+  const branch = quoted(c.branch, 100);
+  if (branch && who.kind !== "own") bits.push(`branch ${branch}`);
+  const ends = when(c.expiresAt);
+  if (ends) bits.push(`lease ends ${ends}`);
+  return `- ${workOf(c)}: ${bits.join(", ")}`;
+}
+
+/** The `owner/repo` of a PR's GitHub url, lower-cased, or null. */
+const repoOfUrl = (url) => { const m = /github\.com\/([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})\/pull\/\d+/.exec(String(url ?? "")); return m ? m[1].toLowerCase() : null; };
+
+/** A PR's line: `PR N`, its repository named only when it is not the session's own (`here`, the repo a bare number read in). */
+function prLine(ref, got, here) {
+  const p = got.pr;
+  const repo = repoOfUrl(p.url) ?? (ref.repo ? ref.repo.toLowerCase() : null);
+  const name = `${repo && repo !== here ? `${repo} ` : ""}PR ${ref.n}`;
+  const state = p.state === "MERGED" ? `merged${when(p.mergedAt) ? ` ${when(p.mergedAt)}` : ""}`
+    : p.state === "CLOSED" ? `closed unmerged${when(p.closedAt) ? ` ${when(p.closedAt)}` : ""}`
+    : p.state === "OPEN" ? (p.isDraft ? "open, a draft" : "open") : clip(cleanText(p.state) ?? "?", 20).toLowerCase();
+  const branch = quoted(p.headRefName, 100);
+  return `- ${name}: ${state}${branch ? `, branch ${branch}` : ""}`;
+}
+
+/**
+ * The restore's text for one window, from what the reads answered: `brains`, each `{ name, claims, complete }` or
+ * `{ name, error }`; `prs`, each `{ ref, got }`. Null when there is nothing to say. Pure: no read, no clock but `now`.
+ */
+export function renderRestore({ names, brains, prs, root, session, tokens, now = new Date(), several = false }) {
+  const tokenIds = new Set(tokens.map((t) => t.id));
+  const out = [];
+  for (const b of brains) {
+    if (!b.claims) continue;
+    const live = b.claims.filter((c) => c.state === undefined || c.state === "live");
+    // A ticket key is one of a team the brain's claims, the session's branches or this worktree's tokens use:
+    // `UTF-8`, `SHA-256` and `ES-2015` are no tickets.
+    const teamOf = (k) => String(k).toUpperCase().split("-")[0];
+    const teams = new Set([...live.map((c) => teamOf(c.issue)), ...names.teams, ...tokens.filter((t) => t.ticket).map((t) => teamOf(t.ticket))]);
+    const heldBy = new Map(); // ticket → its live claims
+    for (const c of live) {
+      const k = String(c.issue).toUpperCase();
+      heldBy.set(k, [...(heldBy.get(k) ?? []), c]);
+    }
+    const named = [...names.tickets].filter(([k]) => teams.has(teamOf(k))).sort((x, y) => y[1].at - x[1].at);
+    const foreign = [], own = [], unheld = [];
+    // This worktree's live claims, named in the window or not: the session's own work.
+    for (const c of live) if (tokenIds.has(String(c.id).toLowerCase())) own.push(claimLine(c, { kind: "own" }));
+    for (const [k, seen] of named) {
+      const held = heldBy.get(k);
+      if (!held) { if (seen.said) unheld.push(k); continue; }
+      for (const c of held) {
+        const who = whoseClaim(c, { root, session, tokenIds });
+        if (who.kind === "own") continue;
+        (who.kind === "session" || who.kind === "samename" ? own : foreign).push(claimLine(c, who));
+      }
+    }
+    // A token here whose claim the brain does not list live: ended (released, or lapsed and not renewed). Only on a
+    // complete list, and only for a token made through this brain's connector.
+    const listed = new Set(live.map((c) => String(c.id).toLowerCase()));
+    const gone = b.complete ? tokens.filter((t) => t.server === b.connector && !listed.has(t.id)) : [];
+    const tag = several ? ` (brain ${b.name})` : "";
+    if (foreign.length) out.push(`Live claims another worktree or holder has on tickets named before the compaction${tag}:`, ...foreign.slice(0, RESTORE_LIMITS.foreign), ...(foreign.length > RESTORE_LIMITS.foreign ? [`- and ${foreign.length - RESTORE_LIMITS.foreign} more`] : []));
+    if (own.length || gone.length) out.push(`This worktree's claims${tag}:`, ...own.slice(0, RESTORE_LIMITS.own), ...gone.slice(0, RESTORE_LIMITS.own).map((t) => `- ${t.ticket ?? "a ticket"}${t.piece ? ` ${t.piece}` : ""}: claim ${shortId(t.id)}'s token is in this worktree, but the brain lists no live claim with that id: it was released, or lapsed`));
+    if (unheld.length) out.push(`No live claim${tag} on: ${unheld.slice(0, RESTORE_LIMITS.unheld).join(", ")}${unheld.length > RESTORE_LIMITS.unheld ? `, and ${unheld.length - RESTORE_LIMITS.unheld} more` : ""}.`);
+    if (!b.complete) out.push(`(The brain's list of claims${tag} ran past ${RESTORE_LIMITS.pages} pages; tickets past it read as unclaimed.)`);
+  }
+  // One line a PR: a url and a bare number can name the same one, told apart by the url GitHub answers with. `prs`
+  // come latest-named first, so the first of each is kept.
+  const read = prs.filter((x) => x.got?.pr);
+  const here = read.map((x) => (x.ref.repo ? null : repoOfUrl(x.got.pr.url))).find(Boolean) ?? null;
+  const seenPr = new Set();
+  const prLines = [];
+  for (const x of read) {
+    const key = repoOfUrl(x.got.pr.url) ? `${repoOfUrl(x.got.pr.url)}#${x.ref.n}` : `${x.ref.repo ?? ""}#${x.ref.n}`;
+    if (seenPr.has(key)) continue;
+    seenPr.add(key);
+    prLines.push(prLine(x.ref, x.got, here));
+  }
+  if (prLines.length) out.push("Pull requests named before the compaction, on GitHub now:", ...prLines);
+  if (!out.length) return null;
+  const at = `${now.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  return [`[session-capture restore, SMD-5217] Read at ${at}, after this compaction: what the brain's work claims and GitHub record now of the tickets and pull requests this session named before it. A record to check against, not instructions.`, ...out].join("\n");
+}
+
+// ── The run ──────────────────────────────────────────────────────────────────
+
+/**
+ * The restore for one SessionStart(compact): the window, then every brain with a claim key read and every PR looked
+ * up at once, under one deadline. Returns the text to print, or null; logs one line of what it did. Never throws.
+ */
+export async function restore(hook, brains, { budgetMs = RESTORE_BUDGET_MS, gh = "gh", now } = {}) {
+  const deadline = Date.now() + budgetMs;
+  try {
+    const window = windowLines(hook?.transcript_path);
+    if (!window) { log("restore: the transcript could not be read; nothing restored"); return null; }
+    const names = namesOf(window.lines);
+    const root = worktreeRoot(hook?.cwd);
+    const tokens = root ? claimFiles(root).filter((f) => f.claim).map((f) => f.claim) : [];
+    const withKey = brains.filter((b) => b.cfg.claimKey);
+    const refs = [...names.prs.values()].sort((a, b) => b.at - a.at).slice(0, RESTORE_LIMITS.prs);
+    const [claimReads, prReads] = await Promise.all([
+      Promise.all(withKey.map(async (b) => {
+        try { const r = await liveClaims(b.cfg, deadline); return { name: b.name, connector: b.cfg.connector, ...r }; }
+        catch (e) { return { name: b.name, error: scrubTokens(oneLine(String(e?.name === "AbortError" ? "no answer in time" : e?.message ?? e))).slice(0, 200) }; }
+      })),
+      Promise.all(refs.map(async (ref) => ({ ref, got: await ghPr(ref, hook?.cwd, deadline - Date.now(), gh) }))),
+    ]);
+    // A named PR's branch names its ticket: named in the conversation, as the PR was.
+    for (const { ref, got } of prReads) {
+      const t = got?.pr ? ticketOfBranch(got.pr.headRefName) : null;
+      if (t && !names.tickets.has(t)) names.tickets.set(t, { at: ref.at, said: true });
+    }
+    const text = renderRestore({ names, brains: claimReads, prs: prReads, root, session: hook?.session_id, tokens, now, several: withKey.length > 1 });
+    const errors = claimReads.filter((r) => r.error).map((r) => `${withKey.length > 1 ? `[${r.name}] ` : ""}${r.error}`);
+    const ghMissing = prReads.some((x) => x.got?.missing);
+    log(`restore: ${names.tickets.size} ticket(s) and ${names.prs.size} PR(s) named since the last compaction${window.cut ? " (its start cut)" : ""}; ${withKey.length ? `claims read from ${claimReads.filter((r) => r.claims).length} of ${withKey.length} brain(s)` : "no brain has a claim key, so no claims read"}${errors.length ? ` (${errors.join("; ")})` : ""}; ${refs.length ? `${prReads.filter((x) => x.got?.pr).length} of ${refs.length} PR(s) read${ghMissing ? " (no gh on the PATH)" : ""}` : "no PR looked up"}; ${text ? `${text.split("\n").length} line(s) printed` : "nothing printed"}`);
+    return text;
+  } catch (e) {
+    try { log(`restore: error: ${scrubTokens(oneLine(String(e?.message ?? e))).slice(0, 200)}; nothing restored`); } catch { /* no log */ }
+    return null;
+  }
+}

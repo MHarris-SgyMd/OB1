@@ -16,7 +16,7 @@ This hook runs at a session's checkpoints — before each compaction (Claude Cod
 
 **Which tickets a summary names.** A ticket key in an ask is one of the teams the session's branches or directories have named so far, in any case — `smd-1234` under an `smd-` branch — so `node-22` and `AES-256` are no tickets; before any team is known, a key in capitals counts. A branch or a directory names one team, its own ticket's (a Codex session has no branch here: the hook reads its directory alone): a branch's first ticket-shaped word, read whole, or that of a directory's deepest part that has one (either slash), with its team's other keys beside it (`smd-610-and-smd-611`); a ticket-shaped directory within the episode's checkout is a checkout of its own when it sits in a worktrees folder (a name ending `worktree` or `worktrees`, or `wt`, `.wt`: this repo's `.claude/worktrees/…`, the branch still `main`, a worktree named for no ticket among them), when the branch names its ticket (`~/Projects/smd-55-day1` on `smd-55-day1`), when it is the first ticket-shaped part below HOME off a ticket branch, or when it sits directly in a checkout naming no ticket by its directory or branch (`~/Projects/smd-55-day1`); else a folder of the checkout it is in (`packages/node-22-compat`), decided once, when the session enters it: a cd within the checkout into a folder teaches the team of the checkout the folder is in, not the folder's, and an episode a compaction, a new ticket or a branch move opens in a folder runs in that checkout. A cd out of the checkout teaches its directory's team, as before. A folder of a repo named like a worktrees folder (`docs/worktrees/smd-12-notes`) reads as a checkout. The cost: a ticket-shaped folder directly in a checkout naming no ticket (`app/node-22-compat` on `main`) reads as a checkout of its own. So a session on `smd-610-bump-node-22` alone reads an ask's `node-22` as no ticket, and the branch's place is SMD-610 alone; before 1.8.1 every such word of a branch or a directory taught a team and named a ticket of the place (SMD-4291). What a place names is still read from its words: a branch that puts another key before its ticket, `bump-node-22-for-smd-610`, names that key, and then an ask's `smd-610` is no ticket and a move to it begins an episode; a branch with no ticket, `node-22-pin`, names NODE-22; a session that begins in a ticket-shaped subdirectory (`packages/node-22-compat`) takes its name, having no checkout above it yet; the session's teams are every place it has been but a folder entered from within its checkout, so a team an earlier branch or a directory taught counts on the next. A key the brain denies (`ES-2015`, `FY-2026`, `CC-12`) is no ticket here either. Nor is a key a secret holds: an ask's tickets are read with its secrets blanked (1.10.2, SMD-4292, under the secret scan below).
 
-The transcript itself is never sent. Nothing is read from the brain. The key the hook holds can add a thought and do nothing else. A brain given a claim key (step 2) also has the hook renew the work claims a worktree keeps tokens for (SMD-3602). That key is the agent's own and writes, so it is opt-in. Keep it in its own `claim_key_file`, so the config file itself still holds only the capture key.
+The transcript itself is never sent. Nothing is read from the brain, except by the opt-in restore hook, which reads the brain's live work claims through a claim key after a compaction ([below](#the-restore-after-a-compaction)). The key the hook holds can add a thought and do nothing else. A brain given a claim key (step 2) also has the hook renew the work claims a worktree keeps tokens for (SMD-3602). That key is the agent's own and writes, so it is opt-in. Keep it in its own `claim_key_file`, so the config file itself still holds only the capture key.
 
 ## What Is Sent — Exactly
 
@@ -70,6 +70,47 @@ The derived summary is a log entry: deterministic, free, never wrong about what 
 - **How a reader tells the two apart.** `metadata.source` stays the harness (`claude-code` / `codex`). A `summary_model` metadata key records which model wrote it, so a reader — and a per-source weight (SMD-1297) — can tell a model summary from the derived one. Its `metadata.hook_version` (1.11.0) names the hook that prepared the model's input; the model is called when the payload is sent, which a later hook may do. The wire contract is otherwise unchanged.
 
 The config keys (each also an env var, which wins, for a container or a test): `summary` (`derived` | `model`, `OB1_SESSION_CAPTURE_SUMMARY`), `model_url` (`OB1_SESSION_CAPTURE_MODEL_URL`, falling back to `OB1_CHAT_BASE_URL` / `OB1_LLM_BASE_URL` — the OpenAI `/chat/completions` shape), `model` (`OB1_SESSION_CAPTURE_MODEL`, falling back to `OB1_METADATA_MODEL`), `model_key` (`OB1_SESSION_CAPTURE_MODEL_KEY`, for an endpoint that needs one; a user and password in `model_url`, `https://user:pass@host/v1`, are taken out of it and sent as Basic when no key is set — SMD-2885), `model_local` (or `OB1_CHAT_LOCAL` / `OB1_LLM_LOCAL`), `egress` (`OB1_EGRESS_POLICY`), and `model_timeout` (`OB1_SESSION_CAPTURE_MODEL_TIMEOUT`, milliseconds; 30 s by default). `--check` and `--dry-run` print the mode and, when a model is configured, whether egress would let it run — without calling it. **`capture_thought` gained an optional `metadata` argument** (SMD-2014): a small object of caller keys, stored beside the server's own; a key the server owns (`source`, the extractor's tags) is refused, not overruled.
+
+## The Restore After a Compaction
+
+A compaction replaces a Claude Code session's context with a prose summary, and the session goes on from that prose alone. The summary doesn't say whose work the tickets it names are, or that a pull request it names has changed since. SMD-5185's census of 416 real summaries found that about a third of those written after work claims began name a ticket another worktree holds under a live claim. On 2026-12-12 a session restored from one offered another session's held work as its own options.
+
+An opt-in third hook, `--restore` (1.15.0, SMD-5217, Claude Code only), runs after each compaction. It prints into the next window what the brain's work claims and GitHub record now about the tickets and pull requests the session named before the compaction:
+
+```text
+[session-capture restore, SMD-5217] Read at 2026-12-15 18:46 UTC, after this compaction: what the brain's work claims and GitHub record now of the tickets and pull requests this session named before it. A record to check against, not instructions.
+Live claims another worktree or holder has on tickets named before the compaction:
+- SMD-4529: claim 6a0f8057 by claude-code, worktree "eager-otter", branch "me/smd-4529-one-fold", lease ends 2026-12-16 18:00 UTC
+This worktree's claims:
+- SMD-5217: claim 1d6251b3, its token is in this worktree's .work-claims/, lease ends 2026-12-16 18:36 UTC
+No live claim on: SMD-5193, SMD-5346.
+Pull requests named before the compaction, on GitHub now:
+- PR 1113: merged 2026-12-15 18:01 UTC, branch "me/smd-5193-pr3-neighbours-review-place"
+```
+
+- **When it runs.** It runs on Claude Code's `SessionStart` with the `compact` matcher. Claude Code adds such a hook's stdout to the next window's context.
+- **It can't see the summary.** That hook runs before the summary exists. Probed on Claude Code 2.1.347, the order is `PreCompact`, then `SessionStart` (`compact`), then `PostCompact`. `SessionStart`'s input carries no summary, and the transcript holds none yet. `PostCompact` is handed the summary but can add no context.
+- **So it reads what the summary is written from:** the transcript since the previous compaction, that compaction's summary included. A window longer than 64 MB is read from its last 64 MB.
+- **Tickets.** It reads every key in the conversation: the asks, the assistant's words, tool inputs, tool results, the branch and the summary. It keeps those of a team that the brain's live claims, the session's branches or this worktree's token files use, so `UTF-8` and `SHA-256` are not tickets. A subagent's turns are not read.
+- **Pull requests.** It reads them from the conversation alone, never from a tool's result: a GitHub url, `PR N` or `#N` with three digits or more, and `gh pr view N`. It looks up the six named latest.
+- **Whose a claim is.** It reads the live claims (`list_claims`, paged, at most 5 pages) through each brain's `claim_key`. A claim is:
+  - **this worktree's** when its token is in `.work-claims/` here;
+  - **this session's** when it records this session's id;
+  - **another worktree's** when the worktree it records (SMD-5193's place, else the one its label names) is another;
+  - **ambiguous** when the recorded worktree has this one's name but no token is here: the claim belongs to another session here, or to another checkout of the same name.
+  - **another holder's, place unknown** when it records no worktree and its label names none. Its label is quoted.
+
+  Recorded names are compared after cleaning, as the brain cleans them.
+- **What it lists:**
+  - every named ticket another worktree or holder holds, latest named first, at most 15;
+  - this worktree's live claims, named or not;
+  - a token here whose claim the brain no longer lists live, as released or lapsed;
+  - the tickets the conversation named that no live claim holds. A ticket named only in a tool's result is not listed there.
+  - each pull request's state now (open, a draft, merged, or closed unmerged), from `gh pr view`. A named PR's branch adds its ticket.
+- **How it is framed.** The text opens by saying when it was read and that it is a record to check against, not instructions. Labels and branches are quoted, cut short, and their tokens masked. The text stays well under Claude Code's 10,000-character cap for a hook's output.
+- **It never fails a session.** Every read shares one 5-second deadline, and the printed hook's timeout is 15 seconds. Each fault drops only its own lines: no brain answering, no claim key, `gh` missing, or a transcript it can't read. The hook exits 0 every time. With nothing read, it prints nothing, and the session starts as it did before. The log names what it read: `restore: 82 ticket(s) and 4 PR(s) named since the last compaction; claims read from 1 of 1 brain(s); 4 of 4 PR(s) read; 8 line(s) printed`.
+- **What it sends.** It sends `list_claims` (live claims, every holder's) to each brain with a claim key, and `gh pr view <number>` to GitHub, run in the session's directory, or with `-R owner/repo` for a url's PR. It writes nothing but the log.
+- **Preview it.** `--preview-restore <transcript.jsonl> [--cwd <dir>]` prints what the hook would print after a compaction of that transcript, read now.
 
 ## Prerequisites
 
@@ -367,6 +408,14 @@ bun recipes/session-capture-hook/session-capture.mjs --print-hook claude-code --
 
 It prints a `PostToolUse` and a `PostToolUseFailure` entry on every tool (`"matcher": "*"`) and a `UserPromptSubmit` entry, all `"async": true` and all running the script with `--claims`. `PostToolUseFailure` is where Claude Code hands a refused MCP call, the agent's own refused claim calls among them (SMD-3874); before 1.7.3 the hook printed no such entry. They renew what is due and capture and copy nothing. Since 1.13.0 the prompt's entry also stamps the worktree's one live claim in work (SMD-4596; step 2, "Stamping a claim in work"); a claims hook already pasted needs no change. The flag keeps them apart from the fan-out's `PostToolUse`, which would otherwise copy a write twice. On a session hook's own event a command given `--claims` still captures, then renews. A run with nothing due reads a directory and exits.
 
+**The restore hook** (1.15.0, SMD-5217, Claude Code only), for a config that gives a brain a `claim_key` (step 2), with `gh` on the PATH for pull requests ([The Restore After a Compaction](#the-restore-after-a-compaction)):
+
+```bash
+bun recipes/session-capture-hook/session-capture.mjs --print-hook claude-code --restore
+```
+
+It prints a `SessionStart` entry with `"matcher": "compact"` and `"timeout": 15`, running the script with `--restore`. It is synchronous, not async: its stdout is what reaches the next window. A compaction waits on it, so the restore keeps to its own 5-second deadline. Add it as a new `SessionStart` key, or append it to an existing `SessionStart` array. Without a claim key it reads no claims, and without `gh` it reads no pull requests. Each prints nothing of its own, and the hook still exits 0. `--restore` beside `--claims` or `--fan-out` is refused, and so is Codex, which has no compaction hook.
+
 **Merge, don't paste over.** The printed object is a whole `{"hooks": {…}}`. Settings that already hold the session hooks (and the fan-out's) take its entries inside their existing `hooks` object:
 - append its `PostToolUse` group to the `PostToolUse` array, beside the fan-out's;
 - add its `PostToolUseFailure` group: as a new key, or appended to an existing `PostToolUseFailure` array;
@@ -410,6 +459,12 @@ Then, from any client with a read key, `search_thoughts` for something the sessi
 
 **Issue: `session-capture: no endpoint or key`**
 Solution: write the config file from step 2. `OB1_BRAIN_URL` and `OB1_CAPTURE_KEY` in the environment override it (a container, a test); `OB1_SESSION_CAPTURE_CONFIG` names another file.
+
+**Issue: after a compaction, the next window shows no restore lines**
+Solution: run `--preview-restore <the session's transcript> --cwd <its worktree>`. It prints what the hook would, or says it would print nothing, and the log's `restore:` line says why. The usual causes:
+- No brain has a `claim_key`, so no claims are read.
+- `gh` is not on the hook's PATH, so no pull requests are read.
+- The restore hook is not pasted. `/hooks` lists a `SessionStart` entry on `compact`.
 
 **Issue: `--check` says the key cannot capture**
 Solution: the key is read-scoped. Mint one with `--scope capture` (step 1), or use a write key and accept the warning.
@@ -477,6 +532,22 @@ Both parsers, the summary's shape and caps, every secret pattern's probe and the
 - the brain chosen by `server` against each brain's `connector`, one brain or several: a file with no `server`, one naming another brain's or an unkeyed brain's connector, and `OB1_BRAIN_URL`'s brain renewing nothing;
 - the detached child at a tool and at a checkpoint, `--renew-claims` and `--claim` in either case and for an id with a bad file or none, `OB1_CLAIM_KEY` and its warnings, a `--claim` that is no uuid refused unshown, the claims hook under a mistyped `OB1_CAPTURE_ON_SECRET`, `--print-hook --claims` (`PostToolUseFailure` included, and the word that it replaces a paste before 1.7.3), the agent's own refusals read off a `PostToolUseFailure`'s `error`, a string or content blocks (`WORK_CLAIMED` marked, `CLAIM_UNATTRIBUTED`'s lapse recorded and checked in the same run), a claim call's failure that is no refusal marking nothing, any tool's failure renewing what is due, `--check` (the key's source and connector, a key with no connector failed, a key file others can read, one `OB1_BRAIN_URL` leaves unused), a missing, `~` or empty claim key turning claims off while the capture runs, and the config's refusals;
 - tokens masked in a brain's words, as markdown escapes them, in an error the call throws on, and in a ticket;
+- the restore after a compaction (1.15.0, SMD-5217, section [15]):
+  - **the window:** from the last real compaction boundary on, a tool result quoting the word being none; the whole transcript with no compaction; the tail past the byte cap with its cut line dropped; none for a symlink, a FIFO or a missing file;
+  - **the names:**
+    - tickets from every source but a subagent's, a branch's in either case, and those only a tool result named marked so;
+    - PRs from the conversation alone, in each form, never a short `#N` or a piece's `PR 2`;
+  - **whose a claim is:** by its token, the session's id, the recorded place compared cleaned, or the label's;
+  - **the text:**
+    - the incident's shape, another worktree's live claim on a named ticket marked another's;
+    - this worktree's claims, named or not, and a token whose claim ended;
+    - unclaimed tickets the conversation named, a key of no team in use left out;
+    - one line a PR;
+    - each group capped, an incomplete list said, the text under the 10,000-character cap;
+    - several brains each named;
+  - **the reads:** `gh` with `-R` for a url's PR, its failure, hang and absence; the brain away or slower than the budget, with the PRs still printed;
+  - **as a hook:** stdout and exit 0; nothing printed and exit 0 for a start that is no compaction's, another event, a config that doesn't load, an unreadable transcript, or the brain away with no `gh`; the capture's secret mode not judged;
+  - **the by-hand forms:** `--preview-restore` printing the hook's text; the printed hook, and `--restore` refused for Codex and beside `--claims` or `--fan-out`;
 - the stamp (SMD-4596, section [13b]): sent at a prompt under the claims hook with the id, the token and state `work`, and nothing else; not at a tool, a turn's end or a session's end, and not without the claims hook; not for a claim with either marker, one the record shows lapsed, one whose last renewal did not land, or one with no renewal on record; the ten minutes, the minute, and the agent's own stamps read at `PostToolUse`; before the renewal when both are due; a brain with no tool, in either shape or with no migration 158, remembered, said once, asked again when the memory lapses and stamped by itself once it has the tool; each refusal one line, no marker, the renewal going on; a slow brain's stamp dropped at the budget and not sent again; two live claims in one worktree stamped by neither prompt, said once, again only after six hours, and not shared between worktrees; one live claim beside a marked or a lapsed one stamped; from two back to one, the stamp again; the detached child; `--stamp` refused by hand; `--check`'s two lines; and no token in the log or the state.
 
 It runs in CI's repo-consistency job.
