@@ -4,25 +4,30 @@
  * and --status and --dry-run (printStatus), with the reads and lines they
  * share with the run — the claim counts, the review queue and the relations
  * standing, the stale proposals and settled parts the run pools again, the
- * judge calls 079 saves — and the selections and cursors a listing pages by.
+ * judge calls 079 saves — the selections a listing pages by, and --status's
+ * pending-by-pass line.
  *
  * It is the engine's review and status half, moved into a module of its own
  * so that the operator's verbs and the run's loop no longer share one
- * closure. The run calls part of it too: at each pass, the counts and the
- * re-pooling of the stale proposals and the settled parts that wait; at its
- * start, at each poll and when a relation's write is refused, whether this
- * role may store relations (relationsOff); for a thought in hand, 079's test and saving; and in its
- * summary, the counts and the queue. reviewProblem, in consolidate.ts, takes
- * the selections it checks a cursor against from here.
+ * closure. The run calls part of it too: at each pass, the counts, the
+ * "before" line and the re-pooling of the stale proposals and the settled
+ * parts that wait; at its start, at each poll and when a relation's write is
+ * refused, whether this role may store relations (relationsOff, and has084 for
+ * the start's door); whenever it asks whether it reads the parts, partsStore;
+ * for a thought in hand, 079's test and saving; at each pass's end, the
+ * counts again; and in its summary, the "after" line and the queue.
+ * reviewProblem, in consolidate.ts, takes the selections it checks a cursor
+ * against from here.
  *
  * Each function that reads the run takes its ReviewContext, which
  * consolidateWith builds once the pass key, the decide tier and the listing's
  * options are read; leavesParts in it is consolidateWith's own, so its memo of
  * the parts store stays the run's. Anything else a function reads comes as an
- * argument: what a verb was asked, the reviewer the start resolved, and the
- * run's state where the run changes it (whether 102 is applied, whether
- * relations are stored), read at each call. No function keeps state between
- * calls, and importing the module does nothing.
+ * argument: what a verb was asked, the reviewer the start resolved, the run's
+ * check of the caller's signal, the start's read of 079, and the run's state
+ * where the run changes it (whether 102 is applied, whether relations are
+ * stored), read at each call. No function keeps state between calls, and
+ * importing the module does nothing.
  *
  * The server image (server-portable/Dockerfile) copies it beside
  * consolidate.ts; db/test-coordinator.ts holds that copy list to the passes'
@@ -93,9 +98,10 @@ export function pendingByPassLine(byPass: { judge_key: string; n: number }[]): s
  * What the review and status half reads of a run. consolidateWith builds it
  * once, and nothing changes it after. It holds the connection, the pass key
  * (`job`), the writer's out and err, the embedding configuration, the decide
- * tier (null in judge mode), the listing's --key and its --after cursors, the
- * pass's --k, --min-sim and --min-confidence, and consolidateWith's
- * leavesParts, which keeps its own memo of the parts store.
+ * tier (null in judge mode, and for a review, which resolves none), the
+ * listing's --key and its --after cursors, the pass's --k, --min-sim and
+ * --min-confidence, and consolidateWith's leavesParts, which keeps its own
+ * memo of the parts store.
  */
 export type ReviewContext = {
   sql: SQL;
@@ -447,14 +453,15 @@ export async function printQueue(ctx: ReviewContext, { statusOnly: STATUS_ONLY, 
   // it; 067 (SMD-2297): the next pass judges the pair again and REPLACES the
   // row when it proposes the pair again, and SETTLES it — a rejection with
   // the pass's note — when it does not. The rejected count says how many are
-  // the pass's; each stale row is placed against the pools (see the header).
+  // the pass's; each stale row is placed against the pools (see
+  // consolidate.ts's header, "Stale proposals").
   const [q] = await sql`
     SELECT count(*) FILTER (WHERE status = 'pending')::int AS pending,
            count(*) FILTER (WHERE status = 'accepted')::int AS accepted,
            count(*) FILTER (WHERE status = 'rejected')::int AS rejected,
            count(*) FILTER (WHERE status = 'rejected' AND review_note LIKE ${`${PASS_SETTLED_PREFIX}%`})::int AS settled,
            count(*) FILTER (WHERE status = 'pending' AND verdict = 'conflict_undirected')::int AS undirected,
-           -- 070 (SMD-2313): the unreviewed rows standing on a lineage pair — 066's predicate, as the stale read above spells it — the reviewer's alone.
+           -- 070 (SMD-2313): the unreviewed rows standing on a lineage pair — 066's predicate, as the run's stale read in consolidate.ts spells it — the reviewer's alone.
            (SELECT count(*)::int FROM supersession_proposals p JOIN thoughts o ON o.id = p.older_id JOIN thoughts n ON n.id = p.newer_id
              WHERE p.status IN ('pending', 'stale')
                AND (COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false) OR COALESCE(o.derived_from @> jsonb_build_array(n.id::text), false))) AS lineage,
@@ -670,7 +677,7 @@ export async function printTicketCalls(ctx: ReviewContext, { has079: HAS_079, re
   // stale proposal and, in decide mode, for a settled part that waits (review pass 1: the last were left out, so
   // this line said 0 thoughts beside a dry run's "judge 5").
   const forParts = jev && (await partsStore(ctx)).reads ? ` UNION SELECT id FROM (${partsToPoolSql()}) w` : "";
-  const { n, t } = await ticketCallsSaved(ctx, 
+  const { n, t } = await ticketCallsSaved(ctx,
     `SELECT thought_id AS id FROM thought_work_claims WHERE work_type = $1 AND status IN ('pending'${RETRY_FAILED ? ", 'failed'" : ""})
      UNION SELECT consolidation_pool($1) UNION SELECT id FROM (${await staleRepoolSql(ctx)}) r${forParts}`, JOB);
   out(`  tickets: ${n} judge call(s) fewer over the ${t} thought(s) still to judge${DRY_RUN && LIMIT ? " (before --limit)" : ""} — pairs of two tickets Linear links left out at --k ${K} (079)`);
@@ -697,8 +704,8 @@ export type ReviewRun = {
 };
 
 /**
- * --list, --parts, --accept, --reject and --stale, in that order: a decision
- * first, then the listings and the stale entities it was asked for. A --after
+ * --accept or --reject, --list, --parts and --stale: a decision first, then
+ * the listings and the stale entities it was asked for, in that order. A --after
  * time Postgres cannot read is refused before anything is written. Returns the
  * run's exit code: 0, 1 when a decision is refused or a listing's migration is
  * missing, 2 for that --after, 130 for a caller's signal before a decision.
@@ -814,10 +821,11 @@ export type StatusRun = {
 
 /**
  * --status, or --dry-run: the claim counts, the lease holders, the review
- * queue and the relations standing, whether this role would store relations,
- * the judge calls 079 saves, and the failed rows; a dry run then says what a
- * run would do. It reads and prints, writes nothing to the database, and
- * returns the run's exit code, 0.
+ * queue (the settled parts and the relations standing with it), whether this
+ * role would store relations, the judge calls 079 saves or that no thought
+ * has entities yet, and the failed rows; a dry run then says what a run
+ * would do. It reads and prints, writes nothing to the database, and returns
+ * the run's exit code, 0.
  */
 export async function printStatus(ctx: ReviewContext, run: StatusRun): Promise<number> {
   const { sql, job: JOB, out, err, cfg, jev, k: K, minConfidence: MIN_CONFIDENCE } = ctx;

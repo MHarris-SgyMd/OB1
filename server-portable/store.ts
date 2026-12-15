@@ -168,8 +168,8 @@ export type ThoughtHybridMatch = {
  * on a NULL, and `normaliseProposal`'s local `new Date(v).toISOString()` THREW
  * RangeError on an `infinity`-dated proposal thought — a whole-tool crash. Every
  * mapper that reads `created_at` is now null-safe; the CLI's `day`
- * (`db/consolidate.ts`) and the judge-prompt `dateOf` (`consolidate.ts`) went the
- * same way in the same change.
+ * (`db/consolidate.ts` then, `db/consolidate-review.ts` since SMD-4313) and the
+ * judge-prompt `dateOf` (`consolidate.ts`) went the same way in the same change.
  * `undefined` throws: the column is missing from the row, a bug in the SELECT,
  * not data.
  */
@@ -203,7 +203,7 @@ export function isoTimestampOrNull(v: unknown): string | null {
  * query: `Date(NaN)` (so `Invalid Date`) on an unparameterised one, and on a
  * parameterised one a Date in ISO's astronomical year (44 BC is
  * `-000043-03-15`, 1 BC `0000-01-01`), printed as such with no BC mark.
- * The day is UTC's. `db/consolidate.ts`'s `day` (SMD-1803)
+ * The day is UTC's. `db/consolidate-review.ts`'s `day` (SMD-1803)
  * and the grading report in `evals/eval-consolidate.ts` print through it; the
  * judge prompt's `dateOf` (`consolidate.ts`) does not, because its text is
  * pinned by `CONSOLIDATE_PROMPT_VERSION`.

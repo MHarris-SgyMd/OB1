@@ -896,7 +896,7 @@ const NAME_WIDTH = 60;
 
 function table(rows: Record<string, unknown>[], cols: Col[]): string {
   // Names and excerpts are model output: control characters out, whitespace
-  // to one space, as db/consolidate.ts renders the same columns (sixth review pass).
+  // to one space, as db/consolidate-review.ts renders the same columns (sixth review pass).
   const cell = (r: Record<string, unknown>, k: string) =>
     r[k] === null || r[k] === undefined ? ""
     : typeof r[k] === "number" ? count(r[k])

@@ -18210,7 +18210,7 @@ if (want("16")) {
 
   // SMD-1803: the CLI's day() over a proposal thought with no ISO-form date.
   // Every --list above ran on real dates, where the pre-fix new Date().toISOString()
-  // and the fix agree — so a revert of db/consolidate.ts's null/infinity handling
+  // and the fix agree — so a revert of db/consolidate-review.ts's null/infinity handling
   // survives every assertion so far. Plant an infinity- and a NULL-dated thought,
   // propose the pair, and list it: pre-fix, day() throws on the infinity row and
   // the whole --list exits non-zero; the NULL row fabricates 1970-01-01.

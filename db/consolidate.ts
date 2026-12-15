@@ -939,8 +939,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    * run, built once the pass key, the decide tier and the listing's options
    * are read. The verbs below act through it, and the run passes it to count
    * each pass and print its "before" line, to pool the stale proposals and
-   * the parts again, to ask whether this role may store relations, to count
-   * 079's savings, and to print the queue in its summary.
+   * the parts again, to ask whether it reads the parts and whether this role
+   * may store relations, to test and count 079's pairs for a thought in hand,
+   * and to print the counts and the queue in its summary.
    */
   const ctx: ReviewContext = { sql, job: JOB, out, err, cfg, jev, key: KEY, after: AFTER, partsAfter: PARTS_AFTER, k: K, minSim: MIN_SIM, minConfidence: MIN_CONFIDENCE, leavesParts };
 
