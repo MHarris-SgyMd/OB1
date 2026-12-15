@@ -85,6 +85,13 @@ export function runBot(cfg: Config): { name: string; email: string; app: boolean
 export const PUBLISH_BASE = "main";
 
 /**
+ * The claim's own facts in what `runTaken` hands `liveRun`: a day's lease, the label naming the runner, its user and the
+ * branch, and the branch again as the claim's place (SMD-5193). Its own function so the self-check can test what a run claims with (review pass 7).
+ */
+export const claimFactsFor = (user: string, branch: string): { leaseSeconds: number; claimLabel: string; claimBranch: string } =>
+  ({ leaseSeconds: 86400, claimLabel: `agent-runner@${user} ${branch}`, claimBranch: branch });
+
+/**
  * A live run's outcome as `--execute` says it: a stage that ran nothing (not claimed, a closed ticket, a claim next
  * door) is "not run", never the gate's pass (SMD-5137 PR 3b review passes 2 and 3).
  */
@@ -1287,7 +1294,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   io.out(mask(`live-run: executing ${id} on ${branch}, base ${base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));
   let result: LiveResult;
   try {
-    result = await liveRun({ leaseSeconds: 86400, claimLabel: `agent-runner@${ctx.user} ${branch}`, runInput, cfg, deps: liveDeps });
+    result = await liveRun({ ...claimFactsFor(ctx.user, branch), runInput, cfg, deps: liveDeps });
   } finally {
     rmSync(ctx.workerTmp, { recursive: true, force: true });
     rmSync(ctx.reviewTmp, { recursive: true, force: true });

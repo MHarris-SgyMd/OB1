@@ -28,7 +28,7 @@
 
 import { SQL } from "bun";
 import { childPort, createAssert, resetSchema } from "../db/test-support.ts";
-import { mcpUnderTest, quietPort, servedByMcpServer } from "./test-support.ts";
+import { mcpClient, mcpUnderTest, quietPort, replyOf, servedByMcpServer } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 import {
   DEFAULT_EGRESS_MODE, decideCalls, describeEgress, flagOn, localKnob, mayLeaveBox, parseEgressTerms, refusesEverything, resolveEgressPolicy, termMatches,
@@ -340,19 +340,8 @@ const worker = await mcpUnderTest();
 assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
 const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-let rpcId = 1;
-async function call(key: string, name: string, args: Record<string, unknown> = {}): Promise<{ text: string; isError: boolean; sc?: Record<string, unknown> }> {
-  const r = await fetch(BASE, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": key },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const b = JSON.parse(line);
-  if (b.error) throw new Error(JSON.stringify(b.error));
-  return { text: (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n"), isError: b.result?.isError === true, sc: b.result?.structuredContent };
-}
+const client = mcpClient(BASE, "");
+const call = (key: string, name: string, args: Record<string, unknown> = {}) => client.result(name, args, { key });
 const sql = new SQL({ url: URL_, max: 1 });
 
 console.log("\n[6] The server under deny: a refused capture lands without a vector and says why, at zero requests; the allowed key's reaches the stub");
@@ -564,11 +553,10 @@ console.log("\n[10] The ticket's Verify, through the servers' own processes (SMD
   const mcp = mcpEntry(apiPort);
   const mcpPort = (await childPort(mcp, 20_000)).port;
   const at = `http://127.0.0.1:${mcpPort}`;
+  const atMcp = mcpClient(`${at}/mcp`, OPEN_KEY);
   const rpc = async (name: string, args: Record<string, unknown>) => {
-    const r = await fetch(`${at}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": OPEN_KEY }, body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }) });
-    const t = await r.text();
-    const b = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
-    return { text: (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n") as string, isError: b.result?.isError === true };
+    const { text, isError } = replyOf(await atMcp.rpc("tools/call", { name, arguments: args }));
+    return { text, isError };
   };
   let provider: ReturnType<typeof Bun.serve> | undefined;
   let mended = false;
@@ -679,11 +667,10 @@ console.log("\n[11] The ticket's Verify, through the server's own process (SMD-2
   const mcp = mcpEntry(serverPort);
   const mcpPort = (await childPort(mcp, 20_000)).port;
   const at = `http://127.0.0.1:${mcpPort}`;
+  const atMcp = mcpClient(`${at}/mcp`, OPEN_KEY);
   const rpc = async (name: string, args: Record<string, unknown>) => {
-    const r = await fetch(`${at}/mcp`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": OPEN_KEY }, body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }) });
-    const t = await r.text();
-    const b = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
-    return { text: (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n") as string, isError: b.result?.isError === true };
+    const { text, isError } = replyOf(await atMcp.rpc("tools/call", { name, arguments: args }));
+    return { text, isError };
   };
   type Provider = { status: string; since?: string; reason?: string; clears?: string; by?: string; reprobeS?: number | null; reprobeByCall?: boolean };
   // A keyed /health that misses its deadline answers plain `ok`: no record, said as such rather than thrown (review pass 1).

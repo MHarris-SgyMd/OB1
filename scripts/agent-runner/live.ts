@@ -96,6 +96,8 @@ export type LiveInput = {
   piece?: string;
   leaseSeconds: number;
   claimLabel: string;
+  /** The branch the run makes, sent as the claim's place (SMD-5193); left out, the claim carries none. */
+  claimBranch?: string;
   runInput: Omit<RunInput, "claimId">;
   cfg: Config;
   deps: LiveDeps;
@@ -336,7 +338,7 @@ async function liveRunInner(input: LiveInput): Promise<LiveResult> {
   }
 
   // Step 3 — claim before the branch. Not claimed (held, refused, error): stop, having moved nothing.
-  const claim = await claimWork(d.fetch, ready.base, d.brainKey, { ticket: ident, ...(input.piece === undefined ? {} : { piece: input.piece }), lease_seconds: input.leaseSeconds, label: input.claimLabel });
+  const claim = await claimWork(d.fetch, ready.base, d.brainKey, { ticket: ident, ...(input.piece === undefined ? {} : { piece: input.piece }), lease_seconds: input.leaseSeconds, label: input.claimLabel, ...(input.claimBranch === undefined ? {} : { branch: input.claimBranch }) });
   if (claim.kind !== "claimed") {
     return { stage: "claim", claimId: null, outcome: null, ran: false, handedBack: false, commented: false, released: "n/a", owed, notes, prUrl: null, detail: `not claimed: ${claimWhy(claim)}`, claimBlock: claimBlockOf(claim) };
   }

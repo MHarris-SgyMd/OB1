@@ -24,7 +24,7 @@
 import { SQL } from "bun";
 import type { Extraction, ExtractionWindow, ExtractProgress, ExtractWindowObservation } from "./entities.ts";
 import { createAssert, resetSchema } from "../db/test-support.ts";
-import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -119,20 +119,7 @@ const worker = await mcpUnderTest();
 assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
 const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-const H = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": "local-key" };
-
-let id = 1;
-async function call(name: string, args: Record<string, unknown> = {}): Promise<string> {
-  const r = await fetch(BASE, { method: "POST", headers: H,
-    body: JSON.stringify({ jsonrpc: "2.0", id: id++, method: "tools/call", params: { name, arguments: args } }) });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const b = JSON.parse(line);
-  const text = (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n");
-  if (b.error) throw new Error(JSON.stringify(b.error));
-  if (b.result?.isError) throw new Error(text);
-  return text;
-}
+const { call } = mcpClient(BASE, "local-key");
 
 console.log(`  provider: ${PROVIDER}  (no OPENROUTER_API_KEY, no OB1_LLM_API_KEY)\n`);
 

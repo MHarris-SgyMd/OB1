@@ -25,7 +25,7 @@
 
 import { SQL } from "bun";
 import { createAssert, resetSchema } from "../db/test-support.ts";
-import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -93,20 +93,7 @@ assert(servedByMcpServer(), "the server under test is the MCP server, the REST c
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
 const BASE = `http://127.0.0.1:${server.port ?? 0}`;
 
-let id = 1;
-async function call(name: string, args: Record<string, unknown> = {}): Promise<string> {
-  const r = await fetch(BASE, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": "dim-key" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: id++, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const t = await r.text();
-  const b = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
-  const text = (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n");
-  if (b.error) throw new Error(JSON.stringify(b.error));
-  if (b.result?.isError) throw new Error(text);
-  return text;
-}
+const { call } = mcpClient(BASE, "dim-key");
 
 console.log(`\n  ${EMB_MODEL}: ${NATIVE} native, asking for ${DIM}\n`);
 
