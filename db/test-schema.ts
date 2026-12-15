@@ -28570,6 +28570,70 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
   }
 }
 
+console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_entities (entity_type, last_seen_at DESC, id DESC), which reads a type's newest page with no sort, and thought_entities (extraction_key, mention_role, entity_id) partial on a source: key, which a generic plan uses where the reader states the predicate beside the key and not where it does not; each commented; a re-apply a no-op; anything else under either name refused by name, an INVALID one too; dropped, built again (SMD-2993 PR 2)");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_entity_listing_indexes.sql")) ?? "no _entity_listing_indexes.sql";
+  const NAMES = ["ob1_entities_type_seen_idx", "thought_entities_source_key_idx"] as const;
+  const defs = async () => Object.fromEntries(await Promise.all(NAMES.map(async (n) => [n, (await db.query<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass($1)) AS d`, [n])).rows[0].d ?? ""] as const)));
+  const SHAPES = {
+    ob1_entities_type_seen_idx: /^CREATE INDEX ob1_entities_type_seen_idx ON public\.ob1_entities USING btree \(entity_type, last_seen_at DESC, id DESC\)$/,
+    thought_entities_source_key_idx: /^CREATE INDEX thought_entities_source_key_idx ON public\.thought_entities USING btree \(extraction_key, mention_role, entity_id\) WHERE \(extraction_key ~~ 'source:%'::text\)$/,
+  };
+  const refusal = async () => { try { await reapply(file); return "applied"; } catch (e) { return (e as Error).message; } };
+  try {
+    const d = await defs();
+    const notes = await Promise.all(NAMES.map(async (n) => (await db.query<{ c: string | null }>(`SELECT obj_description(to_regclass($1), 'pg_class') AS c`, [n])).rows[0].c ?? ""));
+    assert(NAMES.every((n) => SHAPES[n].test(d[n])) && notes.every((c) => /Migration 170 \/ SMD-2993/.test(c)),
+      `both indexes in their shapes, each commented naming the migration (${JSON.stringify(d)})`);
+    // The plans they are for, the planner kept off a sequential or bitmap scan of the suite's few rows: a type's
+    // newest page read from the index with no sort; a count under a source's key from the partial index in a generic
+    // plan where the statement states the predicate, and not where it leaves it to the parameter.
+    const plan = async (sql: string) => (await db.query<{ "QUERY PLAN": string }>(`EXPLAIN (COSTS OFF) ${sql}`)).rows.map((r) => r["QUERY PLAN"]).join(" | ");
+    await db.exec(`SET enable_seqscan = off; SET enable_bitmapscan = off; SET plan_cache_mode = force_generic_plan;
+      PREPARE s154(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1 AND m.extraction_key LIKE 'source:%';
+      PREPARE n154(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1`);
+    let newest = "", stated = "", unstated = "";
+    try {
+      newest = await plan(`SELECT id FROM ob1_entities WHERE entity_type = 'person' ORDER BY last_seen_at DESC, id DESC LIMIT 5`);
+      stated = await plan(`EXECUTE s154('source:api:gmail')`);
+      unstated = await plan(`EXECUTE n154('source:api:gmail')`);
+    } finally {
+      await db.exec(`DEALLOCATE s154; DEALLOCATE n154; RESET enable_seqscan; RESET enable_bitmapscan; RESET plan_cache_mode`);
+    }
+    assert(/ob1_entities_type_seen_idx/.test(newest) && !/Sort/.test(newest) && /thought_entities_source_key_idx/.test(stated) && !/thought_entities_source_key_idx/.test(unstated),
+      `a type's newest page reads the entities' index unsorted; a generic plan counting a source's key reads the partial index when the statement states its predicate, and cannot when it does not (${newest} || ${stated} || ${unstated})`);
+    let again: string;
+    try { again = await reapply(file); } catch (e) { again = `threw: ${(e as Error).message}`; }
+    const n = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = ANY($1::text[])`, [[...NAMES]])).rows[0].n;
+    assert(again === file && n === 2 && JSON.stringify(await defs()) === JSON.stringify(d), `170 applied again changes nothing: the two indexes, the same definitions (${again.slice(0, 80)}, ${n})`);
+    // Anything else under either name refused, never recorded as applied over it (100's rule).
+    await db.exec(`DROP INDEX ob1_entities_type_seen_idx; CREATE INDEX ob1_entities_type_seen_idx ON ob1_entities (entity_type, last_seen_at)`);
+    const wrongOrder = await refusal();
+    await db.exec(`DROP INDEX ob1_entities_type_seen_idx`);
+    await reapply(file);
+    await db.exec(`DROP INDEX thought_entities_source_key_idx; CREATE INDEX thought_entities_source_key_idx ON thought_entities (extraction_key, mention_role, entity_id)`);
+    const noPredicate = await refusal();
+    await db.exec(`DROP INDEX thought_entities_source_key_idx; CREATE TABLE thought_entities_source_key_idx (x int)`);
+    const table = await refusal();
+    await db.exec(`DROP TABLE thought_entities_source_key_idx`);
+    await reapply(file);
+    assert(/migration 170: ob1_entities_type_seen_idx exists but is not a btree on ob1_entities \(entity_type, last_seen_at DESC, id DESC\): CREATE INDEX ob1_entities_type_seen_idx ON public\.ob1_entities USING btree \(entity_type, last_seen_at\)\. Drop it \(an index: DROP INDEX CONCURRENTLY, which leaves writes to ob1_entities running\) and re-run/.test(wrongOrder)
+        && /migration 170: thought_entities_source_key_idx exists but is not a btree on thought_entities \(extraction_key, mention_role, entity_id\) WHERE extraction_key LIKE 'source:%': CREATE INDEX thought_entities_source_key_idx ON public\.thought_entities USING btree \(extraction_key, mention_role, entity_id\)\. /.test(noPredicate)
+        && /migration 170: thought_entities_source_key_idx exists but is not .*: a relation of kind r\./.test(table)
+        && JSON.stringify(await defs()) === JSON.stringify(d),
+      `an index of another order, one without the predicate, and a table under a name: each refused, naming it and what to do; dropped, the file builds each again in its shape (${wrongOrder.slice(0, 100)} | ${noPredicate.slice(0, 100)} | ${table.slice(0, 100)})`);
+    // Last, and put back in place: a DROP after this catalog write fails inside PGlite.
+    await db.exec(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'thought_entities_source_key_idx'::regclass`);
+    const invalid = await refusal();
+    await db.exec(`UPDATE pg_index SET indisvalid = true WHERE indexrelid = 'thought_entities_source_key_idx'::regclass`);
+    assert(/migration 170: thought_entities_source_key_idx exists but is INVALID — a CONCURRENTLY build or drop that did not finish/.test(invalid),
+      `an INVALID index in the shape: refused, naming it (${invalid.slice(0, 120)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  }
+}
+
 // The suite's total is published to the wiki's Test-counts page on a push to
 // main (SMD-3614), where db/README.md quoted it and a [doc] check held it to
 // the run's (SMD-1805).
