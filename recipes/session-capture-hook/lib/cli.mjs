@@ -515,6 +515,8 @@ export async function main(argv) {
   // The restore hook (SMD-5217): it captures nothing, so neither the interval nor the secret mode is its to judge, and
   // it exits 0 whatever happens — a compaction's next window starts as it would have, with the restore's lines or none.
   if (has(args, "--restore")) {
+    // JSON that is no object (`null`, a number) is no hook's input: read on, it would throw (review pass 2).
+    if (!hook || typeof hook !== "object" || Array.isArray(hook)) { log("restore: stdin is JSON but no object; nothing restored"); return 0; }
     const event = String(hook.hook_event_name ?? "");
     if (event !== "SessionStart") { log(`restore: --restore runs on SessionStart alone, not on ${event ? JSON.stringify(oneLine(event).slice(0, 40)) : "an event not named"}; nothing restored`); return 0; }
     if (hook.source !== "compact") return 0; // the printed hook's matcher sends a compaction's alone

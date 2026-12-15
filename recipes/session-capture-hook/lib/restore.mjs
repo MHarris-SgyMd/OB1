@@ -42,7 +42,7 @@ export const RESTORE_TIMEOUT_S = 15;
 /** The most of a transcript's tail read for the window: a window past it is read from its last bytes. */
 export const WINDOW_MAX_BYTES = 64 * 1024 * 1024;
 /** How many PRs are looked up, the latest named first; how many tickets each group lists. */
-export const RESTORE_LIMITS = Object.freeze({ prs: 6, foreign: 15, own: 10, unheld: 20, pages: 5 });
+export const RESTORE_LIMITS = Object.freeze({ prs: 6, foreign: 15, own: 10, unheld: 20, pages: 5, probes: 20 });
 
 // ── The window ───────────────────────────────────────────────────────────────
 
@@ -167,11 +167,13 @@ export function namesOf(lines) {
     const k = `${repo ?? ""}#${n}`;
     prs.set(k, { n, repo, at: Math.max(at, prs.get(k)?.at ?? -1) });
   };
-  const read = (text, at, said) => {
+  // `prose` is words — an ask, the assistant's, a summary — where a bare `#N` is a PR; in a tool's input it is as
+  // often a colour or another repository's issue (review pass 2).
+  const read = (text, at, said, prose = false) => {
     if (!text) return;
     for (const m of text.matchAll(TICKET_RE)) ticket(`${m[1].toUpperCase()}-${m[2]}`, at, said);
     if (!said) return;
-    for (const m of text.matchAll(PR_RE)) pr(Number(m[3] ?? m[4] ?? m[5]), m[1] ? `${m[1]}/${m[2]}` : null, at);
+    for (const m of text.matchAll(PR_RE)) if (m[5] === undefined || prose) pr(Number(m[3] ?? m[4] ?? m[5]), m[1] ? `${m[1]}/${m[2]}` : null, at);
     for (const g of ghPrsIn(text)) pr(g.n, g.repo, at);
   };
   lines.forEach((l, at) => {
@@ -182,10 +184,10 @@ export function namesOf(lines) {
     if (o.type !== "user" && o.type !== "assistant") return;
     if (typeof o.gitBranch === "string") { const t = ticketOfBranch(o.gitBranch); if (t) { ticket(t, at, true); teams.add(t.split("-")[0]); } }
     const content = o.message?.content;
-    if (typeof content === "string") { read(content, at, true); return; }
+    if (typeof content === "string") { read(content, at, true, true); return; }
     if (!Array.isArray(content)) return;
     for (const b of content) {
-      if (b?.type === "text") read(String(b.text ?? ""), at, true);
+      if (b?.type === "text") read(String(b.text ?? ""), at, true, true);
       else if (b?.type === "tool_use") { const said = !FILE_WRITE_TOOLS.has(String(b.name ?? "")); for (const s of inputStrings(b.input)) read(s, at, said); }
       else if (b?.type === "tool_result") read(blocksText(b.content), at, false);
     }
@@ -195,29 +197,72 @@ export function namesOf(lines) {
 
 // ── The reads ────────────────────────────────────────────────────────────────
 
+/** One `list_claims` page through the claim key: its claims (each an object with an id and a ticket) and its paging. Throws on no answer, a refusal, or an answer that is no list. */
+async function claimsPage(cfg, args, deadline) {
+  const left = deadline - Date.now();
+  if (left <= 0) throw new Error("no time left");
+  const result = await rpc({ ...cfg, key: cfg.claimKey }, "tools/call", { name: "list_claims", arguments: args }, left);
+  const text = textOfResult(result);
+  if (result?.isError) throw new Error(scrubTokens(oneLine(text)).slice(0, 200) || "list_claims refused");
+  let sc = result?.structuredContent;
+  if (!sc || typeof sc !== "object") { try { sc = JSON.parse(text); } catch { sc = null; } }
+  if (!sc || !Array.isArray(sc.claims)) throw new Error("list_claims answered no list of claims");
+  return { claims: sc.claims.filter((c) => c && typeof c === "object" && typeof c.id === "string" && typeof c.issue === "string"), truncated: sc.truncated === true, cursor: typeof sc.cursor === "string" ? sc.cursor : null };
+}
+
 /**
- * The brain's unreleased claims, every holder's, through the brain's claim key: `list_claims` with `include_ended`
- * paged to its end or to RESTORE_LIMITS.pages, keeping the live and the lapsed (a lapsed claim never released may be
- * work paused elsewhere; the claim rule's step 1) and dropping the released, which are history. `{ claims, complete }`;
- * throws on no answer, a refusal, or an answer that is no list.
+ * The brain's live claims, every holder's: `list_claims` paged to its end or to RESTORE_LIMITS.pages. Live claims
+ * alone, which stay few, where a read with `include_ended` would page through every released claim the brain has
+ * ever held (SMD-5217 review pass 2). `{ claims, complete }`: `complete` false when the pages ran out, a page said
+ * more follow with no cursor, or the deadline or a failure cut the paging after its first page, whose claims are
+ * kept. Throws when the first page fails.
  */
-export async function heldClaims(cfg, deadline) {
+export async function liveClaims(cfg, deadline) {
   const claims = [];
   let after;
   for (let page = 0; page < RESTORE_LIMITS.pages; page++) {
-    const left = deadline - Date.now();
-    if (left <= 0) throw new Error("no time left");
-    const result = await rpc({ ...cfg, key: cfg.claimKey }, "tools/call", { name: "list_claims", arguments: { limit: 1000, include_ended: true, ...(after ? { after } : {}) } }, left);
-    const text = textOfResult(result);
-    if (result?.isError) throw new Error(scrubTokens(oneLine(text)).slice(0, 200) || "list_claims refused");
-    let sc = result?.structuredContent;
-    if (!sc || typeof sc !== "object") { try { sc = JSON.parse(text); } catch { sc = null; } }
-    if (!sc || !Array.isArray(sc.claims)) throw new Error("list_claims answered no list of claims");
-    claims.push(...sc.claims.filter((c) => c && typeof c === "object" && typeof c.id === "string" && typeof c.issue === "string" && (c.state === "live" || c.state === "lapsed")));
-    if (!sc.truncated || typeof sc.cursor !== "string") return { claims, complete: true };
-    after = sc.cursor;
+    let got;
+    try { got = await claimsPage(cfg, { limit: 1000, ...(after ? { after } : {}) }, deadline); }
+    catch (e) { if (page === 0) throw e; return { claims, complete: false }; }
+    claims.push(...got.claims.filter((c) => c.state === undefined || c.state === "live"));
+    if (!got.truncated) return { claims, complete: true };
+    if (!got.cursor) return { claims, complete: false };
+    after = got.cursor;
   }
   return { claims, complete: false };
+}
+
+/**
+ * One ticket's lapsed claims, never released (work that may be paused elsewhere; the claim rule's step 1):
+ * `list_claims` for the ticket with `include_ended`, one page. Throws as claimsPage does.
+ */
+export async function lapsedClaims(cfg, ticket, deadline) {
+  const got = await claimsPage(cfg, { ticket, include_ended: true, limit: 1000 }, deadline);
+  return got.claims.filter((c) => c.state === "lapsed");
+}
+
+/** The team keys in use: those of the brain's live claims, the session's branches and this worktree's tokens. `UTF-8`, `SHA-256` and `ES-2015` are no tickets. */
+export function teamsInUse(claims, names, tokens) {
+  const teamOf = (k) => String(k).toUpperCase().split("-")[0];
+  return new Set([...claims.map((c) => teamOf(c.issue)), ...names.teams, ...tokens.filter((t) => t.ticket).map((t) => teamOf(t.ticket))]);
+}
+
+/**
+ * One brain's claims for the restore: its live claims, then — at once, under the same deadline — the lapsed claims of
+ * the tickets that matter and have no live one: the conversation's named tickets (the latest RESTORE_LIMITS.probes)
+ * and the tickets of this worktree's tokens whose claims are not live. `{ claims, complete, probed }`, `probed` the
+ * tickets whose lapsed claims were read. Throws as liveClaims does.
+ */
+export async function brainClaims(cfg, { names, tokens }, deadline) {
+  const live = await liveClaims(cfg, deadline);
+  const teams = teamsInUse(live.claims, names, tokens);
+  const liveTickets = new Set(live.claims.map((c) => String(c.issue).toUpperCase()));
+  const liveIds = new Set(live.claims.map((c) => String(c.id).toLowerCase()));
+  const named = [...names.tickets].filter(([k, s]) => s.said && teams.has(k.split("-")[0]) && !liveTickets.has(k)).sort((x, y) => y[1].at - x[1].at).slice(0, RESTORE_LIMITS.probes).map(([k]) => k);
+  const ownEnded = tokens.filter((t) => t.ticket && t.server === cfg.connector && !liveIds.has(t.id)).map((t) => String(t.ticket).toUpperCase());
+  const probe = [...new Set([...named, ...ownEnded])];
+  const reads = await Promise.all(probe.map((t) => lapsedClaims(cfg, t, deadline).then((cs) => ({ t, cs }), () => ({ t, cs: null }))));
+  return { claims: [...live.claims, ...reads.flatMap((r) => r.cs ?? [])], complete: live.complete, probed: new Set(reads.filter((r) => r.cs).map((r) => r.t)) };
 }
 
 /**
@@ -284,10 +329,11 @@ export function worktreeOfLabel(label) {
 /**
  * Whose a live claim is, seen from the worktree at `root` and the session `session`:
  *   own       its token is in this worktree's `.work-claims/` (`tokenIds`)
- *   session   not its token here, but the claim records this session's id
+ *   other     it records (or its label names) another worktree — even when it records this session's id: a session
+ *             that renewed a claim from another worktree works there, and its token is there (review pass 2)
+ *   session   not its token here, and no other worktree recorded, but the claim records this session's id
  *   samename  it records (or its label names) a worktree of this worktree's name, and no token here: another session
  *             of this worktree, or another checkout of the same name — the brain can't tell
- *   other     it records (or its label names) another worktree
  *   unplaced  it records no worktree, and its label names none
  * with `worktree` and `fromLabel` saying where the name came from. Names are compared as the brain stores them
  * (cleanText), a label's case-folded as the census reads it.
@@ -295,11 +341,12 @@ export function worktreeOfLabel(label) {
 export function whoseClaim(claim, { root, session, tokenIds }) {
   if (tokenIds.has(String(claim.id).toLowerCase())) return { kind: "own" };
   const here = root ? cleanText(basename(root)) : null;
-  if (typeof session === "string" && session && cleanText(claim.session) === cleanText(session)) return { kind: "session" };
   const recorded = cleanText(claim.worktree);
-  if (recorded) return { kind: here !== null && recorded === here ? "samename" : "other", worktree: recorded, fromLabel: false };
-  const labelled = worktreeOfLabel(cleanText(claim.label));
-  if (labelled) return { kind: here !== null && labelled === here.toLowerCase() ? "samename" : "other", worktree: labelled, fromLabel: true };
+  const place = recorded ?? worktreeOfLabel(cleanText(claim.label));
+  const atHere = place !== null && here !== null && (recorded ? place === here : place === here.toLowerCase());
+  if (place !== null && !atHere) return { kind: "other", worktree: place, fromLabel: !recorded };
+  if (typeof session === "string" && session && cleanText(claim.session) === cleanText(session)) return { kind: "session" };
+  if (place !== null) return { kind: "samename", worktree: place, fromLabel: !recorded };
   return { kind: "unplaced" };
 }
 
@@ -309,8 +356,8 @@ export function whoseClaim(claim, { root, session, tokenIds }) {
 const when = (iso) => { const t = Date.parse(iso); return Number.isFinite(t) ? `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC` : null; };
 /** Free text the brain or GitHub holds, as the restore quotes it: cleaned, cut, in quotes (data, never words of its own). */
 const quoted = (v, n) => { const t = cleanText(v); return t ? JSON.stringify(clip(scrubTokens(t), n)) : null; };
-/** A claim's work: its ticket and its piece. */
-const workOf = (c) => `${String(c.issue).toUpperCase()}${cleanText(c.piece) ? ` ${clip(cleanText(c.piece), 40)}` : ""}`;
+/** A claim's work: its ticket, and its piece, which is its holder's free text, quoted as the label is (review pass 2). */
+const workOf = (c) => { const piece = quoted(c.piece, 40); return `${String(c.issue).toUpperCase()}${piece ? ` piece ${piece}` : ""}`; };
 const shortId = (id) => String(id).slice(0, 8);
 
 function claimLine(c, who) {
@@ -345,8 +392,9 @@ function prLine(ref, got, here) {
 }
 
 /**
- * The restore's text for one window, from what the reads answered: `brains`, each `{ name, claims, complete }` or
- * `{ name, error }`; `prs`, each `{ ref, got }`. Null when there is nothing to say. Pure: no read, no clock but `now`.
+ * The restore's text for one window, from what the reads answered: `brains`, each `{ name, claims, complete, probed }`
+ * (brainClaims's; `probed` absent reads as every ticket's lapsed claims known) or `{ name, error }`; `prs`, each
+ * `{ ref, got }`. Null when there is nothing to say. Pure: no read, no clock but `now`.
  */
 export function renderRestore({ names, brains, prs, root, session, tokens, now = new Date(), several = false }) {
   const tokenIds = new Set(tokens.map((t) => t.id));
@@ -355,10 +403,9 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
     if (!b.claims) continue;
     const live = b.claims.filter((c) => c.state === undefined || c.state === "live");
     const lapsed = b.claims.filter((c) => c.state === "lapsed");
-    // A ticket key is one of a team the brain's claims, the session's branches or this worktree's tokens use:
-    // `UTF-8`, `SHA-256` and `ES-2015` are no tickets.
+    const lapsedRead = (k) => !(b.probed instanceof Set) || b.probed.has(String(k).toUpperCase());
     const teamOf = (k) => String(k).toUpperCase().split("-")[0];
-    const teams = new Set([...b.claims.map((c) => teamOf(c.issue)), ...names.teams, ...tokens.filter((t) => t.ticket).map((t) => teamOf(t.ticket))]);
+    const teams = teamsInUse(b.claims, names, tokens);
     const byTicket = (list) => {
       const m = new Map(); // ticket → its claims
       for (const c of list) { const k = String(c.issue).toUpperCase(); m.set(k, [...(m.get(k) ?? []), c]); }
@@ -366,12 +413,13 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
     };
     const heldBy = byTicket(live), lapsedBy = byTicket(lapsed);
     const named = [...names.tickets].filter(([k]) => teams.has(teamOf(k))).sort((x, y) => y[1].at - x[1].at);
-    const foreign = [], ambiguous = [], paused = [], own = [], unheld = [];
+    const foreign = [], ambiguous = [], paused = [], own = [], unheld = [], unread = [];
     // This worktree's live claims, named in the window or not: the session's own work.
     for (const c of live) if (tokenIds.has(String(c.id).toLowerCase())) own.push(claimLine(c, { kind: "own" }));
     for (const [k, seen] of named) {
       const held = heldBy.get(k) ?? [], was = lapsedBy.get(k) ?? [];
-      if (!held.length && !was.length) { if (seen.said) unheld.push(k); continue; }
+      // No live claim, and no lapsed one: unclaimed only where its lapsed claims were read (the probes' cap, a failure).
+      if (!held.length && !was.length) { if (seen.said) (lapsedRead(k) ? unheld : unread).push(k); continue; }
       for (const c of held) {
         const who = whoseClaim(c, { root, session, tokenIds });
         if (who.kind === "own") continue;
@@ -386,15 +434,19 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
     const liveIds = new Set(live.map((c) => String(c.id).toLowerCase()));
     const lapsedAt = new Map(lapsed.map((c) => [String(c.id).toLowerCase(), c.expiresAt]));
     const gone = b.complete ? tokens.filter((t) => t.server === b.connector && !liveIds.has(t.id)) : [];
-    const goneLine = (t) => `- ${t.ticket ?? "a ticket"}${t.piece ? ` ${t.piece}` : ""}: claim ${shortId(t.id)}'s token is in this worktree, but the claim ${lapsedAt.has(t.id) ? `lapsed${when(lapsedAt.get(t.id)) ? ` ${when(lapsedAt.get(t.id))}` : ""} and was never released` : "was released"}`;
+    const endedAs = (t) => (lapsedAt.has(t.id) ? `lapsed${when(lapsedAt.get(t.id)) ? ` ${when(lapsedAt.get(t.id))}` : ""} and was never released`
+      : t.ticket && lapsedRead(t.ticket) ? "was released" : "is not live: released, or lapsed (its ticket's lapsed claims were not read)");
+    const goneLine = (t) => `- ${t.ticket ?? "a ticket"}${t.piece ? ` ${t.piece}` : ""}: claim ${shortId(t.id)}'s token is in this worktree, but the claim ${endedAs(t)}`;
     const tag = several ? ` (brain ${b.name})` : "";
     const capped = (lines, n) => [...lines.slice(0, n), ...(lines.length > n ? [`- and ${lines.length - n} more`] : [])];
+    const listed = (keys) => `${keys.slice(0, RESTORE_LIMITS.unheld).join(", ")}${keys.length > RESTORE_LIMITS.unheld ? `, and ${keys.length - RESTORE_LIMITS.unheld} more` : ""}`;
     if (foreign.length) out.push(`Live claims another worktree or holder has on tickets named before the compaction${tag}:`, ...capped(foreign, RESTORE_LIMITS.foreign));
     if (ambiguous.length) out.push(`Live claims recorded for a worktree of this one's name, with no token here: another session's, or another checkout's${tag}:`, ...capped(ambiguous, RESTORE_LIMITS.own));
     if (paused.length) out.push(`Lapsed claims, never released, on tickets named before the compaction: work that may be paused elsewhere${tag}:`, ...capped(paused, RESTORE_LIMITS.foreign));
-    if (own.length || gone.length) out.push(`This worktree's claims${tag}:`, ...own.slice(0, RESTORE_LIMITS.own), ...gone.slice(0, RESTORE_LIMITS.own).map(goneLine));
-    if (unheld.length) out.push(`No live or lapsed claim${tag} on: ${unheld.slice(0, RESTORE_LIMITS.unheld).join(", ")}${unheld.length > RESTORE_LIMITS.unheld ? `, and ${unheld.length - RESTORE_LIMITS.unheld} more` : ""}.`);
-    if (!b.complete) out.push(`(The brain's list of claims${tag} ran past ${RESTORE_LIMITS.pages} pages; tickets past it read as unclaimed.)`);
+    if (own.length || gone.length) out.push(`This worktree's claims${tag}:`, ...capped([...own, ...gone.map(goneLine)], RESTORE_LIMITS.own));
+    if (unheld.length) out.push(`No live or lapsed claim${tag} on: ${listed(unheld)}.`);
+    if (unread.length) out.push(`No live claim${tag}, its lapsed claims not read, on: ${listed(unread)}.`);
+    if (!b.complete) out.push(`(The brain's list of live claims${tag} was cut short, by its ${RESTORE_LIMITS.pages}-page cap, the deadline, or a page with no way on; tickets past the cut read as unclaimed.)`);
   }
   // One line a PR: a url and a bare number can name the same one, told apart by the url GitHub answers with. `prs`
   // come latest-named first, so the first of each is kept.
@@ -430,18 +482,24 @@ export async function restore(hook, brains, { budgetMs = RESTORE_BUDGET_MS, gh =
     const root = worktreeRoot(hook?.cwd);
     const tokens = root ? claimFiles(root).filter((f) => f.claim).map((f) => f.claim) : [];
     const withKey = brains.filter((b) => b.cfg.claimKey);
-    const refs = [...names.prs.values()].sort((a, b) => b.at - a.at).slice(0, RESTORE_LIMITS.prs);
+    // A bare number a url also names is that url's PR (review pass 2): one lookup, not two of the six. A url of another
+    // repository with the same number takes the bare one with it, a rare loss.
+    const allRefs = [...names.prs.values()];
+    const byUrl = new Map(allRefs.filter((r) => r.repo).map((r) => [r.n, r]));
+    for (const r of allRefs) if (!r.repo && byUrl.has(r.n)) byUrl.get(r.n).at = Math.max(byUrl.get(r.n).at, r.at);
+    const refs = allRefs.filter((r) => r.repo || !byUrl.has(r.n)).sort((a, b) => b.at - a.at).slice(0, RESTORE_LIMITS.prs);
     const [claimReads, prReads] = await Promise.all([
       Promise.all(withKey.map(async (b) => {
-        try { const r = await heldClaims(b.cfg, deadline); return { name: b.name, connector: b.cfg.connector, ...r }; }
+        try { const r = await brainClaims(b.cfg, { names, tokens }, deadline); return { name: b.name, connector: b.cfg.connector, ...r }; }
         catch (e) { return { name: b.name, error: scrubTokens(oneLine(String(e?.name === "AbortError" ? "no answer in time" : e?.message ?? e))).slice(0, 200) }; }
       })),
       Promise.all(refs.map(async (ref) => ({ ref, got: await ghPr(ref, hook?.cwd, deadline - Date.now(), gh) }))),
     ]);
-    // A named PR's branch names its ticket: named in the conversation, as the PR was.
+    // A named PR's branch names its ticket: marked when another worktree holds it, but no unclaimed line of its own —
+    // its lapsed claims were not read, since the claims are read beside the PRs, and the PR's line names the branch.
     for (const { ref, got } of prReads) {
       const t = got?.pr ? ticketOfBranch(got.pr.headRefName) : null;
-      if (t && !names.tickets.has(t)) names.tickets.set(t, { at: ref.at, said: true });
+      if (t && !names.tickets.has(t)) names.tickets.set(t, { at: ref.at, said: false });
     }
     const text = renderRestore({ names, brains: claimReads, prs: prReads, root, session: hook?.session_id, tokens, now, several: withKey.length > 1 });
     const errors = claimReads.filter((r) => r.error).map((r) => `${withKey.length > 1 ? `[${r.name}] ` : ""}${r.error}`);
