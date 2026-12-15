@@ -402,6 +402,14 @@ jobs:
       # over a temp state directory and a stand-in GitHub. No key, no network.
       - name: The agent runner's report of its runs
         run: bun scripts/agent-runner/report-check.ts --self-check
+      # SMD-5325 PR 1: the rework rule (rework.ts) on fixtures — which
+      # published ticket labelled agent-rework a round would take, why each
+      # other is skipped (the label's proof, the board, the published run and
+      # its claim's token, the round cap, the App's PR, nobody's work counting
+      # none of the run's own, the maintainer's feedback in its window), and
+      # the order. No key, no network, no disk.
+      - name: The agent runner's rework rule
+        run: bun scripts/agent-runner/rework-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.

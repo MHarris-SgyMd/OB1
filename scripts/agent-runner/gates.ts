@@ -205,8 +205,13 @@ export function inHours(now: Date): { ok: true } | { ok: false; why: string } {
  * one Central day. DEFAULT_LIMITS are the values; config.json's optional `limits` sets any of them (SMD-4963,
  * `parseLimits`), read at each tick and each run, so a change needs no move of the install.
  */
-export type Limits = { workerUsd: number; reviewUsd: number; runsPerDay: number; usdPerDay: number };
-export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({ workerUsd: 10, reviewUsd: 3, runsPerDay: 3, usdPerDay: 40 });
+export type Limits = { workerUsd: number; reviewUsd: number; runsPerDay: number; usdPerDay: number; reworkRounds: number };
+/**
+ * `reworkRounds` is the rework rounds one draft PR may have (SMD-5324, the maintainer's decision 4; docs, "Responding to
+ * review"): a whole number, 0 turning rework off. It is no money limit, and `limitsText` leaves it out; the dry run's
+ * rework lines say it.
+ */
+export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({ workerUsd: 10, reviewUsd: 3, runsPerDay: 3, usdPerDay: 40, reworkRounds: 2 });
 /**
  * The least a run's ceiling may be: the $1 the worker's resume and the review's second read each need left (live-run.ts
  * RUN_LIMITS `resumeMinUsd`, `secondReviewMinUsd`). A ceiling below it would give a session a budget the resume rule
@@ -220,14 +225,16 @@ export const SESSION_MIN_USD = 1;
  * likely a slip of the keyboard than a choice. A slip of one zero lands on it exactly ($400 for $40), so it is warned of
  * at the value itself (review pass 2). The Anthropic Console's workspace limit is the ceiling past all of these.
  */
-export const LIMITS_HIGH: Readonly<Limits> = Object.freeze({ workerUsd: 100, reviewUsd: 30, runsPerDay: 30, usdPerDay: 400 });
+export const LIMITS_HIGH: Readonly<Limits> = Object.freeze({ workerUsd: 100, reviewUsd: 30, runsPerDay: 30, usdPerDay: 400, reworkRounds: 20 });
+/** The limits counted in whole numbers, not dollars. */
+const COUNT_KEYS: readonly (keyof Limits)[] = ["runsPerDay", "reworkRounds"];
 const LIMIT_KEYS = Object.keys(DEFAULT_LIMITS) as (keyof Limits)[];
 
 /**
  * config.json's `limits`, today's value for each left out (absent, the defaults whole). Refused, naming the setting at
- * fault: anything but an object of the four keys; an amount that isn't a finite number of whole cents (`toCents`), of
- * at least SESSION_MIN_USD for a ceiling (above 0 for the day's dollars); `runsPerDay` not a whole number from 1; or a
- * run's two ceilings together over `usdPerDay`, in cents, when no run could ever start. A value at or past LIMITS_HIGH
+ * fault: anything but an object of the five keys; an amount that isn't a finite number of whole cents (`toCents`), of
+ * at least SESSION_MIN_USD for a ceiling (above 0 for the day's dollars); `runsPerDay` not a whole number from 1;
+ * `reworkRounds` not a whole number from 0; or a run's two ceilings together over `usdPerDay`, in cents, when no run could ever start. A value at or past LIMITS_HIGH
  * is taken, and warned of (`limitsWarnings`).
  */
 export function parseLimits(given: unknown): { limits: Limits } | { error: string } {
@@ -242,6 +249,8 @@ export function parseLimits(given: unknown): { limits: Limits } | { error: strin
     if (v === undefined) continue;
     if (key === "runsPerDay") {
       if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) return { error: "limits.runsPerDay must be a whole number from 1" };
+    } else if (key === "reworkRounds") {
+      if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) return { error: "limits.reworkRounds must be a whole number from 0 (0 turns rework off)" };
     } else {
       const day = key === "usdPerDay";
       const floor = day ? "above $0" : `at least $${SESSION_MIN_USD}, what a resume or a second read needs left`;
@@ -275,7 +284,7 @@ export const limitsText = (l: Limits): string =>
  */
 export function limitsWarnings(l: Limits): string[] {
   return LIMIT_KEYS.filter((k) => l[k] >= LIMITS_HIGH[k]).map((k) => {
-    const say = (n: number): string => (k === "runsPerDay" ? String(n) : usd(n));
+    const say = (n: number): string => (COUNT_KEYS.includes(k) ? String(n) : usd(n));
     return `limits.${k} is ${say(l[k])}, ten times its default (${say(DEFAULT_LIMITS[k])}) or more: it is used as given, so check it isn't a slip`;
   });
 }

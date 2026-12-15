@@ -363,7 +363,7 @@ Without this, a draft PR the runner opened can be merged as it is, fixed by a pe
 
 **The feedback** is what the label vouches for, read from the PR when the round starts:
 
-* the PR's comments, the bodies of its reviews, and its review comments on lines, written under the maintainer's GitHub login (a config field; a placeholder refuses the config);
+* the PR's comments, the bodies of its reviews, and its review comments on lines, written under the maintainer's GitHub login (`maintainerGithubLogin`, optional: while it is absent no rework ticket is taken; a placeholder refuses the config);
 * made after the runner's last push to the branch (the publish, or the last round's push) and before the label's last add. A comment is timed by when it was made, and a review, with its line comments, by when it was submitted: a line comment drafted in a pending review counts from the review's submission. Nothing by another login is read, the App's own included: the repository is public;
 * none edited since the label's last add. An edit voids the label, as a description edit voids `agent-ready`, until the maintainer adds it again to vouch for the new text. GitHub's REST API gives a review no edit time; its GraphQL API does (`lastEditedAt`; SMD-5325 confirms it for all three kinds). GraphQL needs a token, and the App's reads nothing ("Reconciling open runs", "The reads"), so rework needs the runner's read token (`github.token`): without one, a rework ticket is skipped, saying so;
 * bounded in count and in length. A PR past either bound, or with no feedback at all, is skipped, saying so.
@@ -508,7 +508,7 @@ Each its own PR, in order:
    * The App's PRs come from branches of this repo, so their CI runs without the approval a first-time contributor's fork PR waits for.
 4. **The pilot and its report** (SMD-4091).
 5. **Responding to review** (SMD-5324), in three PRs, each its own ticket:
-   * **5a, selection (SMD-5325):** the `agent-rework` label and its history, a rework ticket's eligibility (a CI failure's `agent-handed-back` among it), the feedback read from the PR through the read token and bounded, the round cap and `limits.reworkRounds`, and the dry run's lines. It reads only: no claim, run or write.
+   * **5a, selection (SMD-5325),** in two PRs. PR 1 (built, offline): the rule (`rework.ts`, apart from `select.ts` so the probe stamp holds), `maintainerGithubLogin` and `limits.reworkRounds`, and `rework-check.ts`; PR 2: the reads and the dry run's lines. The whole: the `agent-rework` label and its history, a rework ticket's eligibility (a CI failure's `agent-handed-back` among it), the feedback read from the PR through the read token and bounded, the round cap and `limits.reworkRounds`, and the dry run's lines. It reads only: no claim, run or write.
    * **5b, the round (SMD-5327):** the claim renewed, the PR's head fetched and `main` merged into it (first testing whether GitHub takes the App's push of such a merge when `main` changed a workflow), the install made on `main`, step 8's own work counted, the brief's feedback section, the review's answers, the gate on the merge, and the fast-forward push.
    * **5c, the reply (SMD-5328):** the PR comment and its token, the labels taken off, the claim's lease and stamp, CI read on each round's head, a round that ends short or dies, and step 0's retries of a round's owed steps.
 

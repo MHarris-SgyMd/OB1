@@ -490,6 +490,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/tick-check.ts --self-check
   nodb .                 scripts/agent-runner/schedule-check.ts --self-check
   nodb .                 scripts/agent-runner/report-check.ts --self-check
+  nodb .                 scripts/agent-runner/rework-check.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-forwarding-sh.ts
   nodb server-portable    test-auth.ts

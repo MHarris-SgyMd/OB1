@@ -144,7 +144,13 @@ const CONFIG_KEYS: Record<Exclude<keyof Config, "limits">, { required: true } | 
   githubAppBotUserId: { default: null },
   mainCheckout: { required: true },
   restUrl: { default: null },
+  maintainerGithubLogin: { default: null },
 };
+/**
+ * A GitHub login: letters, digits and single hyphens between them, at most 39 characters. A placeholder left in the
+ * config (`<the maintainer's GitHub login>`) is refused, not read as a login no comment can match.
+ */
+export const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 /** A Linear user id: a UUID. A placeholder left in the config is refused, not read as a user no add can match. */
 const LINEAR_USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -217,6 +223,7 @@ export function parseConfig(text: string, home: string): Config | { error: strin
     if (typeof out[key] === "string" && !/^[1-9][0-9]{0,15}$/.test(out[key] as string)) return { error: `${key} must be the number GitHub shows, in a string` };
   }
   if (typeof out.githubAppSlug === "string" && !/^[a-z0-9](?:[a-z0-9-]{0,32}[a-z0-9])?$/.test(out.githubAppSlug)) return { error: "githubAppSlug must be the App's slug, as its URL shows it (lower case, digits and hyphens)" };
+  if (typeof out.maintainerGithubLogin === "string" && !GITHUB_LOGIN.test(out.maintainerGithubLogin)) return { error: "maintainerGithubLogin must be the maintainer's GitHub login, as their profile's URL shows it" };
   if (typeof out.restUrl === "string") {
     const checked = checkRestUrl(out.restUrl);
     if ("error" in checked) return checked;
@@ -590,6 +597,12 @@ async function selfCheck(): Promise<number> {
     const badRepo = conf({ repo: "evil/../x" });
     await ok(() => "error" in badRepo && !badRepo.error.includes("evil"), "a refused repo isn't echoed");
     await ok(() => "error" in conf({ maintainerLinearId: "<the maintainer's Linear user id>" }) && "error" in conf({ maintainerLinearId: "u1" }) && !("error" in conf({ maintainerLinearId: MAINTAINER.toUpperCase() })), "the maintainer's id must be a Linear user id, a UUID");
+    // SMD-5325: the maintainer's GitHub login, optional (a config from before it still loads), a login or refused.
+    const noLogin = conf({});
+    await ok(() => !("error" in noLogin) && noLogin.maintainerGithubLogin === null, "maintainerGithubLogin is optional: a config without it loads, with none (SMD-5325)");
+    const login = conf({ maintainerGithubLogin: "MHarris-SgyMd" });
+    await ok(() => !("error" in login) && login.maintainerGithubLogin === "MHarris-SgyMd", "a GitHub login is taken as given");
+    await ok(() => ["<the maintainer's GitHub login>", "a b", "-x", "x-", "a--b", "x".repeat(40), "@me", ""].every((v) => "error" in conf({ maintainerGithubLogin: v })) && "error" in conf({ maintainerGithubLogin: 7 }), "a placeholder, or anything GitHub wouldn't take as a login, is refused");
     const app = { githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242" };
     const withApp = conf(app);
     await ok(() => !("error" in withApp) && withApp.githubAppId === "123456" && withApp.githubAppInstallationId === "7890" && withApp.githubAppSlug === "ob1-agent-runner" && withApp.githubAppBotUserId === "4242", "the App's id, installation, slug and bot user id are read");
