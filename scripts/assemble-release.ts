@@ -40,8 +40,9 @@
  * a new `NNN_schema_version.sql` upserting it, the highest migration on disk, so
  * the range this cut freezes ends on the migration that names the release and a
  * brain that applies the range reports the version (check 17d holds the two
- * equal; db/README.md's map and the suites' migration counts move with it, and
- * `bun scripts/gen-version.ts` regenerates server-portable/version.ts — 17e); then
+ * equal; db/README.md's migration count, map and stamp sentence move with it, as
+ * do version.mjs's doc comment and self-check, and `bun scripts/gen-version.ts`
+ * regenerates server-portable/version.ts — 17e); then
  * --write, which refuses a tree whose BRAIN_VERSION or highest migration does not
  * say the version it is about to record. The PR lands the two; the maintainer
  * tags the merge commit `v<core>` and pushes the tag, and
@@ -229,6 +230,42 @@ export function outputProblems(
   return problems;
 }
 
+/**
+ * The dry run's advice on the version stamp, or null when the highest
+ * migration already writes `version` (SMD-5342). `hi` is the highest migration
+ * on disk, `frozenThrough` the highest a release froze, `writes` the
+ * schema_version `hi` upserts (null for none), `onMain` whether `hi`'s file is
+ * on the project's main as last fetched (null when git cannot say). A
+ * migration a brain has applied is never edited (migrate.ts refuses a changed
+ * one as drift), and a brain that runs main may have applied any file on it,
+ * so the stamp is a new file after `hi`. The one exception is an unfrozen
+ * stamp main does not have: this cut's own, written with the wrong value on
+ * its branch, is changed in place. When git cannot say, the stamp is added,
+ * and the advice says when to change it instead.
+ */
+export function versionMigrationAdvice(hi: number, frozenThrough: number, writes: string | null, version: string, onMain: boolean | null): string | null {
+  if (writes === version) return null;
+  const gen = "then run `bun scripts/gen-version.ts` to regenerate server-portable/version.ts (check 17e)";
+  const inPlace = `change its value to '${version}', its comment and db/README.md's sentence naming what each stamp writes`;
+  if (writes !== null && hi > frozenThrough && onMain === false) {
+    return `the highest migration, ${pad3(hi)}, writes schema_version '${writes}' and is not on main as last fetched, so it is this cut's own stamp, which no brain that runs main has applied — fetch main first, and if main has it, add the next migration instead; otherwise ${inPlace}; ${gen}`;
+  }
+  const has = writes === null
+    ? "writes no schema_version"
+    : hi <= frozenThrough
+      ? `writes schema_version '${writes}', and a release froze it`
+      : onMain
+        ? `writes schema_version '${writes}' and is on main, where a brain may have applied it`
+        : `writes schema_version '${writes}', and git cannot say whether it is on main (if it is this cut's own stamp, not yet on main: ${inPlace}, and run gen-version.ts, in place of what follows)`;
+  return `the highest migration, ${pad3(hi)}, ${has} — add db/migrations/${pad3(hi + 1)}_schema_version.sql upserting '${version}' (the last stamp's shape, its comment naming db/version.mjs's BRAIN_VERSION and check-consistency); move db/README.md's migration count, its map and its sentence naming what each stamp writes (check-consistency holds the count and the map), and the stamp's number in db/version.mjs's "(NNN today)" to ${pad3(hi + 1)}; ${gen}; this cut's range then ends on it`;
+}
+
+/** Whether a git remote's URL names the repository at `repoUrl` (an https URL): https or ssh, with or without `.git` or a trailing slash, the host's case aside. */
+export function isRepoUrl(url: string, repoUrl: string): boolean {
+  const norm = (u: string) => u.trim().replace(/^git@([^:]+):/, "https://$1/").replace(/^ssh:\/\/git@/, "https://").replace(/\/+$/, "").replace(/\.git$/, "").replace(/^https:\/\/([^/]+)/, (_, host: string) => `https://${host.toLowerCase()}`);
+  return norm(url) === norm(repoUrl);
+}
+
 /** The frozen shas for a migration range, computed from the templates on disk. */
 export function frozenShasForRange(lo: number, hi: number, readMig: (n: number) => string | null): Record<string, string> {
   const shas: Record<string, string> = {};
@@ -344,11 +381,14 @@ function buildPlan() {
   // as the highest on disk — inside the range this cut freezes, so a brain that
   // applies the range reports the version, and no later cut has to close a
   // one-migration gap. The dry run prints these as the next step; --write
-  // refuses on them (SMD-1860).
+  // refuses on them (SMD-1860). The new migration follows the highest, except
+  // that a stamp this cut wrote with the wrong value, which main does not
+  // have, is changed in place (versionMigrationAdvice, SMD-5342).
   const before: string[] = [];
-  if (BRAIN_VERSION !== version) before.push(`db/version.mjs's BRAIN_VERSION is '${BRAIN_VERSION}'; this cut is ${version} — bump it`);
+  if (BRAIN_VERSION !== version) before.push(`db/version.mjs's BRAIN_VERSION is '${BRAIN_VERSION}'; this cut is ${version} — bump it, with its doc comment's release list and the two lines of its self-check that name it`);
   const writes = readMig(hi) === null ? null : schemaVersionValue(readMig(hi)!); // hi is a key of migrationFiles()
-  if (writes !== version) before.push(`the highest migration, ${pad3(hi)}, ${writes === null ? "writes no schema_version" : `writes schema_version '${writes}'`} — add db/migrations/${pad3(hi + (writes === null ? 1 : 0))}_schema_version.sql upserting '${version}' (044's shape, its comment naming db/version.mjs's BRAIN_VERSION and check-consistency, FORK_VERSION and check-fork-consistency until SMD-3765), with db/README.md's map and the suites' migration counts moved (check-consistency holds them); the range below then ends on it`);
+  const stamp = versionMigrationAdvice(hi, highestReleasedMigration(releases), writes, version, onMain(migrationFiles().get(hi)!));
+  if (stamp) before.push(stamp);
   // Every migration a fragment says it ships lies in the range this cut freezes:
   // one already frozen by an earlier release, or one with no file, is a fragment
   // that lies about its migration and a changelog that would say so.
@@ -458,6 +498,22 @@ function isShallow() {
   catch { return false; } // no repository at all (a copied tree): a dry run orders by ticket number, as landedAt says; --write refuses
 }
 
+/**
+ * Whether db/migrations/<file> is on the project's main as last fetched: the
+ * main of the remote whose URL is REPO_URL, since `origin` may be another copy
+ * or upstream, whose main says nothing of this one's. Null when git cannot
+ * say: no repository, no such remote, or no main fetched from it.
+ */
+function onMain(file: string): boolean | null {
+  const git = (args: string[]) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  let remote: string | undefined;
+  try { remote = git(["remote"]).split("\n").filter(Boolean).find((r) => isRepoUrl(git(["remote", "get-url", r]), REPO_URL)); } catch { return null; }
+  if (!remote) return null;
+  const ref = `refs/remotes/${remote}/main`;
+  try { git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); } catch { return null; }
+  try { git(["cat-file", "-e", `${ref}:db/migrations/${file}`]); return true; } catch { return false; }
+}
+
 function gitHead() {
   try { return execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
   catch { return "unknown"; }
@@ -543,6 +599,29 @@ function selfCheck() {
   const oldInsert = outBefore.replace(/(## \[Unreleased\]\n)([\s\S]*?)(?=\n## \[|\n\[Unreleased\]:)/, `$1\n${outSection}`);
   const replayed = outOf(outFiles, oldInsert);
   ok(says(replayed, "smd-1.md", "no bullet") && says(replayed, "appears 2 times"), "SMD-5294's replacement string on a `$tag$` entry is refused, naming the fragment and the preamble found twice (SMD-5296)");
+  // SMD-5342: the advice on the version stamp. v2.3.0's stamp, 168, is frozen; the dry run after it said to add 168.
+  const frozenStamp = versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", true) ?? "";
+  ok(frozenStamp.includes("168, writes schema_version '2.3.0', and a release froze it — add db/migrations/169_schema_version.sql upserting '2.4.0'") && frozenStamp.includes("move db/README.md's migration count, its map and its sentence naming what each stamp writes") && frozenStamp.includes("the stamp's number in db/version.mjs's \"(NNN today)\" to 169"), "a frozen highest stamp: the advice adds the next migration, never the frozen one, and moves README's count, map and stamp sentence (SMD-5342)");
+  ok((versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", false) ?? "").includes("and a release froze it — add db/migrations/169_schema_version.sql"), "a frozen highest stamp is followed whatever git says of main (SMD-5342)");
+  const noVersion = versionMigrationAdvice(170, 168, null, "2.4.0", false) ?? "";
+  ok(noVersion.includes("170, writes no schema_version — add db/migrations/171_schema_version.sql"), "an unreleased highest migration that writes no version: the advice adds the next one (SMD-5342)");
+  // version.mjs's "(NNN today)" names the highest stamp (168 here), not the highest migration: the advice gives only the new number.
+  ok(noVersion.includes("\"(NNN today)\" to 171") && !noVersion.includes("(170 today)"), "the advice does not name the highest migration as version.mjs's stamp when it writes no version (SMD-5342)");
+  ok((versionMigrationAdvice(168, 168, null, "2.4.0", true) ?? "").includes("168, writes no schema_version — add db/migrations/169_schema_version.sql"), "a frozen highest migration that writes no version: the advice adds the next one (SMD-5342)");
+  const ownStamp = versionMigrationAdvice(169, 168, "2.3.1", "2.4.0", false) ?? "";
+  ok(ownStamp.includes("169, writes schema_version '2.3.1' and is not on main as last fetched") && ownStamp.includes("fetch main first, and if main has it, add the next migration instead") && ownStamp.includes("change its value to '2.4.0'") && ownStamp.includes("db/README.md's sentence") && !/\badd db\/migrations\/|count/.test(ownStamp), "a stamp main does not have, with the wrong value: the advice changes it in place, adds no file and moves no count (SMD-5342)");
+  // A brain that runs main may have applied any file on it, and migrate.ts refuses an applied file that changed,
+  // so a stamp on main is followed, never changed.
+  const applied = versionMigrationAdvice(169, 168, "2.3.0", "2.4.0", true) ?? "";
+  ok(applied.includes("169, writes schema_version '2.3.0' and is on main, where a brain may have applied it — add db/migrations/170_schema_version.sql"), "a stamp on main, unreleased: the advice adds the next one (SMD-5342)");
+  const unknown = versionMigrationAdvice(169, 168, "2.3.1", "2.4.0", null) ?? "";
+  ok(unknown.includes("add db/migrations/170_schema_version.sql") && unknown.includes("git cannot say whether it is on main (if it is this cut's own stamp, not yet on main: change its value to '2.4.0', its comment and db/README.md's sentence naming what each stamp writes, and run gen-version.ts, in place of what follows)"), "where git cannot say, an unreleased stamp is followed, and the advice says when to change it instead (SMD-5342)");
+  ok(versionMigrationAdvice(169, 168, "2.4.0", "2.4.0", false) === null, "a highest stamp that already writes the version: no advice (SMD-5342)");
+  ok([frozenStamp, ownStamp, applied, unknown].every((a) => a.includes("bun scripts/gen-version.ts") && !/FORK_VERSION|check-fork|suites/.test(a)), "the advice names gen-version.ts, and neither the names before SMD-3765 nor the suites' counts (SMD-5342)");
+  // `isRepoUrl` is how `onMain` finds the project's remote.
+  const repo = "https://github.com/MHarris-SgyMd/OB1";
+  ok(["https://github.com/MHarris-SgyMd/OB1.git", "https://github.com/MHarris-SgyMd/OB1/", "git@github.com:MHarris-SgyMd/OB1.git", "ssh://git@github.com/MHarris-SgyMd/OB1.git", "https://GitHub.com/MHarris-SgyMd/OB1"].every((u) => isRepoUrl(u, repo)), "the project's remote is known by its URL, https or ssh, with or without .git (SMD-5342)");
+  ok(!["https://github.com/NateBJones-Projects/OB1.git", "https://github.com/MHarris-SgyMd/OB1-copy", "/Users/x/OB1", "https://github.com/MHarris-SgyMd/ob1x"].some((u) => isRepoUrl(u, repo)), "another repository's remote, a local path or a longer name is not the project's (SMD-5342)");
   // SMD-4630: the cut's order, run without git. The comparator's own cases are check 15's.
   const named = (...names: string[]) => classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments;
   const arrived: Record<string, number | null> = { "smd-9.md": 300, "smd-9-pr-3.md": 200, "smd-9-pr-2.md": 200, "smd-7.md": 200, "smd-8.md": null, "smd-9-pr-10.md": 200, "smd-5.md": 100, "smd-6-pr-1.md": 200, "smd-6.md": 200 };
