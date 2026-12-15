@@ -1,6 +1,7 @@
 // The review list (SMD-4596 PR 3): of the work already claimed, what the
 // maintainer should review or merge next, as one read of migration 159's
-// review_list. A read: the database decides the rows, their states and the
+// review_list, each row's claim place read beside it by the store (SMD-5193
+// PR 3). A read: the database decides the rows, their states and the
 // order; this file turns the caller's arguments into the call and answers
 // 122's refusal of the call's weights as REFUSED_WEIGHTS, the agenda's code.
 // A brain before 159, and a role that may not read the claims or what the

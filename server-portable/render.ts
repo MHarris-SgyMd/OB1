@@ -3984,8 +3984,9 @@ const standsWords = (rel: NeighbourRelation, b: string): string => {
 /**
  * Where a claim's holder last said it works (migration 167, SMD-5193 PR 3), its worktree and branch, quoted as the
  * other keys' words they are; "" where neither was recorded or the answer carries none (the agenda's notes). Neither
- * is cut: 167 bounds them at 200 and 255 characters (review pass 1). Quoting escapes a quote mark or a backslash and
- * drops invisible marks, so the value, not the line, is the name to copy (review pass 2).
+ * is cut: 167 bounds them at 200 and 255 characters (review pass 1). Quoting escapes a quote mark or a backslash,
+ * folds white space and line breaks and drops invisible marks, so the value, not the line, is the name to copy
+ * (review pass 2).
  * The session is in the value alone: an id says nothing in a line.
  */
 const claimPlaceWords = (c: { worktree?: string | null; branch?: string | null }): string =>
