@@ -27,7 +27,7 @@ import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 /**
  * A published run as the rework rule reads it, from its record (reconcile.ts `classify` says `published`: a PR and no
  * outcome): the commit the runner last pushed is the record's `head`; its claim's token is kept when claims.ts finds
- * the file; CI failed when step 0 recorded runs that didn't pass on that head (`ci.failed`, a list of their names); a
+ * the file; CI failed when step 0 recorded runs that didn't pass on that very head (`ci.failed`, a list of their names); a
  * relabel for a person is owed while the record owes a `label` step. `prOpen` is GitHub's answer, or null.
  */
 export function publishedRun(r: RunRecord, tokenKept: boolean, prOpen: boolean | null): PublishedRun {
@@ -43,7 +43,8 @@ export function publishedRun(r: RunRecord, tokenKept: boolean, prOpen: boolean |
     // none has run, so none and never (the PR's opening stands in for the latter, rework.ts).
     rounds: 0,
     lastReadAt: null,
-    ciFailed: Array.isArray(r.ci?.failed) && r.ci.failed.length > 0,
+    // CI failed on the head the runner pushed, not on one before it (review pass 1).
+    ciFailed: r.ci !== undefined && r.ci.head === r.head && Array.isArray(r.ci.failed) && r.ci.failed.length > 0,
     relabelOwed: Array.isArray(r.owed) && r.owed.some((o) => o.kind === "label"),
     prOpen,
   };
@@ -76,7 +77,8 @@ export function readPublished(state: string, runnerDir: string): PublishedRecord
     } catch {
       return { unreadable: `the run record ${shownText(name, 60)} can't be read` };
     }
-    if (typeof r.ticket !== "string" || typeof r.branch !== "string" || !Array.isArray(r.owed) || (r.pr !== null && typeof r.pr !== "number") || (r.claimId !== null && typeof r.claimId !== "string")) return { unreadable: `the run record ${shownText(name, 60)} isn't one the runner writes` };
+    // `head` absent is a record from before cut 3b-2a, which record.ts reads as null.
+    if (typeof r.ticket !== "string" || typeof r.branch !== "string" || !Array.isArray(r.owed) || (r.pr !== null && typeof r.pr !== "number") || (r.claimId !== null && typeof r.claimId !== "string") || (r.outcome !== null && typeof r.outcome !== "string") || (r.head !== undefined && r.head !== null && typeof r.head !== "string")) return { unreadable: `the run record ${shownText(name, 60)} isn't one the runner writes` };
     if (classify(r, r.claimId === null ? "none" : tokenState(dir, r.claimId)) !== "published") continue;
     runs.push({ record: r, tokenKept: r.claimId !== null && hasToken(dir, r.claimId) });
   }
@@ -92,18 +94,21 @@ export const FEEDBACK_PAGE = 100;
 /**
  * One PR's feedback: its number, state, opening, head and author; its comments, and its reviews, each with its line
  * comments. `lastEditedAt` is on all three kinds (confirmed by introspection, 2026-12-15); REST gives a review none.
+ * Whether a comment is hidden (`isMinimized`), and which line comments sit in a resolved thread (`reviewThreads`, by
+ * their ids): both are withdrawn (review pass 1).
  */
 export const FEEDBACK_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number state createdAt headRefName headRefOid
       author { login }
-      comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { author { login } createdAt lastEditedAt body } }
+      comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { author { login } createdAt lastEditedAt isMinimized body } }
+      reviewThreads(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { isResolved comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { id } } } }
       reviews(first: ${FEEDBACK_PAGE}) {
         pageInfo { hasNextPage }
         nodes {
           author { login } state submittedAt lastEditedAt body
-          comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { author { login } lastEditedAt body path line } }
+          comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { id author { login } lastEditedAt isMinimized body path line } }
         }
       }
     }
@@ -125,7 +130,9 @@ const connection = (v: unknown): { nodes: unknown[]; more: boolean } | null => {
 /**
  * FEEDBACK_QUERY's answer as rework.ts reads it, or why it can't be. A comment counts from its creation; a review from
  * its submission (null while pending); a line comment carries its review's state and submission, so a dismissed or
- * pending review takes its line comments with it. Any kind past what one read takes makes the PR `complete: false`.
+ * pending review takes its line comments with it. A comment the maintainer hid (`isMinimized`), and a line comment in a
+ * resolved thread, are withdrawn (review pass 1). Any kind, or any thread, past what one read takes makes the PR
+ * `complete: false`.
  * An answer of any other shape is unread, and nothing of it is quoted.
  */
 export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
@@ -140,12 +147,25 @@ export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
   const author = loginOf(p.author);
   const comments = connection(p.comments);
   const reviews = connection(p.reviews);
-  if (author === null || !comments || !reviews) return odd;
+  const threads = connection(p.reviewThreads);
+  if (author === null || !comments || !reviews || !threads) return odd;
   const items: FeedbackItem[] = [];
-  let more = comments.more || reviews.more;
+  let more = comments.more || reviews.more || threads.more;
+  // The ids of the line comments in resolved threads.
+  const resolved = new Set<string>();
+  for (const t of threads.nodes) {
+    const inThread = isObj(t) ? connection(t.comments) : null;
+    if (!isObj(t) || typeof t.isResolved !== "boolean" || !inThread) return odd;
+    more ||= inThread.more;
+    for (const c of inThread.nodes) {
+      if (!isObj(c) || !str(c.id)) return odd;
+      if (t.isResolved) resolved.add(c.id);
+    }
+  }
   for (const c of comments.nodes) {
     const who = isObj(c) ? loginOf(c.author) : null;
-    if (!isObj(c) || who === null || !str(c.createdAt) || !strOrNull(c.lastEditedAt) || !str(c.body)) return odd;
+    if (!isObj(c) || who === null || !str(c.createdAt) || !strOrNull(c.lastEditedAt) || typeof c.isMinimized !== "boolean" || !str(c.body)) return odd;
+    if (c.isMinimized) continue;
     items.push({ kind: "comment", author: who, at: c.createdAt, editedAt: c.lastEditedAt, body: c.body, reviewState: null });
   }
   for (const r of reviews.nodes) {
@@ -156,7 +176,8 @@ export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
     more ||= lines.more;
     for (const l of lines.nodes) {
       const by = isObj(l) ? loginOf(l.author) : null;
-      if (!isObj(l) || by === null || !strOrNull(l.lastEditedAt) || !str(l.body) || !str(l.path) || !(l.line === null || typeof l.line === "number")) return odd;
+      if (!isObj(l) || by === null || !str(l.id) || !strOrNull(l.lastEditedAt) || typeof l.isMinimized !== "boolean" || !str(l.body) || !str(l.path) || !(l.line === null || typeof l.line === "number")) return odd;
+      if (l.isMinimized || resolved.has(l.id)) continue;
       // Timed by its review's submission, and withdrawn with it (rework.ts FeedbackItem).
       items.push({ kind: "line", author: by, at: r.submittedAt, editedAt: l.lastEditedAt, body: l.body, reviewState: r.state, path: l.path, line: l.line });
     }
@@ -203,15 +224,28 @@ export async function readFeedback(fetchImpl: Fetch, cfg: Config, token: string 
 // ── Worktrees, the rules, and the whole read ─────────────────────────────────────────────────────────────────────
 
 /**
- * Whether each worktree holds no change of its own: `git status --porcelain` there, with the runner's git environment
- * (the Runner's) and no optional lock, so the read never writes the index. Empty output is clean; any output is not;
- * a git that fails, or can't be run, is null.
+ * `git status`'s arguments that keep it from running what a worktree's config names: `status` honours an fsmonitor hook
+ * and a clean filter (and its untracked cache writes), where the plumbing the runner reads elsewhere runs none. The
+ * hooks path goes nowhere, submodules are not entered, and no optional lock is taken, so the index is never written.
+ */
+export const STATUS_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false", "--no-optional-locks"];
+
+/**
+ * Whether each worktree holds no change of its own, with the runner's git environment (the Runner's). Its config is read
+ * first, which runs nothing: a clean filter there could run under `status`, so any `filter.` key is null, and so is a
+ * config read that fails (exit 1 with nothing is no such key). Then `git status --porcelain` with STATUS_SAFE: empty
+ * output is clean; any output is not; a git that fails, or can't be run, is null (review pass 1).
  */
 export async function readWorktreeClean(run: Runner, paths: string[]): Promise<Map<string, boolean | null>> {
   const out = new Map<string, boolean | null>();
   for (const path of paths) {
     try {
-      const r = await run(["git", ...GIT_SAFE, "--no-optional-locks", "-C", path, "status", "--porcelain"]);
+      const filters = await run(["git", ...GIT_SAFE, "--no-optional-locks", "-C", path, "config", "--get-regexp", "^filter\\."]);
+      if (filters.code !== 1 || filters.stdout.trim() !== "") {
+        out.set(path, null);
+        continue;
+      }
+      const r = await run(["git", ...GIT_SAFE, ...STATUS_SAFE, "-C", path, "status", "--porcelain", "--ignore-submodules=all"]);
       out.set(path, r.code === 0 ? r.stdout.trim() === "" : null);
     } catch {
       out.set(path, null);
@@ -253,29 +287,25 @@ export type ReworkDeps = { gql: Gql; run: Runner; fetch: Fetch; keys: { brain: s
 export type ReworkRead = { tickets: number; note: string | null; taken: string | null; verdicts: ReworkVerdict[] };
 
 /** The selection's own reads, reused: its labels, work facts, the candidates whose claims it read, and why claims couldn't be. */
-export type SelectionReads = { readyLabelId: string; handedBackLabelId: string; work: Facts; candidates: string[]; claimsNote: string | null };
+export type SelectionReads = { readyLabelId: string; handedBackLabelId: string; initiativeId: string; work: Facts; candidates: string[]; claimsNote: string | null };
 
 /**
- * The rework verdicts, after the selection. The rework board; the records; each published run's PR read (open or not)
- * when there is a rework ticket at all; the claims of rework tickets the selection didn't read; their branches' PRs;
- * the open PRs when the selection read none; the worktrees on their published runs' branches. Then the rule, asking
- * GitHub's GraphQL API only for the PRs it reaches, and the brain only for the neighbours it reaches.
+ * The rework verdicts, after the selection. The rework board; the records; the claims of rework tickets the selection
+ * didn't read; their branches' PRs; the open PRs when the selection read none; the worktrees on their published runs'
+ * branches. Then the rule, asking GitHub's GraphQL API only for the PRs it reaches, the brain only for the neighbours
+ * it reaches, and GitHub whether a PR is open only for a neighbour's published run whose live claim the runner holds:
+ * the one place the rule reads it (rework.ts `runnersOwn`; review pass 1). Every other run's `prOpen` stays null.
  */
 export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionReads): Promise<ReworkRead> {
-  const board = await readReworkBoard(deps.gql, cfg);
+  const board = await readReworkBoard(deps.gql, cfg, sel.initiativeId);
   if (board.reworkLabelId === null) return { tickets: 0, note: board.note, taken: null, verdicts: [] };
   if (!board.tickets.length) return { tickets: 0, note: null, taken: null, verdicts: [] };
   const ids = board.tickets.map((t) => t.identifier);
 
   const records = readPublished(deps.state, deps.runnerDir);
-  const reads = cfg.githubAppSlug ? prReads({ fetch: deps.fetch, app: { repo: cfg.repo, botLogin: botLogin(cfg.githubAppSlug) }, token: deps.keys.github }) : null;
   const byTicket = new Map<string, PublishedRun[]>();
   if (!("unreadable" in records)) {
-    for (const { record, tokenKept } of records.runs) {
-      const got = reads ? await reads.pr(record.pr as number, record.branch) : null;
-      const run = publishedRun(record, tokenKept, got && got.ok ? got.state === "open" : null);
-      byTicket.set(record.ticket, [...(byTicket.get(record.ticket) ?? []), run]);
-    }
+    for (const { record, tokenKept } of records.runs) byTicket.set(record.ticket, [...(byTicket.get(record.ticket) ?? []), publishedRun(record, tokenKept, null)]);
   }
   const published = (id: string): PublishedRun[] | { unreadable: string } => ("unreadable" in records ? { unreadable: records.unreadable } : (byTicket.get(id) ?? []));
 
@@ -323,6 +353,19 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
   const askedNear = new Set<string>();
   selectRework(board.tickets, { ...base, feedback: feedbackOf, neighbours: (id) => (askedNear.add(id), { notRun: notYet }) }, rules);
   const near: Map<string, NeighboursRead> = askedNear.size ? await readNeighbours(deps.fetch, cfg, deps.keys.brain, [...askedNear]) : new Map();
+  // Whether a PR is open, only for a neighbour's published run whose live whole-ticket claim the runner holds.
+  const reads = cfg.githubAppSlug ? prReads({ fetch: deps.fetch, app: { repo: cfg.repo, botLogin: botLogin(cfg.githubAppSlug) }, token: deps.keys.github }) : null;
+  const runnersNear = new Set<string>();
+  for (const read of near.values()) {
+    if ("notRun" in read) continue;
+    for (const n of read.neighbours) if (n.claims.some((c) => rules.runnerHolder !== null && c.holder === rules.runnerHolder && c.state === "live" && c.piece === null)) runnersNear.add(n.key);
+  }
+  for (const key of runnersNear) {
+    for (const run of byTicket.get(key) ?? []) {
+      const got = reads ? await reads.pr(run.pr, run.branch) : null;
+      run.prOpen = got && got.ok ? got.state === "open" : null;
+    }
+  }
   const verdicts = selectRework(board.tickets, { ...base, feedback: feedbackOf, neighbours: (id) => near.get(id) ?? { notRun: "the neighbours were not read" } }, rules);
   return { tickets: board.tickets.length, note: null, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts };
 }

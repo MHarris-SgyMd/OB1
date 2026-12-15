@@ -211,8 +211,11 @@ export function toTicket(i: LinearIssue): Ticket {
   };
 }
 
-/** The two labels' ids, and every open ticket in the initiative's projects that carries the ready label. */
-export async function readBoard(gql: Gql, cfg: Config): Promise<{ readyLabelId: string; handedBackLabelId: string; tickets: Ticket[] }> {
+/**
+ * The two labels' ids, every open ticket in the initiative's projects that carries the ready label, and the initiative's
+ * id, which the rework board reads by (SMD-5325) without asking for it again.
+ */
+export async function readBoard(gql: Gql, cfg: Config): Promise<{ readyLabelId: string; handedBackLabelId: string; tickets: Ticket[]; initiativeId: string }> {
   const initiatives = await strict<{ initiatives: { nodes: { id: string }[] } }>(gql, INITIATIVE_QUERY, { name: cfg.initiative });
   if (initiatives.initiatives.nodes.length !== 1) throw new Error(`Linear has ${initiatives.initiatives.nodes.length} initiatives of the configured name, not one`);
   const initiative = initiatives.initiatives.nodes[0].id;
@@ -230,27 +233,25 @@ export async function readBoard(gql: Gql, cfg: Config): Promise<{ readyLabelId: 
     type Page = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: LinearIssue[] } };
     const data: Page = await strict<Page>(gql, BOARD_QUERY, { team: cfg.team, label: READY_LABEL, initiative, after });
     tickets.push(...data.issues.nodes.map(toTicket));
-    if (!data.issues.pageInfo.hasNextPage) return { readyLabelId, handedBackLabelId, tickets };
+    if (!data.issues.pageInfo.hasNextPage) return { readyLabelId, handedBackLabelId, tickets, initiativeId: initiative };
     after = data.issues.pageInfo.endCursor;
   }
   throw new Error(`more than ${50 * BOARD_PAGE} labelled tickets: the dry run reads no further`);
 }
 
 /**
- * The agent-rework label's id and every ticket the rework board holds (REWORK_BOARD_QUERY), SMD-5325. The label is the
- * maintainer's to make, so a team without it, or with two of the name, is no failure: `note` says so, and no ticket is
- * read. Any other read that fails throws, as readBoard's do.
+ * The agent-rework label's id and every ticket the rework board holds (REWORK_BOARD_QUERY), SMD-5325, in the initiative
+ * readBoard found (`initiative`, its id: review pass 1, not asked again). The label is the maintainer's to make, so a
+ * team without it, or with two of the name, is no failure: `note` says so, and no ticket is read. Any other read that
+ * fails throws, as readBoard's do.
  */
-export async function readReworkBoard(gql: Gql, cfg: Config): Promise<{ reworkLabelId: string | null; note: string | null; tickets: Ticket[] }> {
+export async function readReworkBoard(gql: Gql, cfg: Config, initiative: string): Promise<{ reworkLabelId: string | null; note: string | null; tickets: Ticket[] }> {
   const labels = await strict<{ issueLabels: { nodes: { id: string; name: string }[] } }>(gql, LABELS_QUERY, { team: cfg.team, names: [REWORK_LABEL] });
   const hits = labels.issueLabels.nodes.filter((l) => l.name === REWORK_LABEL);
   if (hits.length !== 1) {
     const why = hits.length === 0 ? `team ${cfg.team} has no label named ${REWORK_LABEL} yet (the maintainer makes it)` : `team ${cfg.team} has ${hits.length} labels named ${REWORK_LABEL}, not one`;
     return { reworkLabelId: null, note: `${why}, so no rework ticket is read`, tickets: [] };
   }
-  const initiatives = await strict<{ initiatives: { nodes: { id: string }[] } }>(gql, INITIATIVE_QUERY, { name: cfg.initiative });
-  if (initiatives.initiatives.nodes.length !== 1) throw new Error(`Linear has ${initiatives.initiatives.nodes.length} initiatives of the configured name, not one`);
-  const initiative = initiatives.initiatives.nodes[0].id;
   const tickets: Ticket[] = [];
   let after: string | null = null;
   for (let page = 0; page < 50; page++) {

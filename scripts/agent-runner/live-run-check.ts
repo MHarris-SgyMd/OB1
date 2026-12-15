@@ -1097,7 +1097,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => inits.length === 1 && inits[0]?.redirect === "manual", "its fetch follows no redirect, which would carry a key wherever it points (review pass 2)");
 
       if (loadedOk.ok) {
-        const board: Board = { readyLabelId: "L-ready", handedBackLabelId: "L-back", tickets: [{ identifier: "SMD-9", title: "Fix it", labelIds: [] } as unknown as Ticket, { identifier: "SMD-10", title: "Fix it", labelIds: ["L-ready"] } as unknown as Ticket] };
+        const board: Board = { readyLabelId: "L-ready", handedBackLabelId: "L-back", initiativeId: "i", tickets: [{ identifier: "SMD-9", title: "Fix it", labelIds: [] } as unknown as Ticket, { identifier: "SMD-10", title: "Fix it", labelIds: ["L-ready"] } as unknown as Ticket] };
         // takeTicket's arguments over the plain load, and a Linear that answers one issue.
         const plainWith = (gql: Gql) => ({ loaded: { ...loadedOk.loaded, gql }, board, makeGitRun: null });
         const ticketGql = (identifier: string, title = "Fix it", description = "ok"): Gql => stubGql({ identifier, title, description });

@@ -55,10 +55,10 @@ No request it makes follows a redirect, logs its headers or relaxes TLS. A redir
 * **Linear:** the `agent-rework` label's id, by name on the team. Until the maintainer makes the label, one note says so and no rework ticket is read. Then the tickets carrying it in a started state, in the initiative's projects, with the board's history and relations.
 * **The runner's records** (`~/.local/share/open-brain/agent-runner/runs/`): each run that reconcile reads as published (a PR, no outcome), with its claim's token looked for in `claims/`. A record that can't be read holds every rework ticket.
 * **GitHub, with the read token:**
-  * each published run's PR, to tell whether it is open;
-  * for a ticket the rule reaches, its PR's comments, reviews and line comments, from the GraphQL API. Only GraphQL gives a review's edit time (`lastEditedAt`), and GraphQL needs a token. So rework needs `github.token`: without it, a rework ticket is skipped, saying so.
+  * whether a published run's PR is open, only for a neighbour whose live claim is the runner's own: the one place the rule reads it;
+  * for a ticket the rule reaches, its PR's comments, reviews and line comments, from the GraphQL API, less those the maintainer hid and those in resolved threads. Only GraphQL gives a review's edit time (`lastEditedAt`), and GraphQL needs a token. So rework needs `github.token`: without it, a rework ticket is skipped, saying so.
 * **The claims, branches and neighbours** of rework tickets, as for the `agent-ready` ones, reusing what the selection already read.
-* **git:** `git status --porcelain`, with no optional lock, in a main-checkout worktree on a published run's branch. A worktree with changes of its own is a person's work.
+* **git:** in a main-checkout worktree on a published run's branch, its config's `filter.` keys first (reading config runs nothing; a filter there holds the ticket), then `git status --porcelain` with no fsmonitor, hooks, untracked cache, optional lock or submodule. A worktree with changes of its own is a person's work.
 
 A rework read that fails says so in one note; the `agent-ready` verdicts still print.
 
