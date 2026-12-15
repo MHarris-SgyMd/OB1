@@ -131,7 +131,10 @@ export const INITIATIVE_QUERY = `query($name: String!) { initiatives(first: 2, f
 export const LABELS_QUERY = `query($team: String!, $names: [String!]) {
   issueLabels(first: 10, filter: { team: { key: { eq: $team } }, name: { in: $names } }) { nodes { id name } }
 }`;
-/** The board: every open ticket of the team carrying the ready label, in a project of the initiative. */
+/**
+ * The board: every open ticket of the team carrying the label `$label` (the ready label, or readReworkBoard's
+ * agent-rework), in a project of the initiative.
+ */
 export const BOARD_QUERY = `query($team: String!, $label: String!, $initiative: ID!, $after: String) {
   issues(first: ${BOARD_PAGE}, after: $after, filter: {
     team: { key: { eq: $team } },
@@ -156,8 +159,8 @@ export const BOARD_QUERY = `query($team: String!, $label: String!, $initiative: 
 }`;
 
 /**
- * The agent-rework label by its name at any level, each with its team (null for a workspace label), as
- * the board's query matches it by name (SMD-5325 review pass 2): the reader keeps the team's and the workspace's.
+ * The agent-rework label by its name at any level, each with its team (null for a workspace label), as the board's
+ * query matches it by name (SMD-5325 review pass 2): the reader keeps the team's and the workspace's.
  */
 export const REWORK_LABEL_QUERY = `query($name: String!) {
   issueLabels(first: 50, filter: { name: { eq: $name } }) { pageInfo { hasNextPage } nodes { id name team { key } } }

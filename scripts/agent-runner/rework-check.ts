@@ -1,5 +1,5 @@
 /**
- * rework-check.ts — the offline self-check of SMD-5325 PR 1: the rework rule (rework.ts) on fixtures. No key, no
+ * rework-check.ts — the offline self-check of SMD-5325's rework rule (rework.ts) on fixtures. No key, no
  * network, no disk. CI runs it (`bun scripts/agent-runner/rework-check.ts --self-check`).
  *
  *   bun scripts/agent-runner/rework-check.ts --self-check
@@ -212,7 +212,8 @@ export async function selfCheck(): Promise<number> {
 
   await section("review pass 2", () => {
     const local = facts({ more: { branches: [{ name: "agent/smd-1-x", sha: "a".repeat(40) }, { name: "agent/smd-1-x", sha: "c".repeat(40) }] } });
-    ok(has(reasons(ticket("SMD-1"), local), "someone pushed to its branch since") && !has(reasons(ticket("SMD-1"), local), "branch agent/smd-1-x"), "a copy of the run's branch at another commit (a person's unpushed work) holds it, said as a push, not as a branch with a PR open (PR 2 review pass 8)");
+    const localReasons = reasons(ticket("SMD-1"), local);
+    ok(has(localReasons, "someone pushed to its branch since") && !has(localReasons, "branch agent/smd-1-x"), "a copy of the run's branch at another commit (a person's unpushed work) holds it, said as a push, not as a branch with a PR open (PR 2 review pass 8)");
     const treeAtHead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }] } });
     ok(has(reasons(ticket("SMD-1"), treeAtHead), "worktree /w/pr-100"), "a worktree on the run's branch at the PR's head (a checkout to read it) holds it too, named: no worktree is the run's own (PR 2 review pass 4, the maintainer's rule)");
     const treeAhead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "c".repeat(40) }] } });
@@ -245,7 +246,8 @@ export async function selfCheck(): Promise<number> {
     const pushedOver = facts({ feedback: pr([item()], { headSha: "d".repeat(40) }), more: { branches: [{ name: "agent/smd-1-x", sha: "d".repeat(40) }] } });
     ok(has(reasons(ticket("SMD-1"), pushedOver), "someone pushed to its branch since (its tip is not the commit the runner last pushed, aaaaaaaaa)"), "even when the branch on GitHub is at that head: the branch at another commit than the runner's push holds it before any read, said as a push (PR 2 review passes 7, 8)");
     const alsoOther = facts({ more: { branches: [{ name: "agent/smd-1-x", sha: "d".repeat(40) }, { name: "michaelharris/smd-1-fix", sha: "e".repeat(40) }] } });
-    ok(has(reasons(ticket("SMD-1"), alsoOther), "someone pushed") && has(reasons(ticket("SMD-1"), alsoOther), "branch michaelharris/smd-1-fix") && !has(reasons(ticket("SMD-1"), alsoOther), "branch agent/smd-1-x"), "another branch naming the ticket still counts as work; only the run's own is said as a push (PR 2 review pass 8)");
+    const otherReasons = reasons(ticket("SMD-1"), alsoOther);
+    ok(has(otherReasons, "someone pushed") && has(otherReasons, "branch michaelharris/smd-1-fix") && !has(otherReasons, "branch agent/smd-1-x"), "another branch naming the ticket still counts as work; only the run's own is said as a push (PR 2 review pass 8)");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ kind: "review", reviewState: "DISMISSED" })]) })), "no feedback from the maintainer"), "a review the maintainer dismissed is no feedback");
     const voided = selectRework([ticket("SMD-1")], facts({ feedback: pr([item(), item({ editedAt: "2026-12-14T12:30:00Z" })]) }), RULES)[0];
     ok(!voided.take && voided.feedback === null, "a held verdict shows no feedback counts: no round would be handed it");
@@ -259,7 +261,6 @@ export async function selfCheck(): Promise<number> {
     const dismissedLines = pr([item(), item({ kind: "review", reviewState: "DISMISSED", body: "rename X" }), item({ kind: "line", reviewState: "DISMISSED", body: "off by one here", path: "a.ts", line: 3 })]);
     const v = selectRework([ticket("SMD-1")], facts({ feedback: dismissedLines }), RULES)[0];
     ok(v.take && v.feedback?.comments === 1 && v.feedback.lines === 0 && v.feedback.reviews === 0, "a dismissed review's line comments are withdrawn with it");
-    // PR 1's clean-worktree cases went with the clean check (PR 2 review pass 4): any worktree on the branch holds it.
     const hiddenAsk = pr([item(), item({ kind: "review", reviewState: "CHANGES_REQUESTED", body: "hidden ask", hidden: true, at: "2026-12-14T11:30:00Z" })]);
     const held = feedbackFor(hiddenAsk, RULES, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"));
     ok(held.reasons.some((r) => r.includes("requests changes")) && !held.items.some((i) => i.body === "hidden ask") && held.items.length === 1, "a hidden review requesting changes, the reviewer's latest, still holds it (step 0 hands over), and its body is no feedback (PR 2 review pass 4)");

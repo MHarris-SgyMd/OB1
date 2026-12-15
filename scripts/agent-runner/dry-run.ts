@@ -3,7 +3,9 @@
  * dry-run.ts — the agent runner's selection, as a dry run (SMD-4087 cut 1): which labelled ticket a run would take
  * now, and why it skips each other one. It reads the board from Linear, branches and worktrees from git, open pull
  * requests from GitHub, and claims from the stable brain's REST core; it claims nothing and writes nothing. The rule
- * is select.ts's; the readers are facts.ts's; the README beside this file has the config and the criteria.
+ * is select.ts's; the readers are facts.ts's; the README beside this file has the config and the criteria. After the
+ * selection it reads for rework too (SMD-5325, rework-reads.ts): the agent-rework board, the runner's run records and
+ * claims' token files, and each reached PR's feedback through GitHub's GraphQL API, and shows those verdicts first.
  *
  *   bun --no-env-file --config=/dev/null scripts/agent-runner/dry-run.ts   # the config in ~/.config/open-brain/agent-runner/
  *     … --config <path> reads another config, and … --json prints the verdicts as JSON
@@ -458,8 +460,6 @@ export type Io = {
   execArgv: string[];
   /** The working directory a relative --config is read from. */
   cwd: string;
-  /** The runner's state directory, whose run records the rework reads read (SMD-5325): record.ts DEFAULT_STATE of `home` unless given. */
-  stateDir?: string;
   fetch: Fetch;
   spawnImpl: SpawnImpl;
   out: (s: string) => void;
@@ -521,7 +521,7 @@ export async function main(io: Io): Promise<number> {
       if (hasAclEntry(ls.stdout)) return refuse("an access control list is on the runner's directory, config or a key, and one can grant what the mode doesn't: remove it (chmod -N)");
     }
     const safeFetch = noRedirect(io.fetch);
-    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: io.stateDir ?? DEFAULT_STATE(io.home), runnerDir: io.runnerDir } });
+    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir } });
     // The board the verdicts were read from is for the tick (cut 3c-2b): neither --json nor the text prints it.
     const { board: _board, ...shown } = result;
     const masked = JSON.parse(mask(JSON.stringify(shown))) as Omit<DryRun, "board">;
@@ -1316,9 +1316,10 @@ async function selfCheck(): Promise<number> {
       const read = readPublished(state, runner);
       const runs = "unreadable" in read ? [] : read.runs;
       const of = (t: string) => runs.find((x) => x.record.ticket === t);
-      const p1 = of("SMD-31") ? publishedRun((of("SMD-31") as { record: RunRecord }).record, (of("SMD-31") as { token: "file" | "none" | "odd" }).token, true) : null;
+      const r1 = of("SMD-31");
+      const p1 = r1 ? publishedRun(r1.record, r1.token, true) : null;
       await ok(() => JSON.stringify(p1) === JSON.stringify({ run: "R1", pr: 300, branch: "agent/smd-31-x", pushedHead: H, claimId: "c-SMD-31", tokenKept: true, rounds: 0, lastReadAt: null, ciFailed: false, relabelOwed: false, prOpen: true }), "a published record maps whole: its PR, branch, head as the commit last pushed, claim and kept token; no rounds and no read until SMD-5327; no CI failure and no relabel owed");
-      await ok(() => { const r = of("SMD-32"); return !!r && publishedRun(r.record, r.token, null).ciFailed && publishedRun(r.record, r.token, null).relabelOwed && r.token === "none" && !publishedRun(r.record, r.token, null).tokenKept && publishedRun(r.record, r.token, null).tokenOdd === undefined && publishedRun(r.record, r.token, null).prOpen === null; }, "CI's runs that failed on its head make ciFailed, an owed label step relabelOwed, a token not there tokenKept false, and a PR not read prOpen null");
+      await ok(() => { const r = of("SMD-32"); const p = r ? publishedRun(r.record, r.token, null) : null; return p !== null && p.ciFailed && p.relabelOwed && r?.token === "none" && !p.tokenKept && p.tokenOdd === undefined && p.prOpen === null; }, "CI's runs that failed on its head make ciFailed, an owed label step relabelOwed, a token not there tokenKept false, and a PR not read prOpen null");
       await ok(() => { const r = of("SMD-33"); const p = r ? publishedRun(r.record, r.token, null) : null; return r?.token === "odd" && p !== null && !p.tokenKept && p.tokenOdd === true; }, "a token path that is there but isn't a file is read as odd, not as gone: the run keeps no token it can read (review pass 8)");
       await ok(() => { const r = of("SMD-35"); return !!r && !publishedRun(r.record, r.token, true).ciFailed; }, "CI read on its head with nothing failed is no CI failure");
       await ok(() => { const r = of("SMD-37"); return !!r && !publishedRun(r.record, r.token, true).ciFailed; }, "CI that failed on another head than the one the runner pushed is no CI failure of its head (review pass 1)");

@@ -5,8 +5,9 @@
  * selection, on the work facts that selection read; the tick doesn't, since no tick takes a rework ticket until SMD-5327
  * builds the round. No git runs here: any worktree on a published run's branch holds its ticket (review pass 4).
  *
- * Every read is a GET, a GraphQL query, or a record or token file looked at: nothing here claims or writes. A read a rule asks for is made only when the rule asks for it: the rule runs once to learn
- * which PRs' feedback it wants, again to learn which tickets' neighbours, then on the answers.
+ * Every read is a GET, a GraphQL query, or a record or token file looked at: nothing here claims or writes. A read a
+ * rule asks for is made only when the rule asks for it: the rule runs once to learn which PRs' feedback it wants, again
+ * to learn which tickets' neighbours, then on the answers.
  */
 
 import { lstatSync } from "node:fs";
@@ -31,9 +32,9 @@ import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 export const isPublished = (r: RunRecord): boolean => r.pr !== null && r.outcome === null;
 
 /**
- * A published run as the rework rule reads it, from its record (reconcile.ts `classify` says `published`: a PR and no
- * outcome): the commit the runner last pushed is the record's `head`; its claim's token is kept when claims.ts finds
- * the file; CI failed when step 0 recorded runs that didn't pass on that very head (`ci.failed`, a list of their names); a
+ * A published run as the rework rule reads it, from its record (`isPublished`): the commit the runner last pushed is
+ * the record's `head`; its claim's token is kept when claims.ts `tokenState` finds a file at its path, and odd when it
+ * finds something else there (review pass 8); CI failed when step 0 recorded runs that didn't pass on that very head (`ci.failed`, a list of their names); a
  * relabel for a person is owed while the record owes a `label` step. `prOpen` is GitHub's answer, or null.
  */
 export function publishedRun(r: RunRecord, token: "file" | "none" | "odd", prOpen: boolean | null): PublishedRun {
@@ -88,13 +89,13 @@ export function readPublished(state: string, runnerDir: string): PublishedRecord
       return null;
     }
   };
-  const hold = (name: string, ticket: string | null, why: string): PublishedRecords | null => {
+  const hold = (ticket: string | null, why: string): PublishedRecords | null => {
     if (ticket === null) return { unreadable: why };
     if (!held.has(ticket)) held.set(ticket, why);
     return null;
   };
   for (const name of listed.unreadable) {
-    const all = hold(name, ticketOf(name), `the run record ${shownText(name, 60)} can't be read`);
+    const all = hold(ticketOf(name), `the run record ${shownText(name, 60)} can't be read`);
     if (all) return all;
   }
   const dir = claimsDir(runnerDir);
@@ -104,12 +105,12 @@ export function readPublished(state: string, runnerDir: string): PublishedRecord
     try {
       r = readRecord(runDir(state, name));
     } catch {
-      const all = hold(name, ticketOf(name), `the run record ${shownText(name, 60)} can't be read`);
+      const all = hold(ticketOf(name), `the run record ${shownText(name, 60)} can't be read`);
       if (all) return all;
       continue;
     }
     const ticket = typeof r.ticket === "string" ? r.ticket : null;
-    const odd = (): PublishedRecords | null => hold(name, ticket, `the run record ${shownText(name, 60)} isn't one the runner writes`);
+    const odd = (): PublishedRecords | null => hold(ticket, `the run record ${shownText(name, 60)} isn't one the runner writes`);
     // `head` absent is a record from before cut 3b-2a, which record.ts reads as null. `ci`, absent or step 0's object, and
     // each owed step, an object of a kind, are read below (review pass 2).
     const ci = (r as { ci?: unknown }).ci;
@@ -163,7 +164,8 @@ const str = (v: unknown): v is string => typeof v === "string";
 const strOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
 /**
  * An author's login as REST names it: a Bot's with `[bot]` (GraphQL drops it), so a user whose login is the App's slug
- * is never taken for the App (review pass 8); a deleted account (GitHub's ghost) answers null, which matches no login.
+ * is never taken for the App (review pass 8); a deleted account (GitHub's ghost, an author of null) answers "", which
+ * matches no login. An author of another shape answers null, and the answer is unread.
  */
 const loginOf = (v: unknown): string | null => {
   if (v === null) return "";
@@ -181,9 +183,9 @@ const connection = (v: unknown): { nodes: unknown[]; more: boolean } | null => {
  * its submission (null while pending); a line comment carries its review's state and submission, so a dismissed or
  * pending review takes its line comments with it. A comment the maintainer hid (`isMinimized`), and a line comment in a
  * resolved thread, are withdrawn (review pass 1); so is a hidden review's body, marked `hidden`, with its line comments
- * (review passes 3, 4). Any kind, or any thread, past what one read takes makes the PR
- * `complete: false`.
- * An answer of any other shape is unread, and nothing of it is quoted.
+ * (review passes 3, 4). Any kind, or any thread, past what one read takes makes the PR `complete: false`, but for a
+ * hidden review's line comments, which are none of the feedback (review pass 8). An answer of any other shape is
+ * unread, and nothing of it is quoted.
  */
 export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
   const odd = { unread: "GitHub's GraphQL API answered in a shape the runner doesn't read" };
@@ -308,7 +310,7 @@ export function runnerHolderOf(runs: { ticket: string; claimId: string }[], clai
 /** What the rework reads read with: the dry run's readers, and where the runner keeps its records and its claims' tokens. */
 export type ReworkDeps = { gql: Gql; fetch: Fetch; keys: { brain: string | null; github: string | null }; state: string; runnerDir: string };
 
-/** What the dry run says of rework: the tickets the rework board holds, a note when none could be read, and the verdicts. */
+/** What the dry run says of rework: the tickets the rework board holds, a note when none could be read, the ticket taken, and the verdicts. */
 export type ReworkRead = { tickets: number; note: string | null; taken: string | null; verdicts: ReworkVerdict[] };
 
 /** The selection's own reads, reused: its labels, work facts, the candidates whose claims it read, and why claims couldn't be. */
@@ -318,8 +320,9 @@ export type SelectionReads = { readyLabelId: string; handedBackLabelId: string; 
  * The rework verdicts, after the selection. The rework board; the records; then, only for the rework tickets that pass
  * the checks before any read, the claims the selection didn't read, their branches' PRs, and the open PRs when the
  * selection read none. Then the rule, asking GitHub's GraphQL API only for the PRs it reaches, the brain only for the
- * neighbours it reaches, and GitHub whether a PR is open only for a neighbour's published run whose live claim the runner holds:
- * the one place the rule reads it (rework.ts `runnersOwn`; review pass 1). Every other run's `prOpen` stays null.
+ * neighbours it reaches, and GitHub whether a PR is open only for a neighbour's published run whose live claim the
+ * runner holds: the one place the rule reads it (rework.ts `runnersOwn`; review pass 1). Every other run's `prOpen`
+ * stays null.
  */
 export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionReads): Promise<ReworkRead> {
   const board = await readReworkBoard(deps.gql, cfg, sel.initiativeId);
@@ -337,7 +340,7 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
     return why !== undefined ? { unreadable: why } : (byTicket.get(id) ?? []);
   };
   // Only a ticket that passes the checks before any read (rework.ts reworkFirstReasons) has its work read: one held by
-  // its labels, its board state or its published run asks the brain, GitHub and git nothing (review pass 2). The
+  // its labels, its board state or its published run asks the brain and GitHub nothing (review pass 2). The
   // runner's holder doesn't enter those checks.
   const labelIds = { reworkLabelId: board.reworkLabelId, readyLabelId: sel.readyLabelId, handedBackLabelId: sel.handedBackLabelId };
   const firstRules = reworkRulesOf(cfg, labelIds, null);
@@ -398,10 +401,9 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
     // Only where rework.ts runnersOwn reads it: one published run of the neighbour, its token kept (review pass 5).
     const runs = published(key);
     if ("unreadable" in runs || runs.length !== 1 || !runs[0].tokenKept) continue;
-    for (const run of runs) {
-      const got = reads ? await reads.pr(run.pr, run.branch) : null;
-      run.prOpen = got && got.ok ? got.state === "open" : null;
-    }
+    const run = runs[0];
+    const got = reads ? await reads.pr(run.pr, run.branch) : null;
+    run.prOpen = got && got.ok ? got.state === "open" : null;
   }
   const verdicts = selectRework(board.tickets, { ...base, feedback: feedbackOf, neighbours: (id) => near.get(id) ?? { notRun: "the neighbours were not read" } }, rules);
   return { tickets: board.tickets.length, note: null, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts };
