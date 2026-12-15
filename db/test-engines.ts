@@ -691,7 +691,8 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
   ok(process.listenerCount("SIGINT") === 0 && process.listenerCount("SIGTERM") === 0, "…and leaves no signal listener after its refusals");
   // Every refusal of the maintenance modes is returned as run()'s code: a
   // `refuse(…)` not returned would let the mode run on past it (the script exited there).
-  // The modes live in reembed-status.ts since SMD-4313; both files are read.
+  // The modes live in reembed-status.ts since SMD-4313. reembed.ts is read
+  // too, so a refuse() written there again is held to the same rule.
   const calls = ["reembed.ts", "reembed-status.ts"].flatMap((file) => {
     const text = readFileSync(join(HERE, file), "utf8");
     return [...text.matchAll(/\brefuse(?:Current)?\(/g)].map((m) => text.slice(0, m.index).trimEnd());

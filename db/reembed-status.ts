@@ -6,31 +6,34 @@
  *
  * It is the engine's status half, moved into a module of its own so that the
  * operator's verbs and the run's loop no longer share one closure. The run
- * calls much of it too: poolRules for its pool; requeue and the predicates at
- * each pool (the data rule's return at every one, the start-over's and the
- * --retry-* flags' at the first alone); counts and printCounts at each pass;
- * at its start, the corpus by model and the unlabelled rows it pools; and the
- * corpus, the failed rows, the caveats, the duplicate groups and preflight's
- * note in its summary, or when it finds nothing to do. reembedBacklog, which
- * the sleep scheduler reads, takes its pool rules from poolRules here.
+ * calls much of it too. It builds its pool rules with poolRules. At each pool
+ * it returns rows through requeue and the predicates: the data rule's at
+ * every pool, the start-over's and the --retry-* flags' at the first alone.
+ * At its start it reads the counts, the corpus by model and the unlabelled
+ * rows it pools. At its end it reads the counts again, and its summary prints
+ * them with the corpus, the failed rows, the caveats, the duplicate groups
+ * and preflight's note. When it finds nothing to do, it prints the failed
+ * rows and preflight's note. reembedBacklog, which the sleep scheduler reads,
+ * builds its pool rules with poolRules too.
  *
  * Each function that reads the run takes its StatusContext, which reembedWith
- * builds once the key's target and the record are read, and takes anything
- * else it reads as arguments: what a verb was asked and what the start read
- * for it (the column's width, the refusals, the run's check of the caller's
- * signal), and retryFailed and retryFallbacks, the first of which the run
- * settles again at its first pool. poolRules and stoppedBefore take no
- * context. No function keeps state between calls, and importing the module
- * does nothing.
+ * builds once the key's target and the record are read. Anything else a
+ * function reads comes as an argument: what a verb was asked, and what the
+ * start read for it (the column's width, the refusals, the run's check of the
+ * caller's signal). retryFailed and retryFallbacks are arguments too, since
+ * the run settles retryFailed again at its first pool. poolRules and
+ * stoppedBefore take no context. No function keeps state between calls, and
+ * importing the module does nothing.
  *
  * Where a comment here says "see the header", or names a section ("Changing
  * model", "The head window, recorded", "Saying I know" and the others), it
  * means reembed.ts's header, which explains the pass this module reports on.
  *
  * The server image (server-portable/Dockerfile) and the import runner's image
- * (deploy/orchestration/runner.Dockerfile) copy it beside reembed.ts;
- * db/test-coordinator.ts holds the first copy list to the passes' import
- * graph, and the checker's check 63 the second to the runner's.
+ * (deploy/orchestration/runner.Dockerfile) copy it beside reembed.ts.
+ * db/test-coordinator.ts holds the server image's copy list to the passes'
+ * import graph, and the checker's check 63 holds the runner image's list to
+ * the files its build step resolves.
  */
 
 import type { SQL } from "bun";
@@ -145,13 +148,14 @@ export function poolRules(sql: SQL, target: string, backfill: boolean) {
 export type PoolRules = ReturnType<typeof poolRules>;
 
 /**
- * What the status half reads of a run, fixed once it is built: the
- * connection, the job, the writer's out and err, the embedding configuration,
- * the key's target and whether it is a backfill key, whether the schema
- * labels rows (021) and preflight sees the key, the pool's rules, what
- * ob1_config records, and the start's own verdicts — a model change, whether
- * the run records the model, and the refusal a --job naming another model or
- * another width gets.
+ * What the status half reads of a run. reembedWith builds it once, and
+ * nothing changes it after. It holds the connection, the job, the writer's
+ * out and err, the embedding configuration, the key's target, whether it is a
+ * backfill key, whether the schema labels rows (021), whether preflight sees
+ * the key, the pool's rules, and what ob1_config recorded when the start read
+ * it. It also holds three of the start's verdicts: whether the model changed,
+ * whether the run records the model, and the refusal that a --job naming
+ * another model or another width gets.
  */
 export type StatusContext = {
   sql: SQL;
@@ -671,8 +675,8 @@ export async function acceptFailed(ctx: StatusContext, run: AcceptRun): Promise<
 
 /**
  * What --status and --dry-run read beyond the context: which was asked, what
- * a run would refuse on, and the options a dry run's "would" line names —
- * retryFailed as the run holds it when they are asked.
+ * a run would refuse on, and the options a dry run's "would" line names.
+ * retryFailed is the start's value: --retry-failed, unless the run records the model.
  */
 export type StatusRun = {
   statusOnly: boolean;
@@ -690,9 +694,9 @@ export type StatusRun = {
 
 /**
  * --status, or --dry-run: the pool's counts, the corpus by model, preflight's
- * note (--status), what a run would refuse on, the lease holders, the failed
- * rows, the caveats and the duplicate groups; a dry run then says what a run
- * would do, or refuse. It reads and prints, writes nothing to the database,
+ * note and what a run would refuse on (--status), the lease holders, the
+ * failed rows, the caveats and the duplicate groups. A dry run then says what
+ * a run would do, or refuse. It reads and prints, writes nothing to the database,
  * and returns the run's exit code: 0, or 2 when a dry run says a run would
  * refuse.
  */

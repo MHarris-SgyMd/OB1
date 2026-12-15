@@ -467,13 +467,13 @@
  * itself — run it with --switch-model, and accept what it leaves.
  *
  * ── Where the code is (SMD-4313) ────────────────────────────────────────────
- * The pool's rules, the counts and lists the run shares with --status, and
- * the operator's verbs (--retire, --accept-failed, --status and --dry-run) are
- * db/reembed-status.ts's: top-level functions, each that reads the run over
- * its StatusContext, which reembedWith builds once the key's target and the
- * record are read (the pool's rules take only a connection, a target and
- * whether the key is a backfill). This file keeps the options, the backlog
- * the sleep scheduler reads, the start, the run and the CLI.
+ * db/reembed-status.ts holds the pool's rules, the counts and lists the run
+ * shares with --status, and the operator's verbs (--retire, --accept-failed,
+ * --status and --dry-run). They are top-level functions. Each one that reads
+ * the run takes its StatusContext, which reembedWith builds once the key's
+ * target and the record are read; the pool's rules take only a connection, a
+ * target and whether the key is a backfill. This file keeps the options, the
+ * backlog the sleep scheduler reads, the start, the run and the CLI.
  */
 
 import type { SQL } from "bun";
@@ -1109,11 +1109,11 @@ async function reembedWith(sql: SQL, opts: ReembedOptions, settled: { workers: n
 
   /**
    * What the status half (db/reembed-status.ts) reads of this run, built once
-   * the key's target and the record are read. The verbs below act through it,
-   * and the run passes it to requeue rows at each pool, to count each pass and
-   * print a pass's "before" line, to read the corpus by model and the
-   * unlabelled rows at its start, and to print its summary, or the failed
-   * rows and preflight's note when it finds nothing to do.
+   * the key's target and the record are read. The verbs below act through it.
+   * The run passes it to requeue rows at each pool, to read the counts at its
+   * start and end, to read the corpus by model and the unlabelled rows at its
+   * start, and to print its summary. When it finds nothing to do, the run
+   * passes it to print the failed rows and preflight's note.
    */
   const ctx: StatusContext = {
     sql, job: JOB, out, err, embedConfig, target: TARGET, backfill: BACKFILL, hasLabel: HAS_LABEL, preflightSees: PREFLIGHT_SEES,

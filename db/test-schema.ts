@@ -3160,8 +3160,8 @@ console.log("\n[27] Migration 028: thought_work_claims.last_error and release_th
 {
   // SMD-1021 gave last_error a second meaning — on a succeeded row, when set, a
   // caveat: the write stands, and this is what the worker could not do — and
-  // reembed.ts reads every such row as one shape (reembed-status.ts's withCaveat
-  // for the list and --retry-fallbacks, a FILTER in its counts()). Until 028
+  // reembed.ts reads every such row as one shape (through reembed-status.ts:
+  // withCaveat for the list and --retry-fallbacks, a FILTER in counts()). Until 028
   // the schema said nothing:
   // 015 commented work_type, worker_id and attempt_count and not this column,
   // and release_thought's comment did not mention p_error at all. A reader of
