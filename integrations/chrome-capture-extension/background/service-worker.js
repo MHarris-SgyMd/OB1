@@ -667,7 +667,7 @@ async function captureActiveTab() {
   let extraction;
   try {
     extraction = await chrome.tabs.sendMessage(activeTab.id, { type: 'EXTRACT_VISIBLE_RESPONSE' });
-  } catch (err) {
+  } catch {
     throw new Error(`Cannot reach the page. Try refreshing the tab and retrying.`);
   }
 

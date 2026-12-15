@@ -26,8 +26,6 @@
 import { SQL } from "bun";
 import { createAssert, requireDatabaseUrl } from "../db/test-support.ts";
 import { bootBrain, oneHot, stubProvider } from "./test-support.ts";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 
 const URL_ = requireDatabaseUrl("test-embedding-dimensions.ts");
 
