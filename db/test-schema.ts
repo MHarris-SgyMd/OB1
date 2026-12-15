@@ -26664,11 +26664,12 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
 
     // Review pass 2. The helper is held to the pass's own code. For a text and a quote as a model types it, the run
     // the pass records (evidenceIn, then ownWords) is found by the helper in the text it was taken from, at the run's
-    // own place. The first case is the review's: the pass takes an identifier's underscore into the run, which then
-    // begins on a mark beside a letter, and the listing said of the unmoved text "no longer in its text". That case
-    // is recorded as a part and listed.
+    // own place. The first case is the review's: the pass took an identifier's underscore into the run, which then
+    // began on a mark beside a letter, and the listing said of the unmoved text "no longer in its text". Since
+    // SMD-4529 the pass takes in only markup its fold dropped, so the run is `count to 5`, after the underscore. That
+    // case is recorded as a part and listed.
     const RUNS: [string, string, string][] = [
-      ["[148] Config: we set retry_count to 5 for the exporter.", "count to 5", "_count to 5"],
+      ["[148] Config: we set retry_count to 5 for the exporter.", "count to 5", "count to 5"],
       ["[148] It is **done** now, and stays so.", "done", "**done**"],
       ["[148] The __bold__ claim stands.", "bold claim", "__bold__ claim"],
       ["[148] Run `make all` first, then test.", "make all", "`make all`"],
@@ -26686,8 +26687,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     const RO = await cap(RUNS[0][0], 110), RN = await cap("[148] the retry count was raised to 8 for the exporter", 111);
     const pRun = await part(RO, RN, "older", RUNS[0][2], "raised to 8", "updates", "[148] reason run");
     const ran = byId(await list("pending", 50, JUDGE)).get(pRun)!;
-    assert(runs.length === 0 && !ran.older_edited && ran.statement_in_text && ran.statement_before === "we set retry" && ran.statement_after === " for the exp",
-      `every run the pass records from these ${RUNS.length} texts is found by the helper where the text holds it, a run that begins or ends on a mark the pass took in among them; and a part recorded with such a run is listed in its unmoved text, with its context (${runs.length ? runs.join("; ") : `${ran.statement_in_text}: ${JSON.stringify(ran.statement_before)}`})`);
+    assert(runs.length === 0 && !ran.older_edited && ran.statement_in_text && ran.statement_before === "e set retry_" && ran.statement_after === " for the exp",
+      `every run the pass records from these ${RUNS.length} texts is found by the helper where the text holds it, a run that begins or ends on a mark the pass took in among them; and a part recorded with the first case's run is listed in its unmoved text, with its context (${runs.length ? runs.join("; ") : `${ran.statement_in_text}: ${JSON.stringify(ran.statement_before)}`})`);
 
     // Review pass 3. A text the part was judged at is not judged again (ob1_part_quote_place). The helper asks the
     // database's classes what stands beside a quote, and the pass asks its own: a vowel sign or a circled letter is a
@@ -27000,7 +27001,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     // stands. In a text that has not moved it is shown where its characters stand, its own spaces among them. Once
     // the text has moved it is asked for whole words as recorded, which a letter beside its space fails; then it is
     // read through the fold, its ends trimmed, and is still in its text, with no context, though the text holds its
-    // characters as they were. Whether a row may carry such a quote, and how one is read, is SMD-4529's.
+    // characters as they were. The pass writes no such run since SMD-4529 (a run never starts or ends on white
+    // space); whether the store refuses a raw caller's is SMD-5350.
     const ENDS_O = await cap("[148] ends: plan the count stands at 40 now, and the rest", 136), ENDS_N = await cap("[148] ends: status the count is 52 by June", 137);
     const pEnds = await part(ENDS_O, ENDS_N, "older", " the count stands at 40 ", " the count is 52 ", "updates", "[148] reason ends");
     const endsUnmoved = await quotesOf(pEnds);
@@ -27060,7 +27062,7 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
       `…and one its text holds from its first character in other capitals is in its text too, with no context (${await kiln(12)})`);
     // Review pass 5. A moved text is read as it is written, through 016's fold of capitals and white space alone, and
     // not through the fold of markup and typography the pass reads a quote by: an edit that only sets one word of the
-    // statement in bold reads as having taken the statement out. Said in the file's header; SMD-4529 has the cure.
+    // statement in bold reads as having taken the statement out. Said in the file's header; SMD-5351 is the cure.
     const VANE_O = await cap("[148] the vane points north today", 134), VANE_N = await cap("[148] the vane was turned south at noon", 135);
     const pVane = await part(VANE_O, VANE_N, "older", "the vane points north", "the vane was turned south", "updates", "[148] reason vane");
     await edit(VANE_O, "[148] the **vane** points north today");
@@ -28580,6 +28582,70 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {
     await db.exec(`DELETE FROM thoughts WHERE content LIKE '[153]%'`).catch(() => {});
+  }
+}
+
+console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_entities (entity_type, last_seen_at DESC, id DESC), which reads a type's newest page with no sort, and thought_entities (extraction_key, mention_role, entity_id) partial on a source: key, which a generic plan uses where the reader states the predicate beside the key and not where it does not; each commented; a re-apply a no-op; anything else under either name refused by name, an INVALID one too; dropped, built again (SMD-2993 PR 2)");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_entity_listing_indexes.sql")) ?? "no _entity_listing_indexes.sql";
+  const NAMES = ["ob1_entities_type_seen_idx", "thought_entities_source_key_idx"] as const;
+  const defs = async () => Object.fromEntries(await Promise.all(NAMES.map(async (n) => [n, (await db.query<{ d: string | null }>(`SELECT pg_get_indexdef(to_regclass($1)) AS d`, [n])).rows[0].d ?? ""] as const)));
+  const SHAPES = {
+    ob1_entities_type_seen_idx: /^CREATE INDEX ob1_entities_type_seen_idx ON public\.ob1_entities USING btree \(entity_type, last_seen_at DESC, id DESC\)$/,
+    thought_entities_source_key_idx: /^CREATE INDEX thought_entities_source_key_idx ON public\.thought_entities USING btree \(extraction_key, mention_role, entity_id\) WHERE \(extraction_key ~~ 'source:%'::text\)$/,
+  };
+  const refusal = async () => { try { await reapply(file); return "applied"; } catch (e) { return (e as Error).message; } };
+  try {
+    const d = await defs();
+    const notes = await Promise.all(NAMES.map(async (n) => (await db.query<{ c: string | null }>(`SELECT obj_description(to_regclass($1), 'pg_class') AS c`, [n])).rows[0].c ?? ""));
+    assert(NAMES.every((n) => SHAPES[n].test(d[n])) && notes.every((c) => /Migration 170 \/ SMD-2993/.test(c)),
+      `both indexes in their shapes, each commented naming the migration (${JSON.stringify(d)})`);
+    // The plans they are for, the planner kept off a sequential or bitmap scan of the suite's few rows: a type's
+    // newest page read from the index with no sort; a count under a source's key from the partial index in a generic
+    // plan where the statement states the predicate, and not where it leaves it to the parameter.
+    const plan = async (sql: string) => (await db.query<{ "QUERY PLAN": string }>(`EXPLAIN (COSTS OFF) ${sql}`)).rows.map((r) => r["QUERY PLAN"]).join(" | ");
+    await db.exec(`SET enable_seqscan = off; SET enable_bitmapscan = off; SET plan_cache_mode = force_generic_plan;
+      PREPARE s154(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1 AND m.extraction_key LIKE 'source:%';
+      PREPARE n154(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1`);
+    let newest = "", stated = "", unstated = "";
+    try {
+      newest = await plan(`SELECT id FROM ob1_entities WHERE entity_type = 'person' ORDER BY last_seen_at DESC, id DESC LIMIT 5`);
+      stated = await plan(`EXECUTE s154('source:api:gmail')`);
+      unstated = await plan(`EXECUTE n154('source:api:gmail')`);
+    } finally {
+      await db.exec(`DEALLOCATE s154; DEALLOCATE n154; RESET enable_seqscan; RESET enable_bitmapscan; RESET plan_cache_mode`);
+    }
+    assert(/ob1_entities_type_seen_idx/.test(newest) && !/Sort/.test(newest) && /thought_entities_source_key_idx/.test(stated) && !/thought_entities_source_key_idx/.test(unstated),
+      `a type's newest page reads the entities' index unsorted; a generic plan counting a source's key reads the partial index when the statement states its predicate, and cannot when it does not (${newest} || ${stated} || ${unstated})`);
+    let again: string;
+    try { again = await reapply(file); } catch (e) { again = `threw: ${(e as Error).message}`; }
+    const n = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = ANY($1::text[])`, [[...NAMES]])).rows[0].n;
+    assert(again === file && n === 2 && JSON.stringify(await defs()) === JSON.stringify(d), `170 applied again changes nothing: the two indexes, the same definitions (${again.slice(0, 80)}, ${n})`);
+    // Anything else under either name refused, never recorded as applied over it (100's rule).
+    await db.exec(`DROP INDEX ob1_entities_type_seen_idx; CREATE INDEX ob1_entities_type_seen_idx ON ob1_entities (entity_type, last_seen_at)`);
+    const wrongOrder = await refusal();
+    await db.exec(`DROP INDEX ob1_entities_type_seen_idx`);
+    await reapply(file);
+    await db.exec(`DROP INDEX thought_entities_source_key_idx; CREATE INDEX thought_entities_source_key_idx ON thought_entities (extraction_key, mention_role, entity_id)`);
+    const noPredicate = await refusal();
+    await db.exec(`DROP INDEX thought_entities_source_key_idx; CREATE TABLE thought_entities_source_key_idx (x int)`);
+    const table = await refusal();
+    await db.exec(`DROP TABLE thought_entities_source_key_idx`);
+    await reapply(file);
+    assert(/migration 170: ob1_entities_type_seen_idx exists but is not a btree on ob1_entities \(entity_type, last_seen_at DESC, id DESC\): CREATE INDEX ob1_entities_type_seen_idx ON public\.ob1_entities USING btree \(entity_type, last_seen_at\)\. Drop it \(an index: DROP INDEX CONCURRENTLY, which leaves writes to ob1_entities running\) and re-run/.test(wrongOrder)
+        && /migration 170: thought_entities_source_key_idx exists but is not a btree on thought_entities \(extraction_key, mention_role, entity_id\) WHERE extraction_key LIKE 'source:%': CREATE INDEX thought_entities_source_key_idx ON public\.thought_entities USING btree \(extraction_key, mention_role, entity_id\)\. /.test(noPredicate)
+        && /migration 170: thought_entities_source_key_idx exists but is not .*: a relation of kind r\./.test(table)
+        && JSON.stringify(await defs()) === JSON.stringify(d),
+      `an index of another order, one without the predicate, and a table under a name: each refused, naming it and what to do; dropped, the file builds each again in its shape (${wrongOrder.slice(0, 100)} | ${noPredicate.slice(0, 100)} | ${table.slice(0, 100)})`);
+    // Last, and put back in place: a DROP after this catalog write fails inside PGlite.
+    await db.exec(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'thought_entities_source_key_idx'::regclass`);
+    const invalid = await refusal();
+    await db.exec(`UPDATE pg_index SET indisvalid = true WHERE indexrelid = 'thought_entities_source_key_idx'::regclass`);
+    assert(/migration 170: thought_entities_source_key_idx exists but is INVALID — a CONCURRENTLY build or drop that did not finish/.test(invalid),
+      `an INVALID index in the shape: refused, naming it (${invalid.slice(0, 120)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   }
 }
 

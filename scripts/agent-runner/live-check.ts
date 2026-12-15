@@ -19,7 +19,9 @@ import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { handbackComment, installFailedOf, liveRun, REASON_MAX, stopWords, type LiveDeps, type LiveInput, type LivePublish } from "./live.ts";
 import type { GitHubClient, PublishDeps, PublishInput, PublishResult } from "./publish.ts";
-import { bundleFile, diffFile, isFinished, prBodyFile, readRecord, recordFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
+import { readReading } from "./reading.ts";
+import { bundleFile, diffFile, isFinished, prBodyFile, readRecord, recordFile, reportFile, runDir, startRecord, updateRecord, writeRecord, type Outcome, type RunRecord } from "./record.ts";
+import { besideOf, readRun, reportOf } from "./report.ts";
 import type { RunInput, RunResult } from "./run.ts";
 
 const CFG = { team: "SMD", restUrl: "http://127.0.0.1:8010/api" } as unknown as Config;
@@ -222,6 +224,8 @@ function stubPublish(res: Partial<PublishResult> | "throw", seen: PublishSeen): 
 const FAKE_HOME = "/Users/live-check-5199";
 /** The runner's user name the run's deps give (SMD-5247): the fake home's own. */
 const FAKE_USER = "live-check-5199";
+/** A made-up host's name the run's deps give (SMD-5270): never this machine's own. */
+const FAKE_HOST = "Example-MacBook-Pro.local";
 
 /** Build a LiveInput over the stubs, recording the claimId run() is called with (null if it isn't). */
 function makeInput(dir: string, fetchS: FetchScenario, gqlS: GqlScenario, outcome: Outcome | null, seen: { claimId: string | null | undefined }): { input: LiveInput; fetchCalls: { url: string; method: string; body: string }[]; gqlCalls: { query: string; variables: Record<string, unknown> }[]; seq: string[] } {
@@ -235,7 +239,7 @@ function makeInput(dir: string, fetchS: FetchScenario, gqlS: GqlScenario, outcom
     return fakeResult(outcome);
   };
   const deps: LiveDeps = { fetch: f.fetch, gql: g.gql, brainKey: `bk${"0".repeat(60)}`, runnerDir: dir, readyLabelId: READY, handedBackLabelId: HANDED, run };
-  const runInput = { ticket: { identifier: "SMD-9", title: "t", description: "", verify: [] }, deps: { hostPaths: [[FAKE_HOME, "~"]], hostUser: FAKE_USER } } as unknown as Omit<RunInput, "claimId">;
+  const runInput = { ticket: { identifier: "SMD-9", title: "t", description: "", verify: [] }, deps: { hostPaths: [[FAKE_HOME, "~"]], hostUser: FAKE_USER, hostNames: [FAKE_HOST] } } as unknown as Omit<RunInput, "claimId">;
   return { input: { leaseSeconds: 86400, claimLabel: "runner", runInput, cfg: CFG, deps }, fetchCalls: f.calls, gqlCalls: g.calls, seq };
 }
 
@@ -285,6 +289,16 @@ export async function selfCheck(): Promise<number> {
       ok(urls[0] === "GET /v1/brain" && urls[1] === "POST /v1/claims" && urls.some((u) => u.includes("/release")), "the order was brain, claim, …, release");
       const at = (t: string): number => m.seq.indexOf(t);
       ok(at("update:st-ip") >= 0 && at("update:st-ip") < at("run") && at("run") < at("release") && at("release") < at("update:st-bl") && at("update:st-bl") < at("comment"), "the sequence is In Progress, run, release first, then the Backlog hand-back and comment");
+      const claimBody = JSON.parse(m.fetchCalls.find((c) => c.method === "POST" && c.url.endsWith("/v1/claims"))?.body ?? "{}") as Record<string, unknown>;
+      ok(!("branch" in claimBody), "a run given no claimBranch claims with no branch");
+    });
+
+    await section("the claim carries the run's branch as its place (SMD-5193)", async () => {
+      const seen = { claimId: undefined as string | null | undefined };
+      const m = makeInput(join(root, "place"), { brain: "stable", claim: "claimed", release: "released" }, {}, null, seen);
+      await liveRun({ ...m.input, claimBranch: "agent/smd-9-words" });
+      const claimBody = JSON.parse(m.fetchCalls.find((c) => c.method === "POST" && c.url.endsWith("/v1/claims"))?.body ?? "{}") as Record<string, unknown>;
+      ok(claimBody.branch === "agent/smd-9-words" && claimBody.label === "runner", "the claim's body names the branch the run makes, beside its label");
     });
 
     await section("a pass not asked to publish settles its record: outcome passed, its end time set, its step left at the gate, finished once nothing is owed (cut 3b-3a)", async () => {
@@ -301,6 +315,53 @@ export async function selfCheck(): Promise<number> {
       await liveRun(owing.input);
       const rec2 = readRecord(run2.dir);
       ok(rec2.outcome === "passed" && rec2.owed.some((o) => o.kind === "release") && !isFinished(rec2), "one whose release didn't land settles too, the release owed, so it isn't finished until the reconcile retries it");
+    });
+
+    await section("a run that ran has its report kept beside its record, as the run left it; one that can't be kept is a note (SMD-4091 PR 2)", async () => {
+      /** A live run over a real record under `root`, the run's state directory given as the live run's own. */
+      const over = (name: string, run: RunResult, runs: () => Promise<RunResult> = async () => run) => {
+        const m = makeInput(join(root, name), { brain: "stable", claim: "claimed", release: "released" }, {}, null, { claimId: undefined });
+        m.input.deps.run = runs;
+        (m.input.runInput as { state: string }).state = join(root, `${name}-run`);
+        return m;
+      };
+      const run = passedRun(root, "report-run");
+      updateRecord(run.dir, (rec) => { rec.step = "gate"; });
+      const m = over("report", run);
+      const r = await liveRun(m.input);
+      const kept = readReading(run.dir);
+      const rec = readRun(join(root, "report-run"), "r-report-run");
+      ok(kept !== null && kept.at === "end" && kept.github === false && kept.report.run === "r-report-run" && kept.report.fate === "gate passed, not published", "a run that passed and was handed back: runs/<run>/report.json, made at the run's end with GitHub unread");
+      ok(kept !== null && rec.outcome === "passed" && JSON.stringify(kept.report) === JSON.stringify(reportOf(rec, besideOf(join(root, "report-run"), join(root, "report"), rec), null, new Date(kept.madeAt))) && kept.report.rules.length === 0, "it is the report of the record as the live run left it, settled and its token gone, not as the run returned it");
+      ok(!r.notes.some((n) => n.includes("report")), "and nothing is noted of it");
+
+      // A run that threw gave no directory: its record is found by its claim.
+      const thrown = passedRun(root, "report-thrown-run");
+      updateRecord(thrown.dir, (rr) => { rr.claimId = "claim-1"; rr.step = "work"; });
+      const t = await liveRun(over("report-thrown", thrown, async () => { throw new Error("record unwritable"); }).input);
+      ok(t.outcome === "work-failure" && readReading(thrown.dir)?.report.fate === "work failure" && readReading(thrown.dir)?.at === "end", "a run that threw: the record that names its claim has its report kept too");
+
+      const stuck = passedRun(root, "report-stuck-run");
+      updateRecord(stuck.dir, (rr) => { rr.step = "gate"; });
+      mkdirSync(join(reportFile(stuck.dir), "x"), { recursive: true });
+      const s = await liveRun(over("report-stuck", stuck).input);
+      const notes = s.notes.filter((n) => n.startsWith("the run's report couldn't be kept beside its record: "));
+      ok(notes.length === 1 && s.stage === r.stage && s.outcome === r.outcome && s.released === r.released && s.handedBack === r.handedBack && s.commented === r.commented && s.owed.length === 0 && readRecord(stuck.dir).outcome === "passed", "a report that can't be written is one note, and the run ends as it would have");
+
+      // The note's words are the system's, and quote a path: a control character in it is shown printable, and a token
+      // in it masked, the words cut at 200 characters.
+      const ESC = String.fromCharCode(27);
+      const TOKEN = `wc_${"e".repeat(64)}`;
+      const odd = passedRun(root, `report-odd${ESC}${TOKEN}-run`);
+      updateRecord(odd.dir, (rr) => { rr.step = "gate"; });
+      mkdirSync(join(reportFile(odd.dir), "x"), { recursive: true });
+      const o = await liveRun(over(`report-odd${ESC}${TOKEN}`, odd).input);
+      const oddNote = o.notes.filter((n) => n.startsWith("the run's report couldn't be kept beside its record: "));
+      ok(oddNote.length === 1 && oddNote[0].includes("<U+001B>") && !/[\x00-\x1f\x7f]/.test(oddNote[0]), "the note is shown printable (review pass 1)");
+      ok(oddNote.length === 1 && !oddNote[0].includes("e".repeat(10)) && [...oddNote[0]].length <= "the run's report couldn't be kept beside its record: ".length + 200, "a token in its words is masked, and it is cut at 200 characters");
+
+      const none = makeInput(join(root, "report-brain"), { brain: "down" }, {}, null, { claimId: undefined });
+      ok((await liveRun(none.input)).notes.length === 0, "a live run that never ran notes nothing");
     });
 
     await section("a work failure relabels for a person and releases", async () => {
@@ -465,7 +526,7 @@ export async function selfCheck(): Promise<number> {
         throw new Error("record unwritable");
       };
       const deps: LiveDeps = { fetch: f.fetch, gql: g.gql, brainKey: `bk${"0".repeat(60)}`, runnerDir: dir, readyLabelId: READY, handedBackLabelId: HANDED, run };
-      const runInput = { ticket: { identifier: "SMD-9", title: "t", description: "", verify: [] }, deps: { hostPaths: [[FAKE_HOME, "~"]], hostUser: FAKE_USER } } as unknown as Omit<RunInput, "claimId">;
+      const runInput = { ticket: { identifier: "SMD-9", title: "t", description: "", verify: [] }, deps: { hostPaths: [[FAKE_HOME, "~"]], hostUser: FAKE_USER, hostNames: [FAKE_HOST] } } as unknown as Omit<RunInput, "claimId">;
       const r = await liveRun({ leaseSeconds: 86400, claimLabel: "runner", runInput, cfg: CFG, deps });
       ok(r.ran && r.outcome === "work-failure", "a run() throw is handled as a work failure");
       ok(r.handedBack && r.released === "released", "the ticket is handed back and the claim released");
@@ -550,6 +611,14 @@ export async function selfCheck(): Promise<number> {
       await liveRun(p.input);
       const sent = p.pubSeen.input?.body ?? "";
       ok(sent.includes("1 <user>  staff  12 a.ts; whoami: <user>") && !sent.includes(FAKE_USER), "the report's user name is <user>, and the body sent holds it nowhere");
+    });
+
+    await section("the PR body shows the deps' host names as <host> (SMD-5270)", async () => {
+      const p = publishing("host-name", { published: true, pushed: true, prNumber: 7, prUrl: "https://github.com/o/r/pull/7", step: "done", reason: "ok" });
+      p.run.publishable!.workerReport = `uname -a: Darwin ${FAKE_HOST} 25.0.0 arm64; hostname: ${FAKE_HOST.toUpperCase()}`;
+      await liveRun(p.input);
+      const sent = p.pubSeen.input?.body ?? "";
+      ok(sent.includes("uname -a: Darwin <host> 25.0.0 arm64; hostname: <host>") && !/example/i.test(sent), "the report's host name is <host>, in any case, and the body sent holds it nowhere");
     });
 
     await section("a run's step says publish before anything goes to GitHub, so step 0 never hands a publishing run back blind (cut 3b-3a review pass 1)", async () => {

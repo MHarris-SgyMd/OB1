@@ -26,6 +26,7 @@ import type { Core } from "../server-portable/core/index.ts";
 import { ok, refuse, type Refusal } from "../server-portable/core/refusal.ts";
 import { createRestApp } from "../server-portable/rest/app.ts";
 import * as say from "../server-portable/render.ts";
+import { mcpLine } from "../server-portable/test-support.ts";
 import { visibleToolNames } from "../server-portable/tools.ts";
 import { REVOKED_MESSAGE, BUSY_MESSAGE, MIRROR_WORDS, revisionOf, parsedBody } from "../server-portable/mcp-edge.ts";
 import type { AgentOutcome } from "../server-portable/agents.ts";
@@ -149,7 +150,7 @@ function requestFor(method: string, params: unknown, key?: string, opts: RpcOpts
 }
 /** The first JSON-RPC message of an answer, a JSON body or an event stream's first `data:` line. */
 const firstMessage = (text: string): Record<string, unknown> | null => {
-  const line = text.startsWith("{") ? text : (text.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
+  const line = mcpLine(text);
   return line ? JSON.parse(line) : null;
 };
 /** What a listen asks for in the rows: the one thing this server could send. */
@@ -207,8 +208,8 @@ console.log("[1] The tool list is the caller's operations, as the REST core's wh
   }
   assert(same(await toolsOf("read-raw", "query"), await toolsOf("read-raw")) && same(await toolsOf("read-raw", "bearer"), await toolsOf("read-raw")), "the key in ?key= or a Bearer token reads the same list");
   // A forwarder key before a client's key is passed over: the client's key is the caller (auth.ts presentedKeys' order).
-  const r = await app.fetch(new Request("http://mcp/mcp?key=read-raw", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-brain-key": "fwd-raw" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }));
-  const listed = ((JSON.parse((await r.text()).split("\n").find((l) => l.startsWith("data: "))?.slice(6) ?? "{}").result?.tools ?? []) as { name: string }[]).map((t) => t.name).sort();
+  const r = await rpc("tools/list", {}, "read-raw", { via: "query", headers: { "x-brain-key": "fwd-raw" } });
+  const listed = (((r.body?.result as { tools?: { name: string }[] } | undefined)?.tools) ?? []).map((t) => t.name).sort();
   assert(same(listed, [...visibleToolNames({ scope: "read" })].sort()), `a forwarder key in x-brain-key beside a read key in ?key=: the read key's list (${listed.length})`);
 }
 
@@ -419,7 +420,7 @@ console.log("\n[8b] Review pass 1: a capture key's capture, a reply that cannot 
   assert(unsayable.isError && unsayable.sc.code === "FAILED" && unsayable.text.startsWith("Error: "), `a value that does not render: FAILED, coded (${JSON.stringify(unsayable.sc).slice(0, 80)})`);
   answer = () => ok({});
   // tools/list in index.ts's registration order.
-  const order = ["search", "fetch", "search_thoughts", "search_thoughts_keyword", "list_thoughts", "thread", "relations", "thought_entities", "entity", "list_supersession_proposals", "list_settled_parts", "thought_stats", "thought_changes", "list_thought_ids", "list_logged_searches", "worker_status", "task_status", "brain_info", "capture_thought", "update_thought", "delete_thought", "forget_thought", "reset_capture_stamp", "append_thought_evidence", "record_thought_mentions", "review_supersession_proposal", "retry_failed", "release_stale_leases", "run_worker", "claim_work", "renew_claim", "release_claim", "list_claims", "claimed_neighbours", "set_claim_waiting", "review_list", "set_work_claim_cap", "release_holder_claims", "end_listen_streams", "set_subject_repo", "set_priority", "clear_priority", "set_priority_weights", "priority_history", "list_priority_findings", "review_priority_finding", "open_item", "update_item", "set_item_status", "propose_item_close", "decide_item_close", "item_history", "list_items", "capture_deliverable", "verify_deliverable", "deliverable_history", "validity", "agenda", "plan_context", "job_status", "scan_thoughts"];
+  const order = ["search", "fetch", "search_thoughts", "search_thoughts_keyword", "list_thoughts", "thread", "relations", "thought_entities", "entity", "list_entities", "entity_counts", "list_supersession_proposals", "list_settled_parts", "thought_stats", "thought_changes", "list_thought_ids", "list_logged_searches", "worker_status", "task_status", "brain_info", "capture_thought", "update_thought", "delete_thought", "forget_thought", "reset_capture_stamp", "append_thought_evidence", "record_thought_mentions", "review_supersession_proposal", "retry_failed", "release_stale_leases", "run_worker", "claim_work", "renew_claim", "release_claim", "list_claims", "claimed_neighbours", "set_claim_waiting", "review_list", "set_work_claim_cap", "release_holder_claims", "end_listen_streams", "set_subject_repo", "set_priority", "clear_priority", "set_priority_weights", "priority_history", "list_priority_findings", "review_priority_finding", "open_item", "update_item", "set_item_status", "propose_item_close", "decide_item_close", "item_history", "list_items", "capture_deliverable", "verify_deliverable", "deliverable_history", "validity", "agenda", "plan_context", "job_status", "scan_thoughts"];
   type ListedTool = { name: string; annotations?: { readOnlyHint?: boolean; idempotentHint?: boolean; destructiveHint?: boolean } };
   const tools = ((await rpc("tools/list", {}, "write-raw")).body?.result as { tools?: ListedTool[] } | undefined)?.tools ?? [];
   const listed = tools.map((t) => t.name);
@@ -645,11 +646,8 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
   const pluginRest = createRestClient({ baseUrl: "http://api.ob1.internal", forwarderKey: "fwd-raw", fetch: async (req) => { sentPaths.push(`${req.method} ${new URL(req.url).pathname}`); return restWithPlugins.fetch(req); } });
   const pluginWarned: string[] = [];
   const withPlugins = createMcpApp({ rest: pluginRest, plugins: () => loadPlugins("probe-kit", [probe]), edge: () => ({ configured: false, origin: null }), warn: (l) => pluginWarned.push(l) });
-  const ask = async (method: string, params: unknown, key: string) => {
-    const r = await withPlugins.fetch(new Request("http://mcp/mcp", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-brain-key": key }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) }));
-    const text = await r.text();
-    return JSON.parse(text.startsWith("{") ? text : (text.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6)) as { result?: Record<string, unknown>; error?: { message: string } };
-  };
+  const ask = async (method: string, params: unknown, key: string) =>
+    (await rpc(method, params, key, { app: withPlugins })).body as { result?: Record<string, unknown>; error?: { message: string } };
   const callTool = async (name: string, args: Record<string, unknown>, key = "read-raw"): Promise<Reply> => {
     const result = ((await ask("tools/call", { name, arguments: args }, key)).result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
     return { text: (result.content ?? []).map((c) => c.text).join("\n"), sc: result.structuredContent ?? {}, isError: result.isError === true };
@@ -698,8 +696,7 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
   } finally {
     served.stop(true);
   }
-  const bomLine = bomText.startsWith("{") ? bomText : (bomText.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const bomResult = ((bomLine ? JSON.parse(bomLine) : {}).result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
+  const bomResult = ((firstMessage(bomText) ?? {}).result ?? {}) as { content?: { text: string }[]; structuredContent?: Record<string, unknown>; isError?: boolean };
   assert(!bomResult.content || expectReply({ text: bomResult.content.map((c) => c.text).join("\n"), sc: bomResult.structuredContent ?? {}, isError: bomResult.isError === true }, await inProcess("shape", { n: 1, flag: "yes", word: "a" })),
     `over HTTP behind two byte-order marks: refused as a body, or the client's arguments with the steps' value once — never their value twice (${bomText.replace(/\s+/g, " ").slice(0, 160)})`);
   for (const [key, args] of [["shape", { n: 1, flag: "yes", word: "a", stray: "an argument the schema does not name" }], ["seek", { n: 1, flag: "true" }]] as const) {
@@ -754,7 +751,7 @@ console.log("\n[8e] An enabled plugin's operation: a tool where whoami names it,
       const r = await fetch(`http://127.0.0.1:${entryPort}/mcp`, { method: "POST", signal: AbortSignal.timeout(2_000), headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-brain-key": "read-raw" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }).catch(() => null);
       if (r?.ok) {
         const text = await r.text();
-        entryTools = ((JSON.parse(text.startsWith("{") ? text : (text.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6)).result?.tools ?? []) as { name: string }[]).map((t) => t.name);
+        entryTools = (((firstMessage(text)?.result as { tools?: { name: string }[] } | undefined)?.tools) ?? []).map((t) => t.name);
       } else await Bun.sleep(50);
     }
   } finally {
@@ -1667,7 +1664,7 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
   // Read with a deadline: a server that honoured the subscription would hold this stream open for good, and the row must fail then, not wait.
   const listening = await app.fetch(requestFor("subscriptions/listen", { notifications: { toolsListChanged: true } }, "read-raw", { modern: true }));
   const listened = await Promise.race([listening.text(), Bun.sleep(3_000).then(() => { void listening.body?.cancel().catch(() => {}); return "(still open after 3 s)"; })]);
-  const frames = listened.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)) as { method?: string; params?: { notifications?: unknown }; result?: { resultType?: unknown } });
+  const frames = framesOf(listened);
   assert(frames.length === 2 && frames[0].method === "notifications/subscriptions/acknowledged" && same(frames[0].params?.notifications, {}) && frames[1].result?.resultType === "complete",
     `subscriptions/listen: acknowledged with nothing honoured, then its result, and the stream ends (${frames.length} frames; ${JSON.stringify(frames[0]?.params?.notifications)}${frames.length === 0 ? `; ${listened}` : ""})`);
   assert(last().rpc === "subscriptions/listen" && last().outcome === "ok" && !lines.some((l) => "event" in l), `…its line written at once, not when a client leaves, and no line for an end: no stream was held (SMD-4459; ${JSON.stringify(last())}; ${lines.filter((l) => "event" in l).length} end line(s))`);
@@ -3487,9 +3484,7 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
     if (opts.key) headers["x-brain-key"] = opts.key;
     if (opts.access) headers["x-access-key"] = opts.access;
     const r = await tokenApp.fetch(new Request(`${opts.host ?? ORIGIN}${opts.path ?? "/mcp"}`, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: opts.method ?? "tools/list", params: opts.params ?? {} }) }));
-    const text = await r.text();
-    const line = text.startsWith("{") ? text : (text.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-    return { status: r.status, headers: r.headers, body: line ? JSON.parse(line) as Record<string, unknown> : null };
+    return { status: r.status, headers: r.headers, body: firstMessage(await r.text()) };
   };
   const www = (r: { headers: Headers }) => r.headers.get("www-authenticate") ?? "";
   const toolNames = (r: { body: Record<string, unknown> | null }) => (((r.body?.result as { tools?: { name: string }[] } | undefined)?.tools) ?? []).map((t) => t.name).sort();

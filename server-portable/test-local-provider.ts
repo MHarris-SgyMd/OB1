@@ -23,18 +23,14 @@
 
 import { SQL } from "bun";
 import type { Extraction, ExtractionWindow, ExtractProgress, ExtractWindowObservation } from "./entities.ts";
-import { createAssert, resetSchema } from "../db/test-support.ts";
-import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { bootBrain, oneHot, stubProvider } from "./test-support.ts";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const { assert, report } = createAssert();
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-local-provider.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-local-provider.ts");
 
 const DIM = 768;                        // nomic-embed-text
 const EMB_MODEL = "nomic-embed-text";
@@ -43,10 +39,6 @@ const META_MODEL = "llama3.2";
 function subst(sql: string): string {
   return sql.replace(/\{\{EMBEDDING_DIM\}\}/g, String(DIM)).replace(/\{\{EMBEDDING_MODEL\}\}/g, EMB_MODEL);
 }
-
-
-// Schema at 768.
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
 
 // ── A stand-in for Ollama's /v1 surface ─────────────────────────────────────
 type Seen = { path: string; auth: string | null; model: string; jsonMode: boolean };
@@ -69,70 +61,35 @@ const JEV_INFO = { contract: "ob1-jev/1", model: { name: "stub-decider", source:
 /** Type the stub's metadata model claims. Real llama3.2 returned "action_item". */
 let replyType = "idea";
 
-const provider = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  async fetch(req) {
-    const url = new URL(req.url);
-    // A GET (the decide tier's /info, [11]) has no body: read as none, so every request is recorded.
-    const body = (req.method === "POST" ? await req.json() : {}) as { model: string; input?: string; response_format?: { type: string } };
+const provider = stubProvider({
+  dim: DIM,
+  metadata: () => ({ topics: ["local"], type: replyType, people: [] }),
+  // Every request is recorded, a GET (the decide tier's /info, [11]) with no body among them.
+  answer: ({ path, body, request }) => {
     seen.push({
-      path: url.pathname,
-      auth: req.headers.get("authorization"),
+      path,
+      auth: request.headers.get("authorization"),
       model: body.model,
       jsonMode: body.response_format?.type === "json_object",
     });
-
-    if (url.pathname.endsWith("/info")) return Response.json(JEV_INFO);
-    if (url.pathname.endsWith("/embeddings")) {
-      lastEmbedBody = body as Record<string, unknown>;
-      // Honour `dimensions` the way Ollama and OpenAI do, so the test exercises a
-      // provider that supports it; `ignoreDimensions` models one that does not.
-      const v = new Array(replyDim).fill(0);
-      v[String(body.input ?? "").length % replyDim] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
+    if (path.endsWith("/info")) return Response.json(JEV_INFO);
+    if (path.endsWith("/embeddings")) {
+      lastEmbedBody = body;
+      // At the width the stub is set to (`replyDim`), whatever `dimensions` the request
+      // names: the mismatch case sets it to another.
+      return Response.json({ data: [{ embedding: oneHot(replyDim, String(body.input ?? "").length) }], model: body.model });
     }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["local"], type: replyType, people: [] }) } }],
-    });
+    return undefined;
   },
 });
-const PROVIDER = `http://127.0.0.1:${provider.port}/v1`;
+const PROVIDER = provider.base;
 
 // ── Boot the server pointed at it, with NO credential anywhere ──────────────
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = PROVIDER;
-// Declared local to the egress gate (SMD-1903): the stub is on this box, and
-// the gate reads the flag, never the address — without it the default, deny,
-// refuses every call to it. test-egress.ts holds that case.
-process.env.OB1_LLM_LOCAL = "1";
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_METADATA_MODEL = META_MODEL;
-process.env.MCP_ACCESS_KEY = "local-key";
-delete process.env.OPENROUTER_API_KEY;
-delete process.env.OB1_LLM_API_KEY;
-delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-const H = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": "local-key" };
-
-let id = 1;
-async function call(name: string, args: Record<string, unknown> = {}): Promise<string> {
-  const r = await fetch(BASE, { method: "POST", headers: H,
-    body: JSON.stringify({ jsonrpc: "2.0", id: id++, method: "tools/call", params: { name, arguments: args } }) });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const b = JSON.parse(line);
-  const text = (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n");
-  if (b.error) throw new Error(JSON.stringify(b.error));
-  if (b.result?.isError) throw new Error(text);
-  return text;
-}
+const { server, client } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: EMB_MODEL, provider: PROVIDER,
+  env: { OB1_METADATA_MODEL: META_MODEL, MCP_ACCESS_KEY: "local-key", OB1_LLM_API_KEY: undefined },
+});
+const { call } = client("local-key");
 
 console.log(`  provider: ${PROVIDER}  (no OPENROUTER_API_KEY, no OB1_LLM_API_KEY)\n`);
 
@@ -3329,6 +3286,6 @@ console.log("\n[16] A share's calls in a process ordered (SMD-3379 PR 2c-2): con
 }
 
 server.stop();
-provider.stop();
+provider.server.stop();
 
 report();
