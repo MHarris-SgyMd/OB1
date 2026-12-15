@@ -46,7 +46,7 @@ HERMES
 
 ![Step 1](https://img.shields.io/badge/Step_1-Prepare_OB1_Agent_Memory-1E88E5?style=for-the-badge)
 
-Turn the brain's agent-memory plugin on and publish `/api`, as [its README](../../plugins/agent-memory/README.md) says ("Turn it on"), and make Hermes a key with write scope.
+Turn the brain's agent-memory plugin on and publish `/api`, as [its README](../../plugins/agent-memory/README.md) says ("Turn it on"), and make Hermes a key with write scope, classified `agent` as its Prerequisites say: never your reviewer's operator key, with which Hermes would confirm its own memories.
 
 > [!IMPORTANT]
 > The plugin's routes must be reachable on the URL you'll configure below: `https://<host>/api/v1/plugins/agent-memory` through your TLS proxy or tunnel, or `http://127.0.0.1:8000/api/v1/plugins/agent-memory` on the brain's own machine. The provider asks nothing when it starts; a recall or write-back that fails is logged as it fails.

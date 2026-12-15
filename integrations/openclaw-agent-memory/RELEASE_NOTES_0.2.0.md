@@ -26,9 +26,15 @@ which replaces the standalone Agent Memory API server after the brain's 2.0.0
 - `openbrain_review_memory` no longer takes `actor_id`, which the plugin
   refuses, and its `visibility` is one of the plugin's five.
 - `openbrain_inspect_memory` answers the plugin's
-  `{memory, source_refs, models_used, relations}`, and the memory corpus reads
+  `{memory, source_refs, models_used, relations, claimed}`, and the memory corpus reads
   the memory from it, its id from `memory_id` and its time from `freshness`
   (the mapping is `corpusHits` and `corpusDocument` in `src/client.ts`).
+- `openbrain_writeback` no longer offers `user_confirmed` or `imported`: only a
+  person's key, one the brain classifies `operator`, confirms a memory
+  (SMD-3982), and the plugin records either word from any other key as
+  `generated`, waiting for review. `openbrain_review_memory` says that its
+  `confirm` takes such a key; a runtime's key is refused
+  `403 REFUSED_NOT_OPERATOR`.
 - `dist/index.js` ships the explicit tool schemas of 0.1.5
   (`src/tool-schemas.js`, the ones `schema:check` reads): `src/index.ts`
   declared its own copies beside the import, and the build kept those, so the

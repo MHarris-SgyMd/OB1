@@ -174,6 +174,13 @@ const createdByOf = (status: string) => (status === "imported" ? `import` : "age
 
 /** The provenance words that say a person stands behind a memory: only an approver's are taken as said. */
 const PERSONS_WORD = ["user_confirmed", "imported"];
+/** A write-back's claim to a person's word that no approver gave, as the memory keeps it (metadata.claimed) and get_memory answers it. */
+const Claimed = z.object({ status: z.enum(["user_confirmed", "imported"]), requires_review: z.boolean() });
+/** A memory's kept claim, or null: none, or one that is not the shape a write-back keeps (a memory migrated, a row written by hand). */
+const claimedOf = (m: Pick<Row, "metadata">) => {
+  const said = Claimed.safeParse(m.metadata?.claimed);
+  return said.success ? said.data : null;
+};
 /**
  * Who called, as the brain knows the key, never as a request body names it (SMD-3982): its name, its
  * registry kind (046's, set with set_agent_kind; null for a key no one classified), its agent id, and
@@ -181,18 +188,30 @@ const PERSONS_WORD = ["user_confirmed", "imported"];
  * a memory instruction-grade. The kind is read by the agent id alone (ctx.caller.kind), as the core's
  * operator-only writes read it: a name lends no kind (SMD-2608), so a caller the registry gave no id
  * has none and is no approver. A runtime handed an operator key is an approver all the same: a
- * runtime's key is given kind agent (README).
+ * runtime's key is given kind agent (README). `unattributed` is the registry's failure to give the
+ * key an id (ctx.caller.unattributed): its kind is then unknown, not none, and what only an approver
+ * may do is answered unattributed (below), never "not an operator" (132's rule).
  */
-type Actor = { name: string; kind: Trust | null; agentId: string | null; approver: boolean };
+type Actor = { name: string; kind: Trust | null; agentId: string | null; approver: boolean; unattributed: Caller["unattributed"] | null };
 export async function actorOf(caller: Caller): Promise<Actor> {
   const kind = await caller.kind();
-  return { name: caller.name, kind, agentId: caller.agentId ?? null, approver: caller.scope === "write" && kind === "operator" };
+  return { name: caller.name, kind, agentId: caller.agentId ?? null, approver: caller.scope === "write" && kind === "operator", unattributed: caller.unattributed ?? null };
 }
-/** The core's refusal of an operator-only act, as its operatorGate answers it: the key, and the kind the registry gives it. */
-const notOperator = (a: Actor) => refuse(403, "REFUSED_NOT_OPERATOR", {
-  key: a.name, kind: a.kind, ...(a.agentId === null ? { unidentified: true } : {}),
-  message: "only a key the registry classifies operator confirms a memory (set_agent_kind); any write key may lower, narrow, edit or relate it",
-});
+/**
+ * What only an approver may do, refused: the core's answers for its operator-only writes. A key the registry failed
+ * to give an id is answered as the core's unattributedAs answers it, MEMORY_UNATTRIBUTED with its cause (503: a
+ * plugin's one retryable refusal; a misconfigured or refusing registry fails again until an operator mends it), never
+ * told to classify a key that may be the operator's already. Any other is REFUSED_NOT_OPERATOR, as operatorGate's.
+ */
+const notApprover = (a: Actor) => a.unattributed
+  ? refuse(503, "MEMORY_UNATTRIBUTED", {
+    key: a.name, cause: a.unattributed === "unreachable" ? "registry_away" : a.unattributed === "misconfigured" ? "registry_misconfigured" : "registry_refused",
+    message: "the agent registry did not give this key its agent id, so whether it is an operator is unknown: retry once the registry answers",
+  })
+  : refuse(403, "REFUSED_NOT_OPERATOR", {
+    key: a.name, kind: a.kind, ...(a.agentId === null ? { unidentified: true } : {}),
+    message: "only a key the registry classifies operator confirms a memory (set_agent_kind); any write key may lower, narrow, edit or relate it",
+  });
 /** An audit row's actor, from the key: an operator's key is a person's, an importer's an import's, any other an agent's. */
 const actorAt = (a: Actor) => ({ actor_kind: a.kind === "operator" ? "user" : a.kind === "ingested" ? `import` : "agent", actor_label: a.name });
 /** What an audit row's payload says of its key beside the row's actor. */
@@ -434,7 +453,7 @@ export default definePlugin({
     }),
     writeback: operation({
       title: "Write back agent memories",
-      description: "Keeps what a task decided, produced, learnt, was constrained by, left open, means to do next, failed at and made (memory_payload): each item one memory, its text captured as a thought (source agent-memory, trust as given, never above your key's) and its provenance, scope and review kept beside it. A memory is confirmed at once, usable as an instruction, only when your key is an approver (a write key of kind operator) and provenance.default_status is user_confirmed or imported with requires_review false; any other waits for review, usable as evidence. Any other key's user_confirmed or imported (an agent's, an unclassified key's, a capture key's) is recorded as generated, waiting for review, and kept beside the memory as a claim. A key that can only capture is answered each memory's memory_id and thought_id alone. Each memory has an idempotency key, its workspace's own, so the same write-back sent again answers the memories it wrote and writes nothing. Each memory is a capture with its model calls, one after another in this request: a write-back cut off by the connection keeps the memories written, and sent again finishes. Refused: no memory in the payload (NO_MEMORIES), more than 50 (TOO_MANY_MEMORIES), a memory that looks like a private key, an API key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK, which lists why, and writes nothing), and an idempotency key already holding other text (IDEMPOTENCY_KEY_REUSED). While the brain's embedding provider does not answer, a memory is kept all the same, and recall finds it once the brain's vector mender has filled its thought's vector in; so is one whose text the brain's egress policy keeps from a provider that is not local. no_vector names each memory whose capture in this request made no vector, and why: refused (the egress policy, which no retry changes: under OB1_EGRESS_POLICY=deny an OB1_EGRESS_ALLOW term actor:<the access key's name> lets it out, and the brain's vector mender then fills in the memories already kept, so don't send them again; under allow, a matching OB1_EGRESS_DENY term, the key or a marker in the text, keeps it in by design) or provider_down (filled in once the provider answers). It says what this request's capture did: a text already a thought keeps any vector it had, a memory a write-back sent earlier answers from its idempotency key is not in it, and a write-back refused part way names none of the memories it kept.",
+      description: "Keeps what a task decided, produced, learnt, was constrained by, left open, means to do next, failed at and made (memory_payload): each item one memory, its text captured as a thought (source agent-memory, trust as given, never above your key's) and its provenance, scope and review kept beside it. A memory is confirmed at once, usable as an instruction, only when your key is an approver (a write key of kind operator) and provenance.default_status is user_confirmed or imported with requires_review false; any other waits for review, usable as evidence. Any other key's user_confirmed or imported (an agent's, an unclassified key's, a capture key's) is recorded as generated, waiting for review, and kept beside the memory as a claim. A key that can only capture is answered each memory's memory_id and thought_id alone. Each memory has an idempotency key, its workspace's own, so the same write-back sent again answers the memories it wrote and writes nothing. Each memory is a capture with its model calls, one after another in this request: a write-back cut off by the connection keeps the memories written, and sent again finishes. Refused: no memory in the payload (NO_MEMORIES), more than 50 (TOO_MANY_MEMORIES), user_confirmed or imported from a key the agent registry gave no id, so whose kind is unknown (MEMORY_UNATTRIBUTED, 503, with the core's cause; nothing written), a memory that looks like a private key, an API key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK, which lists why, and writes nothing), and an idempotency key already holding other text (IDEMPOTENCY_KEY_REUSED). While the brain's embedding provider does not answer, a memory is kept all the same, and recall finds it once the brain's vector mender has filled its thought's vector in; so is one whose text the brain's egress policy keeps from a provider that is not local. no_vector names each memory whose capture in this request made no vector, and why: refused (the egress policy, which no retry changes: under OB1_EGRESS_POLICY=deny an OB1_EGRESS_ALLOW term actor:<the access key's name> lets it out, and the brain's vector mender then fills in the memories already kept, so don't send them again; under allow, a matching OB1_EGRESS_DENY term, the key or a marker in the text, keeps it in by design) or provider_down (filled in once the provider answers). It says what this request's capture did: a text already a thought keeps any vector it had, a memory a write-back sent earlier answers from its idempotency key is not in it, and a write-back refused part way names none of the memories it kept.",
       scope: "capture",
       annotations: ADDS,
       method: "POST",
@@ -447,6 +466,10 @@ export default definePlugin({
         // Each memory is a capture with its model calls, run in turn in this one request.
         if (rows.length > LIMITS.items) return refuse(400, "TOO_MANY_MEMORIES", { count: rows.length, limit: LIMITS.items });
         const actor = await actorOf(ctx.caller);
+        // A person's word from a key whose kind the registry could not say is neither taken nor lowered: whether it is an
+        // approver's is unknown, and a memory stored lowered would stand under its idempotency key when the write-back is
+        // sent again. Refused before anything is written, so the same write-back sent once the registry answers lands.
+        if (actor.unattributed && PERSONS_WORD.includes(req.provenance.default_status)) return notApprover(actor);
         const unsafe = rows.flatMap((row) => unsafeReasons(row.content).map((reason) => ({ reason, memory_type: row.memory_type })));
         if (unsafe.length > 0) {
           await ctx.db.tx((sql) => audit(sql, "memory_rejected", { workspace_id: req.workspace_id, project_id: req.project_id, runtime_name: req.runtime.name, task_id: req.task_id, ...actorAt(actor) },
@@ -654,7 +677,7 @@ export default definePlugin({
     }),
     get_memory: operation({
       title: "One agent memory",
-      description: "A memory with where it came from (source_refs), the models that made it, and the memories a review merged or superseded it with or into. Refused: an id no memory has (NO_SUCH_MEMORY).",
+      description: "A memory with where it came from (source_refs), the models that made it, the memories a review merged or superseded it with or into, and the person's word its write-back claimed and no approver gave (claimed: the status, user_confirmed or imported, and requires_review as sent; null for none), for its reviewer to weigh. Refused: an id no memory has (NO_SUCH_MEMORY).",
       scope: "read",
       annotations: CLOSED,
       method: "GET",
@@ -665,6 +688,7 @@ export default definePlugin({
         source_refs: z.array(z.object({ kind: z.string(), uri: z.string().nullable(), title: z.string().nullable(), timestamp: z.string().nullable() })),
         models_used: z.array(z.object({ provider: z.string(), model: z.string(), role: z.string() })),
         relations: z.array(z.object({ from_memory_id: z.string(), to_memory_id: z.string(), relation: z.string() })),
+        claimed: Claimed.nullable(),
       },
       async handler(ctx, { memory_id }) {
         return ctx.db.tx(async (sql) => {
@@ -681,13 +705,14 @@ export default definePlugin({
             source_refs: refs.map((r) => ({ ...r, timestamp: iso(r.timestamp) })),
             models_used: models.filter((x) => typeof x?.provider === "string" && typeof x.model === "string" && typeof x.role === "string") as { provider: string; model: string; role: string }[],
             relations,
+            claimed: claimedOf(m),
           });
         });
       },
     }),
     review_memory: operation({
       title: "Review an agent memory",
-      description: "A person's verdict on a memory: confirm (user_confirmed, active again from any lifecycle, usable as an instruction and as evidence), evidence_only (usable as evidence, never as an instruction), restrict_scope (to visibility, personal by default, never wider than the memory's own: personal, channel, project, workspace, organization, narrowest first), mark_stale, reject (used for neither), dispute, edit (content and summary; new content is captured as a thought of its own, which the memory then names, and its old thought is left; new content with no summary, if it differs from the old, takes its own first 140 characters as the summary), merge or supersede (with related_memory_id, recorded as a relation; neither changes either memory's status). Only an approver confirms: a write key the registry classifies operator (set_agent_kind); any write key may take the other actions. Each review is kept with the memory before and after it, under your key's name and kind; actor_label is kept as your note, never as who reviewed. Refused: confirm from a key that is no approver (REFUSED_NOT_OPERATOR, 403, with the key and the kind the registry gives it; the memory unchanged), an id no memory has (NO_SUCH_MEMORY), an edit with nothing to change (NOTHING_TO_CHANGE), a restriction to a wider visibility (NOT_NARROWER), an edit's text that looks like a key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK), a merge or supersede with no related_memory_id (NO_RELATED_MEMORY), one naming the memory itself (SAME_MEMORY) or no memory (NO_SUCH_MEMORY), and the core refusing the new text's capture (CORE_REFUSED).",
+      description: "A person's verdict on a memory: confirm (user_confirmed, active again from any lifecycle, usable as an instruction and as evidence), evidence_only (usable as evidence, never as an instruction), restrict_scope (to visibility, personal by default, never wider than the memory's own: personal, channel, project, workspace, organization, narrowest first), mark_stale, reject (used for neither), dispute, edit (content and summary; new content is captured as a thought of its own, which the memory then names, and its old thought is left; new content with no summary, if it differs from the old, takes its own first 140 characters as the summary), merge or supersede (with related_memory_id, recorded as a relation; neither changes either memory's status). Only an approver confirms: a write key the registry classifies operator (set_agent_kind); any write key may take the other actions. Each review is kept with the memory before and after it, under your key's name and kind; actor_label is kept as your note, never as who reviewed. Refused: confirm from a key that is no approver (REFUSED_NOT_OPERATOR, 403, with the key and the kind the registry gives it; the memory unchanged) or one the agent registry gave no id, so whose kind is unknown (MEMORY_UNATTRIBUTED, 503, with the core's cause), an id no memory has (NO_SUCH_MEMORY), an edit with nothing to change (NOTHING_TO_CHANGE), a restriction to a wider visibility (NOT_NARROWER), an edit's text that looks like a key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK), a merge or supersede with no related_memory_id (NO_RELATED_MEMORY), one naming the memory itself (SAME_MEMORY) or no memory (NO_SUCH_MEMORY), and the core refusing the new text's capture (CORE_REFUSED).",
       scope: "write",
       annotations: CHANGES,
       method: "PATCH",
@@ -714,7 +739,7 @@ export default definePlugin({
         // narrows it, edits it (SMD-3988's) or records a relation, and stays any write key's. The key that wrote a
         // memory is no approver unless it is an operator's: a runtime's key is given kind agent.
         const actor = await actorOf(ctx.caller);
-        if (r.action === "confirm" && !actor.approver) return notOperator(actor);
+        if (r.action === "confirm" && !actor.approver) return notApprover(actor);
         // A restriction narrows: to a visibility no wider than the memory's own.
         if (r.action === "restrict_scope" && VISIBILITIES.indexOf(r.visibility ?? "personal") > VISIBILITIES.indexOf(first.visibility)) {
           return refuse(400, "NOT_NARROWER", { visibility: r.visibility, current: first.visibility, message: "restrict_scope narrows a memory's visibility; it never widens it" });

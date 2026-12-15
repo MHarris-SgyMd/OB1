@@ -59,9 +59,17 @@ export type Trust = "ingested" | "agent" | "operator";
  * kind the registry gives the caller by its agent id alone, as the core's
  * operator-only writes read it: null with no agent id (a name lends no kind,
  * SMD-2608) or none classified. What to ask before an act only an operator
- * may take (SMD-3982: agent-memory's confirm).
+ * may take (SMD-3982: agent-memory's confirm). `unattributed` says why a key
+ * has no agent id when the registry failed to give one (unreachable,
+ * misconfigured, refused: auth.ts's agentUnresolved): its kind is then
+ * unknown, not none, and an operator-only act answers as the core's
+ * unattributedAs does rather than "not an operator". Absent for a caller
+ * with an id, and for one that has none by design (a hook's).
  */
-export type Caller = { readonly name: string; readonly scope: PluginScope; readonly agentId?: string; trust(declared?: Trust | null): Promise<Trust | null>; kind(): Promise<Trust | null> };
+export type Caller = {
+  readonly name: string; readonly scope: PluginScope; readonly agentId?: string; readonly unattributed?: "unreachable" | "misconfigured" | "refused";
+  trust(declared?: Trust | null): Promise<Trust | null>; kind(): Promise<Trust | null>;
+};
 
 /** A core call's refusal from the gate, before the core: the caller's key may not call that operation. */
 export type CallForbidden = { ok: false; refusal: { code: "FORBIDDEN"; retryable: false; needs: string } };

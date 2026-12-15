@@ -159,9 +159,10 @@ process.env.OB1_HOOK_SECRETS = `readwise=${READWISE_SECRET}`;
 process.env.DATABASE_URL = URL_;
 process.env.OB1_PLUGINS = PORTED.join(",");
 process.env.OB1_PLUGIN_DB_PASSWORD = PLUGIN_PW;
-const KEYS = { writer: "writer-raw", reader: "reader-raw", capture: "capture-raw", writer2: "writer2-raw" } as const;
+// `away` is agent-memory's registry-outage key alone (SMD-3982): its first lookup is made while the registry fails.
+const KEYS = { writer: "writer-raw", reader: "reader-raw", capture: "capture-raw", writer2: "writer2-raw", away: "away-raw" } as const;
 process.env.MCP_ACCESS_KEYS = [`writer:write:${hashKey(KEYS.writer)}`, `reader:read:${hashKey(KEYS.reader)}`, `capturer:capture:${hashKey(KEYS.capture)}`,
-  `second-writer:write:${hashKey(KEYS.writer2)}`].join(",");
+  `second-writer:write:${hashKey(KEYS.writer2)}`, `registry-away:write:${hashKey(KEYS.away)}`].join(",");
 const mcpServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (await mcpUnderTest()).fetch });
 assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
 const apiServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (await import("./api.ts")).default.fetch });
@@ -3325,6 +3326,41 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
         `${kind ? "a runtime's (kind agent)" : "an unclassified"} write key's ${status} without review: stored generated, waiting, evidence alone, by an agent; its claim kept on the memory and its audit row, the key's kind beside it (${JSON.stringify([m?.review_status, m?.provenance, kept])})`);
     }
   }
+  // A key the registry fails to give an id has a kind no one knows, not none (132's rule): a person's word from it, and
+  // its confirm, are answered as the core answers its operator-only writes then, 503 MEMORY_UNATTRIBUTED registry_away,
+  // never REFUSED_NOT_OPERATOR, and nothing is written. registry-away's first lookup is this one, so no cached id hides
+  // the outage (a stand-in resolve_agent that fails as a dropped connection would, as test-rest-sql's).
+  {
+    const awayTarget = claimedIds[2] ?? NO_ROW;
+    const awayBefore = [await rows("memories"), await rows("audit_events"), await rows("review_actions")];
+    const awayRow = JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayTarget}::uuid`));
+    await sql`ALTER FUNCTION resolve_agent(text, text, text) RENAME TO resolve_agent_smd3982_real`;
+    await sql.unsafe(`CREATE FUNCTION resolve_agent(p_key_hash text, p_label text, p_scope text DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $f$
+      BEGIN RAISE EXCEPTION 'the registry is away (SMD-3982 test)' USING ERRCODE = '08006'; END $f$`);
+    try {
+      const awayWrite = await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "user_confirmed", requires_review: false },
+        memory_payload: { decisions: ["am_claim while the registry is away."] } }, { as: KEYS.away });
+      const awayConfirm = await am("review_memory", { memory_id: awayTarget, action: "confirm" }, { as: KEYS.away });
+      const after = [await rows("memories"), await rows("audit_events"), await rows("review_actions")];
+      assert(awayWrite.status === 503 && awayWrite.body.code === "MEMORY_UNATTRIBUTED" && awayWrite.body.cause === "registry_away" && awayWrite.body.retryable === true && awayWrite.body.key === "registry-away"
+        && awayConfirm.status === 503 && awayConfirm.body.code === "MEMORY_UNATTRIBUTED" && awayConfirm.body.cause === "registry_away"
+        && JSON.stringify(after) === JSON.stringify(awayBefore)
+        && JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayTarget}::uuid`)) === awayRow,
+        `the registry away: a person's word and a confirm answer 503 MEMORY_UNATTRIBUTED registry_away, retryable, nothing written (${JSON.stringify([awayWrite.status, awayWrite.body, awayConfirm.status, awayConfirm.body.code, after, awayBefore])})`);
+    } finally {
+      await sql`DROP FUNCTION resolve_agent(text, text, text)`;
+      await sql`ALTER FUNCTION resolve_agent_smd3982_real(text, text, text) RENAME TO resolve_agent`;
+    }
+  }
+
+  // The reviewer reads the claim beside the memory: get_memory's claimed, the status and requires_review as sent, null
+  // where an approver's word was taken as said.
+  const [claimedGot, imported, approversGot] = [await am("get_memory", { memory_id: claimedIds[0] ?? NO_ROW }, { as: KEYS.reader }),
+    await am("get_memory", { memory_id: claimedIds[1] ?? NO_ROW }, { as: KEYS.reader }), await am("get_memory", { memory_id: c?.memory_id ?? NO_ROW }, { as: KEYS.reader })];
+  assert(claimedGot.status === 200 && JSON.stringify(claimedGot.body.claimed) === JSON.stringify({ status: "user_confirmed", requires_review: false })
+    && JSON.stringify(imported.body.claimed) === JSON.stringify({ status: "imported", requires_review: false }) && approversGot.status === 200 && approversGot.body.claimed === null,
+    `get_memory answers the write-back's kept claim for the reviewer, and none on an approver's memory (${JSON.stringify([claimedGot.body.claimed, imported.body.claimed, approversGot.body.claimed])})`);
+
   // The approver is judged by the kind the registry gives the agent id alone (ctx.caller.kind), as the core's
   // operator-only writes are, never by the kind a name lends (ctx.caller.trust's fallback, SMD-2608): each fake caller's
   // trust() says operator, as a name could, and only its kind() counts. A capture key is no approver whatever its kind.

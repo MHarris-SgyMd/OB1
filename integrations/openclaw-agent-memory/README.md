@@ -50,7 +50,7 @@ OPENCLAW
 
 ![Step 1](https://img.shields.io/badge/Step_1-Prepare_OB1_Agent_Memory-1E88E5?style=for-the-badge)
 
-Turn the brain's agent-memory plugin on and publish `/api`, as [its README](../../plugins/agent-memory/README.md) says ("Turn it on"), and make OpenClaw a key with write scope. The plugin's routes are `https://<host>/api/v1/plugins/agent-memory` through your TLS proxy or tunnel, or `http://127.0.0.1:8000/api/v1/plugins/agent-memory` on the brain's own machine.
+Turn the brain's agent-memory plugin on and publish `/api`, as [its README](../../plugins/agent-memory/README.md) says ("Turn it on"), and make OpenClaw a key with write scope, classified `agent` as its Prerequisites say: never your reviewer's operator key, with which OpenClaw would confirm its own memories. The plugin's routes are `https://<host>/api/v1/plugins/agent-memory` through your TLS proxy or tunnel, or `http://127.0.0.1:8000/api/v1/plugins/agent-memory` on the brain's own machine.
 
 **Done when:** the write-back and recall in the plugin README's "Check it" answer with your key.
 
