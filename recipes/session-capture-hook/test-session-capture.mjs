@@ -5009,7 +5009,7 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   age(151, 61);
   await claimsHook();
   assert(firstPiece?.args.id === C(151) && !("branch" in firstPiece.args) && firstPiece.args.worktree === "wt" && renews().at(-1)?.args.branch === "me/smd-9001-pr2",
-    "a claim's first renewal here sends no branch, as the merged piece's may still be checked out; the next sends its own");
+    "a claim's first renewal here sends no branch, as the merged piece's may still be checked out; its own is sent once read at two renewals in a row");
   // …however long the wait before the checkout: a renewal an hour on, still on the branch checked out at the first,
   // sends none; the claim's own is sent once read at two renewals after the checkout (review pass 10: "second renewal"
   // sent the merged one; pass 12: two in a row).
@@ -5025,7 +5025,7 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   age(152, 61);
   await claimsHook();
   assert(stillOld?.args.id === C(152) && !("branch" in stillOld.args) && renews().at(-1)?.args.branch === "me/smd-9001-pr3",
-    "a renewal still on the branch checked out at the claim's first sends no branch, an hour on or a night; one checked out since is sent (review pass 10)");
+    "a renewal still on the branch checked out at the claim's first sends no branch, an hour on; one checked out since is sent (review pass 10)");
   // A look at the merged piece's branch, met by one renewal, is not recorded: a branch is sent only once read at two
   // renewals in a row (review pass 12). `pr1` is neither the claim's first branch nor the one before.
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr1\n");
@@ -5036,7 +5036,7 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   age(152, 61);
   await claimsHook();
   assert(glance?.args.id === C(152) && !("branch" in glance.args) && !("branch" in renews().at(-1).args),
-    "a branch checked out for one renewal, as a look at the merged piece's, is not sent, and the claim's own is sent again only once read twice more");
+    "a branch checked out for one renewal, as a look at the merged piece's, is not sent, nor is the claim's own at the first renewal back on it");
   // A run that only stamps reads no branch: "two renewals in a row" are renewals, not a stamp and a renewal (tidy read).
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr1\n");
   rmSync(join(STATE, "claims", "no-stamp-tool.json"), { force: true });
@@ -5096,7 +5096,7 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   const changedAt = stateOf(134)?.expiresAt;
   assert(new RegExp(`claims: kept: SMD-9001 \\(claim ${C(134)}\\) — the brain renewed it, then said it ended or changed hands before its place was recorded \\(claim_changed\\)`).test(logText())
       && stateOf(134)?.retryAt > Date.now() && stateOf(134)?.retryAt <= Date.now() + 60_000 && stateOf(134)?.ok === undefined && isFinite(Date.parse(changedAt)) && Date.parse(changedAt) > Date.now() && Date.parse(changedAt) > expiryBefore && existsSync(pChanged),
-    "a renewal answered claim_changed with the claim still live is kept, not counted as renewed: due again at once, the reply's expiry recorded (review pass 2), no landed renewal on record");
+    "a renewal answered claim_changed with the claim still live is kept, not counted as renewed: tried again within a minute, the reply's expiry recorded (review pass 2), no landed renewal on record");
   const renewsAfterChanged = renews().length;
   await claimsHook();
   assert(renews().length === renewsAfterChanged, "…tried again in a minute, not at the very next event (review pass 3: a fill refusing each time renewed at every tool call)");

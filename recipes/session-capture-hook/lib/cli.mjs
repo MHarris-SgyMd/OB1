@@ -256,7 +256,7 @@ export async function main(argv) {
     if (stampIds.length && (!has(args, "--from-hook") || stampIds.some((id) => !UUID_ONLY_RE.test(id)))) { console.error("session-capture: --stamp is not a by-hand flag — the hook stamps a claim in work when a prompt arrives, and the agent stamps with set_claim_waiting"); return 2; }
     // --session: the session id a renewal passes as the claim's place (SMD-5193); the hook's child is told it. More than one, or one not shaped as an id, is refused unechoed, as --claim's is.
     const sessions = flagAll(args, "--session");
-    if (sessions.length > 1 || sessions.some((v) => !sessionIdOk(v))) { console.error("session-capture: --session takes one session id (letters, digits, and . _ : -, at most 100) — the value given is not one, and is not shown"); return 2; }
+    if (sessions.length > 1 || sessions.some((v) => !sessionIdOk(v))) { console.error("session-capture: --session takes one session id (letters, digits, and . _ : -, at most 100, starting with a letter or digit, and no claim token) — the value given is not one, and is not shown"); return 2; }
     let brains;
     try { brains = loadBrains(); } catch (e) { console.error(`session-capture: ${e.message}`); return 2; }
     const cwd = flag(args, "--cwd") || process.cwd();
