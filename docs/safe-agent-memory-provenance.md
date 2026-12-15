@@ -44,9 +44,11 @@ claim kept as a claim, and is refused a `confirm`; a write key the brain's
 registry could not identify is refused both until it can. Who reviewed is always the
 calling key, never a name in the request. Give each runtime a key of kind
 `agent`: a runtime holding an operator key approves like a person
-(`plugins/agent-memory/README.md`, "Who approves"; SMD-3982). One gap is
-open: any write key's edit of a confirmed memory keeps it instruction-grade
-with its new text, until SMD-3988 resets the grade on an edit.
+(`plugins/agent-memory/README.md`, "Who approves"; SMD-3982). An edit of a
+confirmed memory's text by any key but an approver's sends it back for review,
+no instruction until an approver confirms the new text (SMD-3988). One gap is
+open: a confirm names no version, so an approver can confirm text an agent
+edited after the approver read it.
 
 ## Provenance Statuses
 

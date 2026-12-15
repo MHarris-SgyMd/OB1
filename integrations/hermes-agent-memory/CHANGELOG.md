@@ -4,7 +4,7 @@
 
 ### Changed
 
-- `ob1_review_memory`'s description says only a person's key, one the brain classifies `operator`, confirms a memory: the plugin refuses any other key's `confirm` with `403 REFUSED_NOT_OPERATOR` (SMD-3982). The provider's write-backs already said `generated`, so they are unchanged.
+- `ob1_review_memory`'s description says only a person's key, one the brain classifies `operator`, confirms a memory: the plugin refuses any other key's `confirm` with `403 REFUSED_NOT_OPERATOR` (SMD-3982). The provider's write-backs already said `generated`, so they are unchanged. It also says an edit of a confirmed memory's text under a runtime's key sends the memory back for review (SMD-3988).
 
 ## 0.2.0 — 2026-11-08
 

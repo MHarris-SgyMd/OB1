@@ -175,6 +175,16 @@ const createdByOf = (status: string) => (status === "imported" ? `import` : "age
 
 /** The provenance words that say a person stands behind a memory: only an approver's are taken as said. */
 const PERSONS_WORD = ["user_confirmed", "imported"];
+/**
+ * Whether a memory stands on a person's word: usable as an instruction, confirmed, or its provenance a person's.
+ * An edit of what it tells a reader by any key but an approver's drops that word (SMD-3988): the new text is the
+ * editor's, never the person's who confirmed the old.
+ */
+const onPersonsWord = (m: { can_use_as_instruction: boolean; review_status: string; provenance_status: string }) =>
+  m.can_use_as_instruction || m.review_status === "confirmed" || PERSONS_WORD.includes(m.provenance_status);
+/** Whether an edit changes what a reader is told: a content or a summary other than the memory's. */
+const editChanges = (m: { content: string; summary: string }, content: string | null, summary: string | null) =>
+  (content !== null && content !== m.content) || (summary !== null && summary !== m.summary);
 /** A write-back's claim to a person's word that no approver gave, as the memory keeps it (metadata.claimed) and get_memory answers it. */
 const Claimed = z.object({ status: z.enum(["user_confirmed", "imported"]), requires_review: z.boolean() });
 /** A memory's kept claim, or null: none, or one that is not the shape a write-back keeps (a memory migrated, a row written by hand). */
@@ -714,7 +724,7 @@ export default definePlugin({
     }),
     review_memory: operation({
       title: "Review an agent memory",
-      description: "A person's verdict on a memory: confirm (user_confirmed, active again from any lifecycle, usable as an instruction and as evidence), evidence_only (usable as evidence, never as an instruction), restrict_scope (to visibility, personal by default, never wider than the memory's own: personal, channel, project, workspace, organization, narrowest first), mark_stale, reject (used for neither), dispute, edit (content and summary; new content is captured as a thought of its own, which the memory then names, and its old thought is left; new content with no summary, if it differs from the old, takes its own first 140 characters as the summary), merge or supersede (with related_memory_id, recorded as a relation; neither changes either memory's status). Only an approver confirms: a write key the registry classifies operator (set_agent_kind); any write key may take the other actions. Each review is kept with the memory before and after it, under your key's name and kind; actor_label is kept as your note, never as who reviewed. Refused: confirm from a key that is no approver (REFUSED_NOT_OPERATOR, 403, with the key and the kind the registry gives it; the memory unchanged) or one the agent registry gave no id, so whose kind is unknown (MEMORY_UNATTRIBUTED, 503, with the core's cause), an id no memory has (NO_SUCH_MEMORY), an edit with nothing to change (NOTHING_TO_CHANGE), a restriction to a wider visibility (NOT_NARROWER), an edit's text that looks like a key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK), a merge or supersede with no related_memory_id (NO_RELATED_MEMORY), one naming the memory itself (SAME_MEMORY) or no memory (NO_SUCH_MEMORY), and the core refusing the new text's capture (CORE_REFUSED).",
+      description: "A person's verdict on a memory: confirm (user_confirmed, active again from any lifecycle, usable as an instruction and as evidence), evidence_only (usable as evidence, never as an instruction), restrict_scope (to visibility, personal by default, never wider than the memory's own: personal, channel, project, workspace, organization, narrowest first), mark_stale, reject (used for neither), dispute, edit (content and summary; new content is captured as a thought of its own, which the memory then names, and its old thought is left; new content with no summary, if it differs from the old, takes its own first 140 characters as the summary; from a key that is no approver, an edit that changes a memory standing on a person's word — confirmed, usable as an instruction, or user_confirmed or imported — drops that word: pending, generated, no instruction until an approver confirms the new text), merge or supersede (with related_memory_id, recorded as a relation; neither changes either memory's status). Only an approver confirms: a write key the registry classifies operator (set_agent_kind); any write key may take the other actions. Each review is kept with the memory before and after it, under your key's name and kind; actor_label is kept as your note, never as who reviewed. Refused: confirm from a key that is no approver (REFUSED_NOT_OPERATOR, 403, with the key and the kind the registry gives it; the memory unchanged) or one the agent registry gave no id, so whose kind is unknown (MEMORY_UNATTRIBUTED, 503, with the core's cause, as is such a key's edit that would drop a person's word), an id no memory has (NO_SUCH_MEMORY), an edit with nothing to change (NOTHING_TO_CHANGE), a restriction to a wider visibility (NOT_NARROWER), an edit's text that looks like a key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK), a merge or supersede with no related_memory_id (NO_RELATED_MEMORY), one naming the memory itself (SAME_MEMORY) or no memory (NO_SUCH_MEMORY), and the core refusing the new text's capture (CORE_REFUSED).",
       scope: "write",
       annotations: CHANGES,
       method: "PATCH",
@@ -738,10 +748,13 @@ export default definePlugin({
         const first = await ctx.db.tx((sql) => memoryById(sql, r.memory_id));
         if (!first) return noSuchMemory(r.memory_id);
         // Only an approver makes a memory instruction-grade (SMD-3982); every other action only lowers a memory's use,
-        // narrows it, edits it (SMD-3988's) or records a relation, and stays any write key's. The key that wrote a
-        // memory is no approver unless it is an operator's: a runtime's key is given kind agent.
+        // narrows it, edits it or records a relation, and stays any write key's. The key that wrote a memory is no
+        // approver unless it is an operator's: a runtime's key is given kind agent. Any other key's edit of a memory on a
+        // person's word drops that word (SMD-3988, in the transaction below); a key whose kind the registry could not
+        // say is refused such an edit, as its confirm is, before its text is captured.
         const actor = await actorOf(ctx.caller);
         if (r.action === "confirm" && !actor.approver) return notApprover(actor);
+        if (r.action === "edit" && actor.unattributed && onPersonsWord(first) && editChanges(first, r.content ?? null, r.summary ?? null)) return notApprover(actor);
         // A restriction narrows: to a visibility no wider than the memory's own.
         if (r.action === "restrict_scope" && VISIBILITIES.indexOf(r.visibility ?? "personal") > VISIBILITIES.indexOf(first.visibility)) {
           return refuse(400, "NOT_NARROWER", { visibility: r.visibility, current: first.visibility, message: "restrict_scope narrows a memory's visibility; it never widens it" });
@@ -769,15 +782,21 @@ export default definePlugin({
           const a = r.action;
           const newContent = a === "edit" ? r.content ?? null : null;
           const newSummary = a === "edit" ? r.summary ?? null : null;
+          // Read against the locked row: a confirm that landed since the first read is a person's word this edit drops.
+          const locked = before.row as { content: string; summary: string; can_use_as_instruction: boolean; review_status: string; provenance_status: string };
+          const reset = a === "edit" && !actor.approver && onPersonsWord(locked) && editChanges(locked, newContent, newSummary);
+          if (reset && actor.unattributed) return notApprover(actor);
+          // A non-approver's edit of a memory on a person's word drops it (SMD-3988): waiting for review again, its
+          // provenance the editor's (generated), never an instruction until an approver confirms the new text.
           await sql`
             UPDATE memories SET
-              review_status = CASE ${a} WHEN 'confirm' THEN 'confirmed' WHEN 'evidence_only' THEN 'evidence_only' WHEN 'reject' THEN 'rejected'
-                                        WHEN 'mark_stale' THEN 'stale' WHEN 'restrict_scope' THEN 'restricted' ELSE review_status END,
+              review_status = CASE WHEN ${reset} THEN 'pending' ELSE CASE ${a} WHEN 'confirm' THEN 'confirmed' WHEN 'evidence_only' THEN 'evidence_only' WHEN 'reject' THEN 'rejected'
+                                        WHEN 'mark_stale' THEN 'stale' WHEN 'restrict_scope' THEN 'restricted' ELSE review_status END END,
               lifecycle_status = CASE ${a} WHEN 'reject' THEN 'rejected' WHEN 'mark_stale' THEN 'stale' WHEN 'dispute' THEN 'disputed' WHEN 'confirm' THEN 'active' ELSE lifecycle_status END,
-              provenance_status = CASE ${a} WHEN 'confirm' THEN 'user_confirmed' WHEN 'dispute' THEN 'disputed' ELSE provenance_status END,
-              can_use_as_instruction = CASE WHEN ${a} = 'confirm' THEN true WHEN ${a} IN ('evidence_only', 'reject', 'mark_stale', 'dispute') THEN false ELSE can_use_as_instruction END,
+              provenance_status = CASE WHEN ${reset} THEN 'generated' ELSE CASE ${a} WHEN 'confirm' THEN 'user_confirmed' WHEN 'dispute' THEN 'disputed' ELSE provenance_status END END,
+              can_use_as_instruction = CASE WHEN ${reset} THEN false WHEN ${a} = 'confirm' THEN true WHEN ${a} IN ('evidence_only', 'reject', 'mark_stale', 'dispute') THEN false ELSE can_use_as_instruction END,
               can_use_as_evidence = CASE ${a} WHEN 'evidence_only' THEN true WHEN 'confirm' THEN true WHEN 'reject' THEN false ELSE can_use_as_evidence END,
-              requires_user_confirmation = CASE WHEN ${a} IN ('confirm', 'evidence_only') THEN false ELSE requires_user_confirmation END,
+              requires_user_confirmation = CASE WHEN ${reset} THEN true WHEN ${a} IN ('confirm', 'evidence_only') THEN false ELSE requires_user_confirmation END,
               last_confirmed_at = CASE ${a} WHEN 'confirm' THEN now() ELSE last_confirmed_at END,
               visibility = CASE ${a} WHEN 'restrict_scope' THEN ${r.visibility ?? "personal"} ELSE visibility END,
               content = coalesce(${newContent}::text, content),
@@ -801,7 +820,7 @@ export default definePlugin({
           const event = ({ confirm: "memory_confirmed", reject: "memory_rejected", supersede: "memory_superseded", dispute: "memory_disputed" } as Record<string, string>)[a] ?? "memory_edited";
           // The actor is the key; the body's actor_label is the caller's note, kept beside it and never read as who acted.
           await audit(sql, event, { workspace_id: first.workspace_id, project_id: first.project_id, memory_id: r.memory_id, ...actorAt(actor) },
-            { action: a, ...keyOf(actor), note: r.actor_label ?? null });
+            { action: a, ...keyOf(actor), note: r.actor_label ?? null, ...(reset ? { persons_word_dropped: true } : {}) });
           return ok({ memory: (await asMemories(sql, [(await memoryById(sql, r.memory_id))!]))[0] });
         });
       },

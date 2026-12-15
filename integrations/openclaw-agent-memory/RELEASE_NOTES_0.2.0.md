@@ -34,7 +34,8 @@ which replaces the standalone Agent Memory API server after the brain's 2.0.0
   (SMD-3982), and the plugin records either word from any other key as
   `generated`, waiting for review. `openbrain_review_memory` says that its
   `confirm` takes such a key; a runtime's key is refused
-  `403 REFUSED_NOT_OPERATOR`.
+  `403 REFUSED_NOT_OPERATOR`, and its edit of a confirmed memory's text sends
+  the memory back for review (SMD-3988).
 - `dist/index.js` ships the explicit tool schemas of 0.1.5
   (`src/tool-schemas.js`, the ones `schema:check` reads): `src/index.ts`
   declared its own copies beside the import, and the build kept those, so the

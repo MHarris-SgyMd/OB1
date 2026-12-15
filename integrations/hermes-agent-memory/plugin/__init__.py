@@ -827,7 +827,7 @@ LIST_REVIEW_SCHEMA = {
 
 REVIEW_MEMORY_SCHEMA = {
     "name": "ob1_review_memory",
-    "description": "Confirm, reject, edit, or mark evidence-only a memory in the review queue. An edit gives content, summary or both. Only a person's key (one the brain classifies operator) may confirm: a runtime's key is refused REFUSED_NOT_OPERATOR, so leave confirming to the person.",
+    "description": "Confirm, reject, edit, or mark evidence-only a memory in the review queue. An edit gives content, summary or both. Only a person's key (one the brain classifies operator) may confirm: a runtime's key is refused REFUSED_NOT_OPERATOR, so leave confirming to the person. An edit of a confirmed memory's text by a runtime's key sends it back for review.",
     "parameters": {
         "type": "object",
         "properties": {

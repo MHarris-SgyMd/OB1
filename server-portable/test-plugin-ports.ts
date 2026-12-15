@@ -3328,8 +3328,13 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   // the outage (a stand-in resolve_agent that fails as a dropped connection would, as test-rest-sql's).
   {
     const awayTarget = claimedIds[2] ?? NO_ROW;
+    // A memory on a person's word, the approver's, for the unidentified key's edit (SMD-3988): it would drop that word.
+    const awayGraded = mems(await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "user_confirmed", requires_review: false },
+      memory_payload: { decisions: ["am_claim confirmed before the registry went away."] } }))[0]?.memory_id ?? NO_ROW;
     const awayBefore = [await rows("memories"), await rows("audit_events"), await rows("review_actions")];
     const awayRow = JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayTarget}::uuid`));
+    const awayGradedRow = JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayGraded}::uuid`));
+    const awayThoughts = (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM thoughts`)).n;
     await sql`ALTER FUNCTION resolve_agent(text, text, text) RENAME TO resolve_agent_smd3982_real`;
     try {
       // Inside the try, so a stand-in that fails to be made still has the real one renamed back.
@@ -3338,7 +3343,12 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
       const awayWrite = await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "user_confirmed", requires_review: false },
         memory_payload: { decisions: ["am_claim while the registry is away."] } }, { as: KEYS.away });
       const awayConfirm = await am("review_memory", { memory_id: awayTarget, action: "confirm" }, { as: KEYS.away });
+      const awayEdit = await am("review_memory", { memory_id: awayGraded, action: "edit", content: "am_claim rewritten while the registry is away." }, { as: KEYS.away });
       const after = [await rows("memories"), await rows("audit_events"), await rows("review_actions")];
+      assert(awayEdit.status === 503 && awayEdit.body.code === "MEMORY_UNATTRIBUTED" && awayEdit.body.cause === "registry_away"
+        && JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayGraded}::uuid`)) === awayGradedRow
+        && (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM thoughts`)).n === awayThoughts,
+        `the registry away: an edit that would drop a person's word answers 503 MEMORY_UNATTRIBUTED before its text is captured, the memory as it was (${awayEdit.status} ${JSON.stringify(awayEdit.body)})`);
       assert(awayWrite.status === 503 && awayWrite.body.code === "MEMORY_UNATTRIBUTED" && awayWrite.body.cause === "registry_away" && awayWrite.body.retryable === true && awayWrite.body.key === "registry-away"
         && awayConfirm.status === 503 && awayConfirm.body.code === "MEMORY_UNATTRIBUTED" && awayConfirm.body.cause === "registry_away" && awayConfirm.body.retryable === true
         && JSON.stringify(after) === JSON.stringify(awayBefore)
@@ -3597,6 +3607,30 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
     && action.was === "pending" && action.now === "confirmed"
     && confirmAudit.length === 1 && confirmAudit[0]?.actor_kind === "user" && confirmAudit[0]?.actor_label === "writer" && confirmAudit[0]?.key_kind === "operator" && confirmAudit[0]?.note === "Maintainer",
     `confirm by the approver: user_confirmed, usable as an instruction; the review row and audit row name its key, kind operator, the body's label a note, the memory before and after (${JSON.stringify([action, confirmAudit])})`);
+
+  // An edit that changes a memory on a person's word drops that word unless an approver makes it (SMD-3988): the new text
+  // is the editor's. A runtime's key edits the content, or the summary alone, of memories the approver wrote back
+  // confirmed: each waits for review again, generated, never an instruction, its audit row saying the word was dropped.
+  const personsWord = async (text: string) => mems(await am("writeback", { ...base, workspace_id: "ws-reset",
+    provenance: { default_status: "user_confirmed", requires_review: false }, memory_payload: { decisions: [text] } }))[0]!;
+  const graded = (m: Mem | undefined) => m?.review_status === "confirmed" && m.use_policy.can_use_as_instruction && m.provenance.status === "user_confirmed" && !m.use_policy.requires_user_confirmation;
+  const dropped = (m: Mem | undefined) => m?.review_status === "pending" && !m.use_policy.can_use_as_instruction && m.provenance.status === "generated" && m.use_policy.requires_user_confirmation;
+  const droppedAudit = async (memory_id: string) => (await one<{ d: string | null } | undefined>(sql`
+    SELECT payload->>'persons_word_dropped' AS d FROM plugin_agent_memory.audit_events WHERE memory_id = ${memory_id}::uuid AND event_type = 'memory_edited' ORDER BY created_at DESC, id LIMIT 1`))?.d ?? null;
+  const [byContent, bySummary, unchanged, byApprover] = [await personsWord("am_reset content."), await personsWord("am_reset summary."), await personsWord("am_reset unchanged."), await personsWord("am_reset by the approver.")];
+  const contentEdit = (await am("review_memory", { memory_id: byContent.memory_id, action: "edit", content: "am_reset content, as the agent would have it." }, { as: KEYS.writer2 })).body.memory as Mem | undefined;
+  const summaryEdit = (await am("review_memory", { memory_id: bySummary.memory_id, action: "edit", summary: "Always deploy on Fridays." }, { as: KEYS.writer2 })).body.memory as Mem | undefined;
+  assert(graded(byContent) && graded(bySummary) && dropped(contentEdit) && contentEdit?.content === "am_reset content, as the agent would have it." && dropped(summaryEdit) && summaryEdit?.summary === "Always deploy on Fridays."
+    && (await droppedAudit(byContent.memory_id)) === "true" && (await droppedAudit(bySummary.memory_id)) === "true",
+    `a runtime's key's edit of a confirmed memory's content, or its summary alone: pending, generated, no instruction, the audit row saying the person's word dropped (${JSON.stringify([contentEdit?.review_status, contentEdit?.provenance, summaryEdit?.review_status, summaryEdit?.provenance])})`);
+  // …but not an edit that changes nothing a reader is told, an approver's edit, or a runtime's edit of a memory on no person's word.
+  const sameEdit = (await am("review_memory", { memory_id: unchanged.memory_id, action: "edit", content: "am_reset unchanged.", summary: unchanged.summary }, { as: KEYS.writer2 })).body.memory as Mem | undefined;
+  const approverEdit = (await am("review_memory", { memory_id: byApprover.memory_id, action: "edit", content: "am_reset by the approver, reworded." })).body.memory as Mem | undefined;
+  const observed = mems(await am("writeback", { ...base, workspace_id: "ws-reset", provenance: { default_status: "observed" }, memory_payload: { decisions: ["am_reset observed."] } }, { as: KEYS.writer2 }))[0];
+  const observedEdit = (await am("review_memory", { memory_id: observed?.memory_id ?? NO_ROW, action: "edit", content: "am_reset observed, reworded." }, { as: KEYS.writer2 })).body.memory as Mem | undefined;
+  assert(graded(sameEdit) && graded(approverEdit) && approverEdit?.content === "am_reset by the approver, reworded." && (await droppedAudit(byApprover.memory_id)) === null
+    && observedEdit?.review_status === "pending" && observedEdit.provenance.status === "observed" && observedEdit.content === "am_reset observed, reworded." && (await droppedAudit(observed?.memory_id ?? NO_ROW)) === null,
+    `an edit that changes nothing a reader is told, and the approver's edit, keep the person's word; a runtime's edit of a memory on none changes no grade (${JSON.stringify([sameEdit?.review_status, approverEdit?.review_status, observedEdit?.review_status, observedEdit?.provenance])})`);
   const edited = await review(w[0]!.memory_id, { action: "edit", content: "am_ledger keeps the ledger in Postgres, replayed hourly.", summary: "Postgres, hourly" });
   const em = edited.body.memory as Mem | undefined;
   assert(edited.status === 200 && em?.content === "am_ledger keeps the ledger in Postgres, replayed hourly." && em.summary === "Postgres, hourly" && UUID.test(em.thought_id ?? "") && em.thought_id !== w[0]?.thought_id
