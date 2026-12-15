@@ -28591,15 +28591,15 @@ console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_ent
     // statement states the predicate, and not where it leaves it to the parameter.
     const plan = async (sql: string) => (await db.query<{ "QUERY PLAN": string }>(`EXPLAIN (COSTS OFF) ${sql}`)).rows.map((r) => r["QUERY PLAN"]).join(" | ");
     await db.exec(`SET enable_seqscan = off; SET enable_bitmapscan = off; SET plan_cache_mode = force_generic_plan;
-      PREPARE s153(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1 AND m.extraction_key LIKE 'source:%';
-      PREPARE n153(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1`);
+      PREPARE s154(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1 AND m.extraction_key LIKE 'source:%';
+      PREPARE n154(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1`);
     let newest = "", stated = "", unstated = "";
     try {
       newest = await plan(`SELECT id FROM ob1_entities WHERE entity_type = 'person' ORDER BY last_seen_at DESC, id DESC LIMIT 5`);
-      stated = await plan(`EXECUTE s153('source:api:gmail')`);
-      unstated = await plan(`EXECUTE n153('source:api:gmail')`);
+      stated = await plan(`EXECUTE s154('source:api:gmail')`);
+      unstated = await plan(`EXECUTE n154('source:api:gmail')`);
     } finally {
-      await db.exec(`DEALLOCATE s153; DEALLOCATE n153; RESET enable_seqscan; RESET enable_bitmapscan; RESET plan_cache_mode`);
+      await db.exec(`DEALLOCATE s154; DEALLOCATE n154; RESET enable_seqscan; RESET enable_bitmapscan; RESET plan_cache_mode`);
     }
     assert(/ob1_entities_type_seen_idx/.test(newest) && !/Sort/.test(newest) && /thought_entities_source_key_idx/.test(stated) && !/thought_entities_source_key_idx/.test(unstated),
       `a type's newest page reads the entities' index unsorted; a generic plan counting a source's key reads the partial index when the statement states its predicate, and cannot when it does not (${newest} || ${stated} || ${unstated})`);

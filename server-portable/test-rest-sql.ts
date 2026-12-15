@@ -6352,6 +6352,31 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
         && same(edgeNamed?.entities.map((e) => [e.id, e.mentions]), [[edged, 0]]) && same(firstTwo(bareTop), [edged, ids.kj]) && same(firstTwo(bareTool), [edged, ids.ibm, (await sql`SELECT id::text AS id FROM ob1_entities WHERE normalized_name = 'orphan ledger 37'`)[0].id]),
       `an entity nothing holds, the newest of all: never listed at a minimum of 0, of all types or its own, nor found by name (said as a name of nothing); one an edge alone holds, and one a merge record alone holds, listed with 0 (${JSON.stringify(firstTwo(bareTop).map(name))} ${JSON.stringify(firstTwo(bareTool).map(name))} | ${bareMcp})`);
 
+    // Every other way an entity is held, each its only one: an edge to it, a priority statement on it (open, and still
+    // once cleared: 139 keeps an entity any statement names), and a statement taking its due time from it — each listed
+    // at a minimum of 0 and found by name (review pass 4: no row held these arms).
+    await sql`INSERT INTO ob1_entities (entity_type, name, normalized_name, last_seen_at) VALUES ('tool', 'EdgeTo Ledger 37', 'edgeto ledger 37', '2030-01-30'),
+      ('tool', 'Pri Ledger 37', 'pri ledger 37', '2030-01-29'), ('tool', 'Due Ledger 37', 'due ledger 37', '2030-01-28')`;
+    const [{ edgeTo, pri, due }] = await sql`SELECT (SELECT id::text FROM ob1_entities WHERE normalized_name = 'edgeto ledger 37') AS "edgeTo",
+      (SELECT id::text FROM ob1_entities WHERE normalized_name = 'pri ledger 37') AS pri, (SELECT id::text FROM ob1_entities WHERE normalized_name = 'due ledger 37') AS due`;
+    let heldOpen: LPage | null = null, heldClosed: LPage | null = null, heldNames: LPage[] = [], stated: number[] = [];
+    try {
+      await sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key) VALUES (${t[0]}::uuid, ${ids.ibm}::uuid, ${edgeTo}::uuid, 'uses', 0.5, ${KEY})`;
+      stated = [(await rest("POST", `/v1/priorities/entity/${pri}`, { level: 3 })).status,
+        (await rest("POST", `/v1/priorities/thought/${t[2]}`, { level: 2, due_ref: { kind: "entity", key: due } })).status];
+      heldOpen = page(await list({ type: "tool", min_mentions: 0, limit: 4 }));
+      stated.push((await rest("DELETE", `/v1/priorities/entity/${pri}`)).status);
+      heldClosed = page(await list({ type: "tool", min_mentions: 0, limit: 4 }));
+      heldNames = (await Promise.all(["EdgeTo Ledger 37", "Pri Ledger 37", "Due Ledger 37"].map((n) => list({ name: n, min_mentions: 0 })))).map(page);
+    } finally {
+      await sql`DELETE FROM ob1_entity_edges WHERE to_entity_id = ${edgeTo}::uuid`;
+      await sql`DELETE FROM ob1_entities WHERE id IN (${edgeTo}::uuid, ${pri}::uuid, ${due}::uuid)`;
+    }
+    const heldIds = [edgeTo, pri, due, ids.ibm];
+    assert(stated.every((st) => st === 200) && same(firstTwo(heldOpen), heldIds) && same(firstTwo(heldClosed), heldIds)
+        && same(heldNames.map((p) => p.entities.map((e) => e.id)), [[edgeTo], [pri], [due]]),
+      `an entity held by an edge to it alone, by a priority statement alone (open, and still once cleared), and by a statement taking its due time from it alone: each listed at a minimum of 0 and found by name (${JSON.stringify(stated)} ${JSON.stringify(firstTwo(heldClosed).map(name))})`);
+
     // The schema's bounds, before the brain is asked; scope.
     // A NUL in a name (review pass 1, run: a 500 from Postgres's text).
     const shaped = await Promise.all([list({ min_mentions: -1 }), list({ order: "newest" }), list({ name: "" }), list({ name: "a\u0000b" }), list({ type: "planet" }), list({ limit: 0 }), list({ extraction_key: "a key" }),
@@ -6361,7 +6386,7 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
       `a minimum below 0, an order, name, type, limit or key out of shape, a role or a type no one has: 400; a read key reads both, a capture key is refused both 403 (${JSON.stringify(shaped.map((r) => r.status))} ${rL.status} ${rC.status} ${hL.status} ${hC.status})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE '[37] listing:%'`;
-    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('katherine johnson', 'dorothy vaughan', 'fortran manual', 'ibm 7090', 'mary jackson', 'annie easley', 'christine darden', 'mary winston', 'orphan ledger 37', 'bare ledger 37', 'edge ledger 37') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('katherine johnson', 'dorothy vaughan', 'fortran manual', 'ibm 7090', 'mary jackson', 'annie easley', 'christine darden', 'mary winston', 'orphan ledger 37', 'bare ledger 37', 'edge ledger 37', 'edgeto ledger 37', 'pri ledger 37', 'due ledger 37') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
   }
 }
 

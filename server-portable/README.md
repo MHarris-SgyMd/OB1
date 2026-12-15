@@ -1557,9 +1557,10 @@ the same, slower.
     (SMD-5255).
   - **Otherwise** the entities of `type` (all six when omitted) with at least
     `min_mentions` mentions (1 by default; 0 lists the unmentioned too, but only one an
-    edge, a merge record or an open priority statement holds: an entity nothing holds, a
-    deleted thought's residue (016's delete prunes nothing), is never listed nor found by
-    name, as forget_thought's rule (139) calls it bare), in `order`:
+    edge, a merge record or a priority statement, open or closed, holds: an entity nothing
+    holds, a deleted thought's residue (016's delete prunes nothing), is never listed nor
+    found by name, as forget_thought's rule (139) calls it bare; SMD-5348 prunes it at the
+    delete), in `order`:
     `recent`, the most recently seen first (last_seen_at, ties by id), or `mentions`, the
     most mentioned first (ties by id; there a minimum of 0 reads as 1, and the reply's
     `minMentions` says so). `limit` is 1–100 (20 by default); a `cursor` pages on, passed
@@ -1609,10 +1610,12 @@ the same, slower.
   the most recently seen, 1 ms; at a minimum of 50, 26 ms; under a source's key, 0.05 to
   0.15 s most recently seen, and most mentioned 7 ms with a role or tens of milliseconds
   without; the most mentioned under no key, 1.1
-  to 1.4 s. A walk under sparse filters costs 0.1 to 2 s a call (a role under no key 0.4
+  to 1.4 s. A walk under sparse filters costs 0.1 to 2 s a call (a role under no key 0.2
   to 0.5 s, an extraction's key with a role it never carries up to 2 s) and can take many
   calls to its end; its short page says so and names the reads that answer in one call.
-  The counts: 0.2 to 0.6 s under a source's key, 4 to 20 s under none or an extraction's. At
+  At a minimum of 0, a walk past many entities nothing holds asks each what holds it:
+  0.15 to 0.6 s a call past 100,000 of them, all the newest (SMD-5348 prunes them).
+  The counts: 0.2 to 0.6 s under a source's key, 4 to 17 s under none or an extraction's. At
   stable's size every read is tens of milliseconds at most. No read has a time bound
   yet (SMD-5256).
 - **Cost** at stable's size and at a million thoughts is in `changes/smd-2993-pr-1.md`.
