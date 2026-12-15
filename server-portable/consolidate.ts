@@ -552,6 +552,8 @@ export function ownWords(quote: string, content: string): string | null {
       if (!fit) continue;
       [a, b] = fit;
     }
+    // A run the store would refuse is no run (OWN_MAX); the widenings below are taken only while it stays within it.
+    if (b - a > OWN_MAX) continue;
     // Emphasis marks at either edge, where the fold dropped them, while the run still reads as the quote: all of them
     // at once where that reads (one fold for `***a b***`, where one at a time cost six), else one at a time.
     const markLeft = (x: number) => x > 0 && a0 - x < OWN_EMPHASIS + lead && EMPHASIS.test(text[x - 1]) && dropped(x - 1);
@@ -559,16 +561,16 @@ export function ownWords(quote: string, content: string): string | null {
     let wideA = a, wideB = b;
     while (markLeft(wideA)) wideA--;
     while (markRight(wideB)) wideB++;
-    if ((wideA < a || wideB > b) && reads(wideA, wideB)) [a, b] = [wideA, wideB];
+    if ((wideA < a || wideB > b) && wideB - wideA <= OWN_MAX && reads(wideA, wideB)) [a, b] = [wideA, wideB];
     else {
-      while (markLeft(a) && reads(a - 1, b)) a--;
-      while (markRight(b) && reads(a, b + 1)) b++;
+      while (markLeft(a) && b - a < OWN_MAX && reads(a - 1, b)) a--;
+      while (markRight(b) && b - a < OWN_MAX && reads(a, b + 1)) b++;
     }
-    // A run that ends on a link's text takes the link's tail with it, so its bracket is not left open.
+    // A run that ends on a link's text takes the link's tail with it, so its bracket is not left open, where the
+    // run with it stays within OWN_MAX; past that, the run ends at the link's text.
     const link = linkEndingAt(b);
-    if (link && reads(a, link.tailEnd)) b = link.tailEnd;
+    if (link && link.tailEnd - a <= OWN_MAX && reads(a, link.tailEnd)) b = link.tailEnd;
     const run = text.slice(a, b);
-    if (run.length > OWN_MAX) continue;
     if (found === null || run.length < found.length) found = run;
   }
   return found;

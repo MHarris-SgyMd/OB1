@@ -647,8 +647,10 @@ export const DECIDE_PROMPT = [RELATION_QUESTION, ...OFFERED.map((v) => DESCRIPTI
  * asked the same. The run a part's row holds changes for some quotes (one opening on a link whose text begins with a
  * mark, a typing the check reads alike that the search read back elsewhere or not at all), and a part the search
  * lost is recorded. That changes what a judgement records, so it moves the key. The store keys a part by its pair,
- * its side and its statement: a part judged again to the same run stands, and one whose run changed is recorded anew
- * while the earlier row is removed as no longer a judgement of its texts (migration 154).
+ * its side and its statement: a part judged again to the same run stands. One whose run changed is recorded anew
+ * beside the earlier row, which stays pending where its texts have not moved: migration 154 removes an undecided part
+ * only where they have, and leaves what a later decide version does with an earlier one's parts undecided. On the
+ * canary every pending part, 85 of 85, read back to its stored run, both quotes (SMD-4529's review, 2026-12-15).
  */
 export const DECIDE_VERSION = 7;
 

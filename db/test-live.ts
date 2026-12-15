@@ -20612,7 +20612,7 @@ if (want("16")) {
           // check and is not read back, so it makes no row.
           answer = { parts: called("reredos") === 1
             ? [partOf("reredos gilding needs 10**6", "gilding was finished in May", "resolves", "the gilding was finished"), { in: "B", stale: "reredos frame is unpainted", shown_by: "reredos frame was painted in April", word: "revises", reason: "the frame was painted" }]
-            : [partOf("reredos gilding needs 106 leaves of gold", "gilding was finished in May", "resolves", "the gilding was finished")], a_falls: "no", b_falls: "no" };
+            : [partOf("reredos gilding needs 106 leaves of beaten gold", "gilding was finished in May", "resolves", "the gilding was finished")], a_falls: "no", b_falls: "no" };
         } else if (/dorter/.test(both)) {
           // Two parts at every judgement.
           called("dorter");
@@ -22324,8 +22324,8 @@ if (want("16")) {
           //            under it, and the second part, never written again. The summary counts those two, and
           //            none of the three rows the attempts replaced. (It said "4 left" beside the two.)
           //   reredos: the statement named again in an item read whole whose quote passes the check and cannot be
-          //            read back in the thought's own characters: it runs on over two links whose targets make its
-          //            run longer than the 2,000 characters the store keeps (SMD-4529: it ended on `10**6` typed as
+          //            read back in the thought's own characters: it runs on over two links, to the word after them,
+          //            whose targets make its run longer than the 2,000 characters the store keeps (SMD-4529: it ended on `10**6` typed as
           //            106, which the search lost and the one fold reads back as the part's own statement). The pass
           //            cannot say which statement of the thought it names, so the part is kept. (As typed it was
           //            another statement, and the part was removed.) The pair holds a part of the NEWER thought
@@ -22352,7 +22352,7 @@ if (want("16")) {
           const fraterOld = await seed("[16d] The frater table is split and the frater bench is cracked.", 207, 3, ["frater"]);
           const FRATER_TEXT = "[16d] The frater table was glued in May and the frater bench was braced.";
           const fraterNew = await seed(FRATER_TEXT, 207, 0, ["frater"]);
-          const reredosOld = await seed(`[16d] The reredos gilding needs 10**6 leaves [of](https://e.test/${"a".repeat(970)}) [gold](https://e.test/${"b".repeat(970)}). The reredos frame was painted in April.`, 208, 3, ["reredos"]);
+          const reredosOld = await seed(`[16d] The reredos gilding needs 10**6 leaves [of](https://e.test/${"a".repeat(970)}) [beaten](https://e.test/${"b".repeat(970)}) gold. The reredos frame was painted in April.`, 208, 3, ["reredos"]);
           const reredosNew = await seed("[16d] The reredos gilding was finished in May. The reredos frame is unpainted.", 208, 0, ["reredos"]);
           const lavaboOld = await seed("[16d] The lavabo tap drips.", 214, 3, ["lavabo"]);
           const lavaboNew = await seed("[16d] The lavabo tap was reseated in May.", 214, 0, ["lavabo"]);

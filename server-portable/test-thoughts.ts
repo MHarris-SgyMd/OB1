@@ -2335,11 +2335,19 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // A run the store would refuse is no run (review pass 2: a quote mostly of ellipses, each read as three dots, came
   // back as a run of 2,354 characters, the store refused it, and its thought failed for good). The quote is within
   // the 400 code points the pass keeps of one; the thought writes three dots for each ellipsis, holds a link with no
-  // text inside the run and ends on a link's text, each target n characters: the run is 1,203 and both targets.
+  // text inside the run and ends on a link's text. A link's tail is taken while the run with it stays within the
+  // 2,000 (1,999 and 2,000 with it); past that the run ends at the link's text (SMD-4529's review: the place was
+  // dropped, though the run without the tail fits); and where the run without the tail is past it too, there is none.
   const dotted = `alpha ${"…".repeat(380)} omega`;
   const dottedIn = (n: number, m = n) => `It read: alpha [](https://example.test/${"a".repeat(n)}) ${"...".repeat(380)} [omega](https://example.test/${"b".repeat(m)}), at the end.`;
-  assert([...dotted].length <= REASON_MAX && evidenceIn(dotted, dottedIn(399)) && ownWords(dotted, dottedIn(398))?.length === 1999 && ownWords(dotted, dottedIn(398, 399))?.length === 2000 && ownWords(dotted, dottedIn(399)) === null,
-    "…and a run past the 2,000 characters the store keeps a statement to is not taken: one of 1,999 is, one of 2,000 is, one of 2,001 is not");
+  const untailed = ownWords(dotted, dottedIn(399));
+  assert([...dotted].length <= REASON_MAX && evidenceIn(dotted, dottedIn(399)) && ownWords(dotted, dottedIn(398))?.length === 1999 && ownWords(dotted, dottedIn(398, 399))?.length === 2000
+      && untailed !== null && untailed.endsWith("[omega") && untailed.length === 1578 && ownWords(dotted, dottedIn(821, 2))?.length === 2000 && ownWords(dotted, dottedIn(822, 2)) === null,
+    "…and no run past the 2,000 characters the store keeps a statement to: a link's tail taken to 2,000 and not past, the run then ending at the link's text, and none where that run is past it too");
+  // …nor an emphasis mark that would take a run past it: a statement of 1,999 characters in bold is read back.
+  const longPlain = ("alpha beta gamma ").repeat(118).slice(0, 1993) + " omega";
+  assert(longPlain.length === 1999 && ownWords(longPlain, `**${longPlain}** tail`)?.length === 2000 && ownWords(longPlain, `${longPlain} tail`)?.length === 1999,
+    "…and emphasis marks taken in only while the run stays within the 2,000: a statement of 1,999 characters in bold is read back (SMD-4529's review: the place was dropped)");
   // A word the check reads otherwise than the thought writes it is read back as the thought wrote it: the check drops
   // every asterisk, so `10**6` reads "106" (review pass 2: a row held "grew to 106"). Every typing the check reads
   // alike gets that one run (SMD-4529: the search read back a copy alone, and "grew to 106" or "grew to 10*6" got no
@@ -2509,10 +2517,10 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
       && partsToRecord(retyped).length === 2,
     "…so a typing with a link target and struck words of the writer's own, and one that states a number as the check reads it, are each recorded in the thought's own characters");
   // What is still not read back: a run longer than the store keeps a statement to (OWN_MAX, 2,000), here two links'
-  // targets of 991 characters inside it. Both quotes pass the check, and neither is recorded.
+  // targets of 991 characters inside it, the quote ending on the word after them. Both quotes pass the check, and neither is recorded.
   const farText = `The board is blocked on the export, at [ten](https://example.test/${"a".repeat(970)}) [million](https://example.test/${"b".repeat(970)}) rows.`;
-  const foreignAnswer = (falls: string) => parseParts(ans([{ ...part, stale: "the board is blocked on the export, at ten million", shown_by: "shipped on Monday" },
-    { ...part, stale: "blocked on the export, at ten million", shown_by: "shipped on Monday" }], falls));
+  const foreignAnswer = (falls: string) => parseParts(ans([{ ...part, stale: "the board is blocked on the export, at ten million rows", shown_by: "shipped on Monday" },
+    { ...part, stale: "blocked on the export, at ten million rows", shown_by: "shipped on Monday" }], falls));
   const foreign = checkParts(foreignAnswer("no"), farText, newer.content);
   assert(foreign.every((c) => c.stale_found && c.shown_found && !c.repeated) && foreign[0].statement === null && foreign[1].statement === null && foreign[0].shown === "shipped on Monday" && partsToRecord(foreign).length === 0,
     "…and two quotes whose runs are longer than the store keeps a statement to each pass the quote check and are not recorded");
@@ -2524,7 +2532,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   assert(rep.map((c) => `${c.stale_found && c.shown_found}/${c.repeated}`).join() === "true/false,true/true,false/false,true/false,false/false" && partsToRecord(rep).map((r) => r.index).join() === "0,3",
     `a repeat is told by the thought's own run, not the typing; a naming that fails neither marks its statement seen nor is marked (${rep.map((c) => `${c.stale_found && c.shown_found}/${c.repeated}`).join()})`);
   // …and a part that was not read back names no statement: two such are neither a repeat nor recorded.
-  const typedTwice = checkParts(parseParts(ans([{ ...part, stale: "blocked on the export, at ten million", shown_by: "moved to April" }, { ...part, stale: "Blocked  on the export, at TEN million", shown_by: "moved to April" }])), farText, "The rota moved to April.");
+  const typedTwice = checkParts(parseParts(ans([{ ...part, stale: "blocked on the export, at ten million rows", shown_by: "moved to April" }, { ...part, stale: "Blocked  on the export, at TEN million rows", shown_by: "moved to April" }])), farText, "The rota moved to April.");
   assert(typedTwice.every((c) => c.stale_found && c.shown_found && c.statement === null && c.shown === "moved to April" && !c.repeated) && partsToRecord(typedTwice).length === 0,
     "…two namings whose statement was not read back are no repeat of each other, and neither is recorded");
   // A part held by the newer thought: its statement is read in the newer text, and recorded so.
@@ -2612,7 +2620,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // thought is given as unread (`foreign`, above: runs longer than the store keeps). Read whole or dropped for its
   // word, the same.
   const notBack = asidesOf(foreignAnswer("no"), foreign, farText, newer.content);
-  const notBackDropped = asidesOf(parseParts(ans([{ ...part, stale: "blocked on the export, at ten million", shown_by: "shipped on Monday", word: "fixes" }])), [], farText, newer.content);
+  const notBackDropped = asidesOf(parseParts(ans([{ ...part, stale: "blocked on the export, at ten million rows", shown_by: "shipped on Monday", word: "fixes" }])), [], farText, newer.content);
   const unreadJ = partsJudgement(pp, foreignAnswer("no"), foreign, farText, newer.content);
   assert(JSON.stringify(notBack) === '{"aside":[],"unread":["older"],"more":0}' && JSON.stringify(notBackDropped) === '{"aside":[],"unread":["older"],"more":0}'
       && JSON.stringify(unreadJ.asideUnread) === '["older"]' && unreadJ.aside === undefined,
@@ -2621,7 +2629,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // with the whole's return left without them every row passed, and a part named again beside a whole was removed).
   const wholeAside = parseParts(ans([A1typed, { ...A2, word: "fixes" }, { ...part, stale: "blocked on the export, at 106", in: "A", word: "fixes" }], "yes"));
   const wholeJ = partsJudgement(pp, wholeAside, checkParts(wholeAside, mdOlder, mdNewer), mdOlder, mdNewer);
-  const wholeUnreadAnswer = parseParts(ans([{ ...part, stale: "blocked on the export", shown_by: "shipped on Monday" }, { ...part, stale: "blocked on the export, at ten million", shown_by: "shipped on Monday", word: "fixes" }], "yes"));
+  const wholeUnreadAnswer = parseParts(ans([{ ...part, stale: "blocked on the export", shown_by: "shipped on Monday" }, { ...part, stale: "blocked on the export, at ten million rows", shown_by: "shipped on Monday", word: "fixes" }], "yes"));
   const wholeUnreadJ = partsJudgement(pp, wholeUnreadAnswer, checkParts(wholeUnreadAnswer, farText, newer.content), farText, newer.content);
   assert(wholeJ.verdict === "outdates" && JSON.stringify(wholeJ.aside) === JSON.stringify([{ holder: "older", statement: A2own }]) && wholeJ.asideUnread === undefined
       && wholeUnreadJ.verdict === "outdates" && JSON.stringify(wholeUnreadJ.asideUnread) === '["older"]',

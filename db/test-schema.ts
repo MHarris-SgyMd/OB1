@@ -26991,8 +26991,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     // stands. In a text that has not moved it is shown where its characters stand, its own spaces among them. Once
     // the text has moved it is asked for whole words as recorded, which a letter beside its space fails; then it is
     // read through the fold, its ends trimmed, and is still in its text, with no context, though the text holds its
-    // characters as they were. The pass writes no such run since SMD-4529 (a run starts and ends on a character the
-    // check reads); whether the store refuses a raw caller's is SMD-5350.
+    // characters as they were. The pass writes no such run since SMD-4529 (a run never starts or ends on white
+    // space); whether the store refuses a raw caller's is SMD-5350.
     const ENDS_O = await cap("[148] ends: plan the count stands at 40 now, and the rest", 136), ENDS_N = await cap("[148] ends: status the count is 52 by June", 137);
     const pEnds = await part(ENDS_O, ENDS_N, "older", " the count stands at 40 ", " the count is 52 ", "updates", "[148] reason ends");
     const endsUnmoved = await quotesOf(pEnds);

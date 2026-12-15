@@ -5257,9 +5257,12 @@ tier gives each pair's verdict, not the judge:
   changes for some quotes, and a part the search lost is recorded, so a
   judgement records otherwise and the key moves: on a brain that runs decide
   mode the upgrade starts a fresh pass over every thought. A part judged
-  again to the same run stands; one whose run changed is recorded anew, and
-  the earlier row is removed as no longer a judgement of its texts
-  (migration 154).
+  again to the same run stands. One whose run changed is recorded anew
+  beside the earlier row, which stays pending where its texts have not
+  moved: migration 154 removes an undecided part only where they have, and
+  leaves what a later decide version does with an earlier one's parts
+  undecided. On the canary every pending part, 85 of 85, read back to its
+  stored run, both quotes (2026-12-15).
 - **Version 6** (`@p4d6`, SMD-4446 PR 2a), whose writer version 7 keeps:
   version 5's tier call, floor and link step, and a writer that names the
   settled parts. The maintainer marked every proposal version 5 had made on
