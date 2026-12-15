@@ -276,7 +276,10 @@ export const usd = (n: number): string => `$${Number.isInteger(n) ? n : n.toFixe
 
 /** The limits in words, for --plan, `setup.ts verify` and the day gate's refusal. */
 export const limitsText = (l: Limits): string =>
-  `${usd(l.workerUsd)} a worker and ${usd(l.reviewUsd)} a review (a run's ceilings, ${usd(l.workerUsd + l.reviewUsd)}), ${l.runsPerDay} run(s) and ${usd(l.usdPerDay)} a day`;
+  `${usd(l.workerUsd)} a worker and ${usd(l.reviewUsd)} a review (a run's ceilings, ${usd(l.workerUsd + l.reviewUsd)}), ${l.runsPerDay} run(s) and ${usd(l.usdPerDay)} a day` +
+  // The rework rounds only where they differ from the default, so a config setting them alone says what it sets
+  // (SMD-5325 review pass 1), and the text everyone else reads stays as it was.
+  (l.reworkRounds === DEFAULT_LIMITS.reworkRounds ? "" : l.reworkRounds === 0 ? ", rework off" : `, ${l.reworkRounds} rework round(s) a PR`);
 
 /**
  * Each limit at or past LIMITS_HIGH, in words, for `setup.ts verify`, `live-run.ts --plan` and each tick to say: taken

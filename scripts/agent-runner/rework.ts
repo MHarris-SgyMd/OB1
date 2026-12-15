@@ -22,9 +22,12 @@ const lastWrite = (h: HistoryEntry): number => Math.max(time(h.createdAt), time(
  * A label's proof (select.ts `labelReasons`'s rule, for any label): the history is read whole and every time in it can
  * be read; then, of the entries written at or after the label's last add, every add of the label is the maintainer's
  * own, made directly, with no bot, and none changes the description or the title, whoever made it. `lastAdd` is when
- * the label was last added (ms), null when no add is in the history or a check before that one failed.
+ * the label was last added (ms), null when no add is in the history or a check before that one failed. A label the
+ * ticket doesn't carry has nothing to prove: its caller says it is missing, and no old add of it is read (where
+ * labelReasons reads on; review pass 1: a missing label's history only told the maintainer to add it again).
  */
 export function labelProof(t: Ticket, labelId: string, name: string, maintainerId: string): { reasons: string[]; lastAdd: number | null } {
+  if (!t.labelIds.includes(labelId)) return { reasons: [], lastAdd: null };
   if (!t.historyComplete) return { reasons: [`its history runs past what the dry run reads, so who added ${name}, and what changed after, can't be checked whole`], lastAdd: null };
   if (t.history.some((h) => !Number.isFinite(time(h.createdAt)) || !Number.isFinite(time(h.updatedAt)))) return { reasons: ["its history holds a time the dry run can't read"], lastAdd: null };
   const adds = t.history.filter((h) => h.addedLabelIds.includes(labelId));
@@ -125,8 +128,11 @@ export function reworkLabelReasons(t: Ticket, rules: ReworkRules, run: Published
   const handed = t.labelIds.includes(rules.handedBackLabelId);
   if (handed && ready) out.push("labelled both agent-ready and agent-handed-back, which no step of the runner's leaves");
   else if (handed) {
+    // With no published run, or several (`run` null), the run count is the reason (reworkReasons), not this (review pass 1).
     const handedAt = lastAddOf(t, rules.handedBackLabelId);
-    if (!run?.ciFailed) out.push("handed back to a person (agent-handed-back) for something other than a CI failure the runner recorded: the maintainer removes that label and adds agent-ready again");
+    if (run === null) {
+      // the run count speaks
+    } else if (!run.ciFailed) out.push("handed back to a person (agent-handed-back) for something other than a CI failure the runner recorded: the maintainer removes that label and adds agent-ready again");
     else if (handedAt === null || proof.lastAdd === null) out.push("when agent-handed-back was added can't be read, so it can't be placed before agent-rework");
     else if (handedAt >= proof.lastAdd) out.push("agent-handed-back was added after agent-rework, so agent-rework asks for nothing since: the maintainer adds agent-rework again");
   } else if (!ready) out.push("not labelled agent-ready, as its publish left it");
@@ -168,12 +174,17 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   }
   const asking = [...latest.values()].filter((r) => r.reviewState === "CHANGES_REQUESTED").map((r) => r.author);
   if (asking.length) reasons.push(`a review requests changes (${asking.join(", ")}): step 0 hands the PR over, so no round takes it`);
-  const mine = pr.items.filter((i) => same(i.author, login) && i.reviewState !== "PENDING");
-  if (mine.some((i) => i.at === null || !Number.isFinite(time(i.at)) || (i.editedAt !== null && !Number.isFinite(time(i.editedAt))))) return { items: [], reasons: [...reasons, "the maintainer's feedback holds a time the read can't place"] };
-  const edited = mine.filter((i) => i.editedAt !== null && time(i.editedAt) > labelAt);
+  // Not submitted yet (a pending review, or a line comment drafted in one: its `at` is its review's submission) is no
+  // feedback yet, and is left out before any time is read (review pass 1).
+  const mine = pr.items.filter((i) => same(i.author, login) && i.reviewState !== "PENDING" && i.at !== null);
+  if (mine.some((i) => !Number.isFinite(time(i.at as string)) || (i.editedAt !== null && !Number.isFinite(time(i.editedAt))))) return { items: [], reasons: [...reasons, "the maintainer's feedback holds a time the read can't place"] };
+  const inWindow = mine.filter((i) => time(i.at as string) > since && time(i.at as string) <= labelAt);
+  // An edit voids the label only where the label vouched: the window's feedback (review pass 1). A comment written
+  // after the add, or before the runner's last push, is no round's, so its edits void nothing.
+  const edited = inWindow.filter((i) => i.editedAt !== null && time(i.editedAt) > labelAt);
   if (edited.length) reasons.push(`the maintainer edited ${edited.length} piece(s) of feedback after agent-rework's last add, which voids it: the maintainer adds the label again to vouch for the new text`);
   // A review whose body is empty says its piece in its line comments, which are items of their own.
-  const items = mine.filter((i) => time(i.at as string) > since && time(i.at as string) <= labelAt && i.body.trim() !== "");
+  const items = inWindow.filter((i) => i.body.trim() !== "");
   if (!items.length) reasons.push("no feedback from the maintainer between the runner's last push and agent-rework's last add");
   if (items.length > FEEDBACK_BOUNDS.items) reasons.push(`${items.length} pieces of feedback, past the ${FEEDBACK_BOUNDS.items} a round takes`);
   const long = items.filter((i) => i.body.length > FEEDBACK_BOUNDS.itemChars).length;
@@ -201,6 +212,9 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   const reasons: string[] = [];
   if (!run.tokenKept) reasons.push(`its published run (${run.run}) no longer keeps its claim's token`);
   if (run.rounds >= rules.rounds) reasons.push(rules.rounds === 0 ? "rework is off (limits.reworkRounds is 0)" : `its PR has had ${run.rounds} round(s), the most limits.reworkRounds allows`);
+  if (rules.maintainerLogin === null) reasons.push("the config names no maintainerGithubLogin, so no feedback can be told the maintainer's");
+  // Held already: no read of GitHub (PR 2's is a GraphQL call on the read token's rate limit; review pass 1).
+  if (reasons.length) return { ...none, pr: run.pr, reasons };
   const pr = facts.feedback(run.pr);
   if ("unread" in pr) return { ...none, pr: run.pr, reasons: [...reasons, `its PR ${run.pr}'s feedback can't be read: ${pr.unread}`] };
   if (pr.number !== run.pr) reasons.push(`the read answered PR ${pr.number} for PR ${run.pr}`);

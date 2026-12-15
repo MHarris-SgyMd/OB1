@@ -176,6 +176,34 @@ export async function selfCheck(): Promise<number> {
     ok(fb.items.length === 1 && fb.items[0].author === LOGIN, "feedbackFor hands over the maintainer's items alone");
   });
 
+  await section("review pass 1", () => {
+    const pendingLine = pr([item(), item({ kind: "line", at: null, body: "draft", path: "a.ts", line: 1 })]);
+    const v = selectRework([ticket("SMD-1")], facts({ feedback: pendingLine }), RULES)[0];
+    ok(v.take && v.feedback?.comments === 1 && v.feedback.lines === 0, "a line comment drafted in a review not yet submitted (no time) is left out, not read as a time the read can't place");
+    const afterEdit = pr([item(), item({ at: "2026-12-14T12:10:00Z", editedAt: "2026-12-14T12:15:00Z", body: "picking this up later" })]);
+    ok(reasons(ticket("SMD-1"), facts({ feedback: afterEdit })).length === 0, "a comment written after the label and then edited voids nothing: no round reads it");
+    const oldEdit = pr([item(), item({ at: "2026-12-14T09:00:00Z", editedAt: "2026-12-14T12:30:00Z", body: "an earlier round's note" })]);
+    ok(reasons(ticket("SMD-1"), facts({ feedback: oldEdit })).length === 0, "nor does one from before the window, edited after the label");
+    let reads = 0;
+    const counted = (f: ReworkFacts): ReworkFacts => ({ ...f, feedback: (n) => { reads++; return f.feedback(n); } });
+    reasons(ticket("SMD-1"), counted(facts({ runs: [run({ rounds: 2 })] })));
+    reasons(ticket("SMD-1"), counted(facts({ runs: [run({ tokenKept: false })] })));
+    reasons(ticket("SMD-1"), counted(facts()), { ...RULES, rounds: 0 });
+    reasons(ticket("SMD-1"), counted(facts()), { ...RULES, maintainerLogin: null });
+    ok(reads === 0, "a ticket already held (the cap, no token, rework off, no login) makes no read of GitHub");
+    reasons(ticket("SMD-1"), counted(facts()));
+    ok(reads === 1, "and one not held makes one");
+    const unlabelled = reasons(ticket("SMD-1", { labelIds: ["L-ready"], history: [add("2026-12-10T09:00:00Z", ["L-ready"])] }));
+    ok(has(unlabelled, "not labelled agent-rework") && !has(unlabelled, "shows no one adding") && !has(unlabelled, "add it again"), "a ticket without agent-rework is told only that, never to add again a label it never had");
+    const removed = reasons(ticket("SMD-1", { labelIds: ["L-ready"], history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-12T09:00:00Z", ["L-rework"], OTHER)] }));
+    ok(has(removed, "not labelled agent-rework") && !has(removed, "was added by"), "nor is an old add of a label no longer on it read for its voids");
+    const pair = { labelIds: ["L-rework", "L-handed"], history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-13T09:00:00Z", ["L-handed"]), add("2026-12-14T12:00:00Z", ["L-rework"])] };
+    const two = reasons(ticket("SMD-1", pair), facts({ runs: [run({ ciFailed: true }), run({ run: "r2", ciFailed: true })] }));
+    ok(has(two, "2 published runs") && !has(two, "other than a CI failure") && !has(two, "not labelled agent-ready"), "with two published runs, the CI pair is told the run count, not to relabel");
+    const noRun = reasons(ticket("SMD-1", pair), facts({ runs: [] }));
+    ok(has(noRun, "no published run") && !has(noRun, "agent-handed-back") && !has(noRun, "not labelled agent-ready"), "and with none, the same");
+  });
+
   await section("the order", () => {
     const one = facts({ more: { claims: () => ({ claims: [], truncated: false }), branches: [], openPrs: [] } });
     const both: ReworkFacts = { ...one, published: (id) => [run({ branch: `agent/${id.toLowerCase()}-x` })], feedback: () => pr([item()]) };

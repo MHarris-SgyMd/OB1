@@ -469,6 +469,7 @@ export async function selfCheck(): Promise<number> {
       named({ reworkRounds: -1 }, "limits.reworkRounds", "reworkRounds below 0");
       named({ reworkRounds: 1.5 }, "limits.reworkRounds", "reworkRounds not whole");
       named({ reworkRounds: "2" }, "limits.reworkRounds", "reworkRounds as text");
+      ok(limitsText(off as Limits).endsWith(", rework off") && limitsText(got({ reworkRounds: 3 }) as Limits).endsWith(", 3 rework round(s) a PR") && limitsText({ ...DEFAULT_LIMITS }) === "$10 a worker and $3 a review (a run's ceilings, $13), 3 run(s) and $40 a day", "the limits' words say rework rounds set apart from the default, and leave the default's words as they were (SMD-5325 review pass 1)");
       const many = got({ reworkRounds: 20 });
       ok(many !== null && limitsWarnings(many).some((w) => w === "limits.reworkRounds is 20, ten times its default (2) or more: it is used as given, so check it isn't a slip"), "reworkRounds at 20 is warned of, said as a count, not dollars");
       for (const [key, slip] of [["usdPerDay", 400], ["workerUsd", 100], ["reviewUsd", 30], ["runsPerDay", 30]] as const) {
