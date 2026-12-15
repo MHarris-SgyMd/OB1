@@ -22,7 +22,7 @@
 
 import { SQL } from "bun";
 import { childPort, createAssert, guarded, resetSchema } from "../db/test-support.ts";
-import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { mcpClient, mcpUnderTest, replyOf, servedByMcpServer } from "./test-support.ts";
 import { authenticate, CLIENT_SCOPES, hashKey } from "./auth.ts";
 import { z } from "zod";
 import { META_SCALAR_KEYS, ok } from "./core/refusal.ts";
@@ -121,17 +121,12 @@ const MCP = `http://127.0.0.1:${mcpServer.port}`;
 const API = `http://127.0.0.1:${apiServer.port}`;
 
 type Reply = { text: string; sc: Record<string, unknown>; isError: boolean };
-let rpcId = 1;
+const client = mcpClient(MCP, KEYS.writer);
 async function mcp(name: string, args: Record<string, unknown>, key: string = KEYS.writer): Promise<Reply> {
-  const r = await fetch(MCP, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": key },
-    body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/call", params: { name, arguments: args } }),
-  });
-  const t = await r.text();
-  const body = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
+  const body = await client.rpc("tools/call", { name, arguments: args }, { key });
   if (body.error) throw new Error(`JSON-RPC error on ${name}: ${JSON.stringify(body.error)}`);
-  return { text: (body.result.content ?? []).map((c: { text?: string }) => c.text ?? "").join("\n"), sc: body.result.structuredContent ?? {}, isError: body.result.isError === true };
+  const reply = replyOf(body);
+  return { ...reply, sc: reply.sc ?? {} };
 }
 type Answer = { status: number; body: Record<string, unknown>; headers: Headers };
 async function rest(method: string, path: string, body?: unknown, key: string = KEYS.writer, carrier?: string): Promise<Answer> {
@@ -2667,6 +2662,8 @@ console.log("\n[16b] Work threads, review pass 1 (SMD-3306 PR 7a-2a): a thread w
 
   // Every link arm. SMD-9800's own row: child_of 9801, blocks 9802, blocked_by 9803, relates_to 9804, a link to itself,
   // relates_to 9809 written then closed, and another system's link. Other rows: 9805 child_of, 9806 blocks, 9807 blocked_by, 9808 relates_to 9800.
+  // SMD-5218 (169): its own row's parent_of 9811 (a child with no row) and parent_of 9805 (whose row says child_of too:
+  // one link), and 9812's row parent_of 9800.
   const ticketRow = async (key: string) => {
     const id = await capture(`Ticket ${key}: a board row for the links case`);
     await sql`UPDATE thoughts SET metadata = metadata || jsonb_build_object('source', 'linear', 'linear_updated_at', '2026-01-01T00:00:00.000Z', 'issue', ${key}::text, 'status', 'Todo', 'status_type', 'unstarted') WHERE id = ${id}::uuid`;
@@ -2675,24 +2672,25 @@ console.log("\n[16b] Work threads, review pass 1 (SMD-3306 PR 7a-2a): a thread w
   const links = (id: string, system: string, ls: { relation: string; target: string }[]) => sql`SELECT record_source_links(${id}::uuid, ${system}::text, ${JSON.stringify(ls)}::text::jsonb)`;
   const hub = await ticketRow("SMD-9800");
   await subject(hub, "ticket:SMD-9800", "metadata");
-  const hubLinks = [{ relation: "child_of", target: "SMD-9801" }, { relation: "blocks", target: "SMD-9802" }, { relation: "blocked_by", target: "SMD-9803" }, { relation: "relates_to", target: "SMD-9804" }];
+  const hubLinks = [{ relation: "child_of", target: "SMD-9801" }, { relation: "blocks", target: "SMD-9802" }, { relation: "blocked_by", target: "SMD-9803" }, { relation: "relates_to", target: "SMD-9804" }, { relation: "parent_of", target: "SMD-9811" }, { relation: "parent_of", target: "SMD-9805" }];
   await links(hub, "linear", [...hubLinks, { relation: "relates_to", target: "SMD-9809" }]);
   await links(hub, "linear", hubLinks);
   await links(hub, "jira", [{ relation: "relates_to", target: "SMD-9810" }]);
   // The self link: 053 refuses a link naming the thought's own id, not its ticket; written raw, as a write key could.
   await sql`INSERT INTO thought_facets (thought_id, kind, payload) VALUES (${hub}::uuid, 'link', jsonb_build_object('system', 'linear', 'relation', 'relates_to', 'target', 'SMD-9800'))`;
-  for (const [key, relation] of [["SMD-9805", "child_of"], ["SMD-9806", "blocks"], ["SMD-9807", "blocked_by"], ["SMD-9808", "relates_to"]] as const) await links(await ticketRow(key), "linear", [{ relation, target: "SMD-9800" }]);
+  for (const [key, relation] of [["SMD-9805", "child_of"], ["SMD-9806", "blocks"], ["SMD-9807", "blocked_by"], ["SMD-9808", "relates_to"], ["SMD-9812", "parent_of"]] as const) await links(await ticketRow(key), "linear", [{ relation, target: "SMD-9800" }]);
   // SMD-9801's thread: one standing member, one whose subject closed.
   const p1 = await ticketRow("SMD-9801"); await subject(p1, "ticket:SMD-9801", "metadata");
   const p2 = await capture("A note on SMD-9801 that moved to another subject"); await subject(p2, "ticket:SMD-9801", "model"); await subject(p2, null, "model");
   const hubT = threadsOf((await rest("GET", "/v1/thread?key=SMD-9800")).body)[0];
   assert(same(hubT?.linked, [
-    { key: "ticket:SMD-9801", relation: "parent", total: 1 }, { key: "ticket:SMD-9805", relation: "child", total: 0 },
+    { key: "ticket:SMD-9801", relation: "parent", total: 1 }, { key: "ticket:SMD-9812", relation: "parent", total: 0 },
+    { key: "ticket:SMD-9805", relation: "child", total: 0 }, { key: "ticket:SMD-9811", relation: "child", total: 0 },
     { key: "ticket:SMD-9803", relation: "blocks", total: 0 }, { key: "ticket:SMD-9806", relation: "blocks", total: 0 },
     { key: "ticket:SMD-9802", relation: "blocked_by", total: 0 }, { key: "ticket:SMD-9807", relation: "blocked_by", total: 0 },
     { key: "ticket:SMD-9804", relation: "relates_to", total: 0 }, { key: "ticket:SMD-9808", relation: "relates_to", total: 0 },
   ]) && hubT.linkedMore === false,
-    `every arm, each as it stands to this ticket — the parent's thread counting its standing subject alone — and no self link, closed link or other system's (${JSON.stringify(hubT?.linked.map((l) => `${l.relation}:${l.key}:${l.total}`))})`);
+    `every arm, each as it stands to this ticket — the parent's thread counting its standing subject alone; parent_of a child on its own row and a parent on another's, and a child both rows name listed once (SMD-5218) — and no self link, closed link or other system's (${JSON.stringify(hubT?.linked.map((l) => `${l.relation}:${l.key}:${l.total}`))})`);
   // The cap: 53 relates_to links, 50 shown.
   const wide = await ticketRow("SMD-9850");
   await subject(wide, "ticket:SMD-9850", "metadata");
@@ -3935,12 +3933,7 @@ console.log("\n[21] Deliverables through both doors (SMD-1715 PR 2, migration 13
     `a read key reads the history over both doors: three events in order, the finding named apart from any outcome (${hist.status} ${events.map((e) => e.status).join(",")})`);
 
   // The ticket's Verify: a read key sees neither writer, and is refused them; a capture key may call neither.
-  const listed = async (key: string) => {
-    const r = await fetch(MCP, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": key }, body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "tools/list", params: {} }) });
-    const t = await r.text();
-    const b = JSON.parse(t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6));
-    return ((b.result?.tools ?? []) as { name: string }[]).map((x) => x.name);
-  };
+  const listed = async (key: string) => ((await client.rpc("tools/list", {}, { key })).result?.tools ?? []).map((x) => x.name);
   const readerTools = await listed(KEYS.reader), writerTools = await listed(KEYS.writer);
   const [readerCap, readerVer, hookCap] = [await rest("POST", "/v1/deliverables", { content: "[21] a reader's output", spec, checkpoint: "r" }, KEYS.reader),
     await rest("POST", `/v1/deliverables/${id}/verifications`, { status: "verified", method: "m", finding: "f" }, KEYS.reader),
