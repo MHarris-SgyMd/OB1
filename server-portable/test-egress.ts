@@ -27,8 +27,8 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, quietPort, replyOf, servedByMcpServer } from "./test-support.ts";
+import { childPort, createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { bootBrain, mcpClient, quietPort, replyOf, stubAnswer } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 import {
   DEFAULT_EGRESS_MODE, decideCalls, describeEgress, flagOn, localKnob, mayLeaveBox, parseEgressTerms, refusesEverything, resolveEgressPolicy, termMatches,
@@ -52,21 +52,15 @@ type Seen = { path: string; model: string; input?: string };
 const seen: Seen[] = [];
 // A named handler, so [9] can stop the stub and bring it back on its port.
 const stubOpts = {
-  async fetch(req: Request) {
-    const url = new URL(req.url);
+  fetch: stubAnswer({
+    dim: DIM,
+    metadata: { topics: ["stubbed"], type: "idea", people: [], verdict: "unrelated", supersedes: "unknown", confidence: 0.9, reason: "", entities: [], relations: [] },
     // A server's re-probe (SMD-2890) asks GET /models: an answer, not counted among the calls.
-    if (req.method === "GET") return Response.json({ object: "list", data: [] });
-    const body = (await req.json()) as { model: string; input?: string };
-    seen.push({ path: url.pathname, model: body.model, input: body.input });
-    if (url.pathname.endsWith("/embeddings")) {
-      const v = new Array(DIM).fill(0);
-      v[String(body.input ?? "").length % DIM] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
-    }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["stubbed"], type: "idea", people: [], verdict: "unrelated", supersedes: "unknown", confidence: 0.9, reason: "", entities: [], relations: [] }) } }],
-    });
-  },
+    answer: ({ path, body, request }) => {
+      if (request.method !== "GET") seen.push({ path, model: body.model, input: body.input });
+      return undefined;
+    },
+  }),
 };
 let stub = Bun.serve({ port: 0, ...stubOpts, hostname: "127.0.0.1" });
 const STUB = `http://127.0.0.1:${stub.port}/v1`;
@@ -310,16 +304,8 @@ console.log("\n[5] The diallers refuse BEFORE the request: the stub sees nothing
 }
 
 // ── The server, under the default, with the stub NOT declared local ─────────
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
 const GATED_KEY = "g".repeat(64);
 const OPEN_KEY = "o".repeat(64);
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = STUB;
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_METADATA_MODEL = META_MODEL;
-process.env.MCP_ACCESS_KEYS = `gated:write:${hashKey(GATED_KEY)},open:write:${hashKey(OPEN_KEY)}`;
 // The frozen policy (deny mode) names three allow terms, each for a reason:
 // actor:open lets the open key's capture leave; type:idea — a type only a row
 // already tagged can carry — reaches an EDIT of such a row and never a first
@@ -329,14 +315,16 @@ process.env.MCP_ACCESS_KEYS = `gated:write:${hashKey(GATED_KEY)},open:write:${ha
 // omits the claim and the term matches nothing. The policy is set HERE, at
 // module load: env() snapshots process.env once at the first request (initEnv's
 // `if (ENV) return`), so a write after that first request is dead.
-process.env.OB1_EGRESS_ALLOW = "actor:open,type:idea,source:claude-code";
-for (const k of ["OB1_LLM_LOCAL", "OB1_CHAT_LOCAL", "OB1_EGRESS_POLICY", "OB1_EGRESS_DENY", "OPENROUTER_API_KEY", "OB1_LLM_API_KEY", "OB1_CHAT_BASE_URL", "OB1_CHAT_API_KEY", "MCP_ACCESS_KEY", "SUPABASE_SERVICE_ROLE_KEY", "OB1_EMBEDDING_DIMENSIONS", "OB1_CHUNK_CONTEXT"]) delete process.env[k];
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-const client = mcpClient(BASE, "");
+const { server, client: clientOf } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: EMB_MODEL, provider: STUB,
+  env: {
+    OB1_METADATA_MODEL: META_MODEL,
+    MCP_ACCESS_KEYS: `gated:write:${hashKey(GATED_KEY)},open:write:${hashKey(OPEN_KEY)}`,
+    OB1_EGRESS_ALLOW: "actor:open,type:idea,source:claude-code",
+    ...Object.fromEntries(["OB1_LLM_LOCAL", "OB1_CHAT_LOCAL", "OB1_EGRESS_POLICY", "OB1_EGRESS_DENY", "OB1_LLM_API_KEY", "OB1_CHAT_BASE_URL", "OB1_CHAT_API_KEY", "MCP_ACCESS_KEY", "OB1_EMBEDDING_DIMENSIONS", "OB1_CHUNK_CONTEXT"].map((k) => [k, undefined])),
+  },
+});
+const client = clientOf("");
 const call = (key: string, name: string, args: Record<string, unknown> = {}) => client.result(name, args, { key });
 const sql = new SQL({ url: URL_, max: 1 });
 
