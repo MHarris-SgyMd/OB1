@@ -253,13 +253,14 @@
  *
  * ── Where the code is (SMD-4313) ────────────────────────────────────────────
  * db/consolidate-review.ts holds the review (--list, --parts, --accept,
- * --reject, --stale), --status and --dry-run, the counts, queue and re-pooling
- * the run shares with them, and the selections a listing pages by. They are
- * top-level functions; each one that reads the run takes its ReviewContext,
- * which consolidateWith builds once the pass key, the decide tier and the
- * listing's options are read. This file keeps the options and their rules,
- * the start, the run (with the state it changes as it polls: whether
- * relations and distinct are stored, and leavesParts' memo) and the CLI.
+ * --reject, --stale), --status and --dry-run, the reads the run shares with
+ * them (the counts, the queue, the re-pooling) and the selections a listing
+ * pages by. Each is a top-level function. One that reads the run takes its
+ * ReviewContext, which consolidateWith builds once the pass key, the decide
+ * tier and the listing's options are read. This file keeps the options and
+ * their rules, the start, the run and the CLI. The run keeps the state it
+ * changes as it polls: whether relations and distinct are stored, and
+ * leavesParts' memo.
  */
 
 import type { SQL } from "bun";
@@ -282,6 +283,7 @@ import { commandLine, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
 import { cliSelection, counts, has084, linkedTickets, NO_102, partsFlags, partsSelection, partsStore, printCounts, printQueue, printStatus, relationsOff, repoolForParts, repoolStale, review, selectionFlags, ticketCallsSaved, type Counts, type ReviewContext } from "./consolidate-review.ts";
+// test-live.ts imports these two from consolidate.ts, where they were before SMD-4313.
 export { capNote, pendingByPassLine } from "./consolidate-review.ts";
 
 /**
@@ -930,24 +932,25 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    * (review pass 5: the thought in hand left the pair, and the pool step took the thought up again for the pair's
    * stale proposal at every run): the candidates and the stale settle (processRow), the stale proposals' re-pool
    * with its dry run and tickets line (staleRepoolSql), and where --status and --list stale place such a proposal
-   * (readStaleStandings, db/consolidate-review.ts).
+   * (readStaleStandings). The last two are in db/consolidate-review.ts.
    */
   const leavesParts = async (): Promise<boolean> => !cfg.decider && (await judgeReadsParts());
 
   /**
    * What the review and status half (db/consolidate-review.ts) reads of this
    * run, built once the pass key, the decide tier and the listing's options
-   * are read. The verbs below act through it, and the run passes it to count
-   * each pass and print its "before" line, to pool the stale proposals and
-   * the parts again, to ask whether it reads the parts and whether this role
-   * may store relations, to test and count 079's pairs for a thought in hand,
-   * and to print the counts and the queue in its summary.
+   * are read. The review, --status and --dry-run below act through it. The
+   * run passes it on each call it makes into the module: to count each pass
+   * and print its "before" line, to pool the stale proposals and the parts
+   * again, to ask whether it reads the parts and whether this role may store
+   * relations, to test and count 079's pairs for a thought in hand, and to
+   * print the counts and the queue in its summary.
    */
   const ctx: ReviewContext = { sql, job: JOB, out, err, cfg, jev, key: KEY, after: AFTER, partsAfter: PARTS_AFTER, k: K, minSim: MIN_SIM, minConfidence: MIN_CONFIDENCE, leavesParts };
 
   // ── Review: --list, --parts, --accept, --reject, --stale ────────────────────
 
-  // The review (db/consolidate-review.ts): a decision, the listings and the stale entities, in the order it was always made.
+  // The review (db/consolidate-review.ts): a decision first, then the listings, then the stale entities.
   if (REVIEW_ONLY) {
     return review(ctx, { list: LIST, parts: PARTS, accept: ACCEPT, reject: REJECT, direction: DIRECTION, force: FORCE, note: NOTE, staleDays: STALE_DAYS, passActor, actorName, stoppedEarly });
   }

@@ -85,7 +85,7 @@ async function hasThreads(sql: SQL): Promise<true | string | null> {
   return r.ok ? true : r.unresolved;
 }
 
-/** What a re-link writes that this role lacks, and the groups that grant it (consolidate-review.ts's relationsOff words for its door's). */
+/** What a re-link writes that this role lacks, and the groups that grant it, in the words consolidate-review.ts's relationsOff uses for its door. */
 async function relinkLacks(sql: SQL): Promise<string | null> {
   const [g] = (await sql`
     SELECT current_user AS role, has_any_column_privilege('thought_facets', 'INSERT') AS fi, has_any_column_privilege('thought_facets', 'UPDATE') AS fu,
