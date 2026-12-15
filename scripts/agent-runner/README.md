@@ -48,12 +48,20 @@ It reads:
 
   Until stable runs v2.0.0 with its proxy's `/api` route, every ticket's claims can't be read, and the dry run takes nothing. The route comes from `compose.api-public.yaml` (deploy/README.md, "The REST core and its opt-in `/api`"); stable's server must also set `OB1_TIER=stable`.
 
-No request it makes follows a redirect, logs its headers or relaxes TLS. A redirect would carry the key to wherever it points. Each request has a time limit: 20 seconds for GitHub and the brain, 30 for Linear. It exits 0 once it has printed, 1 when a read fails, and 2 for a refused option, start, environment, runner directory, config, key or access list.
+No request it makes follows a redirect, logs its headers or relaxes TLS. A redirect would carry the key to wherever it points. Each request has a time limit: 20 seconds for GitHub and the brain, 30 for Linear. It exits 0 once it has printed, 1 when a read fails, and 2 for a refused option, start, environment, runner directory, config, key or access list. A rework read that fails is one note in the output: the `agent-ready` verdicts still print, and the exit stays 0.
 
-The rework rule (SMD-5325, `rework.ts`; `docs/agent-runner.md`, "Responding to review") is offline so far: which published ticket labelled `agent-rework` a round would take, and the feedback it would be handed. PR 2 gives it the reads and the dry run's lines; no tick takes a rework verdict until SMD-5327.
+**Rework** (SMD-5325; `docs/agent-runner.md`, "Responding to review"). Ahead of the `agent-ready` verdicts, the dry run prints a rework section. It names each published ticket labelled `agent-rework` as `take` or `skip`, with its reasons, its PR, and the feedback a round would be handed, counted and never quoted. When one would be taken, it says that it comes ahead of the `agent-ready` ticket. Rounds are not built yet (SMD-5327), so no tick takes a rework ticket, and the tick reads none of this. `--json` gives it as `rework`. The rule is `rework.ts`; the reads are `rework-reads.ts`:
+
+* **Linear:** the `agent-rework` label's id, by name: the team's own label or a workspace label, never a parent team's (SMD has none). Until the maintainer makes the label, or while there are two, one note says so and no rework ticket is read. Then the open tickets carrying it, in the initiative's projects, read with the board's own query: one in Todo or Backlog shows as `skip`, for not being In Progress.
+* **The runner's records** (`~/.local/share/open-brain/agent-runner/runs/`): each run that reconcile reads as published (a PR, no outcome), with its claim's token looked for in `claims/`. A record that can't be read holds its own ticket when it names one, and every rework ticket when it doesn't.
+* **GitHub, with the read token:**
+  * whether a published run's PR is open, only for a neighbour whose live claim is the runner's own: the one place the rule reads it;
+  * for a ticket that passes its claim, branch and worktree checks, its PR's comments, reviews and line comments, from the GraphQL API, less the comments and reviews the maintainer hid (a hidden review's line comments with it; its verdict still counts, as step 0's read counts it) and the line comments in resolved threads. Only GraphQL gives a review's edit time (`lastEditedAt`), and GraphQL needs a token. So rework needs `github.token`: without it, a rework ticket is skipped, saying so.
+* **The claims, branch PR lookups and neighbours** of rework tickets, as for the `agent-ready` ones. Branches and worktrees come from the selection's own read. Claims, branch PR lookups and, when the selection had no candidates, the open PRs are read only for a ticket that passes the checks before any read (its labels, its board state, its one published run and that run's record, the round cap, a `maintainerGithubLogin` set).
+* **No git of its own.** Any worktree in the main checkout on a published run's branch holds its ticket, whatever commit it is at and whatever it holds, and the reason names it: remove a checkout made to read the PR before asking for a round.
 
 ```bash
-bun scripts/agent-runner/rework-check.ts --self-check                                    # offline, on fixtures; CI runs it
+bun scripts/agent-runner/rework-check.ts --self-check                                    # the rule, offline, on fixtures; CI runs it
 ```
 
 ## The runner's files
@@ -72,7 +80,7 @@ The parentheses keep `umask 077` to those commands alone. Or use `setup.ts` ("Pr
 * **The keys** are at fixed paths, so no config can send a read elsewhere:
   * `linear.key`, the runner's own Linear key: required;
   * `brain.key`, its agent-kind brain key, 64 hex characters. A read-scope key is enough for the dry run; cut 2's claims need write;
-  * `github.token`, a GitHub token: optional.
+  * `github.token`, a GitHub token: optional, though the dry run's rework lines need it (SMD-5325).
 
   Each must be a regular file of yours, with one link and readable by you alone (`chmod 600`), and hold a key of the right shape. The dry run refuses a link, a pipe, an open mode or a wrong shape, without printing the value. It reads these files alone, never the maintainer's own keys, and reads all of them before it sends anything.
 * **`config.json`** must be a regular file of yours, not a link, and writable by you alone. For example:
