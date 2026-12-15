@@ -20612,7 +20612,7 @@ if (want("16")) {
           // check and is not read back, so it makes no row.
           answer = { parts: called("reredos") === 1
             ? [partOf("reredos gilding needs 10**6", "gilding was finished in May", "resolves", "the gilding was finished"), { in: "B", stale: "reredos frame is unpainted", shown_by: "reredos frame was painted in April", word: "revises", reason: "the frame was painted" }]
-            : [partOf("reredos gilding needs 106", "gilding was finished in May", "resolves", "the gilding was finished")], a_falls: "no", b_falls: "no" };
+            : [partOf("reredos gilding needs 106 leaves of beaten gold", "gilding was finished in May", "resolves", "the gilding was finished")], a_falls: "no", b_falls: "no" };
         } else if (/dorter/.test(both)) {
           // Two parts at every judgement.
           called("dorter");
@@ -20804,7 +20804,7 @@ if (want("16")) {
       type PartNoteRow = { holder?: string; word?: string; stale?: string; stale_found?: boolean; shown_by?: string; shown_found?: boolean; own?: { statement?: boolean; shown_by?: boolean } };
       type DecideRecipe = { model?: string; decider?: string; decide_version?: number; prompt_hash?: string; judged?: { verdict?: string; confidence_source?: string; evidence_found?: boolean; decide?: { top?: string; decider?: { name?: string }; writer?: { model?: string; current?: string; stale_found?: boolean; falls?: string; parts?: PartNoteRow[]; part?: PartNoteRow; named?: number; index?: number; dropped?: number }; link?: { model?: string; asked?: string; link?: string; capped?: boolean } } } };
       const rec = dprops[0]?.recipe as DecideRecipe | null | undefined;
-      assert(rec?.model === WRITER && rec.decider === DECIDER && rec.decide_version === DECIDE_VERSION && DECIDE_VERSION === 6 && rec.prompt_hash === promptHash(DECIDE_PROMPT)
+      assert(rec?.model === WRITER && rec.decider === DECIDER && rec.decide_version === DECIDE_VERSION && DECIDE_VERSION === 7 && rec.prompt_hash === promptHash(DECIDE_PROMPT)
           && rec.judged?.verdict === "outdates" && rec.judged.confidence_source === "token" && rec.judged.evidence_found === true
           && rec.judged.decide?.top === "outdates" && rec.judged.decide.decider?.name === DECIDER && rec.judged.decide.writer?.model === WRITER && rec.judged.decide.writer.current === "newer" && rec.judged.decide.writer.stale_found === true
           && rec.judged.decide.writer.falls === "older" && rec.judged.decide.writer.parts?.length === 1 && rec.judged.decide.writer.parts[0].stale === "runs 30 days" && rec.judged.decide.writer.parts[0].shown_found === true
@@ -20823,7 +20823,7 @@ if (want("16")) {
       const [{ n: partsInAll }] = (await sql`SELECT count(*)::int AS n FROM settled_parts`) as { n: number }[];
       assert(tenParts.length === 1 && partsInAll === 1 && tenParts[0].holder === "older" && tenParts[0].statement === "runs 30 days" && tenParts[0].shown_by === "now runs 90 days" && tenParts[0].word === "updates" && tenParts[0].word_group === "done_or_settled"
           && tenParts[0].reason === "the tenancy was extended" && tenParts[0].status === "pending" && tenParts[0].judge_key === DKEY && tenParts[0].ofp === tenParts[0].ofp_now && tenParts[0].nfp === tenParts[0].nfp_now
-          && tenParts[0].recipe?.decide_version === 6 && tenParts[0].recipe.prompt_hash === promptHash(DECIDE_PROMPT) && tenParts[0].recipe.judged?.verdict === "outdates" && tenParts[0].recipe.judged.decide?.writer?.part?.stale === "runs 30 days"
+          && tenParts[0].recipe?.decide_version === 7 && tenParts[0].recipe.prompt_hash === promptHash(DECIDE_PROMPT) && tenParts[0].recipe.judged?.verdict === "outdates" && tenParts[0].recipe.judged.decide?.writer?.part?.stale === "runs 30 days"
           && tenParts[0].recipe.judged.decide.writer.named === 1 && tenParts[0].recipe.judged.decide.writer.index === 0 && tenParts[0].recipe.judged.decide.writer.parts === undefined && tenParts[0].recipe.judged.decide.writer.current === undefined
           && tenParts[0].agent === passAgent && tenParts[0].lineage_agent === passAgent,
         `the whole's part is recorded beside the proposal, pending under decide mode's key at the fingerprints the writer was sent, the pass's agent on it and on its lineage row, and no other pair holds one; its lineage row's recipe holds the writer's answer cut to that part (${JSON.stringify(tenParts.map(({ recipe: _, ...r }) => r))}; ${partsInAll} part(s) in all; ${JSON.stringify(tenParts[0]?.recipe?.judged?.decide?.writer ?? null).slice(0, 300)})`);
@@ -20944,7 +20944,11 @@ if (want("16")) {
         //   ferry:  thirteen parts, none with a statement the thought holds: twelve are read, the thirteenth is past the
         //           cap. gazebo: an answer that is no JSON. harbor: a thought said to fall whole, and no part named to
         //           show it.
-        const auditOld = await seed("[16d] The **audit export** is “broken” on Safari — see the board. **Ex**port logs are kept for a week.", 61, 3, ["audit"]);
+        // Its second sentence passes the quote check and is read back in no run: two links' targets of 985 characters
+        // inside it make its run longer than the 2,000 the store keeps (SMD-4529: the sentence was `**Ex**port …`, bold
+        // splitting its first word, which the search lost and the one fold reads back).
+        const LONG_TARGET = (c: string) => `https://e.test/${c.repeat(970)}`;
+        const auditOld = await seed(`[16d] The **audit export** is “broken” on Safari — see the board. Export [logs](${LONG_TARGET("a")}) are kept [for](${LONG_TARGET("b")}) a week.`, 61, 3, ["audit"]);
         const auditNew = await seed("[16d] The audit export was fixed for Safari in release 9. Logs are now kept for a month.", 61, 0, ["audit"]);
         parts6.rotaOld = await seed("[16d] The rota starts in March and runs for six weeks.", 62, 3, ["rota"]);
         const rotaNew = await seed("[16d] The rota moved to April and now runs for eight weeks.", 62, 0, ["rota"]);
@@ -21028,7 +21032,7 @@ if (want("16")) {
           const auditUnread = auditLine?.parts?.[4];
           assert(auditUnread?.stale === "Export logs are kept for a week" && auditUnread.stale_found === true && auditUnread.shown_found === true && auditUnread.own?.statement === false && auditUnread.own.shown_by === true
               && (auditUnread.result ?? null) === null && !auditParts.some((r) => /export logs/i.test(r.statement)),
-            `…and a statement that passes the quote check and that no run of the thought reads back as (bold marks split its first word) is not recorded, in the thought's characters or any other form: the dump's part says its span was not read back (${JSON.stringify(auditUnread ?? null)})`);
+            `…and a statement that passes the quote check and that no run of the thought reads back as (its run longer than the store keeps) is not recorded, in the thought's characters or any other form: the dump's part says its span was not read back (${JSON.stringify(auditUnread ?? null)})`);
           assert(linesOf(auditNew).length === 1 && auditLine?.verdict === "related" && auditLine.proposal === null && auditLine.falls === "none" && auditLine.dropped === 1 && auditLine.over === 0 && auditLine.parts?.length === 5
               && results(auditLine) === "recorded,none,none,recorded,none" && auditLine.parts[0].id === auditOwn?.id && auditLine.parts[1].repeated === true && auditLine.parts[2].stale_found === false
               && auditLine.unread?.length === 1 && auditLine.unread[0] === '{"in":"A","stale":"x"}',
@@ -22320,8 +22324,10 @@ if (want("16")) {
           //            under it, and the second part, never written again. The summary counts those two, and
           //            none of the three rows the attempts replaced. (It said "4 left" beside the two.)
           //   reredos: the statement named again in an item read whole whose quote passes the check and cannot be
-          //            read back in the thought's own characters: it ends on `10**6`, typed as 106, and finds no
-          //            word of the thought's to end on (one that went on to "leaves" would be read back). The pass
+          //            read back in the thought's own characters: it runs on over two links, to the word after them,
+          //            whose targets make its run longer than the 2,000 characters the store keeps (SMD-4529: it
+          //            ended on `10**6` typed as 106, which the search lost and the one fold reads back as the part's
+          //            own statement). The pass
           //            cannot say which statement of the thought it names, so the part is kept. (As typed it was
           //            another statement, and the part was removed.) The pair holds a part of the NEWER thought
           //            too, which no item names: the quote is of the older thought, keeps that thought's parts
@@ -22347,7 +22353,7 @@ if (want("16")) {
           const fraterOld = await seed("[16d] The frater table is split and the frater bench is cracked.", 207, 3, ["frater"]);
           const FRATER_TEXT = "[16d] The frater table was glued in May and the frater bench was braced.";
           const fraterNew = await seed(FRATER_TEXT, 207, 0, ["frater"]);
-          const reredosOld = await seed("[16d] The reredos gilding needs 10**6 leaves. The reredos frame was painted in April.", 208, 3, ["reredos"]);
+          const reredosOld = await seed(`[16d] The reredos gilding needs 10**6 leaves [of](https://e.test/${"a".repeat(970)}) [beaten](https://e.test/${"b".repeat(970)}) gold. The reredos frame was painted in April.`, 208, 3, ["reredos"]);
           const reredosNew = await seed("[16d] The reredos gilding was finished in May. The reredos frame is unpainted.", 208, 0, ["reredos"]);
           const lavaboOld = await seed("[16d] The lavabo tap drips.", 214, 3, ["lavabo"]);
           const lavaboNew = await seed("[16d] The lavabo tap was reseated in May.", 214, 0, ["lavabo"]);
@@ -22690,7 +22696,7 @@ if (want("16")) {
           // a space or a semicolon printed a command that ran something else); a key whose names hold a second plus
           // sign said to be one that could be parted another way; a name over a line break read; and a key of another
           // decide version given no command, since no run of this release judges under it.
-          const drains4 = [drainer(DKEY), drainer(consolidateKey(WRITER)), drainer("consolidate:a+b+c@p4d6"), drainer(decideKey("h2o", "my model; id")), drainer(decideKey("h2o", "two\nlines")), drainer(`consolidate:h2o+w@p4d${DECIDE_VERSION - 1}`), drainer(decideKey("h 2o", "w"))];
+          const drains4 = [drainer(DKEY), drainer(consolidateKey(WRITER)), drainer(`consolidate:a+b+c@p4d${DECIDE_VERSION}`), drainer(decideKey("h2o", "my model; id")), drainer(decideKey("h2o", "two\nlines")), drainer(`consolidate:h2o+w@p4d${DECIDE_VERSION - 1}`), drainer(decideKey("h 2o", "w"))];
           assert(drains4[0] === `OB1_CONSOLIDATE_DECIDER=${DECIDER} OB1_JUDGE_MODEL=${WRITER} bun db/consolidate.ts --url <url>` && drains4[1] === "bun db/consolidate.ts --url <url>"
               && drains4[2] === "OB1_CONSOLIDATE_DECIDER=a+b OB1_JUDGE_MODEL=c bun db/consolidate.ts --url <url> (the key's names hold more than one plus sign: check which part is the decider's)"
               && drains4[3] === "OB1_CONSOLIDATE_DECIDER=h2o OB1_JUDGE_MODEL='my model; id' bun db/consolidate.ts --url <url>"

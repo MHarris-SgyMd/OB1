@@ -1189,18 +1189,19 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
   edited out of its thought, or that an edit ran on into a letter or digit ("5" to "52"), is on no read. One an edit
   continued past a punctuation mark ("$5" to "$5.50") is still said, and still shown, with `editedSince` true
   (SMD-4638); so is one run on from an end of its own that is an emphasis mark, an opening bracket or a closing
-  parenthesis, where the database's helper asks nothing ("the cost (est.)" in "(est.)imated"; SMD-4529). A pending,
+  parenthesis, where the database's helper asks nothing ("the cost (est.)" in "(est.)imated"). A pending,
   stale or rejected part never is.
   - **Standing is read from the words at each read**, a fetch's or a page's. A statement that left the text and is
     in it again is shown settled again, by the judgement made before it left. Nothing retires an accepted part when
     its text moves: migration 151's open question, for the surface that decides a part. Nor is a part read against
     another: one whose showing words a later accept settled in their own thought still shows, every flag clean, a
     second case of that question.
-  - **What is looked for is the run the pass stored.** A run stored with a mark at its edge that stands against a
-    letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside such an end
-    (PR 3a-1's review pass 2). Two runs the pass can take were found by no read, though their thought never moved
-    (SMD-4623), and a third kind beside a vowel sign or a circled letter: a thought unmoved since the part was judged
-    is not judged again now, so each is found there. SMD-4529 replaces the search that stores them.
+  - **What is looked for is the run the pass stored.** A run stored before SMD-4529 with a mark at its edge that
+    stands against a letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside
+    such an end (PR 3a-1's review pass 2). Since SMD-4529 the pass takes in only markup its fold dropped, and stores
+    `max is 3`. Two runs the pass can take were found by no read, though their thought never moved (SMD-4623), and a
+    third kind beside a vowel sign or a circled letter: a thought unmoved since the part was judged is not judged
+    again now, so each is found there.
   - **The thought and its parts are two reads.** An edit of the thought between them shows in that one reply.
 - **Over MCP the title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. A
   part is one pair's judgement: a statement that several thoughts each show settled counts once for each. The text
