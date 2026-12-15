@@ -40,7 +40,7 @@
  * a new `NNN_schema_version.sql` upserting it, the highest migration on disk, so
  * the range this cut freezes ends on the migration that names the release and a
  * brain that applies the range reports the version (check 17d holds the two
- * equal; db/README.md's map and the suites' migration counts move with it, and
+ * equal; db/README.md's migration count, map and stamp sentence move with it, and
  * `bun scripts/gen-version.ts` regenerates server-portable/version.ts — 17e); then
  * --write, which refuses a tree whose BRAIN_VERSION or highest migration does not
  * say the version it is about to record. The PR lands the two; the maintainer
@@ -233,28 +233,29 @@ export function outputProblems(
  * What the version commit must do to the migrations, or null when the highest
  * one already writes `version` (SMD-5342). `hi` is the highest migration on
  * disk, `frozenThrough` the highest a release froze, `writes` the
- * schema_version `hi` upserts (null for none), `lastReleased` the last
- * release's version (null before the first). A migration a brain has applied
- * is never edited (migrate.ts skips a changed one as drift), so the stamp is a
- * new file after `hi`. The one exception is a value no release has: check 17d
- * holds every schema_version on main to BRAIN_VERSION, which only a cut moves,
- * so such a file is this cut's own stamp, not yet on main, and is changed in
- * place. An unreleased file writing the last release's version may be on main
- * and applied, so it is followed, and the advice says what to do if it is
- * this cut's stamp after all.
+ * schema_version `hi` upserts (null for none), `onMain` whether `hi`'s file
+ * is on origin/main (null when git cannot say). A migration a brain has
+ * applied is never edited (migrate.ts refuses a changed one as drift), and a
+ * brain that runs main may have applied any file on it, so the stamp is a new
+ * file after `hi`. The one exception is a stamp main does not have: this cut's own,
+ * written with the wrong value on its branch, is changed in place. When git
+ * cannot say, the stamp is added, and the advice says when to change it
+ * instead.
  */
-export function versionMigrationAdvice(hi: number, frozenThrough: number, writes: string | null, version: string, lastReleased: string | null): string | null {
+export function versionMigrationAdvice(hi: number, frozenThrough: number, writes: string | null, version: string, onMain: boolean | null): string | null {
   if (writes === version) return null;
   const gen = "`bun scripts/gen-version.ts` run to regenerate server-portable/version.ts (check 17e)";
-  if (writes !== null && hi > frozenThrough && writes !== lastReleased) {
-    return `the highest migration, ${pad3(hi)}, writes schema_version '${writes}', a version no release has, so it is this cut's own stamp, which no brain has applied — change its value to '${version}', with its comment and db/README.md's sentence naming what each stamp writes, and ${gen}`;
+  if (writes !== null && hi > frozenThrough && onMain === false) {
+    return `the highest migration, ${pad3(hi)}, writes schema_version '${writes}' and is not on origin/main (as last fetched), so it is this cut's own stamp, which no brain that runs main has applied — change its value to '${version}', with its comment and db/README.md's sentence naming what each stamp writes, and ${gen}`;
   }
   const has = writes === null
     ? "writes no schema_version"
     : hi <= frozenThrough
       ? `writes schema_version '${writes}', and a release froze it`
-      : `writes schema_version '${writes}', the last release's, and may be on main and applied (if it is this cut's own new stamp instead, change its value to '${version}' rather than add a file)`;
-  return `the highest migration, ${pad3(hi)}, ${has} — add db/migrations/${pad3(hi + 1)}_schema_version.sql upserting '${version}' (the last stamp's shape, its comment naming db/version.mjs's BRAIN_VERSION and check-consistency), with db/README.md's map and the suites' migration counts moved (check-consistency holds them), and ${gen}; this cut's range then ends on it`;
+      : onMain
+        ? `writes schema_version '${writes}' and is on origin/main, where a brain may have applied it`
+        : `writes schema_version '${writes}', and git cannot say whether it is on origin/main (if it is this cut's own stamp, not yet on main, change its value to '${version}' rather than add a file)`;
+  return `the highest migration, ${pad3(hi)}, ${has} — add db/migrations/${pad3(hi + 1)}_schema_version.sql upserting '${version}' (the last stamp's shape, its comment naming db/version.mjs's BRAIN_VERSION and check-consistency), with db/README.md's migration count, its map and its sentence naming what each stamp writes moved (check-consistency holds the count and the map), and ${gen}; this cut's range then ends on it`;
 }
 
 /** The frozen shas for a migration range, computed from the templates on disk. */
@@ -372,13 +373,13 @@ function buildPlan() {
   // as the highest on disk — inside the range this cut freezes, so a brain that
   // applies the range reports the version, and no later cut has to close a
   // one-migration gap. The dry run prints these as the next step; --write
-  // refuses on them (SMD-1860). The new migration follows a frozen or applied
-  // one; a stamp this cut added with a value no release has is changed in
-  // place instead (versionMigrationAdvice, SMD-5342).
+  // refuses on them (SMD-1860). The new migration follows the highest, except
+  // that a stamp this cut wrote with the wrong value, which main does not
+  // have, is changed in place (versionMigrationAdvice, SMD-5342).
   const before: string[] = [];
-  if (BRAIN_VERSION !== version) before.push(`db/version.mjs's BRAIN_VERSION is '${BRAIN_VERSION}'; this cut is ${version} — bump it`);
+  if (BRAIN_VERSION !== version) before.push(`db/version.mjs's BRAIN_VERSION is '${BRAIN_VERSION}'; this cut is ${version} — bump it, and the two lines of its self-check that name it`);
   const writes = readMig(hi) === null ? null : schemaVersionValue(readMig(hi)!); // hi is a key of migrationFiles()
-  const stamp = versionMigrationAdvice(hi, highestReleasedMigration(releases), writes, version, releases.at(-1)?.version ?? null);
+  const stamp = versionMigrationAdvice(hi, highestReleasedMigration(releases), writes, version, onMain(migrationFiles().get(hi)!));
   if (stamp) before.push(stamp);
   // Every migration a fragment says it ships lies in the range this cut freezes:
   // one already frozen by an earlier release, or one with no file, is a fragment
@@ -489,6 +490,13 @@ function isShallow() {
   catch { return false; } // no repository at all (a copied tree): a dry run orders by ticket number, as landedAt says; --write refuses
 }
 
+/** Whether db/migrations/<file> is on origin/main as last fetched; null when git cannot say (no repository, no origin/main). */
+function onMain(file: string): boolean | null {
+  const git = (args: string[]) => execFileSync("git", args, { cwd: ROOT, stdio: "ignore" });
+  try { git(["rev-parse", "--verify", "--quiet", "origin/main^{commit}"]); } catch { return null; }
+  try { git(["cat-file", "-e", `origin/main:db/migrations/${file}`]); return true; } catch { return false; }
+}
+
 function gitHead() {
   try { return execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
   catch { return "unknown"; }
@@ -575,20 +583,21 @@ function selfCheck() {
   const replayed = outOf(outFiles, oldInsert);
   ok(says(replayed, "smd-1.md", "no bullet") && says(replayed, "appears 2 times"), "SMD-5294's replacement string on a `$tag$` entry is refused, naming the fragment and the preamble found twice (SMD-5296)");
   // SMD-5342: the version commit's advice. v2.3.0's stamp, 168, is frozen; the dry run after it said to add 168.
-  const frozenStamp = versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", "2.3.0") ?? "";
-  ok(frozenStamp.includes("168, writes schema_version '2.3.0', and a release froze it — add db/migrations/169_schema_version.sql upserting '2.4.0'"), "a frozen highest stamp: the advice adds the next migration, never the frozen one (SMD-5342)");
-  ok((versionMigrationAdvice(168, 168, "2.2.0", "2.4.0", "2.3.0") ?? "").includes("168, writes schema_version '2.2.0', and a release froze it — add db/migrations/169_schema_version.sql"), "a frozen highest migration is followed even when it writes a version other than the last release's (SMD-5342)");
-  ok((versionMigrationAdvice(170, 168, null, "2.4.0", "2.3.0") ?? "").includes("170, writes no schema_version — add db/migrations/171_schema_version.sql"), "an unreleased highest migration that writes no version: the advice adds the next one (SMD-5342)");
-  ok((versionMigrationAdvice(168, 168, null, "2.4.0", "2.3.0") ?? "").includes("168, writes no schema_version — add db/migrations/169_schema_version.sql"), "a frozen highest migration that writes no version: the advice adds the next one (SMD-5342)");
-  const unreleased = versionMigrationAdvice(169, 168, "2.3.1", "2.4.0", "2.3.0") ?? "";
-  ok(unreleased.includes("169, writes schema_version '2.3.1', a version no release has") && unreleased.includes("change its value to '2.4.0'") && unreleased.includes("db/README.md's sentence") && !/\badd db\/migrations\/|counts moved/.test(unreleased), "an unreleased stamp with a value no release has: the advice changes it in place, adds no file and moves no count (SMD-5342)");
-  // A migration on main may write schema_version (17d holds it to BRAIN_VERSION, the last release's); a brain may
-  // have applied it, and migrate.ts skips an applied file that changed, so it is followed, never changed.
-  const applied = versionMigrationAdvice(169, 168, "2.3.0", "2.4.0", "2.3.0") ?? "";
-  ok(applied.includes("169, writes schema_version '2.3.0', the last release's") && applied.includes("add db/migrations/170_schema_version.sql") && applied.includes("if it is this cut's own new stamp instead"), "an unreleased migration writing the last release's version: the advice adds the next one, and says when to change it instead (SMD-5342)");
-  ok((versionMigrationAdvice(1, 0, "1.0.0+x", "1.0.0", null) ?? "").includes("change its value to '1.0.0'"), "before the first release, an unfrozen stamp with the wrong value is changed (SMD-5342)");
-  ok(versionMigrationAdvice(169, 168, "2.4.0", "2.4.0", "2.3.0") === null, "a highest stamp that already writes the version: no advice (SMD-5342)");
-  ok([frozenStamp, unreleased, applied].every((a) => a.includes("bun scripts/gen-version.ts") && !/FORK_VERSION|check-fork/.test(a)), "the advice names gen-version.ts and none of the names before SMD-3765 (SMD-5342)");
+  const frozenStamp = versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", true) ?? "";
+  ok(frozenStamp.includes("168, writes schema_version '2.3.0', and a release froze it — add db/migrations/169_schema_version.sql upserting '2.4.0'") && frozenStamp.includes("db/README.md's migration count, its map and its sentence naming what each stamp writes moved"), "a frozen highest stamp: the advice adds the next migration, never the frozen one, and moves README's count, map and stamp sentence (SMD-5342)");
+  ok((versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", false) ?? "").includes("and a release froze it — add db/migrations/169_schema_version.sql"), "a frozen highest stamp is followed whatever git says of origin/main (SMD-5342)");
+  ok((versionMigrationAdvice(170, 168, null, "2.4.0", false) ?? "").includes("170, writes no schema_version — add db/migrations/171_schema_version.sql"), "an unreleased highest migration that writes no version: the advice adds the next one (SMD-5342)");
+  ok((versionMigrationAdvice(168, 168, null, "2.4.0", true) ?? "").includes("168, writes no schema_version — add db/migrations/169_schema_version.sql"), "a frozen highest migration that writes no version: the advice adds the next one (SMD-5342)");
+  const ownStamp = versionMigrationAdvice(169, 168, "2.3.1", "2.4.0", false) ?? "";
+  ok(ownStamp.includes("169, writes schema_version '2.3.1' and is not on origin/main") && ownStamp.includes("change its value to '2.4.0'") && ownStamp.includes("db/README.md's sentence") && !/\badd db\/migrations\/|count/.test(ownStamp), "a stamp main does not have, with the wrong value: the advice changes it in place, adds no file and moves no count (SMD-5342)");
+  // A brain that runs main may have applied any file on it, and migrate.ts refuses an applied file that changed,
+  // so a stamp on main is followed, never changed.
+  const applied = versionMigrationAdvice(169, 168, "2.3.0", "2.4.0", true) ?? "";
+  ok(applied.includes("169, writes schema_version '2.3.0' and is on origin/main, where a brain may have applied it — add db/migrations/170_schema_version.sql"), "a stamp on main, unreleased: the advice adds the next one (SMD-5342)");
+  const unknown = versionMigrationAdvice(169, 168, "2.3.1", "2.4.0", null) ?? "";
+  ok(unknown.includes("add db/migrations/170_schema_version.sql") && unknown.includes("git cannot say whether it is on origin/main (if it is this cut's own stamp, not yet on main, change its value to '2.4.0' rather than add a file)"), "where git cannot say, an unreleased stamp is followed, and the advice says when to change it instead (SMD-5342)");
+  ok(versionMigrationAdvice(169, 168, "2.4.0", "2.4.0", false) === null, "a highest stamp that already writes the version: no advice (SMD-5342)");
+  ok([frozenStamp, ownStamp, applied, unknown].every((a) => a.includes("bun scripts/gen-version.ts") && !/FORK_VERSION|check-fork|suites/.test(a)), "the advice names gen-version.ts, and neither the names before SMD-3765 nor the suites' counts (SMD-5342)");
   // SMD-4630: the cut's order, run without git. The comparator's own cases are check 15's.
   const named = (...names: string[]) => classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments;
   const arrived: Record<string, number | null> = { "smd-9.md": 300, "smd-9-pr-3.md": 200, "smd-9-pr-2.md": 200, "smd-7.md": 200, "smd-8.md": null, "smd-9-pr-10.md": 200, "smd-5.md": 100, "smd-6-pr-1.md": 200, "smd-6.md": 200 };
