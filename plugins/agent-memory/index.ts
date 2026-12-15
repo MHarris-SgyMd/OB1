@@ -10,9 +10,11 @@
 // of its own and points the memory at it: a thought may hold another memory's
 // text too (the core keeps one thought per text), so it is never rewritten.
 // Under a write key a recall is traced, so the runtime can say which memories
-// it used.
+// it used. Only an approver makes a memory instruction-grade (SMD-3982): a
+// write key whose registry kind is operator. Any other caller's claim to a
+// person's word is kept as a claim, and its memory waits for review.
 
-import { definePlugin, ok, operation, refuse, z, type PluginOutcome, type PluginSql } from "../../server-portable/plugin-sdk.ts";
+import { definePlugin, ok, operation, refuse, z, type Caller, type PluginOutcome, type PluginSql, type Trust } from "../../server-portable/plugin-sdk.ts";
 
 /**
  * A text the tables can store: no NUL (Postgres text refuses it) and no lone
@@ -169,6 +171,32 @@ export function unsafeReasons(t: string): string[] {
 
 /** Who made a memory, by its write-back's status. A template literal: check 31 reads a quoted "import" with a quote after it as an import statement. */
 const createdByOf = (status: string) => (status === "imported" ? `import` : "agent");
+
+/** The provenance words that say a person stands behind a memory: only an approver's are taken as said. */
+const PERSONS_WORD = ["user_confirmed", "imported"];
+/**
+ * Who called, as the brain knows the key, never as a request body names it (SMD-3982): its name, its
+ * registry kind (046's, set with set_agent_kind; null for a key no one classified), its agent id, and
+ * whether it is an approver — a write key the registry classifies operator, the one caller that makes
+ * a memory instruction-grade. Judged by the agent id, as the core's operator-only writes are: a name
+ * lends no kind (SMD-2608), so a caller the registry gave no id is no approver. A runtime handed an
+ * operator key is an approver all the same: a runtime's key is given kind agent (README).
+ */
+type Actor = { name: string; kind: Trust | null; agentId: string | null; approver: boolean };
+export async function actorOf(caller: Caller): Promise<Actor> {
+  const kind = await caller.trust();
+  const agentId = caller.agentId ?? null;
+  return { name: caller.name, kind, agentId, approver: caller.scope === "write" && agentId !== null && kind === "operator" };
+}
+/** The core's refusal of an operator-only act, as its operatorGate answers it: the key, and the kind the registry gives it. */
+const notOperator = (a: Actor) => refuse(403, "REFUSED_NOT_OPERATOR", {
+  key: a.name, kind: a.kind, ...(a.agentId === null ? { unidentified: true } : {}),
+  message: "only a key the registry classifies operator confirms a memory (set_agent_kind); any write key may lower, narrow, edit or relate it",
+});
+/** An audit row's actor, from the key: an operator's key is a person's, an importer's an import's, any other an agent's. */
+const actorAt = (a: Actor) => ({ actor_kind: a.kind === "operator" ? "user" : a.kind === "ingested" ? `import` : "agent", actor_label: a.name });
+/** What an audit row's payload says of its key beside the row's actor. */
+const keyOf = (a: Actor) => ({ key: a.name, key_kind: a.kind, agent_id: a.agentId });
 /** A memory's summary: its first 140 characters (code points, so never half of one), whitespace run together. */
 const summaryOf = (content: string) => [...content.replace(/\s+/g, " ")].slice(0, 140).join("");
 /**
@@ -274,7 +302,7 @@ const WritebackInput = {
     confidence: z.number().min(0).max(1).default(0.5),
     requires_review: z.boolean().default(true),
   }).default({ default_status: "generated", confidence: 0.5, requires_review: true })
-    .describe("Where the memories stand: user_confirmed or imported with requires_review false are confirmed at once, usable as instructions; anything else waits for review"),
+    .describe("Where the memories stand: from an approver (a write key of kind operator), user_confirmed or imported with requires_review false are confirmed at once, usable as instructions; anything else waits for review, and another key's user_confirmed or imported is recorded as generated"),
   retention: z.object({ ttl_days: z.number().int().positive().nullish(), stale_after_days: z.number().int().positive().max(36_500).nullish() }).default({})
     .describe("stale_after_days sets each memory's stale_after"),
   visibility: z.object({ workspace: Id.nullish(), project: Id.nullish(), channel: Id.nullish() }).default({}).describe("Accepted for the old clients; unused"),
@@ -367,7 +395,8 @@ export default definePlugin({
         if (failed) return refuse(503, "PROVIDER_UNAVAILABLE", { message: "the brain's embedding provider did not answer", reason: failed.reason, base: failed.base });
         const similarity = new Map<string, number>();
         for (const hit of found.value.hits) if (!similarity.has(hit.id)) similarity.set(hit.id, Number(hit.similarity ?? 0));
-        const tracing = ctx.caller.scope === "write";
+        // Traced under a write key alone, its key read before the transaction: the key's kind is the core's to say.
+        const actor = ctx.caller.scope === "write" ? await actorOf(ctx.caller) : null;
         return ctx.db.tx(async (sql) => {
           const rows = similarity.size === 0 ? [] : await chosen(sql, await sql<{ id: string }>`
             SELECT id FROM memories
@@ -384,7 +413,7 @@ export default definePlugin({
             .slice(0, req.limits.max_items);
           const memories = await asMemories(sql, ranked.map((r) => r.m));
           // A read key leaves no trace: the trace exists to be marked used or ignored, a write that key cannot make.
-          if (!tracing) return ok({ schema_version: recallAnswerVersion(req.schema_version), request_id: null, memories });
+          if (!actor) return ok({ schema_version: recallAnswerVersion(req.schema_version), request_id: null, memories });
           const [trace] = await sql<{ id: string; request_id: string }>`
             INSERT INTO recall_traces (workspace_id, project_id, runtime_name, runtime_version, task_id, flow_id, channel_kind, channel_id, query, schema_version, request_payload, response_policy)
             VALUES (${req.workspace_id}, ${req.project_id ?? null}, ${req.runtime.name}, ${req.runtime.version ?? null}, ${req.task_id ?? null}, ${req.flow_id ?? null},
@@ -397,15 +426,15 @@ export default definePlugin({
               VALUES (${trace.id}::uuid, ${r.m.id}::uuid, ${i + 1}, ${r.sim}, ${r.score},
                       (${json({ can_use_as_instruction: r.m.can_use_as_instruction, can_use_as_evidence: r.m.can_use_as_evidence, requires_user_confirmation: r.m.requires_user_confirmation })}::text)::jsonb)`;
           }
-          await audit(sql, "recall_requested", { workspace_id: req.workspace_id, project_id: req.project_id, trace_id: trace.id, runtime_name: req.runtime.name, task_id: req.task_id, actor_label: ctx.caller.name },
-            { returned_count: ranked.length });
+          await audit(sql, "recall_requested", { workspace_id: req.workspace_id, project_id: req.project_id, trace_id: trace.id, runtime_name: req.runtime.name, task_id: req.task_id, ...actorAt(actor) },
+            { returned_count: ranked.length, ...keyOf(actor) });
           return ok({ schema_version: recallAnswerVersion(req.schema_version), request_id: trace.request_id, memories });
         });
       },
     }),
     writeback: operation({
       title: "Write back agent memories",
-      description: "Keeps what a task decided, produced, learnt, was constrained by, left open, means to do next, failed at and made (memory_payload): each item one memory, its text captured as a thought (source agent-memory, trust as given, never above your key's) and its provenance, scope and review kept beside it. A memory is confirmed at once, usable as an instruction, only when your key can write and provenance.default_status is user_confirmed or imported with requires_review false; any other waits for review, usable as evidence. A key that can only capture never confirms one (its user_confirmed or imported is recorded as generated) and is answered each memory's memory_id and thought_id alone. Each memory has an idempotency key, its workspace's own, so the same write-back sent again answers the memories it wrote and writes nothing. Each memory is a capture with its model calls, one after another in this request: a write-back cut off by the connection keeps the memories written, and sent again finishes. Refused: no memory in the payload (NO_MEMORIES), more than 50 (TOO_MANY_MEMORIES), a memory that looks like a private key, an API key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK, which lists why, and writes nothing), and an idempotency key already holding other text (IDEMPOTENCY_KEY_REUSED). While the brain's embedding provider does not answer, a memory is kept all the same, and recall finds it once the brain's vector mender has filled its thought's vector in; so is one whose text the brain's egress policy keeps from a provider that is not local. no_vector names each memory whose capture in this request made no vector, and why: refused (the egress policy, which no retry changes: under OB1_EGRESS_POLICY=deny an OB1_EGRESS_ALLOW term actor:<the access key's name> lets it out, and the brain's vector mender then fills in the memories already kept, so don't send them again; under allow, a matching OB1_EGRESS_DENY term, the key or a marker in the text, keeps it in by design) or provider_down (filled in once the provider answers). It says what this request's capture did: a text already a thought keeps any vector it had, a memory a write-back sent earlier answers from its idempotency key is not in it, and a write-back refused part way names none of the memories it kept.",
+      description: "Keeps what a task decided, produced, learnt, was constrained by, left open, means to do next, failed at and made (memory_payload): each item one memory, its text captured as a thought (source agent-memory, trust as given, never above your key's) and its provenance, scope and review kept beside it. A memory is confirmed at once, usable as an instruction, only when your key is an approver (a write key of kind operator) and provenance.default_status is user_confirmed or imported with requires_review false; any other waits for review, usable as evidence. Any other key's user_confirmed or imported (an agent's, an unclassified key's, a capture key's) is recorded as generated, waiting for review, and kept beside the memory as a claim. A key that can only capture is answered each memory's memory_id and thought_id alone. Each memory has an idempotency key, its workspace's own, so the same write-back sent again answers the memories it wrote and writes nothing. Each memory is a capture with its model calls, one after another in this request: a write-back cut off by the connection keeps the memories written, and sent again finishes. Refused: no memory in the payload (NO_MEMORIES), more than 50 (TOO_MANY_MEMORIES), a memory that looks like a private key, an API key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK, which lists why, and writes nothing), and an idempotency key already holding other text (IDEMPOTENCY_KEY_REUSED). While the brain's embedding provider does not answer, a memory is kept all the same, and recall finds it once the brain's vector mender has filled its thought's vector in; so is one whose text the brain's egress policy keeps from a provider that is not local. no_vector names each memory whose capture in this request made no vector, and why: refused (the egress policy, which no retry changes: under OB1_EGRESS_POLICY=deny an OB1_EGRESS_ALLOW term actor:<the access key's name> lets it out, and the brain's vector mender then fills in the memories already kept, so don't send them again; under allow, a matching OB1_EGRESS_DENY term, the key or a marker in the text, keeps it in by design) or provider_down (filled in once the provider answers). It says what this request's capture did: a text already a thought keeps any vector it had, a memory a write-back sent earlier answers from its idempotency key is not in it, and a write-back refused part way names none of the memories it kept.",
       scope: "capture",
       annotations: ADDS,
       method: "POST",
@@ -417,19 +446,26 @@ export default definePlugin({
         if (rows.length === 0) return refuse(400, "NO_MEMORIES", { message: "memory_payload holds no memory" });
         // Each memory is a capture with its model calls, run in turn in this one request.
         if (rows.length > LIMITS.items) return refuse(400, "TOO_MANY_MEMORIES", { count: rows.length, limit: LIMITS.items });
+        const actor = await actorOf(ctx.caller);
         const unsafe = rows.flatMap((row) => unsafeReasons(row.content).map((reason) => ({ reason, memory_type: row.memory_type })));
         if (unsafe.length > 0) {
-          await ctx.db.tx((sql) => audit(sql, "memory_rejected", { workspace_id: req.workspace_id, project_id: req.project_id, runtime_name: req.runtime.name, task_id: req.task_id, actor_label: ctx.caller.name },
-            { reason: "unsafe_writeback", unsafe }));
+          await ctx.db.tx((sql) => audit(sql, "memory_rejected", { workspace_id: req.workspace_id, project_id: req.project_id, runtime_name: req.runtime.name, task_id: req.task_id, ...actorAt(actor) },
+            { reason: "unsafe_writeback", unsafe, ...keyOf(actor) }));
           return refuse(422, "UNSAFE_WRITEBACK", { unsafe });
         }
         const provider = req.models_used[0]?.provider ?? null;
         const model = req.models_used[0]?.model ?? null;
-        // Only a key that can write is a person's (or a runtime's with a person's word): a key that can only capture never
-        // confirms a memory, nor claims what a person stands behind; its user_confirmed or imported is recorded as generated.
-        const person = ctx.caller.scope === "write";
-        const status = !person && ["user_confirmed", "imported"].includes(req.provenance.default_status) ? "generated" : req.provenance.default_status;
-        const confirmed = person && ["user_confirmed", "imported"].includes(status) && !req.provenance.requires_review;
+        // A body's word is no review (SMD-3982). Only an approver's user_confirmed or imported is taken as said, and with
+        // requires_review false confirms its memories at once. Any other caller's (an agent's write key, an unclassified
+        // one, a key that can only capture) is recorded as generated, waiting for review, and the claim is kept as a
+        // claim: on the memory (metadata.claimed) and on its audit row, as the core records a trust raise it refused.
+        const claimed = PERSONS_WORD.includes(req.provenance.default_status) && !actor.approver
+          ? { status: req.provenance.default_status, requires_review: req.provenance.requires_review }
+          : null;
+        const status = claimed ? "generated" : req.provenance.default_status;
+        const confirmed = actor.approver && PERSONS_WORD.includes(status) && !req.provenance.requires_review;
+        // A key that can only capture reads no memory: it is answered ids alone (below).
+        const reads = ctx.caller.scope === "write";
         const createdBy = createdByOf(status);
         const staleAfter = req.retention.stale_after_days ? new Date(Date.now() + req.retention.stale_after_days * 86_400_000).toISOString() : null;
         const ids: string[] = [];
@@ -473,7 +509,7 @@ export default definePlugin({
                       ${confirmed}, true, ${!confirmed}, ${confirmed ? "confirmed" : "pending"}, CASE WHEN ${confirmed} THEN now() END, ${staleAfter}::timestamptz,
                       ${key}, ${contentHash},
                       (${json({ source_refs: req.source_refs, models_used: req.models_used, retention: req.retention, writeback_schema_version: req.schema_version,
-                        written: { thought_id: thoughtId } })}::text)::jsonb)
+                        written: { thought_id: thoughtId }, ...(claimed ? { claimed } : {}) })}::text)::jsonb)
               ON CONFLICT (workspace_id, md5(idempotency_key)) WHERE idempotency_key IS NOT NULL DO NOTHING
               RETURNING id::text AS id`;
             if (!made) {
@@ -492,8 +528,8 @@ export default definePlugin({
                 INSERT INTO artifacts (memory_id, artifact_kind, uri, description)
                 VALUES (${made.id}::uuid, ${row.artifact.kind}, ${row.artifact.uri}, ${row.artifact.description ?? null})`;
             }
-            await audit(sql, "memory_written", { workspace_id: req.workspace_id, project_id: req.project_id, memory_id: made.id, runtime_name: req.runtime.name, task_id: req.task_id, actor_kind: "agent", actor_label: ctx.caller.name },
-              { provenance_status: status, review_status: confirmed ? "confirmed" : "pending" });
+            await audit(sql, "memory_written", { workspace_id: req.workspace_id, project_id: req.project_id, memory_id: made.id, runtime_name: req.runtime.name, task_id: req.task_id, ...actorAt(actor) },
+              { provenance_status: status, review_status: confirmed ? "confirmed" : "pending", ...(claimed ? { claimed } : {}), ...keyOf(actor) });
             return made.id;
           });
           // The race's loser with other text: its thought stays, as any captured thought does, and no memory names it.
@@ -510,7 +546,7 @@ export default definePlugin({
           const said = noVector.length ? { no_vector: noVector } : {};
           // A key that can only capture reads no memory: it is answered each memory's id and the thought its write-back
           // captured, as the core answers its capture, never the memory or a reviewer's change to it.
-          if (!person) {
+          if (!reads) {
             return ok({
               schema_version: writebackAnswerVersion(req.schema_version),
               memories: stored.map((r) => ({ memory_id: r.id, thought_id: writtenThought(r) })),
@@ -535,11 +571,12 @@ export default definePlugin({
       },
       output: { recorded: z.object({ used: z.number().int(), ignored: z.number().int() }) },
       async handler(ctx, { request_id, used_memory_ids, ignored }) {
+        const actor = await actorOf(ctx.caller);
         return ctx.db.tx(async (sql) => {
           const [trace] = await sql<{ id: string; workspace_id: string; project_id: string | null; runtime_name: string | null; task_id: string | null }>`
             SELECT id::text AS id, workspace_id, project_id, runtime_name, task_id FROM recall_traces WHERE request_id = ${request_id}::uuid`;
           if (!trace) return noSuchRecall(request_id);
-          const at = { workspace_id: trace.workspace_id, project_id: trace.project_id, trace_id: trace.id, runtime_name: trace.runtime_name, task_id: trace.task_id, actor_kind: "agent", actor_label: ctx.caller.name };
+          const at = { workspace_id: trace.workspace_id, project_id: trace.project_id, trace_id: trace.id, runtime_name: trace.runtime_name, task_id: trace.task_id, ...actorAt(actor) };
           let used = 0;
           // Each memory once, whatever its case or how often it is named.
           const usedOnce = [...new Set(used_memory_ids.map((x) => x.toLowerCase()))];
@@ -548,14 +585,14 @@ export default definePlugin({
             const marked = await sql`UPDATE recall_items SET used = true, ignored_reason = NULL WHERE trace_id = ${trace.id}::uuid AND memory_id = ${memory_id}::uuid RETURNING 1`;
             if (marked.length === 0) continue;
             used++;
-            await audit(sql, "memory_used", { ...at, memory_id }, {});
+            await audit(sql, "memory_used", { ...at, memory_id }, keyOf(actor));
           }
           let left = 0;
           for (const i of ignoredOnce) {
             const marked = await sql`UPDATE recall_items SET used = false, ignored_reason = ${i.reason ?? null} WHERE trace_id = ${trace.id}::uuid AND memory_id = ${i.memory_id}::uuid RETURNING 1`;
             if (marked.length === 0) continue;
             left++;
-            await audit(sql, "memory_ignored", { ...at, memory_id: i.memory_id }, { reason: i.reason ?? null });
+            await audit(sql, "memory_ignored", { ...at, memory_id: i.memory_id }, { reason: i.reason ?? null, ...keyOf(actor) });
           }
           return ok({ recorded: { used, ignored: left } });
         });
@@ -650,7 +687,7 @@ export default definePlugin({
     }),
     review_memory: operation({
       title: "Review an agent memory",
-      description: "A person's verdict on a memory: confirm (user_confirmed, active again from any lifecycle, usable as an instruction and as evidence), evidence_only (usable as evidence, never as an instruction), restrict_scope (to visibility, personal by default, never wider than the memory's own: personal, channel, project, workspace, organization, narrowest first), mark_stale, reject (used for neither), dispute, edit (content and summary; new content is captured as a thought of its own, which the memory then names, and its old thought is left; new content with no summary, if it differs from the old, takes its own first 140 characters as the summary), merge or supersede (with related_memory_id, recorded as a relation; neither changes either memory's status). Each review is kept with the memory before and after it, under your key's name. Refused: an id no memory has (NO_SUCH_MEMORY), an edit with nothing to change (NOTHING_TO_CHANGE), a restriction to a wider visibility (NOT_NARROWER), an edit's text that looks like a key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK), a merge or supersede with no related_memory_id (NO_RELATED_MEMORY), one naming the memory itself (SAME_MEMORY) or no memory (NO_SUCH_MEMORY), and the core refusing the new text's capture (CORE_REFUSED).",
+      description: "A person's verdict on a memory: confirm (user_confirmed, active again from any lifecycle, usable as an instruction and as evidence), evidence_only (usable as evidence, never as an instruction), restrict_scope (to visibility, personal by default, never wider than the memory's own: personal, channel, project, workspace, organization, narrowest first), mark_stale, reject (used for neither), dispute, edit (content and summary; new content is captured as a thought of its own, which the memory then names, and its old thought is left; new content with no summary, if it differs from the old, takes its own first 140 characters as the summary), merge or supersede (with related_memory_id, recorded as a relation; neither changes either memory's status). Only an approver confirms: a write key the registry classifies operator (set_agent_kind); any write key may take the other actions. Each review is kept with the memory before and after it, under your key's name and kind; actor_label is kept as your note, never as who reviewed. Refused: confirm from a key that is no approver (REFUSED_NOT_OPERATOR, 403, with the key and the kind the registry gives it; the memory unchanged), an id no memory has (NO_SUCH_MEMORY), an edit with nothing to change (NOTHING_TO_CHANGE), a restriction to a wider visibility (NOT_NARROWER), an edit's text that looks like a key, a credential, a large code block or a transcript (UNSAFE_WRITEBACK), a merge or supersede with no related_memory_id (NO_RELATED_MEMORY), one naming the memory itself (SAME_MEMORY) or no memory (NO_SUCH_MEMORY), and the core refusing the new text's capture (CORE_REFUSED).",
       scope: "write",
       annotations: CHANGES,
       method: "PATCH",
@@ -658,7 +695,7 @@ export default definePlugin({
       input: {
         memory_id: MemoryId,
         action: z.enum(ACTIONS).describe("The verdict"),
-        actor_label: Id.nullish().describe("Who reviewed, as a person reads it; the key's name is recorded beside it"),
+        actor_label: Id.nullish().describe("A note of who reviewed, as a person reads it: kept as the caller's note; who reviewed is recorded as the key"),
         notes: text(LIMITS.uri).nullish().describe("Why"),
         content: text(LIMITS.memory, 1).optional().describe("edit: the new text"),
         summary: text(LIMITS.uri, 1).optional().describe("edit: the new summary"),
@@ -673,6 +710,11 @@ export default definePlugin({
         if (related && related.toLowerCase() === r.memory_id.toLowerCase()) return refuse(400, "SAME_MEMORY", { memory_id: r.memory_id });
         const first = await ctx.db.tx((sql) => memoryById(sql, r.memory_id));
         if (!first) return noSuchMemory(r.memory_id);
+        // Only an approver makes a memory instruction-grade (SMD-3982); every other action only lowers a memory's use,
+        // narrows it, edits it (SMD-3988's) or records a relation, and stays any write key's. The key that wrote a
+        // memory is no approver unless it is an operator's: a runtime's key is given kind agent.
+        const actor = await actorOf(ctx.caller);
+        if (r.action === "confirm" && !actor.approver) return notOperator(actor);
         // A restriction narrows: to a visibility no wider than the memory's own.
         if (r.action === "restrict_scope" && VISIBILITIES.indexOf(r.visibility ?? "personal") > VISIBILITIES.indexOf(first.visibility)) {
           return refuse(400, "NOT_NARROWER", { visibility: r.visibility, current: first.visibility, message: "restrict_scope narrows a memory's visibility; it never widens it" });
@@ -720,8 +762,9 @@ export default definePlugin({
             WHERE id = ${r.memory_id}::uuid`;
           const [after] = await sql<{ row: unknown }>`SELECT to_jsonb(m) AS row FROM memories m WHERE id = ${r.memory_id}::uuid`;
           await sql`
-            INSERT INTO review_actions (memory_id, action, actor_id, actor_label, notes, before, after)
-            VALUES (${r.memory_id}::uuid, ${a}, ${ctx.caller.name}, ${r.actor_label ?? null}, ${r.notes ?? null}, (${json(before.row)}::text)::jsonb, (${json(after.row)}::text)::jsonb)`;
+            INSERT INTO review_actions (memory_id, action, actor_id, actor_kind, actor_agent_id, actor_label, notes, before, after)
+            VALUES (${r.memory_id}::uuid, ${a}, ${actor.name}, ${actor.kind}, ${actor.agentId}, ${r.actor_label ?? null}, ${r.notes ?? null},
+                    (${json(before.row)}::text)::jsonb, (${json(after.row)}::text)::jsonb)`;
           if (related) {
             await sql`
               INSERT INTO relations (from_memory_id, to_memory_id, relation, confidence)
@@ -729,7 +772,9 @@ export default definePlugin({
               ON CONFLICT (from_memory_id, to_memory_id, relation) DO NOTHING`;
           }
           const event = ({ confirm: "memory_confirmed", reject: "memory_rejected", supersede: "memory_superseded", dispute: "memory_disputed" } as Record<string, string>)[a] ?? "memory_edited";
-          await audit(sql, event, { workspace_id: first.workspace_id, project_id: first.project_id, memory_id: r.memory_id, actor_kind: "user", actor_label: r.actor_label ?? ctx.caller.name }, { action: a, key: ctx.caller.name });
+          // The actor is the key; the body's actor_label is the caller's note, kept beside it and never read as who acted.
+          await audit(sql, event, { workspace_id: first.workspace_id, project_id: first.project_id, memory_id: r.memory_id, ...actorAt(actor) },
+            { action: a, ...keyOf(actor), note: r.actor_label ?? null });
           return ok({ memory: (await asMemories(sql, [(await memoryById(sql, r.memory_id))!]))[0] });
         });
       },

@@ -98,7 +98,7 @@ Review [Safe Agent Memory and Provenance](../../docs/safe-agent-memory-provenanc
 ## Troubleshooting
 
 **Issue: Plugin loads but tools fail auth**
-Solution: Confirm the plugin config has the correct `endpoint` (ending `/api/v1/plugins/agent-memory`) and `accessKey`. Prefer an OpenClaw SecretRef backed by a file, env, or exec provider so the access key does not live in plaintext config. A `403 FORBIDDEN` is a key whose scope does not reach the tool: recall and the lists read, usage and review write.
+Solution: Confirm the plugin config has the correct `endpoint` (ending `/api/v1/plugins/agent-memory`) and `accessKey`. Prefer an OpenClaw SecretRef backed by a file, env, or exec provider so the access key does not live in plaintext config. A `403 FORBIDDEN` is a key whose scope does not reach the tool: recall and the lists read, usage and review write. A `403 REFUSED_NOT_OPERATOR` on a review's `confirm` is a runtime's key: only a person's key, one the brain classifies `operator`, confirms a memory (SMD-3982).
 
 **Issue: A tool fails with a code such as `REFUSED_INPUT` or `NO_SUCH_MEMORY`**
 Solution: Each failure names the plugin's refusal code (`OB1 agent-memory POST /recall 400 REFUSED_INPUT`), which [its README's Troubleshooting](../../plugins/agent-memory/README.md#troubleshooting) explains. A `404` on every tool is an `endpoint` that is not the plugin's routes, such as the old server's URL. A `404` on usage and the trace and a `400 REFUSED_INPUT` on the review queue, the other tools answering, is ClawHub's 0.1.6: link 0.2.0 instead.

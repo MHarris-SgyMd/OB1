@@ -67,6 +67,8 @@ Agent-written memory starts as evidence by default. It can become instruction on
 
 Decision memories can become future instructions only when they are `user_confirmed` or imported from a trusted source. Model-generated lessons are evidence or suggestions until reviewed.
 
+Only a person confirms. Write back as `observed`, `inferred` or `generated`, never as `user_confirmed` or `imported`: the brain records those from a runtime's key as `generated`, waiting for review. Leave `confirm` in `openbrain_review_memory` to the person: a runtime's key is refused it (`REFUSED_NOT_OPERATOR`).
+
 ## Usage Reporting
 
 After recall, report which memory IDs were used or ignored with `openbrain_report_usage`. This preserves the recall trace so bad behavior can be debugged later.

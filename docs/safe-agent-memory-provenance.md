@@ -35,6 +35,16 @@ Instruction-grade memory requires one of these paths:
 Model-inferred claims, generated lessons, work logs, and summaries should not
 silently become hidden operating rules for future agents.
 
+In the brain's `agent-memory` plugin, the human is an approver: a write key the
+brain's registry classifies `operator` (`set_agent_kind`). Only an approver's
+`confirm`, or an approver's write-back saying `user_confirmed` or `imported`
+without review, makes a memory instruction-grade. Any other key, a runtime's
+included, gets `user_confirmed` or `imported` recorded as `generated`, and its
+claim kept as a claim, and is refused a `confirm`. Who reviewed is always the
+calling key, never a name in the request. Give each runtime a key of kind
+`agent`: a runtime holding an operator key approves like a person
+(`plugins/agent-memory/README.md`, "Who approves"; SMD-3982).
+
 ## Provenance Statuses
 
 | Status | Meaning | Default Use |
