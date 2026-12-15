@@ -202,7 +202,7 @@ jobs:
 
       # Unused code (SMD-5379): oxlint's no-unused-vars, pinned in
       # scripts/package.json, over every TS and JS file git tracks, after a probe
-      # that proves the rule and its options still read as scripts/oxlintrc.json says.
+      # that proves the rule and its options still read as the script's config says.
       - name: Unused code — oxlint's no-unused-vars over every tracked TS and JS file
         run: bun scripts/check-unused.ts
 

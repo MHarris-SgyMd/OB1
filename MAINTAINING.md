@@ -343,15 +343,20 @@ locally (`bun scripts/install-hooks.ts` for the commit hook), and both are
 
 **Unused code fails the build (SMD-5379).** `repo-consistency` runs
 `bun scripts/check-unused.ts`: oxlint, pinned in `scripts/package.json`, with
-every rule off but `no-unused-vars` (`scripts/oxlintrc.json`), over every TS and
-JS file git tracks, the vendored ones too. A leading `_` marks a variable, a
-parameter or a caught error as meant, and a rest sibling may drop a key
-(`({ d, ...pub }) => pub`). The script first runs a probe that must make each
-finding at its line, so a config or a pin that stops reading fails there,
-not by passing the tree. `.svelte` components are not read: oxlint 1.98.0 reads
-no component's script for this rule. Only that one rule runs. Measured on
-2026-12-15, oxlint's other defaults and Biome's recommended set found 4,456
-findings between them (1,186 and 3,270), and none of the bug-shaped ones read was a bug.
+`no-unused-vars` on and every other rule off, over every TS and JS file git
+tracks, the vendored ones too. Its config is a constant in the script, and no
+file beside it can change it. A leading `_` marks a variable, a parameter or a
+caught error as meant, and a rest sibling may drop a key
+(`({ d, ...pub }) => pub`). Those are the only ways to mark a name as meant: a
+disable comment that names no rule, or names `no-unused-vars`, is a finding
+itself. So is a file oxlint does not read (it skips a name it takes for
+minified, such as `x.min.js`, without a word) and a file it cannot parse. The
+script first runs a probe that must make each finding at its line, so an
+upgrade or a pin that reads otherwise fails there, not by passing the tree.
+`.svelte` components are not read: oxlint 1.98.0 reads no component's script
+for this rule. Only this rule runs, not a whole linter. On 2026-12-15, oxlint's
+default rules gave 1,186 warnings (83 of them this rule's) and Biome's
+recommended set 3,270, and none of the bug-shaped ones read was a bug.
 Dependabot does not move the pin: bump it in `scripts/package.json`, run
 `bun install` there, and run the check.
 
