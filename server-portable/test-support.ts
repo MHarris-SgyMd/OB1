@@ -41,9 +41,10 @@ export async function mcpUnderTest(): Promise<ServerUnderTest> {
 }
 
 /**
- * The JSON-RPC message of an MCP answer's text, unparsed: the body itself when it is JSON, else its first SSE
- * `data:` line without the prefix, or "" when it has neither. StreamableHTTP may answer either way, and a suite must
- * not care which the transport chose.
+ * The JSON-RPC message of an MCP answer's text, unparsed: the body itself when it starts with `{`, else its first
+ * SSE `data:` line without the prefix, or "" when it has neither. StreamableHTTP may answer either way, and a suite
+ * must not care which the transport chose. A batch's array, or JSON after white space, reads as "": a suite that
+ * sends a batch reads its answer itself, as test-server's mcpBody does.
  */
 export function mcpLine(text: string): string {
   return text.startsWith("{") ? text : (text.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
@@ -77,8 +78,10 @@ export const replyOf = (body: McpEnvelope): McpReply => ({
 
 /**
  * How one request differs from the client's own: another key, or none (`""`); the key carried in the `x-brain-key`
- * header (the default), as `?key=` on the URL or as a Bearer token; a path after the base; and headers added
- * before the key's.
+ * header (the default), as `?key=` on the URL (as given, not encoded) or as a Bearer token; a path after the base;
+ * and headers of the request's own. Those are set after `Content-Type` and `Accept`, so a name spelled as theirs
+ * replaces them, and before the key's header, which replaces one named `x-brain-key` or `authorization`. A name
+ * in other letters is another entry, and fetch sends both values joined: name the key's header in lower case.
  */
 export type McpSend = { key?: string; via?: "header" | "query" | "bearer"; path?: string; headers?: Record<string, string> };
 
@@ -107,7 +110,7 @@ export function mcpClient(base: string, key: string): McpClient {
     if (as && via === "header") headers["x-brain-key"] = as;
     if (as && via === "bearer") headers.authorization = `Bearer ${as}`;
     const path = send.path ?? "";
-    const query = as && via === "query" ? `${path.includes("?") ? "&" : "?"}key=${as}` : "";
+    const query = as && via === "query" ? `${(base + path).includes("?") ? "&" : "?"}key=${as}` : "";
     const r = await fetch(base + path + query, {
       method: "POST",
       headers,
