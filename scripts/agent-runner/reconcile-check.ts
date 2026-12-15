@@ -4,7 +4,8 @@
  * token files in a temp state directory and drives the reconcile over a stubbed fetch (the brain check, the release),
  * a stubbed GraphQL client (the ticket's state and labels, the moves, the comment) and a stubbed process table. No
  * real signal is ever sent. A published run's PR (cut 3b-3b) is read from a stubbed GitHub: merged, closed, handed
- * over, still open (the renewal, and CI's result said once), and a run that stopped during its publish.
+ * over, still open (the renewal, and CI's result said once), and a run that stopped during its publish. A run's
+ * report kept beside its record (SMD-4091 PR 2) has a section of its own: when it is written, and the read of GitHub for it.
  */
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -1718,7 +1719,7 @@ export async function selfCheck(): Promise<number> {
       ok(readRecord(closing.dir).claimLost?.closed === true, "a renewal meanwhile finding the ticket closed: its claim recorded lost to the closing (review pass 1)");
     });
 
-    await section("a run step 0 handles has its report kept beside its record; GitHub is read for it when its PR has merged or closed, until it answers whole or a day has passed (SMD-4091 PR 2)", async () => {
+    await section("step 0 keeps a run's report beside its record, a finished run's too when it is behind; GitHub is read for it when its PR has merged or closed, until it answers whole or a day has passed (SMD-4091 PR 2)", async () => {
       /**
        * The report's three reads of GitHub, each said in `seq` as it is asked. `fail` has the PR's read fail,
        * `commitsFail` its commits' and `ciFail` CI's; `state` is the state the PR's read gives (merged unless told).
@@ -1856,16 +1857,16 @@ export async function selfCheck(): Promise<number> {
       const flres = await reconcile({ ...fl1.d, reportReads: reads(fl1.seq, { commitsFail: true }), now: at(15) });
       ok(readRecord(flap.dir).kept?.again === true && readRecord(flap.dir).kept?.pr.changes === "none" && flres.reports[0]?.did.join() === `PR #12 was read for its report and GitHub didn't answer for it or for its commits, so its record keeps what an earlier read answered, and nothing of this one: ${AGAIN}`, "a read that answers nothing after one that answered in part: the part stays, and the line says the record keeps it (review pass 3)");
 
-      // The day is counted from the tick that found the PR ended, by this Mac's clock; an end dated well ahead of the
-      // clock is not due, though one a little ahead still is.
+      // The day is counted from the tick that found the PR ended, by this Mac's clock; an end dated more than a minute ahead of the
+      // clock is not due, though one up to a minute ahead still is.
       const ahead = pubWorld();
       const a0 = pubDeps(ahead, {}, {}, { pr: "merged" });
       await reconcile({ ...a0.d, reportReads: reads(a0.seq, { commitsFail: true }) });
       const a1 = pubDeps(ahead, {}, {}, { pr: "merged" });
-      await reconcile({ ...a1.d, reportReads: reads(a1.seq, { commitsFail: true }), now: at(-120) });
+      await reconcile({ ...a1.d, reportReads: reads(a1.seq, { commitsFail: true }), now: () => new Date(Date.parse("2026-12-02T00:00:00Z") - 61_000) });
       const a2 = pubDeps(ahead, {}, {}, { pr: "merged" });
-      await reconcile({ ...a2.d, reportReads: reads(a2.seq, { commitsFail: true }), now: () => new Date(Date.parse("2026-12-02T00:00:00Z") - 30_000) });
-      ok(readRecord(ahead.dir).prEnd?.at === "2026-12-02T00:00:00.000Z" && a1.seq.length === 0 && asked(a2.seq).length === 3, "a PR's end dated two hours ahead of the clock (a clock stepped back) is not asked for; one half a minute ahead is, as just now (review pass 3)");
+      await reconcile({ ...a2.d, reportReads: reads(a2.seq, { commitsFail: true }), now: () => new Date(Date.parse("2026-12-02T00:00:00Z") - 59_000) });
+      ok(readRecord(ahead.dir).prEnd?.at === "2026-12-02T00:00:00.000Z" && a1.seq.length === 0 && asked(a2.seq).length === 3, "a PR's end dated 61 seconds ahead of the clock (a clock stepped back) is not asked for; one 59 seconds ahead is, as just now (review pass 3)");
 
       const foreign = pubWorld((r) => { r.branch = "main"; });
       const fo = pubDeps(foreign, {}, {}, { pr: "merged" });
@@ -1946,12 +1947,12 @@ export async function selfCheck(): Promise<number> {
       ok(readReading(done.dir)?.at === "step 0" && readReading(done.dir)?.report.fate === "gate passed, not published" && dres.reports.length === 0 && dn.seq.length === 0, "a run finished before the tick, with no kept report (its own write at its end failed, or it ended before the runner kept one): it gets one, with nothing said or sent");
       updateRecord(done.dir, (r) => { r.claimEnd = "lost"; });
       await reconcile(deps(done).d);
-      ok(doneText !== "" && readFileSync(reportFile(done.dir), "utf8") === doneText, "once: a finished run that has a kept report is not read again, whatever its record says since");
+      ok(doneText !== "" && readFileSync(reportFile(done.dir), "utf8") === doneText, "once: a finished run whose kept report is not behind is left as it is, though its record says more since (how its claim ended)");
 
       const old = world((r) => { settled("published")(r); r.pr = 12; r.head = H; r.prEnd = { state: "merged", at: "2026-11-30T23:00:00.000Z" }; }, false);
       const od = pubDeps(old, {}, {}, { pr: "merged" });
       const ores = await reconcile({ ...od.d, reportReads: reads(od.seq) });
-      ok(ores.reports.length === 0 && od.seq.length === 0 && readReading(old.dir)?.report.fate === "merged, changes unread" && readReading(old.dir)?.github === false && readRecord(old.dir).kept === undefined, "a finished run whose PR merged more than a day ago, before the runner kept GitHub's word: its report is made from the record alone, GitHub not read for it");
+      ok(ores.reports.length === 0 && od.seq.length === 0 && readReading(old.dir)?.report.fate === "merged, changes unread" && readReading(old.dir)?.github === false && readRecord(old.dir).kept === undefined, "a finished run whose PR was found merged more than a day ago, before the runner kept GitHub's word: its report is made from the record alone, GitHub not read for it");
       const undated = world((r) => { settled("published")(r); r.pr = 12; r.head = H; r.prEnd = { state: "merged", at: "t" }; }, false);
       const ud = pubDeps(undated, {}, {}, { pr: "merged" });
       await reconcile({ ...ud.d, reportReads: reads(ud.seq) });

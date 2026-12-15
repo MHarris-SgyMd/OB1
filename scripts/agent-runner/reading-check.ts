@@ -175,7 +175,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("findingsTextOf: where the review's own words are kept, by name", () => {
       const f = fresh();
-      ok(findingsTextOf(f.dir) === null, "a run that kept neither: null");
+      ok(findingsTextOf(f.dir) === null, "a run whose review kept no output: null");
       stream(f.dir, "worker", [resultEvent()]);
       ok(findingsTextOf(f.dir) === null, "the worker's output alone holds no finding: null");
       stream(f.dir, "review", [resultEvent()]);
@@ -268,7 +268,7 @@ export async function selfCheck(): Promise<number> {
       ok(gone, "a record that can't be read throws too");
     });
 
-    await section("one read of GitHub: kept in the record when the PR has merged or closed", async () => {
+    await section("one read of GitHub: what it answered of a PR that merged or closed is kept in the record", async () => {
       const f = fresh(merged);
       const g = stubReads();
       const res = await keep(f, g.gh);
@@ -400,7 +400,7 @@ export async function selfCheck(): Promise<number> {
       const kept = onDisk(f.dir);
       writeFileSync(reportFile(f.dir), JSON.stringify({ ...kept, madeAt: `${ESC}[2J`, at: `${ESC}`, github: "yes", findingsText: `/etc/${ESC}passwd`, usageUnread: [`u${ESC}`, 5], usage: [{ role: `x${ESC}`, nth: 1 }, { role: "worker", nth: "2", costUsd: `${ESC}`, turns: -3, usage: null, models: [{ model: `m${ESC}`, inputTokens: 1, costUsd: `${ESC}` }, null] }, "worker", null] }));
       const odd = shownReading(f.dir);
-      ok(odd !== null && !/[\x00-\x1f\x7f]/.test(JSON.stringify(odd)) && odd.madeAt === "" && odd.at === "step 0" && odd.github === false && odd.findingsText === null && eq(odd.usageUnread, ["u<U+001B>"]), "a kept report is JSON from disk: a date that is none is blank, a file name that is neither of the two is null, and each word is shown printable");
+      ok(odd !== null && !/[\x00-\x1f\x7f]/.test(JSON.stringify(odd)) && odd.madeAt === "" && odd.at === "step 0" && odd.github === false && odd.findingsText === null && eq(odd.usageUnread, ["u<U+001B>"]), "a kept report is JSON from disk: a date that is none is blank, a file name that is not the review's output is null, and each word is shown printable");
       ok(odd !== null && eq(odd.usage, [{ role: "worker", nth: 0, costUsd: null, turns: null, usage: { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null }, models: [{ model: "m<U+001B>", inputTokens: 1, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null }, { model: "", inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null }] }]), "an entry of a role that is none is dropped, and each count that is none is null");
       writeFileSync(reportFile(f.dir), JSON.stringify({ ...kept, usage: [{ role: "review", nth: 1, models: [{ model: { toString: 1, valueOf: 2 } }, { model: 7 }, { model: ["m"] }] }] }));
       ok(eq(shownReading(f.dir)?.usage[0]?.models.map((m) => m.model), ["", "", ""]), "a model's name that is no string is no name, and shows as none: nothing is thrown (review pass 1)");
