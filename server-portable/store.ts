@@ -1059,7 +1059,14 @@ export type ClaimedNeighbours = {
  * A claim on a ticket near an agenda row (SMD-4517 PR 2): its holder, piece and label, live or lapsed (unreleased
  * either way), when its lease ends or ended, and 158's waiting state, null where that was not read. Never a token.
  */
-export type NeighbourClaim = { holder: string; piece: string | null; label: string | null; state: "live" | "lapsed"; expiresAt: string; waiting: ClaimWaiting | null };
+/**
+ * A claim on a neighbour as a note carries it. `worktree`, `branch` and `session` (migration 167, SMD-5193 PR 3) are on
+ * claimed_neighbours' claims alone, as WorkClaim says them; the agenda's and plan_context's notes leave them out.
+ */
+export type NeighbourClaim = {
+  holder: string; piece: string | null; label: string | null; state: "live" | "lapsed"; expiresAt: string; waiting: ClaimWaiting | null;
+  worktree?: string | null; branch?: string | null; session?: string | null;
+};
 /**
  * A claimed ticket near an agenda row (SMD-4517 PR 2), as claimedNeighbours finds it: `key` stands to the row's ticket
  * as `relation` says at one hop; at two, `via` is the settled ticket between, `relation` how `key` stands to it and
@@ -2777,6 +2784,10 @@ export type ReviewItem = {
   holder: string;
   holderKind: string | null;
   label: string | null;
+  /** Where its holder last said it works (migration 167, SMD-5193 PR 3), as WorkClaim says it: null where none was recorded, or on a brain before 167. */
+  worktree: string | null;
+  branch: string | null;
+  session: string | null;
   claimedAt: string;
   expiresAt: string;
   waiting: ClaimWaiting;
@@ -2836,6 +2847,8 @@ export function normaliseReviewList(r: unknown, what: string): ReviewListResult 
     const { term: termName, value: termValue, ...detail } = term;
     return {
       rank: i.rank === null ? null : num(i.rank), id: i.id, issue: i.issue, piece: text(i.piece), holder: i.holder, holderKind: text(i.holder_kind), label: text(i.label),
+      // 159 builds no place: the store reads it beside the call (reviewList) and puts it here; null until then (SMD-5193 PR 3).
+      worktree: text(i.worktree), branch: text(i.branch), session: text(i.session),
       claimedAt: isoTimestamp(i.claimed_at), expiresAt: isoTimestamp(i.expires_at), waiting,
       level: num(i.level), levelTerm: { term: termName as PriorityTerm["term"], value: num(termValue), detail },
       effective: i.effective === null || i.effective === undefined ? null : num(i.effective),

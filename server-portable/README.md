@@ -1717,7 +1717,9 @@ and MCP alike:
   name is listed once), or two through
   a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates
   or blocks links at each of the two hops. It answers `neighbours`, the nearest
-  first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first),
+  first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first,
+  each with its place, `worktree`, `branch` and `session`, as `list_claims` gives
+  them; SMD-5193 PR 3: the agenda's note leaves the place out),
   `waitingRead` and `waitingUnread` as `list_claims` says them, and `known`, whether
   the brain holds the ticket's own Linear row (053's source identity; SMD-5137 PR 2):
   false, the brain holds no row of its own for it (for example, not taken in, no
@@ -1805,7 +1807,9 @@ database's 24) and `weights`, the agenda's own, each a query parameter over REST
 {inWork, parked}, riseHours, weights, now}`, and each item:
 
 - `rank`, and the claim: `id`, `issue`, `piece`, `holder`, `holderKind`, `label`,
-  `claimedAt`, `expiresAt`.
+  `claimedAt`, `expiresAt`, and its place, `worktree`, `branch` and `session`, as
+  `list_claims` gives them (SMD-5193 PR 3; 159 builds none, so the store reads it
+  beside the call by the rows' claim ids).
 - `waiting`, as `list_claims` gives it. Its `source` says whether a stamp or the
   lease says the claim waits; a state read from the lease is never shown as a
   stamp.

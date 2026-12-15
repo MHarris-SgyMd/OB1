@@ -3985,9 +3985,16 @@ const standsWords = (rel: NeighbourRelation, b: string): string => {
  * A claim on a neighbour in words: live until its lease ends, or lapsed and never released; its piece, and its state
  * when it waits on the maintainer or is parked. Its holder and piece are other keys' words, quoted.
  */
+/**
+ * Where a claim's holder last said it works (migration 167, SMD-5193 PR 3), its worktree and branch, quoted as the
+ * other keys' words they are; "" where neither was recorded or the answer carries none (the agenda's notes). The
+ * session is in the value alone: an id says nothing in a line.
+ */
+const claimPlaceWords = (c: { worktree?: string | null; branch?: string | null }): string =>
+  `${c.worktree ? ` in worktree ${quoted(c.worktree, 80)}` : ""}${c.branch ? ` on branch ${quoted(c.branch, 120)}` : ""}`;
 const neighbourClaimWords = (c: NeighbourClaim): string => {
   // A piece names a PR of a ticket ("PR 2b-1"): 40 characters keep every one seen, and a board line short.
-  const piece = c.piece ? ` (piece ${quoted(c.piece, 40)})` : "";
+  const piece = `${c.piece ? ` (piece ${quoted(c.piece, 40)})` : ""}${claimPlaceWords(c)}`;
   // Where the state comes from, as the claimed label says it (review pass 1: a week's lease, every open PR's, read as
   // waiting with no stamp behind it).
   const w = c.waiting;
@@ -4175,7 +4182,7 @@ function reviewNotes(i: ReviewItem, places: ReadonlyMap<string, number>): string
 function reviewLine(i: ReviewItem, places: ReadonlyMap<string, number>): string {
   const waited = i.waiting.source === "stamp" && i.waitedSeconds !== null ? `; it has waited ${waitedWords(i.waitedSeconds)}` : "; how long it has waited is not known";
   const notes = reviewNotes(i, places);
-  return `${i.rank}. ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)} — ${agendaTerm(i.levelTerm)}: ${waitingText(i.waiting)}${waited}${notes.length ? ` [${notes.join("; ")}]` : ""}`;
+  return `${i.rank}. ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)}${claimPlaceWords(i)} — ${agendaTerm(i.levelTerm)}: ${waitingText(i.waiting)}${waited}${notes.length ? ` [${notes.join("; ")}]` : ""}`;
 }
 /**
  * The review list: a heading with the counts, a line a ranked row, the rows of unknown state under a heading of their
@@ -4191,7 +4198,7 @@ export const renderReviewList = (o: Outcome<ReviewListAnswer, ReviewListCode>): 
        ...ranked.map((i) => reviewLine(i, places))];
   if (v.unknown > 0) {
     lines.push(`Of unknown state: ${v.unknown}${unknown.length < v.unknown ? `, ${unknown.length === 0 ? "none" : `the first ${unknown.length}`} shown` : ""}. Each has no stamp, and no week's lease to read one from; unranked, the oldest claim first${unknown.length ? ":" : "."}`,
-      ...unknown.map((i) => `- ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)}, claimed ${i.claimedAt} — ${agendaTerm(i.levelTerm)}`));
+      ...unknown.map((i) => `- ${reviewWork(i.issue, i.piece)}, held by ${quoted(i.holder, 80)}${claimPlaceWords(i)}, claimed ${i.claimedAt} — ${agendaTerm(i.levelTerm)}`));
   }
   // A call's own weights, as the agenda says them.
   if (v.weights) lines.push(`Under this call's weights, ${weightsText(v.weights)} (the rest the brain's defaults).`);

@@ -1854,7 +1854,16 @@ export class SqlStore implements ThoughtStore {
       SELECT review_list(p_limit => ${opts.limit}::int,
                          p_weights => (${opts.weights === undefined ? null : JSON.stringify(opts.weights)}::text)::jsonb,
                          p_now => COALESCE(${opts.now ?? null}::timestamptz, now())${opts.riseHours === undefined ? this.sql`` : this.sql`, p_rise_hours => ${opts.riseHours}::numeric`}) AS r` as { r: unknown }[];
-    return normaliseReviewList(rows[0]?.r, "review_list");
+    const list = normaliseReviewList(rows[0]?.r, "review_list");
+    if (!list.items.length) return list;
+    // Each row's place (migration 167, SMD-5193 PR 3): 159 builds its rows by name and carries none, so it is read here,
+    // by the rows' claim ids, as list_claims reads it: through the claim's row as jsonb, so a brain before 167 reads
+    // null, not a missing column. After review_list, whose own check says which claims table a role may not read.
+    const places = await this.sql`
+      SELECT w.id::text AS id, to_jsonb(w) ->> 'worktree' AS worktree, to_jsonb(w) ->> 'branch' AS branch, to_jsonb(w) ->> 'session' AS session
+        FROM work_claims w WHERE w.id = ANY (${this.sql.array(list.items.map((i) => i.id), "TEXT")}::uuid[])` as { id: string; worktree: string | null; branch: string | null; session: string | null }[];
+    const at = new Map(places.map((p) => [p.id, p]));
+    return { ...list, items: list.items.map((i) => ({ ...i, worktree: at.get(i.id)?.worktree ?? null, branch: at.get(i.id)?.branch ?? null, session: at.get(i.id)?.session ?? null })) };
   }
 
   async logPlanContext(row: QueryPlanContextLog): Promise<void> {
