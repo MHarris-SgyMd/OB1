@@ -52,7 +52,10 @@ export const DIFFSTAT_CAP = 8_000;
 export type PrBodyInput = {
   ticket: string;
   branch: string;
+  /** The base the commit published was gated against (run.ts `Publishable.base`). */
   base: string;
+  /** The run's own base when the commits were put on `main` after the gate (SMD-5306), so `base` is that `main`; null otherwise. */
+  runBase: string | null;
   /** `git diff --stat base branch`, as the runner took it. */
   diffStat: string;
   gate: GateSummary;
@@ -304,6 +307,8 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   const facts = [
     `**Ticket:** ${input.ticket}`,
     `**Base:** \`${input.base}\``,
+    // The commits were put on `main` after the review read them (SMD-5306): said, so the reviewer knows what the review saw.
+    ...(input.runBase !== null ? [`**Put on \`main\`:** \`main\` changed a workflow file after the run's base \`${input.runBase}\`, so the runner put the branch's commits on \`main\` at \`${input.base}\` and gated them again. The worker and the review worked on the run's base.`] : []),
     `**Branch:** \`${input.branch}\``,
     `**Gate:** ${input.gate.pass ? "passed" : `failed — ${input.gate.failed.join(", ") || "see the run record"}`}`,
   ];
@@ -429,8 +434,10 @@ export function prLinkComment(ticket: string, pr: { number: number; url: string 
  * someone else's PR from the branch): the ticket goes to a person instead of the publish being left owed.
  */
 export type GitHubClient = {
-  /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. A failure says `final` when no retry mends it, and `unsent` when it stopped before the push ran (no token, say), so nothing can have reached GitHub. */
-  pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true }>;
+  /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. A failure says `final` when no retry mends it, and `unsent` when it stopped before the push ran (no token, say), so nothing can have reached GitHub. A final one says `workflow` when GitHub refused it for a workflow file the App may not write (github.ts `WORKFLOW_REFUSAL`, SMD-5306). */
+  pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true }>;
+  /** Fetch `main` as GitHub has it now into the bare repository, writing no ref, and give its commit (SMD-5306): run.ts reads its workflows against the gated commit's before the suites. Optional, so a stub needn't stand in for it; the App's client has it. Its `detail` carries no token, as the push's. */
+  fetchMain?: () => Promise<{ ok: true; sha: string } | { ok: false; detail: string }>;
   /**
    * Open a draft PR on this repo from the pushed branch, returning its number and URL. Must be idempotent: if a PR already
    * exists for this head, return it as `{ ok: true, number, url }` rather than failing — a publish that fails here is
@@ -511,6 +518,8 @@ export type PublishResult = {
   step: "precheck" | "renew" | "push" | "pr" | "done" | "error";
   /** True only at `step` `push`, when the push stopped before it ran (the client's `unsent`: no token, or the bare repository's config unread), so nothing reached GitHub. A push that ran and failed, or threw, may have landed; one refused for good (`handToPerson`) didn't. */
   unsent: boolean;
+  /** True only at `step` `push`, a final stop: GitHub refused the push for a workflow file the App may not write (SMD-5306). The branch touches no `.github/` path, so `main` changed a workflow since the run's base. Nothing reached GitHub. */
+  workflow: boolean;
   reason: string;
 };
 
@@ -527,6 +536,7 @@ const mk = (over: Partial<PublishResult> & { reason: string; step: PublishResult
   closed: false,
   acted: false,
   unsent: false,
+  workflow: false,
   ...over,
 });
 
@@ -618,7 +628,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   } catch (e) {
     return mk({ step: "push", leaseRenewed: true, owed: [{ kind: "publish", why: `the push threw: ${scrubDetail(errText(e))}`, at: at() }], reason: "the push threw" });
   }
-  if (!push.ok && push.final) return mk({ step: "push", leaseRenewed: true, handToPerson: true, reason: `the push was refused: ${scrubDetail(push.detail)}` });
+  if (!push.ok && push.final) return mk({ step: "push", leaseRenewed: true, handToPerson: true, workflow: push.workflow === true, reason: `the push was refused: ${scrubDetail(push.detail)}` });
   if (!push.ok) return mk({ step: "push", leaseRenewed: true, unsent: push.unsent === true, owed: [{ kind: "publish", why: `the push failed: ${scrubDetail(push.detail)}`, at: at() }], reason: `the push failed: ${scrubDetail(push.detail)}` });
 
   // Step 9 — open the draft PR on this repo from the pushed branch, guarded the same way. `openDraftPr` is idempotent (see its

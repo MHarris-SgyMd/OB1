@@ -339,6 +339,9 @@ const WORDS: Record<ToolName, Words> = {
   thread: { render: (o) => say.renderThread(o), fault: readFault() },
   // Judged relations (SMD-2726; SMD-3306 PR 7a-2b).
   relations: { render: (o) => say.renderRelations(o), fault: readFault() },
+  // The entity graph, read (SMD-2993 PR 1).
+  thought_entities: { render: (o) => say.renderThoughtEntities(o), fault: readFault() },
+  entity: { render: (o) => say.renderEntity(o), fault: readFault() },
   list_supersession_proposals: { render: (o) => say.renderSupersessionProposals(o), fault: readFault(() => say.proposalsHint) },
   // The settled parts' listing (SMD-4446 PR 3a).
   list_settled_parts: { render: (o) => say.renderSettledParts(o), fault: readFault(() => say.partsHint) },

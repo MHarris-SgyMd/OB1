@@ -45,8 +45,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pluginForeignOwned, pluginIdents, pluginLoginUrl, SHARED_PLUGIN_LOGIN } from "../db/config.mjs";
 import { migrationSha } from "../db/version.mjs";
-import { MIGRATION_EXIT, ROLE_GRANTS, parseReembedKey, parseRetagKey, reembedKey, restartCommand, retagHoldWays, retagKey, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import above resolves, and the re-embed keys are read by several rows
-import type { PassCounts } from "../db/config.mjs";
+import { MIGRATION_EXIT, ROLE_GRANTS, restartCommand, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import of config.mjs further down resolves
+import { parseReembedKey, parseRetagKey, reembedKey, retagHoldWays, retagKey } from "../db/pass-keys.mjs"; // static: the re-embed and re-tag keys are read by several rows
+import type { PassCounts } from "../db/pass-keys.mjs";
 import { relayKeyProblem, slotsSettingFrom } from "./slots.ts";
 import { sqlState } from "./sqlstate.ts";
 
@@ -198,11 +199,11 @@ const {
   DEFAULT_EMBEDDING_DIM: DEF_DIM,
   isLocalHostname,
   LOCAL_PROVIDER_SERVICES,
-  REAPPLY_COMMAND,
   PUBLIC_THOUGHTS_EXISTS,
-  plan039,
-  walkRemedy,
 } = await import("../db/config.mjs");
+// From db/plan-config.mjs (SMD-4745): the migrator's re-run, as the remedies
+// print it, and 039's remedies, plan039's steps and the walk index row's.
+const { REAPPLY_COMMAND, plan039, walkRemedy } = await import("../db/plan-config.mjs");
 
 // The embedding model read as embed.ts's resolveEmbedConfig reads it, trimmed
 // the same way, so the gate judges the value the server will use.
@@ -1998,7 +1999,7 @@ if (configFailed) {
           FROM pg_proc p
           JOIN pg_namespace n ON n.oid = p.pronamespace
           WHERE p.proname = 'upsert_thought' AND n.nspname = 'public'`) as { sig: string; src: string }[];
-        const { UPSERT_TWO_ARG_SHIPPED_RE, UPSERT_THREE_ARG_SHIPPED_RE, RELEASE_SHIPPED_RE, THOUGHT_STATS_SHIPPED_RE } = await import("../db/config.mjs");
+        const { UPSERT_TWO_ARG_SHIPPED_RE, UPSERT_THREE_ARG_SHIPPED_RE, RELEASE_SHIPPED_RE, THOUGHT_STATS_SHIPPED_RE } = await import("../db/plan-config.mjs");
         /** A function's signature from pg_type's names — the same text on every search_path (see `forms` below). */
         const SIG_SQL = `p.proname || '(' || COALESCE((SELECT string_agg(t.typname, ',' ORDER BY a.n) FROM unnest(p.proargtypes) WITH ORDINALITY AS a(o, n) JOIN pg_type t ON t.oid = a.o), '') || ')'`;
         // Which of the migrations that have a ledger-aware remedy the ledger
@@ -2158,8 +2159,8 @@ if (configFailed) {
         // no capture can close a supersession loop and none takes the
         // supersession lock. 025 kept 022's sentinel and added the provenance
         // envelope, so 025's body is told from 022's by the clause 022's
-        // lacks; and 005's 2-argument body, from before the convention, by
-        // the guard 005 added. db/config.mjs holds those two recognisers and
+        // lacks; and 005's 2-argument body, from before the convention, by the
+        // guard 005 added. db/plan-config.mjs holds those two recognisers and
         // test-schema [31] pins them to the bodies they name. Any CREATE OR
         // REPLACE from outside the migrations — an earlier migration by hand,
         // the getting-started guide pasted again, a vendored schema or recipe
@@ -3476,7 +3477,7 @@ if (configFailed) {
          * set, which 015's CHECK refuses, and its release_claims_for_worker
          * DELETEs the worker's rows instead of returning them to the pool.
          * 015's bodies are recognised by the one clause both share and
-         * upstream's lack — the lease cleared (db/config.mjs holds it;
+         * upstream's lack — the lease cleared (db/plan-config.mjs holds it;
          * test-schema [31] pins it). Any overload of these names no migration
          * defines is a vendored install too — upstream's claim_thoughts takes
          * an id list where 015's takes a pool — and is named. Nothing to read
@@ -4140,7 +4141,7 @@ if (configFailed) {
           : { state: ledgerUnread?.reason === "timeout" ? "locked" : "unread", why: whyUnread };
         let catalog: { mt: Overload[]; hy: { nargs: number; sig: string; src: string }[]; kwRows: number | null; kwSig: string | null; ledger: Set<string> } | Error;
         try {
-          const { parseSetConfig } = await import("../db/config.mjs");
+          const { parseSetConfig } = await import("../db/plan-config.mjs");
           const mtRows = await sql`
             SELECT p.proconfig AS cfg, p.prosrc AS src, p.prorows AS rows, p.pronargs AS nargs, p.oid::regprocedure::text AS sig
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -4268,7 +4269,7 @@ if (configFailed) {
          * unique").
          */
         try {
-          const { UPDATE_THOUGHT_SIGNATURE } = await import("../db/config.mjs");
+          const { UPDATE_THOUGHT_SIGNATURE } = await import("../db/plan-config.mjs");
           // The shipped arity, read from the signature the stores call rather
           // than spelled here — the next defaulted parameter moves one constant
           // (fifth review pass); the form one short of it is the one the
@@ -4443,7 +4444,8 @@ if (configFailed) {
         }
 
         try {
-          const { versionAtLeast, HNSW_BOUNDS, HNSW_SEEDS, HNSW_SEED_MAX_SCAN_TUPLES, HNSW_SEED_SCAN_MEM_MULTIPLIER, BOUNDS_IN_FORCE_SQL } = await import("../db/config.mjs");
+          const { versionAtLeast } = await import("../db/config.mjs");
+          const { HNSW_BOUNDS, HNSW_SEEDS, HNSW_SEED_MAX_SCAN_TUPLES, HNSW_SEED_SCAN_MEM_MULTIPLIER, BOUNDS_IN_FORCE_SQL } = await import("../db/plan-config.mjs");
           if (catalog instanceof Error) throw catalog;
           const mt = catalog.mt;
           // The body's semantics are declared by a sentinel comment in the body
@@ -4582,14 +4584,14 @@ if (configFailed) {
          * 039's halfvec swap and any later rename read alike; an INVALID
          * index the planner ignores is not counted. Nor is a staging index
          * built by hand that 039 is about to adopt, in the state it adopts
-         * from — db/config.mjs's residentIndexes has the rule — and the row
-         * says what it left out (SMD-2871). `filter bitmap memory` is
-         * information only, until SMD-1464 settles the plan mode the
-         * expensive bitmap depends on. db/config.mjs's memorySizing holds the
+         * from — db/plan-config.mjs's residentIndexes has the rule — and the
+         * row says what it left out (SMD-2871). `filter bitmap memory` is
+         * information only, until SMD-1464 settles the plan mode the expensive
+         * bitmap depends on. db/plan-config.mjs's memorySizing holds the
          * arithmetic and memoryRows the wording.
          */
         try {
-          const { memorySizing, memoryRows, residentIndexes } = await import("../db/config.mjs");
+          const { memorySizing, memoryRows, residentIndexes } = await import("../db/plan-config.mjs");
           const indexes = (await sql`
             SELECT c.relname AS name, t.relname AS "table", pg_relation_size(i.indexrelid)::bigint AS bytes, pg_get_indexdef(i.indexrelid) AS def
               FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid JOIN pg_am a ON a.oid = c.relam
@@ -5212,15 +5214,15 @@ if (configFailed) {
                 "thoughts.embedding_model does not exist — the server records the model on every vector it stores, and the writers before migration 021 cannot hold it: captures would silently lose the label and edits would fail",
                 ledgerRemedy("021", APPLY_021));
           } else {
-            // The queries and the arithmetic are config.mjs's, shared with reembed.ts.
-            const { ACCEPTED_BY_MODEL_SQL, ACCEPTED_CAVEAT_PREFIX, CORPUS_BY_MODEL_SQL, summariseCorpusByModel } = await import("../db/config.mjs");
+            // The queries and the arithmetic are pass-keys.mjs's, shared with reembed.ts.
+            const { ACCEPTED_BY_MODEL_SQL, ACCEPTED_CAVEAT_PREFIX, CORPUS_BY_MODEL_SQL, summariseCorpusByModel } = await import("../db/pass-keys.mjs");
             const atModel = recorded.embedding_model ?? embModel;
             // The column's width first: the key reembed.ts writes is at the
             // column's width whatever a hand-edited record says (third review pass).
             const atDim = Number(columnWidth ?? recorded.embedding_dim ?? embDim);
             const corpus = (await sql.unsafe(CORPUS_BY_MODEL_SQL)) as { model: string | null; c: number }[];
             // The acceptances — under the recorded model's OWN key, exactly
-            // (config.mjs says why) — are read only when a vector at another
+            // (pass-keys.mjs says why) — are read only when a vector at another
             // model needs explaining, and only where the claim table exists: a
             // relation named in a statement is resolved when it is parsed.
             let acceptedRows: { model: string | null; accepted: number }[] = [];
@@ -5330,7 +5332,7 @@ if (configFailed) {
          * pass (migration 015's fourth principle) and reembed.ts writes the
          * record and the pool in one transaction, so its counts are the whole
          * signal: a pass is unfinished while any row under its key is pending,
-         * leased or failed — passUnfinished() in db/config.mjs, the rule
+         * leased or failed — passUnfinished() in db/pass-keys.mjs, the rule
          * reembed.ts prints by, in the phrase formatPassCounts() gives both. No
          * marker row: a second record could disagree with the first and would
          * need clearing across processes. Every key with the tool's prefix is
@@ -5347,7 +5349,7 @@ if (configFailed) {
          * DELETE they named before (SMD-1067).
          */
         try {
-          const { ACCEPTED_CAVEAT_PREFIX, formatPassCounts, passUnfinished, poolModelFor, REEMBED_KEY_PREFIX } = await import("../db/config.mjs");
+          const { ACCEPTED_CAVEAT_PREFIX, formatPassCounts, passUnfinished, poolModelFor, REEMBED_KEY_PREFIX } = await import("../db/pass-keys.mjs");
           const [{ present }] = await sql`SELECT to_regclass('thought_work_claims') IS NOT NULL AS present`;
           if (!present) {
             add("re-embed pass", "skip", "not checked — thought_work_claims does not exist (migration 015 not applied)");
@@ -5385,7 +5387,7 @@ if (configFailed) {
             // switch is every new capture; under any other key (a suffix, or no
             // model named) every thought with no row, as every pass did before
             // 021 — a backfill's reason is not the model. One rule, poolModelFor
-            // in db/config.mjs, read by both tools, or the two would print
+            // in db/pass-keys.mjs, read by both tools, or the two would print
             // different numbers for one key (the first review pass found a key
             // naming no model counted two ways; the second, a key naming another
             // model).
@@ -5571,7 +5573,7 @@ if (configFailed) {
          * pass leaves for a reviewer is the proposals row's, below (SMD-2680).
          */
         try {
-          const { CONSOLIDATE_KEY_PREFIX, formatPassCounts, passUnfinished } = await import("../db/config.mjs");
+          const { CONSOLIDATE_KEY_PREFIX, formatPassCounts, passUnfinished } = await import("../db/pass-keys.mjs");
           const [{ claimsPresent, proposalsPresent }] = await sql`
             SELECT to_regclass('thought_work_claims') IS NOT NULL AS "claimsPresent", to_regclass('supersession_proposals') IS NOT NULL AS "proposalsPresent"`;
           if (!claimsPresent) {
@@ -5839,7 +5841,7 @@ if (configFailed) {
          * stale tags row under that key (150). The re-embed and consolidate
          * rows' rule: a pass is unfinished while a row under its key is
          * pending, leased or failed. "Not yet in the pool" is the worker's own
-         * backlog, db/config.mjs's RETAG_BACKLOG_SQL, one definition. A live
+         * backlog, db/pass-keys.mjs's RETAG_BACKLOG_SQL, one definition. A live
          * lease, or a follower's fresh heartbeat for the key (PR 4a-2), is a
          * run in progress — but a live lease beside the key's follower row
          * stale or ended is a follower gone, its leases named for release; the
@@ -5860,7 +5862,7 @@ if (configFailed) {
          * the switch the way forward; or the tree that recorded the key named).
          */
         try {
-          const { RETAG_BACKLOG_AS_KEY_SQL, RETAG_BACKLOG_SQL, RETAG_KEY_PREFIX, formatPassCounts, parseRetagKey, passUnfinished, retagKey } = await import("../db/config.mjs");
+          const { RETAG_BACKLOG_AS_KEY_SQL, RETAG_BACKLOG_SQL, RETAG_KEY_PREFIX, formatPassCounts, parseRetagKey, passUnfinished, retagKey } = await import("../db/pass-keys.mjs");
           const { METADATA_PROMPT_VERSION } = await import("./metadata.ts");
           const [{ claimsPresent, marksPresent, configPresent }] = await sql`
             SELECT to_regclass('thought_work_claims') IS NOT NULL AS "claimsPresent",
@@ -6791,7 +6793,7 @@ if (configFailed) {
               fixes.push(`The subject sweep was set down for ${h.running && !down ? "this" : "its last"} period (${subjectsDown}) — ${subjectsDownRemedy(subjectsDown)}; ${down ? "mend that before the scheduler starts again, a setting in deploy/.env reaching it once the coordinator is recreated (up -d coordinator), or its next period sets the sweep down again" : "a setting mended in deploy/.env reaches the scheduler once the coordinator is recreated (up -d coordinator), and the next period with work tries the sweep again"}.${subjectsTail()}`);
             }
             // Re-tag held for another key recorded (SMD-2298 PR 4b-4): the scheduler records the key when none is and never
-            // switches one; the ways out are its log's, defined once (db/config.mjs's retagHoldWays). Not on a stopped row
+            // switches one; the ways out are its log's, defined once (db/pass-keys.mjs's retagHoldWays). Not on a stopped row
             // whose start runs no re-tag — OB1_SLEEP_RETAG=off, an unfit model name — which the detail says, as re-embed's
             // set-down is left out under such a name (review pass 1: a whole-corpus switch was offered for a scheduler that
             // would run none). Held by the record, as the scheduler reads it — a stopped row's start whatever its last word,

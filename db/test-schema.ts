@@ -26,34 +26,11 @@ import {
   DEFAULT_TRGM_INDEX,
   EMBEDDING_DIM,
   EMBEDDING_MODEL,
-  DB_LEVEL_SETTINGS_SQL,
-  HNSW_SEEDS,
-  HNSW_SEED_MAX_SCAN_TUPLES,
-  MATCH_COUNT_CEILING,
-  MATCH_THOUGHTS_SIGNATURE,
-  MATCH_THOUGHTS_SIGNATURE_6,
-  SEARCH_THOUGHTS_KEYWORD_SIGNATURE,
   QUERY_LOG,
-  ROUTE_ESTIMATE_MIN_PAGES,
-  ROUTE_SAMPLE_PAGES,
-  UPDATE_THOUGHT_SIGNATURE,
   migrationValues,
-  parseSetConfig,
   substituteMigration,
   DEFAULT_CHUNK_CONTEXT,
   resolveBackfillLimit,
-  ACCEPTED_CAVEAT_PREFIX,
-  CLAIM_EVIDENCE_ROWS_SQL,
-  REEMBED_KEY_MODEL_SQL_RE,
-  REEMBED_OWN_KEY_SQL_RE,
-  RELEASE_SHIPPED_RE,
-  THOUGHT_STATS_SHIPPED_RE,
-  UPSERT_THREE_ARG_SHIPPED_RE,
-  UPSERT_TWO_ARG_SHIPPED_RE,
-  coreColumnCommentStatement,
-  coreFunctionStatement,
-  ownedColumnCommentsIn,
-  ownedFunctionsIn,
   grantPresenceSql,
   grantStatements,
   grantVerifySql,
@@ -66,6 +43,27 @@ import {
   RETIRED_GRANT_GROUPS,
   ROLE_GRANT_GROUPS,
   ROLE_GRANTS,
+} from "./config.mjs";
+import {
+  DB_LEVEL_SETTINGS_SQL,
+  HNSW_SEEDS,
+  HNSW_SEED_MAX_SCAN_TUPLES,
+  MATCH_COUNT_CEILING,
+  MATCH_THOUGHTS_SIGNATURE,
+  MATCH_THOUGHTS_SIGNATURE_6,
+  SEARCH_THOUGHTS_KEYWORD_SIGNATURE,
+  ROUTE_ESTIMATE_MIN_PAGES,
+  ROUTE_SAMPLE_PAGES,
+  UPDATE_THOUGHT_SIGNATURE,
+  parseSetConfig,
+  RELEASE_SHIPPED_RE,
+  THOUGHT_STATS_SHIPPED_RE,
+  UPSERT_THREE_ARG_SHIPPED_RE,
+  UPSERT_TWO_ARG_SHIPPED_RE,
+  coreColumnCommentStatement,
+  coreFunctionStatement,
+  ownedColumnCommentsIn,
+  ownedFunctionsIn,
   SEARCH_THOUGHTS_CURRENT_SIGNATURE,
   SEARCH_THOUGHTS_CURRENT_SIGNATURE_7,
   SEARCH_THOUGHTS_HYBRID_SIGNATURE,
@@ -81,7 +79,13 @@ import {
   plan039,
   walkRemedy,
   UPDATE_THOUGHT_SIGNATURE_9,
-} from "./config.mjs";
+} from "./plan-config.mjs";
+import {
+  ACCEPTED_CAVEAT_PREFIX,
+  CLAIM_EVIDENCE_ROWS_SQL,
+  REEMBED_KEY_MODEL_SQL_RE,
+  REEMBED_OWN_KEY_SQL_RE,
+} from "./pass-keys.mjs";
 import { stripSqlComments, supabaseIsmsIn } from "./sql-rules.mjs";
 import { createHash } from "node:crypto";
 import { join, dirname } from "node:path";
@@ -697,11 +701,11 @@ console.log("\n[8b] match_thoughts applies the metadata filter inside the candid
   }
   // The body, read once: the ceiling and the sentinel are both in it.
   const prosrc = String((await db.query<{ s: string | null }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = '${MATCH_THOUGHTS_SIGNATURE}'::regprocedure`)).rows[0]?.s ?? "");
-  // The ceiling is the one config.mjs defines, templated into the body — so the
-  // assertion is built from the constant, not from a literal that would have to
-  // be hand-edited when the constant moves (an earlier draft pinned 500 twice).
-  // Its value is exercised on a real server in db/test-live.ts [5b]; 62 rows
-  // cannot show it here.
+  // The ceiling is the one plan-config.mjs defines, templated into the body —
+  // so the assertion is built from the constant, not from a literal that would
+  // have to be hand-edited when the constant moves (an earlier draft pinned 500
+  // twice). Its value is exercised on a real server in db/test-live.ts [5b];
+  // 62 rows cannot show it here.
   assert(new RegExp(`LEAST\\(GREATEST\\(COALESCE\\(match_count, 10\\), 1\\), ${MATCH_COUNT_CEILING}\\)`).test(prosrc),
     `match_count is clamped to MATCH_COUNT_CEILING (${MATCH_COUNT_CEILING}) inside the function`);
 
@@ -898,7 +902,7 @@ console.log("\n[8e] Migrations 037 and 038: the routing count is gated by a samp
   assert(TID_PROBE.test(src) && /INTO v_hits, v_hit_pages, v_pages_seen/.test(src) && !/TABLESAMPLE/.test(src),
     "the shipped body samples the heap by TID range — every tuple of one block, half-open at the next — into the three counts the gate reads, and carries no TABLESAMPLE");
   assert(new RegExp(`floor\\(random\\(\\) \\* v_pages\\)::bigint AS blk\\s+FROM generate_series\\(1, ${ROUTE_SAMPLE_PAGES}\\)`).test(src) && new RegExp(`IF v_pages >= ${ROUTE_ESTIMATE_MIN_PAGES} AND v_min = 0 THEN`).test(src),
-    `…with config.mjs's constants substituted: ${ROUTE_SAMPLE_PAGES} blocks drawn from the heap's page count, no sample under ${ROUTE_ESTIMATE_MIN_PAGES} heap pages`);
+    `…with plan-config.mjs's constants substituted: ${ROUTE_SAMPLE_PAGES} blocks drawn from the heap's page count, no sample under ${ROUTE_ESTIMATE_MIN_PAGES} heap pages`);
   assert(/v_hits >= 8\s+AND v_hit_pages >= 3\s+AND v_hits \* v_pages >= 10 \* v_exact \* v_pages_seen/.test(src),
     "…and the three conditions as the header states them: eight hits, on three pages, at ten times the threshold");
   assert(/IF NOT v_broad AND v_min = 0 THEN\s+SELECT array_agg\(s\.id\) INTO v_ids/.test(src) && /IF NOT v_broad AND COALESCE\(cardinality\(v_ids\), 0\) <= v_exact THEN/.test(src),
@@ -3512,7 +3516,7 @@ console.log("\n[28] Migration 029: supersession proposals — candidates, the on
 console.log("\n[29] Migration 030's substituted literals are pinned — 021's grammar, the caveat prefix, the own-key spelling, the evidence rows (SMD-1193)");
 {
   // 030 is hashed as a template: what it DOES on a brain where it is still
-  // pending, and what every --reapply does, comes from these config.mjs values
+  // pending, and what every --reapply does, comes from these pass-keys.mjs values
   // at run time, with no drift signal from the ledger. Changing one is a data
   // migration and gets a new file; this pins the spellings applied brains ran.
   const file021 = readFileSync(join(MIGRATIONS, "021_embedding_model_per_row.sql"), "utf8");
@@ -13101,7 +13105,7 @@ console.log("\n[75] Migration 085: a capture-only key's stamp yields to the firs
   await db.exec(`DELETE FROM ob1_agents`);
 }
 
-console.log("\n[76] memorySizing and memoryRows: the valid HNSW indexes against shared_buffers (a warning), and the filter bitmaps against work_mem (information only) (SMD-1499, db/config.mjs); the walk index remedy (SMD-2880)");
+console.log("\n[76] memorySizing and memoryRows: the valid HNSW indexes against shared_buffers (a warning), and the filter bitmaps against work_mem (information only) (SMD-1499, db/plan-config.mjs); the walk index remedy (SMD-2880)");
 {
   // Pure arithmetic: preflight reads the numbers and prints what this returns.
   const MB = 1048576;

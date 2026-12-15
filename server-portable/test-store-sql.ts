@@ -17,7 +17,8 @@ import { SqlStore } from "./store-sql.ts";
 import { PARTS_UNREAD_WHY, partsUnreadNow } from "./parts-on.ts";
 import { createHash } from "node:crypto";
 import { applyMigrations, createAssert, ISO_RE, plantLegacyRow, resetSchema } from "../db/test-support.ts";
-import { HUNG_MARK, MATCH_THOUGHTS_SIGNATURE } from "../db/config.mjs";
+import { MATCH_THOUGHTS_SIGNATURE } from "../db/plan-config.mjs";
+import { HUNG_MARK } from "../db/pass-keys.mjs";
 import { ClaimRefused, createStore, ListCursorRefused, normaliseTicketStatusInputs, PriorityRefused, THREAD_HEAD_CHARS } from "./store.ts";
 import { SQL } from "bun";
 

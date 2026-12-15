@@ -32,7 +32,7 @@ WORKDIR /app
 # what the context holds, and one of a name fails for a file the root
 # .dockerignore keeps out, where each db/*.ts here has its `!` line
 # (SMD-2435 PR 3c-3).
-COPY db/config.mjs db/config.d.mts db/version.mjs db/version.d.mts db/cli.ts db/connect.ts db/worker-bootstrap.ts \
+COPY db/config.mjs db/config.d.mts db/pass-keys.mjs db/pass-keys.d.mts db/plan-config.mjs db/plan-config.d.mts db/version.mjs db/version.d.mts db/cli.ts db/connect.ts db/worker-bootstrap.ts \
      db/ingest-contract.ts db/ingest-items.ts db/ingest-linear.ts db/ingest-markdown.ts db/ingest-records.ts db/ingest-structure.ts \
      db/reembed.ts db/weekly-digest.ts db/sensitivity.ts db/lease.ts db/claim-loop.ts db/pass-stamp.ts db/priority-writers.ts /app/db/
 COPY server-portable/*.ts /app/server-portable/

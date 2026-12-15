@@ -197,6 +197,17 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
   if (pk?.ok) lines.push(`Packages: installed in ${dirs(pk.installed)}, from the base's lockfiles.`);
   else if (pk) lines.push(`Packages: ${pk.failed !== null ? `the install stopped at \`${shownText(pk.failed, 80)}\` (it failed, or the prepare phase's time ran out)` : "the runner couldn't tell which directories to install, or refused one"}${pk.installed.length > 0 ? `, after ${dirs(pk.installed)}` : ""}; the run's record says why.`);
   if (r.gate) lines.push(r.gate.pass ? "Gate: passed, no check failed." : `Gate: failed — ${r.gate.failed.join(", ") || "see the record"}.`);
+  // `main` changed a workflow file and the commits couldn't be put on it (SMD-5306), in the runner's words: the commit
+  // by its short id, the checks by their names, never the note's git words.
+  const rb = r.rebase;
+  if (rb && rb.outcome !== "rebased") {
+    const why = rb.outcome === "conflict"
+      ? `the commit \`${shownText(String(rb.at ?? "").slice(0, 12), 12)}\` conflicts with it`
+      : rb.outcome === "gate-failed"
+        ? `the branch's commits, put on it, failed the gate (${Array.isArray(rb.failed) && rb.failed.length > 0 ? rb.failed.map((f) => shownText(String(f), 80)).join(", ") : "see the record"})`
+        : "the runner couldn't put the branch's commits on it (the run's record says why)";
+    lines.push(`Main: \`main\` changed a workflow file since the run's base, and ${why}, so the branch was left on its base.`);
+  }
   // A run ended over a bound before its review: the bound in the runner's own words, never the note's file names
   // (SMD-4635).
   if (r.bound) lines.push(`Bounds: the worker's branch was over the runner's bounds — ${Object.hasOwn(BOUND_WORDS, r.bound) ? BOUND_WORDS[r.bound] : "see the record"}.`);
@@ -392,14 +403,14 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   // the runner's own error, said so, with nothing sent.
   const prep = pub && result.outcome === null && result.publishable !== null ? preparePublish(pub, input, result, toProgress.ok) : null;
   if (prep && !prep.ok) {
-    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, step: "error", reason: prep.reason };
+    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "error", reason: prep.reason };
     unpublished = { words: stopWords(stoppedRes), pushed: "no", over: false, released: false };
     note(result.dir, `publish: ${maskTokens(prep.reason).slice(0, 2000)}`);
   }
   // A body that can't be kept beside the record stops the publish as the runner's own error, nothing sent (review pass 1).
   const bodyKept = pub && prep?.ok ? keepBody(result.dir, prep.body) : false;
   if (pub && prep?.ok && !bodyKept) {
-    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, step: "error", reason: "the PR body couldn't be kept beside the run's record" };
+    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "error", reason: "the PR body couldn't be kept beside the run's record" };
     unpublished = { words: stopWords(stoppedRes), pushed: "no", over: false, released: false };
     note(result.dir, `publish: ${stoppedRes.reason}`);
   }
@@ -618,7 +629,7 @@ function settleEnd(dir: string, outcome: Outcome, owedSteps: OwedStep[], res: Pu
     r.outcome = outcome;
     r.endedAt = new Date().toISOString();
     r.owed.push(...owedSteps);
-    if (res !== null) r.stop = { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed, unsent: res.unsent };
+    if (res !== null) r.stop = { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed, unsent: res.unsent, ...(res.workflow ? { workflow: true as const } : {}) };
   });
 }
 
@@ -650,7 +661,8 @@ function settle(dir: string, f: Parameters<typeof updateRecord>[1]): boolean {
 
 /**
  * What stopped a publish, in the runner's own words: where it stopped (`step`), whether a retry could have mended it,
- * and, at a final stop at the check or the renewal, whether it was someone's act (`acted`).
+ * at a final stop at the check or the renewal, whether it was someone's act (`acted`), and, at a final stop at the
+ * push, whether GitHub refused a workflow change `main` made since the run's base (`workflow`, SMD-5306).
  */
 export function stopWords(res: PublishResult, triesRanOut = false): string {
   const final = res.handToPerson;
@@ -665,6 +677,9 @@ export function stopWords(res: PublishResult, triesRanOut = false): string {
     case "renew":
       return final ? (res.acted ? "another claim holds the work, or the claim was ended, before publishing" : "the claim's renewal before publishing didn't confirm it: the brain refused it, or couldn't say who claimed the work meanwhile") : `the claim's renewal before publishing didn't land: ${later}`;
     case "push":
+      // GitHub reads a new branch against `main` as it is now, so a workflow `main` changed since the run's base reads
+      // as the branch's change, which the App may not make (SMD-5306). Nothing reached GitHub.
+      if (final && res.workflow) return "GitHub refused the push: `main` changed a workflow file since the run's base, which the runner's App may not write. A person can publish the branch with `main` merged in";
       if (final) return "the push was refused (by GitHub, or by the runner's own checks)";
       // Stopped before the push ran (no token, the bare repository's config unread): nothing can have reached GitHub.
       return res.unsent ? `the push couldn't start, so nothing reached GitHub: ${later}` : `the push didn't complete, and may have reached GitHub: ${later}`;
@@ -690,7 +705,7 @@ function preparePublish(pub: LivePublish, input: LiveInput, result: RunResult, m
   const t = input.runInput.ticket;
   try {
     const body = buildPrBody({
-      ticket: t.identifier, branch: r.branch, base: r.base, diffStat: p.diffStat,
+      ticket: t.identifier, branch: r.branch, base: p.base, runBase: p.base !== r.base ? r.base : null, diffStat: p.diffStat,
       gate: r.gate ?? { pass: true, failed: [], ciCheckFiles: [] }, sessions: r.sessions,
       workerReport: p.workerReport, resume: p.resume, resumeReport: p.resumeReport, addressed: p.addressed, openFindings: p.openFindings,
       installed: p.installed, checks: p.checks, checksOmitted: p.checksOmitted, suites: p.suites, reviewUnread: p.reviewUnread,
@@ -736,6 +751,6 @@ export async function publishWith(pub: LivePublish, d: Pick<LiveDeps, "fetch" | 
       precheck: () => pub.precheck({ briefed, leftIn: a.input.leftIn, own }),
     }, deps);
   } catch (e) {
-    return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, step: "error", reason: `the publish threw: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}` };
+    return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "error", reason: `the publish threw: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}` };
   }
 }

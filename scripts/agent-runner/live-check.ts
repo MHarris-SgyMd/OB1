@@ -149,7 +149,7 @@ function fakeResult(outcome: Outcome | null, dir = join(FAKE_ROOT, `run-${++fake
   };
   mkdirSync(dir, { recursive: true });
   if (!existsSync(recordFile(dir))) writeRecord(dir, record);
-  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0, suites: { kind: "not-run", why: "podman isn't there" }, reviewUnread: null } : null };
+  return { outcome, gatePassed: outcome === null, record, dir, publishable: outcome === null ? { head: "c".repeat(40), base: "base0", workerReport: "done", resume: "none", resumeReport: null, diffStat: " f.txt | 1 +\n 1 file changed, 1 insertion(+)\n", openFindings: [], addressed: [], installed: ["scripts"], checks: [], checksOmitted: 0, suites: { kind: "not-run", why: "podman isn't there" }, reviewUnread: null } : null };
 }
 
 /** A run directory under `root` holding the files named: the bundle run.ts keeps once its import landed, and the diff. */
@@ -206,7 +206,7 @@ function stubPublish(res: Partial<PublishResult> | "throw", seen: PublishSeen): 
       }
       await input.precheck();
       if (res === "throw") throw new Error("a bug in the publish wiring");
-      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, step: "precheck", reason: "stub", ...res };
+      return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: true, stamped: false, commented: false, owed: [], handToPerson: false, closed: false, acted: false, unsent: false, workflow: false, step: "precheck", reason: "stub", ...res };
     },
     async precheck(input) {
       seen.precheck = input;
@@ -523,6 +523,27 @@ export async function selfCheck(): Promise<number> {
       ok(!readFileSync(prBodyFile(p.run.dir), "utf8").includes(p.run.dir), "nor does the body kept beside the record, which a retry publishes");
     });
 
+    await section("commits put on main after the gate: the PR body names main as their base and says so; a hand-back says why they couldn't be (SMD-5306)", async () => {
+      const p = publishing("onto-main", { published: true, pushed: true, prNumber: 7, prUrl: "https://github.com/o/r/pull/7", step: "done", reason: "ok" });
+      p.run.publishable!.base = "e".repeat(40);
+      await liveRun(p.input);
+      const sent = p.pubSeen.input?.body ?? "";
+      ok(sent.includes(`**Base:** \`${"e".repeat(40)}\``) && sent.includes("**Put on `main`:**") && sent.includes("after the run's base `base0`"), "the body sent names main as the base, and the run's own base in the line that says why");
+      const plain = publishing("on-base", { published: true, pushed: true, prNumber: 8, prUrl: "https://github.com/o/r/pull/8", step: "done", reason: "ok" });
+      await liveRun(plain.input);
+      ok((plain.pubSeen.input?.body ?? "").includes("**Base:** `base0`") && !(plain.pubSeen.input?.body ?? "").includes("Put on `main`"), "a commit on the run's base: its base, no such line");
+      const kept = runDirWith(root, "rebase-kept", { bundle: true, diff: true });
+      const said = (rebase: RunRecord["rebase"]): string => {
+        const res = fakeResult(null, kept);
+        return handbackComment({ ...res, record: { ...res.record, rebase } });
+      };
+      const from = "c".repeat(40);
+      ok(said({ onto: "e".repeat(40), from, outcome: "conflict", at: "d".repeat(40) }).includes("Main: `main` changed a workflow file since the run's base, and the commit `dddddddddddd` conflicts with it, so the branch was left on its base."), "a conflict: the commit, by its short id");
+      ok(said({ onto: "e".repeat(40), from, outcome: "gate-failed", head: "f".repeat(40), failed: ["commit messages pass commitlint"] }).includes("the branch's commits, put on it, failed the gate (commit messages pass commitlint), so the branch was left on its base."), "a gate the new commit failed: its checks by name");
+      ok(said({ onto: "e".repeat(40), from, outcome: "failed" }).includes("the runner couldn't put the branch's commits on it (the run's record says why)"), "a git failure: the record says why");
+      ok(!said({ onto: "e".repeat(40), from, outcome: "rebased", head: "f".repeat(40) }).includes("Main:") && !said(undefined).includes("Main:"), "a rebase that landed, or none, draws no line");
+    });
+
     await section("the PR body shows the deps' user name as <user> (SMD-5247)", async () => {
       const p = publishing("host-user", { published: true, pushed: true, prNumber: 7, prUrl: "https://github.com/o/r/pull/7", step: "done", reason: "ok" });
       p.run.publishable!.workerReport = `ls -l: -rw-r--r--  1 ${FAKE_USER}  staff  12 a.ts; whoami: ${FAKE_USER}`;
@@ -772,6 +793,22 @@ export async function selfCheck(): Promise<number> {
       const r = await liveRun(p.input);
       const rec = readRecord(p.run.dir);
       ok(r.outcome === "work-failure" && rec.pushed === undefined && commentBody(p.gqlCalls).includes("it was not pushed") && commentBody(p.gqlCalls).includes("the push was refused"), "no pushed field, and the comment says it was not pushed");
+      ok(rec.stop?.workflow === undefined && !commentBody(p.gqlCalls).includes("workflow"), "a refusal not marked `workflow` says nothing of a workflow, and its record's stop doesn't carry the mark");
+    });
+
+    await section("a push GitHub refused for a workflow `main` changed is said apart, in the record, the comment and the release (SMD-5306)", async () => {
+      const p = publishing("push-workflow", { handToPerson: true, step: "push", workflow: true, reason: "the push was refused: GitHub refused the push of agent/smd-9-x: [remote rejected] (refusing to allow a GitHub App to create or update workflow)" });
+      const r = await liveRun(p.input);
+      const rec = readRecord(p.run.dir);
+      const c = commentBody(p.gqlCalls);
+      const rel = (JSON.parse(releaseBody(p.fetchCalls) || "{}") as { reason?: string }).reason ?? "";
+      const words = "`main` changed a workflow file since the run's base, which the runner's App may not write. A person can publish the branch with `main` merged in";
+      ok(r.outcome === "work-failure" && r.handedBack && rec.stop?.workflow === true && rec.stop.step === "push" && rec.stop.final && rec.pushed === undefined, "handed back, its record's stop marked `workflow`, nothing pushed");
+      ok(c.includes(words) && c.includes("is in the runner's bare repository; it was not pushed") && !c.includes("by GitHub, or by the runner's own checks"), "the comment says main's workflow change made it, a person can publish the branch, and where the branch is");
+      ok(rel.includes(words) && [...rel].length <= REASON_MAX && (r.detail ?? "").includes(words), "the release reason and the live-run line say so too, the reason within the brain's bound");
+      const plain = stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "push", reason: "" });
+      const marked = stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: true, step: "push", reason: "" });
+      ok(marked !== plain && marked.length <= 200, `its words are its own, within the 200 every stop's words keep to (${marked.length})`);
     });
 
     await section("a publish that stops on the runner's own error is said so, never as a person's change (cut 3b-2b)", async () => {
@@ -982,7 +1019,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("what stopped a publish is said in a few words, and every release reason stays under the brain's 500 characters (cut 3b-2b)", async () => {
       const steps: PublishResult["step"][] = ["precheck", "renew", "push", "pr", "done"];
-      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, unsent: false, step, reason: "" })));
+      const words = steps.flatMap((step) => [true, false].map((handToPerson) => stopWords({ published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson, closed: false, acted: handToPerson, unsent: false, workflow: false, step, reason: "" })));
       ok(words.every((w) => w.length > 0 && w.length <= 200) && new Set(words).size >= 9, "each step, final or not, has its own words, none over 200 characters");
       const p = publishing("long", { pushed: true, handToPerson: false, step: "pr", reason: "x" });
       p.run.record.branch = `agent/smd-9-${"a".repeat(300)}`;

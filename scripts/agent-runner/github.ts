@@ -375,6 +375,22 @@ export function deleteCommand(opts: { bareRepo: string; remote: string; branch: 
   return { argv: [...PUSH_ARGS(opts.bareRepo), `--force-with-lease=${ref}:${opts.expect}`, opts.remote, `:${ref}`], env: tokenEnv(opts.home, opts.token) };
 }
 
+/** The branch the runner's PRs go into, whose workflows a run's push is read against (SMD-5306). */
+const MAIN_BRANCH = "main";
+
+/**
+ * The fetch of `main` as GitHub has it now (SMD-5306), into the bare repository's FETCH_HEAD alone: no ref is written,
+ * so the bare repository keeps `main` and the runner's `agent/` branches alone (live-run.ts sweepBareRepo), and only
+ * objects are added. As pushCommand's push: the token in the environment, GIT_SAFE, hooks off, no tags, no
+ * submodules, and no maintenance or commit-graph write started by it.
+ */
+export function fetchMainCommand(opts: { bareRepo: string; remote: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
+  return {
+    argv: [...GIT_SAFE, "-c", "core.hooksPath=/dev/null", "-c", "fetch.writeCommitGraph=false", "-c", "gc.auto=0", "-C", opts.bareRepo, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "--no-write-commit-graph", opts.remote, `refs/heads/${MAIN_BRANCH}`],
+    env: tokenEnv(opts.home, opts.token),
+  };
+}
+
 /**
  * Read `git push --porcelain`'s line for a deletion: deleted (`-`), or refused (`!`: the lease found the branch elsewhere
  * or gone, or GitHub refused it), which the caller tells apart by reading where the branch is now. Anything else (git
@@ -395,14 +411,20 @@ export function deleteOutcome(out: GitOut, branch: string): { deleted: true } | 
   return { deleted: false, refused: false, passing: true, detail: `git push deleting ${branch} exited ${out.code}: ${said(out.stderr || out.stdout, 200)}` };
 }
 
+/** GitHub's words refusing a push that would create or update a workflow file without the `workflows` permission, as git's porcelain line gives them (seen 2026-12-14, SMD-5306). */
+export const WORKFLOW_REFUSAL = /^\[remote rejected\] \(refusing to allow a GitHub App to create or update workflow\b/;
+
 /**
  * Read `git push --porcelain`'s line for the ref: pushed (`*` a new branch, ` ` a fast-forward) or already there (`=`).
  * A refusal (`!`) is final when git says `rejected` (the branch is on GitHub at a commit this push doesn't descend
  * from) or `remote rejected` (GitHub refused it: a ruleset, a workflow file the App may not write, a hook), which only a
  * person can sort out, unless GitHub's words say it was passing (an internal error, a timeout, "try again"). A `remote
- * failure` is retried, as is git failing before any ref.
+ * failure` is retried, as is git failing before any ref. A `remote rejected` in GitHub's words for a workflow file the
+ * App may not write is final and marked `workflow`, whatever file it names (SMD-5306): the branch touches no `.github/`
+ * path (the gate refuses one), so `main` changed a workflow since the run's base, and GitHub reads a new branch against
+ * `main` as it is now.
  */
-export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string } {
+export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string; workflow?: true } {
   const ref = `refs/heads/${branch}`;
   // The line's middle field is `<source>:<destination>`; the source is the commit pushed, so match on the destination.
   const line = out.stdout.split("\n").find((l) => (l.split("\t")[1] ?? "").endsWith(`:${ref}`));
@@ -410,6 +432,9 @@ export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: f
   if (out.code === 0 && (flag === "*" || flag === " " || flag === "=")) return { ok: true };
   if (flag === "!") {
     const why = said(line?.split("\t")[2] ?? "rejected", 160);
+    // Read first: GitHub's refusal of a workflow file is never a passing error, and the file it names is free text that
+    // the passing words below could match (`pr-timeout.yml`).
+    if (WORKFLOW_REFUSAL.test(why)) return { ok: false, final: true, detail: `GitHub refused the push of ${branch}: ${why}`, workflow: true };
     const passing = /^\[remote failure\]/.test(why) || /internal server error|timed? ?out|try again|temporarily|unavailable/i.test(why);
     const local = /^\[rejected\]/.test(why);
     return { ok: false, final: !passing, detail: `${local ? "the push was rejected" : passing ? "the push failed" : "GitHub refused the push"} of ${branch}: ${why}` };
@@ -535,6 +560,25 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
         return pushOutcome(out, branch);
       } catch (e) {
         return { ok: false, detail: `git push threw: ${errSaid(e, t.token)}` };
+      } finally {
+        await revokeToken(d.fetch, t.token);
+      }
+    },
+    async fetchMain() {
+      const problem = await configProblem("fetch");
+      if (problem) return { ok: false, detail: problem.detail };
+      const t = await mintToken();
+      if (!t.ok) return { ok: false, detail: t.detail };
+      try {
+        const cmd = fetchMainCommand({ bareRepo: d.bareRepo, remote, token: t.token, home: d.home });
+        const raw = await d.git(cmd.argv, cmd.env);
+        if (raw.code !== 0) return { ok: false, detail: `git fetch of ${MAIN_BRANCH} exited ${raw.code}: ${said(scrubToken(raw.stderr || raw.stdout, t.token), 200)}` };
+        // FETCH_HEAD names what this fetch brought: the one ref asked for, so its one commit.
+        const at = await d.git(["-C", d.bareRepo, "rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"], gitEnv(d.home));
+        const sha = at.stdout.trim();
+        return at.code === 0 && COMMIT_ID.test(sha) ? { ok: true, sha } : { ok: false, detail: `reading the fetched ${MAIN_BRANCH} failed: ${said(at.stderr, 160) || `exit ${at.code}`}` };
+      } catch (e) {
+        return { ok: false, detail: `git fetch of ${MAIN_BRANCH} threw: ${errSaid(e, t.token)}` };
       } finally {
         await revokeToken(d.fetch, t.token);
       }
