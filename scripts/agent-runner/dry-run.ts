@@ -1640,6 +1640,34 @@ async function selfCheck(): Promise<number> {
           TIME_LIMITS.linear = saved;
         }
       }, "a Linear read that stalls ends at its time limit, and the run exits 1");
+      // main through to a rework verdict (review pass 6): the rework label and board, a published record under the state
+      // DEFAULT_STATE(home) names, its token in the runner's claims directory, its claims and its PR's feedback.
+      {
+        const RH = "d".repeat(40);
+        const reworkState = DEFAULT_STATE(root);
+        startRecord(reworkState, { run: "R1", ticket: "SMD-31", base: "b".repeat(40), branch: "agent/smd-31-x" });
+        updateRecord(runDir(reworkState, "R1"), (r) => Object.assign(r, { head: RH, claimId: "c-SMD-31", pr: 300, step: "publish" }));
+        writeToken(claimsDir(runnerDir), { id: "c-SMD-31", token: "wc_x", ticket: "SMD-31", piece: null, lease_seconds: 604800 });
+        writeFileSync(join(runnerDir, "github.token"), `${ghToken}\n`, { mode: 0o600 });
+        writeFileSync(join(root, "rework.json"), JSON.stringify({ initiative: "Initiative", maintainerLinearId: MAINTAINER, mainCheckout: "/m", restUrl: "http://127.0.0.1:8010/api", maintainerGithubLogin: "MHarris-SgyMd", githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner" }), { mode: 0o600 });
+        const at = (iso: string, labels: string[]) => ({ createdAt: iso, updatedAt: iso, actorId: MAINTAINER, botActor: null, addedLabelIds: labels, updatedDescription: false, toTitle: null });
+        const reworkFetch: Fetch = async (u, init) => {
+          if (u === "https://api.linear.app/graphql") {
+            const body = JSON.parse(String(init?.body)) as { query: string; variables?: { label?: string } };
+            if (body.query === REWORK_LABEL_QUERY) return json({ data: { issueLabels: { pageInfo: { hasNextPage: false }, nodes: [{ id: "L-rework", name: "agent-rework", team: { key: "SMD" } }] } } });
+            if (body.query === BOARD_QUERY && body.variables?.label === "agent-rework") return json({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [issue({ identifier: "SMD-31", title: "rework me", state: { name: "In Progress", type: "started" }, labelIds: ["L-ready", "L-rework"], history: { pageInfo: { hasNextPage: false }, nodes: [at("2026-12-14T12:00:00Z", ["L-rework"]), at("2026-12-10T09:00:00Z", ["L-ready"])] } })] } } });
+          }
+          if (u === GRAPHQL_URL) return json({ data: { repository: { pullRequest: { number: 300, state: "OPEN", createdAt: "2026-12-14T10:00:00Z", headRefName: "agent/smd-31-x", headRefOid: RH, author: { login: "ob1-agent-runner" }, comments: { pageInfo: { hasNextPage: false }, nodes: [{ author: { login: "MHarris-SgyMd" }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, isMinimized: false, body: "please rename the flag" }] }, reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] }, reviews: { pageInfo: { hasNextPage: false }, nodes: [] } } } } });
+          if (u === "http://127.0.0.1:8010/api/v1/claims?ticket=SMD-31&include_ended=true&limit=1000") return json({ claims: [claim({ id: "c-SMD-31", issue: "SMD-31", holder: "agent-runner", label: "agent-runner agent/smd-31-x" })], truncated: false });
+          return mainFetch(u, init);
+        };
+        const code = await main(io({ argv: ["--config", "rework.json"], fetch: reworkFetch }));
+        const text = lines.at(-1) ?? "";
+        await ok(() => code === 0 && text.includes("Rework (SMD-5325)") && /^ {2}SMD-31 +take {2}rework me$/m.test(text) && !text.includes("rework reads failed") && text.includes("A rework round would take SMD-31, ahead of SMD-20"), "main runs through to a rework verdict: the rework section names the published ticket taken, from its record under the state directory, its token, its claims and its PR's feedback (review pass 6)");
+        rmSync(join(runnerDir, "github.token"));
+        rmSync(reworkState, { recursive: true, force: true });
+        rmSync(claimsDir(runnerDir), { recursive: true, force: true });
+      }
       rmSync(join(runnerDir, "linear.key"));
       await ok(async () => (await main(io())) === 2 && errs.at(-1)?.includes("no Linear key") === true && readdirSync(tmpRoot).length === 0, "a missing Linear key is refused, before any temporary home is made");
     } finally {

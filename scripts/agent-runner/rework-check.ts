@@ -261,6 +261,8 @@ export async function selfCheck(): Promise<number> {
     const hiddenAsk = pr([item(), item({ kind: "review", reviewState: "CHANGES_REQUESTED", body: "hidden ask", hidden: true, at: "2026-12-14T11:30:00Z" })]);
     const held = feedbackFor(hiddenAsk, RULES, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"));
     ok(held.reasons.some((r) => r.includes("requests changes")) && !held.items.some((i) => i.body === "hidden ask") && held.items.length === 1, "a hidden review requesting changes, the reviewer's latest, still holds it (step 0 hands over), and its body is no feedback (PR 2 review pass 4)");
+    const ghost = feedbackFor(pr([item(), item({ kind: "review", reviewState: "CHANGES_REQUESTED", author: "", body: "", at: "2026-12-14T11:30:00Z" })]), RULES, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"));
+    ok(ghost.reasons.length === 0 && ghost.items.length === 1, "a review requesting changes by a deleted account (no login) holds nothing, as step 0 skips one with no user (PR 2 review pass 6)");
     const during = facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })], feedback: pr([item({ at: "2026-12-14T11:45:00Z" })]) });
     ok(reasons(ticket("SMD-1"), during).length === 0, "feedback written while a round worked (after it read, before its push) is the next round's");
     const cut = { labelIds: ["L-rework", "L-handed"], historyComplete: false, history: [add("2026-12-13T09:00:00Z", ["L-handed"]), add("2026-12-14T12:00:00Z", ["L-rework"])] };

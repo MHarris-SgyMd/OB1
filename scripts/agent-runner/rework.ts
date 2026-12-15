@@ -200,7 +200,8 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   const bot = (a: string): boolean => rules.botLogins.some((b) => same(a, b));
   // The latest submitted review of each reviewer but the App, as step 0 reads them (github.ts changesRequested).
   const latest = new Map<string, FeedbackItem>();
-  const decided = pr.items.filter((i) => i.kind === "review" && i.at !== null && !bot(i.author) && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(i.reviewState ?? ""));
+  // A review by a deleted account (author "") is skipped, as step 0 skips one with no user (PR 2 review pass 6).
+  const decided = pr.items.filter((i) => i.kind === "review" && i.at !== null && i.author !== "" && !bot(i.author) && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(i.reviewState ?? ""));
   // A time that can't be read can't be ordered: every comparison with it is false, so the wrong review would stand as
   // a reviewer's latest. It holds the ticket, as any time the rule can't place does (review pass 2).
   if (decided.some((r) => !Number.isFinite(time(r.at as string)))) return { items: [], reasons: [...reasons, "a review holds a time the read can't place, so whether one still requests changes can't be told"] };
