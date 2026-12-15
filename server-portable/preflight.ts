@@ -775,7 +775,7 @@ const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/165_partly_settle
  * hand apply ahead of 166's helpers. The file by the name the tree gives it: test-preflight reads the name from the
  * tree, so a renumber fails its row until this follows.
  */
-const PART_DECISIONS_FILE = "167_part_decisions.sql";
+const PART_DECISIONS_FILE = "171_part_decisions.sql";
 const THEN_PART_DECISIONS = ` Then apply db/migrations/${PART_DECISIONS_FILE}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
 /** The settled parts row's remedy where the decision this server calls is missing, or an older form stands beside it (SMD-4446 PR 3b-2): the file makes the one and drops the other. */
 const APPLY_PART_DECISIONS = `Apply db/migrations/${PART_DECISIONS_FILE}: it makes the seven-argument review_settled_part and drops the six-argument form (cd db && bun migrate.ts --url <the owner's connection string> --reapply runs every file in order).`;

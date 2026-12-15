@@ -14191,7 +14191,7 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
     `both lists read a cursor off the address through one reader, trimmed as the core's reader trims one: white space at its edge is no part of it, in \`after\` and in each entry of the thoughts page's trail, and a text of another shape is no cursor (${JSON.stringify(readThoughts(`after=${cursor}&back=c0.c1%20`).trail)})`);
 }
 
-console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 167): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
+console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
 {
   const { createCore } = await import("./core/index.ts");
   const { renderReviewPart, partReviewHint, PARTS_DECIDED_BY, partBlock } = await import("./render.ts");
@@ -14351,7 +14351,7 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
   // parts, or read the thoughts an accept reads; the table or the function gone; anything else nothing.
   const SHORT = "function review_settled_part(uuid, text, text, jsonb, boolean, text, timestamp with time zone) does not exist";
   assert(PART_REVIEW_MISSING.test(SHORT) && !PART_REVIEW_MISSING.test("function review_settled_part(uuid, text, text, jsonb, boolean, text) does not exist")
-      && partReviewHint(SHORT) === " — this brain is short of migration 167 (db/migrations/167_part_decisions.sql), whose form of review_settled_part this server calls: cd db && bun migrate.ts --url <the owner's connection string>"
+      && partReviewHint(SHORT) === " — this brain is short of migration 171 (db/migrations/171_part_decisions.sql), whose form of review_settled_part this server calls: cd db && bun migrate.ts --url <the owner's connection string>"
       && partReviewHint("permission denied for table settled_parts") === " — this server's database role may not decide a settled part: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups server), which holds UPDATE on settled_parts"
       && partReviewHint("permission denied for table thoughts").startsWith(" — this server's database role may not read thoughts, where an accept reads the part's two texts: add the capture group to its grants")
       && partReviewHint('relation "settled_parts" does not exist') === " — migration 151 (db/migrations/151_settled_parts.sql) is not applied, or the files after it"
@@ -14407,9 +14407,9 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
   // that already warns keeps its own cause.
   const { settledPartsCheck, PART_DECISION_MISSING, PART_DECISION_BESIDE } = await import("./brain-info.ts");
   const queue = { pending: 2, stale: 0, oldestPendingS: 120 } as never;
-  const REMEDY_167 = "<apply the part decisions' file>";
+  const REMEDY_171 = "<apply the part decisions' file>";
   const rowWith = (decision: { current: boolean; forms: number; recorded: boolean | { unread: string } } | undefined, unread?: unknown) =>
-    settledPartsCheck({ stands: true, recorded: true, queue: unread ? null : queue, unread: unread as never, remedy: "<151's remedy>", ...(decision ? { decision: { ...decision, remedy: REMEDY_167 } } : {}) });
+    settledPartsCheck({ stands: true, recorded: true, queue: unread ? null : queue, unread: unread as never, remedy: "<151's remedy>", ...(decision ? { decision: { ...decision, remedy: REMEDY_171 } } : {}) });
   const plainRow = rowWith(undefined);
   const oneForm = rowWith({ current: true, forms: 1, recorded: true });
   const beside = rowWith({ current: true, forms: 2, recorded: true });
@@ -14422,10 +14422,10 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
   const awayUnread = rowWith({ current: false, forms: 0, recorded: { unread: "the ledger could not be read (permission denied)" } });
   const oneFormUnread = rowWith({ current: true, forms: 1, recorded: { unread: "the ledger could not be read (permission denied)" } });
   assert(plainRow.status === "ok" && JSON.stringify(oneForm) === JSON.stringify(plainRow) && JSON.stringify(awayBefore) === JSON.stringify(plainRow)
-      && beside.status === "warn" && beside.detail === `${plainRow.detail}; ${PART_DECISION_BESIDE}` && beside.fix === REMEDY_167
-      && awayRecorded.status === "fail" && awayRecorded.detail === `${plainRow.detail}; ${PART_DECISION_MISSING}` && awayRecorded.fix === REMEDY_167 && noneAtAll.status === "fail"
-      && refusedRead.status === "warn" && !refusedRead.detail.includes("review_settled_part") && refusedRead.fix !== REMEDY_167
-      && awayUnread.status === "warn" && awayUnread.detail === `${plainRow.detail}; the seven-argument review_settled_part is missing, and the ledger could not be read (permission denied), so whether its migration is recorded is unknown; if it is, every review_settled_part faults` && awayUnread.fix === REMEDY_167
+      && beside.status === "warn" && beside.detail === `${plainRow.detail}; ${PART_DECISION_BESIDE}` && beside.fix === REMEDY_171
+      && awayRecorded.status === "fail" && awayRecorded.detail === `${plainRow.detail}; ${PART_DECISION_MISSING}` && awayRecorded.fix === REMEDY_171 && noneAtAll.status === "fail"
+      && refusedRead.status === "warn" && !refusedRead.detail.includes("review_settled_part") && refusedRead.fix !== REMEDY_171
+      && awayUnread.status === "warn" && awayUnread.detail === `${plainRow.detail}; the seven-argument review_settled_part is missing, and the ledger could not be read (permission denied), so whether its migration is recorded is unknown; if it is, every review_settled_part faults` && awayUnread.fix === REMEDY_171
       && JSON.stringify(oneFormUnread) === JSON.stringify(plainRow)
       && PART_DECISION_BESIDE.includes("is refused as not unique, while this server's, which passes seven, is made") && PART_DECISION_MISSING.endsWith("every review_settled_part faults"),
     `preflight's settled parts row: one form of the decision, or none asked, is the queue's row; an older form beside the seven-argument one warns, saying which calls are refused and which are made; that form away fails where the ledger records its file, says nothing on a brain from before it, and warns where the ledger could not be read; a row that already warns keeps its own cause (${beside.status} | ${awayRecorded.status} | ${awayBefore.status} | ${refusedRead.status})`);

@@ -629,8 +629,8 @@ const FUNCTIONS = [
   // the lineage row's drop.
   "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)",
   "review_settled_part(uuid, text, text, jsonb, boolean, text)",
-  // 167 (SMD-4446 PR 3b-1): the decision under one more argument, the time of the decision its caller read. The
-  // six-argument form stays listed: a database that stopped before 167 still holds it.
+  // 171 (SMD-4446 PR 3b-1): the decision under one more argument, the time of the decision its caller read. The
+  // six-argument form stays listed: a database that stopped before 171 still holds it.
   "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)",
   // …and the trigger function that clears an accept's record when a part's status leaves accepted (review pass 1).
   "ob1_clear_part_accept_record()",

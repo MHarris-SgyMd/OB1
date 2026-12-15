@@ -1,4 +1,4 @@
-// A settled part's decision (SMD-4446 PR 3b-2): migration 167's review_settled_part read as a value. One decision
+// A settled part's decision (SMD-4446 PR 3b-2): migration 171's review_settled_part read as a value. One decision
 // for the server's store and for db/consolidate.ts, as proposal-review.ts is for a proposal's and part-listing.ts
 // one read for the listing: the function's arguments are written here once.
 
@@ -10,8 +10,8 @@ import type { PartStatus } from "./part-listing.ts";
 /**
  * What a decision asks: the part, accept or reject, and the decision its caller read. `was` is the part's status as
  * read, and `wasAt` the time of that decision, which a decided status comes with and an undecided one has none of
- * (167 raises on either misuse: the core refuses both before this is called). `actor`: actorPayload's envelope,
- * which 167 requires to name a reviewer.
+ * (171 raises on either misuse: the core refuses both before this is called). `actor`: actorPayload's envelope,
+ * which 171 requires to name a reviewer.
  */
 export type PartReviewRequest = {
   id: string; decision: "accept" | "reject"; note?: string | null; force?: boolean;
@@ -20,7 +20,7 @@ export type PartReviewRequest = {
 };
 
 /**
- * review_settled_part's answer (167). A decision made: the status it left and the one it replaced, the time of the
+ * review_settled_part's answer (171). A decision made: the status it left and the one it replaced, the time of the
  * decision it replaced (null: the part was undecided) and its own, `forced` on an accept (true only where force
  * waived a moved text), and the reviewer the row records. A refusal: the function's own word, with the row's status
  * and the time of its decision on STALE_READ, and which text moved on EDITED_SINCE.
@@ -30,17 +30,17 @@ export type PartReviewResult =
   | { ok: false; error: string; id: string; status?: string; reviewedAt?: string | null; olderEdited?: boolean; newerEdited?: boolean };
 
 /**
- * The error a brain short of migration 167 answers the decision with: the function by the seven arguments
+ * The error a brain short of migration 171 answers the decision with: the function by the seven arguments
  * reviewPart calls it with. A brain at 151 to 166 holds the six-argument form, which this never calls: that form
  * asks no actor and compares the status alone.
  */
 export const PART_REVIEW_MISSING = /review_settled_part\(uuid, ?text, ?text, ?jsonb, ?boolean, ?text, ?timestamp with time zone\) does not exist/;
 
 /**
- * Decide a part: 167's function, and on a decision written the reviewer the row records, in one transaction. The
+ * Decide a part: 171's function, and on a decision written the reviewer the row records, in one transaction. The
  * function takes the supersession lock and the row's itself, so nothing is locked here first. Its seven arguments
  * are always given: where 151 was applied again by hand its six-argument form stands beside this one, and a call of
- * six arguments or fewer is refused as not unique (167's header), which a call of seven is not. A refusal writes
+ * six arguments or fewer is refused as not unique (171's header), which a call of seven is not. A refusal writes
  * nothing. The transaction is opened at READ COMMITTED by name, which the function requires: a role or a database
  * whose default is above it would otherwise have every decision refused as a fault (review pass 1: under a role set
  * to REPEATABLE READ it was, where a proposal's decision is made).

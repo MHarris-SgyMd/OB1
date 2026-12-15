@@ -705,7 +705,7 @@ export const SPECS = {
         .describe(`The whole set this source states for the thought, at most ${MENTION_LIMITS.mentions}; [] clears the source's mentions. A name given twice (by type) keeps the higher confidence, then the first role of author, recipient, cc, participant`),
     },
   },
-  // SMD-4446 PR 3b-2: a settled part's decision (migration 167) over the contract.
+  // SMD-4446 PR 3b-2: a settled part's decision (migration 171) over the contract.
   review_settled_part: {
     title: "Review Settled Part",
     description:

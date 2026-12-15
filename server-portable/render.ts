@@ -883,7 +883,7 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
       ? [`${indent}   WAITS: ${p.status === "stale" ? `a rebuild marked this part stale${moved ? ", a text having moved since it was judged" : ""}` : "a text has moved since this part was judged"}`]
       : []),
     // An accept can be forced after a text moved (review pass 2: the line said every such accept was of the earlier
-    // text). Since migration 167 the part's row records whether it was, and each text's fingerprint as accepted; the
+    // text). Since migration 171 the part's row records whether it was, and each text's fingerprint as accepted; the
     // listing's row (163) does not carry them, so the line says what the listing does not show, where until SMD-4446
     // PR 3b-2 it said the row does not record it.
     ...(p.status === "accepted" && moved ? [`${indent}   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read`] : []),
@@ -3222,17 +3222,17 @@ export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply 
   }));
 }
 
-/** 167's function and the parts' table, each by its whole name. */
+/** 171's function and the parts' table, each by its whole name. */
 const NAMES_OF_PART_REVIEW = /(?<![A-Za-z0-9_])(?:review_settled_part|settled_parts)(?![A-Za-z0-9_])/;
 
 /**
  * review_settled_part's fault. The function runs as the caller (SECURITY INVOKER), so a server role without UPDATE
  * on settled_parts, the server group's since 151, is refused the decision, and one that may not read thoughts is
- * refused an accept, which reads the two texts. A brain short of 167 holds no seven-argument form, which is the one
+ * refused an accept, which reads the two texts. A brain short of 171 holds no seven-argument form, which is the one
  * this server calls: the hint names the file. A brain before 151 has no parts.
  */
 export const partReviewHint = (msg: string): string => {
-  if (PART_REVIEW_MISSING.test(msg)) return " — this brain is short of migration 167 (db/migrations/167_part_decisions.sql), whose form of review_settled_part this server calls: cd db && bun migrate.ts --url <the owner's connection string>";
+  if (PART_REVIEW_MISSING.test(msg)) return " — this brain is short of migration 171 (db/migrations/171_part_decisions.sql), whose form of review_settled_part this server calls: cd db && bun migrate.ts --url <the owner's connection string>";
   const denied = deniedObject(msg);
   if (denied?.kind === "table" && denied.name === "settled_parts")
     return ` — this server's database role may not decide a settled part: ${grantGroup("server")}, which holds UPDATE on settled_parts`;

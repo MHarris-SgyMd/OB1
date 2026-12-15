@@ -1564,7 +1564,7 @@ console.log("\n[10b] listSettledParts reads migration 163's listing through the 
          && rejected.parts[0].reviewer?.name === "store-reviewer" && rejected.parts[0].reviewer.agentRecorded === false && !("agentId" in rejected.parts[0].reviewer)
          && everything.parts.length === 3 && keyed.parts.map((x) => x.id).join() === [a, c].join() && nobody.parts.length === 0,
     `a status selects, null lists every status, and a key one pass's alone; a decided part names its reviewer without the agent's id (${rejected.parts.length}/${everything.parts.length}/${keyed.parts.length}/${nobody.parts.length})`);
-  // SMD-4446 PR 3b-2: the store's decision, migration 167's function through part-review.ts. An accept on the read the
+  // SMD-4446 PR 3b-2: the store's decision, migration 171's function through part-review.ts. An accept on the read the
   // listing gave, under an actor: the answer by the store's names, its time the one the listing then gives, and the
   // reviewer as the row records it. A reject on a read of another time is the function's refusal with the row's
   // read; on the listing's it is made, at a later time. An actor that names nobody, and a part that is not there,
@@ -1582,7 +1582,7 @@ console.log("\n[10b] listSettledParts reads migration 163's listing through the 
          && !onOldRead.ok && onOldRead.error === "STALE_READ" && onOldRead.status === "accepted" && onOldRead.reviewedAt === acceptedA.reviewedAt
          && undoneA.ok && undoneA.status === "rejected" && undoneA.was === "accepted" && undoneA.wasAt === acceptedA.reviewedAt && undoneA.reviewedAt > acceptedA.reviewedAt
          && !noActor.ok && noActor.error === "ACTOR_REQUIRED" && cStill && !noPart.ok && noPart.error === "NOT_FOUND",
-    `the store decides a part through 167's function: an accept on the listing's read answers the statuses, the times and the reviewer, its time the one the listing then gives; a reject on a read of another time is STALE_READ with the row's; on the listing's it is made, later; no actor and no such part are the function's refusals as values (${JSON.stringify(onOldRead)}; ${noActor.ok ? "made" : noActor.error}; ${noPart.ok ? "made" : noPart.error})`);
+    `the store decides a part through 171's function: an accept on the listing's read answers the statuses, the times and the reviewer, its time the one the listing then gives; a reject on a read of another time is STALE_READ with the row's; on the listing's it is made, later; no actor and no such part are the function's refusals as values (${JSON.stringify(onOldRead)}; ${noActor.ok ? "made" : noActor.error}; ${noPart.ok ? "made" : noPart.error})`);
   // Review pass 1: the decision's transaction is READ COMMITTED by name, which the function requires. On a database
   // whose default is above it, a store's decision is made, where it was refused as a fault (0A000) and a proposal's
   // decision went through. The default is the database's for this row alone, and a store opened under it.
