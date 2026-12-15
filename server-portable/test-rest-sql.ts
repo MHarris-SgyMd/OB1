@@ -6285,6 +6285,39 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
         && whole.roles.every((r) => dbRoles.find((d: { role: string | null; mentions: number }) => d.role === r.role)?.mentions === r.mentions),
       `under no filter the brain's own counts: every mention and every entity with one, by role as the database counts them (${JSON.stringify(whole.total)} ${JSON.stringify(db)})`);
 
+    // A connection lost mid-count (its backend ended while the count waits on a lock): the call rejects, nothing else
+    // does, and the next count answers (review pass 2, run: the counts read in a transaction left four promises rejected
+    // with no one to catch them).
+    const { SqlStore: CountStore } = await import("./store-sql.ts");
+    const lone = new CountStore(URL_, { max: 1 });
+    let stray = 0;
+    const onStray = () => { stray++; };
+    process.on("unhandledRejection", onStray);
+    let lost = "", after = "";
+    try {
+      await lone.entityCounts({ types: null });
+      const [{ pid }] = await (lone as unknown as { sql: SQL }).sql`SELECT pg_backend_pid() AS pid`;
+      const locker = new SQL({ url: URL_, max: 1 });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const holding = locker.begin(async (tx) => { await tx`LOCK TABLE thought_entities IN ACCESS SHARE MODE`; await tx`LOCK TABLE ob1_entities IN ACCESS EXCLUSIVE MODE`; await gate; });
+      await Bun.sleep(150);
+      const counting = lone.entityCounts({ types: null }).then(() => "answered", (e: Error) => `rejected: ${e.message}`);
+      await Bun.sleep(300);
+      await sql`SELECT pg_terminate_backend(${pid}::int)`;
+      lost = await counting;
+      release();
+      await holding;
+      await locker.close();
+      await Bun.sleep(300);
+      after = await lone.entityCounts({ types: ["person"] }).then((v) => `answered ${v.types.length}`, (e: Error) => `rejected: ${e.message}`);
+    } finally {
+      process.off("unhandledRejection", onStray);
+      await lone.close();
+    }
+    assert(lost.startsWith("rejected") && stray === 0 && after === "answered 1",
+      `a count whose connection is lost mid-read rejects alone, no promise left rejected, and the next count answers (${lost} | ${stray} stray | ${after})`);
+
     // The schema's bounds, before the brain is asked; scope.
     // A NUL in a name (review pass 1, run: a 500 from Postgres's text).
     const shaped = await Promise.all([list({ min_mentions: -1 }), list({ order: "newest" }), list({ name: "" }), list({ name: "a\u0000b" }), list({ type: "planet" }), list({ limit: 0 }), list({ extraction_key: "a key" }),

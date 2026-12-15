@@ -1572,7 +1572,8 @@ the same, slower.
     its transaction began, so one that began before a page and commits after it can move an
     entity back past the walk's place, and the walk lists it again (SMD-5338). A place in
     the walk is one row comparison, `(last_seen_at, id) <`, which the index reads as its
-    condition, so a page deep in a group sharing one sighting reads no more than the page.
+    condition, so a page deep in a group sharing one sighting starts at its place rather
+    than reading the group before it.
   - **Under a source's key** (`source:…`) the key's mentions are counted first, by
     migration 170's partial index on `(extraction_key, mention_role, entity_id)` over
     `source:` keys: the statement names the index's predicate beside the key, so the plan
@@ -1584,7 +1585,7 @@ the same, slower.
   alone), its entities (every one, mentioned or not), those with a mention under the role
   and pass (`mentioned`), and the mentions (`mentions`); the mentions by role (`roles`:
   author, recipient, cc, participant, and null for a plain mention, those present); and
-  the whole (`total`), all three read in one snapshot (REPEATABLE READ, read only). Under
+  the whole (`total`), all three read in one statement, so one snapshot. Under
   `source:api:gmail` it is a source's authors, recipients and
   copies (SMD-2140's audit). A source's counts can fall short of what it stated where
   another pass's row stood first (`heldElsewhere`).
@@ -1599,11 +1600,12 @@ the same, slower.
 - **The listing's cost** (PR 2, `changes/smd-2993-pr-2.md`), at a million thoughts
   (4.95 million entities, 15.7 million mentions) with migration 170's indexes: a page of
   the most recently seen, 1 ms; at a minimum of 50, 26 ms; under a source's key, 0.05 to
-  0.15 s most recently seen and 7 ms most mentioned; the most mentioned under no key, 1.1
+  0.15 s most recently seen, and most mentioned 7 ms with a role or tens of milliseconds
+  without; the most mentioned under no key, 1.1
   to 1.4 s. A walk under sparse filters costs 0.1 to 2 s a call (a role under no key 0.4
   to 0.5 s, an extraction's key with a role it never carries up to 2 s) and can take many
   calls to its end; its short page says so and names the reads that answer in one call.
-  The counts: 0.4 s under a source's key, 5 to 20 s under none or an extraction's. At
+  The counts: 0.2 to 0.6 s under a source's key, 4 to 20 s under none or an extraction's. At
   stable's size every read is tens of milliseconds at most. No read has a time bound
   yet (SMD-5256).
 - **Cost** at stable's size and at a million thoughts is in `changes/smd-2993-pr-1.md`.

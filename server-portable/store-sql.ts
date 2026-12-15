@@ -2645,9 +2645,9 @@ export class SqlStore implements ThoughtStore {
    * beside it — the plan a prepared statement keeps for any key proves the partial index from the text, never from the
    * parameter's value.
    */
-  private mentionFilters(role: string | null, key: string | null, q = this.sql) {
+  private mentionFilters(role: string | null, key: string | null) {
     const source = key !== null && key.startsWith("source:");
-    return q`${role === null ? q`` : q` AND m.mention_role = ${role}::text`}${key === null ? q`` : q` AND m.extraction_key = ${key}::text`}${source ? q` AND m.extraction_key LIKE 'source:%'` : q``}`;
+    return this.sql`${role === null ? this.sql`` : this.sql` AND m.mention_role = ${role}::text`}${key === null ? this.sql`` : this.sql` AND m.extraction_key = ${key}::text`}${source ? this.sql` AND m.extraction_key LIKE 'source:%'` : this.sql``}`;
   }
 
   async listEntities(w: EntityListWindow): Promise<EntityListPage> {
@@ -2758,44 +2758,43 @@ export class SqlStore implements ThoughtStore {
   }
 
   async entityCounts(c: { types: readonly string[] | null; role?: string; extractionKey?: string }): Promise<EntityCounts> {
-    // Three reads in one snapshot (REPEATABLE READ, read only): read as three statements, an entity and its mention
-    // landing between them counted mentioned and not among the entities, and the roles summed past the whole (review
-    // pass 1).
-    return await this.sql.begin(async (tx) => {
-      await tx`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
-      const asked = [...(c.types ?? MENTION_TYPES)];
-      const types = tx.array(asked, "TEXT");
-      const f = this.mentionFilters(c.role ?? null, c.extractionKey ?? null, tx);
-      // Every entity of each type, mentioned or not: one read of the entities (migration 170's index leads with the type).
-      const entityRows = await tx`SELECT entity_type, count(*)::bigint AS n FROM ob1_entities WHERE entity_type = ANY(${types}::text[]) GROUP BY entity_type`;
-      // By type: each entity's mentions under the filters counted first (a source's key by migration 170's partial index,
-      // any other by 016's entity index), then joined to its type. An entity has one type, so the lines add up to the
-      // whole, the lines of the types asked read from it. One pass grouping by entity, role and type with distinct counts
-      // took 15 s at a million thoughts; this, 0.1 s under a source's key and 5 s under none.
-      const typeRows = await tx`
-        WITH c AS (SELECT m.entity_id, count(*)::bigint AS n FROM thought_entities m WHERE TRUE${f} GROUP BY m.entity_id)
-        SELECT e.entity_type, count(*)::bigint AS mentioned, sum(c.n)::bigint AS mentions
-          FROM c JOIN ob1_entities e ON e.id = c.entity_id
-         GROUP BY e.entity_type`;
-      // By role: the mentions alone when every type is asked (no entity read), joined to the type when one is. The
-      // mentions only: a count of the entities in each role sorted every mention (6 s at a million thoughts).
-      const typed = c.types === null ? tx`` : tx` JOIN ob1_entities e ON e.id = m.entity_id AND e.entity_type = ANY(${types}::text[])`;
-      const roleRows = await tx`
-        SELECT m.mention_role, count(*)::bigint AS mentions
-          FROM thought_entities m${typed} WHERE TRUE${f} GROUP BY m.mention_role`;
-      const num = (v: unknown) => Number(v ?? 0);
-      const entities = new Map<string, number>(entityRows.map((r: Record<string, unknown>) => [String(r.entity_type), num(r.n)] as const));
-      const line = (r: Record<string, unknown> | undefined) => ({ mentioned: num(r?.mentioned), mentions: num(r?.mentions) });
-      const byType = new Map<string, Record<string, unknown>>(typeRows.map((r: Record<string, unknown>) => [String(r.entity_type), r] as const));
-      const lines = asked.map((type) => ({ type, entities: entities.get(type) ?? 0, ...line(byType.get(type)) }));
-      const roleOrder = (r: string | null) => (r === null ? MENTION_ROLES.length : MENTION_ROLES.indexOf(r as (typeof MENTION_ROLES)[number]));
-      return {
-        types: lines,
-        roles: roleRows.map((r: Record<string, unknown>) => ({ role: textOrNull(r.mention_role), mentions: num(r.mentions) }))
-          .sort((a: { role: string | null }, b: { role: string | null }) => roleOrder(a.role) - roleOrder(b.role)),
-        total: lines.reduce((t, l) => ({ entities: t.entities + l.entities, mentioned: t.mentioned + l.mentioned, mentions: t.mentions + l.mentions }), { entities: 0, mentioned: 0, mentions: 0 }),
-      };
-    });
+    const asked = [...(c.types ?? MENTION_TYPES)];
+    const types = this.sql.array(asked, "TEXT");
+    const f = this.mentionFilters(c.role ?? null, c.extractionKey ?? null);
+    const typed = c.types === null ? this.sql`` : this.sql` JOIN ob1_entities e ON e.id = m.entity_id AND e.entity_type = ANY(${types}::text[])`;
+    // The three counts as one statement, so one snapshot: read as three, an entity and its mention landing between them
+    // counted it mentioned and not among the entities (review pass 1); read in a REPEATABLE READ transaction, a
+    // connection lost mid-count left the transaction's promises rejected with no one to catch them (review pass 2, run).
+    // - `e`: every entity of each type, mentioned or not (migration 170's index leads with the type).
+    // - `t`: by type, each entity's mentions under the filters counted first (a source's key by migration 170's partial
+    //   index, any other by 016's entity index), then joined to its type; an entity has one type, so the lines add up
+    //   to the whole, the types asked read from them. One pass grouping by entity, role and type with distinct counts
+    //   took 15 s at a million thoughts.
+    // - `r`: by role, the mentions alone where every type is asked (no entity read), joined to the type where one is;
+    //   no count of the entities in each role, which sorted every mention (6 s at a million thoughts).
+    const rows = await this.sql`
+      SELECT 'e' AS k, entity_type AS type, NULL::text AS role, count(*)::bigint AS n, NULL::bigint AS mentions
+        FROM ob1_entities WHERE entity_type = ANY(${types}::text[]) GROUP BY entity_type
+      UNION ALL
+      SELECT 't', e.entity_type, NULL, count(*)::bigint, sum(c.n)::bigint
+        FROM (SELECT m.entity_id, count(*)::bigint AS n FROM thought_entities m WHERE TRUE${f} GROUP BY m.entity_id) c
+        JOIN ob1_entities e ON e.id = c.entity_id
+       GROUP BY e.entity_type
+      UNION ALL
+      SELECT 'r', NULL, m.mention_role, count(*)::bigint, NULL
+        FROM thought_entities m${typed} WHERE TRUE${f} GROUP BY m.mention_role`;
+    const num = (v: unknown) => Number(v ?? 0);
+    const of = (k: string) => rows.filter((r: Record<string, unknown>) => r.k === k);
+    const entities = new Map<string, number>(of("e").map((r: Record<string, unknown>) => [String(r.type), num(r.n)] as const));
+    const byType = new Map<string, Record<string, unknown>>(of("t").map((r: Record<string, unknown>) => [String(r.type), r] as const));
+    const lines = asked.map((type) => ({ type, entities: entities.get(type) ?? 0, mentioned: num(byType.get(type)?.n), mentions: num(byType.get(type)?.mentions) }));
+    const roleOrder = (r: string | null) => (r === null ? MENTION_ROLES.length : MENTION_ROLES.indexOf(r as (typeof MENTION_ROLES)[number]));
+    return {
+      types: lines,
+      roles: of("r").map((r: Record<string, unknown>) => ({ role: textOrNull(r.role), mentions: num(r.n) }))
+        .sort((a: { role: string | null }, b: { role: string | null }) => roleOrder(a.role) - roleOrder(b.role)),
+      total: lines.reduce((t, l) => ({ entities: t.entities + l.entities, mentioned: t.mentioned + l.mentioned, mentions: t.mentions + l.mentions }), { entities: 0, mentioned: 0, mentions: 0 }),
+    };
   }
 
   /**
