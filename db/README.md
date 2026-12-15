@@ -9085,9 +9085,14 @@ re-embedded). A record that carries the source's clock (the contract's
 row's stored value is not newer, and at an equal value only when the row was
 not written — by anyone — after the record's view was taken (the dump's
 `fetchedAt`);
-otherwise it is `stale`, nothing is written, structure included, and the run
-says how many — the board sync had moved those tickets past the dump (SMD-1958,
-"Two writers of one identity" below).
+otherwise, when it had something to write, it is `stale`, nothing is written,
+structure included, and the run says how many — the board sync had moved those
+tickets past the dump (SMD-1958, "Two writers of one identity" below). A record
+with nothing to write is `unchanged` and records its structure, so a re-run
+brings a link or mention a mapping has learned since. Its links go as the
+source's whole set, closing what it leaves out, except a relation it does not
+speak for: a Linear dump built before the issues' children were fetched keeps
+the row's `parent_of` links (`keepLinks`, SMD-5218).
 
 **The ingestion contract (SMD-1867).** The `linear` and `markdown` sources go
 through an **adapter** — `ingest-linear.ts`, `ingest-markdown.ts`, each a pure

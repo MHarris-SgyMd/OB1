@@ -271,7 +271,7 @@ export function docOf(ingested: Ingested): Doc {
     source,
     meta: { ...ingested.facets, ...(wm ? { [wm.key]: wm.value } : {}) },
     createdAt: ingested.createdAt,
-    structure: { identity: ingested.identity, canonical: ingested.canonical, links: ingested.links, mentions: ingested.mentions },
+    structure: { identity: ingested.identity, canonical: ingested.canonical, links: ingested.links, mentions: ingested.mentions, ...(ingested.keepLinks ? { keepLinks: ingested.keepLinks } : {}) },
     scope: ingested.scope,
     ...(ingested.watermark ? { watermark: ingested.watermark } : {}),
     ...(p ? { priority: { kind: p.on?.kind ?? "thought", key: p.on?.key ?? id, level: levelOf(p.scale, p.value), due: dueInstant(p.due), reason: p.value === null ? null : reasonOf(p.scale, p.value) } } : {}),
@@ -620,14 +620,16 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
       let outcome: UpsertResult = "unchanged";
       if (rows.length) outcome = rows[0].inserted ? "inserted" : rows[0].moved ? "updated" : "patched";
       // No row written and a watermark to compare: was it a clock that said
-      // no? Then the structure is not recorded either — the record's links and
-      // mentions are the older state's, and would close what the sync wrote.
-      // Whether or not it had something to write: a dump built before Linear's
-      // children were fetched merges to the row as it stands (the row's
-      // `children` facet kept), yet its links would close every parent_of the
-      // sync wrote, and the census, reading the facet, would never write them
-      // back (SMD-5218 review pass 1). It is `stale` when it had something to
-      // write, `unchanged` when not (the same dump twice).
+      // no, to a record that had something to write? Then the structure is not
+      // recorded either — the record's links and mentions are the older
+      // state's, and would close what the sync wrote. A record with nothing to
+      // write is `unchanged` whatever the clocks say (the same dump twice), and
+      // records its structure: a re-run is how a link or mention kind a mapping
+      // learned since reaches a row. A relation the record does not speak for
+      // (a dump built before Linear's children were fetched says nothing of
+      // parent_of) is kept by recordStructure, not closed (`keepLinks`,
+      // SMD-5218 review pass 2: pass 1 skipped the structure here instead, and
+      // every re-run of a dump wrote none).
       if (!rows.length && wmValue !== null) {
         const [w] = (await tx`
           SELECT ((metadata->>(${wmKey}::text)) > ${wmValue}::text
@@ -636,7 +638,7 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
                   OR (COALESCE(metadata, '{}'::jsonb) || (${meta}::jsonb - 'actor_kind' - 'actor_name' - 'trust')) IS DISTINCT FROM metadata
                   OR COALESCE(${derivedFrom}::jsonb, derived_from) IS DISTINCT FROM derived_from) AS pending
           FROM thoughts WHERE id = ${doc.id}::uuid`) as { blocked: boolean | null; pending: boolean | null }[];
-        if (w?.blocked === true) return { outcome: w.pending === true ? "stale" : "unchanged" };
+        if (w?.blocked === true && w.pending === true) return { outcome: "stale" };
       }
       // The chunk rows were the old text's windows (022's rule: nothing vouches
       // for them now); reembed.ts writes the new ones with the vector.

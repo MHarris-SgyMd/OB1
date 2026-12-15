@@ -24946,18 +24946,22 @@ if (want("22")) {
   // 'stale' — the word is for a record that had something to say (second
   // review pass; the fragment claimed it and nothing held it).
   const sameAgain = await upsertRecord(sql, docOf(corpusIngested(dumpOf(moved, viewOfMoved))), "test-live@dumpB-third");
-  assert(sameAgain.outcome === "unchanged", `a view the brain's clock would refuse, with nothing to write, is 'unchanged' — 'stale' is for a record with something to say (${sameAgain.outcome})`);
-  // …and records no structure (SMD-5218 review pass 1): the sync wrote the ticket's sub-issue as parent_of; a view built
-  // before children were fetched merges to the row as it stands, the `children` facet kept, and its links would have
-  // closed the parent_of, which the census, reading the facet, would never write back.
+  assert(sameAgain.outcome === "unchanged" && sameAgain.structure?.canonical === "unchanged", `a view the brain's clock would refuse, with nothing to write, is 'unchanged' — 'stale' is for a record with something to say — and records its structure: a re-run is how a kind of link a mapping learned since reaches the row (SMD-5218 review pass 2) (${JSON.stringify(sameAgain)})`);
+  // …and keeps the parent_of the sync wrote (SMD-5218 review passes 1 and 2): a view built before children were fetched
+  // merges to the row as it stands, the `children` facet kept, and its links, as a set, would have closed the parent_of,
+  // which the census, reading the facet, would never write back. The record speaks for no parent_of (keepLinks).
   const withKids: LinearIssue = { ...moved, children: { nodes: [{ identifier: "SMD-90012" }] } };
   await sync(withKids);
   const kidLinks = async () => ((await sql`SELECT (f.payload->>'target') || CASE WHEN f.valid_until IS NULL THEN '' ELSE ' (closed)' END AS l FROM thought_facets f
     WHERE f.thought_id = ${docA.id}::uuid AND f.kind = 'link' AND f.payload->>'relation' = 'parent_of' ORDER BY 1`) as { l: string }[]).map((r) => r.l).join(" ");
   const kidsWritten = await kidLinks();
   const oldView = await upsertRecord(sql, docOf(corpusIngested(dumpOf(moved, viewOfMoved))), "test-live@dumpB-fourth");
-  assert(kidsWritten === "SMD-90012" && oldView.outcome === "unchanged" && oldView.structure === undefined && (await kidLinks()) === "SMD-90012",
-    `a view the clock refuses, with nothing to write, records no structure: the sub-issue the sync wrote stays the parent's (${kidsWritten} -> ${await kidLinks()}; ${JSON.stringify(oldView)})`);
+  assert(kidsWritten === "SMD-90012" && oldView.outcome === "unchanged" && oldView.structure?.links.closed === 0 && (await kidLinks()) === "SMD-90012",
+    `a view built before children were fetched records its structure and closes no parent_of: the sub-issue the sync wrote stays the parent's (${kidsWritten} -> ${await kidLinks()}; ${JSON.stringify(oldView)})`);
+  // …and a view that carries the children speaks for them: one built since, naming none, closes the link.
+  const noKidsNow = await upsertRecord(sql, docOf(corpusIngested(dumpOf({ ...withKids, children: { nodes: [] } }, await dbNow()))), "test-live@dumpB-fifth");
+  assert(noKidsNow.structure?.links.closed === 1 && (await kidLinks()) === "SMD-90012 (closed)",
+    `a view that carries the children, none now, closes the parent_of: keepLinks is for a record that never read them (${JSON.stringify(noKidsNow.structure?.links)}; ${await kidLinks()})`);
 
   // Order B: the sync first, then the dump.
   const issueB: LinearIssue = { ...issue, identifier: "SMD-90020", title: "Converges from the sync", description: "Plain.", updatedAt: "2026-09-22T03:00:00.000Z" };

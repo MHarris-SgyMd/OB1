@@ -26,7 +26,7 @@
  * Every function here is pure; `--self-check` runs them with no network.
  */
 
-import { AdapterRefusal, IDENTITY_MAX, normaliseLinks, normaliseMentions, stableJson, type Adapter, type Derived, type Ingested, type Link, type Mention } from "./ingest-contract.ts";
+import { AdapterRefusal, IDENTITY_MAX, normaliseLinks, normaliseMentions, stableJson, type Adapter, type Derived, type Ingested, type Link, type LinkRelation, type Mention } from "./ingest-contract.ts";
 import { presignalGenre } from "../server-portable/genre.ts";
 import { commandLine } from "./cli.ts";
 
@@ -341,6 +341,8 @@ export const linearAdapter: Adapter<LinearIssue> = {
       canonical: { form: stableJson(issue), mediaType: LINEAR_MEDIA_TYPE },
       text: renderIssue(issue),
       links: issueLinks(issue),
+      // A dump built before the children were fetched says nothing of them: the row's parent_of links are kept (SMD-5218).
+      ...("children" in issue ? {} : { keepLinks: ["parent_of"] as LinkRelation[] }),
       mentions: issueMentions(issue),
       facets: issueFacets(issue),
       createdAt: issue.createdAt,
@@ -416,6 +418,8 @@ export function selfCheck(): number {
   const facetsOf = (i: LinearIssue) => issueFacets(i) as Record<string, unknown>;
   ok(JSON.stringify(facetsOf(rich).children) === JSON.stringify(["SMD-1868", "SMD-1870"]) && JSON.stringify(facetsOf({ ...issue, children: { nodes: [] } }).children) === "[]" && !("children" in facetsOf(issue)),
     "the children facet: each once, in one order; none an empty list; a dump without them writes no facet (SMD-5218)");
+  ok(JSON.stringify(linearAdapter.map(issue).keepLinks) === JSON.stringify(["parent_of"]) && linearAdapter.map({ ...issue, children: { nodes: [] } }).keepLinks === undefined,
+    "an issue that carries no children (a dump built before they were fetched) speaks for no parent_of: the writer keeps the row's; one that carries them, even none, speaks for them (SMD-5218)");
   ok(issueLinks(issue).length === 1 && issueLinks({ ...issue, description: null, parent: null }).length === 0, "an issue with no structure yields no links");
   ok(autolinkTargets("<issue id=\"1\">SMD-1</issue> <issues>SMD-9</issues> <issue>lowercase-1</issue>").join(",") === "SMD-1", "only the autolink element, only identifiers");
   ok(stripAutolinks("a <issue id=\"1\" href=\"h\">SMD-1</issue> b <issue>SMD-2</issue>") === "a SMD-1 b SMD-2", "every autolink element becomes its identifier");

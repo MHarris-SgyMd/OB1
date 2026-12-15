@@ -838,7 +838,7 @@ async function syncTicket(w: Writer, issue: LinearIssue, rows: BrainRow[], deriv
   const mapped = linearAdapter.map(issue);
   const content = mapped.text;
   const facets = mapped.facets;
-  const structure: Structure = { identity: mapped.identity, canonical: mapped.canonical, links: mapped.links, mentions: mapped.mentions };
+  const structure: Structure = { identity: mapped.identity, canonical: mapped.canonical, links: mapped.links, mentions: mapped.mentions, ...(mapped.keepLinks ? { keepLinks: mapped.keepLinks } : {}) };
   // The structure lands on the row that holds the ticket once the row is
   // settled — after a capture, an adoption, a patch or an edit; not on a dry
   // run. A failure here is the pass's to report for this issue, as a write's is.

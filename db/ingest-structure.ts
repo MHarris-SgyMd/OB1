@@ -17,7 +17,7 @@
 
 import type { SQL } from "bun";
 import { createHash } from "node:crypto";
-import type { Identity, Ingested } from "./ingest-contract.ts";
+import type { Identity, Ingested, Link } from "./ingest-contract.ts";
 import { structuredRecipe } from "../server-portable/lineage.ts";
 
 /**
@@ -44,7 +44,7 @@ export async function readForgottenIdentities(sql: SQL, system: string): Promise
 }
 
 /** What a record that came through an adapter carries beside its row: the canonical, the links and the structured mentions. */
-export type Structure = Pick<Ingested, "identity" | "canonical" | "links" | "mentions">;
+export type Structure = Pick<Ingested, "identity" | "canonical" | "links" | "mentions" | "keepLinks">;
 
 /** A run's name for thought_sources.ingest_run — the tool and the moment it started. */
 export function runName(tool: string, at: Date = new Date()): string {
@@ -88,7 +88,15 @@ export async function recordStructure(sql: SQL, thoughtId: string, s: Structure,
   // `"[…]"`, a string, not an array (test-live, first review pass; db/README.md
   // "The double-encoding trap"). A JS array bound directly would be a Postgres
   // array literal, not JSON.
-  const [lnk] = (await sql`SELECT record_source_links(${thoughtId}::uuid, ${s.identity.system}, ${JSON.stringify(s.links)}::text::jsonb) AS r`) as { r: { ok: boolean; added: number; closed: number; kept: number; dropped: number; error?: string } }[];
+  // A relation the record does not speak for (keepLinks, SMD-5218): the row's active links of it join the set, so the
+  // set-write keeps them rather than close them.
+  const kept = s.keepLinks?.length
+    ? ((await sql`SELECT f.payload->>'relation' AS relation, f.payload->>'target' AS target FROM thought_facets f
+         WHERE f.thought_id = ${thoughtId}::uuid AND f.kind = 'link' AND f.valid_until IS NULL
+           AND f.payload->>'system' = ${s.identity.system} AND f.payload->>'relation' = ANY (${sql.array(s.keepLinks, "TEXT")}::text[])`) as Link[])
+    : [];
+  const links = kept.length ? [...s.links, ...kept.filter((k) => !s.links.some((l) => l.relation === k.relation && l.target === k.target))] : s.links;
+  const [lnk] = (await sql`SELECT record_source_links(${thoughtId}::uuid, ${s.identity.system}, ${JSON.stringify(links)}::text::jsonb) AS r`) as { r: { ok: boolean; added: number; closed: number; kept: number; dropped: number; error?: string } }[];
   if (!lnk.r.ok) throw new Error(`record_source_links on ${thoughtId}: ${lnk.r.error}`);
   const entities = s.mentions.map((m) => ({ name: m.name, type: m.type, confidence: 1 }));
   // 061: a structured pass's recipe — the source's own structure, no model,
