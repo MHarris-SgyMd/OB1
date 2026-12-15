@@ -155,6 +155,18 @@ function guard(v: unknown, key = ""): unknown {
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
+  // Who decided a settled part, in list_settled_parts' value (SMD-4446 PR 3b-2, the maintainer's word of 2026-12-15:
+  // the value gave the time of a part's decision, which a later decision passes back, without who made it or with
+  // what note, both of which were in the text alone). The reviewer's `name` is a key's name, held as a claim's holder
+  // is, to printable ASCII with no space: any other is nulled, and the text has it whole. Only under `reviewer`:
+  // another field named `name` keeps the token's rule.
+  if (key === "reviewer" && v !== null && typeof v === "object" && !Array.isArray(v)) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "name" && typeof x === "string" ? (HOLDER.test(x) ? x : null) : guard(x, k)]));
+  }
+  // …and the note: a reviewer's words, the one sentence a prose tool's value carries beside the reply's own text.
+  // Held here, whatever a picker hands over, to what the text's `note:` line prints: one line, no control character,
+  // cut at the listing's bound (snipText).
+  if (typeof v === "string" && key === "reviewNote") return snipText(v, PROPOSAL_TEXT_MAX);
   if (typeof v === "string") return (TIME_KEY.test(key) ? TIME : ID_KEY.test(key) ? UUID : TOKEN).test(v) ? v : null;
   if (Array.isArray(v)) return v.map((x) => guard(x, key));
   if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, guard(x, k)]));
@@ -1705,6 +1717,15 @@ const notThisCursor = (tool: string): string =>
   `Refused: \`after\` is not a ${tool} cursor — pass the \`cursor\` a previous page ended with, as it was given, with the same filters, or leave it out for the first page.`;
 const reviewerField = (r: { agentRecorded: boolean; kind: string | null; kindNow: string | null } | null) =>
   (r ? { agentRecorded: r.agentRecorded, kind: oneOf(SAID_BY, r.kind), kindNow: oneOf(SAID_BY, r.kindNow) } : null);
+/**
+ * …and a settled part's, which names the key too (the maintainer's word of 2026-12-15): REST's four fields, in its
+ * order. The guard holds the name to a key's name with no space. The proposals' value keeps the three: their rule
+ * (SMD-3338: the key's name is in the text) was not asked to change.
+ */
+const partReviewerField = (r: ListedReviewer | null) => {
+  const three = reviewerField(r);
+  return r && three ? { name: r.name, ...three } : null;
+};
 
 export function renderSupersessionProposals(o: Outcome<ProposalsResult>): Reply {
   return render(o, ({ status, lineage, judgeKey, proposals: data, cursor, remaining, pastCursor, reviewersRead }) => {
@@ -1840,12 +1861,14 @@ const safeParts: Safe<PartsResult> = (v) => ({
     const holder = holderOf(p);
     return {
       id: p.id, status: oneOf(PART_STATUSES, p.status), holder, word: oneOf(PART_WORDS, p.word), group: partGroupOf(p.group),
-      judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt,
+      // The time of a part's decision, which a later decision of it passes back (review_settled_part's was_at), with
+      // the note it was made with and, below, who made it: a reader of the value alone decides on what the text shows.
+      judgeKey: p.judgeKey, judgedAt: p.judgedAt, reviewedAt: p.reviewedAt, reviewNote: p.reviewNote,
       // Each side with whether its text still holds the quote the part takes from it: the statement from the holder, the words that show it from the other.
       older: side(p.older, sideQuote(p, "older").inText), newer: side(p.newer, sideQuote(p, "newer").inText),
       whole: p.whole ? { id: p.whole.id, status: oneOf(PROPOSAL_STATUS_WORDS, p.whole.status), verdict: oneOf(PROPOSAL_VERDICT_WORDS, p.whole.verdict), supersedingId: p.whole.supersedingId, byPass: p.whole.byPass } : null,
-      // Who decided: whether an agent was recorded, and the kinds; the key's name is in the text (the proposals' rule).
-      reviewer: reviewerField(p.reviewer),
+      // Who decided: the key's name, whether an agent was recorded, and the kinds.
+      reviewer: partReviewerField(p.reviewer),
     };
   }),
 });
