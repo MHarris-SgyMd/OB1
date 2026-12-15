@@ -107,8 +107,12 @@ const BRANCH_TICKET_RE = /(?:^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,15})-([1-9][0
 const PR_RE = /github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/pull\/(\d{1,9})\b|\b[Pp][Rr] #?(\d{3,9})\b(?!-\d)|(?<![\w&])#(\d{3,5})\b(?!-\d)/g;
 /** One gh command's PR: `gh … pr <verb> N …`, in one command of a line (cut at `;`, `&`, `|`). */
 const GH_PR_RE = /\bgh\b([^;&|\n]*?)\bpr\s+(?:view|checks|diff|merge|close|ready|reopen|edit|comment|review)\s+#?(\d{1,9})\b([^;&|\n]*)/g;
-/** A gh command's repository flag, before or after the verb: `-R o/r`, `--repo o/r`, `--repo=o/r`, quoted or not; a `host/o/r` read as its last two parts. */
-const GH_REPO_RE = /(?:^|\s)(?:-R|--repo)(?:\s+|=)["']?(?:[A-Za-z0-9.-]+\/)?([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})["']?(?=\s|$)/;
+/**
+ * A gh command's repository flag, before or after the verb: `-R o/r`, `--repo o/r`, `--repo=o/r`, quoted or not, or
+ * `host/o/r`. Only github.com's host is read: another (GitHub Enterprise) is not looked up, since `-R o/r` alone would
+ * read github.com's PR of that number (review pass 5).
+ */
+const GH_REPO_RE = /(?:^|\s)(?:-R|--repo)(?:\s+|=)["']?(?:(?:www\.)?github\.com\/)?([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})["']?(?=\s|$)/;
 /** A gh flag naming a repository in a form GH_REPO_RE can't read: that command's PR is not looked up, rather than looked up in the wrong one. */
 const GH_ANY_REPO_RE = /(?:^|\s)(?:-R|--repo)(?:\s|=|$)/;
 
@@ -251,10 +255,14 @@ export async function lapsedClaims(cfg, ticket, deadline) {
   return got.claims.filter((c) => c.state === "lapsed");
 }
 
-/** The team keys in use: those of the brain's live claims, the session's branches and this worktree's tokens. `UTF-8`, `SHA-256` and `ES-2015` are no tickets. */
+/**
+ * The team keys in use: those of the brain's claims and this worktree's tokens, which the brain took as ticket keys.
+ * `UTF-8`, `SHA-256` and `ES-2015` are no tickets. Not a branch's: `bump/node-22-lts` names no team, and its NODE-22
+ * read as unclaimed work (review pass 5). A team with no claim and no token here has nothing the restore could say.
+ */
 export function teamsInUse(claims, names, tokens) {
   const teamOf = (k) => String(k).toUpperCase().split("-")[0];
-  return new Set([...claims.map((c) => teamOf(c.issue)), ...names.teams, ...tokens.filter((t) => t.ticket).map((t) => teamOf(t.ticket))]);
+  return new Set([...claims.map((c) => teamOf(c.issue)), ...tokens.filter((t) => t.ticket).map((t) => teamOf(t.ticket))]);
 }
 
 /**
@@ -376,9 +384,11 @@ function smallText(path) {
 }
 
 /**
- * The GitHub `owner/repo` the checkout at `root` pushes to, lower-cased: its `origin` remote's url in the git config
- * its `.git` leads to (a checkout's directory, or a linked worktree's gitdir and that gitdir's `commondir`), read with
- * no git run. Null where there is none, or it is not GitHub's.
+ * The GitHub `owner/repo` gh resolves for the checkout at `root`, lower-cased, as gh itself picks it, so a bare PR
+ * number is looked up where gh would look it up (review passes 4 and 5): the remote `gh repo set-default` marked
+ * (`gh-resolved = base` on it, or `gh-resolved = owner/repo`), else the first of `upstream`, `github` and `origin`
+ * that names a GitHub repository. Read from the git config its `.git` leads to (a checkout's directory, or a linked
+ * worktree's gitdir and that gitdir's `commondir`), with no git run. Null where none does.
  */
 export function repoOfCheckout(root) {
   if (typeof root !== "string" || !root) return null;
@@ -393,10 +403,17 @@ export function repoOfCheckout(root) {
   const common = smallText(join(gitdir, "commondir"))?.trim();
   const config = smallText(join(common ? (isAbsolute(common) ? common : join(gitdir, common)) : gitdir, "config"));
   if (!config) return null;
-  const section = /^\[remote\s+"origin"\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(config)?.[1] ?? "";
-  const url = /^\s*url\s*=\s*(\S+)\s*$/m.exec(section)?.[1] ?? "";
-  const m = /github\.com[:/]+([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?\/?$/.exec(url);
-  return m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
+  const remotes = new Map(); // name → { url, resolved }
+  for (const m of config.matchAll(/^\[remote\s+"([^"\n]+)"\]\s*$([\s\S]*?)(?=^\[|(?![\s\S]))/gm)) {
+    remotes.set(m[1], { url: /^\s*url\s*=\s*(\S+)\s*$/m.exec(m[2])?.[1] ?? "", resolved: /^\s*gh-resolved\s*=\s*(\S+)\s*$/m.exec(m[2])?.[1] ?? null });
+  }
+  const repoOf = (url) => { const m = /github\.com[:/]+([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?\/?$/.exec(url ?? ""); return m ? `${m[1]}/${m[2]}`.toLowerCase() : null; };
+  for (const r of remotes.values()) {
+    if (r.resolved === "base") return repoOf(r.url);
+    if (r.resolved && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(r.resolved)) return r.resolved.toLowerCase();
+  }
+  for (const name of ["upstream", "github", "origin"]) { const repo = repoOf(remotes.get(name)?.url); if (repo) return repo; }
+  return null;
 }
 
 // ── The text ─────────────────────────────────────────────────────────────────
@@ -467,7 +484,7 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
     // The conversation's own tickets first, then those a tool's result alone named (a `git worktree list` names every
     // worktree's), each latest named first: the caps keep what the session spoke of (review pass 3).
     const named = [...names.tickets].filter(([k]) => teams.has(teamOf(k))).sort((x, y) => Number(y[1].said) - Number(x[1].said) || y[1].at - x[1].at);
-    const foreign = [], ambiguous = [], paused = [], own = [], unheld = [], unread = [];
+    const foreign = [], ambiguous = [], sessions = [], paused = [], own = [], unheld = [], unread = [];
     // This worktree's live claims, named in the window or not: the session's own work.
     for (const c of live) if (tokenIds.has(String(c.id).toLowerCase())) own.push(claimLine(c, { kind: "own" }));
     for (const [k, seen] of named) {
@@ -478,7 +495,8 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
         const who = whoseClaim(c, { root, session, tokenIds });
         if (who.kind === "own") continue;
         // A claim recorded for this worktree's name with no token here is not this worktree's: it has a group of its own.
-        (who.kind === "session" ? own : who.kind === "samename" ? ambiguous : foreign).push(claimLine(c, who));
+        // Recorded for this session but no token here: a group of its own, as is one of this worktree's name (review pass 5).
+        (who.kind === "session" ? sessions : who.kind === "samename" ? ambiguous : foreign).push(claimLine(c, who));
       }
       // A lapsed claim never released may be work paused elsewhere; one whose token is here is this worktree's ended claim, below.
       for (const c of was) if (!tokenIds.has(String(c.id).toLowerCase())) paused.push(claimLine(c, whoseClaim(c, { root, session, tokenIds })));
@@ -497,6 +515,7 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
     // This worktree's claims second: the text's budget cuts from its end.
     if (foreign.length) out.push(`Live claims another worktree or holder has on tickets named before the compaction${tag}:`, ...capped(foreign, RESTORE_LIMITS.foreign));
     if (own.length || gone.length) out.push(`This worktree's claims${tag}:`, ...capped([...own, ...gone.map(goneLine)], RESTORE_LIMITS.own));
+    if (sessions.length) out.push(`Live claims recorded for this session, with no token in this worktree${tag}:`, ...capped(sessions, RESTORE_LIMITS.own));
     if (ambiguous.length) out.push(`Live claims recorded for a worktree of this one's name, with no token here: another session's, or another checkout's${tag}:`, ...capped(ambiguous, RESTORE_LIMITS.own));
     if (paused.length) out.push(`Lapsed claims, never released, on tickets named before the compaction: work that may be paused elsewhere${tag}:`, ...capped(paused, RESTORE_LIMITS.foreign));
     if (unheld.length) out.push(`No live or lapsed claim${tag} on: ${listed(unheld)}.`);
@@ -526,7 +545,8 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
   let room = RESTORE_LIMITS.text - header.length - prBlock.reduce((s, l) => s + l.length + 1, 0) - cutLine(out.length).length - 1;
   const kept = [];
   for (const l of out) { if (l.length + 1 > room) break; kept.push(l); room -= l.length + 1; }
-  if (kept.length < out.length) kept.push(cutLine(out.length - kept.length));
+  // A heading the cut left with none of its lines goes too (review pass 5): headings end in a colon, lines start "- ".
+  if (kept.length < out.length) { while (kept.length && kept.at(-1).endsWith(":")) kept.pop(); kept.push(cutLine(out.length - kept.length)); }
   return [header, ...kept, ...prBlock].join("\n");
 }
 
@@ -549,10 +569,10 @@ export async function restore(hook, brains, { budgetMs = RESTORE_BUDGET_MS, gh =
     // time (review pass 4). The window is capped at WINDOW_MAX_BYTES, which bounds the parse.
     const parseMs = Date.now() - parseStart;
     const deadline = Date.now() + budgetMs;
-    // A bare number is a PR of the session's own repository: where the checkout's origin says which that is, a url
-    // naming the same PR is one lookup with it, not two of the six (review passes 2 and 3), and it is looked up there
-    // by `-R`, since gh with no default set picks an `upstream` remote over `origin` (review pass 4). Another
-    // repository's PR of the same number stays its own; with no origin read, the two are looked up apart.
+    // A bare number is a PR of the repository gh resolves for the checkout (repoOfCheckout: its set default, else
+    // upstream, github, origin; review passes 4 and 5): a url naming the same PR is one lookup with it, not two of
+    // the six (review passes 2 and 3), looked up there by `-R`. Another repository's PR of the same number stays its
+    // own; with no repository read, the two are looked up apart, the bare one in the session's directory.
     const here = repoOfCheckout(root);
     const merged = new Map();
     for (const r of names.prs.values()) {

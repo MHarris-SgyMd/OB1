@@ -7263,7 +7263,7 @@ try {
   const GITCOMMON = join(R15, "main-checkout", ".git");
   mkdirSync(join(GITCOMMON, "worktrees", "calm-wt"), { recursive: true });
   writeFileSync(join(GITCOMMON, "worktrees", "calm-wt", "commondir"), "../..\n");
-  writeFileSync(join(GITCOMMON, "config"), '[core]\n\tbare = false\n[remote "upstream"]\n\turl = https://github.com/up/stream.git\n[remote "origin"]\n\turl = git@github.com:O/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n');
+  writeFileSync(join(GITCOMMON, "config"), '[core]\n\tbare = false\n[remote "upstream"]\n\turl = https://github.com/up/stream.git\n[remote "origin"]\n\turl = git@github.com:O/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n\tgh-resolved = base\n');
   writeFileSync(join(RWT, ".git"), `gitdir: ${join(GITCOMMON, "worktrees", "calm-wt")}\n`);
   const ctx = { root: RWT, session: "sess-1", tokenIds: new Set([uuid(9001)]) };
   const zw = String.fromCharCode(0x200b);
@@ -7372,7 +7372,27 @@ try {
   const bulkyText = renderRestore({ names: bulkyNames, brains: [{ name: "stable", connector: "open-brain", claims: bulky, complete: true }, { name: "canary", connector: "canary", claims: bulky.map((c, i) => ({ ...c, id: uuid(9700 + i) })), complete: true }], prs: [{ ref: { n: 101, repo: null, at: 1 }, got: { pr: { number: 101, state: "OPEN", headRefName: "b", url: "https://github.com/o/r/pull/101" } } }], root: RWT, session: null, tokens: [], several: true });
   assert(bulkyText.length <= RESTORE_LIMITS.text && /^- … \d+ more line\(s\) cut, to keep this under 9,000 characters$/m.test(bulkyText) && /^- PR 101: open, branch "b"$/m.test(bulkyText.split("\n").at(-1)),
     `the whole text stays under its budget, the claims' lines cut from their end and counted, the PRs' kept (review pass 3) (${bulkyText.length} characters)`);
-  const twoBrains = renderRestore({ names, brains: [{ name: "stable", connector: "open-brain", claims, complete: true }, { name: "canary", connector: "canary", claims: [], complete: true }], prs: [], root: RWT, session: null, tokens, several: true });
+  // Review pass 5: a cut never leaves a heading with none of its lines. Across worktree and holder lengths (lines of
+  // 190 to 308 characters, three brains) the cut falls at every place in the text, a third brain's heading among them:
+  // without the fix, some of these keep it alone.
+  let orphan = null, cuts = 0;
+  for (let w = 1; w <= 80 && !orphan; w++) for (let h = 1; h <= 40 && !orphan; h += 3) {
+    const many2 = Array.from({ length: 30 }, (_, i) => live(9800 + i, `SMD-${800 + i}`, { worktree: longText(w), branch: longText(100) }, { holder: longText(h) }));
+    const text2 = renderRestore({ names: namesOf([JSON.stringify(userText(many2.map((c) => c.issue).join(" ")))]), brains: ["a", "b", "c"].map((n) => ({ name: n, connector: n, claims: many2, complete: true })), prs: [], root: RWT, session: null, tokens: [], several: true });
+    const ls = text2.split("\n");
+    const cut = ls.findIndex((l) => l.startsWith("- … "));
+    if (cut > 0) cuts++;
+    if (cut > 0 && ls[cut - 1].endsWith(":")) orphan = `worktree ${w}, holder ${h}: ${ls[cut - 1]}`;
+  }
+  assert(orphan === null && cuts > 1000, `a cut never keeps a heading with none of its lines (review pass 5) (${orphan ?? "none"}; ${cuts} texts cut)`);
+  // Review pass 5: a branch's word-hyphen-digit names no team; a claim recorded for this session with no token here
+  // has a group of its own.
+  const branchy = namesOf([JSON.stringify(userText("bump it, and SMD-12", { gitBranch: "bump/node-22-lts" }))]);
+  const branchText = renderRestore({ names: branchy, brains: [{ name: "stable", connector: "open-brain", claims: [live(9900, "SMD-99", { worktree: "far" })], complete: true }], prs: [], root: RWT, session: null, tokens: [] }) ?? "";
+  assert(!/NODE-22/.test(branchText) && /SMD-12/.test(branchText), `a branch's node-22 names no team and no unclaimed ticket (review pass 5) (${branchText.split("\n").slice(1).join(" | ")})`);
+  const mine = renderRestore({ names: namesOf([JSON.stringify(userText("SMD-901"))]), brains: [{ name: "stable", connector: "open-brain", claims: [live(9901, "SMD-901", {}, { session: "sess-9" })], complete: true }], prs: [], root: RWT, session: "sess-9", tokens: [] }) ?? "";
+  assert(/^Live claims recorded for this session, with no token in this worktree:\n- SMD-901: /m.test(mine) && !/This worktree's claims/.test(mine), `a claim recorded for this session with no token here is not listed as this worktree's (review pass 5) (${mine.split("\n").slice(1).join(" | ")})`);
+  const twoBrains =renderRestore({ names, brains: [{ name: "stable", connector: "open-brain", claims, complete: true }, { name: "canary", connector: "canary", claims: [], complete: true }], prs: [], root: RWT, session: null, tokens, several: true });
   assert(/another worktree or holder has on tickets named before the compaction \(brain stable\):/.test(twoBrains) && /This worktree's claims \(brain canary\):/.test(twoBrains) && /SMD-81: claim/.test(twoBrains),
     "with several brains, each group names its brain, and a token is judged on its own connector's brain alone");
 
@@ -7483,7 +7503,17 @@ try {
     mkdirSync(join(ELSE, ".git"), { recursive: true });
     writeFileSync(join(ELSE, ".git", "config"), '[remote "origin"]\n\turl = https://gitlab.com/a/b.git\n');
     assert(repoOfCheckout(RWT) === "o/r" && repoOfCheckout(PLAIN) === "own/repo" && repoOfCheckout(ELSE) === null && repoOfCheckout(join(R15, "nowhere")) === null,
-      "the session's repository is its checkout's origin, read from a linked worktree's commondir or a checkout's own config; none off GitHub or with no git (review pass 3)");
+      "the session's repository is read from a linked worktree's commondir or a checkout's own config; none off GitHub or with no git (review pass 3)");
+    // Review pass 5: the repository is the one gh resolves — its set default (`gh-resolved`, as base or a name), else
+    // upstream, github, origin in that order — so a bare PR number in a contributor's copy is looked up where gh would.
+    const repoAt = (name, config) => { const d = join(R15, name); mkdirSync(join(d, ".git"), { recursive: true }); writeFileSync(join(d, ".git", "config"), config); return repoOfCheckout(d); };
+    const TWO_REMOTES = '[remote "origin"]\n\turl = https://github.com/me/mine.git\n[remote "upstream"]\n\turl = https://github.com/org/main.git\n';
+    assert(repoAt("two-remotes", TWO_REMOTES) === "org/main" && repoAt("own-default", TWO_REMOTES.replace("/me/mine.git\n", "/me/mine.git\n\tgh-resolved = base\n")) === "me/mine"
+      && repoAt("named-default", '[remote "origin"]\n\turl = https://github.com/me/mine.git\n\tgh-resolved = Other/Name\n') === "other/name"
+      && repoAt("github-remote", '[remote "origin"]\n\turl = https://github.com/me/mine.git\n[remote "github"]\n\turl = git@github.com:gh/r.git\n') === "gh/r",
+      "the repository is gh's own pick: its set default, as base or by name, else upstream, github, origin (review pass 5)");
+    const ghe = namesOf([JSON.stringify(assistant([{ type: "tool_use", id: "t6", name: "Bash", input: { command: "gh pr view 46 -R ghe.corp.com/team/svc; gh pr view 47 -R github.com/o4/r4" } }]))]);
+    assert([...ghe.prs.keys()].join() === "o4/r4#47", `a GitHub Enterprise host's PR is not looked up on github.com; github.com's host prefix is read (review pass 5) (${[...ghe.prs.keys()].join()})`);
     // Review pass 4: a url's PR needs no directory; a --harness typo on the restore hook exits 0; a date or a colour is
     // no PR; a long window's parse does not eat the reads' time.
     const g6 = await ghPr({ n: 101, repo: "o/r" }, join(R15, "gone-dir"), 3000, join(GH, "gh"));
