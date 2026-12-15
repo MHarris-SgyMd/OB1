@@ -56,7 +56,6 @@ const DATA = process.env.OB1_EVAL_LME;
 if (!DATA || !existsSync(DATA)) { console.error("OB1_EVAL_LME must name longmemeval_s.json."); process.exit(2); }
 const EMBED_MODEL = process.env.OB1_EVAL_EMBED ?? "qwen3-embedding:0.6b@1024";
 const spec = parseSpec(EMBED_MODEL);
-const DIM = spec.dims ?? 1024;
 const MAP_PATH = process.env.OB1_EVAL_LME_MAP ?? `/tmp/lme-map-${EMBED_MODEL.replace(/[^A-Za-z0-9.-]+/g, "_")}.json`;
 if (!existsSync(MAP_PATH)) { console.error(`no map at ${MAP_PATH}; run eval-longmemeval.ts load first.`); process.exit(2); }
 const POOL = Number(process.env.OB1_RERANK_POOL ?? 30);
