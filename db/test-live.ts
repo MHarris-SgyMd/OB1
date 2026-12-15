@@ -20945,7 +20945,7 @@ if (want("16")) {
         //           cap. gazebo: an answer that is no JSON. harbor: a thought said to fall whole, and no part named to
         //           show it.
         // Its second sentence passes the quote check and is read back in no run: two links' targets of 985 characters
-        // inside it make its run longer than the 2,000 the store keeps (SMD-4529: the run was `**Ex**port …`, bold
+        // inside it make its run longer than the 2,000 the store keeps (SMD-4529: the sentence was `**Ex**port …`, bold
         // splitting its first word, which the search lost and the one fold reads back).
         const LONG_TARGET = (c: string) => `https://e.test/${c.repeat(970)}`;
         const auditOld = await seed(`[16d] The **audit export** is “broken” on Safari — see the board. Export [logs](${LONG_TARGET("a")}) are kept [for](${LONG_TARGET("b")}) a week.`, 61, 3, ["audit"]);
@@ -22325,8 +22325,9 @@ if (want("16")) {
           //            none of the three rows the attempts replaced. (It said "4 left" beside the two.)
           //   reredos: the statement named again in an item read whole whose quote passes the check and cannot be
           //            read back in the thought's own characters: it runs on over two links, to the word after them,
-          //            whose targets make its run longer than the 2,000 characters the store keeps (SMD-4529: it ended on `10**6` typed as
-          //            106, which the search lost and the one fold reads back as the part's own statement). The pass
+          //            whose targets make its run longer than the 2,000 characters the store keeps (SMD-4529: it
+          //            ended on `10**6` typed as 106, which the search lost and the one fold reads back as the part's
+          //            own statement). The pass
           //            cannot say which statement of the thought it names, so the part is kept. (As typed it was
           //            another statement, and the part was removed.) The pair holds a part of the NEWER thought
           //            too, which no item names: the quote is of the older thought, keeps that thought's parts

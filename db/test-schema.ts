@@ -26678,7 +26678,7 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     const pRun = await part(RO, RN, "older", RUNS[0][2], "raised to 8", "updates", "[148] reason run");
     const ran = byId(await list("pending", 50, JUDGE)).get(pRun)!;
     assert(runs.length === 0 && !ran.older_edited && ran.statement_in_text && ran.statement_before === "e set retry_" && ran.statement_after === " for the exp",
-      `every run the pass records from these ${RUNS.length} texts is found by the helper where the text holds it, a run that begins or ends on a mark the pass took in among them; and a part recorded with such a run is listed in its unmoved text, with its context (${runs.length ? runs.join("; ") : `${ran.statement_in_text}: ${JSON.stringify(ran.statement_before)}`})`);
+      `every run the pass records from these ${RUNS.length} texts is found by the helper where the text holds it, a run that begins or ends on a mark the pass took in among them; and a part recorded with the first case's run is listed in its unmoved text, with its context (${runs.length ? runs.join("; ") : `${ran.statement_in_text}: ${JSON.stringify(ran.statement_before)}`})`);
 
     // Review pass 3. A text the part was judged at is not judged again (ob1_part_quote_place). The helper asks the
     // database's classes what stands beside a quote, and the pass asks its own: a vowel sign or a circled letter is a

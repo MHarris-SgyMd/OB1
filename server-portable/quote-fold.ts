@@ -34,7 +34,10 @@ export type Folded = { s: string; from: number[] | null; to: number[] | null; sp
  */
 export type FoldSpan = { kind: "link" | "code"; open: number; textStart: number; textEnd: number; tailEnd: number };
 
-/** What one match of a step becomes: a range of the string being folded kept as it is, or a literal standing for the range it names. */
+/**
+ * What one match of a step becomes: a range of the string being folded kept as it is, or a literal standing for the
+ * range it names.
+ */
 type Piece = readonly [number, number] | { readonly lit: string; readonly at: readonly [number, number] };
 type Match = RegExpExecArray & { indices: Array<[number, number] | undefined> };
 
@@ -82,7 +85,10 @@ const whole = (x: Match): Piece[] => [[x.index, x.index + x[0].length]];
 const literal = (lit: string) => (x: Match): Piece[] => [{ lit, at: [x.index, x.index + x[0].length] }];
 const nothing = (): Piece[] => [];
 
-/** An inline link or image: its text, at most 200 characters on lines with no blank one between, and its target, at most 1,000, with an optional title. */
+/**
+ * An inline link or image: its text, at most 200 characters on lines with no blank one between, and its target, at
+ * most 1,000, with an optional title.
+ */
 const LINK = stepPattern(/!?\[((?:[^[\]\n]|\n(?![ \t]*\n)){0,200})\]\(\s{0,16}<?[^\s()<>]{0,1000}>?(?:\s{1,16}"[^"\n]{0,200}")?\s{0,16}\)/);
 const CODE_OR_STRIKE = stepPattern(/`(?:[^`\n]|\n(?![ \t]*\n)){0,1000}`|~~(?=[^\s~])(?:[^~\n]|\n(?![ \t]*\n)){0,1000}(?<=[^\s~])~~/);
 const HEADING_OR_QUOTE = stepPattern(/(^|\s)(?:#{1,6}(?=\s|$)|>+(?![=>]))/);
@@ -125,7 +131,10 @@ const CONTROLS = stepPattern(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/);
 const HIDDEN = stepPattern(UNSHOWN);
 const SPACES = stepPattern(/\s+/);
 
-/** oneLine's steps (one-line.ts): every line break a space, the controls cleanForDisplay drops and UNSHOWN's dropped, white space one space, trimmed. */
+/**
+ * oneLine's steps (one-line.ts): every line break a space, the controls cleanForDisplay drops and UNSHOWN's dropped,
+ * white space one space, trimmed.
+ */
 function foldLine(f: Folded): Folded {
   f = step(f, BREAKS, literal(" "));
   f = step(f, CONTROLS, nothing);
@@ -159,7 +168,10 @@ function foldCase(f: Folded): Folded {
 
 const SINGLE_QUOTES = stepPattern(/[‘’]/), DOUBLE_QUOTES = stepPattern(/[“”]/), DASHES = stepPattern(/[–—]/), ELLIPSES = stepPattern(/…/);
 
-/** plainText's steps: one line, small letters, curly quotes and long dashes as their ASCII forms, an ellipsis as three dots. */
+/**
+ * plainText's steps: one line, small letters, curly quotes and long dashes as their ASCII forms, an ellipsis as three
+ * dots.
+ */
 function foldPlain(f: Folded): Folded {
   f = foldCase(foldLine(f));
   f = step(f, SINGLE_QUOTES, literal("'"));

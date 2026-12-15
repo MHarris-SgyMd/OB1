@@ -5356,12 +5356,12 @@ tier gives each pair's verdict, not the judge:
         one is read back in bold.
     - **When none is found:** the run would pass the 2,000 characters the
       store keeps; a place gives no run by these rules; or the 256 folds
-      were spent before a place gave one. On generated
-      texts every typing the check accepts was read back (below), but for
-      a place beside a combining mark, which the check takes for a word's
-      edge: a quote ending "… i" is accepted in a text that says "İpek",
-      whose capital the check lowers to an i and a combining dot, and gets
-      no run. The thought does not say it.
+      were spent before a place gave one. On generated texts every typing
+      the check accepts was read back (below), but for a place beside a
+      combining mark, which the check takes for a word's edge: a quote
+      ending "… i" is accepted in a text that says "İpek", whose capital
+      the check lowers to an i and a combining dot, and gets no run. The
+      thought does not say it.
     - **Two typings that differ by a mark at an edge of the quote** (brackets,
       a question mark, a per cent sign) are two statements.
     - **A thought edited so that the statement's own quote marks, dashes or
@@ -6001,7 +6001,8 @@ validity read, preflight's census and the two `--status` lines.
     beside it, and recorded `_count to 5` from `retry_count to 5`, which the
     helper said that unmoved text did not hold (review pass 2). Since then
     it takes in only markup its fold dropped, and such a mark never stands
-    against a letter or digit on its outer side. The helper knows such an
+    against a letter or digit on its outer side, but for one outside the
+    Basic Multilingual Plane (SMD-4623). The helper knows such an
     end by its one character: a quote that begins on `[` or ends on `)` is
     not asked at that end, a link's or not, so a moved text that runs "the
     cost (est.)" on into "(est.)imated" still reads as holding it (review

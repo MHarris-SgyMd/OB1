@@ -2270,15 +2270,15 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   const pastBound = "The **cutover** is done. " + "filler ".repeat(Math.ceil(CONTENT_LIMIT_CHARS / 7)) + "The cutover is done.";
   assert(pastBound.lastIndexOf("The cutover is done.") > CONTENT_LIMIT_CHARS && ownWords("the cutover is done", pastBound) === "The **cutover** is done" && ownWords("the cutover is done", pastBound.slice(25)) === null,
     "…and within the text's first CONTENT_LIMIT_CHARS, which is what the quote was checked against: a shorter run past them is not taken, and one only there is none");
-  // The search's own bounds went with it (SMD-4529): no count of folds (it was 4,000: 120 repeats put this run
-  // behind 7,380 others and there was none) and no window of markup inside a run (600: a link's target of 576 gave
-  // none). A run is bounded by the store's length alone (OWN_MAX, below) and by what the fold reads as a link.
+  // The search's own bounds went with it (SMD-4529): its count of folds over candidate runs (4,000: 120 repeats put
+  // this run behind 7,380 others and there was none) and its window of markup inside a run (600: a link's target of
+  // 576 gave none). A run is bounded by the store's length alone (OWN_MAX, below) and by what the fold reads as a link.
   const repeats = (n: number) => "x y ".repeat(n) + "x **z** y";
   const targeted = (n: number) => `We will migrate the queue [worker](https://example.test/${"a".repeat(n)}) next.`;
   assert(ownWords("x z y", repeats(77)) === "x **z** y" && ownWords("x z y", repeats(120)) === "x **z** y"
       && ownWords("migrate the queue worker next", targeted(575)) === `migrate the queue [worker](https://example.test/${"a".repeat(575)}) next`
       && ownWords("migrate the queue worker next", targeted(900)) === `migrate the queue [worker](https://example.test/${"a".repeat(900)}) next`,
-    "…no count of folds and no window of markup: a run behind 7,000 places is found, and a link's target of 900 characters inside a run is read across (SMD-4529: the search gave up on both)");
+    "…neither the search's count of folds nor its window of markup: a run behind the search's 7,380 candidate runs is found, and a link's target of 900 characters inside a run is read across (SMD-4529: the search gave up on both)");
   // A run starts and ends at a word's edge: the same letters inside a longer word are not it, though they come first in the text.
   assert(ownWords("art is long", "stART is long, and art is long") === "art is long" && ownWords("art is long", "art is LONGer, and art is long") === "art is long",
     "…a run neither starts nor ends inside a longer word");
@@ -2323,7 +2323,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   const bracketed = "(".repeat(197) + "a b", inBold = "(".repeat(197) + "**a** b";
   const behind = (k: number) => "- ".repeat(125) + "a b ".repeat(k) + inBold;
   assert(ownWords(bracketed, behind(19)) === inBold && ownWords(bracketed, behind(20)) === inBold && ownWords(bracketed, behind(1000)) === inBold,
-    "…a place holds the quote's marks as well as its words: a run behind a thousand places of its words alone is found (SMD-4529: the search gave up behind 20)");
+    "…a place holds the quote's marks as well as its words: a run behind a thousand copies of its words alone is found (SMD-4529: the search gave up behind 20)");
   // The shortest run of the places, the earliest of the shortest. The places are read in order until OWN_READS
   // folds are spent (256): each place in emphasis marks or a link costs two, the run and its marks or its link's tail
   // at once, so the plain place is reached behind 127 of them and not behind 128 (the search reached it behind 86 and
@@ -2357,11 +2357,10 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
       && evidenceIn("grew to 106", sums) && ownWords("grew to 106", sums) === "grew to 10**6" && evidenceIn("grew to 10*6", sums) && ownWords("grew to 10*6", sums) === "grew to 10**6" && ownWords("to 10**6", "It grew to 10**64 rows.") === null
       && ownWords("grew to 106 rows", sums) === "grew to 10**6 rows",
     "…a word the check reads otherwise is read back as the thought wrote it, for a copy, any case and spacing, and every typing the check reads alike; a copy that ends inside a longer word is not");
-  // The two words as typed, held from each side (review pass 2's own mutants). The word is a place only at a word's
-  // edge. It is the piece of the quote that reads as the quote's first word, or its last, not the quote's first
-  // piece: here two struck words come before it. A capital dotted I, which the check reads as an i and a mark, is
-  // found as typed, in any case. And markup inside the word is found where the quote types it as the thought does,
-  // and not where it types the word plain.
+  // A place is whole words of the folded text (SMD-4529; review pass 2 of SMD-4446 PR 2a held the words as typed
+  // here, a search that is gone). A number run on into another is no place; struck words around a place read as the
+  // check reads them; a capital dotted I, which the check reads as an i and a mark, is read back in any case; and
+  // markup inside a word is read back however the quote types it.
   const dotted1 = "The İstanbul office moved to Ankara.";
   assert(ownWords("10**6 rows", "It grew to 210**6 rows.") === null && ownWords("10**6 rows", "It grew to 10**6 rows.") === "10**6 rows"
       && ownWords("~~old plan~~ 10**6 rows hold", "~~old plan~~ 10**6 rows hold.") === "10**6 rows hold" && ownWords("it holds 10**6 ~~or so~~", "So it holds 10**6 ~~or so~~ rows.") === "it holds 10**6"
@@ -2370,9 +2369,10 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
       && ownWords("cu**tover** is planned", "The cu**tover** is planned.") === "cu**tover** is planned" && evidenceIn("cutover is planned", "The cu**tover** is planned.") && ownWords("cutover is planned", "The cu**tover** is planned.") === "cu**tover** is planned"
       && ownWords("it is planned for the cu**tover**", "Yes, it is planned for the cu**tover**.") === "it is planned for the cu**tover**",
     "…a place is whole words of the folded text: not inside a longer word, struck words and markup around it read as the check reads them, a capital dotted I in any case, and markup inside a word read back however the quote types it (SMD-4529: typed plain, none)");
-  // Two pieces of one quote that read as the same word: its first word is the first of them, its last word the last.
+  // A quote two of whose pieces read as one word (`10*6` and `10**6`, both 106) is read back whole at its place: the
+  // place is the whole quote, not its first and last words, which the search looked for.
   assert(ownWords("10*6 at first, later 10**6", "Rows: 10*6 at first, later 10**6 in all.") === "10*6 at first, later 10**6",
-    "…where two pieces of the quote read as one word, the first is looked for as its first word and the last as its last");
+    "…where two pieces of the quote read as one word, the quote is read back whole at its place");
   // One run for a statement however it is typed (review pass 2: a search for the whole quote as typed kept a closing
   // full stop or wrapping quote marks in the run, and found a statement the thought writes twice at the place of each
   // typing). Every typing the check reads alike finds the same places, and gets the shortest run of them (SMD-4529:
@@ -2400,7 +2400,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
     `…and each fold is linear in what it reads: a text of long runs of dots, made to cost a fold its square, is read back in ${Math.round(dotsMs)} ms (50 s before review pass 2)`);
   // SMD-4529: the shapes the search lost, each read back now off the one fold. A quote that opens on a link whose
   // text begins with a mark or markup, typed plain or copied: the link is taken whole, its bracket and target (rule 1:
-  // the fewest characters the fold dropped, or that forQuote takes off a quote's edge, beside the place).
+  // the fewest characters the fold dropped, or that forQuote takes off a quote's start, before the place).
   const UL = "https://example.test/x";
   const openers = [[`[#857](${UL}) merged on Friday.`, "#857 merged on Friday"], [`[\`migrate.ts\`](${UL}) runs each file once.`, "migrate.ts runs each file once"],
     [`[**Cutover**](${UL}) is planned for Friday.`, "Cutover is planned for Friday"], [`[@mara](${UL}) owns the rota.`, "@mara owns the rota"], [`[/v1/claims](${UL}) answers 200.`, "/v1/claims answers 200"],
@@ -2477,7 +2477,8 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
     && astralCase.s === "i̇\u{10428}" && astralCase.from?.[2] === 1 && astralCase.to?.[2] === 3 && astralCase.to?.[3] === 3;
   assert(mapsAgree && rangesHeld && foldBank.every((t) => plainText(t) === oldPlain(t) && plainText(withoutMarkdown(t)) === oldPlain(withoutMarkdown(t))),
     "…one fold: the check's text and the mapped text are the same steps, each character's range in order, and plainText reads as oneLine with the plain folds did");
-  // A call's time on the costliest text found, the map made afresh each call (a pair's two texts are kept between calls).
+  // A call's time on a text that cost the search most, the map made afresh each call (a pair's two texts are kept
+  // between calls).
   const costly = "x y ".repeat(1400) + "x **z** y";
   const costlyAt = performance.now();
   for (let k = 0; k < 20; k++) ownWords(`x z y${" ".repeat(k % 2)}`, costly + " ".repeat(k));
@@ -2531,7 +2532,8 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
       && partsToRecord(retyped).length === 2,
     "…so a typing with a link target and struck words of the writer's own, and one that states a number as the check reads it, are each recorded in the thought's own characters");
   // What is still not read back: a run longer than the store keeps a statement to (OWN_MAX, 2,000), here two links'
-  // targets of 991 characters inside it, the quote ending on the word after them. Both quotes pass the check, and neither is recorded.
+  // targets of 991 characters inside it, the quote ending on the word after them. Both quotes pass the check, and
+  // neither is recorded.
   const farText = `The board is blocked on the export, at [ten](https://example.test/${"a".repeat(970)}) [million](https://example.test/${"b".repeat(970)}) rows.`;
   const foreignAnswer = (falls: string) => parseParts(ans([{ ...part, stale: "the board is blocked on the export, at ten million rows", shown_by: "shipped on Monday" },
     { ...part, stale: "blocked on the export, at ten million rows", shown_by: "shipped on Monday" }], falls));

@@ -35,9 +35,9 @@ import { mayLeaveBox } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
 import { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN } from "./one-line.ts";
 import { foldForQuote, foldQuote, holdsWords, plainText, withoutMarkdown, wordPlaces, type Folded } from "./quote-fold.ts";
+import { CONSOLIDATE_KEY_PREFIX, DECIDE_KEY_TAIL_SQL } from "../db/pass-keys.mjs";
 
 export { withoutMarkdown } from "./quote-fold.ts";
-import { CONSOLIDATE_KEY_PREFIX, DECIDE_KEY_TAIL_SQL } from "../db/pass-keys.mjs";
 
 /**
  * Bumped when the prompt or the parsing rules change what gets recorded. Part
@@ -402,16 +402,20 @@ export function evidenceIn(evidence: string, content: string, other?: string): b
   return other === undefined || !holdsWords(read(other), q);
 }
 
-/** The emphasis marks a run takes in at either edge, where the whole text's fold dropped them, so `**done**` is kept whole. */
+/**
+ * The emphasis marks a run takes in at either edge, where the whole text's fold dropped them, so `**done**` is kept
+ * whole.
+ */
 const EMPHASIS = /[*_~`]/;
-/** How many of them deep, at either edge: around the run, and between a word and the quote's own mark beside it (`(***measured***)`). */
+/** How many of them deep at either edge, counted from the run's edges as rule 1 left them (`***done***` of `******done******`). */
 const OWN_EMPHASIS = 3;
 /**
- * How many characters of dropped markup a place may take in before it so that it reads as the quote alone (the
- * maintainer's rule 1, SMD-4529): a link's bracket, an image's `![`, a code span's backtick, an emphasis run. After
- * it, a link's tail is all a run ever needs: no step of the fold pairs a mark with one after it that the run would
- * leave out (a run read alone that opened a code span the text closes later is rule 2's), and a walk over the dropped
- * characters after a place changed no run of the suite's or of 9 seeds of generated texts (SMD-4529).
+ * How many characters a place may take in before it so that it reads as the quote alone (the maintainer's rule 1,
+ * SMD-4529): dropped markup, as a link's bracket, an image's `![`, a code span's backtick or an emphasis run, and the
+ * marks OWN_OPENS names. After it, a link's tail is all a run ever needs: no step of the fold pairs a mark with one
+ * after it that the run would leave out (a run read alone that opened a code span the text closes later is rule 2's),
+ * and a walk over the dropped characters after a place changed no run of the suite's or of 9 seeds of generated texts
+ * (SMD-4529).
  */
 const OWN_MARKUP_EDGE = 4;
 /**
@@ -427,7 +431,9 @@ const OWN_OPENS = /["'`.‘’“”…]/;
  */
 const OWN_MAX = 2000;
 /**
- * How many runs ownWords folds for one quote, at most: past them the shortest run found so far is the answer, or none.
+ * How many runs ownWords folds for one quote before it reads no further place: past them the shortest run found so
+ * far is the answer, or none. The place being read when they run out is read to its end, so one place's folds can
+ * go past them.
  * Each fold reads a run of the text, so a text that holds the quote at a thousand places, each needing its own reads
  * of a long run, cost 0.8 s a call (SMD-4529, a periodic text made for it). Generated notes never needed more than 26
  * (9.8 million typings the check accepts, made-up ordinary notes); the costliest made text then takes what
@@ -435,8 +441,9 @@ const OWN_MAX = 2000;
  */
 const OWN_READS = 256;
 
-/** A text's fold with its map, and which of its characters the fold kept: the last two texts read, a pair's two. */
+/** A text's fold with its map, and which of its characters the fold kept. */
 type OwnRead = { text: string; folded: Folded; kept: Uint8Array };
+/** The last two texts ownRead folded, a pair's two. */
 const ownReads: OwnRead[] = [];
 function ownRead(text: string): OwnRead | null {
   const hit = ownReads.find((r) => r.text === text);
@@ -515,7 +522,10 @@ export function ownWords(quote: string, content: string): string | null {
   const from = folded.from as number[], to = folded.to as number[];
   /** A character of markup the fold dropped: nothing of the folded text came from it, and it is not white space. */
   const dropped = (x: number) => x >= 0 && x < text.length && kept[x] === 0 && !/\s/.test(text[x]);
-  /** A character rule 1 may take in at a run's start: dropped markup, or a mark forQuote takes off a quote's start (`.env`'s dot, an opening quote mark). */
+  /**
+   * A character rule 1 may take in at a run's start: dropped markup, or a mark forQuote takes off a quote's start
+   * (`.env`'s dot, an opening quote mark).
+   */
   const leftEdge = (x: number) => dropped(x) || (x >= 0 && OWN_OPENS.test(text[x]));
   const linkEndingAt = (y: number) => folded.spans.find((l) => l.kind === "link" && l.textEnd === y);
   let readsLeft = OWN_READS;
@@ -563,15 +573,15 @@ export function ownWords(quote: string, content: string): string | null {
     // the run's edges as they stand, while the run still reads as the quote: all of them at once where that reads (one
     // fold for `***a b***`, where one at a time cost six), else one at a time.
     const mark = (x: number) => EMPHASIS.test(text[x] ?? "") && dropped(x) && text[x - 1] !== "\\";
-    const widen = (from: number, to: number) => {
-      const markLeft = (x: number) => x > 0 && from - x < OWN_EMPHASIS && mark(x - 1);
-      const markRight = (y: number) => y - to < OWN_EMPHASIS && mark(y);
-      let wideA = from, wideB = to;
+    const widen = (start: number, end: number) => {
+      const markLeft = (x: number) => x > 0 && start - x < OWN_EMPHASIS && mark(x - 1);
+      const markRight = (y: number) => y - end < OWN_EMPHASIS && mark(y);
+      let wideA = start, wideB = end;
       while (markLeft(wideA)) wideA--;
       while (markRight(wideB)) wideB++;
-      if (wideA === from && wideB === to) return [from, to];
+      if (wideA === start && wideB === end) return [start, end];
       if (wideB - wideA <= OWN_MAX && reads(wideA, wideB)) return [wideA, wideB];
-      let x = from, y = to;
+      let x = start, y = end;
       while (markLeft(x) && y - x < OWN_MAX && reads(x - 1, y)) x--;
       while (markRight(y) && y - x < OWN_MAX && reads(x, y + 1)) y++;
       return [x, y];
