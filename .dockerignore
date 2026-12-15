@@ -108,6 +108,7 @@ db/*.ts
 !db/slot-relay.ts
 !db/sleep.ts
 !db/extract-entities.ts
+!db/extract-status.ts
 !db/consolidate.ts
 !db/claim-loop.ts
 !db/sync-linear.ts
