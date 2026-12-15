@@ -22,8 +22,8 @@
  */
 
 import { SQL } from "bun";
-import { createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { bootBrain, stubProvider } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 import { visibleToolNames } from "./tools.ts";
 
@@ -32,63 +32,34 @@ const { assert, report } = createAssert();
 
 const DIM = 64;
 const EMB_MODEL = "stub-embed";
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
 
 /** Every text the stub was asked to embed, so [12] can say a forgotten text never reached the provider. */
 const embeddedTexts: string[] = [];
 /** Vector keyed off text length, so a changed embedding is observable. */
-const provider = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  async fetch(req) {
-    const url = new URL(req.url);
-    const body = (await req.json()) as Record<string, unknown>;
-    if (url.pathname.endsWith("/embeddings")) {
-      embeddedTexts.push(...[body.input].flat().map(String));
-      const v = new Array(DIM).fill(0);
-      v[String(body.input ?? "").length % DIM] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
-    }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["edit"], type: "observation", people: [] }) } }],
-    });
+const provider = stubProvider({
+  dim: DIM,
+  metadata: { topics: ["edit"], type: "observation", people: [] },
+  answer: ({ path, body }) => {
+    if (path.endsWith("/embeddings")) embeddedTexts.push(...[body.input].flat().map(String));
+    return undefined;
   },
 });
 
 const WRITE = "w".repeat(64);
 const READ = "r".repeat(64);
 const CAPTURE = "c".repeat(64);
-process.env.MCP_ACCESS_KEYS = [
-  `laptop:write:${hashKey(WRITE)}`,
-  `viewer:read:${hashKey(READ)}`,
-  `hook:capture:${hashKey(CAPTURE)}`,
-].join(",");
-delete process.env.MCP_ACCESS_KEY;
-
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = `http://127.0.0.1:${provider.port}/v1`;
-// Declared local to the egress gate (SMD-1903): the stub is on this box, and
-// the gate reads the flag, never the address — without it the default, deny,
-// refuses every call to it. test-egress.ts holds that case. (CI caught this
-// suite, the one the change's local run had not exercised: BSD grep reads
-// this file as binary, so it was missing from the list of suites that name
-// the provider.)
-process.env.OB1_LLM_LOCAL = "1";
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_METADATA_MODEL = "stub-meta";
-// Small enough that a modest thought chunks, so [4] has chunks to check.
-process.env.OB1_CHUNK_TOKENS = "60";
-delete process.env.OPENROUTER_API_KEY;
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-const writer = mcpClient(BASE, WRITE);
-const viewer = mcpClient(BASE, READ);
-const hook = mcpClient(BASE, CAPTURE);
+const { server, client } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: EMB_MODEL, provider: provider.base,
+  env: {
+    MCP_ACCESS_KEYS: [`laptop:write:${hashKey(WRITE)}`, `viewer:read:${hashKey(READ)}`, `hook:capture:${hashKey(CAPTURE)}`].join(","),
+    MCP_ACCESS_KEY: undefined,
+    // Small enough that a modest thought chunks, so [4] has chunks to check.
+    OB1_CHUNK_TOKENS: "60",
+  },
+});
+const writer = client(WRITE);
+const viewer = client(READ);
+const hook = client(CAPTURE);
 const sql = new SQL({ url: URL_, max: 2 });
 
 const LONG = "A decision recorded at length. " + "Filler that pads this note well past one chunk window. ".repeat(12) + "The conclusion: we chose the zeppelin.";
@@ -683,5 +654,5 @@ console.log("\n[12] forget_thought: refused without the id echoed and while cite
 
 await sql.close();
 server.stop();
-provider.stop();
+provider.server.stop();
 report();

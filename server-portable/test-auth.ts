@@ -15,7 +15,7 @@
 import { authenticate, bearerOf, hashKey, headerKeys, KEY_HEADERS, parseKeyRecords, canCapture, canRead, canWrite, presentedKeys, queryOf, secretMatches, CLIENT_SCOPES, SCOPES } from "./auth.ts";
 import { actorPayload } from "./store.ts";
 import { createAssert, RuntimeUrl } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { mcpClient, serveMcp } from "./test-support.ts";
 import { mayCall, visibleToolNames, READ_TOOL_NAMES, UNLOCKS, WRITE_TOOL_NAMES, type ToolName } from "./tools.ts";
 
 const { assert, report } = createAssert();
@@ -185,16 +185,12 @@ console.log("\n[6] The legacy single key still works, with write scope");
 // store against a stub host for the same reason.
 delete process.env.OB1_STORE;
 process.env.DATABASE_URL = "postgres://ob1:x@127.0.0.1:1/ob1";
-delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 process.env.OPENROUTER_API_KEY = "stub";
 process.env.MCP_ACCESS_KEYS = KEYS;
 delete process.env.MCP_ACCESS_KEY;
 
 // The MCP server as a REST client, the REST core behind it in this process (SMD-2287).
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
+const { server, base: BASE } = await serveMcp(assert);
 
 // A client with no key of its own: each request names its key, and whether it rides in the header or the URL.
 const mcp = mcpClient(BASE, "");
