@@ -90,6 +90,7 @@ db/*.ts
 !db/ingest-records.ts
 !db/ingest-structure.ts
 !db/reembed.ts
+!db/reembed-status.ts
 !db/weekly-digest.ts
 !db/worker-bootstrap.ts
 !db/lease.ts

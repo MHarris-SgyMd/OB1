@@ -106,6 +106,9 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     // pass key with a + and a :.
     thought_entities: { id: ID, after: "dGhvdWdodF9lbnRpdGllcw", limit: 7 },
     entity: { id: ID, role: "author", extraction_key: "extract:qwen2.5:7b+x@p3", after: "ZW50aXR5", limit: 4, neighbours: 0 },
+    // SMD-2993 PR 2: the listing's name with spaces and & in the query, its key with a +; the counts' filters likewise.
+    list_entities: { name: "Ada & Byron?", type: "person", role: "author", extraction_key: "source:api:gmail+x", min_mentions: 0, order: "mentions", after: "ZW50aXRpZXM", limit: 3 },
+    entity_counts: { type: "tool", role: "cc", extraction_key: "extract:qwen2.5:7b+x@p3" },
     list_thought_ids: { limit: 2, after: ID },
     list_logged_searches: { since: "2026-10-01T00:00:00+02:00", limit: 3 },
     list_supersession_proposals: { status: "all", lineage: false, limit: 2, judge_key: "consolidate:h2o-lightning-4b+qwen3.8:27b@p4d3", after: proposalCursor({ status: "all", lineage: false, judgeKey: "consolidate:h2o-lightning-4b+qwen3.8:27b@p4d3" }, "0.90", "2026-09-25 00:00:00+00", "22222222-2222-4222-8222-222222222222") },

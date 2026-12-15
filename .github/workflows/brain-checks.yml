@@ -1248,7 +1248,8 @@ jobs:
       # libraries they call are held to the same census over their whole files:
       # subject-sweep.ts, claim-loop.ts, migrate.ts's plugin phase and
       # --grant's helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747), and
-      # extract-entities.ts's status half (extract-status.ts, SMD-4313).
+      # the status halves of extract-entities.ts and reembed.ts
+      # (extract-status.ts, reembed-status.ts, SMD-4313).
       - name: Engines (importable db/ scripts, no database)
         working-directory: db
         run: bun test-engines.ts
