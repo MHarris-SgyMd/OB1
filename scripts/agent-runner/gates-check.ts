@@ -400,10 +400,10 @@ export async function selfCheck(): Promise<number> {
 
     await section("the day under config.json's limits (SMD-4963): its own caps and ceilings", () => {
       const day = (runs: number, usd: number): DayUse => ({ day: "2026-12-07", runs: Array.from({ length: runs }, (_, i) => `r${i}`), usd });
-      const more: Limits = { workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60 };
+      const more: Limits = { workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60, reworkRounds: 2 };
       ok(dayAdmits(day(3, 0), more).ok && dayAdmits(day(5, 35), more).ok, "six runs a day admit a fourth and a sixth ($35 + $25 = $60)");
       // In whole cents (review pass 2): ceilings of $1.10 + $2.20 are 3.3000000000000003 as a float, past $3.30 by a plain `<=`.
-      const tight: Limits = { workerUsd: 1.1, reviewUsd: 2.2, runsPerDay: 3, usdPerDay: 3.3 };
+      const tight: Limits = { workerUsd: 1.1, reviewUsd: 2.2, runsPerDay: 3, usdPerDay: 3.3, reworkRounds: 2 };
       ok(1.1 + 2.2 > 3.3 && dayAdmits(day(0, 0), tight).ok, "ceilings of $1.10 + $2.20 fit $3.30 a day, compared in cents (a float compare refuses them)");
       ok(!dayAdmits(day(0, 0.01), tight).ok, "and a cent spent doesn't fit: a cent over");
       const spent = dayAdmits(day(5, 35.01), more);
@@ -455,20 +455,32 @@ export async function selfCheck(): Promise<number> {
       ok(empty !== null && isDefaultLimits(empty), "an empty limits: today's values");
       const some = got({ runsPerDay: 6 });
       ok(some !== null && some.runsPerDay === 6 && some.workerUsd === 10 && some.reviewUsd === 3 && some.usdPerDay === 40 && !isDefaultLimits(some), "a key left out keeps its default");
-      const all = got({ workerUsd: 12.5, reviewUsd: 4, runsPerDay: 5, usdPerDay: 80 });
+      const all = got({ workerUsd: 12.5, reviewUsd: 4, runsPerDay: 5, usdPerDay: 80, reworkRounds: 2 });
       ok(all !== null && all.workerUsd === 12.5 && all.reviewUsd === 4 && all.runsPerDay === 5 && all.usdPerDay === 80, "each key set");
       ok(got({ workerUsd: SESSION_MIN_USD, reviewUsd: SESSION_MIN_USD, usdPerDay: 2 * SESSION_MIN_USD, runsPerDay: 1 }) !== null, "each at its least passes: $1 ceilings, $2 a day, one run");
       // At ten times its default or more, a limit is taken and used, and warned of: never refused (the maintainer,
       // 2026-12-11).
       const atHigh = got({ ...LIMITS_HIGH });
-      ok(atHigh !== null && limitsWarnings(atHigh).length === 4, "each at ten times its default exactly is taken, and warned of: one zero too many lands there");
+      ok(atHigh !== null && limitsWarnings(atHigh).length === 5, "each at ten times its default exactly is taken, and warned of: one zero too many lands there");
+      // SMD-5325: the rework rounds a draft PR may have, a whole number from 0 (0 turns rework off), said as a count.
+      ok(absent !== null && absent.reworkRounds === 2, "reworkRounds defaults to 2 (the maintainer's decision 4, SMD-5324)");
+      const off = got({ reworkRounds: 0 });
+      ok(off !== null && off.reworkRounds === 0 && !isDefaultLimits(off), "reworkRounds 0 is taken: rework off");
+      named({ reworkRounds: -1 }, "limits.reworkRounds", "reworkRounds below 0");
+      named({ reworkRounds: 1.5 }, "limits.reworkRounds", "reworkRounds not whole");
+      named({ reworkRounds: "2" }, "limits.reworkRounds", "reworkRounds as text");
+      ok(limitsText(off as Limits).endsWith(", rework off") && limitsText(got({ reworkRounds: 3 }) as Limits).endsWith(", 3 rework round(s) a PR") && limitsText({ ...DEFAULT_LIMITS }) === "$10 a worker and $3 a review (a run's ceilings, $13), 3 run(s) and $40 a day", "the limits' words say rework rounds set apart from the default, and leave the default's words as they were (SMD-5325 review pass 1)");
+      const offDay = dayAdmits({ day: "2026-12-07", runs: ["a", "b", "c"], usd: 0 }, off as Limits);
+      ok(!offDay.ok && !offDay.why.includes("rework") && offDay.why.includes("$40 a day"), "the day gate's refusal names the money and runs alone, never the rework rounds (review pass 2)");
+      const many = got({ reworkRounds: 20 });
+      ok(many !== null && limitsWarnings(many).some((w) => w === "limits.reworkRounds is 20, ten times its default (2) or more: it is used as given, so check it isn't a slip"), "reworkRounds at 20 is warned of, said as a count, not dollars");
       for (const [key, slip] of [["usdPerDay", 400], ["workerUsd", 100], ["reviewUsd", 30], ["runsPerDay", 30]] as const) {
         const one = got({ [key]: slip, ...(key === "workerUsd" ? { usdPerDay: 400 } : {}) });
         ok(one !== null && limitsWarnings(one).some((w) => w.startsWith(`limits.${key} is `)), `${key} at ${slip}, its default with one zero too many, is warned of (review pass 2)`);
       }
-      const under = got({ workerUsd: 99.99, reviewUsd: 29.99, runsPerDay: 29, usdPerDay: 399.99 });
+      const under = got({ workerUsd: 99.99, reviewUsd: 29.99, runsPerDay: 29, usdPerDay: 399.99, reworkRounds: 2 });
       ok(under !== null && limitsWarnings(under).length === 0, "each a cent or a run under ten times its default: no warning");
-      const past = got({ workerUsd: 150, reviewUsd: 31, runsPerDay: 40, usdPerDay: 1000 });
+      const past = got({ workerUsd: 150, reviewUsd: 31, runsPerDay: 40, usdPerDay: 1000, reworkRounds: 2 });
       const warned = past ? limitsWarnings(past) : [];
       ok(past !== null && past.workerUsd === 150 && past.runsPerDay === 40 && past.usdPerDay === 1000 && warned.length === 4, "each past it is taken as given, and each warned of");
       ok(warned.some((w) => w.includes("limits.runsPerDay is 40") && w.includes("default (3)")) && warned.some((w) => w.includes("limits.usdPerDay is $1000") && w.includes("default ($40)")) && warned.some((w) => w.includes("limits.reviewUsd is $31")), "a warning names the setting, its value and its default");
@@ -513,13 +525,13 @@ export async function selfCheck(): Promise<number> {
       // The day under other limits counts a record from before at the defaults, not at the limits now (review pass 1).
       const { state: old, runner } = dirs();
       addRun(old, "r-old", "2026-12-07T15:10:00.000Z", "work", [unended("worker"), review(1)]);
-      const lowered = checkGates({ runnerDir: runner, state: old, now: new Date("2026-12-07T18:00:00Z"), limits: { workerUsd: 5, reviewUsd: 2, runsPerDay: 3, usdPerDay: 17 } });
+      const lowered = checkGates({ runnerDir: runner, state: old, now: new Date("2026-12-07T18:00:00Z"), limits: { workerUsd: 5, reviewUsd: 2, runsPerDay: 3, usdPerDay: 17, reworkRounds: 2 } });
       ok(lowered.open === false && lowered.gate === "day" && lowered.why.includes("$11.00"), "limits lowered to $5 count a run from before at the $10 it ran under: $11 spent and $7 of ceilings pass $17");
-      const raised = checkGates({ runnerDir: runner, state: old, now: new Date("2026-12-07T18:00:00Z"), limits: { workerUsd: 20, reviewUsd: 5, runsPerDay: 3, usdPerDay: 36 } });
+      const raised = checkGates({ runnerDir: runner, state: old, now: new Date("2026-12-07T18:00:00Z"), limits: { workerUsd: 20, reviewUsd: 5, runsPerDay: 3, usdPerDay: 36, reworkRounds: 2 } });
       ok(raised.open && raised.use.usd === 11, "and limits raised to $20 count it at $10 too: $11 spent and $25 fit $36");
       ok(usd(1.1 + 2.2) === "$3.30" && usd(13) === "$13" && usd(12.5) === "$12.50", "dollars are said to the cent, a whole one bare: $1.10 + $2.20 is $3.30 (review pass 1)");
       ok(ceilingsOf(LIM).workerUsd === 10 && ceilingsOf(LIM).reviewUsd === 3, "a run's ceilings are the limits' worker and review amounts");
-      const runLimits = runLimitsOf({ workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60 });
+      const runLimits = runLimitsOf({ workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60, reworkRounds: 2 });
       ok(runLimits.workerBudgetUsd === 20 && runLimits.reviewBudgetUsd === 5 && runLimits.resumeMinUsd === RUN_LIMITS.resumeMinUsd && runLimits.workerMs === RUN_LIMITS.workerMs, "a run's budgets are the config's, its other limits RUN_LIMITS'");
       ok(RUN_LIMITS.workerBudgetUsd === DEFAULT_LIMITS.workerUsd && RUN_LIMITS.reviewBudgetUsd === DEFAULT_LIMITS.reviewUsd && RUN_LIMITS.resumeMinUsd === SESSION_MIN_USD && RUN_LIMITS.secondReviewMinUsd === SESSION_MIN_USD, "RUN_LIMITS' budgets are the defaults, and its minimums the least a ceiling may be");
     });
