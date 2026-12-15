@@ -133,9 +133,9 @@ drift at apply time; `check-consistency` adds the rule that a renumber or
 edit of a released migration fails at review time (a released migration is
 append-only; add a new file). A migration on `main` that no release has frozen
 yet is held too, since a brain that runs `main` has applied it, and so is a
-plugin's (`plugins/<name>/migrations/`): the `Repo consistency` job's
-`scripts/check-migration-edits.ts` refuses a change that modifies, deletes or
-renames one, read against `main` (SMD-5347).
+plugin's migration (`plugins/<name>/migrations/`): a step of the
+`Repo consistency` job runs `scripts/check-migration-edits.ts`, which refuses a
+change that modifies, deletes or renames one, read against `main` (SMD-5347).
 
 **The change counter is retired.** Numbered `### N.` sections were assigned by
 hand at PR time, so every merge of `main` while a PR was in review renumbered a

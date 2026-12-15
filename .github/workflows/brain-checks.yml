@@ -178,10 +178,11 @@ jobs:
 
       # A migration main has, the core's or a plugin's, is never edited
       # (SMD-5347): a brain that runs main has applied it, both migrators refuse
-      # an applied file whose text changed, and a deleted or renamed one leaves
-      # brains with different schemas. Check 17c holds the frozen core ones;
-      # this holds the rest, comparing HEAD (and locally the index and the
-      # working tree) with HEAD's merge base with origin/main, so it runs on
+      # an applied file whose text changed, a deleted one stays applied there
+      # while a new brain never applies it, and a renamed one is applied a
+      # second time. Check 17c holds the frozen core ones; this holds the rest.
+      # It compares HEAD (and locally the index and the working tree) with
+      # HEAD's merge base with origin/main, not the event's base, so it runs on
       # every event (on main the change is empty) and db/ci-parity.sh runs the
       # same line.
       - name: No migration main has is modified, deleted or renamed

@@ -15,15 +15,16 @@
  * CI's pull_request checkout all three are GitHub's merge of the pull request into main, so that base is main's head
  * and the list is the pull request's change; on main itself the list is empty. Locally it reads main as last fetched,
  * so db/ci-parity.sh runs the same line CI does (check 35); an edit not yet committed is read, staged or not, and so is
- * one committed or staged that the working tree has put back, which committing would carry to CI. A migration main
- * gained after the last fetch, merged into the branch, reads as the branch's own, so a local pass says to fetch first.
- * `--name-status -z --no-renames`, as check-landing.ts reads a landing: a renamed migration shows as its deletion, and
- * a migration only the branch has, renumbered before it merged, shows as an addition alone. A conflicted migration,
- * mid-merge, is refused as a modification: the working tree's list says M (its markers are no text main had), the
- * index's says U, which is no status here. A modification that leaves the text as it
- * was, at HEAD, in the index and on disk (its mode alone changed), is no edit: both migrators hash the text. A plugin
- * retired or renamed whole (no file of its directory left in the index, committed or staged) deletes its migrations,
- * and is refused too: the refusal says that is a maintainer's call.
+ * one committed or staged that the working tree has put back, which a push or a commit would still carry to CI. A
+ * migration main gained after the last fetch, merged into the branch, reads as the branch's own, so a local pass says
+ * to fetch first.
+ * Each list is read with `--name-status -z --no-renames`, as check-landing.ts reads a landing: a renamed migration
+ * shows as its deletion, and a migration only the branch has, renumbered before it merged, shows as an addition alone.
+ * A conflicted migration, mid-merge, is refused as a modification: the working tree's list says M (its markers are no
+ * text main had), the index's says U, which is no status here. A modification that leaves the text as it was, at HEAD,
+ * in the index and on disk (its mode alone changed), is no edit: both migrators hash the text. A plugin retired or
+ * renamed whole (no file of its directory left in the index, committed or staged) deletes its migrations, and is
+ * refused too: the refusal says that is a maintainer's call.
  *
  * Run: bun scripts/check-migration-edits.ts
  * Exit: 0 no migration main has is changed; 1 one is (each named); 2 origin/main or the merge base could not be read,
@@ -60,13 +61,13 @@ export function editProblems(changes: readonly Change[], sameText: (file: string
   return [...named.values()];
 }
 
-/** The plugins `changes` deletes migrations of whose directory `present` says is gone: retired or renamed whole. */
+/** Plugins whose migrations `changes` deletes and whose directory `present` says is gone: retired or renamed whole. */
 export function pluginsRetired(changes: readonly Change[], present: (dir: string) => boolean): string[] {
   const dirs = changes.filter(([s, f]) => s === "D" && f.startsWith("plugins/") && MIGRATION_FILE.test(f)).map(([, f]) => f.split("/").slice(0, 2).join("/"));
   return [...new Set(dirs)].filter((d) => !present(d));
 }
 
-/** [why, changes, the files the problems must name in order — empty for a pass]. */
+/** [why, changes, the problems editProblems must give, in order — empty for a pass]. */
 export const EDIT_PROBES: [why: string, changes: Change[], names: string[]][] = [
   ["a migration main has, modified", [["M", "db/migrations/169_parent_of_link.sql"]], ["db/migrations/169_parent_of_link.sql: main has it, and this change modifies it"]],
   ["a migration main has, deleted", [["D", "db/migrations/169_parent_of_link.sql"]], ["db/migrations/169_parent_of_link.sql: main has it, and this change deletes (or renames) it"]],
@@ -86,7 +87,10 @@ export const EDIT_PROBES: [why: string, changes: Change[], names: string[]][] = 
   ["nothing", [], []],
 ];
 
-/** Self-test: each probe names what it must and no more, and the -z parser reads a migration path with a space. */
+/**
+ * Self-test: each probe names what it must and no more; a modification with its text unchanged passes; a plugin whose
+ * directory is gone is named as retired, once, and no other; and the -z parser reads a migration path with a space.
+ */
 export function selfTest(): string[] {
   const out: string[] = [];
   for (const [why, changes, names] of EDIT_PROBES) {
@@ -118,8 +122,9 @@ if (import.meta.main) {
   try {
     main = git(["rev-parse", "--verify", "--quiet", `${MAIN_REF}^{commit}`]).trim();
     base = git(["merge-base", main, "HEAD"]).trim();
-    // HEAD against the base, as CI reads it; the index, an edit staged; and the working tree, an edit not staged. A
-    // change one of them has put back is still read in the others. In CI the three lists are one.
+    // HEAD against the base, as CI reads it; the index against it, which adds an edit staged; and the working tree
+    // against it, which adds an edit not staged. A change one of them has put back is still read in the others. In CI
+    // the three lists are the same.
     const list = (...a: string[]) => parseNameStatus(git(["diff", "--name-status", "-z", "--no-renames", ...a]));
     changes = [...list(base, "HEAD"), ...list("--cached", base), ...list(base)];
   } catch {
