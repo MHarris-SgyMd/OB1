@@ -190,7 +190,8 @@ jobs:
       # server's versions (check 18 holds the type-checked directories in step). They
       # import ../db/config.mjs, ../db/plan-config.mjs, ../db/sql-rules.mjs and
       # ../db/version.mjs through their .d.mts files and ../server-portable/tools.ts;
-      # none of that needs a package installed, so this job installs only the types.
+      # none of that needs a package installed, so this job installs only the types,
+      # and oxlint for the step after the typecheck.
       - name: Install the scripts' pinned packages
         working-directory: scripts
         run: bun install --frozen-lockfile
@@ -198,6 +199,12 @@ jobs:
       - name: Typecheck the scripts
         working-directory: scripts
         run: bunx tsc --noEmit
+
+      # Unused code (SMD-5379): oxlint's no-unused-vars, pinned in
+      # scripts/package.json, over every TS and JS file git tracks, after a probe
+      # that proves the rule and its options still read as the script's config says.
+      - name: Unused code — oxlint's no-unused-vars over every tracked TS and JS file
+        run: bun scripts/check-unused.ts
 
       # The session capture hook (SMD-1298, SMD-2012, SMD-2035, SMD-2013, SMD-2014, SMD-1978): both transcript parsers, the segmenter, the
       # summary's shape, every secret pattern's probe, the refusal, the opt-in
