@@ -19,12 +19,15 @@
  *     textconv driver), the size cap; no secret in any commit's added lines or names, its whole object, or any
  *     model text bound for the PR; and none of this host's own paths in any commit's added lines, names or object
  *     (SMD-5199: the PR body's are replaced instead, publish.ts);
+ *   - the change record: on the net diff, the branch adds or edits its ticket's fragment, `changes/smd-<n>.md` or a
+ *     piece's `changes/smd-<n>-<piece>.md` (SMD-5295; checkFragment);
  *   - the work: the worker's report carries each Verify item's status, and every review finding is fixed or listed.
  *
  * It also names, for the top of the PR body, any changed file CI runs as a check or one of the base's checks loads
  * (ciCheckSet), since CI runs the branch's copy.
  */
 
+import { FRAGMENT } from "../changes-index.ts";
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
 import { fileCapProblem, parseTree, type Tree } from "./size.ts";
@@ -291,6 +294,26 @@ export const HOST_PATH_CHECK = "no path or name of this host's in the commits or
 /** The most places the host-path check's detail names; the rest are counted. */
 export const HOST_PATH_PLACES = 10;
 
+/**
+ * A ticket's change record, as changes/README.md names one (SMD-5295): `changes/smd-<n>.md`, or one pull request's of
+ * several, `changes/smd-<n>-<piece>.md`. The number is the ticket's, read as record.ts `branchFor` reads it for the
+ * branch's name, and without a leading zero, as a fragment's name writes it. `check` is the gate's check's name, which
+ * holds both paths: the run's record keeps a failed check by its name alone, so the name says what was looked for.
+ */
+export function fragmentFor(identifier: string): { number: number; path: string; piecePath: string; check: string } {
+  const number = Number(/(\d+)\s*$/.exec(identifier)?.[1] ?? "0");
+  const path = `changes/smd-${number}.md`;
+  const piecePath = `changes/smd-${number}-<piece>.md`;
+  return { number, path, piecePath, check: `the branch adds or edits its change record (${path} or a piece's ${piecePath})` };
+}
+
+/** Whether a path is a change record of the ticket numbered `number`: a name changes-index.ts `FRAGMENT` takes, directly in `changes/`, for that number. */
+export function isFragmentOf(path: string, number: number): boolean {
+  const m = /^changes\/([^/]+)$/.exec(path);
+  const named = m ? FRAGMENT.exec(m[1]) : null;
+  return named !== null && Number(named[1]) === number;
+}
+
 const ok = (name: string, detail = ""): Check => ({ name, pass: true, detail });
 const bad = (name: string, detail: string): Check => ({ name, pass: false, detail });
 
@@ -526,6 +549,7 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const bytes = Buffer.byteLength(diff.stdout);
   checks.push(bytes <= input.sizeCapBytes ? ok("diff under the size cap", `${bytes} ≤ ${input.sizeCapBytes} bytes`) : bad("diff under the size cap", `${bytes} > ${input.sizeCapBytes} bytes`));
   checks.push(verdict("no binary file in the diff"));
+  checks.push(checkFragment(input.ticket.identifier, net));
   // The files CI runs as a check or within one, for the PR body's line: a check by its name, or a file of the base's
   // set, its extra entries among them. Those the base holds come first (changed or deleted), then those the branch
   // adds, each in name order: the body shows the first 50 (publish.ts), and a branch can add any number of
@@ -534,6 +558,18 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const namedOf = (added: boolean): string[] => [...new Set(net.filter((e) => (e.status === "A") === added).flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path])).filter(inCi))].sort();
   const ciCheckFiles = [...namedOf(false), ...namedOf(true)];
   return { checks, ciCheckFiles };
+}
+
+/**
+ * The change-record check (SMD-5295): the branch's net change over the base adds or edits its ticket's fragment
+ * (fragmentFor, isFragmentOf), as MAINTAINING.md asks of every pull request. A deleted one, or one the branch adds and
+ * later removes, is not there to publish. Only the name is read: whether the fragment is well formed is CI's (the
+ * consistency checker's checks 15 and 16, on the PR), and whether it says what the diff does is the review's.
+ */
+export function checkFragment(identifier: string, net: DiffEntry[]): Check {
+  const want = fragmentFor(identifier);
+  const found = net.filter((e) => (e.status === "A" || e.status === "M") && isFragmentOf(e.path, want.number)).map((e) => e.path);
+  return found.length > 0 ? ok(want.check, found.join(", ")) : bad(want.check, `the branch adds or edits neither ${want.path} nor a piece's ${want.piecePath}`);
 }
 
 /** One commit as a push publishes it: its hash, its added lines and the lines naming its files, and its whole object. */
