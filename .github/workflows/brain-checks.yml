@@ -156,6 +156,8 @@ jobs:
           persist-credentials: false
           # The landing check below diffs a PR's base and head, so it needs the
           # history, not one tree.
+          # So does the migration-edits step, which reads origin/main and its
+          # merge base with HEAD (SMD-5347).
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
