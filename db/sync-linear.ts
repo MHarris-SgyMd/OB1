@@ -56,15 +56,16 @@
  * synced ticket is indistinguishable from a captured one in every column but
  * `metadata.source`, which says `linear` — SMD-1806 rule 5 — beside the facets
  * Linear knows: issue, project, status, status_type, priority, labels, parent,
- * linear_updated_at, url, archived_at. The text, the facets and the structure
+ * children (SMD-5218), linear_updated_at, url, archived_at. The text, the facets and the structure
  * come from the Linear ADAPTER (db/ingest-linear.ts, SMD-1867's reference
  * implementation of the ingestion contract; SMD-1865 is what it answers):
  * Linear's autolink markup (`<issue …>SMD-x</issue>`) is stripped to the
  * identifier in the text, and once the head row is written the pass records
  * beside it — through the Writer's `structure` hook, db/ingest-records.ts's
  * recordStructure — the issue as fetched as its CANONICAL (thought_sources),
- * its cross-references, parent and relations as `link` facets (a set: a
- * relation Linear drops is closed, not deleted) and its project and labels as
+ * its cross-references, parent, sub-issues (`parent_of`, SMD-5218) and
+ * relations as `link` facets (a set: a relation Linear drops is closed, not
+ * deleted) and its project and labels as
  * mentions under `source:linear`, which 016's extractor never displaces
  * (migration 053). No model call for any of it.
  *
@@ -1016,10 +1017,13 @@ async function syncTicket(w: Writer, issue: LinearIssue, rows: BrainRow[], deriv
   // refused as DUPLICATE_CONTENT, so no model call is made. The facets land
   // without the watermark, and the holder is named on the row — once: a
   // refusal already recorded costs the lookup and no write (fifth pass).
+  // Nor `children` (SMD-5218 review pass 4): the links they name are recorded with the text, and a facet landed without
+  // them would read level with the census, so a parent re-read only for a rename would never be read again for its children.
   const refuse = async (holder: string | null): Promise<SyncOutcome> => {
     const named = holder ?? "unknown";
     const already = head.metadata?.text_refused_by === named;
-    const parkedPatch = { ...(facetPatch(head.metadata ?? {}, facetsSansWatermark) ?? {}), ...(already ? {} : { text_refused_by: named }) };
+    const parkedFacets = Object.fromEntries(Object.entries(facetsSansWatermark).filter(([k]) => k !== "children"));
+    const parkedPatch = { ...(facetPatch(head.metadata ?? {}, parkedFacets) ?? {}), ...(already ? {} : { text_refused_by: named }) };
     if (Object.keys(parkedPatch).length === 0) { w.log(`  ! ${issue.identifier}: text still held by ${holder ?? "another thought"}; nothing new to record`); return { outcome: "refused", noVector: false, ...(await chain()) }; }
     if (w.dryRun) { w.log(`  ! ${issue.identifier}: text held by ${holder ?? "another thought"} — would patch ${said(parkedPatch)}, text left`); return { outcome: "refused", noVector: false, ...(await chain()) }; }
     const parked = await w.store.updateThought({ id: head.id, metadataPatch: parkedPatch, actor: w.actor });
@@ -1592,6 +1596,9 @@ function selfCheck(): Promise<number> {
     const zHolder: Writer = { ...recorder, holderOf: async () => row("Z", doneText, { source: "linear", issue: "SMD-9999" }, null, null) };
     r = await run(zHolder, [row("b", text, withFacets, null, null)], done);
     ok(r.r.outcome === "refused" && r.calls.join("; ") === "update b patch(status,status_type,text_refused_by)", `held outside the group (a note, not a ticket row): no embed, no tags, facets without linear_updated_at, text_refused_by set (${r.calls.join("; ")})`);
+    r = await run(zHolder, [row("b", text, withFacets, null, null)], { ...done, children: { nodes: [{ identifier: "SMD-7" }] } });
+    ok(r.r.outcome === "refused" && r.calls.join("; ") === "update b patch(status,status_type,text_refused_by)",
+      `…and no children facet without the links it names: the census still sees them moved, and re-reads the parent (SMD-5218) (${r.calls.join("; ")})`);
     r = await run(zHolder, [row("b", text, { ...withFacets, status: "Done", status_type: "completed", text_refused_by: "Z" }, null, null)], done);
     ok(r.r.outcome === "refused" && r.calls.length === 0, `…and a refusal already recorded costs the lookup and no write (${r.calls.join("; ")})`);
     // Once the head holds the text, a stale refusal on it or on a twin is cleared.
