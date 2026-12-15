@@ -1010,6 +1010,12 @@ export async function selfCheck(): Promise<number> {
     await ok(() => pubZero.publish === lp && pubZero.github !== undefined && ["pr", "prsFrom", "basedOn", "changesRequested", "ci", "deleteBranch"].every((k) => typeof (pubZero.github as Record<string, unknown>)[k] === "function"), "with a publish: GitHub's reads and the branch deletion, and the publish's own wiring for an owed publish's retry");
     await ok(async () => { const r = await pubZero.github!.pr(7, BRANCH); return !r.ok && zeroAsked.length === 1 && zeroAsked[0].url.includes("/repos/MHarris-SgyMd/OB1/pulls/7") && (zeroAsked[0].auth ?? "").includes("t".repeat(36)); }, "its reads are prReads', over the fetch it is given, with the read token");
     await ok(async () => { const r = await pubZero.github!.deleteBranch(BRANCH, "abc"); return !r.ok && r.detail.includes("full commit id") && zeroAsked.length === 1; }, "its deletion is the App's (appClient), which refuses a commit that isn't a full id before any request");
+    await ok(async () => {
+      const reads = pubZero.reportReads;
+      if (plainZero.reportReads !== undefined || reads === undefined || reads.pr !== pubZero.github!.pr || "deleteBranch" in reads) return false;
+      const r = await reads.commits(7);
+      return !r.ok && zeroAsked.length === 2 && zeroAsked[1].url.includes("/repos/MHarris-SgyMd/OB1/pulls/7/commits") && (zeroAsked[1].auth ?? "").includes("t".repeat(36)) && typeof reads.ciFirst === "function";
+    }, "with a publish: the reads a run's kept report makes (the PR, its commits, CI's first go) are the same prReads, with no write among them; without one, none (SMD-4091 PR 2)");
 
     const told = liveDepsFor({ fetch: zeroBase.fetch, gql: readsGql, brainKey: "ab".repeat(32), runnerDir: "/r", readyLabelId: "L-ready", handedBackLabelId: "L-back", run: (async () => { throw new Error("no run in the self-check"); }) as never });
     await ok(() => told.stepZero === true && told.publish === undefined && told.runnerDir === "/r", "the live run --execute starts is told step 0 runs, so an owed publish is left owed for it");
