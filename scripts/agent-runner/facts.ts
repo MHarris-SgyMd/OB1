@@ -23,6 +23,11 @@ export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 /** SMD-4086's two labels. Their names are fixed, not configured: a config mistake must not make another label the one that approves. */
 export const READY_LABEL = "agent-ready";
 export const HANDED_BACK_LABEL = "agent-handed-back";
+/**
+ * The label that asks for a rework round on the runner's own draft PR (SMD-5324; docs, "Responding to review"), held to
+ * agent-ready's rule (rework.ts `labelProof`). Fixed, as the other two are.
+ */
+export const REWORK_LABEL = "agent-rework";
 
 /** The runner's config, as dry-run.ts reads it from its file. The runner's keys live at fixed paths, not here. */
 export type Config = {
@@ -44,6 +49,11 @@ export type Config = {
   mainCheckout: string;
   /** The stable brain's REST core, as the host reaches it (its proxy's /api route); null until it is reachable. */
   restUrl: string | null;
+  /**
+   * The maintainer's GitHub login (SMD-5325): only feedback written under it on a draft PR is read for a rework round
+   * (docs, "Responding to review"). Null until set, and while it is null no rework ticket is taken.
+   */
+  maintainerGithubLogin: string | null;
   /**
    * The spending limits (SMD-4963): a run's ceilings and the day's caps, the file's optional `limits` over today's
    * values (gates.ts `parseLimits`). Always whole once read: a key the file leaves out holds its default.
