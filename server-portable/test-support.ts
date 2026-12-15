@@ -202,7 +202,9 @@ export function oneHot(dim: number, axis: number): number[] {
 /**
  * The sentinel family's axis: the index of the first sentinel a text holds, in any letters' case, or one past the
  * last for a text holding none. A text embeds onto its sentinel's axis, so a query for that sentinel ranks it first,
- * and only when the sentinel was in the text that was embedded. Sentinels are given in lower case.
+ * and only when the sentinel was in the text that was embedded. Sentinels are given in lower case. Texts holding no
+ * sentinel share one axis, so they match each other fully. A search whose embedding failed still finds a sentinel by
+ * its words: a row that means the vectors read a hit's similarity, not only that it was found.
  */
 export const axisFor = (sentinels: readonly string[]) => (text: string): number => {
   const i = sentinels.findIndex((s) => text.toLowerCase().includes(s));
@@ -254,16 +256,18 @@ export function stubProvider(opts: StubOptions): { server: Served; base: string 
 }
 
 /**
- * A stub provider on the fetch path instead of a port, for a suite whose provider is a host it names (`base`): a
- * request under `base` is answered as stubAnswer answers, and any other goes out. Returns the fetch it replaced, for
- * the suite's own requests out and to put back at its end.
+ * A stub provider on the fetch path instead of a port, for a suite whose provider is a host it names (`base`, given to
+ * bootBrain as its `provider` too): a request for `base` or a path under it is answered as stubAnswer answers, and any
+ * other goes out, the suite's own requests to the server among them. Returns the fetch it replaced, for the suite's
+ * own requests out and to put back at its end.
  */
 export function stubFetch(base: string, opts: StubOptions): typeof fetch {
   const real = globalThis.fetch;
   const answer = stubAnswer(opts);
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
-    return url.startsWith(base) ? answer(new Request(input, init)) : real(input, init);
+    const under = url === base || url.startsWith(base.endsWith("/") ? base : `${base}/`);
+    return under ? answer(new Request(input, init)) : real(input, init);
   }) as typeof fetch;
   return real;
 }
@@ -291,20 +295,33 @@ export type BootOptions = {
   dim: number;
   /** OB1_EMBEDDING_MODEL, and the schema's model. */
   model: string;
-  /** OB1_LLM_BASE_URL: the stub's base. */
+  /** OB1_LLM_BASE_URL: the stub's base, to which the server adds `/embeddings`, `/chat/completions` and `/models`. */
   provider: string;
-  /** The suite's own variables, set after the common ones: a value replaces one of theirs, and undefined deletes it. */
+  /**
+   * The suite's own variables, set after the common ones: a value replaces one of theirs (a width or a URL that then
+   * disagrees with the reset schema among them), and undefined deletes it. Keys go here, as `MCP_ACCESS_KEYS`
+   * (`name:scope:${hashKey(raw)}`, auth.ts's hashKey) or `MCP_ACCESS_KEY`.
+   */
   env?: Record<string, string | undefined>;
 };
+
+/** Whether bootBrain has run in this process. */
+let brainBooted = false;
 
 /**
  * The brain a database suite drives: its schema reset, its environment set, and the MCP server served over it, with
  * a client for each key. The common environment: the SQL store at `url`, the stub as the provider, declared local to
  * the egress gate (SMD-1903: the stub is on this box, and the gate reads the flag, never the address; without it the
  * default, deny, refuses every call to it, the case test-egress.ts holds), the two models and the width, and no
- * OpenRouter credential. The environment is read once, at the first request, so a knob a suite turns later is dead.
+ * OpenRouter credential. Every other variable of the process reaches the server as it stands: a suite that needs one
+ * unset deletes it in `env` (test-egress's list). Set everything through `env`. The server reads the environment once,
+ * at its first request, so a knob changed after that is ignored without a word; and `MCP_ACCESS_KEYS` is never
+ * replaced after this returns, since loading the server added the stack's own key to it (servedByMcpServer). Once a
+ * process: a second call would reset the schema under the server already running, so it throws.
  */
 export async function bootBrain(assert: (cond: unknown, label: string) => void, opts: BootOptions): Promise<Booted & { client: (key: string) => McpClient }> {
+  if (brainBooted) throw new Error("bootBrain runs once a process: the server is loaded once, and a second reset would clear the schema under it");
+  brainBooted = true;
   await resetSchema(opts.url, { dim: opts.dim, model: opts.model });
   const env: Record<string, string | undefined> = {
     OB1_STORE: "sql",
