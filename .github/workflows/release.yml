@@ -84,6 +84,8 @@ on:
       - "scripts/commit-grammar.ts"
       - "db/Dockerfile"
       - "db/migrate.ts"
+      - "db/migrate-plugins.ts"
+      - "db/migrate-grant.ts"
       - "db/cli.ts"
       - "db/connect.ts"
       - "db/login-role.ts"

@@ -1569,7 +1569,8 @@ with `--remove-orphans`.
 
 `migrate` exits 0 having applied every migration under `db/migrations/` (its image,
 `db/Dockerfile`, carries the runner and the migrations and installs nothing —
-`migrate.ts` imports only Bun and `node:` built-ins). `api` logs `preflight OK`
+`migrate.ts` imports only Bun and `node:` built-ins, and the db/ modules the image
+copies beside it). `api` logs `preflight OK`
 followed by `Started server`, and `proxy` turns healthy. `smoke.sh` ends with
 `0 failed` and exits 0 (its checks are the numbered comments in the script; the
 summary line counts them).
