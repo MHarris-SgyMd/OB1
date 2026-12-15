@@ -805,14 +805,14 @@
  *      took 139 such terms out, and five sections brought sixteen back
  *      within four days. restoreShipped answers a Restored, which only
  *      prints, so the db typecheck refuses a comparison of it; this check
- *      holds that signature. And read as code by the scanner `blanked`
- *      uses, every template's `${…}` blanked too, the suite names
- *      lastDefinerOf from section [1]'s header on only on the lines
+ *      holds that signature. And from section [1]'s header on, read as
+ *      code by the scanner `blanked` uses (every template's `${…}`
+ *      blanked too), the suite names lastDefinerOf only on the lines
  *      DEFINER_USES lists, once each; the helpers above that header apply
- *      or read the file it names. Not held: a pin inside any `${…}`, a
- *      regex the scanner misreads, a helper that answers a pin's result,
- *      and a pin through definedIn, reapply's answer, `files` or
- *      ownedFunctionsIn
+ *      or read the file lastDefinerOf names. Not held: a pin inside any
+ *      `${…}`, a regex the scanner misreads, a helper that answers a
+ *      pin's result, a pin through definedIn, reapply's answer, `files` or
+ *      ownedFunctionsIn, and `String(restored)` compared
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -16149,7 +16149,7 @@ function definerPinProblems(text: string, allowed: Record<string, string> = DEFI
   let header = 0;
   text.split("\n").forEach((line, i) => {
     const code = codeLines[i] ?? "";
-    // A section's header: a console.log at the line's start, read as code, whose string opens with `[`.
+    // A section's header: a console.log at the line's start, read as code, whose string opens with `[` or `\n[`.
     if (!header && code.startsWith("console.log(") && /^console\.log\((["'`])(?:\\n)?\[/.test(line)) header = i + 1;
     if (!header || !/\blastDefinerOf\b/.test(code)) return;
     const t = line.trim();

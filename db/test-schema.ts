@@ -308,9 +308,9 @@ function definedIn(file: string): string[] {
 const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
 /**
  * The files a restore re-applied, for a row's message only: `${restored}` prints their names. It offers nothing to
- * compare, so a row cannot hold a restore by the files it ran, which a later migration's redefinition would change
- * whatever the restore put back (SMD-5232); a row reads what the restore put back from the database. Check 65 holds
- * that restoreShipped answers one.
+ * compare, so no row can hold a restore by the files it ran: a later migration that redefines a function changes
+ * that list, whatever the restore put back (SMD-5232). A row reads what the restore put back from the database.
+ * Check 65 holds that restoreShipped answers one.
  */
 class Restored {
   constructor(private readonly files: readonly string[]) {}
@@ -334,8 +334,8 @@ async function restoreShipped(...fns: string[]): Promise<Restored> {
   return new Restored(files);
 }
 /**
- * Apply the last definer of `fn` again with `routeEstimateMinPages` set, the call [8e] and [67] each wrote out to put
- * match_thoughts' gate at zero. It answers nothing, so no row can hold which file it was (SMD-5232); a row prints
+ * Apply the last definer of `fn` again with `routeEstimateMinPages` set, the call [8e] and [67] each wrote out to lower
+ * match_thoughts' floor to zero. It answers nothing, so no row can hold which file it was (SMD-5232); a row prints
  * `lastDefinerOf(fn)` in its message.
  */
 async function applyLastDefiner(fn: string, routeEstimateMinPages: number): Promise<void> {
@@ -28416,7 +28416,7 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
         && /since 169, parent_of \(SMD-5218\)/.test(comments[1]) && /child_of \| parent_of \(since 169\) \| blocks/.test(comments[2]) && /Migrations 079, 169 \(SMD-2448, SMD-5218\)/.test(comments[2]),
       "each function's comment names parent_of and 169");
     // 079 and 134 re-applied by hand each put back a body with no parent_of (preflight's remedies name 169 after them);
-    // the restore brings the link back.
+    // each restore brings the link back.
     await reapply("079");
     const under079 = await linked("SMD-8761", "SMD-8762");
     const restored079 = await restoreShipped("consolidation_tickets_linked");
