@@ -23,64 +23,28 @@
  */
 
 import { SQL } from "bun";
-import { createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { bootBrain, stubProvider } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 
 const URL_ = requireDatabaseUrl("test-audit.ts");
 const { assert, report } = createAssert();
 
 const DIM = 64;
-const EMB_MODEL = "stub-embed";
-
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
 
 /** Deterministic provider — this suite is about audit, not about models. */
-const provider = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  async fetch(req) {
-    const url = new URL(req.url);
-    const body = (await req.json()) as Record<string, unknown>;
-    if (url.pathname.endsWith("/embeddings")) {
-      const v = new Array(DIM).fill(0);
-      v[String(body.input ?? "").length % DIM] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
-    }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["audit"], type: "observation", people: [] }) } }],
-    });
-  },
-});
+const provider = stubProvider({ dim: DIM, metadata: { topics: ["audit"], type: "observation", people: [] } });
 
 // Two named write keys, so [2] can show the row records WHICH key wrote it —
 // the whole point of carrying an identity rather than a boolean.
 const KEY_A = "a".repeat(64);
 const KEY_B = "b".repeat(64);
-process.env.MCP_ACCESS_KEYS = [
-  `laptop:write:${hashKey(KEY_A)}`,
-  `importer:write:${hashKey(KEY_B)}`,
-].join(",");
-delete process.env.MCP_ACCESS_KEY;
-
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = `http://127.0.0.1:${provider.port}/v1`;
-// Declared local to the egress gate (SMD-1903): the stub is on this box, and
-// the gate reads the flag, never the address — without it the default, deny,
-// refuses every call to it. test-egress.ts holds that case.
-process.env.OB1_LLM_LOCAL = "1";
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_METADATA_MODEL = "stub-meta";
-delete process.env.OPENROUTER_API_KEY;
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-const laptop = mcpClient(BASE, KEY_A);
-const importer = mcpClient(BASE, KEY_B);
+const { server, client } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: "stub-embed", provider: provider.base,
+  env: { MCP_ACCESS_KEYS: [`laptop:write:${hashKey(KEY_A)}`, `importer:write:${hashKey(KEY_B)}`].join(","), MCP_ACCESS_KEY: undefined },
+});
+const laptop = client(KEY_A);
+const importer = client(KEY_B);
 
 const sql = new SQL({ url: URL_, max: 2 });
 const audit = () => sql`SELECT action, actor_name, source, diff FROM thought_audit ORDER BY created_at`;
@@ -392,5 +356,5 @@ console.log("\n[10] thought_changes: pages by cursor join with no gap or repeat,
 
 await sql.close();
 server.stop();
-provider.stop();
+provider.server.stop();
 report();
