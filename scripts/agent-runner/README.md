@@ -429,6 +429,12 @@ bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --json      
 bun scripts/agent-runner/report-check.ts --self-check                                    # offline, GitHub stood in for; CI runs it
 ```
 
+The rework rule (SMD-5325, `rework.ts`; `docs/agent-runner.md`, "Responding to review") is offline so far: which published ticket labelled `agent-rework` a round would take, and the feedback it would be handed. PR 2 gives it the reads and the dry run's lines; no tick takes a rework verdict until SMD-5327.
+
+```bash
+bun scripts/agent-runner/rework-check.ts --self-check                                    # offline, on fixtures; CI runs it
+```
+
 It is read-only: it writes nothing and takes no lock, so it can run while a tick does, from any checkout that holds it. It exits 0 once it has printed, 1 when there is no runs directory it can read, and 2 for anything it refuses (a bad option, a `--since` that is no day, a runner directory others can read). A record it can't read is named in a note, and counted nowhere.
 
 * **What it reads:**

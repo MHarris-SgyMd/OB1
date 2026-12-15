@@ -36,7 +36,7 @@ const ticket = (id: string, more: Partial<Ticket> = {}): Ticket => ({
 });
 
 /** Its published run: PR 100 from agent/smd-1-x, its claim's token kept, no rounds yet. */
-const run = (more: Partial<PublishedRun> = {}): PublishedRun => ({ run: "r1", pr: 100, branch: "agent/smd-1-x", pushedHead: "a".repeat(40), claimId: "c-run", tokenKept: true, rounds: 0, lastPushAt: null, ciFailed: false, relabelOwed: false, ...more });
+const run = (more: Partial<PublishedRun> = {}): PublishedRun => ({ run: "r1", pr: 100, branch: "agent/smd-1-x", pushedHead: "a".repeat(40), claimId: "c-run", tokenKept: true, rounds: 0, lastReadAt: null, ciFailed: false, relabelOwed: false, prOpen: true, ...more });
 
 /** A piece of feedback by the maintainer at 11:00, after the PR opened (10:00) and before the label (12:00). */
 const item = (more: Partial<FeedbackItem> = {}): FeedbackItem => ({ kind: "comment", author: LOGIN, at: "2026-12-14T11:00:00Z", editedAt: null, body: "please fix the bound", reviewState: null, ...more });
@@ -155,9 +155,9 @@ export async function selfCheck(): Promise<number> {
     ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ author: "mharris-sgymd" })]) })).length === 0, "the maintainer's login matches whatever its case");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item(), item({ editedAt: "2026-12-14T12:30:00Z" })]) })), "edited 1 piece(s) of feedback after agent-rework"), "a comment edited after the label voids it");
     ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ editedAt: "2026-12-14T11:30:00Z" })]) })).length === 0, "one edited before the label stands");
-    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T09:00:00Z" })]) })), "no feedback from the maintainer between"), "feedback from before the PR opened is not this round's");
-    ok(has(reasons(ticket("SMD-1"), facts({ runs: [run({ lastPushAt: "2026-12-14T11:30:00Z" })] })), "no feedback from the maintainer between"), "nor from before the runner's last push");
-    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T12:30:00Z" })]) })), "no feedback from the maintainer between"), "feedback after the label's last add is not vouched for");
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T09:00:00Z" })]) })), "no feedback from the maintainer since"), "feedback from before the PR opened is not this round's");
+    ok(has(reasons(ticket("SMD-1"), facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })] })), "no feedback from the maintainer since"), "nor from before the last round read its feedback");
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T12:30:00Z" })]) })), "no feedback from the maintainer since"), "feedback after the label's last add is not vouched for");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ kind: "review", at: null, reviewState: "PENDING" })]) })), "no feedback"), "a review not submitted is left out");
     const lines = pr([item({ kind: "review", body: "", reviewState: "COMMENTED" }), item({ kind: "line", body: "off by one here", path: "a.ts", line: 3 })]);
     const v = selectRework([ticket("SMD-1")], facts({ feedback: lines }), RULES)[0];
@@ -207,7 +207,7 @@ export async function selfCheck(): Promise<number> {
   await section("review pass 2", () => {
     const local = facts({ more: { branches: [{ name: "agent/smd-1-x", sha: "a".repeat(40) }, { name: "agent/smd-1-x", sha: "c".repeat(40) }] } });
     ok(has(reasons(ticket("SMD-1"), local), "agent/smd-1-x (a PR open)"), "a copy of the run's branch at another commit (a person's unpushed work) holds it");
-    const treeAtHead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }] } });
+    const treeAtHead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }], worktreeClean: () => true } });
     ok(reasons(ticket("SMD-1"), treeAtHead).length === 0, "a worktree on the run's branch at the PR's head (a checkout to read it) is the run's own");
     const treeAhead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "c".repeat(40) }] } });
     ok(has(reasons(ticket("SMD-1"), treeAhead), "worktree /w/pr-100"), "one at another commit holds it");
@@ -245,6 +245,40 @@ export async function selfCheck(): Promise<number> {
     ok(second[1].feedback?.comments === 1, "one held by the ticket taken first alone still shows what it would be handed");
     const emoji = String.fromCodePoint(0x1f600);
     ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ body: emoji.repeat(FEEDBACK_BOUNDS.itemChars) })]) })).length === 0, "the length bounds count characters: an emoji is one, not two UTF-16 units");
+  });
+
+  await section("review pass 5", () => {
+    const dismissedLines = pr([item(), item({ kind: "review", reviewState: "DISMISSED", body: "rename X" }), item({ kind: "line", reviewState: "DISMISSED", body: "off by one here", path: "a.ts", line: 3 })]);
+    const v = selectRework([ticket("SMD-1")], facts({ feedback: dismissedLines }), RULES)[0];
+    ok(v.take && v.feedback?.comments === 1 && v.feedback.lines === 0 && v.feedback.reviews === 0, "a dismissed review's line comments are withdrawn with it");
+    const tree = (clean: boolean | null | undefined): ReworkFacts => facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }], ...(clean === undefined ? {} : { worktreeClean: () => clean }) } });
+    ok(has(reasons(ticket("SMD-1"), tree(false)), "worktree /w/pr-100"), "a worktree at the PR's head with changes of its own (a person fixing by hand) holds it");
+    ok(has(reasons(ticket("SMD-1"), tree(null)), "worktree /w/pr-100") && has(reasons(ticket("SMD-1"), tree(undefined)), "worktree /w/pr-100"), "one whose state couldn't be read, or wasn't read, holds it");
+    ok(reasons(ticket("SMD-1"), tree(true)).length === 0, "a clean one at the PR's head is the run's own");
+    const during = facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })], feedback: pr([item({ at: "2026-12-14T11:45:00Z" })]) });
+    ok(reasons(ticket("SMD-1"), during).length === 0, "feedback written while a round worked (after it read, before its push) is the next round's");
+    const cut = { labelIds: ["L-rework", "L-handed"], historyComplete: false, history: [add("2026-12-13T09:00:00Z", ["L-handed"]), add("2026-12-14T12:00:00Z", ["L-rework"])] };
+    const cr = reasons(ticket("SMD-1", cut), facts({ runs: [run({ ciFailed: true })] }));
+    ok(has(cr, "can't be checked whole") && !has(cr, "agent-handed-back was added can't be read"), "a rework proof cut short says that alone, not that agent-handed-back can't be placed");
+    const putBack = { history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-14T12:00:00Z", ["L-rework"]), add("2026-12-14T13:00:00Z", ["L-ready"])] };
+    ok(has(reasons(ticket("SMD-1", putBack)), "agent-ready was added after agent-rework"), "agent-ready added again after agent-rework (a hand-over put back) leaves agent-rework vouching for nothing");
+    let claimReads = 0;
+    const counting = facts();
+    const once: ReworkFacts = { ...counting, claims: (id) => { if (id === "SMD-1") claimReads++; return counting.claims(id); } };
+    reasons(ticket("SMD-1"), once);
+    ok(claimReads === 1, "the ticket's claims are read once, the own-claim check and the work checks reading one answer");
+    const near = (prOpen: boolean | null, tokenKept = true, piece: string | null = null): ReworkFacts => {
+      const f = facts({ more: { neighbours: () => ({ known: true, neighbours: [{ key: "SMD-2", relation: "relates_to", via: null, claims: [{ holder: "agent-runner", piece, state: "live", expiresAt: "y" }] }] }) } });
+      return { ...f, published: (id) => (id === "SMD-1" ? [run()] : [run({ run: "r2", pr: 200, branch: "agent/smd-2-x", claimId: "c-2", prOpen, tokenKept })]) };
+    };
+    ok(has(reasons(ticket("SMD-1"), near(false)), "its neighbour SMD-2") && has(reasons(ticket("SMD-1"), near(null)), "its neighbour SMD-2"), "the runner's claim next door whose PR merged or closed (or wasn't read) holds it");
+    ok(has(reasons(ticket("SMD-1"), near(true, false)), "its neighbour SMD-2"), "one whose published record lost its token holds it");
+    ok(has(reasons(ticket("SMD-1"), near(true, true, "PR 2")), "its neighbour SMD-2"), "a piece claim by the runner next door holds it");
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr(Array.from({ length: 7 }, () => item({ body: "x".repeat(9_000) }))) })), "past the 60000 a round takes"), "feedback past the total bound holds it");
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item()], { number: 101 }) })), "answered PR 101 for PR 100"), "a read answering another PR holds it");
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ editedAt: "not a time" })]) })), "can't place"), "an edit time that can't be read holds it");
+    ok(has(reasons(ticket("SMD-1", { blockersComplete: false })), "more relations"), "a ticket with more relations than read holds it");
+    ok(has(reasons(ticket("SMD-1", { title: "x" + String.fromCodePoint(0x200b) })), "don't show"), "a title with a hidden character holds it");
   });
 
   await section("the order", () => {
