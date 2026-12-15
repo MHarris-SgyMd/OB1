@@ -26,7 +26,7 @@ import type { Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
 import { buildPrBody, fenceFor, prLinkComment, prTitle, publish, renewVerdict, resumeLine, stampLine, stampNote, BODY_CAP, SUITE_TAILS_CAP, TITLE_CAP, type GitHubClient, type PrBodyInput, type PublishDeps, type PublishInput } from "./publish.ts";
 import { runDir, startRecord, readRecord, type GateSummary, type SessionCost } from "./record.ts";
-import { PLACEHOLDERS, USER_MIN, hostPathList, hostPathsIn, scrubHost, scrubUser, type HostPath } from "./text.ts";
+import { PLACEHOLDERS, USER_MIN, hostNameIn, hostNameSpellings, hostPathList, hostPathsIn, scrubHost, scrubHostName, scrubNames, scrubUser, type HostPath } from "./text.ts";
 import { OUTSIDE_CLONE } from "./run.ts";
 
 const DAY = 86_400;
@@ -46,6 +46,12 @@ const FAKE_TMP = "/private/tmp/obr-9b299e5d";
 const HOST_PATHS: HostPath[] = [[FAKE_RUN, "<run>"], [FAKE_HOME, "~"], [FAKE_TMP, "<tmp>"], [FAKE_TMP.slice("/private".length), "<tmp>"]];
 /** The runner's user name a body's input names (SMD-5247): the fake home's own. */
 const FAKE_USER = "maintainer-5199";
+/** A made-up host's names a body's input names (SMD-5270), as live-run.ts hostNamesOf gives them: never this machine's own. */
+const FAKE_HOST = "Example-MacBook-Pro.local";
+const FAKE_COMPUTER = "Example\u2019s MacBook Pro";
+const HOST_NAMES = hostNameSpellings([FAKE_HOST, FAKE_COMPUTER, "Example-MacBook-Pro"]);
+/** Whether a text holds any piece of the fake host's names: its own word, in any case. */
+const holdsHost = (t: string): boolean => /example/i.test(t);
 
 /** A PrBodyInput with the given model text, the rest fixed. */
 function body(over: Partial<PrBodyInput>): PrBodyInput {
@@ -69,6 +75,7 @@ function body(over: Partial<PrBodyInput>): PrBodyInput {
     suites: { kind: "not-run", why: "podman isn't there" },
     hostPaths: HOST_PATHS,
     hostUser: FAKE_USER,
+    hostNames: HOST_NAMES,
     ...over,
   };
 }
@@ -413,6 +420,77 @@ export async function selfCheck(): Promise<number> {
     ok(!buildPrBody(body({ hostUser: null, workerReport: `whoami: ${FAKE_USER}` }), clean).includes("<user>"), "with no user name known, nothing is replaced");
   });
 
+  await section("buildPrBody: this host's names are <host> in outside text, replaced before any cut and before the user name, and the runner's own words keep them (SMD-5270)", () => {
+    // `uname -a` and a shell prompt in the worker's report: the Verify's case.
+    const report = `uname -a:\nDarwin ${FAKE_HOST} 25.0.0 Darwin Kernel Version 25.0.0 arm64\nhostname: ${FAKE_HOST}\n${FAKE_USER}@Example-MacBook-Pro scripts % bun x.ts\nscutil --get ComputerName: ${FAKE_COMPUTER}`;
+    const listed = buildPrBody(body({ workerReport: report }), clean);
+    ok(listed.includes("Darwin <host> 25.0.0") && listed.includes("hostname: <host>\n") && listed.includes("<user>@<host> scripts % bun x.ts") && listed.includes("ComputerName: <host>") && !holdsHost(listed), "a report's uname -a, hostname, prompt and computer name show <host>, and no row of the body holds any of the host's names");
+    // In another case, and with the computer name's apostrophe straight, as a person or a tool may write them.
+    const other = buildPrBody(body({ workerReport: "ssh example-macbook-pro.local; EXAMPLE-MACBOOK-PRO; Example's MacBook Pro" }), clean);
+    ok(other.includes("ssh <host>; <host>; <host>") && !holdsHost(other), "the names in another case, and the computer name's apostrophe written straight, show <host>");
+    // A host name holding the user name, as macOS builds one: the host's names go first, so it is <host>, not <user>-mbp.
+    const own = buildPrBody(body({ hostNames: hostNameSpellings([`${FAKE_USER}-mbp.local`]), workerReport: `on ${FAKE_USER}-mbp.local as ${FAKE_USER}` }), clean);
+    ok(own.includes("on <host> as <user>"), "a host name holding the user name shows <host>: the host's names are replaced first");
+    // Every section of outside text, and a name a section's cap would cut is replaced first.
+    const all = buildPrBody(body({
+      checks: [{ command: `ssh ${FAKE_HOST} true`, dir: ".", ok: true, resumed: false }],
+      suites: { kind: "ran", results: [{ suite: "a", ok: false, ms: 1, note: null, tail: `connect to ${FAKE_HOST} refused` }] },
+      resume: "taken", resumeReport: `back on ${FAKE_COMPUTER}`,
+    }), clean);
+    ok(!holdsHost(all) && all.includes("ssh <host> true") && all.includes("connect to <host> refused") && all.includes("back on <host>"), "a check's command, a suite's tail and the resumed report show <host>");
+    // 210 characters with the name, 191 with <host>: over the command's cap of 200 before the pass, under it after.
+    const cut = buildPrBody(body({ checks: [{ command: `bun ${"x".repeat(180)} ${FAKE_HOST}`, dir: ".", ok: true, resumed: false }] }), clean);
+    ok(!holdsHost(cut) && cut.includes("x <host>"), "a name the command's cap would cut is replaced first");
+    // The runner's own words and the branch's own file names are left whole, however the host is named.
+    const runner = buildPrBody(body({ hostNames: ["runner", "test"], workerReport: "the runner's clone", diffStat: " server-portable/test-rest.ts | 2 +-\n 1 file changed" }), clean);
+    ok(runner.includes("The agent runner produced this branch") && runner.includes("the <host>'s clone") && runner.includes("server-portable/test-rest.ts | 2 +-"), "a host named runner or test leaves the runner's own words and the diff's stat whole; the worker's report shows <host>");
+    ok(!buildPrBody(body({ hostNames: [], workerReport: `hostname: ${FAKE_HOST}` }), clean).includes("<host>"), "with no host names known, nothing is replaced");
+  });
+
+  await section("text.ts: this host's names (SMD-5270)", () => {
+    // What the system gives, as live-run.ts hostNamesOf reads it: scutil's answers end in a line break.
+    const names = hostNameSpellings([FAKE_HOST, `${FAKE_COMPUTER}\n`, "Example-MacBook-Pro\n", null, undefined, "", "mb"]);
+    ok(JSON.stringify(names) === JSON.stringify([FAKE_HOST, FAKE_COMPUTER, "Example-MacBook-Pro"]), "the host name, the computer name and the host name's first label, each once and trimmed, the longest first; none shorter than USER_MIN");
+    ok(JSON.stringify(hostNameSpellings(["Example-Mini.lan", "example-mini"])) === JSON.stringify(["Example-Mini.lan", "Example-Mini"]), "a name in another case is the same name: kept once");
+    ok(hostNameSpellings(["localhost", "localhost.localdomain", "LOCALHOST", "192.168.1.5", "::1", "fe80::1", "fe80::1%en0"]).length === 0, "localhost and an address, an IPv6 one with letters among them, name no one: none kept");
+    // Review pass 2: a name right after a JSON escape's letter (`\n`, `\t`), as a prompt at a line's start in a
+    // JSON-encoded transcript is; a letter alone before it still makes another word.
+    const bs = "\\";
+    ok(scrubHostName(`{"out":"Last login${bs}nExample-MacBook-Pro:~ me$ ls","h":"host${bs}tExample-MacBook-Pro"}`, HOST_NAMES) === `{"out":"Last login${bs}n<host>:~ me$ ls","h":"host${bs}t<host>"}` && hostNameIn(`x${bs}nExample’s MacBook Pro`, HOST_NAMES) && scrubHostName("nExample-MacBook-Pro", HOST_NAMES) === "nExample-MacBook-Pro", "a name after a JSON escape's \\n or \\t shows <host>, and the gate finds it; after a letter alone it is another word");
+    // Review pass 3: a terminal colour code before a name (raw, or as JSON escapes it), as a coloured prompt is
+    // recorded; and a JSON escape's line end between the computer name's words.
+    const esc = String.fromCharCode(27);
+    ok(scrubNames(`${esc}[01;32m${FAKE_USER}@Example-MacBook-Pro${esc}[0m ${esc}[1mExample-MacBook-Pro`, FAKE_USER, HOST_NAMES) === `${esc}[01;32m<user>@<host>${esc}[0m ${esc}[1m<host>` && scrubHostName(`"${bs}u001b[32mExample-MacBook-Pro"`, HOST_NAMES) === `"${bs}u001b[32m<host>"` && hostNameIn(`${esc}[1mExample-MacBook-Pro`, HOST_NAMES), "a name after a terminal colour code, raw or JSON-escaped, shows <host> or <user>, and the gate finds it");
+    ok(scrubHostName(`Example’s${bs}nMacBook Pro`, HOST_NAMES) === "<host>", "the computer name with a JSON-escaped line end between its words shows <host>");
+    // Review pass 4: an unbounded run of white space after the computer name's first word met the regex engine's
+    // backtracking limit, which read as no match for the whole text, a name later in it included.
+    // Two million: well past the limit (about 921,600 in Bun 1.4), so a later engine with a higher one still fails it.
+    const padded = `Example’s${" ".repeat(2_000_000)}x, then ${FAKE_USER}@Example-MacBook-Pro`;
+    ok(scrubNames(padded, FAKE_USER, HOST_NAMES).endsWith("x, then <user>@<host>") && hostNameIn(padded, HOST_NAMES), "two million spaces after the computer name's first word don't hide a host name later in the text");
+    // Review pass 5: a wrapped line's indent between the computer name's words, up to WHITE_RUN.
+    ok(hostNameIn(`Example’s\n${" ".repeat(255)}MacBook Pro`, HOST_NAMES), "the computer name across a line end and an indent of 255 spaces is found");
+    ok(hostNameIn("Example’s MacBook Pro", ["Example’s  MacBook Pro"]), "a run of spaces in the computer name is one: found with one space in the text");
+    // Review pass 4: other terminal control sequences before a name: grep's ESC[K, bash's bracketed paste, `:` in a
+    // colour, the character-set choice `tput sgr0` writes, and JSON's escape of them.
+    const shapes = [`${esc}[01;31m${esc}[K`, `${esc}[?2004h`, `${esc}[38:5:208m`, `${esc}(B`, `${bs}u001b[K`, `${bs}u001b(B`];
+    ok(shapes.every((sh) => hostNameIn(`${sh}Example-MacBook-Pro`, HOST_NAMES) && scrubNames(`${sh}${FAKE_USER}`, FAKE_USER, HOST_NAMES).endsWith("<user>")), "a name after ESC[K, a bracketed paste's ESC[?2004h, a colour with :, ESC(B, or their JSON escapes, is found");
+    // Review pass 5: any JSON \uXXXX escape (a curly quote, a dash); a CSI's intermediate bytes (zsh's cursor shape) and
+    // private parameters; a one-letter or line-size escape; the 8-bit CSI; the escape as text writes it.
+    const more = [`${bs}u201c`, `${bs}u2014`, `${esc}[2 q`, `${esc}[>4;2m`, `${esc}7`, `${esc}#8`, `${String.fromCharCode(0x9b)}1m`, `${bs}033[1m`, `${bs}e[1m`, `${bs}x1b[1m`];
+    ok(more.every((sh) => hostNameIn(`${sh}Example-MacBook-Pro`, HOST_NAMES) && scrubNames(`${sh}${FAKE_USER}`, FAKE_USER, HOST_NAMES).endsWith("<user>")), "a name after a JSON \\uXXXX escape, ESC[2 q, ESC[>4;2m, ESC7, ESC#8, the 8-bit CSI, or \\033[1m, \\e[1m and \\x1b[1m as text, is found");
+    ok(scrubUser(`x(B${FAKE_USER} seven7${FAKE_USER} in#8${FAKE_USER}`, FAKE_USER) === `x(B${FAKE_USER} seven7${FAKE_USER} in#8${FAKE_USER}`, "without an ESC before them, the same letters are a longer word: left whole");
+    // Review pass 1: the computer name as a JSON encoder escapes its apostrophe, and with other white space between its words.
+    const escaped = `{"name":"Example${bs}u2019s MacBook Pro"}`;
+    ok(scrubHostName(escaped, HOST_NAMES) === `{"name":"<host>"}` && scrubHostName(`Example’s  MacBook\nPro, Example’s${String.fromCharCode(0xa0)}MacBook Pro`, HOST_NAMES) === "<host>, <host>", "the computer name's apostrophe JSON-escaped, and its spaces as other white space, show <host>");
+    ok(scrubHostName("a Example-MacBook-Prox, xExample-MacBook-Pro, Example-MacBook-Pro-2", HOST_NAMES) === "a Example-MacBook-Prox, xExample-MacBook-Pro, <host>-2", "a longer word holding a name is another; past a - the name is replaced");
+    ok(scrubHostName("<run> <host> <user> run", ["run"]) === "<run> <host> <user> <host>" && scrubHostName(scrubHostName(`at ${FAKE_HOST}`, HOST_NAMES), HOST_NAMES) === "at <host>", "a placeholder holding the name's word is passed over whole, and a second pass changes nothing");
+    ok(scrubHostName("Ex(1).b Exa1b", ["Ex(1).b"]) === "<host> Exa1b", "a name's own . or ( is matched as itself, not as a pattern");
+    ok(scrubHostName("at Example-Mini.lan", ["Example-Mini", "Example-Mini.lan"]) === "at <host>", "names given shortest first are matched longest first: the host name whole, not its first label and `.lan`");
+    ok(scrubHostName(`${FAKE_HOST} me`, ["me"]) === `${FAKE_HOST} me` && scrubHostName("x", null) === "x" && scrubHostName("x", []) === "x", `a name shorter than ${USER_MIN}, or none, replaces nothing`);
+    ok(scrubNames(`${FAKE_USER}-mbp ${FAKE_USER}`, FAKE_USER, [`${FAKE_USER}-mbp`]) === "<host> <user>", "scrubNames: the host's names, then the user name");
+    ok(hostNameIn("ssh EXAMPLE-MACBOOK-PRO", HOST_NAMES) && !hostNameIn("xExample-MacBook-Pro", HOST_NAMES) && !hostNameIn(FAKE_HOST, []), "hostNameIn finds what scrubHostName would replace, and nothing with no names");
+  });
+
   await section("text.ts: the runner's user name (SMD-5247)", () => {
     ok(scrubUser("for me, as me", "me") === "for me, as me" && scrubUser(`a${"b".repeat(USER_MIN - 2)} x`, `a${"b".repeat(USER_MIN - 2)}`) === `a${"b".repeat(USER_MIN - 2)} x`, `a name shorter than ${USER_MIN} replaces nothing: it is an ordinary word`);
     ok(scrubUser("bob and bob.", "bob") === "<user> and <user>." && scrubUser("x", null) === "x" && scrubUser("x bob", undefined) === "x bob", `a name of ${USER_MIN} is replaced; null or undefined replaces nothing`);
@@ -424,6 +502,9 @@ export async function selfCheck(): Promise<number> {
     ok(scrubUser("a.b+c a_b+c", "a.b+c") === "<user> a_b+c", "a name's own . or + is matched as itself, not as a pattern");
     ok(scrubUser("<main-checkout>/x <run> <user> main", "main") === "<main-checkout>/x <run> <user> <user>" && scrubUser("<main-checkout> checkout", "checkout") === "<main-checkout> <user>", "a placeholder holding the name's word is passed over whole");
     ok(scrubUser(scrubUser("whoami: user", "user"), "user") === "whoami: <user>", "a second pass changes nothing");
+    // SMD-5270 review pass 2: after a JSON escape's letter, as a prompt at a line's start in a JSON-encoded transcript.
+    const bs = "\\";
+    ok(scrubUser(`{"out":"done${bs}n${FAKE_USER}@mbp ~ % ls${bs}t${FAKE_USER}"}`, FAKE_USER) === `{"out":"done${bs}n<user>@mbp ~ % ls${bs}t<user>"}` && scrubUser(`n${FAKE_USER}`, FAKE_USER) === `n${FAKE_USER}`, "the name after a JSON escape's \\n or \\t is <user>; after a letter alone it is another word");
     // Review pass 4: every placeholder the runner's scrubs write is one scrubUser passes over, so a new one can't be
     // garbled by a user named after its word unseen.
     const written = ["suites.ts", "run.ts", "live-run.ts", "live.ts", "text.ts"].flatMap((f) => [...readFileSync(join(import.meta.dir, f), "utf8").matchAll(/"(<[a-z][a-z-]*>)"/g)].map((m) => m[1]!));

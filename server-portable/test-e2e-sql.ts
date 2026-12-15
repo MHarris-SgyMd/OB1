@@ -23,7 +23,7 @@
  */
 
 import { SQL } from "bun";
-import { answersHealth, applyMigrations, childPort, createAssert, guarded, guardedAwaited, migrationFiles, plantLedger, plantLegacyRow, resetSchema, REST_HEALTH_BODY, runScript } from "../db/test-support.ts";
+import { answersHealth, applyMigrations, childPort, createAssert, guarded, guardedAwaited, migrationFiles, plantLedger, plantLegacyRow, requireDatabaseUrl, REST_HEALTH_BODY, runScript } from "../db/test-support.ts";
 import { readdirSync } from "node:fs";
 import { BRAIN_VERSION } from "../db/version.mjs";
 import { join, dirname } from "node:path";
@@ -32,16 +32,12 @@ import { hashKey } from "./auth.ts";
 import { trustAtOrAbove, TRUST } from "./core/filter.ts";
 import { INGESTED_NOTICE } from "./render.ts";
 import { fileURLToPath } from "node:url";
-import { mcpClient, mcpUnderTest, replyOf, servedByMcpServer, SUITE_CARRIER } from "./test-support.ts";
+import { axisFor, bootBrain, replyOf, stubFetch, SUITE_CARRIER } from "./test-support.ts";
 import { createCore, newMendState } from "./core/index.ts";
 import { createStore, type ThoughtStore } from "./store.ts";
 import { parseListCursor, parsePartsCursor as readPartsCursor, parseProposalCursor as readProposalCursor, parseRelationsCursor as readRelationsCursor, parseThreadCursor as readThreadCursor } from "./core/list-cursor.ts";
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-e2e-sql.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-e2e-sql.ts");
 
 // Pinned, not inherited from the shipped defaults. This suite asserts the data
 // layer, not the model choice, and reading the default meant the schema it built
@@ -53,17 +49,12 @@ process.env.OB1_EMBEDDING_MODEL = EMBEDDING_MODEL;
 
 const { assert, report } = createAssert();
 
-// Fresh schema.
-await resetSchema(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL });
-
 // ── Stub only the model provider ─────────────────────────────────────────────
-// A deterministic embedding keyed off the text, so search ordering is predictable.
-const KNOWN: Record<string, number> = { alpha: 0, beta: 1, gamma: 2 };
-function axisFor(text: string): number {
-  const key = Object.keys(KNOWN).find((k) => text.toLowerCase().includes(k));
-  return key ? KNOWN[key] : 3;
-}
-const realFetch = globalThis.fetch;
+// A provider host this suite owns, so the stub matches on something it controls
+// rather than on whatever the shipped default happens to be. Matching the literal
+// "openrouter.ai" meant the stub stopped intercepting the moment the default base
+// URL moved to Ollama, and the test hit the real provider.
+const STUB_BASE = "https://stub.invalid/v1";
 // Every request body the stub answered, so a refusal can be shown to come
 // before either model call ([13d]).
 const stubBodies: string[] = [];
@@ -73,58 +64,29 @@ const stubBodies: string[] = [];
 // "not-json": a 200 whose body is no JSON (SMD-2892), on the embedding route alone; "no-embedding": a 200 JSON with
 // none in it (a gateway's error object); "redirect": a 307 pointing elsewhere.
 let stubDown: null | "refused" | "not-json" | "no-embedding" | "redirect" | number = null;
-globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = String(input instanceof Request ? input.url : input);
-  if (url.startsWith(STUB_BASE)) {
+const realFetch = stubFetch(STUB_BASE, {
+  dim: EMBEDDING_DIM,
+  // A deterministic embedding keyed off the text, so search ordering is predictable.
+  axis: axisFor(["alpha", "beta", "gamma"]),
+  answer: ({ path, body, raw, request }) => {
     if (stubDown === "refused") throw Object.assign(new TypeError("ECONNREFUSED: Unable to connect. Is the computer able to access the url?"), { code: "ECONNREFUSED" });
-    if (stubDown === "not-json" && url.endsWith("/embeddings")) return new Response("<html>a login page</html>", { status: 200, headers: { "Content-Type": "text/html" } });
-    if (stubDown === "no-embedding" && url.endsWith("/embeddings")) return Response.json({ error: { message: "No successful provider responses.", code: 404 } });
-    if (stubDown === "redirect" && url.endsWith("/embeddings")) return new Response(null, { status: 307, headers: { location: "https://moved.invalid/v1/embeddings" } });
+    if (stubDown === "not-json" && path.endsWith("/embeddings")) return new Response("<html>a login page</html>", { status: 200, headers: { "Content-Type": "text/html" } });
+    if (stubDown === "no-embedding" && path.endsWith("/embeddings")) return Response.json({ error: { message: "No successful provider responses.", code: 404 } });
+    if (stubDown === "redirect" && path.endsWith("/embeddings")) return new Response(null, { status: 307, headers: { location: "https://moved.invalid/v1/embeddings" } });
     if (typeof stubDown === "number") return new Response(`{"error":"stub answers ${stubDown}"}`, { status: stubDown, headers: { "Content-Type": "application/json" } });
-    stubBodies.push(String(init?.body ?? ""));
-    const body = JSON.parse(String(init?.body ?? "{}"));
+    stubBodies.push(raw);
     // A provider that never answers a query marked so, until the caller stops it ([27], SMD-2684 review pass 2).
-    if (url.endsWith("/embeddings") && String(body.input).includes("hang-until-stopped")) {
+    if (path.endsWith("/embeddings") && String(body.input).includes("hang-until-stopped")) {
       return new Promise<Response>((_, reject) => {
-        const stop = init?.signal;
-        stop?.addEventListener("abort", () => reject(stop.reason ?? new DOMException("stopped", "AbortError")));
+        const stop = request.signal;
+        stop.addEventListener("abort", () => reject(stop.reason ?? new DOMException("stopped", "AbortError")));
       });
     }
-    if (url.endsWith("/embeddings")) {
-      const v = new Array(EMBEDDING_DIM).fill(0);
-      v[axisFor(String(body.input))] = 1;
-      return new Response(JSON.stringify({ data: [{ embedding: v }] }), {
-        headers: { "Content-Type": "application/json" },
-      });
-    }
-    return new Response(
-      JSON.stringify({ choices: [{ message: { content: JSON.stringify({ topics: ["stubbed"], type: "idea" }) } }] }),
-      { headers: { "Content-Type": "application/json" } }
-    );
-  }
-  return realFetch(input as RequestInfo, init);
-}) as typeof fetch;
+    return undefined;
+  },
+});
 
 // ── Boot the real server with the SQL store ──────────────────────────────────
-// A provider host this suite owns, so the stub matches on something it controls
-// rather than on whatever the shipped default happens to be. Matching the literal
-// "openrouter.ai" meant the stub stopped intercepting the moment the default base
-// URL moved to Ollama, and the test hit the real provider.
-const STUB_BASE = "https://stub.invalid/v1";
-process.env.OB1_LLM_BASE_URL = STUB_BASE;
-// Declared local to the egress gate (SMD-1903): the stub is on this box, and
-// the gate reads the flag, never the address — without it the default, deny,
-// refuses every call to it. test-egress.ts holds that case.
-process.env.OB1_LLM_LOCAL = "1";
-
-// OB1_STORE is UNSET on purpose (change 97, SMD-1797): the SQL store is the
-// default, and this suite — the whole server over MCP against real Postgres —
-// is what proves it. Setting it here would let the default drift back to
-// PostgREST with every test still green.
-delete process.env.OB1_STORE;
-process.env.DATABASE_URL = URL_;
-process.env.OPENROUTER_API_KEY = "stub";
-process.env.MCP_ACCESS_KEY = "e2e-key";
 // Beside the legacy write key, a capture-only key (SMD-1298) for [13]: the
 // scope a session-end hook holds. Both forms configured at once, as test-auth
 // [6] proves they may be.
@@ -137,40 +99,49 @@ const CAPTURE_KEY_2 = "hook-" + "d".repeat(59);
 // used before [14]'s registry lock (SMD-2072): each is a cold key there.
 const COLD_KEYS = Array.from({ length: 12 }, (_, i) => `cold-${String(i + 1).padStart(2, "0")}`);
 const KEYS_AT_BOOT = `session-hook:capture:${hashKey(CAPTURE_KEY)},hook-two:capture:${hashKey(CAPTURE_KEY_2)},op-key:write:${hashKey("op-raw")},bot-key:write:${hashKey("bot-raw")},${COLD_KEYS.map((k) => `${k}:write:${hashKey(k + "-raw")}`).join(",")}`;
-process.env.MCP_ACCESS_KEYS = KEYS_AT_BOOT;
-// No registry cache: [13] takes resolve_agent away and brings it back, and a
-// principal's agent id must follow at once.
-process.env.OB1_AGENT_CACHE_TTL_MS = "0";
-// The pool at its default, pinned: [14]'s cold keys outnumber it by design.
-process.env.OB1_PG_POOL = "10";
-// The query log (034, SMD-1295) is read once at first request and frozen, as in
-// production (set at boot, not toggled per request). On for the whole suite so
-// [N] can exercise the real write+join path; the OFF guarantee — that the guard
-// writes nothing when unset — is a pure unit test in test-server.ts.
-process.env.OB1_QUERY_LOG = "on";
-// A named tier so [10b] can prove the server stamps query_log.tier from OB1_TIER
-// (SMD-1806). Frozen at boot with the rest; every row this suite writes is
-// 'canary'. No other section asserts tier, so the value is free to set here.
-process.env.OB1_TIER = "canary";
-delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-// The MCP server over the REST core (SMD-2287).
-const worker = await mcpUnderTest();
+// The MCP server over the REST core (SMD-2287), the schema fresh.
+const { server, base: BASE, client: clientOf } = await bootBrain(assert, {
+  url: URL_, dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, provider: STUB_BASE,
+  env: {
+    // OB1_STORE is UNSET on purpose (change 97, SMD-1797): the SQL store is the
+    // default, and this suite — the whole server over MCP against real Postgres —
+    // is what proves it. Setting it here would let the default drift back to
+    // PostgREST with every test still green.
+    OB1_STORE: undefined,
+    // No metadata model of the suite's own: the server's default is sent, and the stub answers any.
+    OB1_METADATA_MODEL: undefined,
+    OPENROUTER_API_KEY: "stub",
+    MCP_ACCESS_KEY: "e2e-key",
+    MCP_ACCESS_KEYS: KEYS_AT_BOOT,
+    // No registry cache: [13] takes resolve_agent away and brings it back, and a
+    // principal's agent id must follow at once.
+    OB1_AGENT_CACHE_TTL_MS: "0",
+    // The pool at its default, pinned: [14]'s cold keys outnumber it by design.
+    OB1_PG_POOL: "10",
+    // The query log (034, SMD-1295) is read once at first request and frozen, as in
+    // production (set at boot, not toggled per request). On for the whole suite so
+    // [N] can exercise the real write+join path; the OFF guarantee — that the guard
+    // writes nothing when unset — is a pure unit test in test-server.ts.
+    OB1_QUERY_LOG: "on",
+    // A named tier so [10b] can prove the server stamps query_log.tier from OB1_TIER
+    // (SMD-1806). Frozen at boot with the rest; every row this suite writes is
+    // 'canary'. No other section asserts tier, so the value is free to set here.
+    OB1_TIER: "canary",
+  },
+});
 // Through the MCP server as a REST client, a write is the REST core's: its door (api.ts's API_DOOR), with the MCP
 // server named beside it as the request's carrier (`act`, stack.ts's forwarder key). The sections that read a door
 // read this one (SMD-2287 PR 3b).
 const DOOR = "open-brain-api";
 const CARRIER = SUITE_CARRIER;
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
 const H = {
   "Content-Type": "application/json",
   Accept: "application/json, text/event-stream",
   "x-brain-key": "e2e-key",
 };
 
-const client = mcpClient(BASE, "e2e-key");
+const client = clientOf("e2e-key");
 const call = (name: string, args: Record<string, unknown> = {}, key?: string, path?: string): Promise<string> => client.call(name, args, { key, path });
 // The whole result, for [3], [15] and [16]: structuredContent is the point (SMD-2283).
 const result = (name: string, args: Record<string, unknown> = {}) => client.result(name, args);
