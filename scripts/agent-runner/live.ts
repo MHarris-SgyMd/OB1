@@ -30,7 +30,9 @@
 
 import { brainReady, claimsDir, claimWork, deleteToken, releaseClaim, releaseOf, writeToken, type ClaimReply, type HeldBy } from "./claims.ts";
 import { comment, handBack, IN_PROGRESS, moveToInProgress } from "./board.ts";
-import type { Config, Fetch } from "./facts.ts";
+import { readNeighbours, type Config, type Fetch } from "./facts.ts";
+import { neighbourVerdict } from "./select.ts";
+import { briefNeighbours } from "./brief.ts";
 import type { ScanSecrets } from "./gate.ts";
 import type { Gql } from "../../db/linear-api.ts";
 import { existsSync } from "node:fs";
@@ -100,8 +102,8 @@ export type LiveInput = {
 
 /** How far the live run got, and what it left owed for step 0 to retry (docs, "A step that can't be done now"). */
 export type LiveResult = {
-  /** `brain`: stable wasn't ready, no claim made. `claim`: not claimed (held or refused), nothing moved. `closed`: the ticket was closed, claimed then released without running. `ran`: run() ran and the ticket was handed back (or, closed before its publish or handed over at it, left as it is). `published`: the run's draft PR is open and its claim held. `owed`: its publish stopped in a way a retry may mend, left owed for step 0 with its claim held (cut 3b-3c). */
-  stage: "brain" | "claim" | "closed" | "ran" | "published" | "owed";
+  /** `brain`: stable wasn't ready, no claim made. `claim`: not claimed (held or refused), nothing moved. `closed`: the ticket was closed, claimed then released without running. `neighbour`: the read after the claim held the ticket (SMD-5137 PR 3b: a live claim next door, or the ticket no longer known), claimed then released without running, nothing moved. `ran`: run() ran and the ticket was handed back (or, closed before its publish or handed over at it, left as it is). `published`: the run's draft PR is open and its claim held. `owed`: its publish stopped in a way a retry may mend, left owed for step 0 with its claim held (cut 3b-3c). */
+  stage: "brain" | "claim" | "closed" | "neighbour" | "ran" | "published" | "owed";
   claimId: string | null;
   outcome: Outcome | null;
   ran: boolean;
@@ -195,6 +197,17 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
   if (pk?.ok) lines.push(`Packages: installed in ${dirs(pk.installed)}, from the base's lockfiles.`);
   else if (pk) lines.push(`Packages: ${pk.failed !== null ? `the install stopped at \`${shownText(pk.failed, 80)}\` (it failed, or the prepare phase's time ran out)` : "the runner couldn't tell which directories to install, or refused one"}${pk.installed.length > 0 ? `, after ${dirs(pk.installed)}` : ""}; the run's record says why.`);
   if (r.gate) lines.push(r.gate.pass ? "Gate: passed, no check failed." : `Gate: failed — ${r.gate.failed.join(", ") || "see the record"}.`);
+  // `main` changed a workflow file and the commits couldn't be put on it (SMD-5306), in the runner's words: the commit
+  // by its short id, the checks by their names, never the note's git words.
+  const rb = r.rebase;
+  if (rb && rb.outcome !== "rebased") {
+    const why = rb.outcome === "conflict"
+      ? `the commit \`${shownText(String(rb.at ?? "").slice(0, 12), 12)}\` conflicts with it`
+      : rb.outcome === "gate-failed"
+        ? `the branch's commits, put on it, failed the gate (${Array.isArray(rb.failed) && rb.failed.length > 0 ? rb.failed.map((f) => shownText(String(f), 80)).join(", ") : "see the record"})`
+        : "the runner couldn't put the branch's commits on it (the run's record says why)";
+    lines.push(`Main: \`main\` changed a workflow file since the run's base, and ${why}, so the branch was left on its base.`);
+  }
   // A run ended over a bound before its review: the bound in the runner's own words, never the note's file names
   // (SMD-4635).
   if (r.bound) lines.push(`Bounds: the worker's branch was over the runner's bounds — ${Object.hasOwn(BOUND_WORDS, r.bound) ? BOUND_WORDS[r.bound] : "see the record"}.`);
@@ -264,6 +277,22 @@ function settleRelease(reply: ClaimReply, runnerDir: string, claimId: string, ow
 }
 
 /**
+ * A release made before running (a closed ticket, a claim next door), settled as settleRelease does, with a note where
+ * the brain had already ended the claim some other way (an operator, board-sync as the ticket closed: claims.ts
+ * releaseOf). The brain's release answers such a claim already_released, which settleRelease already counts released;
+ * the note is what this adds (review pass 3: pass 2 took it for a 409 the release never sends, CLAIM_RELEASED being
+ * renew's and the waiting stamp's alone, migration 115).
+ */
+function settleBeforeRun(reply: ClaimReply, reason: string, runnerDir: string, claimId: string, owed: string[], notes: string[]): "released" | "owed" {
+  if (releaseOf(reply, reason) === "ended") {
+    deleteToken(claimsDir(runnerDir), claimId);
+    notes.push(`claim ${claimId} had already been ended when the runner released it`);
+    return "released";
+  }
+  return settleRelease(reply, runnerDir, claimId, owed);
+}
+
+/**
  * One live run: the brain check, the claim, the move to In Progress, the local run, then, for a run asked to publish
  * that passed the gate, the publish, which ends the run once published or closed; else the hand-back — the release,
  * the ticket to Backlog (relabelled for a person unless the environment failed; a hand-over relabelled alone, its state
@@ -293,9 +322,26 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
 
   // A ticket the brain already records closed still minted a token (claims.ts): release it at once, never run (docs step 3).
   if (claim.ticketClosed) {
-    const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: `${ident} is ${claim.ticketClosed.statusType}; claimed and released without running` });
-    const released = settleRelease(rel, d.runnerDir, claimId, owed);
+    const closedReason = `${ident} is ${claim.ticketClosed.statusType}; claimed and released without running`;
+    const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: closedReason });
+    const released = settleBeforeRun(rel, closedReason, d.runnerDir, claimId, owed, notes);
     return { stage: "closed", claimId, outcome: null, ran: false, handedBack: false, commented: false, released, owed, notes, prUrl: null, detail: `ticket closed (${claim.ticketClosed.statusType})` };
+  }
+
+  // SMD-5137 PR 3b: the neighbours read again, now the claim holds the ticket. The selection read them before, and a
+  // claim next door may have landed since: another session's, or another key's on the candidate the tick tried first.
+  // One holding the ticket (a live claim next door, or the ticket no longer known) releases the claim before anything
+  // moves, and the tick goes on to its next candidate; the rest go into the worker's brief. A check that can't run holds
+  // nothing, as at the selection, and the run's notes and the brief say so.
+  const nearRead = (await readNeighbours(d.fetch, input.cfg, d.brainKey, [ident])).get(ident) ?? { notRun: "the neighbours were not read" };
+  const near = neighbourVerdict(nearRead);
+  // A check that couldn't run is the run's note, as at the selection (review pass 1: the brief alone said it).
+  notes.push(...near.notes);
+  if (near.reasons.length > 0) {
+    const nearReason = `${ident}'s neighbours, read again after the claim, hold it (a claim next door, or the ticket not known); claimed and released without running`;
+    const rel = await releaseClaim(d.fetch, ready.base, d.brainKey, { id: claimId, token, reason: nearReason });
+    const released = settleBeforeRun(rel, nearReason, d.runnerDir, claimId, owed, notes);
+    return { stage: "neighbour", claimId, outcome: null, ran: false, handedBack: false, commented: false, released, owed, notes, prUrl: null, detail: `the read after the claim: ${near.reasons.join("; ")}` };
   }
 
   // Step 4 — move to In Progress. Best-effort and people-facing: the claim, not the state, holds the work. A failure
@@ -309,7 +355,7 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   // Verify): hand back as a work failure and release.
   let result: RunResult;
   try {
-    result = await d.run({ ...input.runInput, claimId });
+    result = await d.run({ ...input.runInput, claimId, neighbours: briefNeighbours(nearRead) });
   } catch (e) {
     const why = maskTokens(String((e as Error)?.message ?? e)).slice(0, 200);
     const reason = `agent-runner errored before finishing: ${why}`;
@@ -357,14 +403,14 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
   // the runner's own error, said so, with nothing sent.
   const prep = pub && result.outcome === null && result.publishable !== null ? preparePublish(pub, input, result, toProgress.ok) : null;
   if (prep && !prep.ok) {
-    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, step: "error", reason: prep.reason };
+    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "error", reason: prep.reason };
     unpublished = { words: stopWords(stoppedRes), pushed: "no", over: false, released: false };
     note(result.dir, `publish: ${maskTokens(prep.reason).slice(0, 2000)}`);
   }
   // A body that can't be kept beside the record stops the publish as the runner's own error, nothing sent (review pass 1).
   const bodyKept = pub && prep?.ok ? keepBody(result.dir, prep.body) : false;
   if (pub && prep?.ok && !bodyKept) {
-    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, step: "error", reason: "the PR body couldn't be kept beside the run's record" };
+    stoppedRes = { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "error", reason: "the PR body couldn't be kept beside the run's record" };
     unpublished = { words: stopWords(stoppedRes), pushed: "no", over: false, released: false };
     note(result.dir, `publish: ${stoppedRes.reason}`);
   }
@@ -583,7 +629,7 @@ function settleEnd(dir: string, outcome: Outcome, owedSteps: OwedStep[], res: Pu
     r.outcome = outcome;
     r.endedAt = new Date().toISOString();
     r.owed.push(...owedSteps);
-    if (res !== null) r.stop = { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed, unsent: res.unsent };
+    if (res !== null) r.stop = { step: res.step, final: res.handToPerson, acted: res.acted, pushed: res.pushed, unsent: res.unsent, ...(res.workflow ? { workflow: true as const } : {}) };
   });
 }
 
@@ -615,7 +661,8 @@ function settle(dir: string, f: Parameters<typeof updateRecord>[1]): boolean {
 
 /**
  * What stopped a publish, in the runner's own words: where it stopped (`step`), whether a retry could have mended it,
- * and, at a final stop at the check or the renewal, whether it was someone's act (`acted`).
+ * at a final stop at the check or the renewal, whether it was someone's act (`acted`), and, at a final stop at the
+ * push, whether GitHub refused a workflow change `main` made since the run's base (`workflow`, SMD-5306).
  */
 export function stopWords(res: PublishResult, triesRanOut = false): string {
   const final = res.handToPerson;
@@ -630,6 +677,9 @@ export function stopWords(res: PublishResult, triesRanOut = false): string {
     case "renew":
       return final ? (res.acted ? "another claim holds the work, or the claim was ended, before publishing" : "the claim's renewal before publishing didn't confirm it: the brain refused it, or couldn't say who claimed the work meanwhile") : `the claim's renewal before publishing didn't land: ${later}`;
     case "push":
+      // GitHub reads a new branch against `main` as it is now, so a workflow `main` changed since the run's base reads
+      // as the branch's change, which the App may not make (SMD-5306). Nothing reached GitHub.
+      if (final && res.workflow) return "GitHub refused the push: `main` changed a workflow file since the run's base, which the runner's App may not write. A person can publish the branch with `main` merged in";
       if (final) return "the push was refused (by GitHub, or by the runner's own checks)";
       // Stopped before the push ran (no token, the bare repository's config unread): nothing can have reached GitHub.
       return res.unsent ? `the push couldn't start, so nothing reached GitHub: ${later}` : `the push didn't complete, and may have reached GitHub: ${later}`;
@@ -655,11 +705,12 @@ function preparePublish(pub: LivePublish, input: LiveInput, result: RunResult, m
   const t = input.runInput.ticket;
   try {
     const body = buildPrBody({
-      ticket: t.identifier, branch: r.branch, base: r.base, diffStat: p.diffStat,
+      ticket: t.identifier, branch: r.branch, base: p.base, runBase: p.base !== r.base ? r.base : null, diffStat: p.diffStat,
       gate: r.gate ?? { pass: true, failed: [], ciCheckFiles: [] }, sessions: r.sessions,
       workerReport: p.workerReport, resume: p.resume, resumeReport: p.resumeReport, addressed: p.addressed, openFindings: p.openFindings,
       installed: p.installed, checks: p.checks, checksOmitted: p.checksOmitted, suites: p.suites, reviewUnread: p.reviewUnread,
       hostPaths: [...hostPathList([[result.dir, "<run>"]], realOrNull), ...input.runInput.deps.hostPaths],
+      hostUser: input.runInput.deps.hostUser,
     }, pub.scanSecrets);
     const leftIn: LeftIn = movedToProgress ? IN_PROGRESS.name : "unknown";
     return { ok: true, body, input: { title: t.title, description: t.description, leftIn, piece: input.piece ?? null, leaseSeconds: input.leaseSeconds } };
@@ -700,6 +751,6 @@ export async function publishWith(pub: LivePublish, d: Pick<LiveDeps, "fetch" | 
       precheck: () => pub.precheck({ briefed, leftIn: a.input.leftIn, own }),
     }, deps);
   } catch (e) {
-    return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, step: "error", reason: `the publish threw: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}` };
+    return { published: false, pushed: false, prNumber: null, prUrl: null, leaseRenewed: false, stamped: false, commented: false, owed: [], handToPerson: true, closed: false, acted: false, unsent: false, workflow: false, step: "error", reason: `the publish threw: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}` };
   }
 }

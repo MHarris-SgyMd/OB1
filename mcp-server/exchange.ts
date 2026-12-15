@@ -51,6 +51,7 @@
 //   as the authorization server's health probe is, and nowhere else.
 
 import { createHash } from "node:crypto";
+import { isRecord } from "../server-portable/is-record.ts";
 
 /** The authorization server's token endpoint by its mesh name, rooted as oauth-edge.ts's AUTH_HEALTH_URL is. */
 export const AUTH_TOKEN_URL = "http://auth.ob1.internal.:3000/auth/token";
@@ -136,7 +137,7 @@ function claimsOf(token: string): Record<string, unknown> | null {
   if (parts.length !== 3) return null;
   try {
     const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as unknown;
-    return payload !== null && typeof payload === "object" && !Array.isArray(payload) ? (payload as Record<string, unknown>) : null;
+    return isRecord(payload) ? payload : null;
   } catch {
     return null;
   }

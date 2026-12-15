@@ -1,0 +1,7 @@
+# 580. [38y] moved from the sleep shard to claims — sleep's cell back from 547 s, the run's longest, to about 457 s (SMD-4538)
+
+**What changed.** `db/test-live.ts`'s `SHARDS` lists [38y] under `claims`, beside [38b], the other sleep-scheduler section, not under `sleep`; its comment records why. `db/README.md`'s line for the claims shard says so. No section is edited; [38y] runs once, as before, in the same scaffold, since each section empties and records what its cases need.
+
+**Why.** SMD-4495 (OB1 PR 861) added [38y] to the sleep shard. Its four `--follow` runs under captures and the rule's cells by dry run took 89.8 s on CI, by the sleep job's section headers on main's run for 529f836e. That took the sleep cell from 458 s (main ef13e926) to 547 s, the run's longest, ahead of sweep's 516 s. In `db/ci-parity.sh` on the maintainer's Mac the sleep lane ran 525 and 544 s, against its 600 s limit. On the same CI run claims took 378 s, extract 352 and the rest 351. Claims takes [38y] for its topic (the other scheduler section) and its lowest ci-parity time (362 s): about 468 s on CI with it, under sweep.
+
+**Measured after.** `db/ci-parity.sh` on the maintainer's Mac, all suites passed in 557 s: sleep 448 s (204 assertions, from 525–544 s with 209), claims 450 s (247, from 362 s with 242), sweep 511 s the longest lane again, the rest 368, long 379, extract 363. Brain Checks' cells to be read from the PR's run.
