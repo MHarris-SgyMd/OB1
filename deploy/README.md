@@ -2555,8 +2555,10 @@ label. By the rule the other series follow it is
 Prometheus, which is not yet read on a stack. It is this outage's age,
 counted from the pass that first had no answer, and read while a held
 stream names a grant. It reads 0 once a pass is answered whole, while no
-held stream names a grant, and from the end of the stop's drain. In the
-rest it is as the gauge above. It is not one stream's age: a stream opened
+held stream names a grant, and from the end of the stop's drain. A stream
+held for a caller with no digest counts here where its token names a
+grant, as it does not for the gauge above. In the rest the two are alike.
+It is not one stream's age: a stream opened
 under a grant late in an outage reads the whole of it, and one opened in
 the minute after the authorization server is well again reads it until the
 next pass is answered. A server that ends without a last export leaves its

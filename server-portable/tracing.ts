@@ -88,8 +88,8 @@ export function observeListenPass(read: () => number, provider: otel.MeterProvid
  * a grant. A gauge with no label, as the one above is. Keyed /health says since when, and the pass's line says when
  * it began, once; this says how long, at each export, which an alert rule can read. Made only by a server whose
  * pass has that question, which is one that trades OAuth tokens. By the unit's rule its series in the profile's
- * Prometheus is `ob1_mcp_listen_pass_grants_unanswered_seconds`, which SMD-5037's second pull request reads on a
- * stack.
+ * Prometheus is `ob1_mcp_listen_pass_grants_unanswered_seconds`. That name is not yet read on a stack: SMD-5037's
+ * second pull request is to read it.
  */
 export function observeListenGrants(read: () => number, provider: otel.MeterProvider = otel.metrics.getMeterProvider()): boolean {
   try {
