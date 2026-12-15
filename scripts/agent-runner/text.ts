@@ -94,8 +94,23 @@ export function scrubHost(text: string, paths: HostPath[]): string {
 /** The shortest user name scrubUser replaces: a shorter one (`me`) is an ordinary word, which replacing would garble, and names little. */
 export const USER_MIN = 3;
 
-/** The placeholders the runner writes for this host's paths and its user (SMD-4998, SMD-5199, SMD-5247): scrubUser passes over these whole, and only these. */
-export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>", "<install>", "<main-checkout>", "<repository>", "<checkout>", "<cache>", "<user>"] as const;
+/** The placeholders the runner writes for this host's paths, its user and its names (SMD-4998, SMD-5199, SMD-5247, SMD-5270): scrubUser and scrubHostName pass over these whole, and only these. */
+export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>", "<install>", "<main-checkout>", "<repository>", "<checkout>", "<cache>", "<user>", "<host>"] as const;
+
+/**
+ * What may stand before the user name or a host name: no letter or digit, or a backslash escape's letter (`\n`, `\t`),
+ * as JSON writes a line end or a tab inside a string, so a prompt at a line's start in a JSON-encoded transcript is
+ * found (SMD-5270 review pass 2); or any JSON `\uXXXX` escape, as an encoder writes a curly quote or a dash before a
+ * name (review pass 5); or a terminal escape ending in a letter or digit, so a coloured prompt in a report or a
+ * recorded session is found (review passes 3 to 5):
+ *   - its ESC raw, as JSON escapes it, or as text writes it (`\033`, `\e`, `\x1b`); or the 8-bit CSI, raw only;
+ *   - a CSI sequence as ECMA-48 shapes it: parameter bytes (`0`-`?`: a colour's `;` and `:`, bash's bracketed paste
+ *     `?2004`, `>4;2`), intermediate bytes (` `-`/`: zsh's cursor shape `ESC[2 q`), a final letter (`ESC[01;32m`,
+ *     `grep --color`'s `ESC[K`); each run bounded, as every repeat here is (the regex engine's backtracking limit reads
+ *     as no match: review pass 4);
+ *   - a character-set or line-size choice (`ESC(B`, as `tput sgr0` writes; `ESC#8`), or a one-letter escape (`ESC7`).
+ */
+const NAME_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf]|\\[uU][0-9A-Fa-f]{4}|(?:\x1b|\\(?:[uU]001[bB]|033|e|x1[bB]))(?:\[[0-?]{0,256}[ -\/]{0,16}[A-Za-z]|[()#][0-9A-Za-z]|[0-9A-Za-z])|\x9b[0-?]{0,256}[ -\/]{0,16}[A-Za-z])`;
 
 /**
  * Text bound for the PR body with the runner's own user name replaced by `<user>` (SMD-5247), as `ls -l`, `whoami`, a
@@ -106,7 +121,8 @@ export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>"
  *     2's choice), and the repository's owner in mixed case is left whole, though its lowercase spelling, as in an
  *     image name, shows as `<user>-` and the rest.
  *   - Wherever no letter or digit adjoins it, so `<user>-mbp.local` and `@<user>` are replaced too (in the body
- *     replacing too much costs nothing, and too little names the maintainer: SMD-5199's rule).
+ *     replacing too much costs nothing, and too little names the maintainer: SMD-5199's rule), and after a JSON
+ *     or terminal escape (NAME_BEFORE: `\n<user>`, SMD-5270 review passes 2 to 5).
  *   - The runner's own placeholders already in the text (PLACEHOLDERS, `<user>` among them) are passed over whole, so
  *     a name that is one of their words leaves them as they are, and a second pass changes nothing (review pass 1).
  *     Only those: the name in brackets of its own (`<name>`) is replaced (review pass 2).
@@ -118,8 +134,71 @@ export function scrubUser(text: string, user: string | null | undefined): string
   const kept = PLACEHOLDERS.join("|");
   // One pass over the placeholders and the name: a placeholder matched is put back as it was. A user name holds no
   // `<`, so a match that starts with one is a placeholder.
-  return text.replace(new RegExp(`${kept}|(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "g"), (m) => (m.startsWith("<") ? m : "<user>"));
+  return text.replace(new RegExp(`${kept}|${NAME_BEFORE}${name}(?![A-Za-z0-9])`, "g"), (m) => (m.startsWith("<") ? m : "<user>"));
 }
+
+/**
+ * This host's names as tools print them (SMD-5270), from what the system gives: `os.hostname()`, the computer name and
+ * the local host name (live-run.ts `hostNamesOf`). macOS builds them from its owner's full name (`<First>s-MacBook-Pro`,
+ * `<First>’s MacBook Pro`), so each names the maintainer. Each name as given, and a dotted one's first label too
+ * (`hostname` without its `.local`); none shorter than USER_MIN, which would be an ordinary word, nor `localhost` (with
+ * a domain after it or none), nor an address's digits, which name no one. Each once, whatever its case, the longest
+ * first.
+ */
+export function hostNameSpellings(given: readonly (string | null | undefined)[]): string[] {
+  const out: string[] = [];
+  for (const g of given) {
+    const name = g?.trim() ?? "";
+    for (const n of name.includes(".") ? [name, name.split(".")[0]!] : [name]) {
+      // A colon is in no host name, only an address (`fe80::1`), as an address's digits and dots are.
+      if (n.length < USER_MIN || /^localhost(?:\.|$)/i.test(n) || /^[0-9.]+$/.test(n) || n.includes(":")) continue;
+      if (!out.some((o) => o.toLowerCase() === n.toLowerCase())) out.push(n);
+    }
+  }
+  return out.sort((a, b) => b.length - a.length);
+}
+
+/** The longest run of white space matched between the computer name's words (hostNamePattern, review pass 4). */
+const WHITE_RUN = 256;
+
+/**
+ * The pattern of this host's names (hostNameSpellings), or null for none: the longest first, so a name and its first
+ * label are matched whole; each name's own characters as themselves, but an apostrophe as any of its spellings (the
+ * computer name's is the curly one, a tool or a person may write it straight, and a JSON encoder escapes the curly one,
+ * as some escape a path: SMD-5199), and a space as any run of white space, a line end or a no-break space among them
+ * (review pass 1), or of a JSON escape's line end or tab (`\n`, review pass 3). A run of spaces in the name is one, and
+ * the run it matches is at most WHITE_RUN long: an unbounded run of white space after the computer name's first word
+ * met the regex engine's backtracking limit, which reads as no match for the whole text, a name later in it included,
+ * so the gate passed (review pass 4). A URL's percent-encoding is not matched.
+ */
+const hostNamePattern = (names: readonly string[]): string | null => {
+  const kept = names.filter((n) => n.length >= USER_MIN).sort((a, b) => b.length - a.length);
+  if (kept.length === 0) return null;
+  return kept.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’‘]/g, String.raw`(?:['’‘]|\\[uU]201[89])`).replace(/ +/g, String.raw`(?:\s|\\[nrt]){1,${WHITE_RUN}}`)).join("|");
+};
+
+/**
+ * Text bound for the PR body with this host's names (hostNameSpellings) replaced by `<host>` (SMD-5270), as `uname -a`,
+ * `hostname`, a shell prompt or a tool's error prints them, after the host's paths have gone. Used where scrubUser is,
+ * and before it (scrubNames), so a host name holding the user name shows as `<host>`, not `<user>-mbp`. Matched in any
+ * case, as names are, wherever no letter or digit adjoins them (NAME_BEFORE); the runner's placeholders are passed over
+ * whole, as scrubUser passes them, so a second pass changes nothing. No names, or none of USER_MIN, replace nothing.
+ */
+export function scrubHostName(text: string, names: readonly string[] | null | undefined): string {
+  const alt = hostNamePattern(names ?? []);
+  if (alt === null) return text;
+  const kept = PLACEHOLDERS.join("|");
+  return text.replace(new RegExp(`${kept}|${NAME_BEFORE}(?:${alt})(?![A-Za-z0-9])`, "gi"), (m) => (m.startsWith("<") ? m : "<host>"));
+}
+
+/** Whether a text holds one of this host's names, as scrubHostName would replace it: the gate's test (SMD-5270). */
+export function hostNameIn(text: string, names: readonly string[] | null | undefined): boolean {
+  const alt = hostNamePattern(names ?? []);
+  return alt !== null && new RegExp(`${NAME_BEFORE}(?:${alt})(?![A-Za-z0-9])`, "i").test(text);
+}
+
+/** Outside text with this host's names, then the runner's user name, replaced (scrubHostName, scrubUser): the paths must have gone first. */
+export const scrubNames = (text: string, user: string | null | undefined, hosts: readonly string[] | null | undefined): string => scrubUser(scrubHostName(text, hosts), user);
 
 /**
  * The placeholders of the host's paths a text holds, each once, never the path itself: what the gate records of a path

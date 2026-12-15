@@ -407,6 +407,14 @@ jobs:
       # over a temp state directory and a stand-in GitHub. No key, no network.
       - name: The agent runner's report of its runs
         run: bun scripts/agent-runner/report-check.ts --self-check
+      # SMD-4091 PR 2: a run's report kept beside its record (reading.ts, and
+      # report.ts keepReading) — the usage read from the sessions' kept
+      # output, the file as written and read back, when it is rewritten, and
+      # what the record keeps of a read of GitHub once a PR has merged or
+      # closed — over a temp state directory and a stand-in GitHub. No key,
+      # no network.
+      - name: The agent runner's kept report of a run
+        run: bun scripts/agent-runner/reading-check.ts --self-check
       # SMD-5325 PR 1: the rework rule (rework.ts) on fixtures — which
       # published ticket labelled agent-rework a round would take, why each
       # other is skipped (the label's proof, the board, the published run and
@@ -1224,8 +1232,9 @@ jobs:
       # keep their engine code free of exits, handlers, argv and console calls,
       # and refuse through run() in the CLI's words before connecting. The
       # libraries they call are held to the same census over their whole files:
-      # subject-sweep.ts, claim-loop.ts, and migrate.ts's plugin phase and
-      # --grant's helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747).
+      # subject-sweep.ts, claim-loop.ts, migrate.ts's plugin phase and
+      # --grant's helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747), and
+      # extract-entities.ts's status half (extract-status.ts, SMD-4313).
       - name: Engines (importable db/ scripts, no database)
         working-directory: db
         run: bun test-engines.ts

@@ -387,7 +387,7 @@ guards against the accident (`plugins/README.md`).
 `bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and sixty-nine (169) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and seventy (170) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -428,7 +428,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -552,8 +552,9 @@ twin chain). A second facet kind, `link` — `{relation, system, target, origin}
 relation one of `references | child_of | parent_of | blocks | blocked_by |
 relates_to | duplicate_of` (`parent_of` since 169, SMD-5218: the parent's side
 of `child_of`, as `blocked_by` is of `blocks`, so a parent's row names a child
-the brain holds no row for), the target named by identity, never by id — is
-written as a SET
+the brain holds no row for; board-sync writes it from Linear's sub-issues, up to
+25 an issue, and its census re-reads a parent whose sub-issues changed), the
+target named by identity, never by id — is written as a SET
 by `record_source_links(thought, system, links)`: a link the source no longer
 states is closed (`valid_until`, history), one already active is kept, a new
 one added; a partial unique index holds one active row per (thought, system,
@@ -9117,9 +9118,15 @@ re-embedded). A record that carries the source's clock (the contract's
 row's stored value is not newer, and at an equal value only when the row was
 not written — by anyone — after the record's view was taken (the dump's
 `fetchedAt`);
-otherwise it is `stale`, nothing is written, structure included, and the run
-says how many — the board sync had moved those tickets past the dump (SMD-1958,
-"Two writers of one identity" below).
+otherwise, when it had something to write, it is `stale`, nothing is written,
+structure included, and the run says how many — the board sync had moved those
+tickets past the dump (SMD-1958, "Two writers of one identity" below). A record
+with nothing to write is `unchanged` and records its structure, so a re-run
+brings a link or mention a mapping has learned since. Its links go as the
+source's whole set, closing what it leaves out, except a relation it does not
+speak for: a Linear dump built before the issues' children were fetched keeps
+the row's `parent_of` links (`keepLinks`, SMD-5218) and, when it had nothing to
+write, the canonical the row holds.
 
 **The ingestion contract (SMD-1867).** The `linear` and `markdown` sources go
 through an **adapter** — `ingest-linear.ts`, `ingest-markdown.ts`, each a pure
@@ -9641,7 +9648,7 @@ to lose; a pass killed halfway is finished by the next.
 
 **What a write is.** New: `captureThought` with the vector, the extracted tags and
 the facets Linear knows over them (`source: linear`, `issue`, `project`, `status`,
-`status_type`, `priority`, `labels`, `parent`, `url`, `linear_updated_at`).
+`status_type`, `priority`, `labels`, `parent`, `children`, `url`, `linear_updated_at`).
 Changed text: `updateThought` with a fresh vector, fresh tags, and every facet over
 them, one statement. Same text, facets behind (the adoption case): a metadata patch and no
 model call — on the dogfood brain 224 of 268 hand captures rendered byte-identical
@@ -9653,10 +9660,11 @@ facets and the structure are the Linear adapter's (`ingest-linear.ts`, SMD-1867)
 Linear's autolink markup (`<issue …>SMD-x</issue>`) is stripped to the identifier
 in the text, and once the head row is settled — captured, adopted, patched or
 edited — the pass records beside it, with no model call, the issue as fetched as
-its canonical (`thought_sources`), its cross-references, parent and relations
-(`blocks`, `blocked_by`, `relates_to`, `duplicate_of`, from both sides of each
-relation) as `link` facets, a set that follows the board — a relation removed in
-Linear is closed, not deleted — and its project and labels as mentions under
+its canonical (`thought_sources`), its cross-references, parent, sub-issues
+(`parent_of`, up to 25, SMD-5218) and relations (`blocks`, `blocked_by`,
+`relates_to`, `duplicate_of`, from both sides of each relation) as `link`
+facets, a set that follows the board — a relation removed in Linear is closed,
+not deleted — and its project and labels as mentions under
 `source:linear`, which 016's extractor leaves standing (migration 053; SMD-1865's
 second item). So "the issues blocking X" and "everything under epic Y" are
 answered from the edges, not the prose. "Same
@@ -9690,9 +9698,10 @@ row already holds (a paste the header grammar did not recognise) adopts that row
 with a patch of the facets that differ. One issue the API refuses in a batch fails
 that identifier alone, under *errors*; a batch Linear refuses whole (a rate limit)
 ends the fetch and the batches behind it are reported not attempted, for the next
-pass. The census carries each issue's project, state and label names beside its
-`updatedAt`, so a rename — which never bumps `updatedAt` — makes the ticket stale
-on the next pass. When the text moves, the tags are extracted
+pass. The census carries each issue's project, state and label names and its
+sub-issues beside its `updatedAt`, so a rename — which never bumps `updatedAt` —
+or a sub-issue added or moved away makes the ticket stale on the next pass.
+When the text moves, the tags are extracted
 again with the vector (a fallback tag set, or a provider outage's marker alone —
 SMD-2888 — would otherwise stand on current text forever), every facet goes over them (a `status` or an
 `issue` the model read out of the description must not win), and a stale
