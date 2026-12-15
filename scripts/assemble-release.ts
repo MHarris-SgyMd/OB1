@@ -154,7 +154,7 @@ export function insertChangelogSection(clText: string, sectionText: string, core
  *   - each fragment's record is exactly one of the change files written, the title's `# N. ` heading aside (a `#`
  *     mark on the fragment's title line is dropped, as the cut drops it), and each file is one fragment's;
  *   - the new version's CHANGELOG section holds one bullet per fragment, its `## Changelog` text under its type's
- *     heading, and nothing else but type headings, with no line of white space alone and no two blank lines together (SMD-5341);
+ *     heading, and nothing else but type headings, one blank line before each heading and no other (SMD-5341);
  *   - the text before `## [Unreleased]` is as it was, and appears exactly as often as the file before the cut
  *     held it plus the copies the new entries carry;
  *   - the rest of CHANGELOG.md, read by changelogRestProblems: everything but the new section and the links is as it
@@ -192,18 +192,20 @@ export function outputProblems(
     const types = new Set(Object.values(TYPE_HEADING));
     const bullets = new Map<string, number>();
     let heading = "";
-    let blank = false;
-    for (const line of section[1].split("\n")) {
+    // The cut writes the heading line, then for each type one empty line, `### <type>` and its bullets; the last ""
+    // is the end of the last bullet's line. Any other blank line, or none before a `###`, is no part of it.
+    const lines = section[1].split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
       if (!line.trim()) {
-        // The cut writes one empty line between parts; a line of white space or a second blank line is no part of it.
         if (line) problems.push(`CHANGELOG.md: the [${core}] section holds a line of white space alone`);
-        else if (blank) problems.push(`CHANGELOG.md: the [${core}] section holds two blank lines together`);
-        blank = !line;
+        else if (i < lines.length - 1 && lines[i + 1] === "") problems.push(`CHANGELOG.md: the [${core}] section holds two blank lines together`);
+        else if (i < lines.length - 1 && !lines[i + 1].startsWith("### ")) problems.push(`CHANGELOG.md: the [${core}] section holds a blank line before ${clip(lines[i + 1])}, where it writes one only before a ### heading`);
         continue;
       }
-      blank = false;
       const h = /^### (.*)$/.exec(line);
       if (h) {
+        if (lines[i - 1] !== "") problems.push(`CHANGELOG.md: the [${core}] section's ### ${clip(fold(h[1]))} has no blank line before it`);
         heading = fold(h[1]);
         if (!types.has(heading)) problems.push(`CHANGELOG.md: the [${core}] section holds a heading that is no change type: ${clip(heading)}`);
       } else if (line.startsWith("- ")) {
@@ -250,11 +252,14 @@ export function outputProblems(
  * writes; an empty list is a match:
  *   - the body after the cut, its first `## [<core>] - ` section taken out, is the body before it with every line
  *     under `## [Unreleased]` replaced by one blank line — as each of the 14 cuts from 1.0.0 to 2.3.0 left it. The
- *     section runs to the next `## [` heading, a line beginning `[Unreleased]:`, or the links: where outputProblems'
- *     own read of it stops, so a line past that is read here as body;
+ *     section runs to the next `## [` heading, a line beginning `[Unreleased]:` (where outputProblems' own read of it
+ *     stops, so a line past that is read here as body), or the links;
+ *   - a blank line parts that section from an older one after it;
  *   - that section sits under `## [Unreleased]` and one blank line;
  *   - the links are the old ones, the `[Unreleased]` line comparing from `v<core>` to HEAD on the base it had, and
  *     the `[<core>]` line, the URL the plan computed, right after it;
+ *   - that URL compares from where the `[Unreleased]` link before the cut did, to `v<core>`, so a plan that read the
+ *     wrong last release is seen too;
  *   - the newlines that end the file are as they were.
  */
 export function changelogRestProblems(core: string, compareUrl: string, before: string, after: string): string[] {
@@ -292,16 +297,20 @@ export function changelogRestProblems(core: string, compareUrl: string, before: 
   let e = is.body.findIndex((l, k) => k > s && (heading(l.t) || l.t.startsWith("[Unreleased]:")));
   if (e < 0) e = is.body.length;
   const gotBody = s < 0 ? is.body : [...is.body.slice(0, s), ...is.body.slice(e)];
+  if (s >= 0 && e < is.body.length && heading(is.body[e].t) && is.body[e - 1].t !== "") problems.push(`CHANGELOG.md: the [${core}] section runs into line ${is.body[e].n}, ${clip(is.body[e].t)}, with no blank line before it`);
   if (s >= 0 && !(s >= 2 && is.body[s - 1].t === "" && is.body[s - 2].t === "## [Unreleased]")) problems.push(`CHANGELOG.md: the [${core}] section, at line ${is.body[s].n}, is not under ## [Unreleased] and one blank line`);
   differ(`outside the [${core}] section and the link block, the file`, wantBody, gotBody);
 
   const r = was.links.findIndex((l) => l.t.startsWith("[Unreleased]:"));
-  const base = r < 0 ? null : /^\[Unreleased\]:[ \t]*(\S+?)\/compare\/\S+$/.exec(was.links[r].t);
-  if (!base) problems.push("CHANGELOG.md: the links before the cut end in no [Unreleased] line comparing two refs, so the links are not compared");
+  const base = r < 0 ? null : /^\[Unreleased\]:[ \t]*(\S+?)\/compare\/(\S+?)\.\.\.\S+$/.exec(was.links[r].t);
+  if (r < 0) problems.push("CHANGELOG.md: the links before the cut hold no [Unreleased] line, so the links are not compared");
+  else if (!base) problems.push(`CHANGELOG.md: the [Unreleased] link before the cut, ${clip(was.links[r].t)}, is not \`[Unreleased]: <url>/compare/<from>...<to>\`, so the links are not compared`);
   else {
     const wantLinks = was.links.map((l) => l.t);
     wantLinks.splice(r, 1, `[Unreleased]: ${base[1]}/compare/v${core}...HEAD`, `[${core}]: ${compareUrl}`);
     differ("the link block", wantLinks, is.links);
+    const from = `${base[1]}/compare/${base[2]}...v${core}`;
+    if (compareUrl !== from) problems.push(`CHANGELOG.md: the plan's [${core}] link, ${clip(compareUrl)}, does not compare from where the [Unreleased] link before the cut did: ${clip(from)}`);
   }
   if (is.tail !== was.tail) problems.push(`CHANGELOG.md: ends in ${is.tail} newline(s) after its links, where it ended in ${was.tail}`);
   return problems;
@@ -699,10 +708,17 @@ function selfCheck() {
   // outputProblems' read of the new section stops at a line beginning `[Unreleased]:`; what follows it is body here.
   ok(restWrong(outAfter.replace("- A second thing (SMD-2).\n", "- A second thing (SMD-2).\n[Unreleased]: stale\nA line no fragment wrote.\n- a bullet no fragment wrote\n"), "outside the [1.1.0] section", "[Unreleased]: stale"), "a stray [Unreleased] line in the new section, and the lines after it, are refused (SMD-5341)");
   ok(restWrong(outAfter.replace("### Fixed\n", "### Fixed\n \n"), "a line of white space alone") && restWrong(outAfter.replace("### Fixed\n", "\n### Fixed\n"), "two blank lines together"), "a line of white space, or a second blank line, in the new section is refused (SMD-5341)");
+  ok(restWrong(outAfter.replace("\n### Fixed\n", "### Fixed\n"), "### \"Fixed\" has no blank line before it") && restWrong(outAfter.replace("2026-02-02\n\n", "2026-02-02\n"), "### \"Added\" has no blank line before it")
+     && restWrong(outAfter.replace("### Fixed\n- A", "### Fixed\n\n- A"), "a blank line before \"- A"), "a blank line missing before a ### heading, or one before a bullet, in the new section is refused (SMD-5341)");
+  ok(restWrong(outAfter.replace("(SMD-1).\n\n## [1.0.0]", "(SMD-1).\n## [1.0.0]"), "runs into line", "## [1.0.0] - 2026-01-01"), "the new section running into an older one with no blank line is refused (SMD-5341)");
+  const behind = insertChangelogSection(outBefore, outSection, "1.1.0", "https://x/compare/v0.9.0...v1.1.0");
+  ok(says(outputProblems(outFrags, outFiles, "1.1.0", outBefore, behind, "https://x/compare/v0.9.0...v1.1.0"), "the plan's [1.1.0] link", "https://x/compare/v1.0.0...v1.1.0"), "a plan's compare URL from the wrong release is refused, though the cut wrote what it computed (SMD-5341)");
+  const spaced = outBefore.replace("v1.0.0...HEAD\n", "v1.0.0...HEAD \n");
+  ok(says(outputProblems(outFrags, outFiles, "1.1.0", spaced, insertChangelogSection(spaced, outSection, "1.1.0", "https://x/compare/v1.0.0...v1.1.0"), "https://x/compare/v1.0.0...v1.1.0"), "the [Unreleased] link before the cut", "is not"), "an [Unreleased] link the cut cannot read is refused, the message naming it (SMD-5341)");
   // Link blocks the cut can read: a blank line among the links, and no space after a link's colon, as check 17a takes.
   const oddBefore = outBefore.replace("...HEAD\n[1.0.0]: https", "...HEAD\n\n[1.0.0]:https");
   ok(oddBefore !== outBefore && outputProblems(outFrags, outFiles, "1.1.0", oddBefore, insertChangelogSection(oddBefore, outSection, "1.1.0", "https://x/compare/v1.0.0...v1.1.0"), "https://x/compare/v1.0.0...v1.1.0").length === 0, "a link block with a blank line among its links, and a link with no space after its colon, is read as links (SMD-5341)");
-  ok(says(outputProblems(outFrags, outFiles, "1.1.0", outBefore.replace(/\[Unreleased\]: .*\n/, ""), outAfter, "https://x/compare/v1.0.0...v1.1.0"), "no [Unreleased] line comparing two refs"), "a file before the cut with no [Unreleased] link is refused, not read as a match (SMD-5341)");
+  ok(says(outputProblems(outFrags, outFiles, "1.1.0", outBefore.replace(/\[Unreleased\]: .*\n/, ""), outAfter, "https://x/compare/v1.0.0...v1.1.0"), "hold no [Unreleased] line"), "a file before the cut with no [Unreleased] link is refused, not read as a match (SMD-5341)");
   // SMD-5342: the advice on the version stamp. v2.3.0's stamp, 168, is frozen; the dry run after it said to add 168.
   const frozenStamp = versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", true) ?? "";
   ok(frozenStamp.includes("168, writes schema_version '2.3.0', and a release froze it — add db/migrations/169_schema_version.sql upserting '2.4.0'") && frozenStamp.includes("move db/README.md's migration count, its map and its sentence naming what each stamp writes") && frozenStamp.includes("the stamp's number in db/version.mjs's \"(NNN today)\" to 169"), "a frozen highest stamp: the advice adds the next migration, never the frozen one, and moves README's count, map and stamp sentence (SMD-5342)");
