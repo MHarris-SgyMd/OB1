@@ -36,7 +36,7 @@ const ticket = (id: string, more: Partial<Ticket> = {}): Ticket => ({
 });
 
 /** Its published run: PR 100 from agent/smd-1-x, its claim's token kept, no rounds yet. */
-const run = (more: Partial<PublishedRun> = {}): PublishedRun => ({ run: "r1", pr: 100, branch: "agent/smd-1-x", claimId: "c-run", tokenKept: true, rounds: 0, lastPushAt: null, ciFailed: false, relabelOwed: false, ...more });
+const run = (more: Partial<PublishedRun> = {}): PublishedRun => ({ run: "r1", pr: 100, branch: "agent/smd-1-x", pushedHead: "a".repeat(40), claimId: "c-run", tokenKept: true, rounds: 0, lastPushAt: null, ciFailed: false, relabelOwed: false, ...more });
 
 /** A piece of feedback by the maintainer at 11:00, after the PR opened (10:00) and before the label (12:00). */
 const item = (more: Partial<FeedbackItem> = {}): FeedbackItem => ({ kind: "comment", author: LOGIN, at: "2026-12-14T11:00:00Z", editedAt: null, body: "please fix the bound", reviewState: null, ...more });
@@ -232,6 +232,19 @@ export async function selfCheck(): Promise<number> {
     ok(has(reasons(ticket("SMD-1"), nextDoor("agent-runner", false)), "its neighbour SMD-2"), "the runner's claim next door with no published run there (a run under way) holds it");
     ok(has(reasons(ticket("SMD-1"), nextDoor("claude-code", true)), "its neighbour SMD-2"), "another holder's claim next door holds it");
     ok(has(reasons(ticket("SMD-1"), nextDoor("agent-runner", true), { ...RULES, runnerHolder: null }), "its neighbour SMD-2"), "with the runner's key name unknown, every claim next door holds it");
+  });
+
+  await section("review pass 4", () => {
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item()], { headSha: "d".repeat(40) }) })), "not the commit the runner last pushed"), "a PR whose head someone else pushed is held, not built over");
+    const pushedOver = facts({ feedback: pr([item()], { headSha: "d".repeat(40) }), more: { branches: [{ name: "agent/smd-1-x", sha: "d".repeat(40) }] } });
+    ok(has(reasons(ticket("SMD-1"), pushedOver), "not the commit the runner last pushed"), "even when the branch on GitHub is at that head");
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ kind: "review", reviewState: "DISMISSED" })]) })), "no feedback from the maintainer"), "a review the maintainer dismissed is no feedback");
+    const voided = selectRework([ticket("SMD-1")], facts({ feedback: pr([item(), item({ editedAt: "2026-12-14T12:30:00Z" })]) }), RULES)[0];
+    ok(!voided.take && voided.feedback === null, "a held verdict shows no feedback counts: no round would be handed it");
+    const second = selectRework([ticket("SMD-1", { priority: 3 }), ticket("SMD-2", { priority: 2 })], (() => { const f = facts({ more: { claims: (id) => ({ claims: [{ id: "c-run", issue: id, piece: null, holder: "agent-runner", label: null, state: "live", expiresAt: "x" }], truncated: false }), branches: [], openPrs: [] } }); return { ...f, published: (id: string) => [run({ pr: id === "SMD-1" ? 100 : 200, branch: `agent/${id.toLowerCase()}-x` })], feedback: (n: number) => pr([item()], { number: n, head: n === 100 ? "agent/smd-1-x" : "agent/smd-2-x" }) }; })(), RULES);
+    ok(second[1].feedback?.comments === 1, "one held by the ticket taken first alone still shows what it would be handed");
+    const emoji = String.fromCodePoint(0x1f600);
+    ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ body: emoji.repeat(FEEDBACK_BOUNDS.itemChars) })]) })).length === 0, "the length bounds count characters: an emoji is one, not two UTF-16 units");
   });
 
   await section("the order", () => {

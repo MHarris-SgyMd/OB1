@@ -52,13 +52,13 @@ function lastAddOf(t: Ticket, labelId: string): number | null {
 }
 
 /**
- * The runner's own published run of a ticket, as its record says (record.ts RunRecord): the run, its PR and branch, its
- * claim, whether the claim's token is still kept beside the runner's secrets, the rounds it has had (SMD-5327 writes
+ * The runner's own published run of a ticket, as its record says (record.ts RunRecord): the run, its PR and branch, the
+ * commit the runner last pushed to it (the publish's, or the last round's), its claim, whether the claim's token is still kept beside the runner's secrets, the rounds it has had (SMD-5327 writes
  * them; none before), when the runner last pushed the branch (null when no round has: the PR's opening stands in), and
  * whether step 0 found CI failing on the head the runner pushed (`ci.failed`), which relabels the ticket for a person,
  * and whether a relabel for a person is still owed in the record (an owed `label` step, step 0 retrying it).
  */
-export type PublishedRun = { run: string; pr: number; branch: string; claimId: string; tokenKept: boolean; rounds: number; lastPushAt: string | null; ciFailed: boolean; relabelOwed: boolean };
+export type PublishedRun = { run: string; pr: number; branch: string; pushedHead: string; claimId: string; tokenKept: boolean; rounds: number; lastPushAt: string | null; ciFailed: boolean; relabelOwed: boolean };
 
 /** One piece of feedback on a PR: a PR comment, a review's body, or a review's comment on a line. */
 export type FeedbackItem = {
@@ -187,7 +187,8 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   // Not submitted yet (a pending review, or a line comment drafted in one: its `at` is its review's submission) is no
   // feedback yet, and is left out before any time is read (review pass 1).
   // The App's own never counts, even under a login configured as the maintainer's by mistake (review pass 3).
-  const mine = pr.items.filter((i) => same(i.author, login) && !bot(i.author) && i.reviewState !== "PENDING" && i.at !== null);
+  // A review the maintainer dismissed is withdrawn, and no round's (review pass 4).
+  const mine = pr.items.filter((i) => same(i.author, login) && !bot(i.author) && i.reviewState !== "PENDING" && i.reviewState !== "DISMISSED" && i.at !== null);
   if (mine.some((i) => !Number.isFinite(time(i.at as string)) || (i.editedAt !== null && !Number.isFinite(time(i.editedAt))))) return { items: [], reasons: [...reasons, "the maintainer's feedback holds a time the read can't place"] };
   const inWindow = mine.filter((i) => time(i.at as string) > since && time(i.at as string) <= labelAt);
   // An edit voids the label only where the label vouched: the window's feedback (review pass 1). A comment written
@@ -198,9 +199,11 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   const items = inWindow.filter((i) => i.body.trim() !== "");
   if (!items.length) reasons.push("no feedback from the maintainer between the runner's last push and agent-rework's last add");
   if (items.length > FEEDBACK_BOUNDS.items) reasons.push(`${items.length} pieces of feedback, past the ${FEEDBACK_BOUNDS.items} a round takes`);
-  const long = items.filter((i) => i.body.length > FEEDBACK_BOUNDS.itemChars).length;
+  // Counted in characters (code points), as the reasons say, not UTF-16 units (review pass 4).
+  const chars = (b: string): number => [...b].length;
+  const long = items.filter((i) => chars(i.body) > FEEDBACK_BOUNDS.itemChars).length;
   if (long) reasons.push(`${long} piece(s) of feedback past ${FEEDBACK_BOUNDS.itemChars} characters`);
-  const total = items.reduce((n, i) => n + i.body.length, 0);
+  const total = items.reduce((n, i) => n + chars(i.body), 0);
   if (total > FEEDBACK_BOUNDS.totalChars) reasons.push(`its feedback runs to ${total} characters, past the ${FEEDBACK_BOUNDS.totalChars} a round takes`);
   return { items, reasons };
 }
@@ -235,6 +238,9 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   if (!pr.open) reasons.push(`its PR ${run.pr} is not open`);
   if (!rules.botLogins.some((b) => same(b, pr.author))) reasons.push(`its PR ${run.pr} was opened by ${pr.author}, not the runner's App`);
   if (pr.head !== run.branch) reasons.push(`its PR ${run.pr} is from ${pr.head}, not the run's branch ${run.branch}`);
+  // Someone else's push to the branch makes its head no longer the runner's: a round would build over their commits,
+  // and the branch at that head would pass as the run's own below (review pass 4).
+  if (pr.headSha !== run.pushedHead) reasons.push(`its PR ${run.pr}'s head is not the commit the runner last pushed (${run.pushedHead.slice(0, 9)}): someone pushed to its branch since`);
   // The run's own branch and a worktree on it count as the run's only while they are at the PR's head: a copy at
   // another commit may hold a person's unpushed work (review pass 2).
   const ownAt = (name: string | null, sha: string | null): boolean => name === run.branch && sha === pr.headSha;
@@ -263,8 +269,10 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   reasons.push(...fb.reasons);
   // A live claim the runner holds for another of its published PRs, next door, holds nothing: rounds run one at a time,
   // so that PR isn't changing meanwhile (the maintainer's call, review pass 3). The answer names no claim's id, so such a
-  // claim is the runner key's, live, on a neighbour whose published run the records keep with its token. A fresh run's
-  // neighbour check (select.ts) is unchanged.
+  // claim is the runner key's, live, on a neighbour whose published run the records keep with its token. No other run
+  // of the runner's can hold a claim there meanwhile: live-run.ts `heldAfterStepZero` refuses a run on a ticket whose
+  // earlier record still keeps its claim's token (review pass 4 named it). A fresh run's neighbour check (select.ts) is
+  // unchanged.
   const runnersOwn = (key: string, c: NeighbourClaim): boolean => {
     if (rules.runnerHolder === null || c.holder !== rules.runnerHolder || c.state !== "live" || c.piece !== null) return false;
     const there = facts.published(key);
@@ -297,6 +305,8 @@ export function selectRework(tickets: Ticket[], facts: ReworkFacts, rules: Rewor
     const take = reasons.length === 0;
     if (take) taken = t.identifier;
     const count = (k: FeedbackItem["kind"]): number => r.items.filter((i) => i.kind === k).length;
-    return { identifier: t.identifier, title: t.title, take, reasons, notes: r.notes, pr: r.pr, feedback: r.items.length ? { comments: count("comment"), reviews: count("review"), lines: count("line") } : null };
+    // Counted only where a round would be handed it: taken, or held by the ticket taken first alone (review pass 4).
+    const handed = r.reasons.length === 0 && r.items.length > 0;
+    return { identifier: t.identifier, title: t.title, take, reasons, notes: r.notes, pr: r.pr, feedback: handed ? { comments: count("comment"), reviews: count("review"), lines: count("line") } : null };
   });
 }
