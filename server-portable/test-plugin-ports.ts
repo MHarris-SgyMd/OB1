@@ -3644,8 +3644,13 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   await am("review_memory", { memory_id: rejectedOne.memory_id, action: "reject" });
   const disputedOne = await writeAs("am_reset disputed.", { default_status: "user_confirmed", requires_review: false });
   await am("review_memory", { memory_id: disputedOne.memory_id, action: "dispute" });
+  const restrictedOne = await writeAs("am_reset restricted.", { default_status: "user_confirmed", requires_review: false });
+  await am("review_memory", { memory_id: restrictedOne.memory_id, action: "restrict_scope", visibility: "personal" }, { as: KEYS.writer2 });
+  const staleOne = await writeAs("am_reset stale.", { default_status: "user_confirmed", requires_review: false });
+  await am("review_memory", { memory_id: staleOne.memory_id, action: "mark_stale" }, { as: KEYS.writer2 });
   const [heldE, importedE, evidencedE, rejectedE, disputedE] = [await agentEdits(heldPending.memory_id, "am_reset held, rewritten."), await agentEdits(importedOne.memory_id, "am_reset imported, rewritten."),
     await agentEdits(evidenced.memory_id, "am_reset evidence, rewritten."), await agentEdits(rejectedOne.memory_id, "am_reset rejected, rewritten."), await agentEdits(disputedOne.memory_id, "am_reset disputed, rewritten.")];
+  const [restrictedE, staleE] = [await agentEdits(restrictedOne.memory_id, "am_reset restricted, rewritten."), await agentEdits(staleOne.memory_id, "am_reset stale, rewritten.")];
   const fields = (m: Body | undefined) => m && [m.review_status, m.lifecycle_status, m.provenance?.status, m.provenance?.created_by, m.use_policy?.can_use_as_instruction, m.use_policy?.requires_user_confirmation, m.freshness?.last_confirmed_at];
   const want = {
     held: ["pending", "active", "generated", "agent", false, true, null],
@@ -3653,13 +3658,25 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
     evidenced: ["pending", "active", "generated", "agent", false, true, null],
     rejected: ["rejected", "rejected", "generated", "agent", false, true, null],
     disputed: ["pending", "disputed", "disputed", "agent", false, true, null],
+    restricted: ["restricted", "active", "generated", "agent", false, true, null],
+    stale: ["stale", "stale", "generated", "agent", false, true, null],
   };
-  const resetGot = { held: fields(heldE), imported: fields(importedE), evidenced: fields(evidencedE), rejected: fields(rejectedE), disputed: fields(disputedE) };
+  const resetGot = { held: fields(heldE), imported: fields(importedE), evidenced: fields(evidencedE), rejected: fields(rejectedE), disputed: fields(disputedE), restricted: fields(restrictedE), stale: fields(staleE) };
   assert(importedOne.provenance && (importedOne as Body).provenance.created_by === "import" && JSON.stringify(resetGot) === JSON.stringify(want),
     `a runtime's edit of a memory on a person's word, by each way it stands so and each verdict since: the word dropped, a verdict that held the text back standing (${JSON.stringify(resetGot)})`);
   const queued = ids(await am("review_queue", { workspace_id: "ws-reset" }, { as: KEYS.reader }));
-  assert(queued.includes(byContent.memory_id) && queued.includes(importedOne.memory_id) && !queued.includes(rejectedOne.memory_id),
-    `a memory whose person's word an edit dropped is back in the review queue (a rejected one is not) (${JSON.stringify(queued.length)})`);
+  // evidence_only and restricted left the queue before the edit (no confirmation asked), so their being back is the reset's.
+  assert(queued.includes(byContent.memory_id) && queued.includes(importedOne.memory_id) && queued.includes(evidenced.memory_id) && queued.includes(restrictedOne.memory_id),
+    `memories whose person's word an edit dropped are back in the review queue, one marked evidence_only and one restricted before among them (${JSON.stringify(queued.length)})`);
+  // The claim a write-back kept is about its text: an edit that replaces the text drops it; a summary-only edit keeps it.
+  const claimFor = async (text: string) => mems(await am("writeback", { ...base, workspace_id: "ws-reset", provenance: { default_status: "user_confirmed", requires_review: false },
+    memory_payload: { decisions: [text] } }, { as: KEYS.writer2 }))[0]!.memory_id;
+  const [claimReplaced, claimSummary] = [await claimFor("am_reset claim, replaced."), await claimFor("am_reset claim, summary only.")];
+  await am("review_memory", { memory_id: claimReplaced, action: "edit", content: "am_reset claim, the agent's own words." }, { as: KEYS.writer2 });
+  await am("review_memory", { memory_id: claimSummary, action: "edit", summary: "Summary only." }, { as: KEYS.writer2 });
+  const [replacedClaim, summaryClaim] = [(await am("get_memory", { memory_id: claimReplaced }, { as: KEYS.reader })).body.claimed, (await am("get_memory", { memory_id: claimSummary }, { as: KEYS.reader })).body.claimed];
+  assert(replacedClaim === null && JSON.stringify(summaryClaim) === JSON.stringify({ status: "user_confirmed", requires_review: false }),
+    `an edit that replaces a claimed memory's text drops the claim; a summary-only edit keeps it (${JSON.stringify([replacedClaim, summaryClaim])})`);
   const edited = await review(w[0]!.memory_id, { action: "edit", content: "am_ledger keeps the ledger in Postgres, replayed hourly.", summary: "Postgres, hourly" });
   const em = edited.body.memory as Mem | undefined;
   assert(edited.status === 200 && em?.content === "am_ledger keeps the ledger in Postgres, replayed hourly." && em.summary === "Postgres, hourly" && UUID.test(em.thought_id ?? "") && em.thought_id !== w[0]?.thought_id

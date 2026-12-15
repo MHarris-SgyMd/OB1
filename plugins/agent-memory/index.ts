@@ -690,7 +690,7 @@ export default definePlugin({
     }),
     get_memory: operation({
       title: "One agent memory",
-      description: "A memory with where it came from (source_refs), the models that made it, the memories a review merged or superseded it with or into, and the person's word its write-back claimed though its key was no approver (claimed: the status, user_confirmed or imported, and requires_review as sent; kept after a confirm; null for none), for its reviewer to weigh. Refused: an id no memory has (NO_SUCH_MEMORY).",
+      description: "A memory with where it came from (source_refs), the models that made it, the memories a review merged or superseded it with or into, and the person's word its write-back claimed though its key was no approver (claimed: the status, user_confirmed or imported, and requires_review as sent; kept after a confirm, dropped by an edit that replaces the text it was about; null for none), for its reviewer to weigh. Refused: an id no memory has (NO_SUCH_MEMORY).",
       scope: "read",
       annotations: CLOSED,
       method: "GET",
@@ -804,6 +804,8 @@ export default definePlugin({
               last_confirmed_at = CASE WHEN ${reset} THEN NULL ELSE CASE ${a} WHEN 'confirm' THEN now() ELSE last_confirmed_at END END,
               created_by = CASE WHEN ${reset} AND created_by IN ('user', ${`import`}::text) THEN 'agent' ELSE created_by END,
               visibility = CASE ${a} WHEN 'restrict_scope' THEN ${r.visibility ?? "personal"} ELSE visibility END,
+              -- The claim a write-back made is about its text: an edit that replaces the text drops it (the review row keeps it in before).
+              metadata = CASE WHEN ${newContent}::text IS NOT NULL AND ${newContent}::text IS DISTINCT FROM content THEN metadata - 'claimed' ELSE metadata END,
               content = coalesce(${newContent}::text, content),
               thought_id = coalesce(${thoughtId}::uuid, thought_id),
               summary = CASE WHEN ${newSummary}::text IS NOT NULL THEN ${newSummary}::text
