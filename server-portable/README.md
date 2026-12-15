@@ -1195,18 +1195,19 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
   edited out of its thought, or that an edit ran on into a letter or digit ("5" to "52"), is on no read. One an edit
   continued past a punctuation mark ("$5" to "$5.50") is still said, and still shown, with `editedSince` true
   (SMD-4638); so is one run on from an end of its own that is an emphasis mark, an opening bracket or a closing
-  parenthesis, where the database's helper asks nothing ("the cost (est.)" in "(est.)imated"; SMD-4529). A pending,
+  parenthesis, where the database's helper asks nothing ("the cost (est.)" in "(est.)imated"). A pending,
   stale or rejected part never is.
   - **Standing is read from the words at each read**, a fetch's or a page's. A statement that left the text and is
     in it again is shown settled again, by the judgement made before it left. Nothing retires an accepted part when
     its text moves: migration 151's open question, for the surface that decides a part. Nor is a part read against
     another: one whose showing words a later accept settled in their own thought still shows, every flag clean, a
     second case of that question.
-  - **What is looked for is the run the pass stored.** A run stored with a mark at its edge that stands against a
-    letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside such an end
-    (PR 3a-1's review pass 2). Two runs the pass can take were found by no read, though their thought never moved
-    (SMD-4623), and a third kind beside a vowel sign or a circled letter: a thought unmoved since the part was judged
-    is not judged again now, so each is found there. SMD-4529 replaces the search that stores them.
+  - **What is looked for is the run the pass stored.** A run stored before SMD-4529 with a mark at its edge that
+    stands against a letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside
+    such an end (PR 3a-1's review pass 2). Since SMD-4529 the pass takes in only markup its fold dropped, and stores
+    `max is 3`. Two runs the pass can take were found by no read, though their thought never moved (SMD-4623), and a
+    third kind beside a vowel sign or a circled letter: a thought unmoved since the part was judged is not judged
+    again now, so each is found there.
   - **The thought and its parts are two reads.** An edit of the thought between them shows in that one reply.
 - **Over MCP the title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. A
   part is one pair's judgement: a statement that several thoughts each show settled counts once for each. The text
@@ -1498,11 +1499,13 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
 
 ## The entity graph, read (SMD-2993)
 
-Two **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
+Four **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
 `thought_entities`, `ob1_entity_edges`, with 162's mention role): what the entity
-extraction recorded, and what callers of `record_thought_mentions` stated. Nothing either
-returns is a table's shape, so a graph store can answer them later (SMD-2758). Both need
-migration 162: on a brain before it they fault, the error naming the role column.
+extraction recorded, and what callers of `record_thought_mentions` stated. Nothing they
+return is a table's shape, so a graph store can answer them later (SMD-2758). All need
+migration 162: on a brain before it they fault, the error naming the role column. The
+listing and the counts (PR 2) read migration 170's two indexes; without them they answer
+the same, slower.
 
 - **`thought_entities(id, after?, limit?)`** (REST `GET /v1/thoughts/{id}/entities`)
   reads the entities one thought mentions, the most confident mention first: each
@@ -1517,13 +1520,11 @@ migration 162: on a brain before it they fault, the error naming the role column
   as `after` with the same id. A superseded thought's entities are read, the reply naming
   the thought superseding it (`supersededBy`). No thought is `NOT_FOUND` (404).
 - **`entity(id, role?, extraction_key?, after?, limit?, neighbours?)`** (REST `GET
-  /v1/entities/{id}`) reads one entity by its id: an Entity ID `thought_entities` lists,
-  or a neighbour's. To reach an entity by its name meanwhile, find a thought that names it
-  (`search_thoughts_keyword`) and read that thought's entities. Finding an entity by a
-  name is the entity listing's (SMD-2993 PR 2,
-  `GET /v1/entities`): the maintainer moved it there on 2026-12-14, so a name under two
-  types is listed, one entity per type, rather than guessed. Until that PR, ids come from
-  `thought_entities` and the neighbours. No entity by that id is `ENTITY_NOT_FOUND` (404).
+  /v1/entities/{id}`) reads one entity by its id: an Entity ID `list_entities` or
+  `thought_entities` lists, or a neighbour's. Finding an entity by a name is the
+  listing's (`list_entities` with `name`): the maintainer moved it there on 2026-12-14, so
+  a name under two types is listed, one entity per type, rather than guessed. No entity by
+  that id is `ENTITY_NOT_FOUND` (404).
   The reply carries:
   - **the entity**: id, type, name (the first form written) and when the brain first and
     last recorded a mention of it (a backfill's day, not the old thoughts' own), beside the `role` and `extractionKey` asked for (null for none). Not its
@@ -1550,6 +1551,58 @@ migration 162: on a brain before it they fault, the error naming the role column
     `neighbours` most supported (20 by default, 0 for none), and `neighboursTotal` (null
     when none were asked for). Support
     is the count of 016's edge rows until SMD-2248's `edge_w` exists.
+- **`list_entities(name?, type?, role?, extraction_key?, min_mentions?, order?, after?,
+  limit?)`** (REST `GET /v1/entities`, SMD-2993 PR 2) lists entities, each with its id,
+  type, name, first and last sighting, and `mentions`: how many thoughts mention it under
+  `role` and `extraction_key` (the `total` the entity read gives under the same filters).
+  - **By name**, every entity the name stands for as the writer resolves it (a name a
+    person merged into an entity finds that entity), one a type, in type order, with no
+    cursor: a name under two types lists both. `min_mentions` still applies (in either
+    order), and `nameMatched` says how many the name stood for before it, so "none by that
+    name" and "none at the minimum" read apart. A merged-in name finds its entity even
+    where only a since-forgotten thought gave it, so a read key can confirm such a guessed
+    name (SMD-5255).
+  - **Otherwise** the entities of `type` (all six when omitted) with at least
+    `min_mentions` mentions (1 by default; 0 lists the unmentioned too, but only one an
+    edge, a merge record or a priority statement, open or closed, holds: an entity nothing
+    holds, a deleted thought's residue (016's delete prunes nothing), is never listed nor
+    found by name, as forget_thought's rule (139) calls it bare; SMD-5348 prunes it at the
+    delete), in `order`: `recent`, the most recently seen first (last_seen_at, ties by
+    id), or `mentions`, the most mentioned first (ties by id; there a minimum of 0 reads
+    as 1, and the reply's `minMentions` says so). `limit` is 1–100 (20 by default); a
+    `cursor` pages on, passed back as `after` with the same selection, and one made under
+    another, or given with a name, is refused `REFUSED_CURSOR` (`filters`).
+  - **The most recently seen are walked** by migration 170's `(entity_type, last_seen_at
+    DESC, id DESC)` index, each type's run merged, a window at a time (`ENTITY_LIST` in
+    `store-sql.ts`: four pages or 100 entities first, each window four times the last up
+    to 20,000, five a call). An entity is kept once its mentions under the filters reach
+    the minimum, counted no further; the page's own are counted whole. A page still short
+    after five windows comes back with a cursor and `partial: true` (sparse filters, or a
+    high minimum, over many entities): pass it on for the rest. A walk lists each entity
+    once while its last sighting holds; one mentioned again meanwhile moves to the front,
+    behind the walk's place, and a walk from the start lists it. A writer stamps the time
+    its transaction began, so one that began before a page and commits after it can move an
+    entity back past the walk's place, and the walk lists it again (SMD-5338). A place in
+    the walk is one row comparison, `(last_seen_at, id) <`, which the index reads as its
+    condition, so a page deep in a group sharing one sighting starts at its place rather
+    than reading the group before it.
+  - **Under a source's key** (`source:…`) the key's mentions are counted first, by
+    migration 170's partial index on `(extraction_key, mention_role, entity_id)` over
+    `source:` keys: the statement names the index's predicate beside the key, so the plan
+    a prepared statement reuses for any key still reads it. The most mentioned are counted
+    first too, under any filters: every mention under them is read, and an entity whose
+    count moves during a walk may be listed twice or missed.
+- **`entity_counts(type?, role?, extraction_key?)`** (REST `GET /v1/entity-counts`, a
+  path of its own so no entity id is taken for it) counts, for each type (all six, or
+  `type` alone), its entities (every one, mentioned or not), those with a mention under
+  the role and pass (`mentioned`), and the mentions (`mentions`); the mentions by role
+  (`roles`: author, recipient, cc, participant, and null for a plain mention, those
+  present); and the whole (`total`), all three read in one statement, so one snapshot.
+  Under `source:api:gmail` it is a source's authors, recipients and copies (SMD-2140's
+  audit). A source's counts can fall short of what it stated where another structured
+  pass's row (another `source:` key) stood first (`heldElsewhere`, given only to the
+  writer: no read shows the shortfall), and a person stated in two roles of one thought
+  counts once. `entities` counts every row of the type whatever the filters.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
   confidences, counts, times and pass keys; an entity's name and a thought's title are
   the text's alone, quoted, as other reads keep outside text out of the value. REST
@@ -1558,6 +1611,18 @@ migration 162: on a brain before it they fault, the error naming the role column
   grants (`migrate.ts --grant <role> --groups extraction`); the compose stack's role holds
   it. Without it both reads fault, the error naming the table. On a brain at 162 or
   later, preflight's `thought mentions` row names the group's missing grants.
+- **The listing's cost** (PR 2, `changes/smd-2993-pr-2.md`), at a million thoughts
+  (4.95 million entities, 15.7 million mentions) with migration 170's indexes: a page of
+  the most recently seen, 1 ms; at a minimum of 50, 26 ms; under a source's key, 0.05 to
+  0.17 s most recently seen, and most mentioned 7 ms with a role or tens of milliseconds
+  without; the most mentioned under no key, 1.1 to 1.4 s. A walk under sparse filters
+  costs 0.1 to 2 s a call (a role under no key 0.2 to 0.5 s, an extraction's key with a
+  role it never carries up to 2 s) and can take many calls to its end; its short page
+  says so and names the reads that answer in one call. At a minimum of 0, a walk past
+  many entities nothing holds asks each what holds it: 0.15 to 0.6 s a call past 100,000
+  of them, all the newest (SMD-5348 prunes them). The counts: 0.2 to 0.6 s under a
+  source's key, 4 to 17 s under none or an extraction's. At stable's size every read is
+  tens of milliseconds at most. No read has a time bound yet (SMD-5256).
 - **Cost** at stable's size and at a million thoughts is in `changes/smd-2993-pr-1.md`.
   Every read is a few milliseconds at stable's size, and at most a few tens of
   milliseconds at a million thoughts, but two, for an entity on a large share of the
@@ -1796,7 +1861,10 @@ and MCP alike:
   name is listed once), or two through
   a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates
   or blocks links at each of the two hops. It answers `neighbours`, the nearest
-  first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first),
+  first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first,
+  each with its place, `worktree`, `branch` and `session`, as `list_claims` gives
+  them, since SMD-5193 PR 3; the agenda's and plan_context's notes leave the
+  place out),
   `waitingRead` and `waitingUnread` as `list_claims` says them, and `known`, whether
   the brain holds the ticket's own Linear row (053's source identity; SMD-5137 PR 2):
   false, the brain holds no row of its own for it (for example, not taken in, no
@@ -1884,7 +1952,9 @@ database's 24) and `weights`, the agenda's own, each a query parameter over REST
 {inWork, parked}, riseHours, weights, now}`, and each item:
 
 - `rank`, and the claim: `id`, `issue`, `piece`, `holder`, `holderKind`, `label`,
-  `claimedAt`, `expiresAt`.
+  `claimedAt`, `expiresAt`, and its place, `worktree`, `branch` and `session`, as
+  `list_claims` gives them (SMD-5193 PR 3; 159 builds none, so the store reads it
+  beside the call by the rows' claim ids).
 - `waiting`, as `list_claims` gives it. Its `source` says whether a stamp or the
   lease says the claim waits; a state read from the lease is never shown as a
   stamp.

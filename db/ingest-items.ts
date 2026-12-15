@@ -18,7 +18,8 @@
  * left for reembed.ts — is the pipeline's, unchanged.
  *
  * What a line is: a JSON object with exactly the keys `Ingested` names for an
- * item — `identity {system, key}`, `scope`, `canonical {form, mediaType}`,
+ * item, less `derived` and `keepLinks` (an adapter's own word for a partial
+ * view, SMD-5218) — `identity {system, key}`, `scope`, `canonical {form, mediaType}`,
  * `text`, `links`, `mentions`, `facets`, and optionally `createdAt`,
  * `watermark {key, value, asOf?}` and `priority {scale, value, due?}` (`null`
  * for any of them is absent — what a Python emitter writes for None). A
@@ -60,7 +61,7 @@ import { commandLine } from "./cli.ts";
 import { ENTITY_TYPES } from "../server-portable/entities.ts";
 import { dueInstant, isPriorityScale, PRIORITY_SCALES } from "../server-portable/priority-scale.ts";
 
-/** The keys a line may carry — `Ingested`'s, less `derived`. */
+/** The keys a line may carry — `Ingested`'s, less `derived` and `keepLinks` (a line states its whole set of links). */
 export const ITEM_KEYS = ["identity", "scope", "canonical", "text", "links", "mentions", "facets", "createdAt", "watermark", "priority"] as const;
 /** The keys a line must carry. */
 export const REQUIRED_KEYS = ["identity", "scope", "canonical", "text", "links", "mentions", "facets"] as const;
