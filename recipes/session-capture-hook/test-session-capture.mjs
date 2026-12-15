@@ -7247,7 +7247,7 @@ try {
   ]);
   const prKeys = [...names.prs.keys()].sort();
   assert(["SMD-12", "SMD-20", "SMD-21", "SMD-70", "SMD-30", "SMD-40"].every((k) => names.tickets.has(k)) && !names.tickets.has("SMD-50")
-    && names.tickets.get("SMD-30").said === false && names.tickets.get("SMD-12").said === true && names.tickets.get("SMD-20").said === true && names.tickets.get("SMD-21").said === true && names.teams.has("SMD") && names.teams.size === 1,
+    && names.tickets.get("SMD-30").said === false && names.tickets.get("SMD-12").said === true && names.tickets.get("SMD-20").said === true && names.tickets.get("SMD-21").said === true,
     `tickets are read from every source but a subagent's, a branch's and an ask's in either case; only a tool result's are marked unsaid (${[...names.tickets.keys()].join(",")})`);
   // The commit message's `#1113` is a bare #N in a tool's input: no PR there (review pass 2); its `PR 1110` is one.
   assert(JSON.stringify(prKeys) === JSON.stringify(["#101", "#102", "#1110", "#1120", "o/other#7", "o/r#106", "o2/r2#43", "o3/r3#44", "other/repo#42"]),
@@ -7346,6 +7346,9 @@ try {
     `a ticket whose lapsed claims were not read is listed apart, and a token whose ticket was not read is not called released (review pass 2) (${unprobed.split("\n").slice(1).join(" | ")})`);
   const hashes = namesOf([JSON.stringify(assistant([{ type: "text", text: "see #1200" }, { type: "tool_use", id: "t5", name: "Bash", input: { command: "printf '#333333'; echo #1201" } }]))]);
   assert([...hashes.prs.keys()].join() === "#1200", `a bare #N is a PR in words alone, not in a tool's input, where it is as often a colour (review pass 2) (${[...hashes.prs.keys()].join()})`);
+  // Review pass 6: flags between a gh verb and its number, a repository flag among them; PR#N with no space.
+  const flagged = namesOf([JSON.stringify(assistant([{ type: "text", text: "see PR#1313" }, { type: "tool_use", id: "t7", name: "Bash", input: { command: "gh pr view --json state,mergedAt 1310 && gh pr checks --watch 1311; gh pr view -R o5/r5 --json state 1312" } }]))]);
+  assert([...flagged.prs.keys()].sort().join() === "#1310,#1311,#1313,o5/r5#1312", `a gh command's number is read past flags between it and the verb, a repository flag among them; PR#N is a PR (review pass 6) (${[...flagged.prs.keys()].join()})`);
   // Review pass 3: what the harness hands back as a user entry is output — a `! cmd`'s stdout, a local command's, a
   // task notification — not the user's words; the command the user typed is theirs, but no prose.
   const harness = namesOf([
@@ -7399,7 +7402,7 @@ try {
   // ── The reads: gh, and the brain ──
   const GH = join(R15, "bin");
   mkdirSync(GH, { recursive: true });
-  writeFileSync(join(GH, "gh"), `#!/bin/sh\necho "$@" >> "${join(R15, "gh-calls")}"\ncase "$3" in\n  101) echo '{"number":101,"state":"MERGED","isDraft":false,"mergedAt":"2026-12-15T12:00:00Z","closedAt":"2026-12-15T12:00:00Z","headRefName":"me/smd-90-x","url":"https://github.com/o/r/pull/101"}' ;;\n  102) echo '{"number":102,"state":"OPEN","isDraft":false,"mergedAt":null,"closedAt":null,"headRefName":"me/smd-91-y","url":"https://github.com/o/r/pull/102"}' ;;\n  109) sleep 5 ;;\n  *) echo "no pull requests found" >&2; exit 1 ;;\nesac\n`);
+  writeFileSync(join(GH, "gh"), `#!/bin/sh\necho "$@" >> "${join(R15, "gh-calls")}"\ncase "$3" in\n  101) echo '{"number":101,"state":"MERGED","isDraft":false,"mergedAt":"2026-12-15T12:00:00Z","closedAt":"2026-12-15T12:00:00Z","headRefName":"me/smd-90-x","url":"https://github.com/o/r/pull/101"}' ;;\n  102) echo '{"number":102,"state":"OPEN","isDraft":false,"mergedAt":null,"closedAt":null,"headRefName":"me/smd-91-y","url":"https://github.com/o/r/pull/102"}' ;;\n  109) sleep 5 ;;\n  113) printf '%s' '{"number":113,"state":"OPEN","isDraft":false,"headRefName":"caf'; printf '\\303'; sleep 0.3; printf '\\251'; printf '%s' '","url":"https://github.com/o/r/pull/113"}' ;;\n  *) echo "no pull requests found" >&2; exit 1 ;;\nesac\n`);
   chmodSync(join(GH, "gh"), 0o755);
   const g1 = await ghPr({ n: 101, repo: null }, R15, 3000, join(GH, "gh"));
   const g2 = await ghPr({ n: 7, repo: "o/other" }, R15, 3000, join(GH, "gh"));
@@ -7415,8 +7418,8 @@ try {
 
   const listed = [];
   // `restorePaging`: "two" answers the live list in two pages, the second held past any deadline; "nocursor" says more
-  // follow and gives no cursor.
-  let restoreAway = false, restoreSlow = 0, restorePaging = "";
+  // follow and gives no cursor. `restoreTicketMore`: a ticket's own list says more follow.
+  let restoreAway = false, restoreSlow = 0, restorePaging = "", restoreTicketMore = false;
   const restoreBrain = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
     const body = await req.json();
     if (restoreAway) return new Response("down", { status: 503 });
@@ -7427,9 +7430,10 @@ try {
     listed.push(args);
     // As the server answers: live claims alone without include_ended; with it, a ticket's claims in every state,
     // released history included, which the restore drops.
-    const all = [...claims, live(9112, "SMD-96", { worktree: "old-wt" }, { state: "released" })];
+    // Review pass 6: a lapsed claim on another piece of a ticket this worktree holds live; a claim recorded for a session.
+    const all = [...claims, live(9112, "SMD-96", { worktree: "old-wt" }, { state: "released" }), live(9113, "SMD-20", { worktree: "far-wt" }, { state: "lapsed", piece: "PR 1" }), live(9114, "SMD-31", {}, { session: "sess-pv", label: "no place" })];
     const answer = (value) => Response.json(envelope({ result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value } }));
-    if (args.include_ended) return answer({ claims: all.filter((c) => !args.ticket || c.issue === args.ticket), truncated: false, cursor: null });
+    if (args.include_ended) return answer({ claims: all.filter((c) => !args.ticket || c.issue === args.ticket), truncated: restoreTicketMore, cursor: restoreTicketMore ? "more" : null });
     const liveOnes = all.filter((c) => c.state === "live");
     if (restorePaging === "two" && !args.after) return answer({ claims: liveOnes.slice(0, 1), truncated: true, cursor: "page-2" });
     if (restorePaging === "two") { await sleep(8000); return answer({ claims: liveOnes.slice(1), truncated: false, cursor: null }); }
@@ -7441,7 +7445,7 @@ try {
     const RCFG = join(R15, "config.json");
     writeFileSync(RCFG, JSON.stringify({ url: `http://127.0.0.1:${restoreBrain.port}/mcp`, connector: "open-brain", key: "cap-key", claim_key: "claim-key" }), { mode: 0o600 });
     const T3 = join(R15, "t3.jsonl");
-    writeFileSync(T3, jl([BOUNDARY, userText("This session is being continued. The options: SMD-12, SMD-30, SMD-95, SMD-96, or PR 101.", { isCompactSummary: true }), assistant([{ type: "tool_use", id: "t1", name: "Bash", input: { command: "gh pr view 102" } }])]));
+    writeFileSync(T3, jl([BOUNDARY, userText("This session is being continued. The options: SMD-12, SMD-30, SMD-95, SMD-96, SMD-20, SMD-31, or PR 101.", { isCompactSummary: true }), assistant([{ type: "tool_use", id: "t1", name: "Bash", input: { command: "gh pr view 102" } }])]));
     const hookIn = { session_id: "sess-r", transcript_path: T3, cwd: RWT, hook_event_name: "SessionStart", source: "compact" };
     const env = { OB1_SESSION_CAPTURE_CONFIG: RCFG, PATH: `${GH}:${process.env.PATH}` };
     const r1 = await runHook(hookIn, env, ["--restore"]);
@@ -7451,6 +7455,20 @@ try {
     assert(r1.ms < 4000, `the restore returns well inside the printed hook's timeout (${r1.ms} ms)`);
     assert(/^- SMD-95: claim 00009107 .*lapsed 2026-12-14 08:00 UTC, never released$/m.test(r1.out) && /^No live or lapsed claim on: .*SMD-96/m.test(r1.out) && !/^- SMD-96:/m.test(r1.out),
       `the brain's lapsed claims are read and listed as work that may be paused; a released one is history, its ticket unclaimed (review pass 1) (${r1.out.split("\n").filter((l) => /SMD-9[56]/.test(l)).join(" | ")})`);
+    // Review pass 6: a live claim of this worktree's on one piece hides no lapsed claim of another's on another piece.
+    assert(/^- SMD-20 piece "PR 1": claim 00009113 .*worktree "far-wt".*lapsed 2026-12-16 10:00 UTC, never released$/m.test(r1.out) && /^- SMD-20: claim 00009103, its token is in this worktree/m.test(r1.out),
+      `a ticket this worktree holds live is still read for its other pieces' lapsed claims (review pass 6) (${r1.out.split("\n").filter((l) => /SMD-20/.test(l)).join(" | ")})`);
+    const pvSession = await spawnScript(["--preview-restore", T3, "--cwd", RWT, "--session", "sess-pv"], { env });
+    const pvToken = await spawnScript(["--preview-restore", T3, "--cwd", RWT, "--session", `wc_${"a".repeat(64)}`], { env });
+    assert(pvSession.code === 0 && /^Live claims recorded for this session, with no token in this worktree:\n- SMD-31: /m.test(pvSession.out) && pvToken.code === 2 && !pvToken.err.includes("a".repeat(64)) && /- SMD-31: .*no worktree recorded/.test(r1.out),
+      `--preview-restore --session reads a claim recorded for that session as the hook would; a token given there is refused unshown (review pass 6) (${pvSession.code}, ${pvToken.code})`);
+    restoreTicketMore = true;
+    const moreText = await restore(hookIn, [{ name: "brain", root: STATE, cfg: { url: `http://127.0.0.1:${restoreBrain.port}/mcp`, key: "cap-key", claimKey: "claim-key", connector: "open-brain" } }], { gh: join(GH, "gh") });
+    restoreTicketMore = false;
+    assert(/^No live claim, its lapsed claims not read, on: .*SMD-96/m.test(moreText ?? "") && !/^- SMD-95:/m.test(moreText ?? ""),
+      `a ticket whose own claims run past one page reads as not read, never as unclaimed (review pass 6) (${(moreText ?? "").split("\n").filter((l) => /^No live/.test(l)).join(" | ")})`);
+    const g7 = await ghPr({ n: 113, repo: null }, R15, 3000, join(GH, "gh"));
+    assert(g7?.pr?.headRefName === "café", `gh's answer is decoded whole when a character is split across two chunks (review pass 6) (${JSON.stringify(g7?.pr?.headRefName)})`);
     restoreAway = true;
     // No gh at all: a PATH of an empty directory (a GitHub runner keeps gh in /usr/bin).
     mkdirSync(join(R15, "empty"), { recursive: true });
@@ -7478,6 +7496,9 @@ try {
     restorePaging = "";
     assert(pagedMs < 3000 && /- SMD-12: claim 00009101/.test(paged ?? "") && /was cut short/.test(paged ?? "") && noCursor.complete === false && noCursor.claims.length > 0,
       `a later page the deadline cuts keeps the first page's claims, said cut short; more said to follow with no cursor is no complete list (review pass 2) (${pagedMs} ms, ${noCursor.complete})`);
+    // Review pass 6: SMD-30's live claim sits on the page the deadline cut; the ticket's own read finds it.
+    assert(/^- SMD-30: claim 00009102/m.test(paged ?? "") && !/^No live or lapsed claim on: .*SMD-30/m.test(paged ?? ""),
+      `a named ticket held live on an unread page is marked held, never unclaimed: its own read's live claims count (review pass 6) (${(paged ?? "").split("\n").filter((l) => /SMD-30/.test(l)).join(" | ")})`);
     const nullIn = await runHook("null", env, ["--restore"], true);
     assert(nullIn.code === 0 && nullIn.out === "", `stdin that is JSON but no object prints nothing and exits 0 (review pass 2) (${nullIn.code}: ${nullIn.err.slice(0, 100)})`);
     // A bare number a url also names is looked up once.

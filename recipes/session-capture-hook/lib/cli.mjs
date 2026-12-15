@@ -268,12 +268,16 @@ export async function main(argv) {
     // What the restore hook would print after a compaction of this transcript (SMD-5217), read now from the current
     // directory's worktree (or --cwd's): the reads it makes are the hook's own, and nothing is written but the log.
     const path = flag(args, "--preview-restore");
-    if (!path) { console.error("session-capture: --preview-restore <transcript.jsonl> [--cwd <dir>]"); return 2; }
+    if (!path) { console.error("session-capture: --preview-restore <transcript.jsonl> [--cwd <dir>] [--session <id>]"); return 2; }
+    // --session: the session id the hook is handed, so a claim recorded for that session reads as the hook reads it
+    // (review pass 6); refused unechoed when it is no id, as the renewal's is.
+    const sessions = flagAll(args, "--session");
+    if (sessions.length > 1 || sessions.some((v) => !sessionIdOk(v))) { console.error("session-capture: --session takes one session id (letters, digits, and . _ : -, at most 100, starting with a letter or digit, and no claim token) — the value given is not one, and is not shown"); return 2; }
     let brains;
     try { brains = loadBrains(); } catch (e) { console.error(`session-capture: ${e.message}`); return 2; }
     useStateRoot(brains[0].root);
     const cwd = flag(args, "--cwd") || process.cwd();
-    const text = await restore({ transcript_path: path, cwd: isAbsolute(cwd) ? cwd : join(process.cwd(), cwd), hook_event_name: "SessionStart", source: "compact" }, brains);
+    const text = await restore({ transcript_path: path, cwd: isAbsolute(cwd) ? cwd : join(process.cwd(), cwd), hook_event_name: "SessionStart", source: "compact", ...(sessions.length ? { session_id: sessions[0] } : {}) }, brains);
     if (text) console.log(text); else console.error("session-capture: the restore would print nothing (the log says why)");
     return 0;
   }
@@ -529,7 +533,9 @@ export async function main(argv) {
     try { brains = loadBrains(); } catch (e) { log(`restore: ${e.message}; nothing restored`); return 0; }
     useStateRoot(brains[0].root);
     const text = await restore(hook, brains);
-    if (text) process.stdout.write(`${text}\n`);
+    // Under Bun a piped stdout write is asynchronous, and the entry point's process.exit cuts what is still queued;
+    // only end()'s callback waits for it (SMD-2302's measure; review pass 6). Capped, so a stuck pipe holds no exit.
+    if (text) await Promise.race([new Promise((r) => process.stdout.end(`${text}\n`, r)), new Promise((r) => setTimeout(r, 3_000))]);
     return 0;
   }
   const { minInterval: hookInterval, error: intervalError, raw: intervalRaw } = intervalFlag(args, { aboveZero: false });

@@ -102,11 +102,17 @@ const BRANCH_TICKET_RE = /(?:^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,15})-([1-9][0
  * A PR, in the forms SMD-5185's census reads: a GitHub url's `owner/repo/pull/N`; `PR N` or `PR #N`, in either case,
  * with three digits or more (`PR 2` is a ticket's piece); `#N` with three to five digits, not after a word character
  * or `&`. Neither is followed by `-` and a digit: `pr 2026-12-15` is a date. A six-digit `#336699` is a colour, so
- * `#N` stops at five digits; `PR N` and a url take more (review pass 4). A gh command's own number is ghPrsIn's.
+ * `#N` stops at five digits; `PR N` and a url take more (review pass 4). `PR#1120` and `PR #1120` are read as well
+ * as `PR 1120` (review pass 6). A gh command's own number is ghPrsIn's.
  */
-const PR_RE = /github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/pull\/(\d{1,9})\b|\b[Pp][Rr] #?(\d{3,9})\b(?!-\d)|(?<![\w&])#(\d{3,5})\b(?!-\d)/g;
-/** One gh command's PR: `gh … pr <verb> N …`, in one command of a line (cut at `;`, `&`, `|`). */
-const GH_PR_RE = /\bgh\b([^;&|\n]*?)\bpr\s+(?:view|checks|diff|merge|close|ready|reopen|edit|comment|review)\s+#?(\d{1,9})\b([^;&|\n]*)/g;
+const PR_RE = /github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/pull\/(\d{1,9})\b|\b[Pp][Rr] ?#? ?(\d{3,9})\b(?!-\d)|(?<![\w&])#(\d{3,5})\b(?!-\d)/g;
+/**
+ * One gh command's PR: `gh … pr <verb> [flags] N …`, in one command of a line (cut at `;`, `&`, `|`). Flags may come
+ * between the verb and the number (`gh pr view --json state 1120`, `gh pr checks --watch 1120`; review pass 6): a flag's
+ * value never starts with a digit or `#`, so the number is not taken for one. Groups: before the verb, between it and
+ * the number, the number, after it.
+ */
+const GH_PR_RE = /\bgh\b([^;&|\n]*?)\bpr\s+(?:view|checks|diff|merge|close|ready|reopen|edit|comment|review)((?:\s+-{1,2}[A-Za-z][\w-]*(?:[ =](?![#\d])[^\s;&|]+)?)*)\s+#?(\d{1,9})\b([^;&|\n]*)/g;
 /**
  * A gh command's repository flag, before or after the verb: `-R o/r`, `--repo o/r`, `--repo=o/r`, quoted or not, or
  * `host/o/r`. Only github.com's host is read: another (GitHub Enterprise) is not looked up, since `-R o/r` alone would
@@ -120,10 +126,10 @@ const GH_ANY_REPO_RE = /(?:^|\s)(?:-R|--repo)(?:\s|=|$)/;
 export function ghPrsIn(text) {
   const out = [];
   for (const m of String(text).matchAll(GH_PR_RE)) {
-    const flags = `${m[1]} ${m[3]}`;
+    const flags = `${m[1]} ${m[2]} ${m[4]}`;
     const repo = GH_REPO_RE.exec(flags)?.[1] ?? null;
     if (repo === null && GH_ANY_REPO_RE.test(flags)) continue;
-    out.push({ n: Number(m[2]), repo });
+    out.push({ n: Number(m[3]), repo });
   }
   return out;
 }
@@ -160,14 +166,12 @@ const FILE_WRITE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"])
  * the conversation itself — an ask, the assistant's words, a tool's input, a summary, a branch, a PR link — or only in
  * a tool's result or a file the session wrote (FILE_WRITE_TOOLS; a test's fixtures are not its work). A subagent's
  * entries (`isSidechain`) are not the session's, nor the harness's own (`isMeta`). Returns
- * `{ tickets: Map<key, {at, said}>, prs: Map<"repo#n" | "#n", {n, repo, at}>, teams: Set }`, `teams` the team keys
- * the session's branches name; a PR is read from the conversation alone, never from a tool's result, where numbers
- * abound.
+ * `{ tickets: Map<key, {at, said}>, prs: Map<"repo#n" | "#n", {n, repo, at}> }`; a PR is read from the conversation
+ * alone, never from a tool's result, where numbers abound. A branch names a ticket but no team (review passes 5, 6).
  */
 export function namesOf(lines) {
   const tickets = new Map();
   const prs = new Map();
-  const teams = new Set();
   const ticket = (key, at, said) => {
     const t = tickets.get(key);
     tickets.set(key, { at: Math.max(at, t?.at ?? -1), said: Boolean(said || t?.said) });
@@ -192,7 +196,7 @@ export function namesOf(lines) {
     if (!o || typeof o !== "object" || o.isSidechain === true || o.isMeta === true) return;
     if (o.type === "pr-link" && typeof o.prUrl === "string") { read(o.prUrl, at, true); return; }
     if (o.type !== "user" && o.type !== "assistant") return;
-    if (typeof o.gitBranch === "string") { const t = ticketOfBranch(o.gitBranch); if (t) { ticket(t, at, true); teams.add(t.split("-")[0]); } }
+    if (typeof o.gitBranch === "string") { const t = ticketOfBranch(o.gitBranch); if (t) ticket(t, at, true); }
     const content = o.message?.content;
     // What the harness hands back in a user entry is output, as a tool's result is (review pass 3): a `! cmd`'s
     // stdout, a local command's, a task notification (`origin.kind`). Its keys mark claims held elsewhere; it names
@@ -206,7 +210,7 @@ export function namesOf(lines) {
       else if (b?.type === "tool_result") read(blocksText(b.content), at, false);
     }
   });
-  return { tickets, prs, teams };
+  return { tickets, prs };
 }
 
 // ── The reads ────────────────────────────────────────────────────────────────
@@ -231,12 +235,13 @@ async function claimsPage(cfg, args, deadline) {
  * more follow with no cursor, or the deadline or a failure cut the paging after its first page, whose claims are
  * kept. Throws when the first page fails.
  */
-export async function liveClaims(cfg, deadline) {
+export async function liveClaims(cfg, deadline, laterBy = deadline) {
   const claims = [];
   let after;
   for (let page = 0; page < RESTORE_LIMITS.pages; page++) {
     let got;
-    try { got = await claimsPage(cfg, { limit: 1000, ...(after ? { after } : {}) }, deadline); }
+    // The first page has until `deadline`; each later one until `laterBy`, which brainClaims sets earlier.
+    try { got = await claimsPage(cfg, { limit: 1000, ...(after ? { after } : {}) }, page === 0 ? deadline : laterBy); }
     catch (e) { if (page === 0) throw e; return { claims, complete: false }; }
     claims.push(...got.claims.filter((c) => c.state === undefined || c.state === "live"));
     if (!got.truncated) return { claims, complete: true };
@@ -247,12 +252,15 @@ export async function liveClaims(cfg, deadline) {
 }
 
 /**
- * One ticket's lapsed claims, never released (work that may be paused elsewhere; the claim rule's step 1):
- * `list_claims` for the ticket with `include_ended`, one page. Throws as claimsPage does.
+ * One ticket's unreleased claims, live and lapsed (a lapsed one never released may be work paused elsewhere; the claim
+ * rule's step 1): `list_claims` for the ticket with `include_ended`, released ones dropped. Its live claims count too:
+ * the live list may have been cut before them (review pass 6). One page; a page that says more follow throws, so the
+ * ticket reads as not read rather than as unclaimed. Throws as claimsPage does.
  */
-export async function lapsedClaims(cfg, ticket, deadline) {
+export async function ticketClaims(cfg, ticket, deadline) {
   const got = await claimsPage(cfg, { ticket, include_ended: true, limit: 1000 }, deadline);
-  return got.claims.filter((c) => c.state === "lapsed");
+  if (got.truncated) throw new Error(`${ticket}'s claims run past one page`);
+  return got.claims.filter((c) => c.state === "live" || c.state === "lapsed");
 }
 
 /**
@@ -260,27 +268,32 @@ export async function lapsedClaims(cfg, ticket, deadline) {
  * `UTF-8`, `SHA-256` and `ES-2015` are no tickets. Not a branch's: `bump/node-22-lts` names no team, and its NODE-22
  * read as unclaimed work (review pass 5). A team with no claim and no token here has nothing the restore could say.
  */
-export function teamsInUse(claims, names, tokens) {
+export function teamsInUse(claims, tokens) {
   const teamOf = (k) => String(k).toUpperCase().split("-")[0];
   return new Set([...claims.map((c) => teamOf(c.issue)), ...tokens.filter((t) => t.ticket).map((t) => teamOf(t.ticket))]);
 }
 
 /**
- * One brain's claims for the restore: its live claims, then — at once, under the same deadline — the lapsed claims of
- * the tickets that matter and have no live one: the conversation's named tickets (the latest RESTORE_LIMITS.probes)
- * and the tickets of this worktree's tokens whose claims are not live. `{ claims, complete, probed }`, `probed` the
- * tickets whose lapsed claims were read. Throws as liveClaims does.
+ * One brain's claims for the restore: its live claims, then — at once, under the same deadline — each ticket's own
+ * unreleased claims for the conversation's named tickets (the latest RESTORE_LIMITS.probes, held live or not: a live
+ * claim on one piece hides no lapsed claim on another, review pass 6) and for this worktree's tokens whose claims are
+ * not live. `{ claims, complete, probed }`, each claim once, `probed` the tickets whose claims were read whole.
+ * Throws as liveClaims does.
  */
 export async function brainClaims(cfg, { names, tokens }, deadline) {
-  const live = await liveClaims(cfg, deadline);
-  const teams = teamsInUse(live.claims, names, tokens);
-  const liveTickets = new Set(live.claims.map((c) => String(c.issue).toUpperCase()));
+  // The live list's paging gets half the time left: a page that stalls must not leave the tickets' own reads, which
+  // find a live claim the cut list missed, with none (review pass 6). Its first page still has until the deadline.
+  const now = Date.now();
+  const live = await liveClaims(cfg, deadline, now + Math.max(0, (deadline - now) / 2));
+  const teams = teamsInUse(live.claims, tokens);
   const liveIds = new Set(live.claims.map((c) => String(c.id).toLowerCase()));
-  const named = [...names.tickets].filter(([k, s]) => s.said && teams.has(k.split("-")[0]) && !liveTickets.has(k)).sort((x, y) => y[1].at - x[1].at).slice(0, RESTORE_LIMITS.probes).map(([k]) => k);
+  const named = [...names.tickets].filter(([k, s]) => s.said && teams.has(k.split("-")[0])).sort((x, y) => y[1].at - x[1].at).slice(0, RESTORE_LIMITS.probes).map(([k]) => k);
   const ownEnded = tokens.filter((t) => t.ticket && t.server === cfg.connector && !liveIds.has(t.id)).map((t) => String(t.ticket).toUpperCase());
   const probe = [...new Set([...named, ...ownEnded])];
-  const reads = await Promise.all(probe.map((t) => lapsedClaims(cfg, t, deadline).then((cs) => ({ t, cs }), () => ({ t, cs: null }))));
-  return { claims: [...live.claims, ...reads.flatMap((r) => r.cs ?? [])], complete: live.complete, probed: new Set(reads.filter((r) => r.cs).map((r) => r.t)) };
+  const reads = await Promise.all(probe.map((t) => ticketClaims(cfg, t, deadline).then((cs) => ({ t, cs }), () => ({ t, cs: null }))));
+  const byId = new Map(live.claims.map((c) => [String(c.id).toLowerCase(), c]));
+  for (const c of reads.flatMap((r) => r.cs ?? [])) if (!byId.has(String(c.id).toLowerCase())) byId.set(String(c.id).toLowerCase(), c);
+  return { claims: [...byId.values()], complete: live.complete, probed: new Set(reads.filter((r) => r.cs).map((r) => r.t)) };
 }
 
 /**
@@ -302,6 +315,7 @@ export function ghPr({ n, repo }, cwd, ms, gh = "gh") {
     catch { resolve({ missing: true }); return; }
     let out = "";
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } resolve(null); }, Math.max(1, ms));
+    child.stdout.setEncoding("utf8"); // a character split across two chunks decodes whole (review pass 6)
     child.stdout.on("data", (d) => { if (out.length < 65_536) out += d; });
     child.on("error", (e) => { clearTimeout(timer); resolve(e?.code === "ENOENT" ? { missing: true } : null); });
     child.on("close", (code) => {
@@ -474,7 +488,7 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
     const lapsed = b.claims.filter((c) => c.state === "lapsed");
     const lapsedRead = (k) => !(b.probed instanceof Set) || b.probed.has(String(k).toUpperCase());
     const teamOf = (k) => String(k).toUpperCase().split("-")[0];
-    const teams = teamsInUse(b.claims, names, tokens);
+    const teams = teamsInUse(b.claims, tokens);
     const byTicket = (list) => {
       const m = new Map(); // ticket → its claims
       for (const c of list) { const k = String(c.issue).toUpperCase(); m.set(k, [...(m.get(k) ?? []), c]); }
