@@ -274,7 +274,6 @@ export const toCents = (n: number): number => Math.round(n * 100);
 /** Dollars as the runner says them: whole ones bare, others to the cent (so $1.10 + $2.20 reads $3.30). */
 export const usd = (n: number): string => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 
-/** The limits in words, for --plan, `setup.ts verify` and the day gate's refusal. */
 /** The money limits and the day's runs in words, for the day gate's refusal, which they alone decide (SMD-5325 review pass 2). */
 export const moneyText = (l: Limits): string =>
   `${usd(l.workerUsd)} a worker and ${usd(l.reviewUsd)} a review (a run's ceilings, ${usd(l.workerUsd + l.reviewUsd)}), ${l.runsPerDay} run(s) and ${usd(l.usdPerDay)} a day`;

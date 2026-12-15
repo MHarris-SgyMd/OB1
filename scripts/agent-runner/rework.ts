@@ -12,7 +12,7 @@
  * Where a fact can't be read whole, or placed in time, the check holds the ticket, as select.ts's do.
  */
 
-import { HIDDEN_TEXT, SETTLED_STATE_TYPES, byPriorityThenAge, neighbourReasons, takenFirst, workReasons, type Facts, type HistoryEntry, type Ticket } from "./select.ts";
+import { HIDDEN_TEXT, SETTLED_STATE_TYPES, byPriorityThenAge, neighbourReasons, takenFirst, workReasons, type Facts, type HistoryEntry, type NeighbourClaim, type Ticket } from "./select.ts";
 
 const time = (iso: string): number => Date.parse(iso);
 /** When an entry was last written: its creation, or Linear's later update of it (select.ts reads entries so too). */
@@ -109,6 +109,11 @@ export type ReworkRules = {
   botLogins: string[];
   /** `limits.reworkRounds`. */
   rounds: number;
+  /**
+   * The name of the brain key the runner claims under, as `claimed_neighbours` names a claim's holder; null when it
+   * isn't known, and then no neighbour's claim is taken for the runner's.
+   */
+  runnerHolder: string | null;
 };
 
 /** A rework ticket's verdict: taken, or skipped with every reason; the PR and the feedback a round would be handed, counted. */
@@ -131,8 +136,8 @@ export function reworkLabelReasons(t: Ticket, rules: ReworkRules, run: Published
   else if (handed) {
     // With no published run, or several (`run` null), the run count is the reason (reworkReasons), not this (review pass 1).
     const handedAt = lastAddOf(t, rules.handedBackLabelId);
-    if (run === null) {
-      // the run count speaks
+    if (run === null || !t.labelIds.includes(rules.reworkLabelId)) {
+      // the run count speaks, or "not labelled agent-rework" does (review pass 3: its absent label has no add to order)
     } else if (!run.ciFailed) out.push("handed back to a person (agent-handed-back) for something other than a CI failure the runner recorded: the maintainer removes that label and adds agent-ready again");
     else if (handedAt === null || proof.lastAdd === null) out.push("when agent-handed-back was added can't be read, so it can't be placed before agent-rework");
     else if (handedAt >= proof.lastAdd) out.push("agent-handed-back was added after agent-rework, so agent-rework asks for nothing since: the maintainer adds agent-rework again");
@@ -181,7 +186,8 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   if (asking.length) reasons.push(`a review requests changes (${asking.join(", ")}): step 0 hands the PR over, so no round takes it`);
   // Not submitted yet (a pending review, or a line comment drafted in one: its `at` is its review's submission) is no
   // feedback yet, and is left out before any time is read (review pass 1).
-  const mine = pr.items.filter((i) => same(i.author, login) && i.reviewState !== "PENDING" && i.at !== null);
+  // The App's own never counts, even under a login configured as the maintainer's by mistake (review pass 3).
+  const mine = pr.items.filter((i) => same(i.author, login) && !bot(i.author) && i.reviewState !== "PENDING" && i.at !== null);
   if (mine.some((i) => !Number.isFinite(time(i.at as string)) || (i.editedAt !== null && !Number.isFinite(time(i.editedAt))))) return { items: [], reasons: [...reasons, "the maintainer's feedback holds a time the read can't place"] };
   const inWindow = mine.filter((i) => time(i.at as string) > since && time(i.at as string) <= labelAt);
   // An edit voids the label only where the label vouched: the window's feedback (review pass 1). A comment written
@@ -255,7 +261,25 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   if (!Number.isFinite(since)) reasons.push("when the runner last pushed its branch can't be read");
   const fb = Number.isFinite(since) ? feedbackFor(pr, rules, since, labels.lastAdd) : { items: [], reasons: [] };
   reasons.push(...fb.reasons);
-  const near = reasons.length ? { reasons: [], notes: [] } : neighbourReasons(t.identifier, own);
+  // A live claim the runner holds for another of its published PRs, next door, holds nothing: rounds run one at a time,
+  // so that PR isn't changing meanwhile (the maintainer's call, review pass 3). The answer names no claim's id, so such a
+  // claim is the runner key's, live, on a neighbour whose published run the records keep with its token. A fresh run's
+  // neighbour check (select.ts) is unchanged.
+  const runnersOwn = (key: string, c: NeighbourClaim): boolean => {
+    if (rules.runnerHolder === null || c.holder !== rules.runnerHolder || c.state !== "live" || c.piece !== null) return false;
+    const there = facts.published(key);
+    return !("unreadable" in there) && there.length === 1 && there[0].tokenKept;
+  };
+  const near = reasons.length
+    ? { reasons: [], notes: [] }
+    : neighbourReasons(t.identifier, {
+        ...own,
+        neighbours: (id) => {
+          const read = facts.neighbours?.(id) ?? { notRun: "the neighbours were not read" };
+          if ("notRun" in read) return read;
+          return { ...read, neighbours: read.neighbours.map((n) => ({ ...n, claims: n.claims.filter((c) => !runnersOwn(n.key, c)) })).filter((n) => n.claims.length > 0) };
+        },
+      });
   return { reasons: [...reasons, ...near.reasons], notes: near.notes, pr: run.pr, items: fb.items };
 }
 

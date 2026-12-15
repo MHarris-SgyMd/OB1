@@ -225,6 +225,8 @@ export function parseConfig(text: string, home: string): Config | { error: strin
   }
   if (typeof out.githubAppSlug === "string" && !/^[a-z0-9](?:[a-z0-9-]{0,32}[a-z0-9])?$/.test(out.githubAppSlug)) return { error: "githubAppSlug must be the App's slug, as its URL shows it (lower case, digits and hyphens)" };
   if (typeof out.maintainerGithubLogin === "string" && !GITHUB_LOGIN.test(out.maintainerGithubLogin)) return { error: "maintainerGithubLogin must be the maintainer's GitHub login, as their profile's URL shows it" };
+  // The App's own login (its slug, as GraphQL names it) would make the runner's comments the maintainer's (review pass 3).
+  if (typeof out.maintainerGithubLogin === "string" && typeof out.githubAppSlug === "string" && out.maintainerGithubLogin.toLowerCase() === out.githubAppSlug.toLowerCase()) return { error: "maintainerGithubLogin is the App's own login (githubAppSlug): it must be the maintainer's" };
   if (typeof out.restUrl === "string") {
     const checked = checkRestUrl(out.restUrl);
     if ("error" in checked) return checked;
@@ -605,6 +607,8 @@ async function selfCheck(): Promise<number> {
     await ok(() => !("error" in login) && login.maintainerGithubLogin === "MHarris-SgyMd", "a GitHub login is taken as given");
     await ok(() => ["<the maintainer's GitHub login>", "a b", "-x", "x".repeat(40), "@me", "x[bot]", ""].every((v) => "error" in conf({ maintainerGithubLogin: v })) && "error" in conf({ maintainerGithubLogin: 7 }), "a placeholder, or anything GitHub wouldn't take as a login, is refused");
     await ok(() => ["x-", "a--b", "x".repeat(39)].every((v) => !("error" in conf({ maintainerGithubLogin: v }))), "an older account's trailing or doubled hyphen is a login, as github.ts reads one (review pass 2)");
+    const appLogin = conf({ githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", maintainerGithubLogin: "OB1-Agent-Runner" });
+    await ok(() => "error" in appLogin && appLogin.error.includes("the App's own login"), "the App's own login, whatever its case, is refused as the maintainer's (review pass 3)");
     const app = { githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242" };
     const withApp = conf(app);
     await ok(() => !("error" in withApp) && withApp.githubAppId === "123456" && withApp.githubAppInstallationId === "7890" && withApp.githubAppSlug === "ob1-agent-runner" && withApp.githubAppBotUserId === "4242", "the App's id, installation, slug and bot user id are read");

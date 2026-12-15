@@ -12,7 +12,7 @@ const MAINTAINER = "11111111-2222-3333-4444-555555555555";
 const OTHER = "99999999-8888-7777-6666-555555555555";
 const LOGIN = "MHarris-SgyMd";
 const BOT = "ob1-agent-runner[bot]";
-const RULES: ReworkRules = { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-handed", maintainerId: MAINTAINER, maintainerLogin: LOGIN, botLogins: [BOT, "ob1-agent-runner"], rounds: 2 };
+const RULES: ReworkRules = { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-handed", maintainerId: MAINTAINER, maintainerLogin: LOGIN, botLogins: [BOT, "ob1-agent-runner"], rounds: 2, runnerHolder: "agent-runner" };
 
 /** A history entry at `iso` by `actor` adding `labels`. */
 const add = (iso: string, labels: string[], actor: string | null = MAINTAINER, more: Partial<HistoryEntry> = {}): HistoryEntry => ({ createdAt: iso, updatedAt: iso, actorId: actor, botActor: null, addedLabelIds: labels, updatedDescription: false, titleChanged: false, ...more });
@@ -218,6 +218,20 @@ export async function selfCheck(): Promise<number> {
     ok(has(reasons(ticket("SMD-1"), claimAs("released")), "is released, not live"), "the run's own claim released holds it");
     ok(has(reasons(ticket("SMD-1"), claimAs(null)), "not among the ticket's claims"), "the run's own claim gone from the brain holds it");
     ok(has(reasons(ticket("SMD-1"), facts({ runs: [run({ relabelOwed: true, ciFailed: true })] })), "still owes a relabel"), "a relabel for a person still owed holds it");
+  });
+
+  await section("review pass 3", () => {
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ author: "ob1-agent-runner" })]) }), { ...RULES, maintainerLogin: "ob1-agent-runner" }), "no feedback from the maintainer"), "the App's own comments never count, even under a login configured as the maintainer's by mistake");
+    const handedOnly = reasons(ticket("SMD-1", { labelIds: ["L-handed"], history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-13T09:00:00Z", ["L-handed"])] }), facts({ runs: [run({ ciFailed: true })] }));
+    ok(has(handedOnly, "not labelled agent-rework") && !has(handedOnly, "can't be read") && !has(handedOnly, "agent-handed-back"), "a ticket handed back for a CI failure, without agent-rework, is told only that it lacks agent-rework");
+    const nextDoor = (holder: string, published: boolean): ReworkFacts => {
+      const f = facts({ more: { neighbours: () => ({ known: true, neighbours: [{ key: "SMD-2", relation: "relates_to", via: null, claims: [{ holder, piece: null, state: "live", expiresAt: "y" }] }] }) } });
+      return { ...f, published: (id) => (id === "SMD-1" ? [run()] : published ? [run({ run: "r2", pr: 200, branch: "agent/smd-2-x", claimId: "c-2" })] : []) };
+    };
+    ok(reasons(ticket("SMD-1"), nextDoor("agent-runner", true)).length === 0, "the runner's own live claim on another of its published PRs, next door, holds nothing (the maintainer's call)");
+    ok(has(reasons(ticket("SMD-1"), nextDoor("agent-runner", false)), "its neighbour SMD-2"), "the runner's claim next door with no published run there (a run under way) holds it");
+    ok(has(reasons(ticket("SMD-1"), nextDoor("claude-code", true)), "its neighbour SMD-2"), "another holder's claim next door holds it");
+    ok(has(reasons(ticket("SMD-1"), nextDoor("agent-runner", true), { ...RULES, runnerHolder: null }), "its neighbour SMD-2"), "with the runner's key name unknown, every claim next door holds it");
   });
 
   await section("the order", () => {
