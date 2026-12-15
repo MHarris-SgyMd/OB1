@@ -336,7 +336,8 @@ export async function selfCheck(): Promise<number> {
       const notes = s.notes.filter((n) => n.startsWith("the run's report couldn't be kept beside its record: "));
       ok(notes.length === 1 && s.stage === r.stage && s.outcome === r.outcome && s.released === r.released && s.handedBack === r.handedBack && s.commented === r.commented && s.owed.length === 0 && readRecord(stuck.dir).outcome === "passed", "a report that can't be written is one note, and the run ends as it would have");
 
-      // The note's words are the system's, and quote a path: one with a control character in it is shown printable.
+      // The note's words are the system's, and quote a path: a control character in it is shown printable, and a token
+      // in it masked, the words cut at 200 characters.
       const ESC = String.fromCharCode(27);
       const TOKEN = `wc_${"e".repeat(64)}`;
       const odd = passedRun(root, `report-odd${ESC}${TOKEN}-run`);

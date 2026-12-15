@@ -284,10 +284,11 @@ export type RunRecord = {
    * report and a report made with GitHub unread still give them. `ci` is GitHub's word of CI's first go then
    * (`unread` when CI wasn't asked for, the record naming no commit GitHub knows by id), or null when the word then
    * was the record's own (`ci`, above) or GitHub didn't answer for CI. In that last case `again` is set, and step 0
-   * makes the read again while it is due, a day from the PR's end (reconcile.ts `reportReadDue`). `unread` is what
-   * GitHub answered but couldn't tell, in the runner's words. They are that moment's: a CI run still going then stays
-   * `unfinished` here. Absent until then; when GitHub didn't answer for the PR or its commits within that day; and for
-   * a PR the runner let go while it was open, which nothing reads again.
+   * makes the read again while it is due, for a day from the tick that found the PR ended (reconcile.ts
+   * `reportReadDue`). `unread` is what GitHub answered but couldn't tell, in the runner's words. All of it is as the
+   * read made at `readAt` found it: a CI run still going then stays `unfinished` here. Absent until then; when GitHub
+   * didn't answer for the PR or its commits within that day; and for a PR the runner let go while it was open, which
+   * step 0 never reads for this.
    */
   kept?: { readAt: string; pr: { state: "merged" | "closed"; changes: "none" | "some" | "unread"; commitsAfter: number | null; mergesAfter: number | null }; ci: { result: string; failed: string[] } | null; unread: string[]; again?: true };
   /** The gate's verdict, once it has run. */

@@ -534,8 +534,8 @@ export function readingOf(a: { state: string; runnerDir: string; dir: string; at
 /**
  * Makes a reading of the run at `dir` and keeps it beside the record (`runs/<run>/report.json`) when it says something
  * the kept one doesn't, or when it is the first made with GitHub read. So a tick after which the report says the same
- * rewrites nothing. `wrote` says whether the file was written. The runner's own, at a run's end (live.ts) and in step
- * 0 (reconcile.ts): the report command writes nothing.
+ * rewrites nothing, but for that first. `wrote` says whether the file was written. The runner's own, at a run's end
+ * (live.ts) and in step 0 (reconcile.ts): the report command writes nothing.
  *
  * GitHub is read only when `gh` is given, once (`githubFacts`: the PR, its commits, CI's first go). What that read
  * answered of a PR it says is merged or closed is kept in the record first (`keptFrom`), so a later reading, made

@@ -109,8 +109,8 @@ export type ReconcileDeps = {
   github?: PublishedGitHub;
   /**
    * The reads a run's report makes of its PR (report.ts `githubFacts`: the PR, its commits, CI's first go), for the
-   * report kept beside a record whose PR this tick finds merged or closed (SMD-4091 PR 2). Without them the kept
-   * report is made from the record alone.
+   * report kept beside a record whose PR step 0 found merged or closed, while that read is due (`reportReadDue`;
+   * SMD-4091 PR 2). Without them the kept report is made from the record alone.
    */
   reportReads?: ReportGitHub;
   /** Delete a run's clone, review checkout and the suites' two checkouts, or say why it couldn't (`removeWorkTrees` unless the self-check stands in). */
@@ -530,8 +530,8 @@ const REPORT_CLOCK_SLACK_MS = 60_000;
  *     as most do (review pass 2);
  *   - it was made while the run was not yet judged for what is left beside it (`settling`): only the clock ends that,
  *     and the report then names what was left (review pass 2);
- *   - it gives the PR by the record's own word though the record keeps GitHub's (`kept`): its write failed, once, in
- *     the tick that kept it, and nothing else would ever make it again (review pass 3).
+ *   - it gives the PR by the record's own word though the record keeps GitHub's (`kept`): the report's write failed,
+ *     once, in the tick that kept that word, and nothing else would ever make the report again (review pass 3).
  * Each of the last two ends itself once the report is written. A report made by a read GitHub never answered whole
  * while it was due is left as that read made it, its failure's words in it: the docs say so.
  */
@@ -548,12 +548,12 @@ function finishedReportBehind(d: ReconcileDeps, dir: string, r: RunRecord, now: 
  * read had no answer for CI); and step 0 recorded the end less than REPORT_READ_HOURS ago. That time is the clock's
  * at the tick that found the PR ended (`prEnd.at`), not GitHub's: a PR that merged while the Mac was off is read for
  * a day from when it is found. So the read is made in that tick and, while GitHub doesn't answer, at each tick of the
- * day after, whether or not anything else is owed for the run; then no more, and the report made on demand reads
- * GitHub itself. A PR the runner let go while it was open is never read here, nor one whose end the record doesn't
- * date (review pass 2: tied to the run still being handled, a failed read was never made again for a run that
- * finished in the same tick, and was made without end for one that kept owing), nor one dated ahead of the clock, as
- * a clock stepped back leaves it (review pass 3: such a one stayed under a day old, and was asked for, until its date
- * and a day).
+ * day after, whether or not anything else is owed for the run (review pass 2: tied to the run still being handled, a
+ * failed read was never made again for a run that finished in the same tick, and was made without end for one that
+ * kept owing); then no more, and the report made on demand reads GitHub itself. A PR the runner let go while it was
+ * open is never read here, nor one whose end the record doesn't date, nor one dated more than a minute ahead of the
+ * clock, as a clock stepped back leaves it (review pass 3: such a one stayed under a day old, and was asked for, until
+ * its date and a day).
  */
 export function reportReadDue(d: ReconcileDeps, r: RunRecord, now: Date): boolean {
   if (!d.reportReads || (r.prEnd?.state !== "merged" && r.prEnd?.state !== "closed")) return false;
@@ -589,7 +589,7 @@ async function keepReport(d: ReconcileDeps, dir: string, now: () => Date, did: s
       did.push(`PR #${r.pr} was read for its report and ${res.reading.github && res.reading.report.pr?.state === "open" ? "GitHub says it is open" : "GitHub didn't answer for it or for its commits"}, so its record keeps ${holds}: ${again}`);
     }
   } catch (e) {
-    // The run's directory by its name alone: the path is long enough to cut the file's name off the line.
+    // The run's directory is said by no path: a path is long enough to cut the file's name off the line.
     did.push(`its report couldn't be kept beside its record (${errLine(e, 400).split(dir).join("its directory").slice(0, 160)})`);
   }
 }

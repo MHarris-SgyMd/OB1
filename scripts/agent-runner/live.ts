@@ -300,7 +300,7 @@ function settleBeforeRun(reply: ClaimReply, reason: string, runnerDir: string, c
  * left), and the comment. A Linear move that fails is recorded owed, not fatal; a release that can't land keeps the
  * token for step 0. Never throws.
  *
- * A run that ran then has its report kept beside its record (reading.ts, SMD-4091 PR 2): the record as the run left
+ * Then a run that ran has its report kept beside its record (reading.ts, SMD-4091 PR 2): the record as the run left
  * it, with GitHub unread. A report that can't be kept is a note, and changes nothing of how the run ended.
  */
 export async function liveRun(input: LiveInput): Promise<LiveResult> {

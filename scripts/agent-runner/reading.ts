@@ -60,7 +60,7 @@ export const FINDINGS_FILE = "record/stream-review.jsonl";
 export type Reading = {
   v: 1;
   madeAt: string;
-  /** `end`: the live run, as it ended (live.ts). `step 0`: a tick's reconcile, after it handled the run (reconcile.ts). */
+  /** `end`: the live run, as it ended (live.ts). `step 0`: a tick's reconcile, after it handled the run, or for a finished run whose report it makes again (reconcile.ts `keepReport`). */
   at: "end" | "step 0";
   /** Whether GitHub was read for this reading and gave the PR. False does not mean the report holds none of GitHub's words: those of a PR that merged or closed are kept in the record (`kept`) and read from there. */
   github: boolean;
@@ -75,7 +75,7 @@ export type Reading = {
 
 /** The most of one session's kept output that is read for its `result` events: past it the file is named as unread. */
 export const STREAM_MAX_BYTES = 64 * 1024 * 1024;
-/** The most `result` events taken from one role's output, and the most models from one event: a run has two of the first and one or two of the second. */
+/** The most `result` events taken from one role's output, and the most models from one event: a run has at most two of the first and one or two of the second. */
 export const EVENTS_MAX = 20;
 export const MODELS_MAX = 10;
 /** The most of a kept report that is read back. */
@@ -111,8 +111,8 @@ function regularText(path: string, maxBytes: number): { text: string } | { unrea
 /**
  * The `result` events of a run's kept output, by role and in order (`Usage`). session.ts appends each line of a
  * session's output to its role's file before it reads it, and a resumed session appends to the same file, so a file
- * may hold two. Read with no change to session.ts. A file that isn't there gives nothing and is no fault: the session
- * never started.
+ * may hold two. The files are read as they are, with no change to session.ts. A file that isn't there gives nothing
+ * and is no fault: the session never started.
  */
 export function usageOf(dir: string, maxBytes: number = STREAM_MAX_BYTES): { usage: Usage[]; unread: string[] } {
   const usage: Usage[] = [];
@@ -169,7 +169,8 @@ export function findingsTextOf(dir: string): Reading["findingsText"] {
 
 /**
  * The reading kept beside a record, as it was written; null when none is there or it isn't one the runner writes. For
- * telling whether a new reading says more (`sameSaid`), never for printing: `shownReading` is for that.
+ * telling whether a new reading says more (`sameSaid`) and whether a finished run's kept one is behind (reconcile.ts
+ * `finishedReportBehind`), never for printing: `shownReading` is for that.
  */
 export function readReading(dir: string): Reading | null {
   const got = regularText(reportFile(dir), READING_MAX_BYTES);

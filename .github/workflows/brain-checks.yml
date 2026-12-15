@@ -410,7 +410,7 @@ jobs:
       # SMD-4091 PR 2: a run's report kept beside its record (reading.ts, and
       # report.ts keepReading) — the usage read from the sessions' kept
       # output, the file as written and read back, when it is rewritten, and
-      # the one read of GitHub the record keeps once a PR has merged or
+      # what the record keeps of a read of GitHub once a PR has merged or
       # closed — over a temp state directory and a stand-in GitHub. No key,
       # no network.
       - name: The agent runner's kept report of a run

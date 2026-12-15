@@ -4,7 +4,8 @@
  * and reconcile.ts do, to keep a run's report beside its record), that import is a cycle: report.ts computes
  * RUN_MAX_MIN from RUN_LIMITS as it loads, before live-run.ts has got as far as defining it, and `bun live-run.ts`
  * and `bun tick.ts` stop at their start ("Cannot access 'RUN_LIMITS' before initialization"). This module imports
- * neither, so both sides can load it. live-run.ts hands all three on under their old names.
+ * neither report.ts nor live-run.ts, so both can load it. live-run.ts hands its three exports on under their old
+ * names (`RUN_LIMITS`, `runLimitsOf`, and the parser as `parseArgs`).
  */
 
 import { DEFAULT_LIMITS, SESSION_MIN_USD, type Limits } from "./gates.ts";

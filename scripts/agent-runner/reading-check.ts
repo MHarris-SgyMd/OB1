@@ -1,8 +1,9 @@
 /**
  * reading-check.ts — the offline self-check of a run's kept report (SMD-4091 PR 2; reading.ts, and report.ts
- * `keepReading`, `keptOf`, `keptFrom`): what is read of the sessions' kept output, the file as it is written and read
- * back, when it is rewritten, a read of GitHub and what the record keeps of it. Over a temp state directory and
- * a stand-in GitHub. No key, no network. CI runs it (`bun scripts/agent-runner/reading-check.ts --self-check`).
+ * `readingOf`, `keepReading`, `keptOf`, `keptFrom`): what is read of the sessions' kept output, the file as it is
+ * written and read back, when it is rewritten, a read of GitHub and what the record keeps of it. Over a temp state
+ * directory and a stand-in GitHub. No key, no network. CI runs it
+ * (`bun scripts/agent-runner/reading-check.ts --self-check`).
  *
  *   bun scripts/agent-runner/reading-check.ts --self-check
  */
@@ -38,7 +39,7 @@ const resultEvent = (over: Record<string, unknown> = {}): string =>
 /** A line of a session's output that is no result, though it says the word. */
 const NOISE = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: 'the "result" was fine' }] } });
 
-/** A stand-in for the report's three reads of GitHub, counting each. */
+/** A stand-in for the report's three reads of GitHub, listing each as it is asked. */
 function stubReads(over: { state?: "open" | "merged" | "closed"; pr?: GitHubFacts["pr"]; commits?: NonNullable<GitHubFacts["commits"]>; ci?: NonNullable<GitHubFacts["ci"]> } = {}): { gh: ReportGitHub; asked: string[] } {
   const asked: string[] = [];
   const gh: ReportGitHub = {
@@ -282,7 +283,8 @@ export async function selfCheck(): Promise<number> {
       const more = await keep(f, null, LATER_STILL);
       ok(more.wrote && onDisk(f.dir).github === false && onDisk(f.dir).report.fate === "merged unchanged" && onDisk(f.dir).report.pr?.from === "github" && onDisk(f.dir).report.rules.length === 1, "once the record says more, the reading made with GitHub unread replaces it, still with GitHub's word of the PR");
 
-      // Equal readings: the one made with GitHub read takes the place of the one made without.
+      // A record that already keeps GitHub's word: a reading says the same with GitHub read or unread, and the one
+      // made with it read takes the other's place, once.
       const e = fresh((r) => { merged(r); r.kept = { readAt: "2026-12-15T10:00:00.000Z", pr: { state: "merged", changes: "none", commitsAfter: 0, mergesAfter: 0 }, ci: { result: "passed", failed: [] }, unread: [] }; });
       const without = await keep(e, null);
       const withGh = await keep(e, stubReads().gh, LATER_STILL);
@@ -374,7 +376,8 @@ export async function selfCheck(): Promise<number> {
       ok(keptFrom(rec, { ...live, commits: { ok: false, detail: "x" } }, "t") === null && keptFrom(rec, { ...live, commits: null }, "t") === null, "nothing is kept of a read whose request for the commits failed, or was never made");
       ok(eq(keptFrom(rec, { ...live, ci: { ok: false, detail: "GitHub answered 502 (CI)" } }, "t"), { readAt: "t", pr: { state: "merged", changes: "none", commitsAfter: 0, mergesAfter: 0 }, ci: null, unread: [], again: true }), "of a read whose request for CI failed: the changes, no word of CI, no word of the failure, and the mark to ask again");
       ok(keptOf({ ...rec, kept: { ...round0, again: true } })?.again === true && keptOf({ ...rec, kept: round0 })?.again === false && keptOf({ ...rec, kept: { ...round0, again: "yes" } as unknown as RunRecord["kept"] })?.again === false, "the mark is read back only as the runner writes it");
-      // CI not asked for (the record's commit is none GitHub knows by id) and the record with its own word of it: that word is the record's, and is not kept as GitHub's.
+      // CI not asked for (the record's head is no commit id), and the record with its own word of CI: that word is
+      // the record's, and is not kept as GitHub's.
       const ownCi = keptFrom({ ...rec, head: "no-commit-id", ci: { head: "no-commit-id", failed: ["Brain Checks"] } }, { ...live, ci: null }, "t");
       ok(ownCi !== null && ownCi.ci === null && ownCi.pr.changes === "some", "CI's result from the record's own word is kept as no word of GitHub's");
       const round = keptFrom(rec, live, "t");
