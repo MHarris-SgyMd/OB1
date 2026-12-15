@@ -39,6 +39,7 @@ import { SETTLED_STATE_TYPES } from "./select.ts";
 import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
 import { bundleFile, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, reportFile, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
+import { readReading } from "./reading.ts";
 import { keepReading, keptOf, type ReportGitHub } from "./report.ts";
 import { removeWorkTrees } from "./run.ts";
 import { maskTokens } from "./text.ts";
@@ -459,11 +460,15 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       }
       kind = classify(r, r.claimId === null ? "none" : tokenState(tokens, r.claimId));
       if (kind === "finished") {
-        // A finished run is handled no further. Its kept report still follows what this tick did beside it (a
-        // leftover token deleted: kept as it was, the report went on saying the token was left), and a finished run
-        // with no kept report gets one, once: its own write at its end failed, or it ended before the install held
-        // this (review pass 1). GitHub is not read for either.
-        if (did.length > 0 || !existsSync(reportFile(dir))) await keepReport(d, dir, now, did, false);
+        // A finished run is handled no further, but its kept report is made again in four cases, each by a look that
+        // costs no more than a file's read:
+        //   - this tick did something beside it (a leftover token deleted: kept as it was, the report went on saying
+        //     the token was left), or it has no kept report (its own write at its end failed, or it ended before the
+        //     install held this): review pass 1;
+        //   - its kept report was made while the run was not yet judged for what is left beside it (`settling`): only
+        //     the clock ends that, and the report then names what was left; or GitHub's word of its PR is still due
+        //     (`reportReadDue`): review pass 2, a run that finishes in the tick its PR is found merged, as most do.
+        if (did.length > 0 || !existsSync(reportFile(dir)) || readReading(dir)?.report?.settling === true || reportReadDue(d, r, now())) await keepReport(d, dir, now, did);
         if (did.length) reports.push({ run, ticket: r.ticket, kind, did, owed: 0 });
         continue;
       }
@@ -516,21 +521,44 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
   return { reports, unreadable, ended };
 }
 
+/** How long after a PR's end step 0 goes on asking GitHub for the run's report, when GitHub hasn't answered whole. */
+export const REPORT_READ_HOURS = 24;
+
 /**
- * Keeps the report of a run step 0 just handled beside its record (reading.ts, SMD-4091 PR 2), written only when it
- * says something the kept one doesn't. GitHub is read for it in a tick that finds its PR merged or closed, and no more
- * once the record keeps what GitHub said (`kept`, as report.ts reads it). A read that keeps nothing (a request that
- * failed, or a PR GitHub now says is open) is made again at each tick that still handles the run, so until it owes
- * nothing; after that the report made on demand reads GitHub itself. A PR the
- * runner let go while it was open is read by nothing here, nor is a finished run's (`readGitHub` false). Never
- * throws: a report that can't be kept is said, and changes nothing of what step 0 did.
+ * Whether GitHub is to be read for a run's report this tick (SMD-4091 PR 2): its PR ended merged or closed, as step 0
+ * recorded it; the record doesn't yet keep GitHub's whole word of it (`kept`, as report.ts reads it: none, or one whose
+ * read had no answer for CI); and the PR ended less than REPORT_READ_HOURS ago. So the read is made in the tick that
+ * finds the PR ended and, while GitHub doesn't answer, at each tick of the day after, whether or not anything else is
+ * owed for the run; then no more, and the report made on demand reads GitHub itself. A PR the runner let go while it
+ * was open is never read here, nor one whose end the record doesn't date (review pass 2: tied to the run still being
+ * handled, a failed read was never made again for a run that finished in the same tick, and was made without end for
+ * one that kept owing).
  */
-async function keepReport(d: ReconcileDeps, dir: string, now: () => Date, did: string[], readGitHub = true): Promise<void> {
+export function reportReadDue(d: ReconcileDeps, r: RunRecord, now: Date): boolean {
+  if (!d.reportReads || (r.prEnd?.state !== "merged" && r.prEnd?.state !== "closed")) return false;
+  const kept = keptOf(r);
+  if (kept !== null && !kept.again) return false;
+  const ended = Date.parse(r.prEnd.at);
+  return Number.isFinite(ended) && now.getTime() - ended < REPORT_READ_HOURS * 3_600_000;
+}
+
+/**
+ * Keeps the report of a run beside its record (reading.ts, SMD-4091 PR 2), written only when it says something the
+ * kept one doesn't. GitHub is read for it when that is due (`reportReadDue`), and what it answered is kept in the
+ * record (`kept`); each such read is said in the tick's log, with what it kept. Never throws: a report that can't be
+ * kept is said, and changes nothing of what step 0 did.
+ */
+async function keepReport(d: ReconcileDeps, dir: string, now: () => Date, did: string[]): Promise<void> {
   try {
     const r = readRecord(dir);
-    const ended = r.prEnd?.state === "merged" || r.prEnd?.state === "closed";
-    const res = await keepReading({ state: d.state, runnerDir: d.runnerDir, dir, at: "step 0", gh: readGitHub && ended && keptOf(r) === null ? (d.reportReads ?? null) : null, now: now() });
-    if (res.keptRecord) did.push(`what GitHub says of PR #${r.pr} now is kept in its record, for its report`);
+    const at = now();
+    const gh = reportReadDue(d, r, at) ? (d.reportReads ?? null) : null;
+    const res = await keepReading({ state: d.state, runnerDir: d.runnerDir, dir, at: "step 0", gh, now: at });
+    if (gh === null) return;
+    const again = `asked again at each tick until ${REPORT_READ_HOURS} hours after the PR ended`;
+    if (res.keptRecord === "whole") did.push(`what GitHub says of PR #${r.pr} now is kept in its record, for its report`);
+    else if (res.keptRecord === "part") did.push(`what GitHub says of PR #${r.pr}'s changes is kept in its record, for its report; it didn't answer for CI: ${again}`);
+    else did.push(`PR #${r.pr} was read for its report and ${res.reading.github && res.reading.report.pr?.state === "open" ? "GitHub says it is open" : "GitHub didn't answer for it or for its commits"}, so its record keeps none of GitHub's word: ${again}`);
   } catch (e) {
     did.push(`its report couldn't be kept beside its record (${errLine(e, 120)})`);
   }

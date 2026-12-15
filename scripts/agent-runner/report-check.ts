@@ -771,9 +771,9 @@ export async function selfCheck(): Promise<number> {
       await keepReading({ state: keptDirs.state, runnerDir: keptDirs.runner, dir: keptRun, at: "step 0", gh: settledGh, now: new Date(endedAt) });
       const keptText = readFileSync(reportFile(keptRun), "utf8");
       const kj = JSON.parse((await drive(keptDirs, ["--json", "--no-github"])).out);
-      const reading = kj.kept?.readings?.[0];
-      ok(kj.kept?.note === USAGE_NOTE && kj.kept.readings.length === 1 && reading.run === "2026-12-14T15-00-00-000Z" && reading.madeAt === endedAt && reading.at === "step 0" && reading.github === true && reading.findingsText === null && !("report" in reading), "--json gives each run's kept report beside the reports: when and how it was made, and where the findings' text is, for the run that has one alone");
-      ok(reading.usage.length === 1 && reading.usage[0].role === "worker" && reading.usage[0].costUsd === 1.25 && reading.usage[0].turns === 7 && reading.usage[0].usage.inputTokens === 100 && reading.usage[0].usage.outputTokens === null && reading.usage[0].models[0].outputTokens === 22 && kj.kept.note.includes("Nothing is added up"), "with the usage of each result event as kept, and the note that nothing is added up");
+      const reading = kj.keptReports?.readings?.[0];
+      ok(kj.keptReports?.note === USAGE_NOTE && kj.keptReports.readings.length === 1 && reading.run === "2026-12-14T15-00-00-000Z" && reading.madeAt === endedAt && reading.at === "step 0" && reading.github === true && reading.findingsText === null && !("report" in reading), "--json gives each run's kept report beside the reports: when and how it was made, and where the findings' text is, for the run that has one alone");
+      ok(reading.usage.length === 1 && reading.usage[0].role === "worker" && reading.usage[0].costUsd === 1.25 && reading.usage[0].turns === 7 && reading.usage[0].usage.inputTokens === 100 && reading.usage[0].usage.outputTokens === null && reading.usage[0].models[0].outputTokens === 22 && kj.keptReports.note.includes("Nothing is added up"), "with the usage of each result event as kept, and the note that nothing is added up");
       const keptReport = kj.reports.find((r: Report) => r.run === "2026-12-14T15-00-00-000Z");
       ok(keptReport.fate === "merged unchanged" && keptReport.pr.from === "github" && keptReport.ci.result === "passed" && kj.summary.ci.passed === 1, "--no-github: a PR whose record kept what GitHub said when it merged reads as merged unchanged, its CI passed, by GitHub's word");
       const keptAsText = await drive(keptDirs, ["--no-github"]);
@@ -781,7 +781,13 @@ export async function selfCheck(): Promise<number> {
       ok(readFileSync(reportFile(keptRun), "utf8") === keptText && readdirSync(bare).join() === "record.json", "the command writes no kept report, and leaves the kept one as it was");
       writeFileSync(reportFile(bare), JSON.stringify({ v: 1, madeAt: `${String.fromCharCode(27)}[2J`, at: "end", github: false, report: {}, usage: [{ role: "worker", nth: 1, models: [{ model: `m${String.fromCharCode(27)}` }] }], usageUnread: [`u${String.fromCharCode(7)}`], usageNote: "x", findingsText: "/etc/passwd" }));
       const oddKept = await drive(keptDirs, ["--json", "--no-github"]);
-      ok(oddKept.code === 0 && !/[\x00-\x09\x0b-\x1f\x7f]/.test(oddKept.out) && JSON.parse(oddKept.out).kept.readings.length === 2 && JSON.parse(oddKept.out).kept.readings[1].findingsText === null && JSON.parse(oddKept.out).kept.readings[1].madeAt === "", "a kept report is JSON from disk: its words are given printable, and a date or a file name that is none the runner writes is blank or null");
+      ok(oddKept.code === 0 && !/[\x00-\x09\x0b-\x1f\x7f]/.test(oddKept.out) && JSON.parse(oddKept.out).keptReports.readings.length === 2 && JSON.parse(oddKept.out).keptReports.readings[1].findingsText === null && JSON.parse(oddKept.out).keptReports.readings[1].madeAt === "", "a kept report is JSON from disk: its words are given printable, and a date or a file name that is none the runner writes is blank or null");
+      // A record that can't be read gives no reading, whatever is kept beside it.
+      const garbled = addRun(keptDirs.state, "2026-12-14T17-00-00-000Z", () => {});
+      writeFileSync(reportFile(garbled), keptText);
+      writeFileSync(recordFile(garbled), "{ not json");
+      const withGarbled = JSON.parse((await drive(keptDirs, ["--json", "--no-github"])).out);
+      ok(withGarbled.reports.length === 2 && withGarbled.keptReports.readings.length === 2 && withGarbled.notes.some((x: string) => x.startsWith("1 record(s) couldn't be read")), "a run whose record can't be read has no report and no kept reading given, though a kept report lies beside it");
       // A run is its directory, whatever its record calls itself.
       const renamed = dirs();
       addRun(renamed.state, "2026-12-14T15-00-00-000Z", (r) => { r.run = "2026-12-14T16-00-00-000Z"; });

@@ -30,8 +30,10 @@ type Counts = { inputTokens: number | null; outputTokens: number | null; cacheRe
  * One `result` event of a session's kept output: what Claude Code says the session used. `usage` is the event's own
  * `usage` object and `models` its `modelUsage`, each count null where the event gives none. Claude Code's
  * documentation says a resumed session's cost and per-model counts include what the session spent before the resume,
- * and that `usage` counts the call's own main loop alone. That is not measured on the runner's pinned version, so
- * nothing here is summed: a worker that was resumed has two entries, and they are given as they stand.
+ * and that `usage` counts the call's own main loop alone. For cost the runner already counts so (run.ts
+ * `recordSession` subtracts the first run's); for the token counts it is not measured on the runner's pinned version,
+ * so nothing here is summed: a worker that was resumed, and a review that read twice, each have two entries, given as
+ * they stand. A session that ended with no result event has none.
  */
 export type Usage = {
   role: (typeof ROLES)[number];
@@ -44,7 +46,7 @@ export type Usage = {
 };
 
 /** Said in every kept report beside its counts, so the file reads by itself. */
-export const USAGE_NOTE = "Each entry is one result event of a session's kept output, as Claude Code wrote it. Nothing is added up: Claude Code's documentation says a resumed session's cost and per-model counts include the session's earlier spend, and that is not measured on this runner's pinned version.";
+export const USAGE_NOTE = "Each entry is one result event of a session's kept output, as Claude Code wrote it, by role and in order: an entry with nth 2 is the worker's resume or the review's second read. Nothing is added up. A second entry's cost is the session's total since its first run, which the run's own cost (reports[].costUsd) already allows for. Claude Code's documentation says the per-model counts are totals in the same way; for the token counts that is not measured on this runner's pinned version. A session that ended with no result event has no entry.";
 
 /**
  * The file a review's findings are kept in as the review wrote them, by its name from the run's directory: the review

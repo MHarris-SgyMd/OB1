@@ -281,13 +281,15 @@ export type RunRecord = {
   /**
    * What GitHub said of the run's PR when step 0 settled it as merged or closed (reconcile.ts, SMD-4091 PR 2): the
    * facts report.ts reads from GitHub, kept once they can no longer change by the runner's hand, so the run's kept
-   * report and a report made with GitHub unread still give them. `ci` is GitHub's word of CI's first go then, or null
-   * when CI wasn't asked for and the word then was the record's own (`ci`, above). `unread` is what GitHub answered
-   * but couldn't tell, in the runner's words. They are that moment's: a CI run still going then stays `unfinished`
-   * here. Absent until then; while any request of that read fails, which is until the run has nothing owed; and for a
-   * PR the runner let go while it was open, which nothing reads again.
+   * report and a report made with GitHub unread still give them. `ci` is GitHub's word of CI's first go then
+   * (`unread` when CI wasn't asked for, the record naming no commit GitHub knows by id), or null when the word then
+   * was the record's own (`ci`, above) or GitHub didn't answer for CI. In that last case `again` is set, and step 0
+   * makes the read again while it is due, a day from the PR's end (reconcile.ts `reportReadDue`). `unread` is what
+   * GitHub answered but couldn't tell, in the runner's words. They are that moment's: a CI run still going then stays
+   * `unfinished` here. Absent until then; when GitHub didn't answer for the PR or its commits within that day; and for
+   * a PR the runner let go while it was open, which nothing reads again.
    */
-  kept?: { readAt: string; pr: { state: "merged" | "closed"; changes: "none" | "some" | "unread"; commitsAfter: number | null; mergesAfter: number | null }; ci: { result: string; failed: string[] } | null; unread: string[] };
+  kept?: { readAt: string; pr: { state: "merged" | "closed"; changes: "none" | "some" | "unread"; commitsAfter: number | null; mergesAfter: number | null }; ci: { result: string; failed: string[] } | null; unread: string[]; again?: true };
   /** The gate's verdict, once it has run. */
   gate: GateSummary | null;
   /**

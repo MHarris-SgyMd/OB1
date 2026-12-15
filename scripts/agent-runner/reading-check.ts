@@ -1,7 +1,7 @@
 /**
  * reading-check.ts — the offline self-check of a run's kept report (SMD-4091 PR 2; reading.ts, and report.ts
  * `keepReading`, `keptOf`, `keptFrom`): what is read of the sessions' kept output, the file as it is written and read
- * back, when it is rewritten, the one read of GitHub and what the record keeps of it. Over a temp state directory and
+ * back, when it is rewritten, a read of GitHub and what the record keeps of it. Over a temp state directory and
  * a stand-in GitHub. No key, no network. CI runs it (`bun scripts/agent-runner/reading-check.ts --self-check`).
  *
  *   bun scripts/agent-runner/reading-check.ts --self-check
@@ -132,7 +132,7 @@ export async function selfCheck(): Promise<number> {
       stream(zeros.dir, "worker", ['{"type": "result", "total_cost_usd": 0, "num_turns": 0, "usage": {"input_tokens": 0}}', resultEvent({ modelUsage: { ["n".repeat(500)]: {} } })]);
       const z = usageOf(zeros.dir).usage;
       ok(z.length === 2 && z[0].costUsd === 0 && z[0].turns === 0 && z[0].usage.inputTokens === 0 && z[0].usage.outputTokens === null, "a count of 0 is 0, not null; and an event written with a space after each colon is read as one");
-      ok(z[1]?.models[0]?.model.startsWith("nnnn") === true && [...z[1].models[0].model].length <= 80, "a model's name is cut at 80 characters");
+      ok(z[1]?.models[0]?.model.startsWith("nnnn") === true && [...z[1].models[0].model].length === 80, "a model's name is cut at 80 characters");
 
       const odd = fresh();
       stream(odd.dir, "worker", [resultEvent({ total_cost_usd: "1", num_turns: -1, usage: [1, 2], modelUsage: { [`m${ESC}[31m`]: { inputTokens: Number.NaN, outputTokens: "9", costUSD: -2 }, plain: null } })]);
@@ -310,17 +310,26 @@ export async function selfCheck(): Promise<number> {
       const afterCut = await keep(cut, null, LATER_STILL);
       ok(!afterCut.wrote && eq(afterCut.reading.report, withCut.reading.report) && afterCut.reading.report.fate === "merged, changes unread", "the reading after it, GitHub unread, is the same report, what was unread said in the same words");
 
-      // A request that failed is no answer: nothing of that read is kept, so it is made again (review pass 1).
-      for (const [what, over, said] of [
-        ["its commits", { commits: { ok: false, detail: "GitHub answered 502 (commits)" } }, "GitHub answered 502 (commits)"],
-        ["CI", { ci: { ok: false, detail: "GitHub's rate limit is spent (CI)" } }, "GitHub's rate limit is spent (CI)"],
-      ] as const) {
-        const half = fresh(merged);
-        const first = await keep(half, stubReads(over).gh);
-        ok(!first.keptRecord && readRecord(half.dir).kept === undefined && first.reading.github === true && first.reading.report.unread.includes(said), `GitHub answering for the PR and not for ${what}: nothing is kept in the record, and the reading says what failed`);
-        const second = await keep(half, stubReads().gh, LATER_STILL);
-        ok(second.keptRecord && second.wrote && second.reading.report.fate === "merged unchanged" && second.reading.report.unread.length === 0 && eq(readRecord(half.dir).kept?.unread, []), `asked again, GitHub answering for ${what} too: kept then, and the failure is said no more`);
-      }
+      // A request that failed is no answer, and its words are never kept (review pass 1). GitHub answering for the PR
+      // and not for its commits has told no more than the record holds: nothing is kept.
+      const noCommits = fresh(merged);
+      const nc1 = await keep(noCommits, stubReads({ commits: { ok: false, detail: "GitHub answered 502 (commits)" } }).gh);
+      ok(nc1.keptRecord === null && readRecord(noCommits.dir).kept === undefined && nc1.reading.github === true && nc1.reading.report.unread.includes("GitHub answered 502 (commits)"), "GitHub answering for the PR and not for its commits: nothing is kept in the record, and the reading says what failed");
+      const nc2 = await keep(noCommits, stubReads().gh, LATER_STILL);
+      ok(nc2.keptRecord === "whole" && nc2.wrote && nc2.reading.report.fate === "merged unchanged" && nc2.reading.report.unread.length === 0 && eq(readRecord(noCommits.dir).kept?.unread, []) && readRecord(noCommits.dir).kept?.again === undefined, "asked again, GitHub answering whole: kept then, and the failure is said no more");
+
+      // Answering for the PR and its commits and not for CI: what it answered is kept, marked to be asked again (review pass 2).
+      const noCi = fresh(merged);
+      const c1 = await keep(noCi, stubReads({ ci: { ok: false, detail: "GitHub's rate limit is spent (CI)" } }).gh);
+      const part = readRecord(noCi.dir).kept;
+      ok(c1.keptRecord === "part" && eq(part, { readAt: LATER.toISOString(), pr: { state: "merged", changes: "none", commitsAfter: 0, mergesAfter: 0 }, ci: null, unread: [], again: true }), "GitHub answering for the PR and its commits and not for CI: its changes are kept, with no word of CI, none of the failure's words, and the mark that it is to be asked again");
+      ok(c1.reading.report.fate === "merged unchanged" && c1.reading.report.unread.includes("GitHub's rate limit is spent (CI)") && c1.reading.report.ci?.result === "unread", "that reading says what failed");
+      const c1b = await keep(noCi, null, LATER_STILL);
+      ok(c1b.wrote && c1b.reading.report.fate === "merged unchanged" && c1b.reading.report.pr?.from === "github" && c1b.reading.report.ci?.result === "unread" && c1b.reading.report.unread.length === 0, "a reading after it, GitHub unread: merged unchanged still, by GitHub's word, CI unread, and the failure not said again");
+      const worse = await keep(noCi, stubReads({ commits: { ok: false, detail: "GitHub answered 502 (commits)" } }).gh, LATER_STILL);
+      ok(worse.keptRecord === null && eq(readRecord(noCi.dir).kept, part) && worse.reading.report.fate === "merged unchanged", "a later read that answers less leaves what the record keeps, which stands in for what that read didn't answer");
+      const c2 = await keep(noCi, stubReads().gh, LATER_STILL);
+      ok(c2.keptRecord === "whole" && eq(readRecord(noCi.dir).kept, { readAt: LATER_STILL.toISOString(), pr: { state: "merged", changes: "none", commitsAfter: 0, mergesAfter: 0 }, ci: { result: "passed", failed: [] }, unread: [] }) && c2.reading.report.ci?.result === "passed", "asked again, CI answering: kept whole, the mark gone");
 
       const noPr = fresh();
       const np = stubReads();
@@ -359,9 +368,12 @@ export async function selfCheck(): Promise<number> {
       ok(eq(ci, { result: "failed", failed: ["n<U+001B>"] }), "a kept workflow's name is shown printable");
 
       const rec = readRun(base.state, RUN);
+      const round0: NonNullable<RunRecord["kept"]> = { readAt: "t", pr: { state: "merged", changes: "none", commitsAfter: 0, mergesAfter: 0 }, ci: { result: "passed", failed: [] }, unread: [] };
       ok(keptFrom(rec, null, "t") === null && keptFrom(rec, { pr: { ok: false, detail: "x" }, commits: null, ci: null }, "t") === null && keptFrom(rec, { ...live, pr: { ok: true, state: "open", head: HEAD } }, "t") === null, "nothing is kept of no read, of a read that failed, or of an open PR");
       ok(eq(keptFrom(rec, live, "t"), { readAt: "t", pr: { state: "merged", changes: "none", commitsAfter: 0, mergesAfter: 0 }, ci: { result: "passed", failed: [] }, unread: [] }) && eq(keptFrom(rec, { ...live, ci: null }, "t")?.ci, { result: "unread", failed: [] }), "of a merged PR: its changes, and CI's first go as the report gives it from that read");
-      ok(keptFrom(rec, { ...live, commits: { ok: false, detail: "x" } }, "t") === null && keptFrom(rec, { ...live, commits: null }, "t") === null && keptFrom(rec, { ...live, ci: { ok: false, detail: "x" } }, "t") === null, "nothing is kept of a read whose request for the commits or for CI failed, or was never made for the commits");
+      ok(keptFrom(rec, { ...live, commits: { ok: false, detail: "x" } }, "t") === null && keptFrom(rec, { ...live, commits: null }, "t") === null, "nothing is kept of a read whose request for the commits failed, or was never made");
+      ok(eq(keptFrom(rec, { ...live, ci: { ok: false, detail: "GitHub answered 502 (CI)" } }, "t"), { readAt: "t", pr: { state: "merged", changes: "none", commitsAfter: 0, mergesAfter: 0 }, ci: null, unread: [], again: true }), "of a read whose request for CI failed: the changes, no word of CI, no word of the failure, and the mark to ask again");
+      ok(keptOf({ ...rec, kept: { ...round0, again: true } })?.again === true && keptOf({ ...rec, kept: round0 })?.again === false && keptOf({ ...rec, kept: { ...round0, again: "yes" } as unknown as RunRecord["kept"] })?.again === false, "the mark is read back only as the runner writes it");
       // CI not asked for (the record's commit is none GitHub knows by id) and the record with its own word of it: that word is the record's, and is not kept as GitHub's.
       const ownCi = keptFrom({ ...rec, head: "no-commit-id", ci: { head: "no-commit-id", failed: ["Brain Checks"] } }, { ...live, ci: null }, "t");
       ok(ownCi !== null && ownCi.ci === null && ownCi.pr.changes === "some", "CI's result from the record's own word is kept as no word of GitHub's");
