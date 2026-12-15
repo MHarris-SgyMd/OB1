@@ -16,18 +16,13 @@
 import { SqlStore } from "./store-sql.ts";
 import { PARTS_UNREAD_WHY, partsUnreadNow } from "./parts-on.ts";
 import { createHash } from "node:crypto";
-import { applyMigrations, createAssert, ISO_RE, plantLegacyRow, resetSchema } from "../db/test-support.ts";
+import { applyMigrations, createAssert, ISO_RE, plantLegacyRow, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
 import { MATCH_THOUGHTS_SIGNATURE } from "../db/plan-config.mjs";
 import { HUNG_MARK } from "../db/pass-keys.mjs";
 import { ClaimRefused, createStore, ListCursorRefused, normaliseTicketStatusInputs, PriorityRefused, THREAD_HEAD_CHARS } from "./store.ts";
 import { SQL } from "bun";
 
-const URL_ = process.env.DATABASE_URL;
-
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-store-sql.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-store-sql.ts");
 
 /** The schema's shape for this suite; resetSchema substitutes them into the migration templates. */
 const EMBEDDING_DIM = Number(process.env.OB1_EMBEDDING_DIM ?? 1536);
