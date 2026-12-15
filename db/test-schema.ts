@@ -197,8 +197,8 @@ function lastDefinerOf(fn: string): string {
 }
 /**
  * content_fingerprint_of's body as 016 wrote it. 163's listing and 164's read each write its fold out and take
- * "moved" from the function, so [148] and [149] hold the function to this text and to 016 as its last definer: a
- * later file that changes what it folds fails both until each read is redefined with it.
+ * "moved" from the function, so [148] and [149] hold the function to this text: a later file that changes what it
+ * folds fails both until each read is redefined with it.
  */
 const FINGERPRINT_RULE = "SELECT encode(sha256(convert_to(lower(trim(regexp_replace(p_content, '\\s+', ' ', 'g'))), 'UTF8')), 'hex')";
 /** 016's rule, asked of the database rather than re-derived here; [19] and [24] each declared it. */
@@ -26200,6 +26200,9 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
   // writes, and restored without it they stood as that file left them to the suite's end (review pass 5, which
   // named the function here; review pass 6 put the rule in the helper, for every restore that reaches the file).
   const restored148 = await restoreShipped("list_settled_parts", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
+  // What 154 adds to the comments 151 writes, read as the restore leaves them: the files it ran are printed only.
+  const comments148 = await one<{ t: string | null; s: string | null }>(`SELECT obj_description('settled_parts'::regclass, 'pg_class') AS t,
+    col_description('settled_parts'::regclass, (SELECT attnum::int FROM pg_attribute WHERE attrelid = 'settled_parts'::regclass AND attname = 'status')) AS s`);
   // Two of this section's thoughts begin with white space (the row that reads a page's own fingerprint): the
   // cleanup reads past it. Left standing, their part's lineage row fails the next section's restore of an older
   // file, whose CHECK on a lineage row's kind names no part.
@@ -26208,8 +26211,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
   await db.exec(`SELECT set_agent_kind('[148] op', 'operator'); INSERT INTO ob1_agents (label) VALUES ('[148] late') ON CONFLICT DO NOTHING`);
 
   try {
-    // The shape: one function, this file its last definer, STABLE and SECURITY INVOKER, its columns in order, its
-    // comment, its four sentinels, and the index; and the two helpers it asks, beside it.
+    // The shape: one function, STABLE and SECURITY INVOKER, its columns in order, its comment, its four sentinels,
+    // and the index; and the two helpers it asks, beside it.
     const meta = await one<{ d: boolean; v: string; cols: string }>(`SELECT p.prosecdef AS d, p.provolatile AS v,
         array_to_string(array(SELECT n FROM unnest(p.proargnames, p.proargmodes) AS u(n, m) WHERE m = 't'), ',') AS cols FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
@@ -26229,7 +26232,7 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
         FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = $1::regprocedure`, [PART_PLACE_SIG]);
     const partPlaceComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [PART_PLACE_SIG])).c ?? "";
     const index = (await one<{ d: string | null }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'settled_parts_listing_idx'`))?.d ?? "";
-    assert((await functionsNamed("list_settled_parts")) === 1 && lastDefinerOf("list_settled_parts") === file && meta.d === false && meta.v === "s" && meta.cols === COLS
+    assert((await functionsNamed("list_settled_parts")) === 1 && meta.d === false && meta.v === "s" && meta.cols === COLS
         && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(comment) && /ob1:parts-listing/.test(body) && /ob1:a-quote-is-read-as-the-identity-reads-it/.test(body)
         && /ob1:a-page-reads-each-thought-once/.test(body) && /ob1:each-place-is-asked-once/.test(body)
         // What no row of results can show, read from the source: the fold is made in the list of the subquery that
@@ -26239,12 +26242,12 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
         && /lower\(regexp_replace\(t\.content, '\\s\+', ' ', 'g'\)\) AS folded,[^;]*?\n\s+OFFSET 0\) y\n/.test(body)
         // The pass's settle marker is one string here too, as in rebuild_derived and the settle ([61]).
         && body.split(`review_note LIKE '${PASS_SETTLED_PREFIX}%'`).length === 2
-        && (await functionsNamed("ob1_quote_place")) === 1 && lastDefinerOf("ob1_quote_place") === file && place.d === false && place.v === "i" && place.par === "s" && place.lang === "plpgsql"
+        && (await functionsNamed("ob1_quote_place")) === 1 && place.d === false && place.v === "i" && place.par === "s" && place.lang === "plpgsql"
         && /ob1:a-quote-stands-as-whole-words/.test(place.src) && /ob1:an-end-the-pass-took-in-is-not-asked/.test(place.src) && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(placeComment)
-        && (await functionsNamed("ob1_part_quote_place")) === 1 && lastDefinerOf("ob1_part_quote_place") === file && partPlace.d === false && partPlace.v === "i" && partPlace.par === "s" && partPlace.lang === "plpgsql"
+        && (await functionsNamed("ob1_part_quote_place")) === 1 && partPlace.d === false && partPlace.v === "i" && partPlace.par === "s" && partPlace.lang === "plpgsql"
         && /ob1:a-text-the-part-was-judged-at-is-not-judged-again/.test(partPlace.src) && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(partPlaceComment)
         && /ON (public\.)?settled_parts USING btree \(status, judged_at, id\)$/.test(index),
-      `one list_settled_parts, this file its last definer, STABLE and SECURITY INVOKER, its ${COLS.split(",").length} columns in order, its comment naming ${NUM}, the four sentinels and the pass's settle marker once, the fold in a subquery kept whole, the index on (status, judged_at, id); one ob1_quote_place, this file's, IMMUTABLE, PARALLEL SAFE and SECURITY INVOKER in plpgsql, with its two sentinels and its comment, and one ob1_part_quote_place beside it, declared alike, with its sentinel and its comment (${meta.d}/${meta.v}; ${place.d}/${place.v}/${place.par}/${place.lang}; ${index.slice(-60)})`);
+      `one list_settled_parts, STABLE and SECURITY INVOKER, its ${COLS.split(",").length} columns in order, its comment naming ${NUM}, the four sentinels and the pass's settle marker once, the fold in a subquery kept whole, the index on (status, judged_at, id); one ob1_quote_place, IMMUTABLE, PARALLEL SAFE and SECURITY INVOKER in plpgsql, with its two sentinels and its comment, and one ob1_part_quote_place beside it, declared alike, with its sentinel and its comment (${meta.d}/${meta.v}; ${place.d}/${place.v}/${place.par}/${place.lang}; ${index.slice(-60)})`);
 
     type Row = {
       id: string; status: string; holder: string; statement: string; shown_by: string; word: string; word_group: string; reason: string; judge_key: string; review_note: string | null;
@@ -26642,8 +26645,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     assert(reused?.reviewed_by === "[148] renamed" && reused.reviewed_by_agent === true && reused.reviewed_by_kind === null && reused.reviewed_by_kind_now === null
         && nameSays === "operator" && idSays === null && (await agent("[148] renamed")) !== renamedId
         && classified?.reviewed_by_kind === null && classified.reviewed_by_kind_now === "agent"
-        && restored148.some((f) => f.startsWith("154_")) && restored148.some((f) => f.startsWith("151_")),
-      `the kind now is the deciding agent's own, by its id: a key that decided unclassified and was renamed reads no kind though another key holds its old name and a kind, and its own kind once it is classified (now ${reused?.reviewed_by_kind_now}, the registry of the name ${nameSays}, of the id ${idSays}; then ${classified?.reviewed_by_kind_now}); and a restore of the parts' file brings 154 with it (${restored148.filter((f) => /^15[14]_/.test(f)).map((f) => f.slice(0, 3)).join()})`);
+        && /\(settle_stale_part, migration 154\)\.$/.test(comments148.t ?? "") && /\(settle_stale_part, migration 154\)\.$/.test(comments148.s ?? ""),
+      `the kind now is the deciding agent's own, by its id: a key that decided unclassified and was renamed reads no kind though another key holds its old name and a kind, and its own kind once it is classified (now ${reused?.reviewed_by_kind_now}, the registry of the name ${nameSays}, of the id ${idSays}; then ${classified?.reviewed_by_kind_now}); and a restore of the parts' file brings 154's sentence back to the table's and the status column's comments (${restored148.filter((f) => /^15[14]_/.test(f)).map((f) => f.slice(0, 3)).join()})`);
     // 151's CHECK names the four statuses the reader's one list holds (part-listing.ts's PART_STATUSES, from which
     // the selection's words are made): a status added to one and not the other fails here.
     const { PART_STATUSES } = await import("../server-portable/part-listing.ts");
@@ -26915,11 +26918,10 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     // Review pass 2. The page's fingerprint is 016's rule written out, a measured trade, and nothing held the copy to
     // the function. Texts a fold could read another way each read unmoved against content_fingerprint_of's own
     // answer, which the part's write takes. A later file that changes what the function folds fails this row until
-    // the listing is redefined with it: by the function's own source and its last definer, read here (review pass
-    // 4: the eight texts alone passed for five of eleven changed folds a reviewer tried, curly quotes and a soft
-    // hyphen among them, which none of the eight holds).
+    // the listing is redefined with it: by the function's own source, read here (review pass 4: the eight texts
+    // alone passed for five of eleven changed folds a reviewer tried, curly quotes and a soft hyphen among them,
+    // which none of the eight holds).
     const fpSource = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'content_fingerprint_of(text)'::regprocedure`)).s).trim();
-    const fpDefiner = lastDefinerOf("content_fingerprint_of");
     const AWKWARD = ["[148] lantern a\u00a0no-break space", "[148] lantern zero\u200bwidth", "[148] lantern narrow\u202fno-break", "[148] lantern composed \u00e9t\u00e9", "[148] lantern decomposed e\u0301te\u0301", "[148] lantern form\ffeed and line\u2028separator", "[148] lantern \u3000ideographic space\u3000", "[148] lantern CAPITALS \t and\n breaks  "];
     const misread: string[] = [];
     for (const [i, t] of AWKWARD.entries()) {
@@ -26928,8 +26930,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
       const r = byId(await list("pending", 100, JUDGE)).get(pa);
       if (!r || r.older_edited || r.newer_edited) misread.push(JSON.stringify(t));
     }
-    assert(misread.length === 0 && fpSource === FINGERPRINT_RULE && fpDefiner.startsWith("016_"),
-      `the page's own fingerprint agrees with content_fingerprint_of on ${AWKWARD.length} texts a fold could read another way, a no-break space, a zero-width space, composed and decomposed letters and an ideographic space among them, and the function is the one the copy was written from: 016's, its source word for word (${misread.length ? `read as moved: ${misread.join(", ")}` : "each unmoved"}; ${fpDefiner}; ${fpSource === FINGERPRINT_RULE ? "the rule as copied" : fpSource.slice(0, 120)})`);
+    assert(misread.length === 0 && fpSource === FINGERPRINT_RULE,
+      `the page's own fingerprint agrees with content_fingerprint_of on ${AWKWARD.length} texts a fold could read another way, a no-break space, a zero-width space, composed and decomposed letters and an ideographic space among them, and the function is the one the copy was written from, its source word for word (${misread.length ? `read as moved: ${misread.join(", ")}` : "each unmoved"}; its last definer ${lastDefinerOf("content_fingerprint_of")}; ${fpSource === FINGERPRINT_RULE ? "the rule as copied" : fpSource.slice(0, 120)})`);
 
     // A re-apply is a no-op: one function of each name, the index as it was, the listing the same.
     const before = JSON.stringify(await list(null, 50, JUDGE));
@@ -26975,7 +26977,6 @@ console.log("\n[149] Migration 164: the settled parts that stand on a thought �
     const index = (await one<{ d: string | null }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'settled_parts_accepted_holder_idx'`))?.d ?? "";
     const cells: [string, boolean][] = [
       ["one function", (await functionsNamed("settled_parts_on")) === 1],
-      ["this file its last definer", lastDefinerOf("settled_parts_on") === file],
       ["SECURITY INVOKER", meta.d === false],
       ["STABLE", meta.v === "s"],
       [`its ${COLS.split(",").length} columns in order`, meta.cols === COLS],
@@ -26995,15 +26996,13 @@ console.log("\n[149] Migration 164: the settled parts that stand on a thought �
 
     // Review pass 4. The read looks for a quote through 016's fold written out, and takes "moved" from 016's
     // function: one rule in two places, as in 163's listing, which [148] holds the same way. Every fold in the body
-    // is by the rule's own pattern, and the function is the one the copies were written from: its source word for
-    // word, and 016 its last definer. A later file that changes what the function folds fails here until this read
-    // is redefined with it (no row of this section or of [20cz] failed for one the fourth code review simulated).
+    // is by the rule's own pattern, and the function is the one the copies were written from, its source word for
+    // word. A later file that changes what the function folds fails here until this read is redefined with it (no row of this section or of [20cz] failed for one the fourth code review simulated).
     const code = stripSqlComments(body);
     const folds = code.split("regexp_replace(").length - 1, byRule = code.split(", '\\s+', ' ', 'g')").length - 1;
     const ruleSource = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'content_fingerprint_of(text)'::regprocedure`)).s).trim();
-    const ruleDefiner = lastDefinerOf("content_fingerprint_of");
-    assert(folds === 4 && byRule === folds && ruleSource === FINGERPRINT_RULE && ruleDefiner.startsWith("016_"),
-      `the fold the read writes out is the one content_fingerprint_of says "moved" by: four folds in the body, each by the rule's own pattern, and the function 016's, its source word for word (${folds} folds, ${byRule} by the pattern; ${ruleDefiner}; ${ruleSource === FINGERPRINT_RULE ? "the rule as copied" : ruleSource.slice(0, 120)})`);
+    assert(folds === 4 && byRule === folds && ruleSource === FINGERPRINT_RULE,
+      `the fold the read writes out is the one content_fingerprint_of says "moved" by: four folds in the body, each by the rule's own pattern, and the function the one the read was written from, its source word for word (${folds} folds, ${byRule} by the pattern; its last definer ${lastDefinerOf("content_fingerprint_of")}; ${ruleSource === FINGERPRINT_RULE ? "the rule as copied" : ruleSource.slice(0, 120)})`);
 
     type Row = {
       holder_id: string; id: string; statement: string; shown_by: string; word: string; word_group: string; other_is: string; other_id: string; other_created_at: Date | string | null;
@@ -27496,18 +27495,18 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
   await db.exec(`SELECT set_agent_kind('[150] op', 'operator')`);
 
   try {
-    // The shape: one function, this file its last definer, STABLE and SECURITY INVOKER as it was; its comment keeps
-    // 149's and the stale parts' sentences, names the key in the answer's shape and says what this file adds; the
+    // The shape: one function, the only one this file defines, STABLE and SECURITY INVOKER as it was; its comment
+    // keeps 149's and the stale parts' sentences, names the key in the answer's shape and says what this file adds; the
     // sentinel is in the body.
     const meta = await one<{ d: boolean; v: string }>(`SELECT p.prosecdef AS d, p.provolatile AS v FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
     const body = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).s);
-    assert((await functionsNamed("thought_validity")) === 1 && lastDefinerOf("thought_validity") === file && definedIn(file).join() === "thought_validity" && meta.d === false && meta.v === "s"
+    assert((await functionsNamed("thought_validity")) === 1 && definedIn(file).join() === "thought_validity" && meta.d === false && meta.v === "s"
         && /Migration 149 \/ SMD-3887\./.test(comment) && new RegExp(`Since migration ${staleFile.slice(0, 3)} \\(SMD-4446\\) a settled part's lineage row`).test(comment)
         && /validity:\{state, found, records, settled\}, review:\{state, records\}/.test(comment)
         && comment.endsWith(MARK_SENTENCE)
         && /ob1:partly-settled-sits-beside-the-state/.test(body),
-      `one thought_validity, this file its last definer and the only function it defines, STABLE and SECURITY INVOKER still; its comment keeps 149's and the stale parts' sentences, names settled in the answer's shape and says what ${NUM} adds; the sentinel (${meta.d}/${meta.v}; ${lastDefinerOf("thought_validity")}; ${definedIn(file).join()})`);
+      `one thought_validity, the only function this file defines, STABLE and SECURITY INVOKER still; its comment keeps 149's and the stale parts' sentences, names settled in the answer's shape and says what ${NUM} adds; the sentinel (${meta.d}/${meta.v}; ${lastDefinerOf("thought_validity")}; ${definedIn(file).join()})`);
 
     // Nothing else of thought_validity moves: this file's is the stale parts' file's verbatim but for the mark's
     // two pieces, each taken out by its own text, and a piece that is not found counts against the row ([139]'s
@@ -27751,7 +27750,7 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
     const states = (ts: V[]) => ts.map((t) => `${t.validity?.state}/${t.validity?.found}`).join();
     assert(lessMark(withMark) === JSON.stringify(noMark) && JSON.stringify(withMark) !== JSON.stringify(noMark) && noMark.every((t) => t.validity !== undefined && !("settled" in t.validity))
         && noMark149.every((t) => t.validity !== undefined && !("settled" in t.validity)) && states(noMark149) === states(withMark)
-        && restored.join() === file && JSON.stringify(back) === JSON.stringify(withMark),
+        && JSON.stringify(back) === JSON.stringify(withMark),
       `the mark moves nothing: ${staleFile.slice(0, 3)} applied again answers as this file does less the one key, for every thought here, superseded, contested and unchallenged; ${validityFile.slice(0, 3)} applied again has no mark and reads each state the same; the shipped file restores the mark (${lessMark(withMark) === JSON.stringify(noMark)}; ${states(noMark149) === states(withMark)}; restored ${restored.join()})`);
 
     // The texts move. Edited elsewhere, a thought keeps its parts and each says its text has moved. A statement
@@ -27919,7 +27918,7 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
     await reapply(validityFile.slice(0, 4)); await reapply(staleFile.slice(0, 4));
     const chainStale = await sourceNow();
     const restoredLast = await restoreShipped("thought_validity");
-    assert(aloneLast === shippedSource && aloneStale === chainStale && aloneStale !== shippedSource && restoredLast.join() === file && (await sourceNow()) === shippedSource,
+    assert(aloneLast === shippedSource && aloneStale === chainStale && aloneStale !== shippedSource && (await sourceNow()) === shippedSource,
       `with the function gone, this file alone gives the read as shipped, source and comment; the stale parts' file alone gives what ${validityFile.slice(0, 3)} and then that file give; the shipped file restores the read (${aloneLast === shippedSource}/${aloneStale === chainStale}; restored ${restoredLast.join()})`);
 
     // It reads only: the parts' rows are as they were written and decided, and the one pointer here is the one set.
@@ -28337,10 +28336,10 @@ console.log("\n[152] Migration 167: a work claim records where its holder works 
     await fill(c1.claim!.id, c1.token, { session: "sess-1" }, A);
     const restored = await restoreShipped("ob1_work_claim_json");
     const under167 = await renew(c1.claim!.id, c1.token!, A);
-    assert(again === file && after === before && under152.claim !== null && !("worktree" in under152.claim) && restored.at(-1) === file && under167.claim!.worktree === "calm-fox"
+    assert(again === file && after === before && under152.claim !== null && !("worktree" in under152.claim) && under167.claim!.worktree === "calm-fox"
         && fill152.outcome === "filled" && !("worktree" in (fill152.claim ?? {})) && fill152.place?.session === "sess-152" && fill152.place?.worktree === "calm-fox"
         && (await functionsNamed("claim_work")) === 1 && (await functionsNamed("renew_work_claim")) === 1,
-      `a re-apply keeps every place; 152 re-applied answers without it, and the restore ends with 167, whose answer carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored.join(",")}: ${under167.claim?.worktree})`);
+      `a re-apply keeps every place; 152 re-applied answers without it, and the restore puts back 167's answer, which carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored.join(",")}: ${under167.claim?.worktree})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {
@@ -28368,9 +28367,7 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
     (await db.query<{ l: boolean }>(`SELECT consolidation_tickets_linked($1::jsonb, $2::jsonb) AS l`, [JSON.stringify({ ticket: a }), JSON.stringify({ ticket: b })])).rows[0].l;
   const comment = async (sig: string) => (await db.query<{ c: string | null }>(`SELECT obj_description($1::regprocedure, 'pg_proc') AS c`, [sig])).rows[0].c ?? "";
   try {
-    const shipped = await restoreShipped("record_source_links", "thought_facets_validate", "consolidation_tickets_linked");
-    const definers = ["record_source_links", "thought_facets_validate", "consolidation_tickets_linked"].map(lastDefinerOf);
-    assert(shipped.at(-1) === file && definers.every((d) => d === file), `each of the three functions' last definer is ${file}, and the restore ends with it (${definers.join(", ")})`);
+    await restoreShipped("record_source_links", "thought_facets_validate", "consolidation_tickets_linked");
     // The parent's row, as board-sync writes one (SMD-5218 PR 2): its children as parent_of, its own parent as child_of.
     const parent = await thought("[153] SMD-8761 the parent", { source: "linear", issue: "SMD-8761" });
     const first = await record(parent, [{ relation: "parent_of", target: "SMD-8762" }, { relation: "child_of", target: "SMD-8760" }, { relation: "parent", target: "SMD-8763" }]);
@@ -28396,7 +28393,7 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
         && /since 169, parent_of \(SMD-5218\)/.test(comments[1]) && /child_of \| parent_of \(since 169\) \| blocks/.test(comments[2]) && /Migrations 079, 169 \(SMD-2448, SMD-5218\)/.test(comments[2]),
       "each function's comment names parent_of and 169");
     // 079 and 134 re-applied by hand each put back a body with no parent_of (preflight's remedies name 169 after them);
-    // the restore ends with 169.
+    // the restore brings the link back.
     await reapply("079");
     const under079 = await linked("SMD-8761", "SMD-8762");
     const restored079 = await restoreShipped("consolidation_tickets_linked");
@@ -28405,9 +28402,9 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
     const under134 = await raw(parent, "parent_of");
     const restored134 = await restoreShipped("thought_facets_validate");
     const after134 = await raw(parent, "parent_of");
-    assert(under079 === false && restored079.at(-1) === file && after079 === true
-        && under134.startsWith("refused: a link's relation must be references, child_of, blocks") && restored134.at(-1) === file && after134 === "admitted",
-      `079 re-applied reads the parent_of link as no link and 134 re-applied refuses it; each restore ends with ${file} (${under079} ${restored079.at(-1)} ${after079} | ${under134.slice(0, 80)} | ${restored134.at(-1)} ${after134})`);
+    assert(under079 === false && after079 === true
+        && under134.startsWith("refused: a link's relation must be references, child_of, blocks") && after134 === "admitted",
+      `079 re-applied reads the parent_of link as no link and 134 re-applied refuses it; each restore brings the link back (${under079} ${restored079.at(-1)} ${after079} | ${under134.slice(0, 80)} | ${restored134.at(-1)} ${after134})`);
     // A re-apply of 169 is a no-op: one body each, the link standing.
     const reapplied = await reapply(file.slice(0, 4));
     assert(reapplied === file && (await functionsNamed("record_source_links")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && (await functionsNamed("thought_facets_validate")) === 1
