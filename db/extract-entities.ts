@@ -216,10 +216,11 @@
  * no subject and says so once; the entities stand either way.
  *
  * ── Where the pass stands (SMD-4313) ────────────────────────────────────────
- * --status and --dry-run, and the counts, lists and row returns the run shares
- * with them, are db/extract-status.ts's: top-level functions over the run's
- * StatusContext, which extractWith builds once its job and windowing are
- * settled. What follows here is the start and the run.
+ * --status and --dry-run, the counts and lists the run shares with them, and
+ * the predicates and return of the rows a run sends back to the pool, are
+ * db/extract-status.ts's: top-level functions over the run's StatusContext,
+ * which extractWith builds once its job and windowing are settled. This file
+ * keeps the options, the start, the run and the CLI.
  */
 
 import type { SQL } from "bun";
@@ -590,7 +591,9 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   /**
    * What the status half (db/extract-status.ts) reads of this run, built once
    * its job and windowing are settled: --status and --dry-run print through
-   * it, and the run counts, returns rows and prints its summary through it.
+   * it, and the run returns rows, builds its --retry-partial or
+   * --retry-left-out statement's predicate, counts each pass and prints a
+   * pass's "before" line, and prints its summary through it.
    */
   const ctx: StatusContext = { sql, job: JOB, out, err, cfg, windowing: WINDOWING };
 

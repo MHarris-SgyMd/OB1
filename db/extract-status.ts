@@ -6,11 +6,14 @@
  *
  * The engine's status half, a module of its own beside it, so the operator's
  * reads and the run's loop no longer share one closure. The run calls most of
- * it too — all but printStatus, printKept, countRows and prefixOnlyRow — at its
- * first pass and in its summary. Each function takes the run's StatusContext,
- * which extractWith builds once its job and windowing are settled, and what
- * else it reads as arguments; none holds state of its own between calls, and
- * nothing happens at import.
+ * it too: all but printStatus, printKept and countRows, and prefixOnlyRow,
+ * which it reaches only through printPartials. It calls them at its start
+ * (--switch-key's return, and the --retry-partial or --retry-left-out
+ * statement), at each pass (its counts, and at the first the return of the
+ * rows another key read since), and in its summary. Each function that reads
+ * the run takes its StatusContext, which extractWith builds once its job and
+ * windowing are settled, and what else it reads as arguments; none holds
+ * state of its own between calls, and nothing happens at import.
  *
  * The server image (server-portable/Dockerfile) copies it beside
  * extract-entities.ts, which the coordinator's sleep pass runs;
@@ -238,8 +241,9 @@ export type StatusRun = { recordedKey: string | undefined; statusOnly: boolean; 
 /**
  * --status, or --dry-run: the pool's counts, what a run would return to it,
  * the lease holders, the graph, the rows extracted in part, the failed rows
- * and the windows kept; a dry run then says what a run would do. Writes
- * nothing, and returns the run's exit code, 0.
+ * and the windows kept; a dry run then says what a run would do. It reads
+ * and prints, writes nothing to the database, and returns the run's exit
+ * code, 0.
  */
 export async function printStatus(ctx: StatusContext, run: StatusRun): Promise<number> {
   const { sql, job: JOB, out, err, cfg } = ctx;
