@@ -4996,6 +4996,21 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook();
   assert(firstPiece?.args.id === C(151) && !("branch" in firstPiece.args) && firstPiece.args.worktree === "wt" && renews().at(-1)?.args.branch === "me/smd-9001-pr2",
     "a claim's first renewal here sends no branch, as the merged piece's may still be checked out; the next sends its own");
+  // …however long the wait before the checkout: a renewal an hour on, still on the branch checked out at the first,
+  // sends none; one after the checkout sends the claim's own (review pass 10: "second renewal" sent the merged one).
+  rmSync(join(CLAIMS, `${C(151)}.json`));
+  putClaim(152, { piece: "PR 3" });
+  await claimsHook();
+  age(152, 61);
+  await claimsHook();
+  const stillOld = renews().at(-1);
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr3\n");
+  age(152, 61);
+  await claimsHook();
+  assert(stillOld?.args.id === C(152) && !("branch" in stillOld.args) && renews().at(-1)?.args.branch === "me/smd-9001-pr3",
+    "a renewal still on the branch checked out at the claim's first sends no branch, an hour on or a night; one checked out since is sent (review pass 10)");
+  rmSync(join(CLAIMS, `${C(152)}.json`));
+  putClaim(151, { piece: "PR 2" });
   rmSync(join(CLAIMS, `${C(151)}.json`));
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-place\n");
   putClaim(1);

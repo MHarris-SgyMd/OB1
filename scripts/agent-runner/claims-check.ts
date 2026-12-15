@@ -227,6 +227,10 @@ export async function selfCheck(): Promise<number> {
       const renewOldReply = await renewClaim(renewOld.fetch, BASE, KEY, { id: row().id, token: "wc_" + "f".repeat(64), lease_seconds: 604800, branch: "agent/smd-9-words" });
       ok(renewOldReply.kind === "renewed" && renewOld.calls.length === 2 && JSON.parse(String(renewOld.calls[0].init.body)).branch === "agent/smd-9-words" && !("branch" in JSON.parse(String(renewOld.calls[1].init.body))),
         "a renewal sends the branch, and an older REST core refusing it is asked once more without");
+      // A renewal answered claim_changed whose claim reads released is the claim ended; one still live, renewed (review pass 10).
+      const renewReleased = await renewClaim(stub(() => ({ body: { claim: row({ releasedAt: "t3", state: "released" }), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { id: row().id, token: "wc_" + "f".repeat(64), lease_seconds: 86400, branch: "agent/smd-9-words" });
+      const renewLive = await renewClaim(stub(() => ({ body: { claim: row(), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { id: row().id, token: "wc_" + "f".repeat(64), lease_seconds: 86400, branch: "agent/smd-9-words" });
+      ok(renewReleased.kind === "ended" && renewLive.kind === "renewed", "a renewal answered claim_changed with the claim released is ended, as CLAIM_RELEASED is; one still live is renewed");
       // The bound counted in characters as Postgres counts them: 200 emoji (400 UTF-16 units) fit; 256 don't (review pass 9).
       ok((await bodyOf("🌿".repeat(200))).branch === "🌿".repeat(200) && !("branch" in (await bodyOf("🌿".repeat(256)))), "the branch's bound counts characters, not UTF-16 units");
       const lost = changedRoute({ status: 409, body: { code: "CLAIM_RELEASED", message: "released" } });

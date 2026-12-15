@@ -806,7 +806,6 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
   const sessionArg = sessionIdOk(session) ? session : undefined;
   const now = Date.now();
   const work = [], stamps = [], live = [], outcomes = [];
-  const landedHere = new Set(); // the claims a renewal of the hook's has landed for: see the branch below
   const skip = (line) => { outcomes.push({ skipped: true, line }); if (force || atOnce) { useStateRoot(brains[0].root); log(`claims: ${line}`); } };
   const files = claimFiles(root);
   // An id asked for by hand that no file holds is said, not passed over (review pass 3).
@@ -822,7 +821,6 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
     if (!brain) { if (renewIt) skip(`skipped ${claimLabel(f.claim)}: ${why}`); continue; }
     useStateRoot(brain.root);
     const st = readClaimState(f.claim.id);
-    if (Number.isFinite(st.ok)) landedHere.add(f.claim.id);
     let next = st;
     // The child sends what its parent chose and stamped; a run of its own counts the claims it could stamp, and chooses below.
     if (stampIt && stampOnly && stampStill(f, st, now)) stamps.push({ brain, f });
@@ -874,10 +872,19 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
   // Counted among the claims the hook renews here: a token file held back by its .blocked.json, or for a brain with no
   // claim key, is no second claim in work (review pass 6).
   const held = files.filter((f) => f.claim && !existsSync(markerPath(f.path, "blocked")) && brainForClaim(f.claim, brains).brain);
-  // And not on a claim's first renewal here (review pass 9): an agent claims a stack's next piece and writes its token
-  // before it checks the piece's branch out, so the branch checked out then is the merged piece's, which names the same
-  // ticket. From the next renewal on, the branch is the claim's own.
-  if (held.length !== 1 || !branchNamesTicket(place.branch, held[0].claim.ticket) || !landedHere.has(held[0].claim.id)) delete place.branch;
+  // And only once the branch differs from the one checked out at the claim's first renewal here (`firstBranch`, review
+  // passes 9 and 10): an agent claims a stack's next piece and writes its token before it checks the piece's branch out,
+  // perhaps a night before, so the branch checked out then is the merged piece's, which names the same ticket. A branch
+  // checked out since is the claim's own; the first one is left to the agent, which passes its own when it claims.
+  let sendBranch = false;
+  if (held.length === 1) {
+    const own = held[0];
+    useStateRoot(brainForClaim(own.claim, brains).brain.root);
+    const st = readClaimState(own.claim.id);
+    if (!("firstBranch" in st)) writeClaimState(own.claim.id, { ...st, firstBranch: place.branch ?? null });
+    else sendBranch = branchNamesTicket(place.branch, own.claim.ticket) && place.branch !== st.firstBranch;
+  }
+  if (!sendBranch) delete place.branch;
   for (const { brain, f } of work) outcomes.push(await renewOne(brain, f.path, f.claim, place));
   return outcomes;
 }
