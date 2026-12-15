@@ -17,7 +17,7 @@ import { SqlStore } from "./store-sql.ts";
 import { PARTS_UNREAD_WHY, partsUnreadNow } from "./parts-on.ts";
 import { createHash } from "node:crypto";
 import { applyMigrations, createAssert, ISO_RE, plantLegacyRow, resetSchema } from "../db/test-support.ts";
-import { MATCH_THOUGHTS_SIGNATURE } from "../db/config.mjs";
+import { MATCH_THOUGHTS_SIGNATURE } from "../db/plan-config.mjs";
 import { HUNG_MARK } from "../db/pass-keys.mjs";
 import { ClaimRefused, createStore, ListCursorRefused, normaliseTicketStatusInputs, PriorityRefused, THREAD_HEAD_CHARS } from "./store.ts";
 import { SQL } from "bun";
@@ -2871,7 +2871,14 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     await ticket("SMD-9987", "started");
     await ticket("SMD-9988", "backlog", [["relates_to", "SMD-9989"]]);
     await ticket("SMD-9989", "started");
-    for (const k of ["SMD-9973", "SMD-9983", "SMD-9976", "SMD-9992", "SMD-9979", "SMD-9984", "SMD-9985", "SMD-9981", "SMD-9987", "SMD-9989", "SMD-99301", "SMD-99304", "SMD-99307", "SMD-99308", "SMD-99312"]) await claim(k);
+    // SMD-5218: a parent's row names its children (parent_of, 169). A claimed sub-issue board-sync never took in (no
+    // project) is its parent's child; one whose own row says child_of too is still one neighbour; and a parent's
+    // claim reaches a page ticket its row names, which has no row of its own, as that ticket's parent.
+    await ticket("SMD-99320", "backlog", [["parent_of", "SMD-99321"]]);
+    await ticket("SMD-99322", "backlog", [["parent_of", "SMD-99323"]]);
+    await ticket("SMD-99323", "started", [["child_of", "SMD-99322"]]);
+    await ticket("SMD-99324", "started", [["parent_of", "SMD-99325"]]);
+    for (const k of ["SMD-9973", "SMD-9983", "SMD-9976", "SMD-9992", "SMD-9979", "SMD-9984", "SMD-9985", "SMD-9981", "SMD-9987", "SMD-9989", "SMD-99301", "SMD-99304", "SMD-99307", "SMD-99308", "SMD-99312", "SMD-99321", "SMD-99323", "SMD-99324"]) await claim(k);
     // A ticket claimed in two pieces, one released: only the live piece is listed.
     const pieceLive = await store.claimWork({ issue: "SMD-9997", piece: "PR 1", actor });
     const pieceDone = await store.claimWork({ issue: "SMD-9997", piece: "PR 2", actor });
@@ -2882,7 +2889,7 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     const lapsed = made.find((m) => m.claim?.issue === "SMD-9989");
     await admin`UPDATE work_claims SET claimed_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' WHERE id = ${String(lapsed?.claim?.id)}::uuid`;
 
-    const page = ["SMD-9971", "SMD-9982", "SMD-9974", "SMD-9975", "SMD-9991", "SMD-9996", "SMD-9978", "SMD-9984", "SMD-9985", "SMD-9980", "SMD-9986", "SMD-9988", "SMD-9973", "SMD-99302", "SMD-99305", "SMD-99309", "SMD-99310", "not a key"];
+    const page = ["SMD-9971", "SMD-9982", "SMD-9974", "SMD-9975", "SMD-9991", "SMD-9996", "SMD-9978", "SMD-9984", "SMD-9985", "SMD-9980", "SMD-9986", "SMD-9988", "SMD-9973", "SMD-99302", "SMD-99305", "SMD-99309", "SMD-99310", "SMD-99320", "SMD-99322", "SMD-99325", "not a key"];
     const got = await store.claimedNeighbours(page);
     const of = (k: string) => got.neighbours.filter((n) => n.of === k).map((n) => `${n.key}:${n.relation}${n.via ? `@${n.via.key}:${n.via.relation}` : ""}`).join(" ");
     assert(of("SMD-9971") === "SMD-9973:relates_to@SMD-9972:relates_to", `the measured case: the claimed ticket through the Done one between (${of("SMD-9971")})`);
@@ -2897,11 +2904,14 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     assert(of("SMD-9984") === "SMD-9985:original" && of("SMD-9985") === "SMD-9984:duplicate", `a duplicate from both ends, each as the other stands to it (${of("SMD-9984")} | ${of("SMD-9985")})`);
     assert(of("SMD-9980") === "" && of("SMD-9986") === "", `a removed link and a released claim give nothing (${of("SMD-9980")} | ${of("SMD-9986")})`);
     assert(of("SMD-9988") === "SMD-9989:relates_to", `a lapsed claim never released counts (${of("SMD-9988")})`);
+    assert(of("SMD-99320") === "SMD-99321:child", `SMD-5218: a claimed sub-issue with no row of its own is its parent's child, read off the parent's parent_of (${of("SMD-99320")})`);
+    assert(of("SMD-99322") === "SMD-99323:child", `SMD-5218: a child whose own row says child_of and whose parent's says parent_of is one neighbour, not two (${of("SMD-99322")})`);
+    assert(of("SMD-99325") === "SMD-99324:parent", `SMD-5218: a parent_of read from its target's end makes the claimed holder the parent (${of("SMD-99325")})`);
     assert(of("SMD-9973") === "" && !got.neighbours.some((n) => n.of === n.key || n.of === "not a key"), "never the ticket itself, and a key not a ticket's is not asked");
     const claimIssues = [...new Set(got.claims.map((c) => c.issue))].sort().join(" ");
     const lapsedClaim = got.claims.find((c) => c.issue === "SMD-9989");
     const pieces = got.claims.filter((c) => c.issue === "SMD-9997").map((c) => `${c.piece}:${c.state}`).join(" ");
-    assert(claimIssues === "SMD-99307 SMD-99312 SMD-9973 SMD-9976 SMD-9983 SMD-9984 SMD-9985 SMD-9989 SMD-9997" && got.claims.every((c) => c.waiting != null) && got.waitingUnread === null && lapsedClaim?.state === "lapsed" && pieces === "PR 1:live" && !JSON.stringify(got.claims).includes("wc_"),
+    assert(claimIssues === "SMD-99307 SMD-99312 SMD-99321 SMD-99323 SMD-99324 SMD-9973 SMD-9976 SMD-9983 SMD-9984 SMD-9985 SMD-9989 SMD-9997" && got.claims.every((c) => c.waiting != null) && got.waitingUnread === null && lapsedClaim?.state === "lapsed" && pieces === "PR 1:live" && !JSON.stringify(got.claims).includes("wc_"),
       `the unreleased claims named neighbours hold, a lapsed one said as lapsed, a released piece not listed, no token (${claimIssues} | ${lapsedClaim?.state} | ${pieces})`);
 
     const under = await store.claimedNeighbours(page, { timeoutMs: 5000 });

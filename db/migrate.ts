@@ -72,35 +72,29 @@
  * --dry-run, --grant and a run with nothing to write take no lock: the sleep
  * scheduler is to read it to stop its passes (SMD-3379 PR 1c), and a no-op run
  * on every `compose up` must not stop them.
+ *
+ * Two parts live in modules of their own beside this file (SMD-4747): the
+ * plugin phase in migrate-plugins.ts, and --grant's helpers, --exact's revokes
+ * and checks among them, in migrate-grant.ts. The plugin phase makes its
+ * writes under the run's lock above; --exact's helpers run inside --grant's
+ * own transaction, under GRANT_LOCK and not the run's lock.
  */
 
 import type { SQL } from "bun";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   LOCK_TIMEOUT_S,
-  REAPPLY_COMMAND,
   PUBLIC_THOUGHTS_EXISTS,
-  PLUGIN_NAME_RE,
-  SHARED_PLUGIN_LOGIN,
-  alignVectorSearchPath,
-  pinPublicFirst,
-  pluginForeignOwned,
-  pluginIdents,
-  pluginLoginPassword,
-  pluginLoginUrl,
   migrationNameProblem,
-  DB_LEVEL_SETTINGS_SQL,
   EMBEDDING_DIM,
   EMBEDDING_MODEL,
-  HNSW_SEEDS,
   ROLE_GRANT_GROUPS,
   RETIRED_GRANT_GROUPS,
   GRANT_LOCK,
   MIGRATE_LOCK,
   MIGRATE_LOCK_HOLDER_SQL,
-  SHARED_SETTING_SOURCES,
   TRGM_INDEX,
   grantPresenceSql,
   grantStatements,
@@ -108,22 +102,30 @@ import {
   grantedObjects,
   mergedGrants,
   migrationValues,
-  parseSetConfig,
-  quoteIdent,
-  setPathWithoutTemp,
   substituteMigration,
   validateEmbeddingConfig,
   versionAtLeast,
 } from "./config.mjs";
+import {
+  REAPPLY_COMMAND,
+  alignVectorSearchPath,
+  pinPublicFirst,
+  DB_LEVEL_SETTINGS_SQL,
+  HNSW_SEEDS,
+  SHARED_SETTING_SOURCES,
+  parseSetConfig,
+  quoteIdent,
+  setPathWithoutTemp,
+} from "./plan-config.mjs";
 import { ACCEPTED_CLAIM_SQL } from "./pass-keys.mjs";
 import { supersededStatements, type SupersededStatement } from "./sql-rules.mjs";
 import { migrationSha, versionForMigration, readReleases } from "./version.mjs";
 import { commandLine, consoleWriter, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql } from "./connect.ts";
+import { GrantRefusal, exactTransaction, grantorHint } from "./migrate-grant.ts";
+import { loadPluginMigrations, migratePlugins, pluginsNeedLogin, retireSharedLogin, type RunContext } from "./migrate-plugins.ts";
 
 const MIGRATIONS_DIR = join(dirname(fileURLToPath(import.meta.url)), "migrations");
-/** The plugins (SMD-2310): beside db/ in a checkout, and beside the migrator's /app in its image. */
-const PLUGINS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "plugins");
 
 /**
  * What one migrator run is asked to do — the CLI's flags, typed (SMD-2304).
@@ -230,14 +232,15 @@ export async function run(opts: MigrateOptions): Promise<number> {
 }
 
 /**
- * Put public first on `conn`'s path for this run (pinPublicFirst, config.mjs),
- * or write the refusal and return false — the caller returns 2, and the
- * connection is closed by whoever opened it. --grant's statements are
- * unqualified too, so it runs this before them, as the run does before its
- * ledger; `grant` words the refusal for it. A brain in another schema is
- * refused in words, not with statements to run: moving one into public is
- * the operator's, who knows what else public holds (SMD-2247, second review
- * pass: a printed schema rename moved another app out of public).
+ * Put public first on `conn`'s path for this run (pinPublicFirst,
+ * plan-config.mjs), or write the refusal and return false — the caller
+ * returns 2, and the connection is closed by whoever opened it. --grant's
+ * statements are unqualified too, so it runs this before them, as the run
+ * does before its ledger; `grant` words the refusal for it. A brain in
+ * another schema is refused in words, not with statements to run: moving
+ * one into public is the operator's, who knows what else public holds
+ * (SMD-2247, second review pass: a printed schema rename moved another app
+ * out of public).
  */
 async function publicFirst(conn: SQL, out: Writer["out"], err: Writer["err"], grant = false): Promise<boolean> {
   const pinned = await pinPublicFirst(conn);
@@ -282,119 +285,8 @@ async function publicFirst(conn: SQL, out: Writer["out"], err: Writer["err"], gr
   return true;
 }
 
-/** A refusal inside --grant's transaction: exit 2, nothing committed. */
-class GrantRefusal extends Error {}
 /** Thrown to roll a --dry-run's transaction back. */
 class RolledBack extends Error {}
-/** A 42501 from a GRANT is the grantor's: it holds nothing on the object, so it cannot grant it. */
-const grantorHint = "This connection's role may not grant that object: connect as its owner (the role that ran the migrations or applied the community schema) or a superuser.";
-
-/**
- * --exact's revokes, one per object whose ACL names the role (review pass 4:
- * a blanket REVOKE over every schema rewrote every ACL in the brain, took
- * schema USAGE that --grant never gives back, and fails outright for a
- * grantor that is not a superuser): a table, view or foreign table with a
- * grant to it (a column's included), a sequence, a routine (procedures and
- * aggregates with the functions), CREATE on a schema, CREATE on this database.
- * Schema USAGE and CONNECT and TEMP on the database stay: an operator may have
- * granted USAGE on pgvector's own schema, or CONNECT to a hardened brain.
- */
-async function exactRevokes(sql: any, role: string): Promise<string[]> {
-  const rows = (await sql`
-    WITH me AS (SELECT oid FROM pg_roles WHERE rolname = ${role})
-    SELECT stmt FROM (
-      SELECT 1 AS ord, format('REVOKE ALL ON TABLE %s FROM %I;', c.oid::regclass, ${role}::text) AS stmt
-        FROM pg_class c, me
-       WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
-         AND (EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.grantee = me.oid)
-           OR EXISTS (SELECT 1 FROM pg_attribute t, aclexplode(t.attacl) a WHERE t.attrelid = c.oid AND a.grantee = me.oid))
-      UNION ALL
-      SELECT 1, format('REVOKE ALL ON SEQUENCE %s FROM %I;', c.oid::regclass, ${role}::text)
-        FROM pg_class c, me
-       WHERE c.relkind = 'S' AND EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.grantee = me.oid)
-      UNION ALL
-      SELECT 1, format('REVOKE ALL ON ROUTINE %s FROM %I;', p.oid::regprocedure, ${role}::text)
-        FROM pg_proc p, me
-       WHERE EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = me.oid)
-      UNION ALL
-      SELECT 2, format('REVOKE CREATE ON SCHEMA %I FROM %I;', n.nspname, ${role}::text)
-        FROM pg_namespace n, me
-       WHERE EXISTS (SELECT 1 FROM aclexplode(n.nspacl) a WHERE a.grantee = me.oid AND a.privilege_type = 'CREATE')
-      UNION ALL
-      SELECT 2, format('REVOKE CREATE ON DATABASE %I FROM %I;', d.datname, ${role}::text)
-        FROM pg_database d, me
-       WHERE d.datname = current_database() AND EXISTS (SELECT 1 FROM aclexplode(d.datacl) a WHERE a.grantee = me.oid AND a.privilege_type = 'CREATE')
-    ) s ORDER BY ord, stmt`) as { stmt: string }[];
-  return rows.map((r) => r.stmt);
-}
-
-/**
- * What the role holds that --exact's revokes did not reach, named: a
- * privilege row pg_shdepend keeps for it anywhere (a default privilege naming
- * it, another database's objects, a type, a parameter, a large object, one
- * made by a grantor other than the object's owner) but its USAGE on this
- * database's schemas and CONNECT or TEMP on this database; CREATE on any
- * schema; and any other privilege on this database, whoever granted it
- * (review pass 4: a non-owner's CREATE on the database survived, and the run
- * said "nothing else").
- */
-async function heldBeyond(sql: any, role: string): Promise<string[]> {
-  const rows = (await sql`
-    WITH me AS (SELECT oid FROM pg_roles WHERE rolname = ${role}),
-         here AS (SELECT oid FROM pg_database WHERE datname = current_database())
-    SELECT what, n FROM (
-      SELECT format('%s in %s (%s)', count(*), d.classid::regclass,
-                    CASE WHEN d.dbid = 0 THEN 'the cluster' ELSE coalesce(db.datname, d.dbid::text) END) AS what, count(*) AS n
-        FROM pg_shdepend d LEFT JOIN pg_database db ON db.oid = d.dbid, me, here
-       WHERE d.refclassid = 'pg_authid'::regclass AND d.deptype = 'a' AND d.refobjid = me.oid
-         AND NOT (d.classid = 'pg_database'::regclass AND d.objid = here.oid)
-         AND NOT (d.classid = 'pg_namespace'::regclass AND d.dbid = here.oid)
-       GROUP BY d.classid, d.dbid, db.datname
-      UNION ALL
-      SELECT format('CREATE on schema %I', n.nspname), 1
-        FROM pg_namespace n, me WHERE EXISTS (SELECT 1 FROM aclexplode(n.nspacl) a WHERE a.grantee = me.oid AND a.privilege_type = 'CREATE')
-      UNION ALL
-      SELECT format('%s on this database', a.privilege_type), 1
-        FROM pg_database d, aclexplode(d.datacl) a, me
-       WHERE d.datname = current_database() AND a.grantee = me.oid AND a.privilege_type NOT IN ('CONNECT', 'TEMPORARY')
-    ) s ORDER BY 1`) as { what: string }[];
-  return rows.map((r) => r.what);
-}
-
-/**
- * A role --exact cannot make hold only the groups': a member of another role
- * holds that role's privileges, which no revoke here reaches, and an owner's
- * rights are its ownership, not an ACL entry, so a revoke would strip the
- * owner's own privileges on its tables and leave it able to grant them back
- * (review pass 5: both ran and said "nothing else"). The same two refusals as
- * db/login-role.ts, here so --exact alone keeps its word.
- */
-async function exactRoleRefusal(tx: any, role: string): Promise<string | null> {
-  const memberOf = ((await tx`SELECT g.rolname FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles r ON r.oid = m.member WHERE r.rolname = ${role} ORDER BY 1`) as { rolname: string }[]).map((r) => r.rolname);
-  if (memberOf.length) return `--exact: ${role} is a member of ${memberOf.join(", ")}, whose privileges it holds and no revoke here reaches. Revoke the membership, or name another role. Nothing changed.`;
-  const [{ owned }] = (await tx`SELECT count(*)::int AS owned FROM pg_shdepend d JOIN pg_roles r ON r.oid = d.refobjid WHERE d.refclassid = 'pg_authid'::regclass AND d.deptype = 'o' AND r.rolname = ${role}`) as { owned: number }[];
-  if (owned > 0) return `--exact: ${role} owns ${owned} object(s) (a relation, schema, function, type, large object, user mapping or database), here or in another database; an owner's rights are not a grant to revoke. Name a role that owns nothing. Nothing changed.`;
-  return null;
-}
-
-/** --exact's work inside a transaction: the role checked, the revokes, then what is left refused. Returns the revokes it ran. */
-async function exactTransaction(tx: any, role: string): Promise<string[]> {
-  const refusal = await exactRoleRefusal(tx, role);
-  if (refusal) throw new GrantRefusal(refusal);
-  const revokes = await exactRevokes(tx, role);
-  try {
-    for (const s of revokes) await tx.unsafe(s);
-  } catch (e) {
-    // The role handed on a privilege it held WITH GRANT OPTION: revoking it needs the grants made from it gone first (review pass 4: exit 1, unnamed).
-    if (/dependent privileges exist/.test((e as Error).message)) throw new GrantRefusal(`--exact: ${role} has granted to others a privilege it held WITH GRANT OPTION, so it cannot be revoked here without theirs. Revoke those grants first, or name another role. Nothing changed.`);
-    // A grantor holding nothing at all on the object is refused the revoke outright, where one holding something gets a warning and heldBeyond names the leftover (review pass 5: exit 1, as if the grant had failed).
-    if ((e as { errno?: string }).errno === "42501") throw new GrantRefusal(`--exact: ${role} holds a privilege this connection's role may not revoke (${(e as Error).message}). Revoke it as its grantor or a superuser, or name another role. Nothing changed.`);
-    throw e;
-  }
-  const left = await heldBeyond(tx, role);
-  if (left.length) throw new GrantRefusal(`--exact: ${role} still holds what a revoke here does not reach — ${left.join("; ")}. Revoke it as its grantor, or name another role. Nothing changed.`);
-  return revokes;
-}
 
 /**
  * The refusal of --baseline or --force, worded, or null. --baseline recorded
@@ -419,6 +311,17 @@ export function lonelyGrantFlag(groups: string | undefined | null, exact: boolea
   if ((groups == null && !exact)) return null;
   return `${groups != null ? "--groups names the groups --grant issues" : "--exact makes --grant all a role holds"}; it does nothing on its own. Pass it with --grant <role>.`;
 }
+
+/** A core migration, read and hashed (loadMigrations). */
+type Migration = {
+  name: string;
+  sql: string;
+  sha: string;
+  /** From a `-- requires: pgvector >= X.Y.Z` line in the file's header, if any. */
+  requiresPgvector: [number, number, number] | null;
+  /** Database-level settings the file seeds through a DO block that can only warn — read from its text. */
+  seeds: string[];
+};
 
 async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], err: Writer["err"], lock: { held: boolean }): Promise<number> {
   const dryRun = opts.dryRun === true;
@@ -567,19 +470,6 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
     }
   }
 
-  type Migration = {
-    name: string;
-    sql: string;
-    sha: string;
-    /** From a `-- requires: pgvector >= X.Y.Z` line in the file's header, if any. */
-    requiresPgvector: [number, number, number] | null;
-    /** Database-level settings the file seeds through a DO block that can only warn — read from its text. */
-    seeds: string[];
-  };
-
-  /** An enabled plugin's migrations (SMD-2310): its schema, its role and its login role (db/config.mjs's pluginIdents), and its files in order. */
-  type PluginMigrations = { name: string; schema: string; role: string; login: string; files: { name: string; sql: string; sha: string }[] };
-
   /**
    * A migration that needs a newer pgvector than the server may have says so in
    * its header — `-- requires: pgvector >= 0.8.0` — and the migrator judges the
@@ -656,60 +546,10 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
     return 2;
   }
 
-  /**
-   * The enabled plugins' migrations (SMD-2310): OB1_PLUGINS's names, each a
-   * plugin's directory (its manifest there), its files NNN_name.sql in
-   * plugins/<name>/migrations/ under the core's naming rule, read and hashed
-   * as the core's are. Null, the problem printed, on a name that is no
-   * plugin, a name given twice, or a listing whose names collide — refused
-   * before anything runs.
-   */
-  function loadPluginMigrations(): PluginMigrations[] | null {
-    const dir = opts.pluginsDir ?? PLUGINS_DIR;
-    const names = (opts.plugins ?? "").split(",").map((n) => n.trim()).filter(Boolean);
-    const found: PluginMigrations[] = [];
-    for (const name of names) {
-      if (!PLUGIN_NAME_RE.test(name) || name.length > 32 || !existsSync(join(dir, name, "index.ts"))) {
-        err(`OB1_PLUGINS names ${JSON.stringify(name)}, which is no plugin in ${dir}`);
-        return null;
-      }
-      if (found.some((p) => p.name === name)) {
-        err(`OB1_PLUGINS names ${JSON.stringify(name)} twice`);
-        return null;
-      }
-      const migrationsDir = join(dir, name, "migrations");
-      const files = existsSync(migrationsDir) ? readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort() : [];
-      const problem = migrationNameProblem(files);
-      if (problem) {
-        err(`plugin ${name}: ${problem}`);
-        return null;
-      }
-      found.push({
-        name,
-        ...pluginIdents(name),
-        files: files.map((file) => {
-          const template = readFileSync(join(migrationsDir, file), "utf8");
-          return { name: file, sql: substitute(template, file), sha: migrationSha(template) };
-        }),
-      });
-    }
-    return found;
-  }
-
-  /** Whether a plugin phase would log in: a file the plugin ledger lacks, or a plugin with files and no login role of its own yet. Read-only. */
-  async function pluginsNeedLogin(found: PluginMigrations[]): Promise<boolean> {
-    for (const p of found.filter((f) => f.files.length > 0)) {
-      if (!((await sql`SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${p.login}) AS present`) as { present: boolean }[])[0].present) return true;
-    }
-    const [{ ledger }] = (await sql`SELECT to_regclass('public.plugin_migrations') IS NOT NULL AS ledger`) as { ledger: boolean }[];
-    const recorded = new Set<string>(ledger ? ((await sql`SELECT plugin, name FROM public.plugin_migrations`) as { plugin: string; name: string }[]).map((r) => `${r.plugin}/${r.name}`) : []);
-    return found.some((p) => p.files.some((m) => !recorded.has(`${p.name}/${m.name}`)));
-  }
-
   if (coreDir !== MIGRATIONS_DIR) err(`Reading migrations from ${coreDir}, not db/migrations: a test suite's setting (OB1_TEST_MIGRATIONS_DIR); unset it to apply the brain's own.`);
   const migrations = loadMigrations();
   if (migrations === null) return 2;
-  const plugins = loadPluginMigrations();
+  const plugins = loadPluginMigrations(opts, SUBSTITUTIONS, err);
   if (plugins === null) return 2;
   if (migrations.length === 0) {
     err(`No .sql files in ${coreDir}`);
@@ -762,7 +602,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   // the session's search_path puts first (SMD-2247): every migration and the
   // ledger below are unqualified, and land in the path's first schema. Before
   // the ledger, so its CREATE neither fails with 3F000 on a path that names no
-  // schema nor lands in another. See pinPublicFirst (config.mjs).
+  // schema nor lands in another. See pinPublicFirst (plan-config.mjs).
   if (!(await publicFirst(sql, out, err))) return 2;
 
   // A schema applied without the migrator — public.thoughts there, and a ledger
@@ -805,7 +645,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   // refused before anything runs, so a run never applies the core and stops
   // at the plugins. One with nothing of the plugins' to do asks neither (PR 3
   // review pass 2: it blocked a by-hand core-only run).
-  if (!dryRun && !reapply && plugins.some((p) => p.files.length > 0) && (await pluginsNeedLogin(plugins))) {
+  if (!dryRun && !reapply && plugins.some((p) => p.files.length > 0) && (await pluginsNeedLogin(sql, plugins))) {
     if (!opts.pluginPassword?.trim()) {
       err(`OB1_PLUGINS names a plugin with migrations, and OB1_PLUGIN_DB_PASSWORD is not set: each plugin's SQL runs on a login role of its own (ob1_plugins_<name>), which the migrator makes with a password derived from it. Set it in deploy/.env (openssl rand -hex 32) and run again.`);
       return 2;
@@ -854,6 +694,13 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
     lockRefused = true;
     return false;
   };
+  /**
+   * What the plugin steps after the core's files (migrate-plugins.ts's
+   * migratePlugins and retireSharedLogin) and the 096 repair
+   * (confineStatStatements) share with this run (SMD-4747): its connection,
+   * its writer, --dry-run, its lock and its transactions.
+   */
+  const ctx: RunContext = { sql, out, err, dryRun, lock, takeLock, begin };
   // The core's work, and --reapply, judged before the ledger is made, so a run
   // refused here writes nothing; the read that decides what runs comes after,
   // under the lock. In public by name, as the refusal above reads it. The
@@ -1493,7 +1340,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
     );
   }
   const coreCode = floorBlocked || drifted > 0 ? 1 : 0;
-  if (coreCode === 0 && !dryRun) await confineStatStatements();
+  if (coreCode === 0 && !dryRun) await confineStatStatements(ctx, migrations, coreDir, appliedNow);
   if (lockRefused) return 2;
   const named = plugins.map((p) => p.name).join(", ");
   if (reapply) {
@@ -1504,421 +1351,89 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
     if (plugins.length > 0) err(`\nplugins: ${named} — not applied while the core's migrations are not clean`);
     return coreCode;
   }
-  const pluginCode = plugins.length > 0 ? await migratePlugins() : 0;
+  const pluginCode = plugins.length > 0 ? await migratePlugins(ctx, plugins, opts) : 0;
   if (pluginCode !== 0) return Math.max(coreCode, pluginCode);
-  return Math.max(coreCode, await retireSharedLogin());
+  return Math.max(coreCode, await retireSharedLogin(ctx));
+}
 
-  /**
-   * The one plugin login a brain migrated before SMD-2756 holds
-   * (SHARED_PLUGIN_LOGIN, ob1_plugins): SET on every plugin's role, so SQL
-   * that undid one plugin's role could SET ROLE to another's. Retired by a
-   * plain run once the core is clean and each named plugin is on a login of
-   * its own, whether or not a plugin is named: it is dropped, which takes
-   * every membership with it whoever granted it, and needs CREATEROLE and
-   * ADMIN on it alone (review pass 2: a REVOKE … GRANTED BY needs the
-   * grantor's privileges, which a migrator that is no superuser may lack).
-   * Its plugins' schemas and rows are not touched; a plugin not named gets
-   * its own login when a run names it. Read first, so a brain without it
-   * takes no lock. A role something else still depends on (2BP01) cannot be
-   * dropped: its plugin roles are revoked from it and it can no longer log
-   * in, in one transaction, and it is kept and said; a later run finds it so
-   * and says so in a line, taking no lock and writing nothing (review pass
-   * 1). Any other refusal of the drop (a lock held on the role, a privilege
-   * the migrator lacks) fails the run, so a later run tries the drop again
-   * (review pass 3). Postgres's DETAIL is said with its message: it names
-   * what depends, or the grant that is missing. 0, 1 where it could not be
-   * dropped and not be kept, or 2 refused for the lock.
-   */
-  async function retireSharedLogin(): Promise<number> {
-    /** Whether it is there, and whether it still needs retiring: it can log in, or holds a plugin's role. */
-    const readShared = async () =>
-      ((await sql`
-        SELECT r.oid IS NOT NULL AS present,
-               coalesce(r.rolcanlogin, false) OR EXISTS (
-                 SELECT 1 FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
-                  WHERE m.member = r.oid AND starts_with(g.rolname, 'ob1_plugin_')) AS live
-          FROM (SELECT 1) one LEFT JOIN pg_roles r ON r.rolname = ${SHARED_PLUGIN_LOGIN}`) as { present: boolean; live: boolean }[])[0];
-    let shared = await readShared();
-    if (!shared.present) return 0;
-    if (!shared.live) {
-      out(`\nplugins: the shared login role ${SHARED_PLUGIN_LOGIN} is kept from an earlier run, NOLOGIN and holding no plugin role, so no one logs in as it (SMD-2756); drop it by hand once nothing depends on it (DROP ROLE ${SHARED_PLUGIN_LOGIN} names what does)`);
-      return 0;
+/**
+ * pg_stat_statements' views and functions kept from PUBLIC on every run, not
+ * on 096's alone (SMD-1849 PR 3b, review pass 1). A restore without
+ * privileges — a tier refresh's pg_restore -x (db/tier.ts) — creates the
+ * extension again with its own grants, PUBLIC's among them, under a ledger
+ * that already records 096, so nothing else would run it again; and
+ * readable by PUBLIC they are core relations the plugins' login role holds,
+ * which preflight's "plugin tables" row refuses. So read the grants, and run
+ * 096 again where PUBLIC holds one. Read after the fact, as reportSeeds
+ * reads: 096's grants left as they were where this role does not own the
+ * objects, and its skip where this role may not create the extension, are
+ * warnings, which this client does not surface. Said, never fatal: the
+ * brain runs without the extension, and preflight refuses what needs
+ * refusing. The file is found by its name, not its number, which main may
+ * take (review pass 2: 092 was taken, and "092_" would have found that file).
+ */
+async function confineStatStatements(ctx: RunContext, migrations: Migration[], coreDir: string, appliedNow: Set<string>): Promise<void> {
+  const { sql, out, err, takeLock, begin } = ctx;
+  const file = migrations!.find((m) => m.name.endsWith("_pg_stat_statements.sql"));
+  if (!file) return;
+  // The objects 096 revokes, by name among the extension's members, wherever it lives.
+  const state = async () =>
+    ((await sql`
+      SELECT current_database() AS db,
+             (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_stat_statements') AS ns,
+             COALESCE((SELECT has_schema_privilege('public', e.extnamespace, 'USAGE') FROM pg_extension e WHERE e.extname = 'pg_stat_statements'), false) AS public_usage,
+             EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements') AS installed,
+             EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_stat_statements') AS offered,
+             EXISTS (SELECT 1 FROM pg_extension e
+                       JOIN pg_depend d ON d.refobjid = e.oid AND d.deptype = 'e' AND d.classid = 'pg_class'::regclass
+                       JOIN pg_class c ON c.oid = d.objid AND c.relname IN ('pg_stat_statements', 'pg_stat_statements_info')
+                       CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
+                      WHERE e.extname = 'pg_stat_statements' AND a.grantee = 0)
+          OR EXISTS (SELECT 1 FROM pg_extension e
+                       JOIN pg_depend d ON d.refobjid = e.oid AND d.deptype = 'e' AND d.classid = 'pg_proc'::regclass
+                       JOIN pg_proc p ON p.oid = d.objid AND p.proname IN ('pg_stat_statements', 'pg_stat_statements_info')
+                       CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+                      WHERE e.extname = 'pg_stat_statements' AND a.grantee = 0) AS to_public`) as { db: string; ns: string | null; public_usage: boolean; installed: boolean; offered: boolean; to_public: boolean }[])[0];
+  // The file applied by hand, into this database, from the repository's root or into the compose stack's Postgres (review pass 3: a psql with no database named created it in another).
+  // The database's name in a shell's single quotes, so a name with `$`, a backquote or a double quote pastes as itself (review pass 4: an identifier's double quotes ran a command substitution).
+  const shq = (v: string) => `'${v.replaceAll("'", `'\\''`)}'`;
+  // A suite's copy named as read (SMD-3639).
+  const path = coreDir === MIGRATIONS_DIR ? `db/migrations/${file.name}` : join(coreDir, file.name);
+  const byHand = (db: string) => `psql -d ${shq(db)} -v ON_ERROR_STOP=1 -f ${path}, or in the compose stack compose exec -T postgres psql -U postgres -d ${shq(db)} -v ON_ERROR_STOP=1 -f - < ${path}`;
+  try {
+    const before = await state();
+    if (!before.installed) {
+      if (before.offered && appliedNow.has(file.name)) {
+        out(`  ·  ${file.name}  left pg_stat_statements out: the server offers it, and this role could not create it — a superuser may, unless the server keeps extensions to an allow-list. Applied once as a superuser, from the repository's root (${byHand(before.db)}), it creates the extension and keeps its views from PUBLIC, and the observability profile's exporter reads each statement's times. Said on this run alone`);
+      }
+      return;
     }
-    if (dryRun) {
-      out(`\nplugins: the shared login role ${SHARED_PLUGIN_LOGIN} would be retired (SMD-2756): each plugin logs in as its own`);
-      return 0;
-    }
+    if (!before.to_public) return;
+    // A write on a run that may have had nothing else to apply (SMD-3379);
+    // read again once the lock is taken, as another run may have done it.
     const taken = await takeLock();
-    if (!taken) return 2;
-    if (taken === "took") {
-      shared = await readShared();
-      if (!shared.present || !shared.live) return 0;
-    }
-    out(`\nplugins: retiring the shared login role ${SHARED_PLUGIN_LOGIN} (SMD-2756): each plugin logs in as its own`);
-    const before = ((await sql`
-      SELECT string_agg(DISTINCT r.rolname, ', ' ORDER BY r.rolname) AS held FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
-       WHERE m.member = (SELECT oid FROM pg_roles WHERE rolname = ${SHARED_PLUGIN_LOGIN}) AND starts_with(r.rolname, 'ob1_plugin_')`) as { held: string | null }[])[0].held;
-    /** Postgres's message with its DETAIL, which Bun's message leaves out. */
-    const why = (e: unknown) => {
-      const { message, detail } = e as Error & { detail?: string };
-      return detail ? `${message} (${detail})` : message;
-    };
-    let dropWhy: string;
-    try {
-      await sql.unsafe(`DROP ROLE ${quoteIdent(SHARED_PLUGIN_LOGIN)}`);
-      out(`  ✓  ${SHARED_PLUGIN_LOGIN} dropped${before ? `, and with it its membership in ${before}` : ""}`);
-      return 0;
-    } catch (caught) {
-      dropWhy = why(caught);
-      if ((caught as { errno?: string }).errno !== "2BP01") {
-        err(`  ✗  ${SHARED_PLUGIN_LOGIN} could not be dropped: ${dropWhy}`);
-        err(`  Nothing changed; a later run tries again. The migrating role must be a superuser, or have CREATEROLE and hold ADMIN on ${SHARED_PLUGIN_LOGIN}; the compose stack's postgres is a superuser.`);
-        return 1;
-      }
-    }
-    let revoked: string[] = [];
-    let grantors: string[] = [];
-    try {
-      await begin(async (tx: SQL) => {
-        /** The plugin roles it holds, one row a grant: on PG 16 a role may hold one from each grantor. */
-        const holds = async () =>
-          (await tx`
-            SELECT r.rolname, pg_get_userbyid(m.grantor) AS grantor FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid
-             WHERE m.member = (SELECT oid FROM pg_roles WHERE rolname = ${SHARED_PLUGIN_LOGIN}) AND starts_with(r.rolname, 'ob1_plugin_')
-             ORDER BY r.rolname`) as { rolname: string; grantor: string }[];
-        const held = await holds();
-        grantors = [...new Set(held.map((h) => h.grantor))];
-        // GRANTED BY each grant's own grantor: on PG 16 a REVOKE without it
-        // removes only the grants its own role made, warns of the rest and
-        // revokes nothing — a grant a non-superuser migrator made stayed
-        // (review pass 1). Read again after, so one left fails the run.
-        const [{ version }] = (await tx`SELECT current_setting('server_version_num')::int AS version`) as { version: number }[];
-        for (const { rolname, grantor } of held)
-          await tx.unsafe(`REVOKE ${quoteIdent(rolname)} FROM ${quoteIdent(SHARED_PLUGIN_LOGIN)}${version >= 160000 ? ` GRANTED BY ${quoteIdent(grantor)}` : ""}`);
-        const left = await holds();
-        if (left.length > 0) throw new Error(`it still holds ${[...new Set(left.map((l) => l.rolname))].join(", ")} after the revoke`);
-        await tx.unsafe(`ALTER ROLE ${quoteIdent(SHARED_PLUGIN_LOGIN)} NOLOGIN`);
-        revoked = [...new Set(held.map((h) => h.rolname))];
-      });
-    } catch (caught) {
-      err(`  ✗  ${SHARED_PLUGIN_LOGIN} could not be retired: it could not be dropped (${dropWhy}), and its plugin roles could not be revoked: ${why(caught)}`);
-      err(`  Nothing changed. The migrating role must be a superuser, or hold ADMIN on ${SHARED_PLUGIN_LOGIN} and on each plugin role it holds, and the privileges of each grant's grantor${grantors.length ? ` (${grantors.join(", ")})` : ""}; the compose stack's postgres is a superuser.`);
-      return 1;
-    }
-    out(`  ·  ${SHARED_PLUGIN_LOGIN} kept, NOLOGIN and holding no plugin role${revoked.length ? ` (${revoked.join(", ")} revoked from it)` : ""}: it could not be dropped: ${dropWhy}`);
-    return 0;
-  }
-
-  /**
-   * pg_stat_statements' views and functions kept from PUBLIC on every run, not
-   * on 096's alone (SMD-1849 PR 3b, review pass 1). A restore without
-   * privileges — a tier refresh's pg_restore -x (db/tier.ts) — creates the
-   * extension again with its own grants, PUBLIC's among them, under a ledger
-   * that already records 096, so nothing else would run it again; and
-   * readable by PUBLIC they are core relations the plugins' login role holds,
-   * which preflight's "plugin tables" row refuses. So read the grants, and run
-   * 096 again where PUBLIC holds one. Read after the fact, as reportSeeds
-   * reads: 096's grants left as they were where this role does not own the
-   * objects, and its skip where this role may not create the extension, are
-   * warnings, which this client does not surface. Said, never fatal: the
-   * brain runs without the extension, and preflight refuses what needs
-   * refusing. The file is found by its name, not its number, which main may
-   * take (review pass 2: 092 was taken, and "092_" would have found that file).
-   */
-  async function confineStatStatements(): Promise<void> {
-    const file = migrations!.find((m) => m.name.endsWith("_pg_stat_statements.sql"));
-    if (!file) return;
-    // The objects 096 revokes, by name among the extension's members, wherever it lives.
-    const state = async () =>
-      ((await sql`
-        SELECT current_database() AS db,
-               (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_stat_statements') AS ns,
-               COALESCE((SELECT has_schema_privilege('public', e.extnamespace, 'USAGE') FROM pg_extension e WHERE e.extname = 'pg_stat_statements'), false) AS public_usage,
-               EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_stat_statements') AS installed,
-               EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'pg_stat_statements') AS offered,
-               EXISTS (SELECT 1 FROM pg_extension e
-                         JOIN pg_depend d ON d.refobjid = e.oid AND d.deptype = 'e' AND d.classid = 'pg_class'::regclass
-                         JOIN pg_class c ON c.oid = d.objid AND c.relname IN ('pg_stat_statements', 'pg_stat_statements_info')
-                         CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) a
-                        WHERE e.extname = 'pg_stat_statements' AND a.grantee = 0)
-            OR EXISTS (SELECT 1 FROM pg_extension e
-                         JOIN pg_depend d ON d.refobjid = e.oid AND d.deptype = 'e' AND d.classid = 'pg_proc'::regclass
-                         JOIN pg_proc p ON p.oid = d.objid AND p.proname IN ('pg_stat_statements', 'pg_stat_statements_info')
-                         CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
-                        WHERE e.extname = 'pg_stat_statements' AND a.grantee = 0) AS to_public`) as { db: string; ns: string | null; public_usage: boolean; installed: boolean; offered: boolean; to_public: boolean }[])[0];
-    // The file applied by hand, into this database, from the repository's root or into the compose stack's Postgres (review pass 3: a psql with no database named created it in another).
-    // The database's name in a shell's single quotes, so a name with `$`, a backquote or a double quote pastes as itself (review pass 4: an identifier's double quotes ran a command substitution).
-    const shq = (v: string) => `'${v.replaceAll("'", `'\\''`)}'`;
-    // A suite's copy named as read (SMD-3639).
-    const path = coreDir === MIGRATIONS_DIR ? `db/migrations/${file.name}` : join(coreDir, file.name);
-    const byHand = (db: string) => `psql -d ${shq(db)} -v ON_ERROR_STOP=1 -f ${path}, or in the compose stack compose exec -T postgres psql -U postgres -d ${shq(db)} -v ON_ERROR_STOP=1 -f - < ${path}`;
-    try {
-      const before = await state();
-      if (!before.installed) {
-        if (before.offered && appliedNow.has(file.name)) {
-          out(`  ·  ${file.name}  left pg_stat_statements out: the server offers it, and this role could not create it — a superuser may, unless the server keeps extensions to an allow-list. Applied once as a superuser, from the repository's root (${byHand(before.db)}), it creates the extension and keeps its views from PUBLIC, and the observability profile's exporter reads each statement's times. Said on this run alone`);
-        }
-        return;
-      }
-      if (!before.to_public) return;
-      // A write on a run that may have had nothing else to apply (SMD-3379);
-      // read again once the lock is taken, as another run may have done it.
-      const taken = await takeLock();
-      if (!taken) return;
-      if (taken === "took" && !(await state()).to_public) return;
-      await begin((tx: SQL) => tx.unsafe(file.sql));
-      if ((await state()).to_public) {
-        // A warning where every role reaches the view: in public, where preflight's "plugin tables" row reads, or in a
-        // schema PUBLIC may use, which that row does not read (review pass 4). Behind a schema PUBLIC may not use (a
-        // managed Postgres's own, its owner the provider's) a note: a run that cannot act need not alarm on every start
-        // (review pass 3).
-        if (before.ns === "public" || before.public_usage) {
-          err(
-            `  ⚠  ${file.name}  ran again, as PUBLIC could read pg_stat_statements, and PUBLIC still can: this role does not own its views, so it may not change their grants.\n` +
-              `  Apply the file once as their owner or a superuser, from the repository's root (${byHand(before.db)}). Until then every role here reads the view, ` +
-              (before.ns === "public" ? `and with a plugin enabled preflight's "plugin tables" row refuses the server.` : `the plugins' login role among them, which preflight's "plugin tables" row, reading public alone, does not see.`)
-          );
-        } else {
-          out(`  ·  ${file.name}  pg_stat_statements, in schema ${before.ns}, keeps PUBLIC's grant behind a schema PUBLIC may not use: this role does not own it, so may not change its grants (its owner may, applying the file)`);
-        }
+    if (!taken) return;
+    if (taken === "took" && !(await state()).to_public) return;
+    await begin((tx: SQL) => tx.unsafe(file.sql));
+    if ((await state()).to_public) {
+      // A warning where every role reaches the view: in public, where preflight's "plugin tables" row reads, or in a
+      // schema PUBLIC may use, which that row does not read (review pass 4). Behind a schema PUBLIC may not use (a
+      // managed Postgres's own, its owner the provider's) a note: a run that cannot act need not alarm on every start
+      // (review pass 3).
+      if (before.ns === "public" || before.public_usage) {
+        err(
+          `  ⚠  ${file.name}  ran again, as PUBLIC could read pg_stat_statements, and PUBLIC still can: this role does not own its views, so it may not change their grants.\n` +
+            `  Apply the file once as their owner or a superuser, from the repository's root (${byHand(before.db)}). Until then every role here reads the view, ` +
+            (before.ns === "public" ? `and with a plugin enabled preflight's "plugin tables" row refuses the server.` : `the plugins' login role among them, which preflight's "plugin tables" row, reading public alone, does not see.`)
+        );
       } else {
-        out(`  ↻  ${file.name}  ran again: PUBLIC could read pg_stat_statements (a restore without privileges gives it back), and now cannot`);
+        out(`  ·  ${file.name}  pg_stat_statements, in schema ${before.ns}, keeps PUBLIC's grant behind a schema PUBLIC may not use: this role does not own it, so may not change its grants (its owner may, applying the file)`);
       }
-    } catch (caught) {
-      err(`  ⚠  ${file.name}  pg_stat_statements' grants could not be read or set: ${(caught as Error).message}`);
+    } else {
+      out(`  ↻  ${file.name}  ran again: PUBLIC could read pg_stat_statements (a restore without privileges gives it back), and now cannot`);
     }
-  }
-
-  /**
-   * The enabled plugins' migrations (SMD-2310), after the core's: each plugin
-   * in a schema of its own (plugin_<name>) owned by a role of its own
-   * (ob1_plugin_<name>, NOLOGIN), and recorded in plugin_migrations, a ledger
-   * of its own beside schema_migrations, which nothing that reads the core's
-   * ledger sees. Every file runs on a connection logged in as the plugin's
-   * own login role (ob1_plugins_<name>: NOINHERIT, no superuser, SET on its
-   * plugin's role and nothing else, SMD-2756), then as the plugin's role
-   * with its schema first on the path: a plugin's SQL names its tables bare,
-   * and Postgres refuses it the core's and every other plugin's — even SQL
-   * that undoes the role, which lands on the login role, not the migrator
-   * (PR 3 review pass 1: a file that said END; ran its rest as the
-   * migrator). A plugin not enabled is not read: its schema, tables and rows
-   * stay as they are. 0, or 1 on a failure (the line names it; files before
-   * it stay applied and recorded, as the core's do) or a drift.
-   */
-  async function migratePlugins(): Promise<number> {
-    out(`\nplugins: ${named} — ledger plugin_migrations, each run on a login role of its own`);
-    // Each repair below is a write on a run whose core may have had nothing to
-    // apply, so each takes the run's lock before it (SMD-3379); the ledger is
-    // made only where it is missing, so a run with it in place takes none.
-    if (!dryRun && ((await sql`SELECT to_regclass('public.plugin_migrations') IS NULL AS absent`) as { absent: boolean }[])[0].absent) {
-      if (!(await takeLock())) return 2;
-      await sql`
-        CREATE TABLE IF NOT EXISTS public.plugin_migrations (
-          plugin      text NOT NULL,
-          name        text NOT NULL,
-          sha256      text NOT NULL,
-          applied_at  timestamptz NOT NULL DEFAULT now(),
-          PRIMARY KEY (plugin, name)
-        )
-      `;
-    }
-    const [{ ledger }] = (await sql`SELECT to_regclass('public.plugin_migrations') IS NOT NULL AS ledger`) as { ledger: boolean }[];
-    /** Whether the ledger below was read under the run's lock: a file decided from a read without it is read again once the lock is taken (review pass 2). */
-    const recordedLocked = lock.held;
-    const recorded = new Map<string, string>(
-      ledger ? ((await sql`SELECT plugin, name, sha256 FROM public.plugin_migrations`) as { plugin: string; name: string; sha256: string }[]).map((r) => [`${r.plugin}/${r.name}`, r.sha256]) : []
-    );
-    const [me] = (await sql`SELECT current_user AS who, (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser, current_setting('server_version_num')::int AS version`) as { who: string; superuser: boolean; version: number }[];
-    /** SET ROLE's own privilege: the SET option from PG 16, membership before. */
-    const setPrivilege = me.version >= 160000 ? "SET" : "MEMBER";
-    /** The grant that gives SET and nothing else: on PG 16 the options say so; before, the member's NOINHERIT does. */
-    const setGrant = (role: string, to: string) => `GRANT ${quoteIdent(role)} TO ${to}${me.version >= 160000 ? " WITH SET TRUE, INHERIT FALSE" : ""}`;
-    const can = async (q: SQL, who: string, role: string): Promise<boolean> =>
-      // A CASE, not AND: Postgres may evaluate either side of AND first, and pg_has_role on a missing role errors.
-      ((await q.unsafe(`SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1) AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $2) THEN pg_has_role($1, $2, '${setPrivilege}') ELSE false END AS can`, [who, role])) as { can: boolean }[])[0].can;
-
-    // Each plugin's login connection, opened at its first file that runs,
-    // its login checked: plugin SQL never runs as the migrator (PR 3 review
-    // pass 2), nor on another plugin's login (SMD-2756).
-    const pluginSqls = new Map<string, SQL>();
-    const loginSql = async (p: PluginMigrations): Promise<SQL> => {
-      const had = pluginSqls.get(p.name);
-      if (had) return had;
-      const opened = openSql(pluginLoginUrl(opts.url as string, p.name, opts.pluginPassword as string));
-      pluginSqls.set(p.name, opened);
-      const [{ who }] = (await opened`SELECT session_user AS who`) as { who: string }[];
-      if (who !== p.login) throw new Error(`plugin ${p.name}'s connection logged in as ${who}, not ${p.login}`);
-      return opened;
-    };
-    try {
-      let pluginRan = 0;
-      let pluginSkipped = 0;
-      let pluginDrifted = 0;
-      for (const p of plugins as PluginMigrations[]) {
-        out(`  plugin ${p.name}  (schema ${p.schema}, role ${p.role}, login ${p.login})`);
-        if (p.files.length === 0) {
-          out("  ·  no migrations");
-          continue;
-        }
-        // The role, its schema, its login role and the login's SET on the
-        // role, made by any run that names the plugin and finds one missing —
-        // not only before a pending file: a brain restored into a new cluster
-        // (roles are not in a dump) records every file and has no role
-        // (review pass 1), and a brain migrated under the one shared login
-        // has no login of the plugin's own (SMD-2756). Read first, so a run
-        // with all in place and nothing pending asks no privilege of the
-        // migrator (review pass 2: CREATE SCHEMA IF NOT EXISTS checks the
-        // database's CREATE before it looks). The role owns what the plugin
-        // makes, the schema holds it; neither is ever dropped. A migrator that
-        // is no superuser takes SET on the role to hand it a new schema
-        // (CREATE SCHEMA … AUTHORIZATION needs it): on PG 16 a CREATEROLE
-        // role's own grant on a role it makes has ADMIN alone
-        // (createrole_self_grant unset). The files themselves run on the
-        // login role, so the migrator needs no SET to run them. The login is
-        // made once, its password derived from the operator's secret, and
-        // never altered after: another password would lock out the servers
-        // still holding the first. Preflight logs in as it, so a password
-        // that does not match is said there.
-        const readState = async () => {
-          const [s] = (await sql`
-            SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${p.role}) AS role,
-                   EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = ${p.schema}) AS schema,
-                   EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ${p.login}) AS login`) as { role: boolean; schema: boolean; login: boolean }[];
-          return { ...s, loginCan: s.role && s.login && (await can(sql, p.login, p.role)) };
-        };
-        let state = await readState();
-        const missing = () => !state.role || !state.schema || !state.login || !state.loginCan;
-        if (dryRun && !state.login) out(`  →  role ${p.login}  would be made (LOGIN, NOINHERIT; SET on ${p.role} alone)`);
-        if (!dryRun && missing()) {
-          const taken = await takeLock();
-          if (!taken) return 2;
-          if (taken === "took") state = await readState();
-        }
-        if (!dryRun && missing()) {
-          try {
-            await begin(async (tx: SQL) => {
-              if (!state.role) await tx.unsafe(`CREATE ROLE ${quoteIdent(p.role)} NOLOGIN`);
-              if (!state.schema) {
-                if (!me.superuser && !(await can(tx, me.who, p.role))) await tx.unsafe(setGrant(p.role, "CURRENT_USER"));
-                await tx.unsafe(`CREATE SCHEMA ${quoteIdent(p.schema)} AUTHORIZATION ${quoteIdent(p.role)}`);
-              }
-              if (!state.login) {
-                const [{ statement }] = (await tx`SELECT format('CREATE ROLE %I LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD %L', ${p.login}::text, ${pluginLoginPassword(opts.pluginPassword as string, p.name)}::text) AS statement`) as { statement: string }[];
-                await tx.unsafe(statement);
-              }
-              if (!(await can(tx, p.login, p.role))) await tx.unsafe(setGrant(p.role, quoteIdent(p.login)));
-            });
-          } catch (caught) {
-            err(`  ✗  plugin ${p.name}: its role, schema and login role could not be made: ${(caught as Error).message}`);
-            err(`  The migrating role must be able to CREATE ROLE and CREATE SCHEMA, to SET ROLE to what it creates, and to grant it to ${p.login}; the compose stack's postgres can.`);
-            return 1;
-          }
-          if (!state.login) out(`  ✓  role ${p.login}  made (LOGIN, NOINHERIT; SET on ${p.role} alone)`);
-        }
-        // A schema that was here, and what is in it, handed back to the role
-        // where another owns it: a brain restored without its owners
-        // (--no-owner, as a tier's refresh restores, or into a cluster
-        // without the role, where the dump's ALTER … OWNER fails) comes back
-        // the restoring role's, and the plugin's role reaches none of it
-        // (final review). Read first, as above; an ALTER … OWNER needs the
-        // migrator to own the object, or be a superuser, and to SET ROLE to
-        // the role.
-        if (!dryRun && state.schema) {
-          const readOwners = async () => ({
-            owner: ((await sql`SELECT pg_get_userbyid(nspowner) AS owner FROM pg_namespace WHERE nspname = ${p.schema}`) as { owner: string }[])[0].owner,
-            foreign: await pluginForeignOwned(sql, p.schema, p.role),
-          });
-          let { owner, foreign } = await readOwners();
-          if (owner !== p.role || foreign.length > 0) {
-            const taken = await takeLock();
-            if (!taken) return 2;
-            if (taken === "took") ({ owner, foreign } = await readOwners());
-          }
-          if (owner !== p.role || foreign.length > 0) {
-            try {
-              await begin(async (tx: SQL) => {
-                if (!me.superuser && !(await can(tx, me.who, p.role))) await tx.unsafe(setGrant(p.role, "CURRENT_USER"));
-                if (owner !== p.role) await tx.unsafe(`ALTER SCHEMA ${quoteIdent(p.schema)} OWNER TO ${quoteIdent(p.role)}`);
-                for (const f of foreign) await tx.unsafe(`ALTER ${f.kind} ${f.ident} OWNER TO ${quoteIdent(p.role)}`);
-              });
-              out(`  ✓  ${owner !== p.role ? `schema ${p.schema} and ` : ""}${foreign.length} object(s) in it handed back to ${p.role}`);
-            } catch (caught) {
-              err(`  ✗  plugin ${p.name}: what another role owns in ${p.schema} could not be handed back to ${p.role}: ${(caught as Error).message}`);
-              err("  The migrating role must own them, or be a superuser, and be able to SET ROLE to the plugin's role.");
-              return 1;
-            }
-          }
-        }
-        for (const m of p.files) {
-          const prior = recorded.get(`${p.name}/${m.name}`);
-          if (prior && prior !== m.sha) {
-            err(`  ⚠  ${p.name}/${m.name}  ALREADY APPLIED BUT FILE CHANGED (was ${prior}, now ${m.sha})`);
-            pluginDrifted++;
-            continue;
-          }
-          if (prior) {
-            out(`  ·  ${m.name}  already applied`);
-            pluginSkipped++;
-            continue;
-          }
-          if (dryRun) {
-            out(`  →  ${m.name}  would apply (${m.sha}) as ${p.role} in ${p.schema}`);
-            pluginRan++;
-            continue;
-          }
-          if (!(await takeLock())) return 2;
-          // The ledger was read before the lock: another run may have applied
-          // this file and let the lock go since (review pass 2).
-          if (!recordedLocked) {
-            const [now] = (await sql`SELECT sha256 FROM public.plugin_migrations WHERE plugin = ${p.name} AND name = ${m.name}`) as { sha256: string }[];
-            if (now && now.sha256 !== m.sha) {
-              err(`  ⚠  ${p.name}/${m.name}  ALREADY APPLIED BUT FILE CHANGED (was ${now.sha256}, now ${m.sha})`);
-              pluginDrifted++;
-              continue;
-            }
-            if (now) {
-              out(`  ·  ${m.name}  already applied`);
-              pluginSkipped++;
-              continue;
-            }
-          }
-          try {
-            await (await loginSql(p)).begin(async (tx: SQL) => {
-              await tx.unsafe(`SET TRANSACTION ISOLATION LEVEL READ COMMITTED`);
-              await tx.unsafe(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT_S}s'`);
-              await tx.unsafe(`SET LOCAL ROLE ${quoteIdent(p.role)}`);
-              await tx.unsafe(`SET LOCAL search_path TO ${quoteIdent(p.schema)}, public`);
-              await tx.unsafe(m.sql);
-            });
-            // The ledger is the core's, written by the migrator's own
-            // connection once the file has committed: the login role holds
-            // nothing on it. A ledger write that fails after the file
-            // committed leaves the file to run again — which is why a
-            // plugin's migration says IF NOT EXISTS, as the core's do.
-            await sql`INSERT INTO public.plugin_migrations (plugin, name, sha256) VALUES (${p.name}, ${m.name}, ${m.sha})`;
-          } catch (caught) {
-            const message = (caught as Error).message;
-            err(`  ✗  ${p.name}/${m.name}  FAILED: ${message}`);
-            if (/permission denied/.test(message)) err(`  A plugin's migration runs as ${p.role} on ${p.login}, which hold its own schema alone: a core table, another plugin's, or a schema not its own, is refused.`);
-            if (/password authentication failed/.test(message)) err(`  ${p.login} keeps the password it was made with, derived from the OB1_PLUGIN_DB_PASSWORD of that run: set the variable back to it, or change the role's password and the variable together.`);
-            return 1;
-          } finally {
-            // A temp table the file left past its transaction goes: Postgres
-            // searches temp before any schema, so it would stand in for the
-            // plugin's next file's table of that name (review pass 1).
-            const opened = pluginSqls.get(p.name);
-            if (opened) await opened.unsafe("DISCARD TEMP").catch(() => {});
-          }
-          out(`  ✓  ${m.name}  applied`);
-          pluginRan++;
-        }
-      }
-      out(`\nplugins: ${dryRun ? "would apply" : "applied"} ${pluginRan}, skipped ${pluginSkipped}${pluginDrifted ? `, DRIFTED ${pluginDrifted}` : ""}`);
-      if (pluginDrifted > 0) err("\nA plugin's migration file changed after it was applied: add a new file rather than editing an old one, as with the core's.");
-      return pluginDrifted > 0 ? 1 : 0;
-    } finally {
-      await Promise.all([...pluginSqls.values()].map((opened) => opened.close().catch(() => {})));
-    }
+  } catch (caught) {
+    err(`  ⚠  ${file.name}  pg_stat_statements' grants could not be read or set: ${(caught as Error).message}`);
   }
 }
 

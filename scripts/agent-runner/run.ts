@@ -35,6 +35,7 @@ import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubPaths, scrubUser, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
+import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -90,6 +91,13 @@ export type RunDeps = {
    * those lines. Null when none is known.
    */
   hostUser: string | null;
+  /**
+   * `main` as GitHub has it now, fetched into the bare repository with no ref written (SMD-5306; github.ts
+   * `fetchMain`): read once the gate has passed, so a commit whose workflow files differ from `main`'s is put on `main`
+   * and gated again (`ontoMain`) before the suites run and the publish pushes it. Given only to a run asked to publish
+   * (live-run.ts); without it the gated commit is published as it is.
+   */
+  mainNow?: () => Promise<{ ok: true; sha: string } | { ok: false; detail: string }>;
   /** The clock, for the run id and the record's timestamps; the self-check pins it. */
   now: () => Date;
 };
@@ -151,8 +159,10 @@ export type ResumeKind = "none" | "taken" | "way-out" | "no-commit" | "not-taken
  * model text it fences (the worker's report, the resume's words, and the review's findings).
  */
 export type Publishable = {
-  /** The commit the gate passed (record.ts `head`): the imported branch's (`resolveHead`), or a taken resume's. */
+  /** The commit the gate passed (record.ts `head`): the imported branch's (`resolveHead`), or a taken resume's, or those commits put on `main` (SMD-5306, `ontoMain`). */
   head: string;
+  /** The base the commit was gated against: the run's own, or `main` as GitHub had it when the commits were put on it (SMD-5306). The PR body names it. */
+  base: string;
   /** The worker's report on the commit gated: the resumed run's when its commit was taken (the first run's if it said nothing), else the first run's, whose commit is the one gated. */
   workerReport: string;
   /** How the one resume ended (`none` when none ran). */
@@ -205,6 +215,105 @@ async function containerSuites(dir: string, base: string, head: string, branch: 
   } catch (e) {
     return { kind: "not-run", why: `the step failed: ${trunc(scrub(String((e as Error)?.message ?? e)))}` };
   }
+}
+
+/** The file, in the run's directory, that holds a commit's message while `ontoMain` makes its copy on `main` (removed after). */
+export const REBASE_MESSAGE = "rebase-message.txt";
+
+/** What `ontoMain` takes: the run's directory, repository, base, gated commit, branch and bot; git; the read of `main`; and the gate, over a base and a commit. */
+export type OntoMainArgs = {
+  dir: string;
+  bareRepo: string;
+  base: string;
+  head: string;
+  branch: string;
+  bot: { name: string; email: string };
+  git: GitRun;
+  mainNow: NonNullable<RunDeps["mainNow"]>;
+  gateAt: (base: string, head: string) => { summary: GateSummary; checks: number };
+};
+
+/**
+ * Put the gated commits on `main` as GitHub has it now, where its workflow files differ from the gated commit's
+ * (SMD-5306; docs, step 7). GitHub reads a new branch against `main` as it is now, so a workflow `main` changed after the
+ * run's base reads as the branch's change, which the runner's App may not make, and the push is refused. The gate
+ * refuses any `.github/` path on the branch, so such a difference is always `main`'s.
+ *
+ * Read `main` (`mainNow`), compare `.github/workflows` at it and at the gated commit (rebase.ts `workflowsEntry`), and,
+ * where they differ, put the commits on it (`rebaseOnto`), point the branch there while it is still at the gated commit,
+ * and gate the new commit with `main` as its base. Returns the new commit, its base and its gate's number of checks, its
+ * record's `head`, `gate` and `rebase` written. Anything short of that returns null and keeps the commit the gate passed,
+ * on the run's base, its branch where it was: a `main` that couldn't be read or compared, or whose workflows are the
+ * commit's, is a note; a conflict, a git failure or a gate the new commit fails is the record's `rebase` too, and GitHub
+ * will refuse that commit's push (live.ts says why). Never throws for `mainNow`'s sake.
+ */
+export async function ontoMain(a: OntoMainArgs): Promise<{ base: string; head: string; checks: number } | null> {
+  const note = (text: string): void => { updateRecord(a.dir, (r) => { r.notes.push(text); }); };
+  let read: Awaited<ReturnType<OntoMainArgs["mainNow"]>>;
+  try {
+    read = await a.mainNow();
+  } catch (e) {
+    read = { ok: false, detail: `the read threw: ${String((e as Error)?.message ?? e)}` };
+  }
+  if (!read.ok) {
+    note(`main as GitHub has it couldn't be read, so the gated commit is kept on the run's base: ${trunc(maskTokens(read.detail))}`);
+    return null;
+  }
+  const onto = read.sha;
+  if (!OBJECT_ID.test(onto)) {
+    note(`main as GitHub has it was read as no commit id, so the gated commit is kept on the run's base`);
+    return null;
+  }
+  if (onto === a.base) return null;
+  const from = a.head;
+  const mine = workflowsEntry(a.git, a.bareRepo, from);
+  const theirs = workflowsEntry(a.git, a.bareRepo, onto);
+  if ("problem" in mine || "problem" in theirs) {
+    const problem = "problem" in mine ? mine.problem : "problem" in theirs ? theirs.problem : "";
+    note(`main on GitHub at ${onto} couldn't be compared with the gated commit, so the gated commit is kept on the run's base: ${trunc(problem)}`);
+    return null;
+  }
+  if (mine.entry === theirs.entry) {
+    note(`main on GitHub is at ${onto}, with the gated commit's workflow files, so the gated commit is kept on the run's base`);
+    return null;
+  }
+  const changed = `main on GitHub at ${onto} changed a workflow file since the run's base`;
+  const rb = rebaseOnto(a.git, a.bareRepo, { base: a.base, head: from, onto, bot: a.bot, scratch: join(a.dir, REBASE_MESSAGE) });
+  if (!rb.ok) {
+    updateRecord(a.dir, (r) => {
+      r.rebase = rb.conflict !== null ? { onto, from, outcome: "conflict", at: rb.conflict } : { onto, from, outcome: "failed" };
+      r.notes.push(`${changed}, but the gated commits couldn't be put on it (${trunc(rb.problem)}): the gated commit is kept, and GitHub will refuse its push`);
+    });
+    return null;
+  }
+  // The branch moves to the new commit only while it is still at the gated one, plainly, as every ref the runner sets.
+  const ref = refOf(a.branch);
+  const set = a.git(["-C", a.bareRepo, "update-ref", "--no-deref", ref, rb.head, from]);
+  if (set.code !== 0) {
+    updateRecord(a.dir, (r) => {
+      r.rebase = { onto, from, outcome: "failed", head: rb.head };
+      r.notes.push(`${changed}; the commits were put on it as ${rb.head}, but ${ref} couldn't be moved there (${trunc(set.stderr)}): the gated commit is kept, and GitHub will refuse its push`);
+    });
+    return null;
+  }
+  // The record names the commit the gate reads before it reads it, as for the first gate.
+  updateRecord(a.dir, (r) => { r.head = rb.head; });
+  const g = a.gateAt(onto, rb.head);
+  if (!g.summary.pass) {
+    const back = a.git(["-C", a.bareRepo, "update-ref", "--no-deref", ref, from, rb.head]);
+    updateRecord(a.dir, (r) => {
+      r.head = from;
+      r.rebase = { onto, from, outcome: "gate-failed", head: rb.head, failed: g.summary.failed };
+      r.notes.push(`${changed}; the commits put on it as ${rb.head} failed the gate (${g.summary.failed.join(", ")}): the gated commit is kept, and GitHub will refuse its push${back.code === 0 ? "" : `; ${ref} couldn't be moved back to it (${trunc(back.stderr)}), so it names ${rb.head}`}`);
+    });
+    return null;
+  }
+  updateRecord(a.dir, (r) => {
+    r.gate = g.summary;
+    r.rebase = { onto, from, outcome: "rebased", head: rb.head };
+    r.notes.push(`${changed}: the gated commits were put on it as ${rb.head}, and the gate passed on them (${g.checks} checks)`);
+  });
+  return { base: onto, head: rb.head, checks: g.checks };
 }
 
 /**
@@ -1102,12 +1211,13 @@ export async function run(input: RunInput): Promise<RunResult> {
 
   // Step 7 — gate: on the imported commit, with the runner's own tools; nothing in it comes from the branch. The commit
   // is recorded before the gate reads it, so a record at step gate always names what was gated.
-  const gated = head;
-  updateRecord(dir, (r) => { r.step = "gate"; r.head = gated; });
-  const result = gate({
+  const firstGated = head;
+  updateRecord(dir, (r) => { r.step = "gate"; r.head = firstGated; });
+  // The gate on a commit over a base: the run's own first, and again on the commits put on `main` (SMD-5306).
+  const gateAt = (onBase: string, commit: string) => gate({
     bareRepo,
-    base,
-    branch: gated,
+    base: onBase,
+    branch: commit,
     bot,
     ticket: { identifier: ticket.identifier, verify: ticket.verify },
     workerReport,
@@ -1116,30 +1226,41 @@ export async function run(input: RunInput): Promise<RunResult> {
     hostPaths: bodyPaths,
     deps: { git, commitlint: deps.commitlint, scanSecrets: deps.scanSecrets },
   });
-  const summary: GateSummary = { pass: result.pass, failed: result.checks.filter((c) => !c.pass).map((c) => c.name), ciCheckFiles: result.ciCheckFiles };
+  const summaryOf = (g: ReturnType<typeof gate>): GateSummary => ({ pass: g.pass, failed: g.checks.filter((c) => !c.pass).map((c) => c.name), ciCheckFiles: g.ciCheckFiles });
+  const result = gateAt(base, firstGated);
+  const summary = summaryOf(result);
   // Where a host path was found, for the person the run goes to (SMD-5199): the commit, and its message or the file of
   // the added line, with the path's placeholder, never the path.
   const pathsFound = result.checks.find((c) => c.name === HOST_PATH_CHECK && !c.pass);
   updateRecord(dir, (r) => { r.gate = summary; if (pathsFound) r.notes.push(`the gate found this host's paths: ${pathsFound.detail}`); });
   if (!result.pass) return finish("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`, false);
 
+  // `main` as GitHub has it now (SMD-5306): where its workflow files differ from the gated commit's, GitHub would refuse
+  // the push, so the commits are put on it and gated again, before the suites, which then run on what is published.
+  // Anything short of that keeps the commit the gate passed, on the run's base.
+  const moved = deps.mainNow ? await ontoMain({ dir, bareRepo, base, head: firstGated, branch, bot, git, mainNow: deps.mainNow, gateAt: (b, h) => { const g = gateAt(b, h); return { summary: summaryOf(g), checks: g.checks.length }; } }) : null;
+  const gated = moved?.head ?? firstGated;
+  const gatedBase = moved?.base ?? base;
+  const passedChecks = moved?.checks ?? result.checks.length;
+
   // The runner's own suites (SMD-4998): those the worker's sandbox can't run (a stub server on 127.0.0.1), in containers
   // with no network, on the gated commit. Their results go into the PR body; none of them stops the publish.
-  const suites = await containerSuites(dir, base, gated, branch, input, deps);
+  const suites = await containerSuites(dir, gatedBase, gated, branch, input, deps);
   updateRecord(dir, (r) => { r.suites = suites.kind === "ran" ? { kind: "ran", results: suites.results.map(({ suite, ok, ms, note }) => ({ suite, ok, ms, note })) } : suites; });
 
   // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
   // "published") is the caller's (live.ts).
-  const passed = finish("gate", null, `the gate passed (${result.checks.length} checks) on ${gated}; the branch is in the bare repository.`, true);
+  const passed = finish("gate", null, `the gate passed (${passedChecks} checks) on ${gated}; the branch is in the bare repository.`, true);
   // The diff's stat for the PR body, taken with the runner's own git as every diff is (no external diff, no textconv,
   // renames read as a delete and an add, as the gate reads them). The commit is within the runner's bounds by now, so
   // its stat is too. A stat that can't be taken leaves the body without one, which is no reason to stop a publish.
-  const stat = git(["-C", bareRepo, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", base, gated]);
+  const stat = git(["-C", bareRepo, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", gatedBase, gated]);
   const diffStat = stat.code === 0 ? stat.stdout : "";
   return {
     ...passed,
     publishable: {
       head: gated,
+      base: gatedBase,
       workerReport,
       resume: resumeKind,
       resumeReport,

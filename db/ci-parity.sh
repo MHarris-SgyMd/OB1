@@ -478,6 +478,7 @@ free_rows() {
   nodb .                 deploy/federated/federated.ts --self-check
   nodb .                 scripts/ci-step-times.ts --self-check
   nodb .                 scripts/suite-sections.ts --self-check
+  nodb .                 scripts/assemble-release.ts --self-check
   nodb .                 scripts/agent-runner/dry-run.ts --self-check
   nodb .                 scripts/agent-runner/brief-check.ts --self-check
   nodb .                 scripts/agent-runner/claims-check.ts --self-check

@@ -187,10 +187,10 @@ jobs:
 
       # The scripts are type-checked where they run (SMD-1870): scripts/tsconfig.json
       # mirrors server-portable's and scripts/package.json pins the types at the
-      # server's versions (check 18 holds the type-checked directories in step).
-      # They import ../db/config.mjs, ../db/sql-rules.mjs and ../db/version.mjs
-      # through their .d.mts files and ../server-portable/tools.ts; none of that
-      # needs a package installed, so this job installs only the types.
+      # server's versions (check 18 holds the type-checked directories in step). They
+      # import ../db/config.mjs, ../db/plan-config.mjs, ../db/sql-rules.mjs and
+      # ../db/version.mjs through their .d.mts files and ../server-portable/tools.ts;
+      # none of that needs a package installed, so this job installs only the types.
       - name: Install the scripts' pinned packages
         working-directory: scripts
         run: bun install --frozen-lockfile
@@ -263,6 +263,11 @@ jobs:
         run: bun scripts/ci-step-times.ts --self-check
       - name: The suite-sections script's reading of a suite's output
         run: bun scripts/suite-sections.ts --self-check
+      # SMD-5296: the release cut's pure parts on fixtures — the version, the numbering, the changelog's rendering
+      # with SMD-5294's `$` patterns, and its reading of what a cut would write against the fragments. Nothing in CI
+      # runs the cut itself (--write), which the maintainer runs on a branch.
+      - name: The release cut's rendering and its check of what it writes
+        run: bun scripts/assemble-release.ts --self-check
       # SMD-2929: a podman machine's leaked no-forwarding files (netavark#1497) — the read that names an outward
       # network whose bridge forwards nothing, and the cleanup, against a stub podman whose machine is a directory.
       - name: The podman-forwarding script's check and cleanup
@@ -1209,7 +1214,10 @@ jobs:
       # SMD-2304. The db/ scripts that are engines — migrate.ts first — import
       # with no side effect (no connection, no output, no process listener),
       # keep their engine code free of exits, handlers, argv and console calls,
-      # and refuse through run() in the CLI's words before connecting.
+      # and refuse through run() in the CLI's words before connecting. The
+      # libraries they call are held to the same census over their whole files:
+      # subject-sweep.ts, claim-loop.ts, and migrate.ts's plugin phase and
+      # --grant's helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747).
       - name: Engines (importable db/ scripts, no database)
         working-directory: db
         run: bun test-engines.ts
@@ -2222,8 +2230,8 @@ jobs:
           # with the slot broker its relay row starts (SMD-3379 PR 3b-1), a file
           # of the federated project's, self-contained, and with db/test-support.ts,
           # whose createAssert it counts by (SMD-4719); the files that one
-          # imports, config.mjs (with pass-keys.mjs, which it imports), version.mjs
-          # and connect.ts, the image has.
+          # imports, config.mjs (with pass-keys.mjs, which it imports),
+          # plan-config.mjs, version.mjs and connect.ts, the image has.
           docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/../db/test-support.ts:/app/db/test-support.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
 
       # SMD-2678, SMD-3214, SMD-3476: the coordinator with OB1_PASSES=sleep,
