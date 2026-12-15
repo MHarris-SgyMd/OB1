@@ -116,7 +116,7 @@ export function autolinkTargets(text: string): string[] {
  * issue is live), so a facet that goes away is patched away too: an issue
  * archived then restored would otherwise keep `archived_at` forever, since the
  * patch compares the keys the new facets name (SMD-1954, second review pass).
- * `due_date` alone is written only when the issue carries `dueDate` (SMD-3666):
+ * `due_date` is written only when the issue carries `dueDate` (SMD-3666), and `children` only when it carries `children` (SMD-5218), for the same reason:
  * every fetch does, null included, but a dump built before it was fetched has
  * none, and its null merged over a row would wipe the day board-sync wrote
  * (review pass 1).

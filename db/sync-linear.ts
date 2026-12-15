@@ -1862,9 +1862,10 @@ function selfCheck(): Promise<number> {
       planPass(kidCensus(["SMD-11"]), kidRow(["SMD-11", "SMD-12"])),
       planPass(kidCensus([]), kidRow()),
       planPass(kidCensus(["SMD-11"]), kidRow()),
+      planPass(kidCensus(["SMD-11"]), kidRow(issueFacets({ ...issue, children: { nodes: [{ identifier: "SMD-11" }] } }).children as string[])),
     ].map((pl) => (pl.stale.length ? "stale" : "unchanged"));
-    ok(JSON.stringify(kidPlans) === JSON.stringify(["unchanged", "stale", "stale", "unchanged", "stale"]),
-      `a parent is re-read when a child is added or moves away though its updatedAt did not move; the same children in another order, and none on a row from before the facet, are unchanged; children on such a row re-read it once (SMD-5218) (${kidPlans.join(", ")})`);
+    ok(JSON.stringify(kidPlans) === JSON.stringify(["unchanged", "stale", "stale", "unchanged", "stale", "unchanged"]),
+      `a parent is re-read when a child is added or moves away though its updatedAt did not move; the same children in another order, and none on a row from before the facet, are unchanged; children on such a row re-read it, and once the write records them the plan settles (SMD-5218) (${kidPlans.join(", ")})`);
     const pastLine = formatReport({ initiative: "I", projects: 1, census: 1, plan: planPass([], new Map()), tally: { captured: 0, updated: 0, patched: 0, unchanged: 0, refused: 0 }, derived: noDerived(), twinsMarked: 0, noVector: 0, errors: [], chainRefusals: [], headWindow: 0, listed: [], childrenPast: ["SMD-10"] }, false);
     ok(pastLine.includes(`  children past the bound: 1 issue(s) with more than ${CHILDREN_BOUND} sub-issues — SMD-10: those past it are no parent_of links (SMD-5218)`),
       `the pass says which issues have more children than the bound (${pastLine.split("\n").at(-1)})`);
