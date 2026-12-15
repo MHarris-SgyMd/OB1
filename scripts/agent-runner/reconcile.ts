@@ -460,15 +460,10 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       }
       kind = classify(r, r.claimId === null ? "none" : tokenState(tokens, r.claimId));
       if (kind === "finished") {
-        // A finished run is handled no further, but its kept report is made again in four cases, each by a look that
-        // costs no more than a file's read:
-        //   - this tick did something beside it (a leftover token deleted: kept as it was, the report went on saying
-        //     the token was left), or it has no kept report (its own write at its end failed, or it ended before the
-        //     install held this): review pass 1;
-        //   - its kept report was made while the run was not yet judged for what is left beside it (`settling`): only
-        //     the clock ends that, and the report then names what was left; or GitHub's word of its PR is still due
-        //     (`reportReadDue`): review pass 2, a run that finishes in the tick its PR is found merged, as most do.
-        if (did.length > 0 || !existsSync(reportFile(dir)) || readReading(dir)?.report?.settling === true || reportReadDue(d, r, now())) await keepReport(d, dir, now, did);
+        // A finished run is handled no further, but its kept report is made again when this tick did something
+        // beside it (a leftover token deleted: kept as it was, the report went on saying the token was left; review
+        // pass 1), and when it is behind its record or the clock (`finishedReportBehind`).
+        if (did.length > 0 || finishedReportBehind(d, dir, r, now())) await keepReport(d, dir, now, did);
         if (did.length) reports.push({ run, ticket: r.ticket, kind, did, owed: 0 });
         continue;
       }
@@ -521,32 +516,58 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
   return { reports, unreadable, ended };
 }
 
-/** How long after a PR's end step 0 goes on asking GitHub for the run's report, when GitHub hasn't answered whole. */
+/** How long after it found a PR ended step 0 goes on asking GitHub for the run's report, when GitHub hasn't answered whole. */
 export const REPORT_READ_HOURS = 24;
+/** How far ahead of the clock a PR's recorded end may be and still count as just now (report.ts allows a run's end the same). */
+const REPORT_CLOCK_SLACK_MS = 60_000;
+
+/**
+ * Whether a finished run's kept report is behind, and so made again, by looks that cost no more than a small file's
+ * read each tick:
+ *   - it has none, or what is there is no kept report (a file cut short or edited): its own write at its end failed,
+ *     or it ended before the install held this (review pass 1). Tried at each tick until one is written;
+ *   - GitHub's word of its PR is still due (`reportReadDue`): a run that finishes in the tick its PR is found merged,
+ *     as most do (review pass 2);
+ *   - it was made while the run was not yet judged for what is left beside it (`settling`): only the clock ends that,
+ *     and the report then names what was left (review pass 2);
+ *   - it gives the PR by the record's own word though the record keeps GitHub's (`kept`): its write failed, once, in
+ *     the tick that kept it, and nothing else would ever make it again (review pass 3).
+ * Each of the last two ends itself once the report is written. A report made by a read GitHub never answered whole
+ * while it was due is left as that read made it, its failure's words in it: the docs say so.
+ */
+function finishedReportBehind(d: ReconcileDeps, dir: string, r: RunRecord, now: Date): boolean {
+  if (reportReadDue(d, r, now)) return true;
+  const report = readReading(dir)?.report;
+  if (report === undefined) return true;
+  return report.settling === true || (report.pr?.from === "record" && keptOf(r) !== null);
+}
 
 /**
  * Whether GitHub is to be read for a run's report this tick (SMD-4091 PR 2): its PR ended merged or closed, as step 0
  * recorded it; the record doesn't yet keep GitHub's whole word of it (`kept`, as report.ts reads it: none, or one whose
- * read had no answer for CI); and the PR ended less than REPORT_READ_HOURS ago. So the read is made in the tick that
- * finds the PR ended and, while GitHub doesn't answer, at each tick of the day after, whether or not anything else is
- * owed for the run; then no more, and the report made on demand reads GitHub itself. A PR the runner let go while it
- * was open is never read here, nor one whose end the record doesn't date (review pass 2: tied to the run still being
- * handled, a failed read was never made again for a run that finished in the same tick, and was made without end for
- * one that kept owing).
+ * read had no answer for CI); and step 0 recorded the end less than REPORT_READ_HOURS ago. That time is the clock's
+ * at the tick that found the PR ended (`prEnd.at`), not GitHub's: a PR that merged while the Mac was off is read for
+ * a day from when it is found. So the read is made in that tick and, while GitHub doesn't answer, at each tick of the
+ * day after, whether or not anything else is owed for the run; then no more, and the report made on demand reads
+ * GitHub itself. A PR the runner let go while it was open is never read here, nor one whose end the record doesn't
+ * date (review pass 2: tied to the run still being handled, a failed read was never made again for a run that
+ * finished in the same tick, and was made without end for one that kept owing), nor one dated ahead of the clock, as
+ * a clock stepped back leaves it (review pass 3: such a one stayed under a day old, and was asked for, until its date
+ * and a day).
  */
 export function reportReadDue(d: ReconcileDeps, r: RunRecord, now: Date): boolean {
   if (!d.reportReads || (r.prEnd?.state !== "merged" && r.prEnd?.state !== "closed")) return false;
   const kept = keptOf(r);
   if (kept !== null && !kept.again) return false;
-  const ended = Date.parse(r.prEnd.at);
-  return Number.isFinite(ended) && now.getTime() - ended < REPORT_READ_HOURS * 3_600_000;
+  const since = now.getTime() - Date.parse(r.prEnd.at);
+  return Number.isFinite(since) && since >= -REPORT_CLOCK_SLACK_MS && since < REPORT_READ_HOURS * 3_600_000;
 }
 
 /**
  * Keeps the report of a run beside its record (reading.ts, SMD-4091 PR 2), written only when it says something the
  * kept one doesn't. GitHub is read for it when that is due (`reportReadDue`), and what it answered is kept in the
- * record (`kept`); each such read is said in the tick's log, with what it kept. Never throws: a report that can't be
- * kept is said, and changes nothing of what step 0 did.
+ * record (`kept`); each such read that asked GitHub anything is said in the tick's log, with what it kept and what
+ * the record then holds. Never throws: a report that can't be kept is said, and changes nothing of what step 0 did.
  */
 async function keepReport(d: ReconcileDeps, dir: string, now: () => Date, did: string[]): Promise<void> {
   try {
@@ -554,13 +575,22 @@ async function keepReport(d: ReconcileDeps, dir: string, now: () => Date, did: s
     const at = now();
     const gh = reportReadDue(d, r, at) ? (d.reportReads ?? null) : null;
     const res = await keepReading({ state: d.state, runnerDir: d.runnerDir, dir, at: "step 0", gh, now: at });
-    if (gh === null) return;
-    const again = `asked again at each tick until ${REPORT_READ_HOURS} hours after the PR ended`;
+    // Nothing asked: not due, or a record whose PR number or branch is none of the runner's, which GitHub is never
+    // asked for (report.ts `githubFacts`).
+    if (gh === null || !res.asked) return;
+    // The end of the asking by its time, so the last such line in a log read later shows whether it has passed.
+    const again = `asked again at each tick until ${new Date(Date.parse(r.prEnd?.at ?? "") + REPORT_READ_HOURS * 3_600_000).toISOString()}, ${REPORT_READ_HOURS} hours after its PR was found ended`;
     if (res.keptRecord === "whole") did.push(`what GitHub says of PR #${r.pr} now is kept in its record, for its report`);
     else if (res.keptRecord === "part") did.push(`what GitHub says of PR #${r.pr}'s changes is kept in its record, for its report; it didn't answer for CI: ${again}`);
-    else did.push(`PR #${r.pr} was read for its report and ${res.reading.github && res.reading.report.pr?.state === "open" ? "GitHub says it is open" : "GitHub didn't answer for it or for its commits"}, so its record keeps none of GitHub's word: ${again}`);
+    else {
+      // What the record holds now, not what this read gave: an earlier read's part stays (review pass 3: the line said
+      // the record kept none of GitHub's word while it held the changes).
+      const holds = keptOf(readRecord(dir)) !== null ? "what an earlier read answered, and nothing of this one" : "none of GitHub's word";
+      did.push(`PR #${r.pr} was read for its report and ${res.reading.github && res.reading.report.pr?.state === "open" ? "GitHub says it is open" : "GitHub didn't answer for it or for its commits"}, so its record keeps ${holds}: ${again}`);
+    }
   } catch (e) {
-    did.push(`its report couldn't be kept beside its record (${errLine(e, 120)})`);
+    // The run's directory by its name alone: the path is long enough to cut the file's name off the line.
+    did.push(`its report couldn't be kept beside its record (${errLine(e, 400).split(dir).join("its directory").slice(0, 160)})`);
   }
 }
 

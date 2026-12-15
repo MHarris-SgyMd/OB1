@@ -1805,7 +1805,7 @@ export async function selfCheck(): Promise<number> {
 
       // The read is due by the PR's end, not by whether step 0 still handles the run (review pass 2): a run that finishes
       // in the tick its PR is found merged, as most do, is asked for again while GitHub hasn't answered.
-      const AGAIN = `asked again at each tick until ${REPORT_READ_HOURS} hours after the PR ended`;
+      const AGAIN = `asked again at each tick until 2026-12-03T00:00:00.000Z, ${REPORT_READ_HOURS} hours after its PR was found ended`;
       const at = (minutes: number) => () => new Date(Date.parse("2026-12-02T00:00:00Z") + minutes * 60_000);
       const fin = pubWorld();
       const n1 = pubDeps(fin, {}, {}, { pr: "merged" });
@@ -1826,16 +1826,64 @@ export async function selfCheck(): Promise<number> {
       ok(asked(p2.seq).length === 3 && readRecord(partly.dir).kept?.again === undefined && readRecord(partly.dir).kept?.ci?.result === "passed" && readReading(partly.dir)?.report.ci?.result === "passed", "asked again at the next tick, CI answering: kept whole");
 
       // The asking has an end: a day from the PR's end, whatever GitHub goes on saying.
-      for (const [what, o, said] of [["its commits never answered for", { commitsFail: true }, "GitHub didn't answer for it or for its commits"], ["CI never answered for", { ciFail: true }, "it didn't answer for CI"], ["the PR open again", { state: "open" }, "GitHub says it is open"]] as const) {
+      for (const [what, o, said, requests] of [
+        ["the PR itself never answered for", { fail: true }, "GitHub didn't answer for it or for its commits", 1],
+        ["its commits never answered for", { commitsFail: true }, "GitHub didn't answer for it or for its commits", 3],
+        ["CI never answered for", { ciFail: true }, "it didn't answer for CI", 3],
+        ["the PR open again", { state: "open" }, "GitHub says it is open", 3],
+      ] as const) {
         const never = pubWorld();
         const v0 = pubDeps(never, {}, {}, { pr: "merged" });
-        await reconcile({ ...v0.d, reportReads: reads(v0.seq, o) });
+        const vres0 = await reconcile({ ...v0.d, reportReads: reads(v0.seq, o) });
         const v1 = pubDeps(never, {}, {}, { pr: "merged" });
         const vres1 = await reconcile({ ...v1.d, reportReads: reads(v1.seq, o), now: at(REPORT_READ_HOURS * 60 - 1) });
         const v2 = pubDeps(never, {}, {}, { pr: "merged" });
         const vres2 = await reconcile({ ...v2.d, reportReads: reads(v2.seq, o), now: at(REPORT_READ_HOURS * 60) });
-        ok(asked(v1.seq).length === 3 && vres1.reports[0]?.did.some((x) => x.includes(said)) === true && v2.seq.length === 0 && vres2.reports.length === 0, `${what}: asked a minute short of ${REPORT_READ_HOURS} hours after the PR ended, each time said, and not at ${REPORT_READ_HOURS} hours or after`);
+        const v3 = pubDeps(never, {}, {}, { pr: "merged" });
+        const vres3 = await reconcile({ ...v3.d, reportReads: reads(v3.seq, o), now: at(REPORT_READ_HOURS * 60 * 3) });
+        const saidAt = (x: Awaited<ReturnType<typeof reconcile>>): boolean => x.reports[0]?.did.filter((line) => line.includes(said) && line.endsWith(AGAIN)).length === 1;
+        ok(asked(v0.seq).length === requests && asked(v1.seq).length === requests && saidAt(vres0) && saidAt(vres1) && v2.seq.length === 0 && vres2.reports.length === 0 && v3.seq.length === 0 && vres3.reports.length === 0, `${what}: asked in the tick that found the PR ended and a minute short of ${REPORT_READ_HOURS} hours after, each read said in one line; not at ${REPORT_READ_HOURS} hours, nor two days on`);
       }
+
+      // The line says what the record holds, not what the read gave: a part an earlier read answered stays.
+      const flap = pubWorld();
+      const fl0 = pubDeps(flap, {}, {}, { pr: "merged" });
+      await reconcile({ ...fl0.d, reportReads: reads(fl0.seq, { ciFail: true }) });
+      const fl1 = pubDeps(flap, {}, {}, { pr: "merged" });
+      const flres = await reconcile({ ...fl1.d, reportReads: reads(fl1.seq, { commitsFail: true }), now: at(15) });
+      ok(readRecord(flap.dir).kept?.again === true && readRecord(flap.dir).kept?.pr.changes === "none" && flres.reports[0]?.did.join() === `PR #12 was read for its report and GitHub didn't answer for it or for its commits, so its record keeps what an earlier read answered, and nothing of this one: ${AGAIN}`, "a read that answers nothing after one that answered in part: the part stays, and the line says the record keeps it (review pass 3)");
+
+      // The day is counted from the tick that found the PR ended, by this Mac's clock; an end dated ahead of the clock is not due.
+      const ahead = pubWorld();
+      const a0 = pubDeps(ahead, {}, {}, { pr: "merged" });
+      await reconcile({ ...a0.d, reportReads: reads(a0.seq, { commitsFail: true }) });
+      const a1 = pubDeps(ahead, {}, {}, { pr: "merged" });
+      await reconcile({ ...a1.d, reportReads: reads(a1.seq, { commitsFail: true }), now: at(-120) });
+      const a2 = pubDeps(ahead, {}, {}, { pr: "merged" });
+      await reconcile({ ...a2.d, reportReads: reads(a2.seq, { commitsFail: true }), now: () => new Date(Date.parse("2026-12-02T00:00:00Z") - 30_000) });
+      ok(readRecord(ahead.dir).prEnd?.at === "2026-12-02T00:00:00.000Z" && a1.seq.length === 0 && asked(a2.seq).length === 3, "a PR's end dated two hours ahead of the clock (a clock stepped back) is not asked for; one half a minute ahead is, as just now (review pass 3)");
+
+      // A record whose branch is none the runner makes: GitHub is asked nothing for its report, and nothing is said of a read.
+      const foreign = pubWorld((r) => { r.branch = "main"; });
+      const fo = pubDeps(foreign, {}, {}, { pr: "merged" });
+      const fores = await reconcile({ ...fo.d, reportReads: reads(fo.seq) });
+      ok(readRecord(foreign.dir).prEnd?.state === "merged" && asked(fo.seq).length === 0 && !fores.reports[0]?.did.some((x) => x.includes("for its report")) && readReading(foreign.dir)?.report.unread.some((x) => x.includes("isn't one the runner makes")) === true, "a record whose branch is none the runner makes: nothing asked of GitHub for its report, and no read said (review pass 3)");
+
+      // A finished run whose kept report gives its PR by the record's own word, though the record keeps GitHub's: the
+      // file's one write failed in the tick that kept it. Made again, once.
+      const behind = pubWorld();
+      await keepReading({ state: behind.state, runnerDir: behind.runnerDir, dir: behind.dir, at: "end", gh: null, now: new Date("2026-12-01T23:00:00Z") });
+      const asTheRunLeftIt = readFileSync(reportFile(behind.dir), "utf8");
+      const b0 = pubDeps(behind, {}, {}, { pr: "merged" });
+      await reconcile({ ...b0.d, reportReads: reads(b0.seq) });
+      writeFileSync(reportFile(behind.dir), asTheRunLeftIt);
+      const b1 = pubDeps(behind, {}, {}, { pr: "merged" });
+      const bres = await reconcile({ ...b1.d, reportReads: reads(b1.seq), now: at(15) });
+      const madeAgain = readReading(behind.dir);
+      const b2 = pubDeps(behind, {}, {}, { pr: "merged" });
+      await reconcile({ ...b2.d, reportReads: reads(b2.seq), now: at(30) });
+      ok(JSON.parse(asTheRunLeftIt).report.fate === "PR open" && isFinished(readRecord(behind.dir)) && b1.seq.length === 0 && bres.reports.length === 0 && madeAgain?.report.fate === "merged unchanged" && madeAgain.report.pr?.from === "github" && madeAgain.madeAt === at(15)().toISOString() && readReading(behind.dir)?.madeAt === at(15)().toISOString(), "a finished run whose kept report still gives the PR as the run left it, the record keeping GitHub's word since: made again from the record, with nothing asked or said, and then left (review pass 3)");
+
       ok(REPORT_READ_HOURS === 24, "the asking lasts a day");
 
       // A finished run's kept report made before the run was judged for what is left beside it is made again once it is.
@@ -1850,6 +1898,13 @@ export async function selfCheck(): Promise<number> {
       await reconcile({ ...deps(resting).d, now: at(60) });
       ok(readReading(resting.dir)?.madeAt === at(45)().toISOString(), "and then left as it is");
 
+      // What is at a finished run's report.json and is no kept report (a file cut short, or edited) is replaced.
+      const cut = world(settled("passed"), false);
+      await reconcile(deps(cut).d);
+      writeFileSync(reportFile(cut.dir), readFileSync(reportFile(cut.dir), "utf8").slice(0, 40));
+      const cres = await reconcile({ ...deps(cut).d, now: at(15) });
+      ok(cres.reports.length === 0 && readReading(cut.dir)?.report.fate === "gate passed, not published" && readReading(cut.dir)?.madeAt === at(15)().toISOString(), "a finished run whose kept report was cut short: replaced at the next tick, with nothing said (review pass 3)");
+
       // "Once" is once it is written: a finished run whose report can't be written is tried, and said, at every tick.
       if (process.getuid?.() !== 0) {
         const locked = world(settled("passed"), false);
@@ -1857,7 +1912,7 @@ export async function selfCheck(): Promise<number> {
         const l1 = await reconcile(deps(locked).d);
         const l2 = await reconcile({ ...deps(locked).d, now: at(15) });
         chmodSync(locked.dir, 0o700);
-        ok([l1, l2].every((x) => x.reports.length === 1 && x.reports[0].kind === "finished" && x.reports[0].did.length === 1 && x.reports[0].did[0].startsWith("its report couldn't be kept beside its record (")) && !existsSync(reportFile(locked.dir)), "a finished run with no kept report, in a directory that can't be written: tried at each tick, and said each time");
+        ok([l1, l2].every((x) => x.reports.length === 1 && x.reports[0].kind === "finished" && x.reports[0].did.length === 1 && x.reports[0].did[0].startsWith("its report couldn't be kept beside its record (") && x.reports[0].did[0].includes("its directory") && !x.reports[0].did[0].includes(locked.dir)) && !existsSync(reportFile(locked.dir)), "a finished run with no kept report, in a directory that can't be written: tried at each tick, and said each time, the directory by no path");
       }
 
       // Once the record keeps GitHub's word, a run still handled is read no more.

@@ -733,7 +733,7 @@ export async function selfCheck(): Promise<number> {
       const notesOf = async (at: { state: string; runner: string }, over: Partial<Io> = {}): Promise<string[]> => (JSON.parse((await drive(at, ["--json"], over)).out) as { notes: string[] }).notes;
       const down = dirs();
       for (let i = 1; i <= 3; i++) addRun(down.state, `2026-12-14T1${i}-00-00-000Z`, (r) => { r.pr = 20 + i; r.head = HEAD; });
-      ok((await notesOf(down, { fetch: stubGitHub(() => json({ message: "Server Error" }, 502)).fetch })).join("|") === "GitHub was read no further once 3 runs with a PR, one after another, had a read of it fail (the last, 2026-12-14T13-00-00-000Z): the runs after it have the record's last word.", "the note that GitHub was read no further, whole");
+      ok((await notesOf(down, { fetch: stubGitHub(() => json({ message: "Server Error" }, 502)).fetch })).join("|") === "GitHub was read no further once 3 runs with a PR, one after another, had a read of it fail (the last, 2026-12-14T13-00-00-000Z): the runs after it have the record's last word, or what it kept of GitHub's.", "the note that GitHub was read no further, whole");
       const noApp = dirs({ githubAppId: null, githubAppInstallationId: null, githubAppSlug: null });
       addRun(noApp.state, "2026-12-14T15-00-00-000Z", () => {});
       ok((await notesOf(noApp)).join("|") === "The config names no GitHub App, so no PR is the runner's to read: a PR's state and CI are the record's last word.", "the note that the config names no App, whole");

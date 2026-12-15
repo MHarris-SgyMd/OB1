@@ -540,12 +540,14 @@ export function readingOf(a: { state: string; runnerDir: string; dir: string; at
  * GitHub is read only when `gh` is given, once (`githubFacts`: the PR, its commits, CI's first go). What that read
  * answered of a PR it says is merged or closed is kept in the record first (`keptFrom`), so a later reading, made
  * with GitHub unread, says the same of what was answered. `keptRecord` says how much was kept: `whole`, `part` (no
- * answer for CI: to be asked again), or null (nothing: the PR open, or no answer for it or its commits).
+ * answer for CI: to be asked again), or null (nothing: the PR open, or no answer for it or its commits). `asked` is
+ * whether GitHub was asked anything: not for a run with no PR, or one whose PR number or branch is none the runner
+ * makes.
  *
  * Throws when the record can't be read or a file can't be written; a caller says so and goes on, since no report is
  * worth a run's end or a tick.
  */
-export async function keepReading(a: { state: string; runnerDir: string; dir: string; at: Reading["at"]; gh: ReportGitHub | null; now: Date }): Promise<{ wrote: boolean; keptRecord: "whole" | "part" | null; reading: Reading }> {
+export async function keepReading(a: { state: string; runnerDir: string; dir: string; at: Reading["at"]; gh: ReportGitHub | null; now: Date }): Promise<{ wrote: boolean; keptRecord: "whole" | "part" | null; asked: boolean; reading: Reading }> {
   let facts: GitHubFacts | null = null;
   let keptRecord: "whole" | "part" | null = null;
   if (a.gh) {
@@ -568,7 +570,7 @@ export async function keepReading(a: { state: string; runnerDir: string; dir: st
   }
   const wrote = before === null || !same || (reading.github && !before.github);
   if (wrote) writeJsonWhole(a.dir, reportFile(a.dir), reading);
-  return { wrote, keptRecord, reading };
+  return { wrote, keptRecord, asked: facts !== null && facts.unasked !== true, reading };
 }
 
 // ── The summary over the runs ───────────────────────────────────────────────────────────────────────────────────────
@@ -916,7 +918,7 @@ export async function main(io: Io): Promise<number> {
   // A directory's name is whatever is on disk: shown printable, as a record's words are, and as its row has it.
   const names = (list: string[]): string => list.map((n) => word(n)).sort().join(", ");
   if (undated.length > 0) notes.push(`${undated.length} record(s) have no start time that reads as one, so --since leaves them out: ${names(undated)}`);
-  if (stoppedAfter !== null) notes.push(`GitHub was read no further once ${GITHUB_FAILS} runs with a PR, one after another, had a read of it fail (the last, ${word(stoppedAfter)}): the runs after it have the record's last word.`);
+  if (stoppedAfter !== null) notes.push(`GitHub was read no further once ${GITHUB_FAILS} runs with a PR, one after another, had a read of it fail (the last, ${word(stoppedAfter)}): the runs after it have the record's last word, or what it kept of GitHub's.`);
   if (unreadable.length > 0) notes.push(`${unreadable.length} record(s) couldn't be read, and are in no number below: ${names(unreadable)}`);
   const summary = summaryOf(reports);
   io.out(mask(opts["--json"] ? safeJson({ madeAt: now.toISOString(), since: since ?? null, notes, notRead: NOT_READ, reports, summary, keptReports: { note: USAGE_NOTE, readings } }) : render(reports, summary, notes)));

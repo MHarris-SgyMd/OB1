@@ -46,7 +46,7 @@ export type Usage = {
 };
 
 /** Said in every kept report beside its counts, so the file reads by itself. */
-export const USAGE_NOTE = "Each entry is one result event of a session's kept output, as Claude Code wrote it, by role and in order: an entry with nth 2 is the worker's resume or the review's second read. Nothing is added up. A second entry's cost is the session's total since its first run, which the run's own cost (reports[].costUsd) already allows for. Claude Code's documentation says the per-model counts are totals in the same way; for the token counts that is not measured on this runner's pinned version. A session that ended with no result event has no entry.";
+export const USAGE_NOTE = "Each entry is one result event of a session's kept output, as Claude Code wrote it, by role and in order: an entry with nth 2 is the worker's resume or the review's second read. Nothing is added up. A second entry's cost is the session's total since its first run, which the run's own cost (costUsd in its report) already allows for. Claude Code's documentation says the per-model counts are totals in the same way; for the token counts that is not measured on this runner's pinned version. A session that ended with no result event has no entry.";
 
 /**
  * The file a review's findings are kept in as the review wrote them, by its name from the run's directory: the review
