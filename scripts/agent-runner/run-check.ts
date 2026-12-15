@@ -34,6 +34,8 @@ import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { HOST_PATH_CHECK } from "./gate.ts";
+import { rebaseOnto, workflowsEntry } from "./rebase.ts";
+import { REBASE_MESSAGE } from "./run.ts";
 
 /** A Bash call a stub session made: its command, and its result (an error, or none when `noResult`). */
 type BashCall = { command: string; isError?: boolean; noResult?: boolean };
@@ -181,6 +183,8 @@ export async function selfCheck(): Promise<number> {
       install?: InstallRun;
       /** The container suites' seam (SMD-4998); by default one that records each request and says every suite passed. */
       suites?: RunDeps["suites"];
+      /** `main` as GitHub has it (SMD-5306), made over the scenario's bare repository and base; none by default, as a run not asked to publish. */
+      mainNow?: (bare: string, base: string) => NonNullable<RunDeps["mainNow"]>;
     };
 
     /**
@@ -266,6 +270,7 @@ export async function selfCheck(): Promise<number> {
         scanSecrets: opts.scanSecrets ?? (() => []),
         hostPaths: opts.hostPaths ?? [],
         hostUser: opts.hostUser ?? null,
+        ...(opts.mainNow ? { mainNow: opts.mainNow(bare, base) } : {}),
         now: () => new Date(Date.now() + skewMs),
       };
       const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps });
@@ -463,6 +468,20 @@ export async function selfCheck(): Promise<number> {
       ok(result.publishable?.workerReport === `${WORKED} Addressed the review.` && result.publishable?.openFindings.length === 0 && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x.", "Finding two: add a test."]), "with the resumed run's report, none open, and both findings handed on as the second read found them addressed");
       ok(note(record, "2 of 2 finding(s) addressed, 0 new"), "the note counts what the second read found");
       ok(JSON.stringify(record.review) === JSON.stringify({ read: "findings", findings: 2, addressed: 2, added: 0, open: 0, resume: "taken" }), "and the record keeps the same as counts (SMD-4091)");
+      // Which report the gate reads once a resume is taken: the resume's brief tells the worker it is the resumed one
+      // (SMD-4091 PR 3 review pass 3: a gate given the first report passed every row).
+      const gated = (first: string, resumed: string) => runScenario({
+        worker: { first: { act: commitAndBundle("v1\n"), report: first, cost: 2 }, resume: { act: commitAndBundle("v2 fixed\n", "[core] address review (SMD-9)"), report: resumed, cost: 3.5 } },
+        review: { report: "Finding one: rename x.\nFinding two: add a test.", cost: 0.5, elapsedMs: 15_000, second: { report: "@@ F1: addressed\n@@ F2: addressed", cost: 0.8 } },
+      });
+      const mute = await gated(WORKED, "Resumed: addressed it.");
+      ok(mute.result.gatePassed === false && mute.record.gate?.failed.some((f) => f.includes("the report addresses each Verify item")) === true, "a taken resume's report is the one gated: one that answers no Verify item fails the gate, though the first report answered each");
+      const late = await gated("Did it.", WORKED);
+      ok(late.result.gatePassed === true, `and one that answers each passes it, though the first report answered none${late.result.gatePassed ? "" : `: ${late.record.gate?.failed.join(", ")}`}`);
+      const silent = await gated(WORKED, "");
+      ok(silent.result.gatePassed === true && silent.result.publishable?.workerReport === WORKED, "a resumed worker that wrote no report leaves the first one gated and handed on");
+      const blank = await gated(WORKED, "  \n");
+      ok(blank.result.gatePassed === false && blank.record.gate?.failed.some((f) => f.includes("the worker left a report")) === true, "one whose report is white space alone has it read, and fails the gate as an empty report");
     });
 
     await section("a cost the record can't vouch for is recorded as not reported (SMD-4087 cut 3c-1 review pass 4)", async () => {
@@ -1613,6 +1632,160 @@ export async function selfCheck(): Promise<number> {
 
       const gateFail = await runScenario({ commitlint: () => ({ ok: false, problems: ["bad"] }), worker: { first: { act: touch("jev/x.ts", "export {};\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(gateFail.result.gatePassed === false && gateFail.suitesCalls.length === 0 && gateFail.record.suites === undefined, "a run the gate fails runs no suite");
+    });
+
+    /**
+     * `main` as GitHub would have it after the run's base (SMD-5306): a commit over `base` with `files` written, made in
+     * the bare repository and left there with no ref, as github.ts's fetch leaves it. Its sha.
+     */
+    const githubMain = (bare: string, base: string, files: Record<string, string>): string => {
+      const work = mkdtempSync(join(fixture, "gh-main-"));
+      git(["clone", "-q", bare, work]);
+      git(["-C", work, "switch", "-q", "--detach", base]);
+      for (const [name, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(work, name)), { recursive: true });
+        writeFileSync(join(work, name), content);
+      }
+      git(["-C", work, "add", "-A"]);
+      if (git(["-C", work, "commit", "-q", "-m", "main moved"]).code !== 0) throw new Error("main's commit failed");
+      const sha = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
+      if (git(["-C", work, "push", "-q", "origin", `${sha}:refs/heads/gh-main-scratch`]).code !== 0) throw new Error("main's push failed");
+      git(["-C", bare, "update-ref", "-d", "refs/heads/gh-main-scratch"]);
+      rmSync(work, { recursive: true, force: true });
+      return sha;
+    };
+    /** What a `mainWith` read did: how many times it was asked, and the `main` it gave last. */
+    type MainReads = { n: number; sha?: string };
+    const reads = (): MainReads => ({ n: 0 });
+    /** A `mainNow` answering `main` with `files` changed over the base, counting its calls in `calls`. */
+    const mainWith = (files: Record<string, string>, calls: MainReads = reads()) => (bare: string, base: string) => async () => {
+      calls.n++;
+      calls.sha = githubMain(bare, base, files);
+      return { ok: true as const, sha: calls.sha };
+    };
+    const WF_CHANGED = { [WORKFLOW]: "jobs:\n  checks:\n    steps:\n      - name: Install the package's pinned packages\n        working-directory: pkg\n        run: bun install --frozen-lockfile\n      - run: echo main changed this\n" };
+    const parentOf = (bare: string, c: string): string => git(["-C", bare, "rev-parse", `${c}^`]).stdout.trim();
+    const objectOf = (bare: string, c: string): string => git(["-C", bare, "cat-file", "commit", c]).stdout;
+    const messageOf = (object: string): string => object.slice(object.indexOf("\n\n") + 2);
+    const refAt = (bare: string, branch: string): string => git(["-C", bare, "rev-parse", refOf(branch)]).stdout.trim();
+
+    await section("rebase.ts: the workflows entry, and commits put on another base with their messages byte for byte, the bot as author and committer, a conflict named (SMD-5306)", () => {
+      const repo = freshRepo();
+      const entry = (c: string) => workflowsEntry(git, repo.bare, c);
+      const at = entry(repo.base);
+      ok("entry" in at && typeof at.entry === "string" && /^tree:040000:[0-9a-f]{40}$/.test(at.entry), `the base's .github/workflows is a tree entry (${JSON.stringify(at)})`);
+      const bare = freshRepo({}, { noInstall: true });
+      const none = workflowsEntry(git, bare.bare, bare.base);
+      ok("entry" in none && none.entry === null, "a commit with no .github/workflows has no entry");
+      const bad = workflowsEntry(git, repo.bare, "f".repeat(40));
+      ok("problem" in bad, "a commit the repository doesn't hold is a problem, not an absence");
+
+      // The branch: two commits by the bot over the base, the first's message with trailing spaces and no final line end.
+      const work = mkdtempSync(join(fixture, "rb-"));
+      git(["clone", "-q", repo.bare, work]);
+      git(["-C", work, "switch", "-q", "-c", "agent/smd-9-x"]);
+      writeFileSync(join(work, "f.txt"), "one\n");
+      git(["-C", work, "add", "-A"]);
+      const tree1 = git(["-C", work, "write-tree"]).stdout.trim();
+      const odd = "[core] odd message  (SMD-9)\n\nbody line with a trailing space \nlast line, no line end";
+      const c1 = git(["-C", work, "hash-object", "-t", "commit", "-w", "--stdin"], { stdin: `tree ${tree1}\nparent ${repo.base}\nauthor Agent Bot <bot@runner> 1 +0000\ncommitter Agent Bot <bot@runner> 1 +0000\n\n${odd}` }).stdout.trim();
+      git(["-C", work, "reset", "-q", "--soft", c1]);
+      writeFileSync(join(work, "g.txt"), "two\n");
+      git(["-C", work, "add", "-A"]);
+      git(["-C", work, "-c", "user.name=Agent Bot", "-c", "user.email=bot@runner", "commit", "-q", "-m", "[core] second (SMD-9)"]);
+      const head = git(["-C", work, "rev-parse", "HEAD"]).stdout.trim();
+      git(["-C", work, "push", "-q", "origin", "agent/smd-9-x"]);
+      const onto = githubMain(repo.bare, repo.base, WF_CHANGED);
+      const scratch = join(fixture, "rb-message.txt");
+      const rb = rebaseOnto(git, repo.bare, { base: repo.base, head, onto, bot: { name: "Agent Bot", email: "bot@runner" }, scratch });
+      ok(rb.ok && rb.commits === 2, `both commits are put on the new base (${JSON.stringify(rb)})`);
+      if (rb.ok) {
+        const first = parentOf(repo.bare, rb.head);
+        ok(parentOf(repo.bare, first) === onto, "oldest first, the first on the new base");
+        ok(messageOf(objectOf(repo.bare, first)) === odd && messageOf(objectOf(repo.bare, rb.head)) === messageOf(objectOf(repo.bare, head)), "each message is the original's, byte for byte: trailing spaces and a missing line end kept");
+        const header = objectOf(repo.bare, rb.head).split("\n\n")[0]!;
+        ok(/^author Agent Bot <bot@runner> /m.test(header) && /^committer Agent Bot <bot@runner> /m.test(header) && !/^(gpgsig|encoding)/m.test(header), "author and committer the bot, unsigned, with no encoding header");
+        const e = (c: string) => { const x = workflowsEntry(git, repo.bare, c); return "entry" in x ? x.entry : "problem"; };
+        ok(e(rb.head) === e(onto) && e(head) !== e(onto), "the new head holds main's workflows, where the branch held the base's");
+        const files = git(["-C", repo.bare, "diff", "--name-only", onto, rb.head]).stdout.trim().split("\n").sort().join();
+        ok(files === "f.txt,g.txt", `over main it changes the branch's files alone (${files})`);
+        ok(refAt(repo.bare, "agent/smd-9-x") === head, "no ref moves: the branch is where it was");
+      }
+      ok(!existsSync(scratch), "the message's file is removed");
+      const clash = githubMain(repo.bare, repo.base, { "g.txt": "main's own\n" });
+      const conflict = rebaseOnto(git, repo.bare, { base: repo.base, head, onto: clash, bot: { name: "Agent Bot", email: "bot@runner" }, scratch });
+      ok(!conflict.ok && conflict.conflict === head && conflict.problem.includes(head.slice(0, 12)), `a commit that conflicts is named: the second, whose g.txt main wrote too (${JSON.stringify(conflict)})`);
+      ok(!existsSync(scratch), "and the message's file is removed then too");
+      rmSync(work, { recursive: true, force: true });
+
+      // Each commit is merged over its own parent (`--merge-base`): over the run's base, which git would pick itself, a
+      // later commit that undoes an earlier one's line would get it back with no conflict said (review pass 1).
+      const undo = freshRepo({ "x.txt": "1\n2\n3\n4\n5\n6\n7\n" });
+      const w2 = mkdtempSync(join(fixture, "rb-undo-"));
+      git(["clone", "-q", undo.bare, w2]);
+      git(["-C", w2, "switch", "-q", "-c", "agent/smd-9-undo"]);
+      const commitAs = (msg: string) => { git(["-C", w2, "add", "-A"]); git(["-C", w2, "-c", "user.name=Agent Bot", "-c", "user.email=bot@runner", "commit", "-q", "-m", msg]); };
+      writeFileSync(join(w2, "x.txt"), "1\nADDED\n2\n3\n4\n5\n6\n7\n");
+      commitAs("[core] add a line (SMD-9)");
+      writeFileSync(join(w2, "x.txt"), "1\n2\n3\n4\n5\n6\n7\n");
+      writeFileSync(join(w2, "y.txt"), "y\n");
+      commitAs("[core] take it out again (SMD-9)");
+      const undoHead = git(["-C", w2, "rev-parse", "HEAD"]).stdout.trim();
+      git(["-C", w2, "push", "-q", "origin", "agent/smd-9-undo"]);
+      const undoOnto = githubMain(undo.bare, undo.base, WF_CHANGED);
+      const u = rebaseOnto(git, undo.bare, { base: undo.base, head: undoHead, onto: undoOnto, bot: { name: "Agent Bot", email: "bot@runner" }, scratch });
+      const blob = (c: string, p: string) => git(["-C", undo.bare, "rev-parse", `${c}:${p}`]).stdout.trim();
+      ok(u.ok && blob(u.head, "x.txt") === blob(undoHead, "x.txt") && blob(u.head, "y.txt") === blob(undoHead, "y.txt"), "a later commit that undoes an earlier one's line: the line stays undone, each file as the branch has it");
+      rmSync(w2, { recursive: true, force: true });
+    });
+
+    await section("main as GitHub has it after the gate: where its workflows differ, the commits are put on it and gated again, before the suites (SMD-5306)", async () => {
+      const calls = reads();
+      const r = await runScenario({ mainNow: mainWith(WF_CHANGED, calls), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      const onto = calls.sha ?? "";
+      const p = r.result.publishable;
+      ok(calls.n === 1 && r.result.gatePassed === true && p !== null, "main is read once, and the run passes");
+      ok(p?.base === onto && p.head !== r.record.rebase?.from && parentOf(r.bare, p.head) === onto, "the commit handed on is a new one, on main, and its base is main");
+      ok(r.record.rebase?.outcome === "rebased" && r.record.rebase.onto === onto && r.record.rebase.head === p?.head && r.record.head === p?.head && r.record.base === r.base, "the record says so: rebased onto main, its head the new commit, its base still the run's");
+      ok(refAt(r.bare, r.branch) === p?.head, "the branch in the bare repository names the new commit");
+      ok(r.suitesCalls.length === 1 && r.suitesCalls[0]?.head === p?.head && r.suitesCalls[0]?.base === onto, "the suites run once, on the new commit over main");
+      ok((p?.diffStat ?? "").includes("f.txt") && !(p?.diffStat ?? "").includes("workflows"), "the diff's stat is the branch's change over main, not main's workflow change");
+      ok(note(r.record, "the gate passed on them") && r.record.gate?.pass === true, "the record notes the gate passed again");
+      const msg = messageOf(objectOf(r.bare, p?.head ?? ""));
+      ok(msg === messageOf(objectOf(r.bare, r.record.rebase?.from ?? "")), "the commit's message is the worker's");
+    });
+
+    await section("main as GitHub has it after the gate: no change where its workflows are the commit's, where it is the base, or where it can't be read (SMD-5306)", async () => {
+      const same = reads();
+      const s = await runScenario({ mainNow: mainWith({ "README.md": "main moved, its workflows not\n" }, same), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(same.n === 1 && s.record.rebase === undefined && s.result.publishable?.base === s.base && s.result.publishable.head === s.record.head && note(s.record, "with the gated commit's workflow files"), "main moved, its workflows the commit's: the gated commit is kept on the run's base, and a note says why");
+      const noId = await runScenario({ mainNow: () => async () => ({ ok: true, sha: "" }), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(noId.result.gatePassed === true && noId.record.rebase === undefined && note(noId.record, "read as no commit id"), "a read that gives no commit id is no move, and said");
+      const unmoved = await runScenario({ mainNow: (_bare, base) => async () => ({ ok: true, sha: base }), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(unmoved.record.rebase === undefined && unmoved.result.publishable?.base === unmoved.base && !unmoved.record.notes.some((n) => n.includes("main on GitHub")), "main still at the base: nothing to say");
+      const token = `wc_${"a".repeat(64)}`;
+      const down = await runScenario({ mainNow: () => async () => ({ ok: false, detail: `GitHub said 503 with ${token}` }), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(down.result.gatePassed === true && down.record.rebase === undefined && note(down.record, "couldn't be read") && !JSON.stringify(down.record).includes(token), "main unread: the gated commit kept, a note with the token masked");
+      const thrown = await runScenario({ mainNow: () => async () => { throw new Error("the socket closed"); }, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(thrown.result.gatePassed === true && note(thrown.record, "the socket closed"), "a read that throws is said, never thrown on");
+    });
+
+    await section("main as GitHub has it after the gate: a conflict, or a gate the new commit fails, keeps the gated commit and its branch, and says so (SMD-5306)", async () => {
+      const clash = reads();
+      const c = await runScenario({ mainNow: mainWith({ ...WF_CHANGED, "f.txt": "main wrote this too\n" }, clash), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      const kept = c.record.rebase?.from ?? "";
+      ok(c.result.gatePassed === true && c.record.rebase?.outcome === "conflict" && c.record.rebase.at === kept && c.record.rebase.onto === clash.sha, "a conflict: recorded, naming the commit");
+      ok(c.result.publishable?.head === kept && c.result.publishable.base === c.base && c.record.head === kept && refAt(c.bare, c.branch) === kept, "the gated commit is handed on, on the run's base, and the branch stays there");
+      ok(c.suitesCalls[0]?.head === kept && c.suitesCalls[0]?.base === c.base && note(c.record, "GitHub will refuse its push"), "the suites run on it, and a note says GitHub will refuse its push");
+      ok(!existsSync(join(c.dir, REBASE_MESSAGE)), "the message's file is gone");
+
+      // A commitlint that passes the first gate's one commit and fails the second's: the new commit fails the gate.
+      let seen = 0;
+      const second = reads();
+      const g = await runScenario({ mainNow: mainWith(WF_CHANGED, second), commitlint: () => (++seen === 1 ? { ok: true, problems: [] } : { ok: false, problems: ["subject-case"] }), worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      const from = g.record.rebase?.from ?? "";
+      ok(g.result.gatePassed === true && g.record.rebase?.outcome === "gate-failed" && (g.record.rebase.failed ?? []).length > 0 && typeof g.record.rebase.head === "string" && g.record.rebase.head !== from, `the new commit failed the gate: recorded, with its checks (${JSON.stringify(g.record.rebase?.failed)})`);
+      ok(g.result.publishable?.head === from && g.record.head === from && refAt(g.bare, g.branch) === from && g.record.gate?.pass === true, "the gated commit is handed on, the record's head and gate are its, and the branch is moved back to it");
     });
 
     await section("the container suites' list: each a suite CI runs in its directory, each starting a server of its own, each needing only directories CI installs (SMD-4998)", () => {

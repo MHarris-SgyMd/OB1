@@ -22,7 +22,8 @@ import { SQL } from "bun";
 import type { JobSink, JobRow, PublicJob, JobStatus, JobProgress } from "./jobs.ts";
 import { readDatabaseFacts, readHeartbeats, type DatabaseFacts, type ReadOptions, type ReadProgress } from "./brain-info.ts";
 import { RESOLVE_LOCK_TIMEOUT_MS } from "./agents.ts";
-import { PLUGIN_NAME_RE, pluginIdents, pluginLoginUrl, quoteIdent } from "../db/config.mjs";
+import { PLUGIN_NAME_RE, pluginIdents, pluginLoginUrl } from "../db/config.mjs";
+import { quoteIdent } from "../db/plan-config.mjs";
 import { HUNG_MARK, SUBJECT_POOL_PREFIX } from "../db/pass-keys.mjs";
 import type { Lineage } from "./lineage.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
@@ -1461,10 +1462,13 @@ export class SqlStore implements ThoughtStore {
     if (!page.length) return { neighbours: [], claims: [], waitingUnread: null, known: [] };
     const two = this.sql.array([...NEIGHBOUR_TWO_HOP], "TEXT");
     // A raw 053 link `a r b` read both ways, as fragments of the read's own query: how `b` stands to `a` (a row's own
-    // child_of makes its target the parent, duplicate_of the original), and how `a` stands to `b`.
+    // child_of makes its target the parent, parent_of a child, duplicate_of the original), and how `a` stands to `b`.
+    // A parent and child both synced hold the pair twice, child_of on one row and parent_of (169, SMD-5218) on the
+    // other: both read to the same two edges, which the UNION keeps once each, and pickClaimedNeighbours keeps one
+    // path per ticket pair besides (review pass 1: a UNION ALL mutant still listed such a child once).
     const read = (q: typeof this.sql, waiting: boolean) => {
-      const fromRow = q`CASE r WHEN 'child_of' THEN 'parent' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' WHEN 'duplicate_of' THEN 'original' ELSE 'relates_to' END`;
-      const toRow = q`CASE r WHEN 'child_of' THEN 'child' WHEN 'duplicate_of' THEN 'duplicate' ELSE r END`;
+      const fromRow = q`CASE r WHEN 'child_of' THEN 'parent' WHEN 'parent_of' THEN 'child' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' WHEN 'duplicate_of' THEN 'original' ELSE 'relates_to' END`;
+      const toRow = q`CASE r WHEN 'child_of' THEN 'child' WHEN 'parent_of' THEN 'parent' WHEN 'duplicate_of' THEN 'duplicate' ELSE r END`;
       return q`
       WITH claimed AS MATERIALIZED (
         SELECT DISTINCT issue AS key FROM work_claims WHERE released_at IS NULL AND issue ~ '^[A-Z][A-Z0-9]*-[0-9]+$'),
@@ -1476,7 +1480,7 @@ export class SqlStore implements ThoughtStore {
         SELECT t.metadata->>'issue' AS a, f.payload->>'target' AS b, f.payload->>'relation' AS r
           FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
          WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear' AND t.metadata ? 'issue'
-           AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
+           AND f.payload->>'relation' IN ('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
            AND (t.metadata->>'issue' = ANY (ARRAY(SELECT key FROM claimed)) OR f.payload->>'target' = ANY (ARRAY(SELECT key FROM claimed)))),
       -- Each link both ways: \`y\` stands to \`x\` as \`rel\` says.
       e1 AS (
@@ -1491,7 +1495,7 @@ export class SqlStore implements ThoughtStore {
         SELECT t.metadata->>'issue' AS a, f.payload->>'target' AS b, f.payload->>'relation' AS r
           FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
          WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear' AND t.metadata ? 'issue'
-           AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
+           AND f.payload->>'relation' IN ('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of')
            AND (t.metadata->>'issue' = ANY (ARRAY(SELECT m FROM cand)) OR f.payload->>'target' = ANY (ARRAY(SELECT m FROM cand)))),
       e2 AS MATERIALIZED (
         SELECT a AS x, b AS y, ${fromRow} AS rel FROM raw2
@@ -2340,24 +2344,25 @@ export class SqlStore implements ThoughtStore {
     // A ticket's linked threads (the maintainer's linked threads, 11-05): the linear links 053 keeps on the ticket's
     // own rows (thoughts_issue_key_idx), and those other tickets' rows hold naming it (thought_facets_link_target_idx),
     // each turned to how the other ticket stands to this one. This ticket's row saying `X child_of Y` makes Y its
-    // parent, `X blocks Y` makes Y blocked by it, `X blocked_by Y` makes Y block it; another's row saying
-    // `Y <relation> X` is Y's relation as it stands, child_of a child. A text reference and duplicate_of join no
+    // parent, `X parent_of Y` its child (169, SMD-5218), `X blocks Y` makes Y blocked by it, `X blocked_by Y` makes Y
+    // block it; another's row saying `Y <relation> X` is Y's relation as it stands, child_of a child, parent_of a
+    // parent. A pair both rows hold reads as one link (the UNION). A text reference and duplicate_of join no
     // thread. One row past the shown says more follow.
     const links = await this.sql`
       WITH own AS (
         SELECT id FROM thoughts WHERE metadata ? 'issue' AND md5(metadata->>'issue')::uuid = md5(${ticket}::text)::uuid AND metadata->>'issue' = ${ticket}::text),
       l AS (
-        SELECT CASE f.payload->>'relation' WHEN 'child_of' THEN 'parent' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' ELSE 'relates_to' END AS relation,
+        SELECT CASE f.payload->>'relation' WHEN 'child_of' THEN 'parent' WHEN 'parent_of' THEN 'child' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' ELSE 'relates_to' END AS relation,
                f.payload->>'target' AS other
           FROM thought_facets f JOIN own ON own.id = f.thought_id
          WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear'
-           AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to')
+           AND f.payload->>'relation' IN ('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to')
         UNION
-        SELECT CASE f.payload->>'relation' WHEN 'child_of' THEN 'child' ELSE f.payload->>'relation' END,
+        SELECT CASE f.payload->>'relation' WHEN 'child_of' THEN 'child' WHEN 'parent_of' THEN 'parent' ELSE f.payload->>'relation' END,
                t.metadata->>'issue'
           FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
          WHERE f.kind = 'link' AND f.valid_until IS NULL AND f.payload->>'system' = 'linear' AND f.payload->>'target' = ${ticket}::text
-           AND f.payload->>'relation' IN ('child_of', 'blocks', 'blocked_by', 'relates_to') AND t.metadata ? 'issue')
+           AND f.payload->>'relation' IN ('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to') AND t.metadata ? 'issue')
       SELECT relation, other,
              (SELECT count(*) FROM thought_facets s WHERE s.kind = 'subject' AND s.valid_until IS NULL AND s.payload->>'key' = 'ticket:' || l.other)::int AS total
         FROM l

@@ -811,7 +811,8 @@ import { isBuiltin } from "node:module";
 import { execFileSync } from "node:child_process";
 import { join, dirname, relative, resolve, sep, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { coreColumnCommentStatement, coreFunctionStatement, LOCAL_PROVIDER_SERVICES, ownedColumnCommentsIn, ownedFunctionsIn, sqlMasked } from "../db/config.mjs";
+import { LOCAL_PROVIDER_SERVICES } from "../db/config.mjs";
+import { coreColumnCommentStatement, coreFunctionStatement, ownedColumnCommentsIn, ownedFunctionsIn, sqlMasked } from "../db/plan-config.mjs";
 import { DESTRUCTIVE_SQL_RULES, destructiveSqlIn, stripSqlComments, supabaseIsmsIn } from "../db/sql-rules.mjs";
 import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_FILED, FRAGMENT as FRAGMENT_NAME, FRAGMENT_NAME_RULE, NUMBERED as NUMBERED_NAME, classifyChanges, fragmentOrder, indexSpan, pad3, readChangeEntries, renderIndex, ticketsOf } from "./changes-index.ts";
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
@@ -1588,7 +1589,7 @@ function checkOneClaudeSpawn() {
 // FUNCTION` at the start of a line, with the file that last defines it —
 // never typed, so it cannot lag the next migration. It is read off one
 // left-to-right pass that blanks comments, literals and dollar-quoted bodies
-// in the order they open (db/config.mjs's sqlMasked): a CREATE inside a DO
+// in the order they open (db/plan-config.mjs's sqlMasked): a CREATE inside a DO
 // block is no definition, and a `$tag$` in a comment hides nothing after it.
 // Read bodies first, 108's "105's DO $touch$ block" in a comment hid its
 // CREATE of ob1_rebuild_source_gate_for_types (SMD-3330). A hit is any
@@ -1600,7 +1601,7 @@ function checkOneClaudeSpawn() {
 // in every non-binary, non-ignored file under the seven category directories
 // WHOLE (a category's README and its `_template` included, which
 // contributionDirs() skips) AND docs/, where two of the three original files
-// lived. The rule itself is db/config.mjs's coreFunctionStatement, which
+// lived. The rule itself is db/plan-config.mjs's coreFunctionStatement, which
 // test-schema [31] applies too. By NAME, not signature: a matching signature is the
 // silent replacement, and a new overload beside an owned function is the
 // ambiguity 004's header names and the arity split SMD-1245 describes.
@@ -1710,7 +1711,7 @@ function checkCoreFunctions() {
   const readFns = [...ownedFunctionsIn([["x.sql", OWNED_READ_PROBE]]).keys()].sort().join();
   const readCols = [...ownedColumnCommentsIn([["x.sql", OWNED_READ_PROBE]]).keys()].sort().join();
   if (readFns !== "a1,c1" || readCols !== "e1")
-    fail(SELF, `check 7's owned sets misread their probe migration: functions ${readFns || "none"}, not a1,c1; column comments ${readCols || "none"}, not e1 — a \`$tag$\` in a comment or a literal opens no body, and a CREATE or COMMENT inside a DO body or a comment is not the file's; read one left-to-right pass (db/config.mjs's sqlMasked), not bodies first (SMD-3330)`);
+    fail(SELF, `check 7's owned sets misread their probe migration: functions ${readFns || "none"}, not a1,c1; column comments ${readCols || "none"}, not e1 — a \`$tag$\` in a comment or a literal opens no body, and a CREATE or COMMENT inside a DO body or a comment is not the file's; read one left-to-right pass (db/plan-config.mjs's sqlMasked), not bodies first (SMD-3330)`);
   for (const [fn, probe] of CORE_FUNCTION_PROBES) {
     if (!OWNED_FUNCTIONS.has(fn)) fail(SELF, `core-function probe names '${fn}', which no migration defines — the probe or the owned set is stale`);
     else if (!coreStatementsIn(probe).has(fn)) fail(SELF, `core-function rule no longer catches its probe for '${fn}': ${probe}`);
@@ -8106,7 +8107,7 @@ checkHealthcheckStarts();
  */
 const STAR_READ_DIRS = ["server-portable", "mcp-server", "dashboard", "plugins", "db", "deploy"];
 type SchemaNames = { functions: ReadonlySet<string>; relations: ReadonlySet<string> };
-// The masking pass is db/config.mjs's sqlMasked, which check 7's owned sets read too (SMD-3330).
+// The masking pass is db/plan-config.mjs's sqlMasked, which check 7's owned sets read too (SMD-3330).
 /** Every function, table and view the core's and the plugins' migrations create, by bare name, lowercased — read off the masked text, so a body's CREATE (a DO block's) or a `$tag$` in a comment changes nothing. */
 function schemaNamesIn(files: [string, string][]): SchemaNames {
   const functions = new Set<string>(), relations = new Set<string>();
@@ -12270,7 +12271,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "db/ingest-records.ts": reads("join(REPO_ROOT, \"changes\") under --source fork or all, the default, so every gated job running it is charged, its --self-check too"),
     "releases.json": names("a release's \"changes\" key, the change numbers it carries"),
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names a change record; it opens no file"),
-    "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does"),
+    "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does; repo-consistency runs only its --self-check, on fixtures, which opens no file (SMD-5296)"),
     "scripts/changes-index.ts": reads("readChanges and readChangeEntries, which release-artifacts and assemble-release call"),
     "scripts/check-landing.ts": names("record names in its own cases and messages; it reads git's list of changed paths, not the records"),
     "scripts/fragments.ts": names("a record's path pattern and a message; it parses the text its callers read and opens no file"),
