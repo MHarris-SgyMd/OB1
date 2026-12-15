@@ -556,7 +556,7 @@ export function ownWords(quote: string, content: string): string | null {
     }
     // An image's run takes its `!` with its bracket: rule 1 takes the fewest characters, and `[` alone reads.
     const opened = folded.spans.find((l) => l.open < a && a < l.textStart);
-    if (opened && reads(opened.open, b)) a = opened.open;
+    if (opened && b - opened.open <= OWN_MAX && reads(opened.open, b)) a = opened.open;
     // A run the store would refuse is no run (OWN_MAX); the widenings below are taken only while it stays within it.
     if (b - a > OWN_MAX) continue;
     // Emphasis marks at either edge, where the fold dropped them and no backslash escapes them, OWN_EMPHASIS deep from

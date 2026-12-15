@@ -2430,6 +2430,11 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
       && ownWords("(foo bar)", "x ****(foo bar)**** y") === "***(foo bar)***" && ownWords("see the form", `x **see [the form](${UL})** y`) === `**see [the form](${UL})**`
       && ownWords("the gate is shut", "see \\*the gate is shut\\* now") === "the gate is shut",
     "…an image taken with its `!`, emphasis marks three deep from the run's edges, the marks that close around a link taken after its tail, and an escaped mark left out");
+  // …and the image's `!` taken only while the run stays within the 2,000, as every widening is (the tidy read of
+  // SMD-4529: a run of 2,000 from the bracket got none, the `!` taking it to 2,001 before the length was asked).
+  const imageAt = (k: number) => `alpha ![beta](u) ${"w".repeat(k)} end`;
+  assert(ownWords(`beta ${"w".repeat(1989)}`, imageAt(1989)) === `![beta](u) ${"w".repeat(1989)}` && ownWords(`beta ${"w".repeat(1990)}`, imageAt(1990)) === `[beta](u) ${"w".repeat(1990)}`,
+    "…and an image's `!` taken only within the 2,000: a run of 2,000 with it is taken whole, and one of 2,000 without it is taken without it");
   // Rule 2, the maintainer's (2026-12-15): a quote that starts inside a link's text and runs past the link is the text
   // as it stands, the link's tail inside it, a run that reads as the quote once that tail is taken off. Tried only
   // where rule 1 gives none: a start that only markup or a mark forQuote takes off stands before is rule 1's, the
