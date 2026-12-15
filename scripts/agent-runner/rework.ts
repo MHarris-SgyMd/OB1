@@ -55,9 +55,10 @@ function lastAddOf(t: Ticket, labelId: string): number | null {
  * The runner's own published run of a ticket, as its record says (record.ts RunRecord): the run, its PR and branch, its
  * claim, whether the claim's token is still kept beside the runner's secrets, the rounds it has had (SMD-5327 writes
  * them; none before), when the runner last pushed the branch (null when no round has: the PR's opening stands in), and
- * whether step 0 found CI failing on the head the runner pushed (`ci.failed`), which relabels the ticket for a person.
+ * whether step 0 found CI failing on the head the runner pushed (`ci.failed`), which relabels the ticket for a person,
+ * and whether a relabel for a person is still owed in the record (an owed `label` step, step 0 retrying it).
  */
-export type PublishedRun = { run: string; pr: number; branch: string; claimId: string; tokenKept: boolean; rounds: number; lastPushAt: string | null; ciFailed: boolean };
+export type PublishedRun = { run: string; pr: number; branch: string; claimId: string; tokenKept: boolean; rounds: number; lastPushAt: string | null; ciFailed: boolean; relabelOwed: boolean };
 
 /** One piece of feedback on a PR: a PR comment, a review's body, or a review's comment on a line. */
 export type FeedbackItem = {
@@ -80,10 +81,10 @@ export type FeedbackItem = {
 };
 
 /**
- * A PR as the rework read sees it: its number, author, head branch, whether it is open, when it was opened, and its
+ * A PR as the rework read sees it: its number, author, head branch and the commit it is at, whether it is open, when it was opened, and its
  * feedback. `complete` is false when GitHub had more of any kind than the read takes; the rule then holds the ticket.
  */
-export type PrFeedback = { number: number; author: string; head: string; open: boolean; createdAt: string; items: FeedbackItem[]; complete: boolean };
+export type PrFeedback = { number: number; author: string; head: string; headSha: string; open: boolean; createdAt: string; items: FeedbackItem[]; complete: boolean };
 
 /** How much feedback a round may be handed: the items, each item's length, and their length together. */
 export const FEEDBACK_BOUNDS = Object.freeze({ items: 50, itemChars: 10_000, totalChars: 60_000 });
@@ -167,7 +168,11 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   const bot = (a: string): boolean => rules.botLogins.some((b) => same(a, b));
   // The latest submitted review of each reviewer but the App, as step 0 reads them (github.ts changesRequested).
   const latest = new Map<string, FeedbackItem>();
-  for (const r of pr.items.filter((i) => i.kind === "review" && i.at !== null && !bot(i.author) && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(i.reviewState ?? ""))) {
+  const decided = pr.items.filter((i) => i.kind === "review" && i.at !== null && !bot(i.author) && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(i.reviewState ?? ""));
+  // A time that can't be read can't be ordered: every comparison with it is false, so the wrong review would stand as
+  // a reviewer's latest. It holds the ticket, as any time the rule can't place does (review pass 2).
+  if (decided.some((r) => !Number.isFinite(time(r.at as string)))) return { items: [], reasons: [...reasons, "a review holds a time the read can't place, so whether one still requests changes can't be told"] };
+  for (const r of decided) {
     const key = r.author.toLowerCase();
     const prev = latest.get(key);
     if (!prev || time(r.at as string) >= time(prev.at as string)) latest.set(key, r);
@@ -211,6 +216,9 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   if (first.length || run === null || labels.lastAdd === null) return { ...none, reasons: first };
   const reasons: string[] = [];
   if (!run.tokenKept) reasons.push(`its published run (${run.run}) no longer keeps its claim's token`);
+  // Step 0 relabels for a person on a CI failure; while that write is owed the ticket still reads agent-ready, and the
+  // relabel could land under a round (review pass 2).
+  if (run.relabelOwed) reasons.push(`its published run (${run.run}) still owes a relabel for a person, which step 0 retries: no round until it lands`);
   if (run.rounds >= rules.rounds) reasons.push(rules.rounds === 0 ? "rework is off (limits.reworkRounds is 0)" : `its PR has had ${run.rounds} round(s), the most limits.reworkRounds allows`);
   if (rules.maintainerLogin === null) reasons.push("the config names no maintainerGithubLogin, so no feedback can be told the maintainer's");
   // Held already: no read of GitHub (PR 2's is a GraphQL call on the read token's rate limit; review pass 1).
@@ -221,16 +229,27 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   if (!pr.open) reasons.push(`its PR ${run.pr} is not open`);
   if (!rules.botLogins.some((b) => same(b, pr.author))) reasons.push(`its PR ${run.pr} was opened by ${pr.author}, not the runner's App`);
   if (pr.head !== run.branch) reasons.push(`its PR ${run.pr} is from ${pr.head}, not the run's branch ${run.branch}`);
+  // The run's own branch and a worktree on it count as the run's only while they are at the PR's head: a copy at
+  // another commit may hold a person's unpushed work (review pass 2).
+  const ownAt = (name: string | null, sha: string | null): boolean => name === run.branch && sha === pr.headSha;
   const own: Facts = {
     ...facts,
-    branches: facts.branches.filter((b) => b.name !== run.branch),
-    worktrees: facts.worktrees,
+    branches: facts.branches.filter((b) => !ownAt(b.name, b.sha)),
+    worktrees: facts.worktrees.filter((w) => !ownAt(w.branch, w.sha)),
     openPrs: facts.openPrs.filter((p) => p.number !== run.pr),
     claims: (id) => {
       const read = facts.claims(id);
       return "unreadable" in read ? read : { ...read, claims: read.claims.filter((c) => c.id !== run.claimId) };
     },
   };
+  // The run's own claim is left out of the work checks, so its state is read here: a round renews it, and one that
+  // lapsed, ended or is gone from the brain would fail there (review pass 2).
+  const claims = facts.claims(t.identifier);
+  if (!("unreadable" in claims)) {
+    const mineClaim = claims.claims.find((c) => c.id === run.claimId);
+    if (!mineClaim) reasons.push(`its published run's claim (${run.claimId}) is not among the ticket's claims`);
+    else if (mineClaim.state !== "live") reasons.push(`its published run's claim (${run.claimId}) is ${mineClaim.state}, not live`);
+  }
   reasons.push(...workReasons(t.identifier, own));
   const since = time(run.lastPushAt ?? pr.createdAt);
   if (!Number.isFinite(since)) reasons.push("when the runner last pushed its branch can't be read");

@@ -147,10 +147,11 @@ const CONFIG_KEYS: Record<Exclude<keyof Config, "limits">, { required: true } | 
   maintainerGithubLogin: { default: null },
 };
 /**
- * A GitHub login: letters, digits and single hyphens between them, at most 39 characters. A placeholder left in the
- * config (`<the maintainer's GitHub login>`) is refused, not read as a login no comment can match.
+ * A GitHub login, as github.ts `LOGIN` reads one (less its `[bot]`): a letter or digit, then letters, digits and
+ * hyphens, at most 39 in all. Older accounts hold a trailing or doubled hyphen, so those pass (review pass 2). A
+ * placeholder left in the config (`<the maintainer's GitHub login>`) is refused, not read as a login no comment can match.
  */
-export const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+export const GITHUB_LOGIN = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 /** A Linear user id: a UUID. A placeholder left in the config is refused, not read as a user no add can match. */
 const LINEAR_USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -602,7 +603,8 @@ async function selfCheck(): Promise<number> {
     await ok(() => !("error" in noLogin) && noLogin.maintainerGithubLogin === null, "maintainerGithubLogin is optional: a config without it loads, with none (SMD-5325)");
     const login = conf({ maintainerGithubLogin: "MHarris-SgyMd" });
     await ok(() => !("error" in login) && login.maintainerGithubLogin === "MHarris-SgyMd", "a GitHub login is taken as given");
-    await ok(() => ["<the maintainer's GitHub login>", "a b", "-x", "x-", "a--b", "x".repeat(40), "@me", ""].every((v) => "error" in conf({ maintainerGithubLogin: v })) && "error" in conf({ maintainerGithubLogin: 7 }), "a placeholder, or anything GitHub wouldn't take as a login, is refused");
+    await ok(() => ["<the maintainer's GitHub login>", "a b", "-x", "x".repeat(40), "@me", "x[bot]", ""].every((v) => "error" in conf({ maintainerGithubLogin: v })) && "error" in conf({ maintainerGithubLogin: 7 }), "a placeholder, or anything GitHub wouldn't take as a login, is refused");
+    await ok(() => ["x-", "a--b", "x".repeat(39)].every((v) => !("error" in conf({ maintainerGithubLogin: v }))), "an older account's trailing or doubled hyphen is a login, as github.ts reads one (review pass 2)");
     const app = { githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242" };
     const withApp = conf(app);
     await ok(() => !("error" in withApp) && withApp.githubAppId === "123456" && withApp.githubAppInstallationId === "7890" && withApp.githubAppSlug === "ob1-agent-runner" && withApp.githubAppBotUserId === "4242", "the App's id, installation, slug and bot user id are read");

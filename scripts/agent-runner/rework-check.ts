@@ -36,13 +36,13 @@ const ticket = (id: string, more: Partial<Ticket> = {}): Ticket => ({
 });
 
 /** Its published run: PR 100 from agent/smd-1-x, its claim's token kept, no rounds yet. */
-const run = (more: Partial<PublishedRun> = {}): PublishedRun => ({ run: "r1", pr: 100, branch: "agent/smd-1-x", claimId: "c-run", tokenKept: true, rounds: 0, lastPushAt: null, ciFailed: false, ...more });
+const run = (more: Partial<PublishedRun> = {}): PublishedRun => ({ run: "r1", pr: 100, branch: "agent/smd-1-x", claimId: "c-run", tokenKept: true, rounds: 0, lastPushAt: null, ciFailed: false, relabelOwed: false, ...more });
 
 /** A piece of feedback by the maintainer at 11:00, after the PR opened (10:00) and before the label (12:00). */
 const item = (more: Partial<FeedbackItem> = {}): FeedbackItem => ({ kind: "comment", author: LOGIN, at: "2026-12-14T11:00:00Z", editedAt: null, body: "please fix the bound", reviewState: null, ...more });
 
 /** PR 100, the App's, open, opened at 10:00, with `items`. */
-const pr = (items: FeedbackItem[], more: Partial<PrFeedback> = {}): PrFeedback => ({ number: 100, author: BOT, head: "agent/smd-1-x", open: true, createdAt: "2026-12-14T10:00:00Z", items, complete: true, ...more });
+const pr = (items: FeedbackItem[], more: Partial<PrFeedback> = {}): PrFeedback => ({ number: 100, author: BOT, head: "agent/smd-1-x", headSha: "a".repeat(40), open: true, createdAt: "2026-12-14T10:00:00Z", items, complete: true, ...more });
 
 /** Facts for one ticket SMD-1: its run, its PR's feedback, and nothing else on its work but the run's own. */
 const facts = (o: { runs?: PublishedRun[] | { unreadable: string }; feedback?: PrFeedback | { unread: string }; more?: Partial<ReworkFacts> } = {}): ReworkFacts => ({
@@ -204,8 +204,24 @@ export async function selfCheck(): Promise<number> {
     ok(has(noRun, "no published run") && !has(noRun, "agent-handed-back") && !has(noRun, "not labelled agent-ready"), "and with none, the same");
   });
 
+  await section("review pass 2", () => {
+    const local = facts({ more: { branches: [{ name: "agent/smd-1-x", sha: "a".repeat(40) }, { name: "agent/smd-1-x", sha: "c".repeat(40) }] } });
+    ok(has(reasons(ticket("SMD-1"), local), "agent/smd-1-x (a PR open)"), "a copy of the run's branch at another commit (a person's unpushed work) holds it");
+    const treeAtHead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }] } });
+    ok(reasons(ticket("SMD-1"), treeAtHead).length === 0, "a worktree on the run's branch at the PR's head (a checkout to read it) is the run's own");
+    const treeAhead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "c".repeat(40) }] } });
+    ok(has(reasons(ticket("SMD-1"), treeAhead), "worktree /w/pr-100"), "one at another commit holds it");
+    const badTime = pr([item(), item({ kind: "review", reviewState: "APPROVED", author: "x", at: "not a time" }), item({ kind: "review", reviewState: "CHANGES_REQUESTED", author: "x", at: "2026-12-14T11:30:00Z" })]);
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: badTime })), "can't be told"), "a review whose time can't be read holds it, not left to order the latest by chance");
+    const claimAs = (state: string | null): ReworkFacts => facts({ more: { claims: () => ({ claims: state === null ? [] : [{ id: "c-run", issue: "SMD-1", piece: null, holder: "agent-runner", label: null, state, expiresAt: "x" }], truncated: false }) } });
+    ok(has(reasons(ticket("SMD-1"), claimAs("lapsed")), "is lapsed, not live"), "the run's own claim lapsed holds it");
+    ok(has(reasons(ticket("SMD-1"), claimAs("released")), "is released, not live"), "the run's own claim released holds it");
+    ok(has(reasons(ticket("SMD-1"), claimAs(null)), "not among the ticket's claims"), "the run's own claim gone from the brain holds it");
+    ok(has(reasons(ticket("SMD-1"), facts({ runs: [run({ relabelOwed: true, ciFailed: true })] })), "still owes a relabel"), "a relabel for a person still owed holds it");
+  });
+
   await section("the order", () => {
-    const one = facts({ more: { claims: () => ({ claims: [], truncated: false }), branches: [], openPrs: [] } });
+    const one = facts({ more: { claims: (id) => ({ claims: [{ id: "c-run", issue: id, piece: null, holder: "agent-runner", label: null, state: "live", expiresAt: "x" }], truncated: false }), branches: [], openPrs: [] } });
     const both: ReworkFacts = { ...one, published: (id) => [run({ branch: `agent/${id.toLowerCase()}-x` })], feedback: () => pr([item()]) };
     // Each ticket's PR must be from its own run's branch: answer by the PR the run names.
     const byPr: ReworkFacts = { ...both, published: (id) => [run({ pr: id === "SMD-1" ? 100 : 200, branch: `agent/${id.toLowerCase()}-x` })], feedback: (n) => pr([item()], { number: n, head: n === 100 ? "agent/smd-1-x" : "agent/smd-2-x" }) };

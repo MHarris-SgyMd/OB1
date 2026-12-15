@@ -208,8 +208,8 @@ export function inHours(now: Date): { ok: true } | { ok: false; why: string } {
 export type Limits = { workerUsd: number; reviewUsd: number; runsPerDay: number; usdPerDay: number; reworkRounds: number };
 /**
  * `reworkRounds` is the rework rounds one draft PR may have (SMD-5324, the maintainer's decision 4; docs, "Responding to
- * review"): a whole number, 0 turning rework off. It is no money limit, and `limitsText` leaves it out; the dry run's
- * rework lines say it.
+ * review"): a whole number, 0 turning rework off. It is no money limit: `moneyText` leaves it out, and `limitsText` says
+ * it only where it differs from the default.
  */
 export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({ workerUsd: 10, reviewUsd: 3, runsPerDay: 3, usdPerDay: 40, reworkRounds: 2 });
 /**
@@ -275,8 +275,13 @@ export const toCents = (n: number): number => Math.round(n * 100);
 export const usd = (n: number): string => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 
 /** The limits in words, for --plan, `setup.ts verify` and the day gate's refusal. */
+/** The money limits and the day's runs in words, for the day gate's refusal, which they alone decide (SMD-5325 review pass 2). */
+export const moneyText = (l: Limits): string =>
+  `${usd(l.workerUsd)} a worker and ${usd(l.reviewUsd)} a review (a run's ceilings, ${usd(l.workerUsd + l.reviewUsd)}), ${l.runsPerDay} run(s) and ${usd(l.usdPerDay)} a day`;
+
+/** Every limit in words, for --plan and `setup.ts verify`. */
 export const limitsText = (l: Limits): string =>
-  `${usd(l.workerUsd)} a worker and ${usd(l.reviewUsd)} a review (a run's ceilings, ${usd(l.workerUsd + l.reviewUsd)}), ${l.runsPerDay} run(s) and ${usd(l.usdPerDay)} a day` +
+  moneyText(l) +
   // The rework rounds only where they differ from the default, so a config setting them alone says what it sets
   // (SMD-5325 review pass 1), and the text everyone else reads stays as it was.
   (l.reworkRounds === DEFAULT_LIMITS.reworkRounds ? "" : l.reworkRounds === 0 ? ", rework off" : `, ${l.reworkRounds} rework round(s) a PR`);
@@ -407,7 +412,7 @@ export function dayUse(state: string, now: Date): { ok: true; use: DayUse } | { 
 export function dayAdmits(use: DayUse, l: Limits): { ok: true } | { ok: false; why: string } {
   if (![l.workerUsd, l.reviewUsd].every((v) => Number.isFinite(v) && v >= 0)) return { ok: false, why: "a run's ceilings aren't amounts, so the day's spend can't be checked" };
   if (!(Number.isSafeInteger(l.runsPerDay) && l.runsPerDay >= 1 && Number.isFinite(l.usdPerDay))) return { ok: false, why: "the day's caps aren't a count and an amount, so the day can't be checked" };
-  const under = `(the limits: ${limitsText(l)})`;
+  const under = `(the limits: ${moneyText(l)})`;
   if (use.runs.length >= l.runsPerDay) return { ok: false, why: `${use.runs.length} run(s) started on ${use.day} already, and the day's cap is ${l.runsPerDay} ${under}` };
   const ceiling = l.workerUsd + l.reviewUsd;
   // Written so a figure that isn't a number refuses: NaN compares false either way. Compared in whole cents, so a sum
