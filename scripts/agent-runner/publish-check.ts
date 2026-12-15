@@ -458,6 +458,11 @@ export async function selfCheck(): Promise<number> {
     // JSON-encoded transcript is; a letter alone before it still makes another word.
     const bs = "\\";
     ok(scrubHostName(`{"out":"Last login${bs}nExample-MacBook-Pro:~ me$ ls","h":"host${bs}tExample-MacBook-Pro"}`, HOST_NAMES) === `{"out":"Last login${bs}n<host>:~ me$ ls","h":"host${bs}t<host>"}` && hostNameIn(`x${bs}nExample’s MacBook Pro`, HOST_NAMES) && scrubHostName("nExample-MacBook-Pro", HOST_NAMES) === "nExample-MacBook-Pro", "a name after a JSON escape's \\n or \\t shows <host>, and the gate finds it; after a letter alone it is another word");
+    // Review pass 3: a terminal colour code before a name (raw, or as JSON escapes it), as a coloured prompt is
+    // recorded; and a JSON escape's line end between the computer name's words.
+    const esc = String.fromCharCode(27);
+    ok(scrubNames(`${esc}[01;32m${FAKE_USER}@Example-MacBook-Pro${esc}[0m ${esc}[1mExample-MacBook-Pro`, FAKE_USER, HOST_NAMES) === `${esc}[01;32m<user>@<host>${esc}[0m ${esc}[1m<host>` && scrubHostName(`"${bs}u001b[32mExample-MacBook-Pro"`, HOST_NAMES) === `"${bs}u001b[32m<host>"` && hostNameIn(`${esc}[1mExample-MacBook-Pro`, HOST_NAMES), "a name after a terminal colour code, raw or JSON-escaped, shows <host> or <user>, and the gate finds it");
+    ok(scrubHostName(`Example’s${bs}nMacBook Pro`, HOST_NAMES) === "<host>", "the computer name with a JSON-escaped line end between its words shows <host>");
     ok(scrubHostName(escaped, HOST_NAMES) === `{"name":"<host>"}` && scrubHostName(`Example’s  MacBook\nPro, Example’s${String.fromCharCode(0xa0)}MacBook Pro`, HOST_NAMES) === "<host>, <host>", "the computer name's apostrophe JSON-escaped, and its spaces as other white space, show <host>");
     ok(scrubHostName("a Example-MacBook-Prox, xExample-MacBook-Pro, Example-MacBook-Pro-2", HOST_NAMES) === "a Example-MacBook-Prox, xExample-MacBook-Pro, <host>-2", "a longer word holding a name is another; past a - the name is replaced");
     ok(scrubHostName("<run> <host> <user> run", ["run"]) === "<run> <host> <user> <host>" && scrubHostName(scrubHostName(`at ${FAKE_HOST}`, HOST_NAMES), HOST_NAMES) === "at <host>", "a placeholder holding the name's word is passed over whole, and a second pass changes nothing");

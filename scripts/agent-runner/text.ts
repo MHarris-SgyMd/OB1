@@ -100,9 +100,10 @@ export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>"
 /**
  * What may stand before the user name or a host name: no letter or digit, or a backslash escape's letter (`\n`, `\t`),
  * as JSON writes a line end or a tab inside a string, so a prompt at a line's start in a JSON-encoded transcript is
- * found (SMD-5270 review pass 2).
+ * found (SMD-5270 review pass 2); or a terminal colour code, as raw (`ESC[01;32m`) or as JSON escapes it, since it ends
+ * in a letter, so a coloured prompt in a report or a recorded session is found (review pass 3).
  */
-const NAME_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf])`;
+const NAME_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf]|\x1b\[[0-9;]*m|\\[uU]001[bB]\[[0-9;]*m)`;
 
 /**
  * Text bound for the PR body with the runner's own user name replaced by `<user>` (SMD-5247), as `ls -l`, `whoami`, a
@@ -155,12 +156,12 @@ export function hostNameSpellings(given: readonly (string | null | undefined)[])
  * label are matched whole; each name's own characters as themselves, but an apostrophe as any of its spellings (the
  * computer name's is the curly one, a tool or a person may write it straight, and a JSON encoder escapes the curly one,
  * as some escape a path: SMD-5199), and a space as any run of white space, a line end or a no-break space among them
- * (review pass 1). A URL's percent-encoding is not matched.
+ * (review pass 1), or of a JSON escape's line end or tab (`\n`, review pass 3). A URL's percent-encoding is not matched.
  */
 const hostNamePattern = (names: readonly string[]): string | null => {
   const kept = names.filter((n) => n.length >= USER_MIN).sort((a, b) => b.length - a.length);
   if (kept.length === 0) return null;
-  return kept.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’‘]/g, String.raw`(?:['’‘]|\\[uU]201[89])`).replace(/ /g, String.raw`\s+`)).join("|");
+  return kept.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/['’‘]/g, String.raw`(?:['’‘]|\\[uU]201[89])`).replace(/ /g, String.raw`(?:\s|\\[nrt])+`)).join("|");
 };
 
 /**

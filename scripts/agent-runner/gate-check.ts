@@ -743,6 +743,12 @@ export async function selfCheck(): Promise<number> {
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-wraphost" })); const d = named(r); return !r.pass && /^[0-9a-f]{8}, w\.md \(<host>\)$/.test(d) && !leaks(d); }, "the computer name wrapped across two added lines fails, naming the file and <host>");
       branchOf("agent/smd-9-jsonhost", { "t.json": `{"out":"Last login\\nExample-MacBook-Pro:~ me$ ls"}\n` }, "[core] a transcript (SMD-9)");
       await ok(() => { const r = gate(input({ branch: "agent/smd-9-jsonhost" })); return !r.pass && /, t\.json \(<host>\)$/.test(named(r)); }, "a name after a JSON escape's \\n in an added line fails");
+      // Review pass 3: a recorded session whose prompt is coloured (a terminal colour code ends in a letter).
+      const esc = String.fromCharCode(27);
+      branchOf("agent/smd-9-colourhost", { "s.cast": `[0.1, "o", "${esc}[01;32mExample-MacBook-Pro${esc}[0m:~ me$ ls"]\n` }, "[core] a recording (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-colourhost" })); return hostCheck(r)?.pass === false && /, s\.cast \(<host>\)$/.test(named(r)); }, "a coloured prompt holding the host name in an added line fails the host-path check");
+      branchOf("agent/smd-9-colouronly", { "c.cast": `[0.1, "o", "${esc}[1mExample-MacBook-Pros"]\n` }, "[core] a longer word (SMD-9)");
+      await ok(() => hostCheck(gate(input({ branch: "agent/smd-9-colouronly" })))?.pass === true, "after a colour code, a longer word holding the name still passes");
       // Review pass 1: a name the base holds only inside longer words (`bas` in `base`) is not public: looked for.
       branchOf("agent/smd-9-wordhost", { "n.md": "uname -n: bas\n" }, "[core] a word (SMD-9)");
       await ok(() => !gate(input({ branch: "agent/smd-9-wordhost", hostNames: ["bas"] })).pass && JSON.stringify(hostNamesToFind(input({ hostNames: ["bas", "Base"] }))) === JSON.stringify(["bas"]), "a name the base holds only inside a longer word is looked for: the base is searched for whole words, as commits are");
