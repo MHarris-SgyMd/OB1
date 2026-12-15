@@ -859,9 +859,9 @@ how many are pending, how long ago the oldest was judged (a pass that re-judges
 a stale proposal restarts it), how many pair two tickets the board does not link
 — filed under two different tickets, `metadata.ticket` else `metadata.issue`,
 with no active Linear link between them now (079's `child_of`, `blocks`,
-`blocked_by`, `relates_to`, 169's `parent_of`, and a `duplicate_of` either way), so a link made
-after a verdict takes the pair out; not counted before 079 — and the stale
-ones; `none pending` when there is none.
+`blocked_by`, `relates_to`, 169's `parent_of`, and a `duplicate_of` either way),
+so a link made after a verdict takes the pair out; not counted before 079 — and
+the stale ones; `none pending` when there is none.
 `consolidate.ts --accept`/`--reject` and the `review_supersession_proposal` tool decide
 them (SMD-3338); `consolidate.ts --list` and the `list_supersession_proposals` tool list
 them — each accepted or rejected row with who decided it (114's columns, read by the
@@ -2272,8 +2272,9 @@ over it, or an older tree's `--reapply`) and what goes wrong beside the others: 
 `parent_of` write refused where the validator alone is older, dropped where the writer
 is, a parent and child judged as unlinked where the rule is, and first, where the
 validator is from before 134, that it refuses whole facet kinds (the deliverable tools
-fail). It warns: a brain holding an older body starts today. Its remedy is 169, or the migrator's re-run from a tree that holds 169
-where the ledger records it. Before 053, 079 or 134 it skips, naming what is missing.
+fail). It warns: a brain holding an older body starts today. Its remedy is 169,
+or the migrator's re-run from a tree that holds 169 where the ledger records it.
+Before 053, 079 or 134 it skips, naming what is missing.
 
 ### Validity (SMD-3887)
 

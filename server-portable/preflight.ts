@@ -2054,7 +2054,10 @@ if (configFailed) {
          * remedy while the gate is behind, name 073, 080 and 148 only where
          * 073 stands, since 073's guard refuses a hand apply on a brain before
          * 061 and 080's and 148's need 073 — a brain at 053 whose ledger this
-         * role cannot read was told 073 (review pass 1).
+         * role cannot read was told 073 (review pass 1). And whether 162's
+         * record_thought_mentions stands, and any of 169's three bodies admits
+         * parent_of: the remedies name 162 (SMD-3339) and 169 (SMD-5218) only
+         * where each stands.
          */
         const [laterFiles] = (await sql`
           SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -2108,12 +2111,12 @@ if (configFailed) {
           // records it (review pass 1: by the ledger alone, an unread one
           // named them on a brain at 053, where 073's guard refuses).
           const writers = byHand("073") && laterFiles.has073;
-          // 162 last, after any remedy naming 060, 061 or 139 (SMD-3339): it last
-          // defines a function each holds. 046's and 055's remedies name 060.
+          // 162 after any remedy naming 060, 061 or 139 (SMD-3339), last but 169:
+          // it last defines a function each holds. 046's and 055's remedies name 060.
           const last162 = laterFiles.has162 && byHand("162") ? [THEN_162] : [];
-          // 169 after 042, 079 and 134 (SMD-5218): it last defines a function each holds, and after 162, which defines none
-          // of them. Any of 169's three bodies standing says it stands (review pass 1: record_source_links alone went with a
-          // hand-applied 053).
+          // 169 after 042, 079 and 134 (SMD-5218): it last defines a function each holds, and after 162, which defines
+          // none of them. Any of 169's three bodies standing says it stands (review pass 1: record_source_links alone
+          // went with a hand-applied 053).
           const last169 = laterFiles.has169 && byHand("169") ? [THEN_169] : [];
           const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162)
             : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162)

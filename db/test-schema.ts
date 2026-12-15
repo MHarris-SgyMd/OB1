@@ -28533,7 +28533,8 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
     const admitted = await raw(parent, "parent_of"), refused = await raw(parent, "parent");
     assert(admitted === "admitted" && /a link's relation must be references, child_of, parent_of, blocks, blocked_by, relates_to or duplicate_of, got 'parent'/.test(refused),
       `the validator admits parent_of and names it when it refuses another word (${admitted} | ${refused})`);
-    // 079's rule: a parent and the child its row names are linked, from either thought's side; a ticket it does not name is not.
+    // 079's rule: a parent and the child its row names are linked, from either thought's side; a ticket it does not
+    // name is not.
     const both = [await linked("SMD-8761", "SMD-8762"), await linked("SMD-8762", "SMD-8761"), await linked("SMD-8762", "SMD-8763")];
     assert(JSON.stringify(both) === "[true,true,false]", `consolidation_tickets_linked joins the parent and the child its parent_of names, either way round, and no other (${JSON.stringify(both)})`);
     await record(parent, [{ relation: "child_of", target: "SMD-8760" }]);

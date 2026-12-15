@@ -1215,8 +1215,8 @@ export interface StandingRelations {
 // metadata->>'issue'), the identity node_state and 079 read, so a Linear
 // section row (`ticket`) counts as its ticket's — and the board relates them
 // in no way, now: 079's consolidation_tickets_linked (child_of, parent_of
-// since 169, blocks, blocked_by, relates_to) says no, and no active Linear duplicate_of joins
-// them either way. 079 leaves
+// since 169, blocks, blocked_by, relates_to) says no, and no active Linear
+// duplicate_of joins them either way. 079 leaves
 // duplicate_of out on purpose, for the judge — a duplicate pair stays a
 // candidate — but a pair Linear marks duplicate is linked as far as a reader
 // of this count is concerned (review pass 2). A link made after a verdict does
@@ -1693,12 +1693,12 @@ export function boardPairsValue(field: string, row: { n?: unknown } | undefined)
 // never asked of Linear:
 //
 //   * the board linked the pair since — an active Linear link either way,
-//     079's set (child_of, parent_of since 169, blocks, blocked_by, relates_to) or duplicate_of,
-//     the rule the finding was posted under, read now. A pair is posted only
-//     unlinked as the brain knows it; a link Linear made without moving either
-//     ticket's updatedAt reaches the brain at board-sync's next --full pass,
-//     after the post, and counts as an answer then — the brain cannot tell it
-//     from one made after the comment;
+//     079's set (child_of, parent_of since 169, blocks, blocked_by,
+//     relates_to) or duplicate_of, the rule the finding was posted under,
+//     read now. A pair is posted only unlinked as the brain knows it; a link
+//     Linear made without moving either ticket's updatedAt reaches the brain
+//     at board-sync's next --full pass, after the post, and counts as an
+//     answer then — the brain cannot tell it from one made after the comment;
 //   * an outdates finding's proposals (029) were accepted or rejected, or
 //     when the pass first settled them since the judge last asserted them
 //     (091's record, kept across 067's reopen);

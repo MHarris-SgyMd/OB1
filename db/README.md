@@ -552,7 +552,8 @@ twin chain). A second facet kind, `link` — `{relation, system, target, origin}
 relation one of `references | child_of | parent_of | blocks | blocked_by |
 relates_to | duplicate_of` (`parent_of` since 169, SMD-5218: the parent's side
 of `child_of`, as `blocked_by` is of `blocks`, so a parent's row names a child
-the brain holds no row for), the target named by identity, never by id — is written as a SET
+the brain holds no row for), the target named by identity, never by id — is
+written as a SET
 by `record_source_links(thought, system, links)`: a link the source no longer
 states is closed (`valid_until`, history), one already active is kept, a new
 one added; a partial unique index holds one active row per (thought, system,

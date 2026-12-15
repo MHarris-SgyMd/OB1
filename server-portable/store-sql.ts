@@ -1455,7 +1455,8 @@ export class SqlStore implements ThoughtStore {
     // A raw 053 link `a r b` read both ways, as fragments of the read's own query: how `b` stands to `a` (a row's own
     // child_of makes its target the parent, parent_of a child, duplicate_of the original), and how `a` stands to `b`.
     // A parent and child both synced hold the pair twice, child_of on one row and parent_of (169, SMD-5218) on the
-    // other: both read to the same two edges, and the UNION keeps one of each.
+    // other: both read to the same two edges, which the UNION keeps once each, and pickClaimedNeighbours keeps one
+    // path per ticket pair besides (review pass 1: a UNION ALL mutant still listed such a child once).
     const read = (q: typeof this.sql, waiting: boolean) => {
       const fromRow = q`CASE r WHEN 'child_of' THEN 'parent' WHEN 'parent_of' THEN 'child' WHEN 'blocks' THEN 'blocked_by' WHEN 'blocked_by' THEN 'blocks' WHEN 'duplicate_of' THEN 'original' ELSE 'relates_to' END`;
       const toRow = q`CASE r WHEN 'child_of' THEN 'child' WHEN 'parent_of' THEN 'parent' WHEN 'duplicate_of' THEN 'duplicate' ELSE r END`;

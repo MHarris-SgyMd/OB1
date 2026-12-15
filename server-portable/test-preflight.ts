@@ -3644,9 +3644,9 @@ else {
   // 079 back, then 169 over it: 169 last defines consolidation_tickets_linked (SMD-5218).
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079") || /^\d{3}_parent_of_link\.sql$/.test(f) });
   // The link words row (SMD-5218 review pass 2): 169's three bodies read themselves. At 169 it is green; 134 by hand
-  // (its validator alone, from the file) puts back one without parent_of and 079 a rule without it, and the row names each, with what goes wrong
-  // and 169 as the remedy; 169 applied as the remedy says makes it green again. Before this row a hand-applied 134 or
-  // 079 over 169 read green, and an older tree's --reapply too.
+  // (its validator alone, from the file) puts back one without parent_of and 079 a rule without it, and the row names
+  // each, with what goes wrong and 169 as the remedy; 169 applied as the remedy says makes it green again. Before this
+  // row a hand-applied 134 or 079 over 169 read green, and an older tree's --reapply too.
   const linkRow = (out: string) => (out.split("\n").find((l) => /^\s*[✓✗!·]\s+link words\s/.test(l)) ?? "").trim();
   const linkOk = await run(SQL_ENV);
   assert(/^✓\s+link words\s+thought_facets_validate, record_source_links and consolidation_tickets_linked admit the parent_of link \(migration 169\)$/.test(linkRow(linkOk.out)),

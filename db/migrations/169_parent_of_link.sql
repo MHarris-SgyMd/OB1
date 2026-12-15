@@ -24,14 +24,15 @@
 --
 -- WHAT
 --   * thought_facets_validate: 134's body verbatim but the link relation
---     check, which admits `parent_of`, and its message. Its catalog comment
---     names the word.
+--     check, which admits `parent_of`, and its message.
 --   * record_source_links: 053's body verbatim but the cleaning list, which
---     keeps `parent_of` (it dropped and counted any other word before).
+--     keeps `parent_of` where it dropped and counted it, as it still does
+--     any other word.
 --   * consolidation_tickets_linked: 079's body verbatim but the relation
 --     list: a parent_of link joins its two tickets, as the child's child_of
 --     does, so a pair of thoughts filed under a parent and its child is not
 --     judged for supersession whichever row holds the link.
+--   Each function's catalog comment names the word and 169.
 --   The server reads the word too (store-sql.ts: claimedNeighbours, a thread's
 --   linked tickets; brain-info.ts: the board findings' answers), turning it
 --   round as it turns `child_of`: on the parent's row, `parent_of X` makes X
