@@ -4,10 +4,10 @@
 // image carries no db/migrations/ to read.
 
 /** db/version.mjs's BRAIN_VERSION — the version this server reports. */
-export const BRAIN_VERSION = "2.2.0";
+export const BRAIN_VERSION = "2.3.0";
 
 /** The migration range releases.json records for BRAIN_VERSION, or null when it records none (a version bumped and not yet cut). */
-export const RELEASE_RANGE: readonly [number, number] | null = [147, 147];
+export const RELEASE_RANGE: readonly [number, number] | null = [148, 168];
 
 /** The highest migration file in the tree this server was built from — what a brain migrated for it has applied. */
 export const LATEST_MIGRATION = 171;

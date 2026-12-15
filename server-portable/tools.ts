@@ -67,6 +67,9 @@ export const TOOLS = [
   { name: "thread", scope: "read" },
   // Judged relations (SMD-2726; SMD-3306 PR 7a-2b).
   { name: "relations", scope: "read" },
+  // SMD-2993 PR 1: the entity graph, read — a thought's entities, and an entity with its thoughts and neighbours.
+  { name: "thought_entities", scope: "read" },
+  { name: "entity", scope: "read" },
   { name: "capture_thought", scope: "capture" },
   // A capture-only key states a priority on a thought it captured (decision 10, migration 116), and 116 refuses it any other.
   { name: "set_priority", scope: "capture" },

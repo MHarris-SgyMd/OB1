@@ -45,9 +45,11 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pluginForeignOwned, pluginIdents, pluginLoginUrl, SHARED_PLUGIN_LOGIN } from "../db/config.mjs";
 import { migrationSha } from "../db/version.mjs";
-import { MIGRATION_EXIT, ROLE_GRANTS, parseReembedKey, parseRetagKey, reembedKey, restartCommand, retagHoldWays, retagKey, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import above resolves, and the re-embed keys are read by several rows
-import type { PassCounts } from "../db/config.mjs";
+import { MIGRATION_EXIT, ROLE_GRANTS, restartCommand, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import of config.mjs further down resolves
+import { parseReembedKey, parseRetagKey, reembedKey, retagHoldWays, retagKey } from "../db/pass-keys.mjs"; // static: the re-embed and re-tag keys are read by several rows
+import type { PassCounts } from "../db/pass-keys.mjs";
 import { relayKeyProblem, slotsSettingFrom } from "./slots.ts";
+import { sqlState } from "./sqlstate.ts";
 
 type Status = "ok" | "fail" | "warn" | "skip";
 type Check = { name: string; status: Status; detail: string; fix?: string };
@@ -197,11 +199,11 @@ const {
   DEFAULT_EMBEDDING_DIM: DEF_DIM,
   isLocalHostname,
   LOCAL_PROVIDER_SERVICES,
-  REAPPLY_COMMAND,
   PUBLIC_THOUGHTS_EXISTS,
-  plan039,
-  walkRemedy,
 } = await import("../db/config.mjs");
+// From db/plan-config.mjs (SMD-4745): the migrator's re-run, as the remedies
+// print it, and 039's remedies, plan039's steps and the walk index row's.
+const { REAPPLY_COMMAND, plan039, walkRemedy } = await import("../db/plan-config.mjs");
 
 // The embedding model read as embed.ts's resolveEmbedConfig reads it, trimmed
 // the same way, so the gate judges the value the server will use.
@@ -536,7 +538,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -1755,7 +1757,7 @@ if (configFailed) {
       // not make, a login trigger), which the count met too. A probe that
       // fails otherwise (no connection slot) leaves the SQLSTATE's own remedy
       // below.
-      const errno = String((e as { errno?: unknown }).errno ?? "");
+      const errno = sqlState(e);
       let probeErrno = "";
       let found: { detail: string; remedy: string } | null = null;
       if (conn && (errno === "42P01" || errno === "42501")) {
@@ -1873,7 +1875,7 @@ if (configFailed) {
           } finally {
             await probe.close();
           }
-        } catch (pe) { probeErrno = String((pe as { errno?: unknown }).errno ?? ""); }
+        } catch (pe) { probeErrno = sqlState(pe); }
       }
       add("schema", "fail",
           found ? `${msg} — ${found.detail}` : msg,
@@ -1901,6 +1903,7 @@ if (configFailed) {
     // The review list's check ran and had nothing to say (a brain before migration 159): the catch below must not
     // then call it unreached.
     let reviewListQuiet = false;
+    let claimPlaceQuiet = false;
     // Every schema check below reads the catalog over a direct connection.
     if (conn) {
       try {
@@ -2010,7 +2013,7 @@ if (configFailed) {
           FROM pg_proc p
           JOIN pg_namespace n ON n.oid = p.pronamespace
           WHERE p.proname = 'upsert_thought' AND n.nspname = 'public'`) as { sig: string; src: string }[];
-        const { UPSERT_TWO_ARG_SHIPPED_RE, UPSERT_THREE_ARG_SHIPPED_RE, RELEASE_SHIPPED_RE, THOUGHT_STATS_SHIPPED_RE } = await import("../db/config.mjs");
+        const { UPSERT_TWO_ARG_SHIPPED_RE, UPSERT_THREE_ARG_SHIPPED_RE, RELEASE_SHIPPED_RE, THOUGHT_STATS_SHIPPED_RE } = await import("../db/plan-config.mjs");
         /** A function's signature from pg_type's names — the same text on every search_path (see `forms` below). */
         const SIG_SQL = `p.proname || '(' || COALESCE((SELECT string_agg(t.typname, ',' ORDER BY a.n) FROM unnest(p.proargtypes) WITH ORDINALITY AS a(o, n) JOIN pg_type t ON t.oid = a.o), '') || ')'`;
         // Which of the migrations that have a ledger-aware remedy the ledger
@@ -2170,8 +2173,8 @@ if (configFailed) {
         // no capture can close a supersession loop and none takes the
         // supersession lock. 025 kept 022's sentinel and added the provenance
         // envelope, so 025's body is told from 022's by the clause 022's
-        // lacks; and 005's 2-argument body, from before the convention, by
-        // the guard 005 added. db/config.mjs holds those two recognisers and
+        // lacks; and 005's 2-argument body, from before the convention, by the
+        // guard 005 added. db/plan-config.mjs holds those two recognisers and
         // test-schema [31] pins them to the bodies they name. Any CREATE OR
         // REPLACE from outside the migrations — an earlier migration by hand,
         // the getting-started guide pasted again, a vendored schema or recipe
@@ -3491,7 +3494,7 @@ if (configFailed) {
          * set, which 015's CHECK refuses, and its release_claims_for_worker
          * DELETEs the worker's rows instead of returning them to the pool.
          * 015's bodies are recognised by the one clause both share and
-         * upstream's lack — the lease cleared (db/config.mjs holds it;
+         * upstream's lack — the lease cleared (db/plan-config.mjs holds it;
          * test-schema [31] pins it). Any overload of these names no migration
          * defines is a vendored install too — upstream's claim_thoughts takes
          * an id list where 015's takes a pool — and is named. Nothing to read
@@ -3590,13 +3593,18 @@ if (configFailed) {
           } else if (tc.missing.length) {
             // 115 added all four claim functions; 143 redefined list_work_claims with its keyset cursor (a new, eight-argument signature). A brain missing that signature alone is behind 143, not 115.
             const only143 = tc.missing.every((f) => f.startsWith("list_work_claims"));
-            // 152 (SMD-4540) in the by-hand remedy unless the ledger reads it not applied yet: the migrator applies it then.
+            // 152 (SMD-4540) and 167 (SMD-5193) in the by-hand remedy unless the ledger reads each not applied yet: the
+            // migrator applies it then.
             const with152 = !(ledgerRead && !ledger.has("152"));
+            const with167 = with152 && !(ledgerRead && !ledger.has("167"));
             add("ticket claims", "fail", `${tc.missing.join(", ")} missing under ${only143 ? "143's" : "115's"} signature; claim_work, renew_claim, release_claim, list_claims and claimed_neighbours call them`,
                 only143 ? ledgerRemedy("143", "Apply db/migrations/143_work_claims_cursor.sql.")
                   // 115 by hand puts its claim_work, renew_work_claim and ob1_work_claim_json back over their last definers'
-                  // (140's cap, 152's renewal count, SMD-4540) and 143's list beside its own: the files after it name them.
-                  : ledgerRemedy("115", with152
+                  // (140's cap, 152's renewal count, SMD-4540, 167's place, SMD-5193) and 143's list beside its own: the
+                  // files after it name them.
+                  : ledgerRemedy("115", with167
+                    ? "Apply db/migrations/115_work_claims.sql, then 140_work_claim_cap.sql, 143_work_claims_cursor.sql, 152_claim_renewals.sql and 167_claim_place.sql (152 the last definer of claim_work and renew_work_claim, 167 of ob1_work_claim_json, 143 of list_work_claims)."
+                    : with152
                     ? "Apply db/migrations/115_work_claims.sql, then 140_work_claim_cap.sql, 143_work_claims_cursor.sql and 152_claim_renewals.sql (152 the last definer of claim_work, renew_work_claim and ob1_work_claim_json, 143 of list_work_claims)."
                     : "Apply db/migrations/115_work_claims.sql, then 140_work_claim_cap.sql and 143_work_claims_cursor.sql (140 the last definer of claim_work, 143 of list_work_claims)."));
           } else if (tc.ungranted?.length) {
@@ -3625,6 +3633,38 @@ if (configFailed) {
                 "As a superuser: ALTER SYSTEM SET log_parameter_max_length = 0; ALTER SYSTEM SET log_parameter_max_length_on_error = 0; (and auto_explain.log_parameter_max_length = 0, auto_explain.log_verbose = off, pgaudit.log_parameter = off where loaded; debug_print_plan = off) SELECT pg_reload_conf(); — or turn that logging off (SMD-3598).");
           } else {
             add("ticket claims", "ok", `claim_work, renew_work_claim, release_work_claim and list_work_claims present; the server's role holds the claims group; ${logs ? "the logging settings read print no bind value" : "the logging settings could not be read"}`);
+          }
+        }
+
+        /**
+         * Migration 167's claim place (SMD-5193): the fill the server calls after a claim or renewal given a place, and
+         * the columns and ob1_work_claim_json that carry it. A row of its own (review pass 3: a branch of the ticket
+         * claims row was hidden behind any warning before it). Something missing where the ledger records 167 is a
+         * warning: claims and renewals stand, and each one given a place answers fill_missing or before_167, the place
+         * not recorded. ob1_work_claim_json without the place (152 or 115 applied again by hand over 167) is a warning
+         * however the ledger reads: a claim's answer that passed no place (and release_claim's, set_claim_waiting's)
+         * then reads the place as null, though the row holds it. On a brain before 167 the row is not there.
+         */
+        {
+          const APPLY_167 = "Apply db/migrations/167_claim_place.sql.";
+          const cpRows = await sql.unsafe(`
+            SELECT to_regprocedure('public.fill_work_claim_place(uuid,text,jsonb,jsonb)') IS NOT NULL AS has_fill,
+                   EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('public.work_claims') AND attname = 'worktree' AND NOT attisdropped) AS has_cols,
+                   COALESCE((SELECT prosrc LIKE '%worktree%' FROM pg_proc WHERE oid = to_regprocedure('public.ob1_work_claim_json(work_claims,timestamptz)')), false) AS json_place`)
+            .then((r) => r as { has_fill: boolean; has_cols: boolean; json_place: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const cp = Array.isArray(cpRows) ? cpRows[0] : null;
+          const recorded = ledger.has("167");
+          if (!cp) {
+            add("claim place", "warn", `could not verify: ${(cpRows as Error).message}`, "The check reads fill_work_claim_place, work_claims' columns and ob1_work_claim_json in public; the message says why it failed.");
+          } else if (cp.has_fill && cp.has_cols && cp.json_place) {
+            add("claim place", "ok", "fill_work_claim_place present; work_claims and ob1_work_claim_json carry the place (worktree, branch, session)");
+          } else if (recorded || cp.has_fill || cp.has_cols) {
+            const gone = [!cp.has_fill && "fill_work_claim_place", !cp.has_cols && "work_claims' place columns", !cp.json_place && "place in ob1_work_claim_json"].filter(Boolean).join(", ");
+            add("claim place", "warn", `migration 167's ${gone} missing${recorded ? " though the ledger records 167" : ""}: claims and renewals stand, and each one given a place (worktree, branch, session) answers placeUnrecorded, or an answer that passed no place reads it as null`,
+                ledgerRemedy("167", APPLY_167));
+          } else {
+            // A brain before 167: nothing to say.
+            claimPlaceQuiet = true;
           }
         }
 
@@ -4017,7 +4057,7 @@ if (configFailed) {
               await tx.unsafe(`SET LOCAL statement_timeout = '${FORGOTTEN_TIMEOUT_MS}ms'`);
               return (await tx.unsafe(`SELECT thought_id::text AS id, store, n::int AS n FROM ob1_forget_leftovers()`)) as { id: string; store: string; n: number }[];
             }).then((r) => r, (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
-            if (!Array.isArray(left) && (left as { errno?: string }).errno === "57014") {
+            if (!Array.isArray(left) && sqlState(left) === "57014") {
               add("forgotten", "warn", `not checked: reading every store forget_thought reaches took longer than ${FORGOTTEN_TIMEOUT_MS / 1000} s`,
                   "Run it by hand, unbounded: SELECT thought_id, store, n FROM ob1_forget_leftovers(); a row is a forgotten thought a store still holds, which forget_thought again sweeps.");
             } else if (!Array.isArray(left)) {
@@ -4118,7 +4158,7 @@ if (configFailed) {
           : { state: ledgerUnread?.reason === "timeout" ? "locked" : "unread", why: whyUnread };
         let catalog: { mt: Overload[]; hy: { nargs: number; sig: string; src: string }[]; kwRows: number | null; kwSig: string | null; ledger: Set<string> } | Error;
         try {
-          const { parseSetConfig } = await import("../db/config.mjs");
+          const { parseSetConfig } = await import("../db/plan-config.mjs");
           const mtRows = await sql`
             SELECT p.proconfig AS cfg, p.prosrc AS src, p.prorows AS rows, p.pronargs AS nargs, p.oid::regprocedure::text AS sig
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -4246,7 +4286,7 @@ if (configFailed) {
          * unique").
          */
         try {
-          const { UPDATE_THOUGHT_SIGNATURE } = await import("../db/config.mjs");
+          const { UPDATE_THOUGHT_SIGNATURE } = await import("../db/plan-config.mjs");
           // The shipped arity, read from the signature the stores call rather
           // than spelled here — the next defaulted parameter moves one constant
           // (fifth review pass); the form one short of it is the one the
@@ -4421,7 +4461,8 @@ if (configFailed) {
         }
 
         try {
-          const { versionAtLeast, HNSW_BOUNDS, HNSW_SEEDS, HNSW_SEED_MAX_SCAN_TUPLES, HNSW_SEED_SCAN_MEM_MULTIPLIER, BOUNDS_IN_FORCE_SQL } = await import("../db/config.mjs");
+          const { versionAtLeast } = await import("../db/config.mjs");
+          const { HNSW_BOUNDS, HNSW_SEEDS, HNSW_SEED_MAX_SCAN_TUPLES, HNSW_SEED_SCAN_MEM_MULTIPLIER, BOUNDS_IN_FORCE_SQL } = await import("../db/plan-config.mjs");
           if (catalog instanceof Error) throw catalog;
           const mt = catalog.mt;
           // The body's semantics are declared by a sentinel comment in the body
@@ -4560,14 +4601,14 @@ if (configFailed) {
          * 039's halfvec swap and any later rename read alike; an INVALID
          * index the planner ignores is not counted. Nor is a staging index
          * built by hand that 039 is about to adopt, in the state it adopts
-         * from — db/config.mjs's residentIndexes has the rule — and the row
-         * says what it left out (SMD-2871). `filter bitmap memory` is
-         * information only, until SMD-1464 settles the plan mode the
-         * expensive bitmap depends on. db/config.mjs's memorySizing holds the
+         * from — db/plan-config.mjs's residentIndexes has the rule — and the
+         * row says what it left out (SMD-2871). `filter bitmap memory` is
+         * information only, until SMD-1464 settles the plan mode the expensive
+         * bitmap depends on. db/plan-config.mjs's memorySizing holds the
          * arithmetic and memoryRows the wording.
          */
         try {
-          const { memorySizing, memoryRows, residentIndexes } = await import("../db/config.mjs");
+          const { memorySizing, memoryRows, residentIndexes } = await import("../db/plan-config.mjs");
           const indexes = (await sql`
             SELECT c.relname AS name, t.relname AS "table", pg_relation_size(i.indexrelid)::bigint AS bytes, pg_get_indexdef(i.indexrelid) AS def
               FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid JOIN pg_am a ON a.oid = c.relam
@@ -5190,15 +5231,15 @@ if (configFailed) {
                 "thoughts.embedding_model does not exist — the server records the model on every vector it stores, and the writers before migration 021 cannot hold it: captures would silently lose the label and edits would fail",
                 ledgerRemedy("021", APPLY_021));
           } else {
-            // The queries and the arithmetic are config.mjs's, shared with reembed.ts.
-            const { ACCEPTED_BY_MODEL_SQL, ACCEPTED_CAVEAT_PREFIX, CORPUS_BY_MODEL_SQL, summariseCorpusByModel } = await import("../db/config.mjs");
+            // The queries and the arithmetic are pass-keys.mjs's, shared with reembed.ts.
+            const { ACCEPTED_BY_MODEL_SQL, ACCEPTED_CAVEAT_PREFIX, CORPUS_BY_MODEL_SQL, summariseCorpusByModel } = await import("../db/pass-keys.mjs");
             const atModel = recorded.embedding_model ?? embModel;
             // The column's width first: the key reembed.ts writes is at the
             // column's width whatever a hand-edited record says (third review pass).
             const atDim = Number(columnWidth ?? recorded.embedding_dim ?? embDim);
             const corpus = (await sql.unsafe(CORPUS_BY_MODEL_SQL)) as { model: string | null; c: number }[];
             // The acceptances — under the recorded model's OWN key, exactly
-            // (config.mjs says why) — are read only when a vector at another
+            // (pass-keys.mjs says why) — are read only when a vector at another
             // model needs explaining, and only where the claim table exists: a
             // relation named in a statement is resolved when it is parsed.
             let acceptedRows: { model: string | null; accepted: number }[] = [];
@@ -5308,7 +5349,7 @@ if (configFailed) {
          * pass (migration 015's fourth principle) and reembed.ts writes the
          * record and the pool in one transaction, so its counts are the whole
          * signal: a pass is unfinished while any row under its key is pending,
-         * leased or failed — passUnfinished() in db/config.mjs, the rule
+         * leased or failed — passUnfinished() in db/pass-keys.mjs, the rule
          * reembed.ts prints by, in the phrase formatPassCounts() gives both. No
          * marker row: a second record could disagree with the first and would
          * need clearing across processes. Every key with the tool's prefix is
@@ -5325,7 +5366,7 @@ if (configFailed) {
          * DELETE they named before (SMD-1067).
          */
         try {
-          const { ACCEPTED_CAVEAT_PREFIX, formatPassCounts, passUnfinished, poolModelFor, REEMBED_KEY_PREFIX } = await import("../db/config.mjs");
+          const { ACCEPTED_CAVEAT_PREFIX, formatPassCounts, passUnfinished, poolModelFor, REEMBED_KEY_PREFIX } = await import("../db/pass-keys.mjs");
           const [{ present }] = await sql`SELECT to_regclass('thought_work_claims') IS NOT NULL AS present`;
           if (!present) {
             add("re-embed pass", "skip", "not checked — thought_work_claims does not exist (migration 015 not applied)");
@@ -5363,7 +5404,7 @@ if (configFailed) {
             // switch is every new capture; under any other key (a suffix, or no
             // model named) every thought with no row, as every pass did before
             // 021 — a backfill's reason is not the model. One rule, poolModelFor
-            // in db/config.mjs, read by both tools, or the two would print
+            // in db/pass-keys.mjs, read by both tools, or the two would print
             // different numbers for one key (the first review pass found a key
             // naming no model counted two ways; the second, a key naming another
             // model).
@@ -5549,7 +5590,7 @@ if (configFailed) {
          * pass leaves for a reviewer is the proposals row's, below (SMD-2680).
          */
         try {
-          const { CONSOLIDATE_KEY_PREFIX, formatPassCounts, passUnfinished } = await import("../db/config.mjs");
+          const { CONSOLIDATE_KEY_PREFIX, formatPassCounts, passUnfinished } = await import("../db/pass-keys.mjs");
           const [{ claimsPresent, proposalsPresent }] = await sql`
             SELECT to_regclass('thought_work_claims') IS NOT NULL AS "claimsPresent", to_regclass('supersession_proposals') IS NOT NULL AS "proposalsPresent"`;
           if (!claimsPresent) {
@@ -5824,7 +5865,7 @@ if (configFailed) {
          * stale tags row under that key (150). The re-embed and consolidate
          * rows' rule: a pass is unfinished while a row under its key is
          * pending, leased or failed. "Not yet in the pool" is the worker's own
-         * backlog, db/config.mjs's RETAG_BACKLOG_SQL, one definition. A live
+         * backlog, db/pass-keys.mjs's RETAG_BACKLOG_SQL, one definition. A live
          * lease, or a follower's fresh heartbeat for the key (PR 4a-2), is a
          * run in progress — but a live lease beside the key's follower row
          * stale or ended is a follower gone, its leases named for release; the
@@ -5845,7 +5886,7 @@ if (configFailed) {
          * the switch the way forward; or the tree that recorded the key named).
          */
         try {
-          const { RETAG_BACKLOG_AS_KEY_SQL, RETAG_BACKLOG_SQL, RETAG_KEY_PREFIX, formatPassCounts, parseRetagKey, passUnfinished, retagKey } = await import("../db/config.mjs");
+          const { RETAG_BACKLOG_AS_KEY_SQL, RETAG_BACKLOG_SQL, RETAG_KEY_PREFIX, formatPassCounts, parseRetagKey, passUnfinished, retagKey } = await import("../db/pass-keys.mjs");
           const { METADATA_PROMPT_VERSION } = await import("./metadata.ts");
           const [{ claimsPresent, marksPresent, configPresent }] = await sql`
             SELECT to_regclass('thought_work_claims') IS NOT NULL AS "claimsPresent",
@@ -6776,7 +6817,7 @@ if (configFailed) {
               fixes.push(`The subject sweep was set down for ${h.running && !down ? "this" : "its last"} period (${subjectsDown}) — ${subjectsDownRemedy(subjectsDown)}; ${down ? "mend that before the scheduler starts again, a setting in deploy/.env reaching it once the coordinator is recreated (up -d coordinator), or its next period sets the sweep down again" : "a setting mended in deploy/.env reaches the scheduler once the coordinator is recreated (up -d coordinator), and the next period with work tries the sweep again"}.${subjectsTail()}`);
             }
             // Re-tag held for another key recorded (SMD-2298 PR 4b-4): the scheduler records the key when none is and never
-            // switches one; the ways out are its log's, defined once (db/config.mjs's retagHoldWays). Not on a stopped row
+            // switches one; the ways out are its log's, defined once (db/pass-keys.mjs's retagHoldWays). Not on a stopped row
             // whose start runs no re-tag — OB1_SLEEP_RETAG=off, an unfit model name — which the detail says, as re-embed's
             // set-down is left out under such a name (review pass 1: a whole-corpus switch was offered for a scheduler that
             // would run none). Held by the record, as the scheduler reads it — a stopped row's start whatever its last word,
@@ -6893,7 +6934,7 @@ if (configFailed) {
         // check that has not reported carries the error as a warning, and
         // every later one says it was not reached — never a second row for a
         // check that already reported, never silence for one that did not.
-        const missing = DIRECT_CHECKS.filter((name) => !results.some((r) => r.name === name) && !(name === "review list" && reviewListQuiet));
+        const missing = DIRECT_CHECKS.filter((name) => !results.some((r) => r.name === name) && !(name === "review list" && reviewListQuiet) && !(name === "claim place" && claimPlaceQuiet));
         if (missing.length) add(missing[0], "warn", `could not verify: ${(e as Error).message}`);
         else add("direct connection", "warn", `every check reported, then the connection failed to close: ${(e as Error).message}`);
         for (const name of missing.slice(1)) add(name, "skip", `not checked — the direct connection failed before it: ${(e as Error).message}`);

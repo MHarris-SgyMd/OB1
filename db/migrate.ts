@@ -40,7 +40,7 @@
  * definition of everything. One kind of statement is left out: a rule a later
  * file loosened — a CHECK a later file adds again, a unique index a later file
  * drops — which run again would refuse the brain's own rows (SMD-3149,
- * config.mjs's supersededStatements); the run says so beside the file's line,
+ * sql-rules.mjs's supersededStatements); the run says so beside the file's line,
  * and fails, rolled back, if a constraint it left out is not there at the end.
  * One transaction, so a failure part-way leaves the
  * schema as it was rather than with some objects at an older definition than
@@ -79,31 +79,22 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  ACCEPTED_CLAIM_SQL,
   LOCK_TIMEOUT_S,
-  REAPPLY_COMMAND,
   PUBLIC_THOUGHTS_EXISTS,
   PLUGIN_NAME_RE,
   SHARED_PLUGIN_LOGIN,
-  alignVectorSearchPath,
-  pinPublicFirst,
   pluginForeignOwned,
   pluginIdents,
   pluginLoginPassword,
   pluginLoginUrl,
   migrationNameProblem,
-  supersededStatements,
-  type SupersededStatement,
-  DB_LEVEL_SETTINGS_SQL,
   EMBEDDING_DIM,
   EMBEDDING_MODEL,
-  HNSW_SEEDS,
   ROLE_GRANT_GROUPS,
   RETIRED_GRANT_GROUPS,
   GRANT_LOCK,
   MIGRATE_LOCK,
   MIGRATE_LOCK_HOLDER_SQL,
-  SHARED_SETTING_SOURCES,
   TRGM_INDEX,
   grantPresenceSql,
   grantStatements,
@@ -111,13 +102,23 @@ import {
   grantedObjects,
   mergedGrants,
   migrationValues,
-  parseSetConfig,
-  quoteIdent,
-  setPathWithoutTemp,
   substituteMigration,
   validateEmbeddingConfig,
   versionAtLeast,
 } from "./config.mjs";
+import {
+  REAPPLY_COMMAND,
+  alignVectorSearchPath,
+  pinPublicFirst,
+  DB_LEVEL_SETTINGS_SQL,
+  HNSW_SEEDS,
+  SHARED_SETTING_SOURCES,
+  parseSetConfig,
+  quoteIdent,
+  setPathWithoutTemp,
+} from "./plan-config.mjs";
+import { ACCEPTED_CLAIM_SQL } from "./pass-keys.mjs";
+import { supersededStatements, type SupersededStatement } from "./sql-rules.mjs";
 import { migrationSha, versionForMigration, readReleases } from "./version.mjs";
 import { commandLine, consoleWriter, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql } from "./connect.ts";
@@ -231,14 +232,15 @@ export async function run(opts: MigrateOptions): Promise<number> {
 }
 
 /**
- * Put public first on `conn`'s path for this run (pinPublicFirst, config.mjs),
- * or write the refusal and return false — the caller returns 2, and the
- * connection is closed by whoever opened it. --grant's statements are
- * unqualified too, so it runs this before them, as the run does before its
- * ledger; `grant` words the refusal for it. A brain in another schema is
- * refused in words, not with statements to run: moving one into public is
- * the operator's, who knows what else public holds (SMD-2247, second review
- * pass: a printed schema rename moved another app out of public).
+ * Put public first on `conn`'s path for this run (pinPublicFirst,
+ * plan-config.mjs), or write the refusal and return false — the caller
+ * returns 2, and the connection is closed by whoever opened it. --grant's
+ * statements are unqualified too, so it runs this before them, as the run
+ * does before its ledger; `grant` words the refusal for it. A brain in
+ * another schema is refused in words, not with statements to run: moving
+ * one into public is the operator's, who knows what else public holds
+ * (SMD-2247, second review pass: a printed schema rename moved another app
+ * out of public).
  */
 async function publicFirst(conn: SQL, out: Writer["out"], err: Writer["err"], grant = false): Promise<boolean> {
   const pinned = await pinPublicFirst(conn);
@@ -763,7 +765,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   // the session's search_path puts first (SMD-2247): every migration and the
   // ledger below are unqualified, and land in the path's first schema. Before
   // the ledger, so its CREATE neither fails with 3F000 on a path that names no
-  // schema nor lands in another. See pinPublicFirst (config.mjs).
+  // schema nor lands in another. See pinPublicFirst (plan-config.mjs).
   if (!(await publicFirst(sql, out, err))) return 2;
 
   // A schema applied without the migrator — public.thoughts there, and a ledger
@@ -1360,7 +1362,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
           progress.short = true;
           throw new Error(
             `the re-run would end without ${[...lost].join(", ")}: an earlier file's ADD was left out for the file that defines the constraint last, and that file did not add it. ` +
-              "This is the migrator's reading of the files (config.mjs's supersededStatements), not the database's fault"
+              "This is the migrator's reading of the files (sql-rules.mjs's supersededStatements), not the database's fault"
           );
         }
       });

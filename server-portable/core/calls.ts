@@ -58,6 +58,8 @@ export const CALLS = {
   review_list: (c, p, i) => c.reviewList(p, i),
   thread: (c, p, i) => c.thread(p, i),
   relations: (c, p, i) => c.relations(p, i),
+  thought_entities: (c, p, i) => c.thoughtEntities(p, i),
+  entity: (c, p, i) => c.entity(p, i),
   // The plugin rides here too: 117 lets a plugin's call state a priority on an item its row stands for (SMD-3665 PR 2).
   set_priority: (c, p, i, o) => c.setPriority(p, i, { plugin: o.plugin }),
   clear_priority: (c, p, i) => c.clearPriority(p, i),
