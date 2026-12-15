@@ -15,7 +15,7 @@
 import { authenticate, bearerOf, hashKey, headerKeys, KEY_HEADERS, parseKeyRecords, canCapture, canRead, canWrite, presentedKeys, queryOf, secretMatches, CLIENT_SCOPES, SCOPES } from "./auth.ts";
 import { actorPayload } from "./store.ts";
 import { createAssert, RuntimeUrl } from "../db/test-support.ts";
-import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { mayCall, visibleToolNames, READ_TOOL_NAMES, UNLOCKS, WRITE_TOOL_NAMES, type ToolName } from "./tools.ts";
 
 const { assert, report } = createAssert();
@@ -196,22 +196,12 @@ assert(servedByMcpServer(), "the server under test is the MCP server, the REST c
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
 const BASE = `http://127.0.0.1:${server.port ?? 0}`;
 
+// A client with no key of its own: each request names its key, and whether it rides in the header or the URL.
+const mcp = mcpClient(BASE, "");
+/** The key in the URL goes after a `/`, as a connector's URL carries it. */
+const viaKey = (key: string, via: "header" | "query") => ({ key, via, path: via === "query" ? "/" : "" });
 async function toolsFor(key: string, via: "header" | "query"): Promise<string[]> {
-  const url = via === "query" ? `${BASE}/?key=${key}` : BASE;
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Accept: "application/json, text/event-stream",
-  };
-  if (via === "header") headers["x-brain-key"] = key;
-  const r = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-  });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const b = JSON.parse(line);
-  return ((b.result?.tools ?? []) as { name: string }[]).map((x) => x.name).sort();
+  return ((await mcp.rpc("tools/list", {}, viaKey(key, via))).result?.tools ?? []).map((x) => x.name).sort();
 }
 
 console.log("\n[7] A read-only key cannot see the tool that writes");
@@ -251,14 +241,7 @@ console.log("\n[7b] A capture key calling a read tool is told the tool does not 
   // (or an isError result, depending on the version), and nothing here dials
   // the database — the port nothing listens on would refuse it at once, and
   // that refusal is a different message (see [11]).
-  const r = await fetch(BASE, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": CAPTURE_KEY },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "search_thoughts", arguments: { query: "anything" } } }),
-  });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const b = JSON.parse(line);
+  const b = await mcp.rpc("tools/call", { name: "search_thoughts", arguments: { query: "anything" } }, { key: CAPTURE_KEY });
   const msg = String(b.error?.message ?? (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join(" "));
   assert(b.error !== undefined || b.result?.isError === true, "search_thoughts through a capture key is an error");
   assert(/not found|unknown tool/i.test(msg), `…saying the tool does not exist for this key (${msg.slice(0, 80)})`);
@@ -268,14 +251,7 @@ console.log("\n[7b] A capture key calling a read tool is told the tool does not 
 console.log("\n[7c] A forwarder key alone is no caller: the MCP server refuses it as it refuses a wrong key, header or URL (SMD-2284)");
 {
   for (const via of ["header", "query"] as const) {
-    const r = await fetch(via === "query" ? `${BASE}/?key=${FORWARD_KEY}` : BASE, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...(via === "header" ? { "x-brain-key": FORWARD_KEY } : {}) },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/list", params: {} }),
-    });
-    const t = await r.text();
-    const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-    const b = JSON.parse(line);
+    const b = await mcp.rpc("tools/list", {}, viaKey(FORWARD_KEY, via));
     assert(b?.error?.code === -32001 && b?.result === undefined, `a forwarder key in the ${via === "header" ? "header" : "URL"} is refused with -32001, as an unknown key is — no tool list at all (${JSON.stringify(b).slice(0, 80)})`);
   }
 }
@@ -331,14 +307,8 @@ console.log("\n[8c] A forwarder key beside a client's key is passed over at ever
     assert(alone.body !== "ok" && beside.status === alone.status && beside.type === alone.type && beside.body !== "ok",
       `${method} ${path}: a forwarder before the client's key answers as the client's key alone (${alone.status} ${alone.type.split(";")[0]}; beside ${beside.status} ${JSON.stringify(beside.body.slice(0, 40))})`);
   }
-  const r = await fetch(BASE, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": FORWARD_KEY, "x-access-key": READ_KEY },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list", params: {} }),
-  });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const tools = ((JSON.parse(line).result?.tools ?? []) as { name: string }[]).map((x) => x.name).sort();
+  const listed = await mcp.rpc("tools/list", {}, { key: FORWARD_KEY, headers: { "x-access-key": READ_KEY } });
+  const tools = (listed.result?.tools ?? []).map((x) => x.name).sort();
   assert(tools.join() === [...visibleToolNames({ scope: "read" })].sort().join(), `the MCP endpoint: a forwarder before a read key lists the read tools (${tools.length})`);
 }
 
