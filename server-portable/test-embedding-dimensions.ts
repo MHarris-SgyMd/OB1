@@ -24,8 +24,8 @@
  */
 
 import { SQL } from "bun";
-import { createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { bootBrain, oneHot, stubProvider } from "./test-support.ts";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,58 +38,33 @@ const META_MODEL = "qwen2.5:7b";
 
 const { assert, report } = createAssert();
 
-// Fresh schema at the truncated width.
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
-
 /** A provider that honours `dimensions`, until told to ignore it. */
 let ignoreDimensions = false;
 let lastBody: Record<string, unknown> = {};
 let lastInput = "";
-const provider = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  async fetch(req) {
-    const url = new URL(req.url);
-    const body = (await req.json()) as Record<string, unknown>;
-    if (url.pathname.endsWith("/embeddings")) {
-      lastBody = body;
-      lastInput = String(body.input ?? "");
-      const asked = Number(body.dimensions);
-      const width = !ignoreDimensions && asked ? asked : NATIVE;
-      // Keyed off the text with any query instruction stripped, so a prompted
-      // query and its document still land on the same axis. Without this the stub
-      // would report a miss for what is actually correct behaviour.
-      const bare = String(body.input ?? "").replace(/^Instruct:[^\n]*\nQuery: /, "");
-      const v = new Array(width).fill(0);
-      v[bare.length % width] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
-    }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["mrl"], type: "idea", people: [] }) } }],
-    });
+const provider = stubProvider({
+  dim: DIM,
+  metadata: { topics: ["mrl"], type: "idea", people: [] },
+  answer: ({ path, body }) => {
+    if (!path.endsWith("/embeddings")) return undefined;
+    lastBody = body;
+    lastInput = String(body.input ?? "");
+    const asked = Number(body.dimensions);
+    const width = !ignoreDimensions && asked ? asked : NATIVE;
+    // Keyed off the text with any query instruction stripped, so a prompted
+    // query and its document still land on the same axis. Without this the stub
+    // would report a miss for what is actually correct behaviour.
+    const bare = lastInput.replace(/^Instruct:[^\n]*\nQuery: /, "");
+    return Response.json({ data: [{ embedding: oneHot(width, bare.length) }], model: body.model });
   },
 });
 
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = `http://127.0.0.1:${provider.port}/v1`;
-// Declared local to the egress gate (SMD-1903): the stub is on this box, and
-// the gate reads the flag, never the address — without it the default, deny,
-// refuses every call to it. test-egress.ts holds that case.
-process.env.OB1_LLM_LOCAL = "1";
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_EMBEDDING_DIMENSIONS = "on";
-process.env.OB1_METADATA_MODEL = META_MODEL;
-process.env.MCP_ACCESS_KEY = "dim-key";
-delete process.env.OPENROUTER_API_KEY;
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-
-const { call } = mcpClient(BASE, "dim-key");
+// The schema at the truncated width.
+const { server, client } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: EMB_MODEL, provider: provider.base,
+  env: { OB1_EMBEDDING_DIMENSIONS: "on", OB1_METADATA_MODEL: META_MODEL, MCP_ACCESS_KEY: "dim-key" },
+});
+const { call } = client("dim-key");
 
 console.log(`\n  ${EMB_MODEL}: ${NATIVE} native, asking for ${DIM}\n`);
 
@@ -151,5 +126,5 @@ console.log("\n[5] A provider that ignores `dimensions` fails loudly");
   ignoreDimensions = false;
 }
 
-server.stop(); provider.stop();
+server.stop(); provider.server.stop();
 report();
