@@ -203,8 +203,10 @@ export function oneHot(dim: number, axis: number): number[] {
  * The sentinel family's axis: the index of the first sentinel a text holds, in any letters' case, or one past the
  * last for a text holding none. A text embeds onto its sentinel's axis, so a query for that sentinel ranks it first,
  * and only when the sentinel was in the text that was embedded. Sentinels are given in lower case. Texts holding no
- * sentinel share one axis, so they match each other fully. A search whose embedding failed still finds a sentinel by
- * its words: a row that means the vectors read a hit's similarity, not only that it was found.
+ * sentinel share one axis, so they match each other fully. A search whose embedding got no answer (the provider
+ * unreachable, timed out or answering 5xx; core/reads.ts's answerWithoutVector) still finds a sentinel by its words,
+ * where one the provider or the egress gate refused is refused: a row that means the vectors reads a hit's
+ * similarity, not only that it was found.
  */
 export const axisFor = (sentinels: readonly string[]) => (text: string): number => {
   const i = sentinels.findIndex((s) => text.toLowerCase().includes(s));
@@ -314,8 +316,9 @@ let brainBooted = false;
  * the egress gate (SMD-1903: the stub is on this box, and the gate reads the flag, never the address; without it the
  * default, deny, refuses every call to it, the case test-egress.ts holds), the two models and the width, and no
  * OpenRouter credential. Every other variable of the process reaches the server as it stands: a suite that needs one
- * unset deletes it in `env` (test-egress's list). Set everything through `env`. The server reads the environment once,
- * at its first request, so a knob changed after that is ignored without a word; and `MCP_ACCESS_KEYS` is never
+ * unset deletes it in `env` (test-egress's list). Set everything through `env`. The server reads most of its
+ * environment once, at its first request (root.ts's initEnv), so most knobs changed after that are ignored without a
+ * word (root.ts's Env doc names the few read where they are used); and `MCP_ACCESS_KEYS` is never
  * replaced after this returns, since loading the server added the stack's own key to it (servedByMcpServer). Once a
  * process: a second call would reset the schema under the server already running, so it throws.
  */
