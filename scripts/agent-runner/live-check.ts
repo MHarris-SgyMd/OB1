@@ -336,8 +336,19 @@ export async function selfCheck(): Promise<number> {
       const notes = s.notes.filter((n) => n.startsWith("the run's report couldn't be kept beside its record: "));
       ok(notes.length === 1 && s.stage === r.stage && s.outcome === r.outcome && s.released === r.released && s.handedBack === r.handedBack && s.commented === r.commented && s.owed.length === 0 && readRecord(stuck.dir).outcome === "passed", "a report that can't be written is one note, and the run ends as it would have");
 
+      // The note's words are the system's, and quote a path: one with a control character in it is shown printable.
+      const ESC = String.fromCharCode(27);
+      const TOKEN = `wc_${"e".repeat(64)}`;
+      const odd = passedRun(root, `report-odd${ESC}${TOKEN}-run`);
+      updateRecord(odd.dir, (rr) => { rr.step = "gate"; });
+      mkdirSync(join(reportFile(odd.dir), "x"), { recursive: true });
+      const o = await liveRun(over(`report-odd${ESC}${TOKEN}`, odd).input);
+      const oddNote = o.notes.filter((n) => n.startsWith("the run's report couldn't be kept beside its record: "));
+      ok(oddNote.length === 1 && oddNote[0].includes("<U+001B>") && !/[\x00-\x1f\x7f]/.test(oddNote[0]), "the note is shown printable (review pass 1)");
+      ok(oddNote.length === 1 && !oddNote[0].includes("e".repeat(10)) && [...oddNote[0]].length <= "the run's report couldn't be kept beside its record: ".length + 200, "a token in its words is masked, and it is cut at 200 characters");
+
       const none = makeInput(join(root, "report-brain"), { brain: "down" }, {}, null, { claimId: undefined });
-      ok((await liveRun(none.input)).notes.length === 0, "a live run that never ran keeps none and notes nothing");
+      ok((await liveRun(none.input)).notes.length === 0, "a live run that never ran notes nothing");
     });
 
     await section("a work failure relabels for a person and releases", async () => {

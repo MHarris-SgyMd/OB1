@@ -38,8 +38,8 @@ import { BACKLOG, comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } 
 import { SETTLED_STATE_TYPES } from "./select.ts";
 import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
-import { bundleFile, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
-import { keepReading, type ReportGitHub } from "./report.ts";
+import { bundleFile, isFinished, listRuns, prBodyFile, readNoFollow, readRecord, reportFile, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
+import { keepReading, keptOf, type ReportGitHub } from "./report.ts";
 import { removeWorkTrees } from "./run.ts";
 import { maskTokens } from "./text.ts";
 import type { Config, Fetch } from "./facts.ts";
@@ -459,6 +459,11 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       }
       kind = classify(r, r.claimId === null ? "none" : tokenState(tokens, r.claimId));
       if (kind === "finished") {
+        // A finished run is handled no further. Its kept report still follows what this tick did beside it (a
+        // leftover token deleted: kept as it was, the report went on saying the token was left), and a finished run
+        // with no kept report gets one, once: its own write at its end failed, or it ended before the install held
+        // this (review pass 1). GitHub is not read for either.
+        if (did.length > 0 || !existsSync(reportFile(dir))) await keepReport(d, dir, now, did, false);
         if (did.length) reports.push({ run, ticket: r.ticket, kind, did, owed: 0 });
         continue;
       }
@@ -513,17 +518,18 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
 
 /**
  * Keeps the report of a run step 0 just handled beside its record (reading.ts, SMD-4091 PR 2), written only when it
- * says something the kept one doesn't. GitHub is read for it once in a run's life: in a tick that finds its PR merged
- * or closed, the record keeping what GitHub said then (`kept`). A read that fails is made again at each tick that
- * still handles the run, so until it owes nothing; after that the report made on demand reads GitHub itself. A PR the
- * runner let go while it was open is read by nothing here. Never throws: a report that can't be kept is said, and
- * changes nothing of what step 0 did.
+ * says something the kept one doesn't. GitHub is read for it in a tick that finds its PR merged or closed, and no more
+ * once the record keeps what GitHub said (`kept`, as report.ts reads it). A read that keeps nothing (a request that
+ * failed, or a PR GitHub now says is open) is made again at each tick that still handles the run, so until it owes
+ * nothing; after that the report made on demand reads GitHub itself. A PR the
+ * runner let go while it was open is read by nothing here, nor is a finished run's (`readGitHub` false). Never
+ * throws: a report that can't be kept is said, and changes nothing of what step 0 did.
  */
-async function keepReport(d: ReconcileDeps, dir: string, now: () => Date, did: string[]): Promise<void> {
+async function keepReport(d: ReconcileDeps, dir: string, now: () => Date, did: string[], readGitHub = true): Promise<void> {
   try {
     const r = readRecord(dir);
     const ended = r.prEnd?.state === "merged" || r.prEnd?.state === "closed";
-    const res = await keepReading({ state: d.state, runnerDir: d.runnerDir, dir, at: "step 0", gh: ended && r.kept === undefined ? (d.reportReads ?? null) : null, now: now() });
+    const res = await keepReading({ state: d.state, runnerDir: d.runnerDir, dir, at: "step 0", gh: readGitHub && ended && keptOf(r) === null ? (d.reportReads ?? null) : null, now: now() });
     if (res.keptRecord) did.push(`what GitHub says of PR #${r.pr} now is kept in its record, for its report`);
   } catch (e) {
     did.push(`its report couldn't be kept beside its record (${errLine(e, 120)})`);

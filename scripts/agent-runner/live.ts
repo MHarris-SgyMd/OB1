@@ -317,7 +317,8 @@ export async function liveRun(input: LiveInput): Promise<LiveResult> {
     const at = dir ?? (result.claimId === null ? null : recordOfClaim(input.runInput.state, result.claimId));
     if (at !== null) await keepReading({ state: input.runInput.state, runnerDir: input.deps.runnerDir, dir: at, at: "end", gh: null, now: new Date() });
   } catch (e) {
-    result.notes.push(`the run's report couldn't be kept beside its record: ${maskTokens(String((e as Error)?.message ?? e)).slice(0, 200)}`);
+    // Shown printable: the words may be a parser's, quoting a byte of a record it couldn't read.
+    result.notes.push(`the run's report couldn't be kept beside its record: ${shownText(maskTokens(String((e as Error)?.message ?? e)), 200)}`);
   }
   return result;
 }

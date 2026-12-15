@@ -274,11 +274,14 @@ export function keptOf(r: RunRecord): Kept | null {
 
 /**
  * What step 0 keeps in a record of one read of GitHub (`keptOf` reads it back): the PR and CI's first go as `reportOf`
- * gives them from that read, and what the read couldn't tell. Null unless GitHub itself said the PR is merged or
- * closed: an open PR's facts can still change, and a read that failed gave none.
+ * gives them from that read, and what GitHub answered but couldn't tell (a list of commits it cut, a record that
+ * names no commit). Null unless GitHub itself said the PR is merged or closed, and answered for its commits and, when
+ * asked, for CI: an open PR's facts can still change, and a read with a request that failed is made again, not kept
+ * (review pass 1: kept, a failure of one request stood for good, its words repeated in every later report).
  */
 export function keptFrom(r: RunRecord, gh: GitHubFacts | null, readAt: string): NonNullable<RunRecord["kept"]> | null {
   if (!gh?.pr.ok || gh.pr.state === "open") return null;
+  if (gh.commits?.ok !== true || gh.ci?.ok === false) return null;
   const unread: string[] = [];
   const pr = prOf(r, gh, unread);
   const ci = ciOf(r, gh, unread);
@@ -295,7 +298,16 @@ function prOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): PrReport 
     if (gh.commits?.ok) {
       changes = changesAfter(head, gh.commits.commits, gh.commits.more);
       if (changes.changes === "unread") unread.push(head === null ? `PR #${r.pr}: the record names no commit the runner pushed, so its changes can't be told` : `PR #${r.pr} has as many commits as GitHub lists, so its changes can't be told`);
-    } else if (gh.commits) unread.push(shown(gh.commits.detail, DETAIL_MAX));
+    } else if (gh.commits) {
+      unread.push(shown(gh.commits.detail, DETAIL_MAX));
+      // GitHub answers for the PR and not for its commits: what the record kept of them stands in, while the PR is
+      // still as it was then (review pass 1: the kept word stood in only when the PR's own read failed).
+      const kept = keptOf(r);
+      if (kept && kept.pr.state === gh.pr.state) {
+        unread.push(...kept.unread);
+        changes = { changes: kept.pr.changes, commitsAfter: kept.pr.commitsAfter, mergesAfter: kept.pr.mergesAfter };
+      }
+    }
     return { number: r.pr, state: gh.pr.state, ...changes, letGo, from: "github" };
   }
   if (gh && !gh.pr.ok) unread.push(shown(gh.pr.detail, DETAIL_MAX));
@@ -539,7 +551,14 @@ export async function keepReading(a: { state: string; runnerDir: string; dir: st
   }
   const reading = readingOf({ state: a.state, runnerDir: a.runnerDir, dir: a.dir, at: a.at, facts, now: a.now });
   const before = readReading(a.dir);
-  const wrote = before === null || !sameSaid(before, reading) || (reading.github && !before.github);
+  // A kept file that can't be compared (one nested too deep to write out again) is replaced, not left for good.
+  let same = false;
+  try {
+    same = before !== null && sameSaid(before, reading);
+  } catch {
+    same = false;
+  }
+  const wrote = before === null || !same || (reading.github && !before.github);
   if (wrote) writeJsonWhole(a.dir, reportFile(a.dir), reading);
   return { wrote, keptRecord, reading };
 }
@@ -872,11 +891,17 @@ export async function main(io: Io): Promise<number> {
         if (failsInRow >= GITHUB_FAILS) stoppedAfter = name;
       }
       reports.push(reportOf(r, besideOf(io.stateDir, io.runnerDir, r), facts, now));
-      // The report the runner kept beside the record, for `--json`: what no record holds (reading.ts).
+    } catch {
+      unreadable.push(name);
+      continue;
+    }
+    // The report the runner kept beside the record, for `--json`: what no record holds (reading.ts). Apart from the
+    // record's own read: a kept file that can't be shown leaves the run's report as it is, and gives no reading.
+    try {
       const kept = opts["--json"] ? shownReading(runDir(io.stateDir, name)) : null;
       if (kept !== null) readings.push({ run: word(name), ...kept });
     } catch {
-      unreadable.push(name);
+      // No reading for this run.
     }
   }
   if (typeof since === "string") notes.push(`Only the runs started on ${since} (Central) or later; a run's name is its start in UTC.`);

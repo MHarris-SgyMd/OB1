@@ -10,15 +10,15 @@
  *   - `readReading` reads the file back, and `shownReading` gives what of it the report command prints.
  *
  * The file holds computed fields and the runner's own words, as a record does: no finding's text, no command, no model
- * output. `findingsText` names the kept file that has the review's words. Nothing here leaves the Mac: capturing a
- * run's report on stable is SMD-5297's.
+ * output. `findingsText` names the kept file that has the review's words: the review's own output. Nothing here
+ * leaves the Mac: capturing a run's report on stable is SMD-5297's.
  *
  * This module takes no value from report.ts, which imports it: the two load in either order.
  */
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { shownText } from "./guard.ts";
-import { prBodyFile, reportFile, streamFile } from "./record.ts";
+import { reportFile, streamFile } from "./record.ts";
 import type { Report } from "./report.ts";
 
 /** The sessions whose output a run keeps (session.ts: `record/stream-<role>.jsonl`). */
@@ -46,8 +46,13 @@ export type Usage = {
 /** Said in every kept report beside its counts, so the file reads by itself. */
 export const USAGE_NOTE = "Each entry is one result event of a session's kept output, as Claude Code wrote it. Nothing is added up: Claude Code's documentation says a resumed session's cost and per-model counts include the session's earlier spend, and that is not measured on this runner's pinned version.";
 
-/** The two files a review's own words are kept in, by name from the run's directory. */
-export const FINDINGS_FILES = ["pr-body.md", "record/stream-review.jsonl"] as const;
+/**
+ * The file a review's findings are kept in as the review wrote them, by its name from the run's directory: the review
+ * session's own output. A published run's `pr-body.md` is not it (review pass 1): the body gives the findings as
+ * published, each masked and cut, withheld when the secret scan flags one, and left out whole when the body is too
+ * large for GitHub.
+ */
+export const FINDINGS_FILE = "record/stream-review.jsonl";
 
 /** One reading of a run: report.ts's report of it, when it was made and at which moment, and whether GitHub was read for it. */
 export type Reading = {
@@ -62,8 +67,8 @@ export type Reading = {
   /** What of the sessions' kept output couldn't be read for `usage`, in the runner's words. */
   usageUnread: string[];
   usageNote: string;
-  /** The file beside the record that holds the review's findings as the review wrote them (`FINDINGS_FILES`): the PR body the runner built, when it kept one, else the review's own output; null when neither is there. */
-  findingsText: (typeof FINDINGS_FILES)[number] | null;
+  /** The file beside the record that holds the review's findings as the review wrote them (`FINDINGS_FILE`), when it is there; null for a run whose review kept no output. */
+  findingsText: typeof FINDINGS_FILE | null;
 };
 
 /** The most of one session's kept output that is read for its `result` events: past it the file is named as unread. */
@@ -75,6 +80,8 @@ export const MODELS_MAX = 10;
 const READING_MAX_BYTES = 8 * 1024 * 1024;
 
 const count = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+/** A string from disk, or none: anything else is no word (String() of an object can throw). */
+const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const object = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 /** A regular file's text, read through no link and without waiting on what is no file; `unread` says why not, null when it just isn't there. */
@@ -155,8 +162,7 @@ export function findingsTextOf(dir: string): Reading["findingsText"] {
       return false;
     }
   };
-  if (isFile(prBodyFile(dir))) return FINDINGS_FILES[0];
-  return isFile(streamFile(dir, "review")) ? FINDINGS_FILES[1] : null;
+  return isFile(streamFile(dir, "review")) ? FINDINGS_FILE : null;
 }
 
 /**
@@ -201,7 +207,7 @@ export function shownReading(dir: string): ShownReading | null {
     const e = object(x);
     const role = ROLES.find((r) => r === e.role);
     if (role === undefined) return [];
-    const models = (Array.isArray(e.models) ? e.models : []).slice(0, MODELS_MAX).map((m) => ({ model: shownText(String(object(m).model ?? ""), 80), ...counts(m), costUsd: count(object(m).costUsd) }));
+    const models = (Array.isArray(e.models) ? e.models : []).slice(0, MODELS_MAX).map((m) => ({ model: shownText(text(object(m).model), 80), ...counts(m), costUsd: count(object(m).costUsd) }));
     return [{ role, nth: count(e.nth) ?? 0, costUsd: count(e.costUsd), turns: count(e.turns), usage: counts(e.usage), models }];
   });
   return {
@@ -210,6 +216,6 @@ export function shownReading(dir: string): ShownReading | null {
     github: v.github === true,
     usage,
     usageUnread: v.usageUnread.filter((x): x is string => typeof x === "string").slice(0, 10).map((x) => shownText(x, 200)),
-    findingsText: FINDINGS_FILES.find((f) => f === v.findingsText) ?? null,
+    findingsText: v.findingsText === FINDINGS_FILE ? FINDINGS_FILE : null,
   };
 }

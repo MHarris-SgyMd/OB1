@@ -19,7 +19,7 @@ import type { PublishInput, PublishResult } from "./publish.ts";
 import { ticketNow } from "./board.ts";
 import { readReading } from "./reading.ts";
 import { clonePath, isFinished, prBodyFile, readRecord, recordFile, reportFile, reviewCheckout, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
-import type { ReportGitHub } from "./report.ts";
+import { keepReading, type ReportGitHub } from "./report.ts";
 
 const READY = "label-ready";
 const HANDED = "label-handed-back";
@@ -1772,6 +1772,23 @@ export async function selfCheck(): Promise<number> {
       const hk = readReading(handed.dir);
       ok(asked(h.seq).length === 0 && readRecord(handed.dir).kept === undefined && hk?.report.pr?.letGo === "handed" && hk.github === false, "a PR the runner let go while it was open: its report says so, and GitHub is read for it by nothing");
 
+      const took = pubWorld();
+      const tk = pubDeps(took, { renew: "claimed" }, {}, { pr: "open" });
+      await reconcile({ ...tk.d, reportReads: reads(tk.seq) });
+      ok(readRecord(took.dir).prEnd?.state === "taken" && asked(tk.seq).length === 0 && readRecord(took.dir).kept === undefined && readReading(took.dir)?.report.pr?.letGo === "taken", "and so for a PR let go because its claim was taken");
+
+      // A `kept` that is none the runner writes is read as none, and doesn't stop the read.
+      const oddKept = pubWorld((r) => { (r as unknown as { kept: unknown }).kept = { pr: { state: "open" } }; });
+      const ok1 = pubDeps(oddKept, {}, {}, { pr: "merged" });
+      await reconcile({ ...ok1.d, reportReads: reads(ok1.seq) });
+      ok(asked(ok1.seq).length === 3 && readRecord(oddKept.dir).kept?.pr.state === "merged" && readReading(oddKept.dir)?.report.fate === "merged unchanged", "a record whose `kept` is none the runner writes: GitHub is asked, and the record then keeps its word (review pass 1)");
+
+      // Whatever step 0 did: a tick that stops on an error for the run still keeps its report.
+      const threw = pubWorld();
+      const th = pubDeps(threw, {}, {}, { pr: "open" });
+      const thres = await reconcile({ ...th.d, github: { ...th.d.github!, pr: async () => { throw new Error("a bug in the reads"); } } });
+      ok(thres.reports[0]?.did.some((x) => x.startsWith("stopped on an error")) === true && readReading(threw.dir)?.report.fate === "PR open" && readReading(threw.dir)?.at === "step 0", "a run step 0 stopped on an error for has its report kept all the same");
+
       const shut = pubWorld();
       const c = pubDeps(shut, {}, {}, { pr: "closed" });
       await reconcile({ ...c.d, reportReads: reads(c.seq, { state: "closed" }) });
@@ -1805,9 +1822,29 @@ export async function selfCheck(): Promise<number> {
       const sres = await reconcile(s.d);
       ok(isFinished(readRecord(stuck.dir)) && comments(s.gqlCalls) === 1 && sres.reports[0]?.did.some((d) => d.startsWith("its report couldn't be kept beside its record (")) === true && !sres.reports[0]?.did.some((d) => d.startsWith("stopped on an error")), "a report that can't be written is said in the tick's log, and changes nothing of what step 0 did");
 
+      // A finished run is handled no further, but is not left with no report, or with one this tick made false (review pass 1).
       const done = world(settled("passed"), false);
+      const dn = deps(done);
+      const dres = await reconcile({ ...dn.d, reportReads: reads(dn.seq) });
+      const doneText = existsSync(reportFile(done.dir)) ? readFileSync(reportFile(done.dir), "utf8") : "";
+      ok(readReading(done.dir)?.at === "step 0" && readReading(done.dir)?.report.fate === "gate passed, not published" && dres.reports.length === 0 && dn.seq.length === 0, "a run finished before the tick, with no kept report (its own write at its end failed, or it ended before the runner kept one): it gets one, with nothing said or sent");
+      updateRecord(done.dir, (r) => { r.claimEnd = "lost"; });
       await reconcile(deps(done).d);
-      ok(!existsSync(reportFile(done.dir)), "a run finished before the tick is not handled, so step 0 writes no report for it");
+      ok(doneText !== "" && readFileSync(reportFile(done.dir), "utf8") === doneText, "once: a finished run that has a kept report is not read again, whatever its record says since");
+
+      const old = world((r) => { settled("published")(r); r.pr = 12; r.head = H; r.prEnd = { state: "merged", at: "t" }; }, false);
+      const od = pubDeps(old, {}, {}, { pr: "merged" });
+      const ores = await reconcile({ ...od.d, reportReads: reads(od.seq) });
+      ok(ores.reports.length === 0 && od.seq.length === 0 && readReading(old.dir)?.report.fate === "merged, changes unread" && readReading(old.dir)?.github === false && readRecord(old.dir).kept === undefined, "a finished run whose PR merged before the runner kept GitHub's word: its report is made from the record alone, GitHub not read for it");
+
+      // The report names a token only by a claim id shaped as the brain's are.
+      const LEFT_CLAIM = "11111111-2222-4333-8444-555555555555";
+      const left = world((r) => { settled("passed")(r); r.claimId = LEFT_CLAIM; r.claimEnd = "released"; r.startedAt = "2026-12-01T00:00:00.000Z"; r.workEndedAt = "2026-12-01T00:30:00.000Z"; }, false);
+      writeToken(claimsDir(left.runnerDir), { id: LEFT_CLAIM, token: `wc_${"a".repeat(64)}`, ticket: "SMD-9", piece: null, lease_seconds: 86400 });
+      await keepReading({ state: left.state, runnerDir: left.runnerDir, dir: left.dir, at: "end", gh: null, now: new Date("2026-12-02T00:00:00Z") });
+      const rulesBefore = readReading(left.dir)?.report.rules ?? [];
+      const lres = await reconcile(deps(left).d);
+      ok(rulesBefore.length === 1 && rulesBefore[0].includes("token is still kept") && lres.reports[0]?.kind === "finished" && lres.reports[0].did.join() === "deleted a token left after its claim's end was recorded" && readReading(left.dir)?.report.rules.length === 0 && readReading(left.dir)?.at === "step 0", "a finished run whose leftover token this tick deleted: its kept report, which said the token was left, is made again and says so no more");
     });
 
     await section("ticketNow: whom a ticket is assigned or delegated to, as Linear names them", async () => {

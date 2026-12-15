@@ -7,11 +7,12 @@
  *   bun scripts/agent-runner/reading-check.ts --self-check
  */
 
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EVENTS_MAX, FINDINGS_FILES, MODELS_MAX, USAGE_NOTE, findingsTextOf, readReading, sameSaid, shownReading, usageOf, type Reading } from "./reading.ts";
-import { prBodyFile, readRecord, recordFile, reportFile, runDir, startRecord, streamFile, updateRecord, type RunRecord } from "./record.ts";
+import { claimsDir } from "./claims.ts";
+import { EVENTS_MAX, FINDINGS_FILE, MODELS_MAX, STREAM_MAX_BYTES, USAGE_NOTE, findingsTextOf, readReading, sameSaid, shownReading, usageOf, type Reading } from "./reading.ts";
+import { clonePath, prBodyFile, readRecord, recordFile, reportFile, runDir, startRecord, streamFile, updateRecord, type RunRecord } from "./record.ts";
 import { besideOf, keepReading, keptFrom, keptOf, readRun, readingOf, reportOf, type GitHubFacts, type ReportGitHub } from "./report.ts";
 
 const HEAD = "a".repeat(40);
@@ -127,6 +128,11 @@ export async function selfCheck(): Promise<number> {
       const two = usageOf(resumed.dir).usage;
       ok(two.length === 3 && eq(two.map((u) => [u.role, u.nth, u.costUsd, u.turns]), [["worker", 1, 1.25, 7], ["worker", 2, 3, 4], ["review", 1, 0.5, 2]]), "a resumed worker's two result events and the review's one (its file ending with no newline): three entries, the worker's first, each as it stands, nothing added up");
       ok(eq(two[1].usage, { inputTokens: 5, outputTokens: 6, cacheReadTokens: null, cacheWriteTokens: null }), "a count the event doesn't give is null, not 0");
+      const zeros = fresh();
+      stream(zeros.dir, "worker", ['{"type": "result", "total_cost_usd": 0, "num_turns": 0, "usage": {"input_tokens": 0}}', resultEvent({ modelUsage: { ["n".repeat(500)]: {} } })]);
+      const z = usageOf(zeros.dir).usage;
+      ok(z.length === 2 && z[0].costUsd === 0 && z[0].turns === 0 && z[0].usage.inputTokens === 0 && z[0].usage.outputTokens === null, "a count of 0 is 0, not null; and an event written with a space after each colon is read as one");
+      ok(z[1]?.models[0]?.model.startsWith("nnnn") === true && [...z[1].models[0].model].length <= 80, "a model's name is cut at 80 characters");
 
       const odd = fresh();
       stream(odd.dir, "worker", [resultEvent({ total_cost_usd: "1", num_turns: -1, usage: [1, 2], modelUsage: { [`m${ESC}[31m`]: { inputTokens: Number.NaN, outputTokens: "9", costUSD: -2 }, plain: null } })]);
@@ -143,7 +149,14 @@ export async function selfCheck(): Promise<number> {
       stream(big.dir, "worker", [resultEvent()]);
       stream(big.dir, "review", [resultEvent()]);
       const size = lstatSync(streamFile(big.dir, "worker")).size;
-      ok(eq(usageOf(big.dir, size).usage.map((u) => u.role), ["worker", "review"]) && usageOf(big.dir, size - 1).usage.length === 0 && eq(usageOf(big.dir, size - 1).unread, ["record/stream-worker.jsonl is over 0 MB", "record/stream-review.jsonl is over 0 MB"]), "a file at the most that is read is read; one byte over, it is named as unread and gives no entry");
+      ok(eq(usageOf(big.dir, size).usage.map((u) => u.role), ["worker", "review"]) && usageOf(big.dir, size - 1).usage.length === 0 && eq(usageOf(big.dir, size - 1).unread, ["record/stream-worker.jsonl is over 0 MB", "record/stream-review.jsonl is over 0 MB"]), "a file at the limit given is read; one byte over, it is named as unread and gives no entry");
+      const sparse = fresh();
+      stream(sparse.dir, "worker", [resultEvent()]);
+      truncateSync(streamFile(sparse.dir, "worker"), STREAM_MAX_BYTES);
+      const atMost = usageOf(sparse.dir);
+      truncateSync(streamFile(sparse.dir, "worker"), STREAM_MAX_BYTES + 1);
+      ok(STREAM_MAX_BYTES === 64 * 1024 * 1024 && atMost.usage.length === 1 && atMost.unread.length === 0 && eq(usageOf(sparse.dir), { usage: [], unread: ["record/stream-worker.jsonl is over 64 MB"] }), "the most read of one session's output is 64 MB: a file of that size is read, and one a byte longer is named as over it");
+      ok(streamFile("/r", "worker") === "/r/record/stream-worker.jsonl" && streamFile("/r", "review") === "/r/record/stream-review.jsonl" && reportFile("/r") === "/r/report.json", "the files' names: a session's output where session.ts keeps it (record/stream-<role>.jsonl), and the kept report as report.json beside the record");
 
       // A name that is no regular file is never opened to read.
       const linked = fresh();
@@ -156,7 +169,7 @@ export async function selfCheck(): Promise<number> {
       const piped = fresh();
       mkdirSync(join(piped.dir, "record"), { recursive: true });
       const fifo = Bun.spawnSync(["mkfifo", streamFile(piped.dir, "worker")]);
-      ok(fifo.exitCode === 0 && eq(usageOf(piped.dir).unread, ["record/stream-worker.jsonl is not a regular file"]), "a pipe there is not opened, so the read doesn't wait on it");
+      ok(fifo.exitCode === 0 && eq(usageOf(piped.dir).unread, ["record/stream-worker.jsonl is not a regular file"]), "a pipe there is named as unread, and the read doesn't wait on it");
     });
 
     await section("findingsTextOf: where the review's own words are kept, by name", () => {
@@ -165,12 +178,16 @@ export async function selfCheck(): Promise<number> {
       stream(f.dir, "worker", [resultEvent()]);
       ok(findingsTextOf(f.dir) === null, "the worker's output alone holds no finding: null");
       stream(f.dir, "review", [resultEvent()]);
-      ok(findingsTextOf(f.dir) === "record/stream-review.jsonl" && existsSync(join(f.dir, FINDINGS_FILES[1])), "the review's kept output, when no PR body was kept: named as it lies from the run's directory");
-      symlinkSync(join(root, "elsewhere.jsonl"), prBodyFile(f.dir));
-      ok(findingsTextOf(f.dir) === "record/stream-review.jsonl", "a link where the PR body goes is no PR body");
-      rmSync(prBodyFile(f.dir));
-      writeFileSync(prBodyFile(f.dir), "body\n", { mode: 0o600 });
-      ok(findingsTextOf(f.dir) === "pr-body.md" && existsSync(join(f.dir, FINDINGS_FILES[0])), "the PR body the runner built, once kept: named before the review's output");
+      ok(findingsTextOf(f.dir) === "record/stream-review.jsonl" && FINDINGS_FILE === "record/stream-review.jsonl" && existsSync(join(f.dir, FINDINGS_FILE)), "the review's kept output: named as it lies from the run's directory");
+      writeFileSync(prBodyFile(f.dir), "### Model output omitted\n", { mode: 0o600 });
+      ok(findingsTextOf(f.dir) === "record/stream-review.jsonl", "a PR body kept beside it is not named: it has the findings as published, cut, withheld or left out, not as the review wrote them");
+      const bodyOnly = fresh();
+      writeFileSync(prBodyFile(bodyOnly.dir), "body\n", { mode: 0o600 });
+      ok(findingsTextOf(bodyOnly.dir) === null, "a PR body with no review's output beside it: null");
+      const linked = fresh();
+      mkdirSync(join(linked.dir, "record"), { recursive: true });
+      symlinkSync(join(root, "elsewhere.jsonl"), streamFile(linked.dir, "review"));
+      ok(findingsTextOf(linked.dir) === null, "a link where the review's output goes is no review's output");
     });
 
     await section("the kept report: written whole beside the record, and only when it says something new", async () => {
@@ -204,13 +221,32 @@ export async function selfCheck(): Promise<number> {
       // What is at the file's path is never read through, nor written through.
       const l = fresh();
       const target = join(root, "target.json");
-      writeFileSync(target, "{}\n");
+      writeFileSync(target, JSON.stringify(kept));
       symlinkSync(target, reportFile(l.dir));
-      ok(readReading(l.dir) === null && (await keep(l, null)).wrote && lstatSync(reportFile(l.dir)).isFile() && readFileSync(target, "utf8") === "{}\n", "a link at the file's path is not read, and the write replaces the link itself: what it pointed at is untouched");
-      for (const [what, body] of [["text that is no JSON", "not json"], ["another version's file", JSON.stringify({ ...kept, v: 2 })], ["a file with no report", JSON.stringify({ ...kept, report: null })], ["a list", "[]"], ["null", "null"]] as const) {
+      ok(readReading(l.dir) === null && (await keep(l, null)).wrote && lstatSync(reportFile(l.dir)).isFile() && readFileSync(target, "utf8") === JSON.stringify(kept), "a link at the file's path is not read, and the write replaces the link itself: what it pointed at is untouched");
+      for (const [what, body] of [["text that is no JSON", "not json"], ["another version's file", JSON.stringify({ ...kept, v: 2 })], ["a file with no report", JSON.stringify({ ...kept, report: null })], ["a usage that is no list", JSON.stringify({ ...kept, usage: {} })], ["unread words that are no list", JSON.stringify({ ...kept, usageUnread: "x" })], ["a list", "[]"], ["null", "null"]] as const) {
         writeFileSync(reportFile(l.dir), body);
         ok(readReading(l.dir) === null && shownReading(l.dir) === null && (await keep(l, null)).wrote && onDisk(l.dir).v === 1, `${what} there is no kept report: the next reading replaces it`);
       }
+      const DEEP = 200_000;
+      writeFileSync(reportFile(l.dir), `{"v":1,"madeAt":"x","at":"end","github":false,"report":{"deep":${"[".repeat(DEEP)}${"]".repeat(DEEP)}},"usage":[],"usageUnread":[],"usageNote":"","findingsText":null}`);
+      const deep = readReading(l.dir);
+      let unwritable = false;
+      try {
+        JSON.stringify(deep);
+      } catch {
+        unwritable = true;
+      }
+      ok(deep !== null && unwritable && (await keep(l, null)).wrote && typeof onDisk(l.dir).report.fate === "string", "a kept report nested too deep to write out again, so not to be compared, is replaced, not left for good (review pass 1)");
+
+      // A reading looks beside the record as the report command does.
+      const BESIDE_CLAIM = "11111111-2222-4333-8444-555555555555";
+      const b = fresh((r) => { r.outcome = "passed"; r.endedAt = "2026-12-14T15:31:00.000Z"; r.claimId = BESIDE_CLAIM; });
+      mkdirSync(clonePath(b.dir), { recursive: true });
+      mkdirSync(claimsDir(b.runner), { recursive: true, mode: 0o700 });
+      writeFileSync(join(claimsDir(b.runner), `${BESIDE_CLAIM}.json`), "{}", { mode: 0o600 });
+      const besideRules = (await keep(b, null)).reading.report.rules;
+      ok(besideRules.length === 2 && besideRules.some((x) => x.includes("work trees left behind")) && besideRules.some((x) => x.includes("token is still kept")), "a work tree left in the run's directory and a token still kept under the runner's own are each said in the kept report");
 
       const d = fresh();
       mkdirSync(join(reportFile(d.dir), "x"), { recursive: true });
@@ -251,6 +287,7 @@ export async function selfCheck(): Promise<number> {
       const without = await keep(e, null);
       const withGh = await keep(e, stubReads().gh, LATER_STILL);
       ok(without.wrote && without.reading.github === false && sameSaid(without.reading, withGh.reading) && withGh.wrote && onDisk(e.dir).github === true, "of two readings that say the same, one made with GitHub read replaces one made without");
+      ok(!(await keep(e, stubReads().gh, LATER_STILL)).wrote, "and a second made with GitHub read, saying the same, is not written");
 
       const closed = fresh((r) => { merged(r); r.prEnd = { state: "closed", at: "2026-12-15T10:00:00.000Z" }; });
       await keep(closed, stubReads({ state: "closed", commits: { ok: true, commits: [{ sha: HEAD, parents: 1 }, { sha: OTHER, parents: 1 }, { sha: "c".repeat(40), parents: 2 }], more: false }, ci: { ok: true, runs: 1, first: [{ name: "Brain Checks", result: "failed", rerun: false }], passingNow: false } }).gh);
@@ -265,17 +302,25 @@ export async function selfCheck(): Promise<number> {
       const failedRead = await keep(down, dn.gh);
       ok(eq(dn.asked, [`pr 12 ${BRANCH}`]) && !failedRead.keptRecord && readRecord(down.dir).kept === undefined && failedRead.reading.github === false && failedRead.reading.report.pr?.from === "record" && failedRead.reading.report.unread.includes("GitHub answered 502 (PR #12)"), "a PR GitHub doesn't answer for is asked nothing more and kept in no record: the reading says the read failed, from the record's own word");
 
-      // What the read couldn't tell is kept too, so a later reading says the same.
+      // What GitHub answered but couldn't tell is kept too, so a later reading says the same.
       const cut = fresh((r) => { merged(r); r.ci = { head: HEAD, failed: [] }; });
-      const withCut = await keep(cut, stubReads({ commits: { ok: true, commits: [{ sha: HEAD, parents: 1 }], more: true }, ci: { ok: false, detail: "GitHub answered 502 (CI)" } }).gh);
+      const withCut = await keep(cut, stubReads({ commits: { ok: true, commits: [{ sha: HEAD, parents: 1 }], more: true } }).gh);
       const k = readRecord(cut.dir).kept;
-      ok(k?.pr.changes === "unread" && k.ci === null && eq(k.unread, ["PR #12 has as many commits as GitHub lists, so its changes can't be told", "GitHub answered 502 (CI)"]) && withCut.reading.report.ci?.from === "record", "a list of commits GitHub cut, and CI unread where the record has its own word: the changes kept unread, no word of CI kept, and what the read couldn't tell kept as said");
+      ok(k?.pr.changes === "unread" && eq(k.ci, { result: "passed", failed: [] }) && eq(k.unread, ["PR #12 has as many commits as GitHub lists, so its changes can't be told"]), "a list of commits GitHub answered with and cut: the changes kept unread, with why, since no later read would tell more");
       const afterCut = await keep(cut, null, LATER_STILL);
       ok(!afterCut.wrote && eq(afterCut.reading.report, withCut.reading.report) && afterCut.reading.report.fate === "merged, changes unread", "the reading after it, GitHub unread, is the same report, what was unread said in the same words");
 
-      const noCi = fresh(merged);
-      const nc = await keep(noCi, stubReads({ ci: { ok: false, detail: "GitHub answered 502 (CI)" } }).gh);
-      ok(eq(readRecord(noCi.dir).kept?.ci, { result: "unread", failed: [] }) && nc.reading.report.ci?.from === "github" && eq((await keep(noCi, null, LATER_STILL)).reading.report, nc.reading.report), "CI unread and no word of it in the record: kept as unread, GitHub's own, and read back the same");
+      // A request that failed is no answer: nothing of that read is kept, so it is made again (review pass 1).
+      for (const [what, over, said] of [
+        ["its commits", { commits: { ok: false, detail: "GitHub answered 502 (commits)" } }, "GitHub answered 502 (commits)"],
+        ["CI", { ci: { ok: false, detail: "GitHub's rate limit is spent (CI)" } }, "GitHub's rate limit is spent (CI)"],
+      ] as const) {
+        const half = fresh(merged);
+        const first = await keep(half, stubReads(over).gh);
+        ok(!first.keptRecord && readRecord(half.dir).kept === undefined && first.reading.github === true && first.reading.report.unread.includes(said), `GitHub answering for the PR and not for ${what}: nothing is kept in the record, and the reading says what failed`);
+        const second = await keep(half, stubReads().gh, LATER_STILL);
+        ok(second.keptRecord && second.wrote && second.reading.report.fate === "merged unchanged" && second.reading.report.unread.length === 0 && eq(readRecord(half.dir).kept?.unread, []), `asked again, GitHub answering for ${what} too: kept then, and the failure is said no more`);
+      }
 
       const noPr = fresh();
       const np = stubReads();
@@ -298,6 +343,14 @@ export async function selfCheck(): Promise<number> {
       const ciDown = report(r(good), { ...live, ci: { ok: false, detail: "GitHub answered 502 (CI)" } });
       ok(ciDown.pr?.changes === "none" && ciDown.ci?.result === "passed on a re-run" && eq(ciDown.unread, ["GitHub answered 502 (CI)"]), "the PR read and CI not: the kept word of CI stands in for CI alone");
       ok(eq(report(r({ ...good, ci: null }, { ci: { head: HEAD, failed: ["Brain Checks"] } })).ci, { result: "failed", failed: ["Brain Checks"], from: "record" }), "no word of CI kept: the record's own, said as the record's");
+      const closedKept = report(r({ ...good, pr: { ...good.pr, state: "closed" } }, { prEnd: { state: "closed", at: "2026-12-15T10:00:00.000Z" } }));
+      ok(closedKept.fate === "closed unmerged" && closedKept.pr?.from === "github" && closedKept.pr.changes === "some" && closedKept.pr.commitsAfter === 2, "a kept closed PR is read as a merged one is");
+      ok(eq(report(r(good, { ci: { head: HEAD, failed: [] } })).ci, { result: "passed on a re-run", failed: [], from: "github" }), "the kept word of CI comes before the record's own, which knows no re-run");
+      ok((["passed", "passed on a re-run", "failed", "cut short", "unfinished", "none", "unread"] as const).every((result) => eq(report(r({ ...good, ci: { result, failed: [] } })).ci, { result, failed: [], from: "github" })), "each result the report gives of CI is read back as kept, a run still going then (`unfinished`) and one cut short among them");
+      const commitsDown = report(r(good), { ...live, commits: { ok: false, detail: "GitHub answered 502 (commits)" } });
+      ok(commitsDown.fate === "merged after changes" && commitsDown.pr?.commitsAfter === 2 && commitsDown.pr.mergesAfter === 1 && eq(commitsDown.unread, ["GitHub answered 502 (commits)", "said"]) && commitsDown.ci?.result === "passed", "the PR read and its commits not: the kept word of its changes stands in, the failed read said, and CI is GitHub's now (review pass 1)");
+      const moved = report(r(good), { pr: { ok: true, state: "closed", head: HEAD }, commits: { ok: false, detail: "GitHub answered 502 (commits)" }, ci: null });
+      ok(moved.fate === "closed unmerged" && moved.pr?.changes === "unread" && eq(moved.unread, ["GitHub answered 502 (commits)"]), "but not for a PR GitHub now gives another state than the kept one: its changes are unread");
 
       for (const [what, bad] of [["a PR state the runner never keeps", { ...good, pr: { ...good.pr, state: "open" } }], ["changes that are no word of the runner's", { ...good, pr: { ...good.pr, changes: "many" } }], ["no PR in it", { ...good, pr: null }], ["a list", [good]], ["a string", "merged"], ["null", null]] as const) ok(keptOf(r(bad)) === null && report(r(bad)).pr?.from === "record", `a kept that is none the runner writes (${what}) is read as none`);
       const odd = keptOf(r({ ...good, pr: { ...good.pr, commitsAfter: -1, mergesAfter: "2" }, ci: { result: "exploded", failed: ["x"] }, unread: [`a${ESC}b`, 7, "z".repeat(400), ...Array.from({ length: 40 }, () => "w")] }));
@@ -308,6 +361,10 @@ export async function selfCheck(): Promise<number> {
       const rec = readRun(base.state, RUN);
       ok(keptFrom(rec, null, "t") === null && keptFrom(rec, { pr: { ok: false, detail: "x" }, commits: null, ci: null }, "t") === null && keptFrom(rec, { ...live, pr: { ok: true, state: "open", head: HEAD } }, "t") === null, "nothing is kept of no read, of a read that failed, or of an open PR");
       ok(eq(keptFrom(rec, live, "t"), { readAt: "t", pr: { state: "merged", changes: "none", commitsAfter: 0, mergesAfter: 0 }, ci: { result: "passed", failed: [] }, unread: [] }) && eq(keptFrom(rec, { ...live, ci: null }, "t")?.ci, { result: "unread", failed: [] }), "of a merged PR: its changes, and CI's first go as the report gives it from that read");
+      ok(keptFrom(rec, { ...live, commits: { ok: false, detail: "x" } }, "t") === null && keptFrom(rec, { ...live, commits: null }, "t") === null && keptFrom(rec, { ...live, ci: { ok: false, detail: "x" } }, "t") === null, "nothing is kept of a read whose request for the commits or for CI failed, or was never made for the commits");
+      // CI not asked for (the record's commit is none GitHub knows by id) and the record with its own word of it: that word is the record's, and is not kept as GitHub's.
+      const ownCi = keptFrom({ ...rec, head: "no-commit-id", ci: { head: "no-commit-id", failed: ["Brain Checks"] } }, { ...live, ci: null }, "t");
+      ok(ownCi !== null && ownCi.ci === null && ownCi.pr.changes === "some", "CI's result from the record's own word is kept as no word of GitHub's");
       const round = keptFrom(rec, live, "t");
       ok(eq(report({ ...rec, kept: round ?? undefined }), report(rec, live)), "a report from what was kept is the report from the read itself");
     });
@@ -330,7 +387,11 @@ export async function selfCheck(): Promise<number> {
       const odd = shownReading(f.dir);
       ok(odd !== null && !/[\x00-\x1f\x7f]/.test(JSON.stringify(odd)) && odd.madeAt === "" && odd.at === "step 0" && odd.github === false && odd.findingsText === null && eq(odd.usageUnread, ["u<U+001B>"]), "a kept report is JSON from disk: a date that is none is blank, a file name that is neither of the two is null, and each word is shown printable");
       ok(odd !== null && eq(odd.usage, [{ role: "worker", nth: 0, costUsd: null, turns: null, usage: { inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null }, models: [{ model: "m<U+001B>", inputTokens: 1, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null }, { model: "", inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, costUsd: null }] }]), "an entry of a role that is none is dropped, and each count that is none is null");
-      ok(existsSync(reportFile(f.dir)) && readlinkSafe(reportFile(f.dir)) === null, "the kept report is a file of its own, no link");
+      writeFileSync(reportFile(f.dir), JSON.stringify({ ...kept, usage: [{ role: "review", nth: 1, models: [{ model: { toString: 1, valueOf: 2 } }, { model: 7 }, { model: ["m"] }] }] }));
+      ok(eq(shownReading(f.dir)?.usage[0]?.models.map((m) => m.model), ["", "", ""]), "a model's name that is no string is no name, and shows as none: nothing is thrown (review pass 1)");
+      writeFileSync(reportFile(f.dir), JSON.stringify({ ...kept, usageUnread: Array.from({ length: 50 }, () => "w".repeat(1000)), usage: Array.from({ length: 100 }, () => ({ role: "worker", nth: 1, models: Array.from({ length: 30 }, () => ({ model: "m" })) })) }));
+      const capped = shownReading(f.dir);
+      ok(capped !== null && capped.usageUnread.length === 10 && capped.usageUnread.every((w) => [...w].length <= 200) && capped.usage.length === 2 * EVENTS_MAX && capped.usage.every((u) => u.models.length === MODELS_MAX), `of a kept report the command gives at most 10 unread words of 200 characters, ${2 * EVENTS_MAX} entries and ${MODELS_MAX} models an entry`);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -339,15 +400,6 @@ export async function selfCheck(): Promise<number> {
   console.log(`${passed} passed, ${failed} failed`);
   console.log(failed ? `${failed} failed` : "all passed");
   return failed ? 1 : 0;
-}
-
-/** Where a link points, or null for what is no link. */
-function readlinkSafe(path: string): string | null {
-  try {
-    return readlinkSync(path);
-  } catch {
-    return null;
-  }
 }
 
 if (import.meta.main) {
