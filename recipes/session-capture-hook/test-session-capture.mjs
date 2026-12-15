@@ -4941,6 +4941,8 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
     "a field past the server's bound is not sent (one over 4000 characters would refuse the whole renewal), and one at it is");
   assert(placeOf(`/x/${"w".repeat(PLACE_BOUNDS.worktree)}`).worktree?.length === 200 && !("worktree" in placeOf(`/x/${"w".repeat(201)}`)),
     "a worktree name of 200 characters is sent and one of 201 is not (mutation pass)");
+  assert(placeOf(`/x/${"🌿".repeat(200)}`).worktree === "🌿".repeat(200) && !("worktree" in placeOf(`/x/${"🌿".repeat(201)}`)),
+    "the bounds count characters as Postgres does: 200 emoji (400 UTF-16 units) are sent, 201 are not (review pass 9)");
   assert(["a b", "../x", "a/b", tok(9), "", undefined, 7].every((s) => !("session" in placeOf(WTB, s))), "a session id with white space or a path, a claim token, or no text is not sent");
   // Through the hook: a worktree whose branch can be read passes it.
   writeFileSync(join(WT, ".git"), `gitdir: ${GITDIR}\n`);
@@ -4983,6 +4985,21 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook();
   assert(!("branch" in renews().at(-1).args) && renews().at(-1).args.worktree === "wt", "a worktree switched to main sends no branch with its one claim's renewal");
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-place\n");
+  // A stack's next piece: its token is written before its branch is checked out, so its first renewal here sends no
+  // branch (the merged piece's names the same ticket); from the next, the branch is its own (review pass 9).
+  rmSync(join(CLAIMS, `${C(1)}.json`));
+  putClaim(151, { piece: "PR 2" });
+  await claimsHook();
+  const firstPiece = renews().at(-1);
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr2\n");
+  age(151, 61);
+  await claimsHook();
+  assert(firstPiece?.args.id === C(151) && !("branch" in firstPiece.args) && firstPiece.args.worktree === "wt" && renews().at(-1)?.args.branch === "me/smd-9001-pr2",
+    "a claim's first renewal here sends no branch, as the merged piece's may still be checked out; the next sends its own");
+  rmSync(join(CLAIMS, `${C(151)}.json`));
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-place\n");
+  putClaim(1);
+  await claimsHook();
   writeFileSync(join(WT, ".git"), "gitdir: /elsewhere/.git/worktrees/wt\n");
   // What the brain says of the place goes on the renewal's line: a server from before 167 drops it unread, and a fill
   // that left a field out says which; a place recorded adds nothing.

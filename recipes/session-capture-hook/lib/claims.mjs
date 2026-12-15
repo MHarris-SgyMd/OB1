@@ -135,14 +135,14 @@ export function worktreeRoot(dir) {
 // recorded and only adds a line, and one over 4000 characters would refuse the
 // whole renewal (the server's schema) and let the claim lapse.
 
-/** The server's bounds (migration 167's ob1_work_claim_place), in UTF-16 code units: a longer field is not sent. */
+/** The server's bounds (migration 167's ob1_work_claim_place), in characters as Postgres counts them (code points): a longer field is not sent. */
 export const PLACE_BOUNDS = Object.freeze({ worktree: 200, branch: 255, session: 100 });
 /** A session id as the hook passes one: the harness's id, no white space or path, no longer than its bound. */
 const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/;
 /** Whether `v` is a session id the hook passes: shaped as one, and not a claim token (`wc_…`) given in its place by mistake. */
 export const sessionIdOk = (v) => typeof v === "string" && SESSION_ID_RE.test(v) && !/^wc_/i.test(v);
 /** Whether `v` is text worth sending for a place field: not blank, no control character, inside its bound. */
-const placeText = (v, bound) => typeof v === "string" && v.trim() !== "" && !/\p{Cc}/u.test(v) && v.length <= bound;
+const placeText = (v, bound) => typeof v === "string" && v.trim() !== "" && !/\p{Cc}/u.test(v) && [...v].length <= bound;
 
 /** A regular file's text, read through a handle that follows no link and never waits on a FIFO; null otherwise. */
 function regularText(path) {
@@ -806,6 +806,7 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
   const sessionArg = sessionIdOk(session) ? session : undefined;
   const now = Date.now();
   const work = [], stamps = [], live = [], outcomes = [];
+  const landedHere = new Set(); // the claims a renewal of the hook's has landed for: see the branch below
   const skip = (line) => { outcomes.push({ skipped: true, line }); if (force || atOnce) { useStateRoot(brains[0].root); log(`claims: ${line}`); } };
   const files = claimFiles(root);
   // An id asked for by hand that no file holds is said, not passed over (review pass 3).
@@ -821,6 +822,7 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
     if (!brain) { if (renewIt) skip(`skipped ${claimLabel(f.claim)}: ${why}`); continue; }
     useStateRoot(brain.root);
     const st = readClaimState(f.claim.id);
+    if (Number.isFinite(st.ok)) landedHere.add(f.claim.id);
     let next = st;
     // The child sends what its parent chose and stamped; a run of its own counts the claims it could stamp, and chooses below.
     if (stampIt && stampOnly && stampStill(f, st, now)) stamps.push({ brain, f });
@@ -872,7 +874,10 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
   // Counted among the claims the hook renews here: a token file held back by its .blocked.json, or for a brain with no
   // claim key, is no second claim in work (review pass 6).
   const held = files.filter((f) => f.claim && !existsSync(markerPath(f.path, "blocked")) && brainForClaim(f.claim, brains).brain);
-  if (held.length !== 1 || !branchNamesTicket(place.branch, held[0].claim.ticket)) delete place.branch;
+  // And not on a claim's first renewal here (review pass 9): an agent claims a stack's next piece and writes its token
+  // before it checks the piece's branch out, so the branch checked out then is the merged piece's, which names the same
+  // ticket. From the next renewal on, the branch is the claim's own.
+  if (held.length !== 1 || !branchNamesTicket(place.branch, held[0].claim.ticket) || !landedHere.has(held[0].claim.id)) delete place.branch;
   for (const { brain, f } of work) outcomes.push(await renewOne(brain, f.path, f.claim, place));
   return outcomes;
 }

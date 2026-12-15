@@ -221,6 +221,14 @@ export async function selfCheck(): Promise<number> {
       const holdsReply = await claimWork(holds.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
       ok(holdsReply.kind === "claimed" && holds.calls.map((c) => c.url.replace(BASE, "")).join() === `/v1/claims,/v1/claims/${row().id}/renew`,
         "a claim_changed claim that reads live is checked with one renewal, and claimed when it lands");
+      ok(JSON.parse(String(holds.calls[1].init.body)).branch === "agent/smd-9-words", "…the check renewal carrying the branch, so the place the claim missed is recorded (review pass 9)");
+      // A renewal carries the branch it is given, an older REST core's refusal of it asked again without (review pass 9).
+      const renewOld = stub((_u, _m, b) => (isBranchBody(b) ? { status: 400, body: { code: "REFUSED_INPUT", issues: [{ path: "", message: 'Unrecognized key: "branch"' }] } } : { body: { claim: row() } }));
+      const renewOldReply = await renewClaim(renewOld.fetch, BASE, KEY, { id: row().id, token: "wc_" + "f".repeat(64), lease_seconds: 604800, branch: "agent/smd-9-words" });
+      ok(renewOldReply.kind === "renewed" && renewOld.calls.length === 2 && JSON.parse(String(renewOld.calls[0].init.body)).branch === "agent/smd-9-words" && !("branch" in JSON.parse(String(renewOld.calls[1].init.body))),
+        "a renewal sends the branch, and an older REST core refusing it is asked once more without");
+      // The bound counted in characters as Postgres counts them: 200 emoji (400 UTF-16 units) fit; 256 don't (review pass 9).
+      ok((await bodyOf("🌿".repeat(200))).branch === "🌿".repeat(200) && !("branch" in (await bodyOf("🌿".repeat(256)))), "the branch's bound counts characters, not UTF-16 units");
       const lost = changedRoute({ status: 409, body: { code: "CLAIM_RELEASED", message: "released" } });
       const lostReply = await claimWork(lost.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
       ok(lostReply.kind === "error" && lostReply.detail.includes("claim_changed") && lost.calls.some((c) => c.url.endsWith("/release")) && !lostReply.detail.includes("wc_"),

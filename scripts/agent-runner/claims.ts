@@ -21,7 +21,7 @@ import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, type Config, type Fetch } 
 import { isObject } from "./guard.ts";
 import { maskTokens, oneLine } from "./text.ts";
 
-/** The server's bound on a claim's branch (migration 167's ob1_work_claim_place), in UTF-16 code units. */
+/** The server's bound on a claim's branch (migration 167's ob1_work_claim_place), in characters as Postgres counts them (code points). */
 export const CLAIM_BRANCH_MAX = 255;
 
 /**
@@ -29,6 +29,9 @@ export const CLAIM_BRANCH_MAX = 255;
  * issues name it in zod's words for a strict object's extra key ("Unrecognized key(s) in object: 'branch'", or
  * zod 4's `Unrecognized key: "branch"`). Any other refusal is the claim's own.
  */
+/** A branch the claim may carry: not blank, and inside the server's bound counted as it counts (review pass 9: UTF-16 units refused what it takes). */
+const branchToSend = (b: string | undefined): string | undefined => (b !== undefined && b.trim() !== "" && [...b].length <= CLAIM_BRANCH_MAX ? b : undefined);
+
 function refusedBranchKey(status: number, body: unknown): boolean {
   if (status !== 400 || !isObject(body) || body.code !== "REFUSED_INPUT" || !Array.isArray(body.issues)) return false;
   return body.issues.some((i) => isObject(i) && typeof i.message === "string" && /\bunrecognized key/i.test(i.message) && /\bbranch\b/.test(i.message));
@@ -202,7 +205,7 @@ async function call(fetchImpl: Fetch, url: string, requestInit: RequestInit): Pr
  * unknown key (400 REFUSED_INPUT): the claim is asked once more without it, so only the place is lost (review pass 5).
  */
 export async function claimWork(fetchImpl: Fetch, base: string, key: string, input: { ticket: string; piece?: string; lease_seconds: number; label: string; branch?: string }): Promise<ClaimReply> {
-  const branch = input.branch !== undefined && input.branch.trim() !== "" && input.branch.length <= CLAIM_BRANCH_MAX ? input.branch : undefined;
+  const branch = branchToSend(input.branch);
   const body = { ticket: input.ticket, ...(input.piece === undefined ? {} : { piece: input.piece }), lease_seconds: input.lease_seconds, label: input.label };
   let r = await call(fetchImpl, `${base}/v1/claims`, init(key, "POST", branch === undefined ? body : { ...body, branch }));
   if (branch !== undefined && !("error" in r) && refusedBranchKey(r.status, r.body)) r = await call(fetchImpl, `${base}/v1/claims`, init(key, "POST", body));
@@ -218,7 +221,7 @@ export async function claimWork(fetchImpl: Fetch, base: string, key: string, inp
     // run stops.
     if (r.body.placeUnrecorded === "claim_changed" && claim && token) {
       if (typeof claim.releasedAt === "string" || claim.state === "released") return { kind: "error", detail: "claim_work made the claim, then it was released before its branch was recorded (claim_changed): not run" };
-      const check = await renewClaim(fetchImpl, base, key, { id: claim.id, token, lease_seconds: input.lease_seconds });
+      const check = await renewClaim(fetchImpl, base, key, { id: claim.id, token, lease_seconds: input.lease_seconds, ...(branch === undefined ? {} : { branch }) });
       if (check.kind === "renewed") return { kind: "claimed", claim: check.claim, token, ticketClosed: closedOf(r.body.ticketClosed) ?? check.ticketClosed };
       const rel = await releaseClaim(fetchImpl, base, key, { id: claim.id, token, reason: "claim_work answered claim_changed and a renewal to check it did not land: not run" });
       // A release that didn't land leaves a claim of this key that may be live with no token kept: said, so a person can
@@ -237,8 +240,14 @@ export async function claimWork(fetchImpl: Fetch, base: string, key: string, inp
  * Renew a claim's lease (docs steps 5 and 8): the id and the token, and the lease to renew with. A reply that revived a
  * lapsed claim names when it had lapsed and any claim made or renewed on its work since (CLAUDE.md step 4).
  */
-export async function renewClaim(fetchImpl: Fetch, base: string, key: string, input: { id: string; token: string; lease_seconds: number }): Promise<ClaimReply> {
-  const r = await call(fetchImpl, `${base}/v1/claims/${encodeURIComponent(input.id)}/renew`, init(key, "POST", { token: input.token, lease_seconds: input.lease_seconds }));
+export async function renewClaim(fetchImpl: Fetch, base: string, key: string, input: { id: string; token: string; lease_seconds: number; branch?: string }): Promise<ClaimReply> {
+  // `branch` keeps the claim's place current (SMD-5193 PR 2 review pass 9: no runner renewal sent it, so a place the claim
+  // missed was never recorded). A REST core before 2.3.0 refuses it as an unknown key: asked again without it.
+  const url = `${base}/v1/claims/${encodeURIComponent(input.id)}/renew`;
+  const branch = branchToSend(input.branch);
+  const body = { token: input.token, lease_seconds: input.lease_seconds };
+  let r = await call(fetchImpl, url, init(key, "POST", branch === undefined ? body : { ...body, branch }));
+  if (branch !== undefined && !("error" in r) && refusedBranchKey(r.status, r.body)) r = await call(fetchImpl, url, init(key, "POST", body));
   if ("error" in r) return { kind: "error", detail: `renew_claim failed: ${r.error}` };
   if (r.status === 200 && isObject(r.body)) {
     const claim = rowOf(r.body.claim);

@@ -81,8 +81,9 @@ export type ClaimRow = {
   /** Migration 152's count; null where uncounted (a claim from before 152, or a brain before it). */
   renewals: number | null;
   /**
-   * Where its holder last said it works (migration 167, SMD-5193): null where none was recorded, or the input is from a
-   * brain before 167. Left out by a row written by hand.
+   * Where its holder last said it works (migration 167, SMD-5193), read from a list_claims dump: null where none was
+   * recorded, or the dump is from a brain before 167. `--url`'s read selects no place, so its rows read null too.
+   * Left out by a row written by hand.
    */
   worktree?: string | null; branch?: string | null; session?: string | null;
 };
