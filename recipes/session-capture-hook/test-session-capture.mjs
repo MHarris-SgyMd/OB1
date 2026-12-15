@@ -5034,6 +5034,16 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook();
   assert(glance?.args.id === C(152) && !("branch" in glance.args) && !("branch" in renews().at(-1).args),
     "a branch checked out for one renewal, as a look at the merged piece's, is not sent, and the claim's own is sent again only once read twice more");
+  // A run that only stamps reads no branch: "two renewals in a row" are renewals, not a stamp and a renewal (tidy read).
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr1\n");
+  rmSync(join(STATE, "claims", "no-stamp-tool.json"), { force: true });
+  writeFileSync(join(STATE, "claims", `${C(152)}.json`), JSON.stringify({ ...stateOf(152), stampAt: Date.now() }));
+  const lastBeforeStamp = stateOf(152)?.lastBranch;
+  const stampCallsBefore = calls.filter((c) => c.name === "set_claim_waiting").length;
+  await renewClaims(SUB, brainsHere, { only: [], stampOnly: [C(152)] });
+  assert(lastBeforeStamp === "me/smd-9001-pr3" && calls.filter((c) => c.name === "set_claim_waiting").length === stampCallsBefore + 1 && stateOf(152)?.lastBranch === "me/smd-9001-pr3",
+    "a run that only stamps the claim reads no branch: the branch read at the last renewal stays the one before the next");
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr3\n");
   // A first renewal on a detached HEAD (mid-rebase) records no first branch: the merged piece's, checked out again after,
   // is the first one read, and is not sent (review pass 11).
   rmSync(join(CLAIMS, `${C(152)}.json`));

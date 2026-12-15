@@ -878,7 +878,9 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
   // perhaps a night before, so the branch checked out then is the merged piece's, which names the same ticket. A branch
   // checked out since is the claim's own; the first one is left to the agent, which passes its own when it claims.
   let sendBranch = false;
-  if (held.length === 1) {
+  // Read and recorded only by a run that renews: a run that only stamps (a prompt's) is no renewal, and moving
+  // `lastBranch` there made "two renewals in a row" two runs, one a stamp (tidy read).
+  if (held.length === 1 && work.length) {
     const own = held[0];
     useStateRoot(brainForClaim(own.claim, brains).brain.root);
     const st = readClaimState(own.claim.id);
