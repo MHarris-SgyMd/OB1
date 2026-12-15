@@ -768,7 +768,7 @@ export async function selfCheck(): Promise<number> {
     await ok(() => planText.includes(`limits:   ${limitsText(DEFAULT_LIMITS)} (the defaults)`) && planText.includes("runs the sessions (~$13)"), "the plan says the limits a run and the day are held to: here, the defaults (SMD-4963)");
     // The same plan with limits in the config, the config put back as it was after (SMD-4963).
     const configText = readFileSync(join(runnerDir, "config.json"), "utf8");
-    const raisedLimits = { workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60 };
+    const raisedLimits = { workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60, reworkRounds: 2 };
     writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ ...JSON.parse(configText), limits: raisedLimits }), { mode: 0o600 });
     const limitedOut: string[] = [];
     const limitedPlan = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: limitedOut, rules: [rule("draft", "In Review")] });
