@@ -176,6 +176,14 @@ jobs:
           PR_TO: ${{ github.event.pull_request.head.sha }}
         run: bun scripts/check-landing.ts --from "$PR_FROM" --to "$PR_TO"
 
+      # A migration main has is never edited (SMD-5347): a brain that runs main
+      # has applied it, and migrate.ts refuses an applied file that changed.
+      # Check 17c holds the frozen ones; this holds the rest, comparing HEAD with
+      # its merge base with origin/main, so it runs on every event (on main the
+      # change is empty) and db/ci-parity.sh runs the same line.
+      - name: No migration main has is modified, deleted or renamed
+        run: bun scripts/check-migration-edits.ts
+
       # Applies the upstream gate's rules to the WHOLE repo, not just the
       # directories a PR happens to touch. The upstream gate only validates
       # changed dirs, so pre-existing violations never surface there. A Bun

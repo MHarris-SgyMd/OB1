@@ -12274,6 +12274,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does; repo-consistency runs only its --self-check, on fixtures, which opens no file (SMD-5296)"),
     "scripts/changes-index.ts": reads("readChanges and readChangeEntries, which release-artifacts and assemble-release call"),
     "scripts/check-landing.ts": names("record names in its own cases and messages; it reads git's list of changed paths, not the records"),
+    "scripts/check-migration-edits.ts": names("a fragment's name in one probe of a release cut; it reads git's list of changed paths, not the records (SMD-5347)"),
     "scripts/fragments.ts": names("a record's path pattern and a message; it parses the text its callers read and opens no file"),
     "scripts/release-artifacts.ts": reads("deploy-stack's release rehearsal (--rehearsal) reads every record"),
     "server-portable/open-items.ts": names("\"changes\" is an item problem's name"),
