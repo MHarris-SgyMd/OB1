@@ -197,11 +197,11 @@ const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch }
 const BASE = `http://127.0.0.1:${server.port ?? 0}`;
 
 // A client with no key of its own: each request names its key, and whether it rides in the header or the URL.
-const client = mcpClient(BASE, "");
+const mcp = mcpClient(BASE, "");
 /** The key in the URL goes after a `/`, as a connector's URL carries it. */
 const viaKey = (key: string, via: "header" | "query") => ({ key, via, path: via === "query" ? "/" : "" });
 async function toolsFor(key: string, via: "header" | "query"): Promise<string[]> {
-  return ((await client.rpc("tools/list", {}, viaKey(key, via))).result?.tools ?? []).map((x) => x.name).sort();
+  return ((await mcp.rpc("tools/list", {}, viaKey(key, via))).result?.tools ?? []).map((x) => x.name).sort();
 }
 
 console.log("\n[7] A read-only key cannot see the tool that writes");
@@ -241,7 +241,7 @@ console.log("\n[7b] A capture key calling a read tool is told the tool does not 
   // (or an isError result, depending on the version), and nothing here dials
   // the database — the port nothing listens on would refuse it at once, and
   // that refusal is a different message (see [11]).
-  const b = await client.rpc("tools/call", { name: "search_thoughts", arguments: { query: "anything" } }, { key: CAPTURE_KEY });
+  const b = await mcp.rpc("tools/call", { name: "search_thoughts", arguments: { query: "anything" } }, { key: CAPTURE_KEY });
   const msg = String(b.error?.message ?? (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join(" "));
   assert(b.error !== undefined || b.result?.isError === true, "search_thoughts through a capture key is an error");
   assert(/not found|unknown tool/i.test(msg), `…saying the tool does not exist for this key (${msg.slice(0, 80)})`);
@@ -251,7 +251,7 @@ console.log("\n[7b] A capture key calling a read tool is told the tool does not 
 console.log("\n[7c] A forwarder key alone is no caller: the MCP server refuses it as it refuses a wrong key, header or URL (SMD-2284)");
 {
   for (const via of ["header", "query"] as const) {
-    const b = await client.rpc("tools/list", {}, viaKey(FORWARD_KEY, via));
+    const b = await mcp.rpc("tools/list", {}, viaKey(FORWARD_KEY, via));
     assert(b?.error?.code === -32001 && b?.result === undefined, `a forwarder key in the ${via === "header" ? "header" : "URL"} is refused with -32001, as an unknown key is — no tool list at all (${JSON.stringify(b).slice(0, 80)})`);
   }
 }
@@ -307,7 +307,7 @@ console.log("\n[8c] A forwarder key beside a client's key is passed over at ever
     assert(alone.body !== "ok" && beside.status === alone.status && beside.type === alone.type && beside.body !== "ok",
       `${method} ${path}: a forwarder before the client's key answers as the client's key alone (${alone.status} ${alone.type.split(";")[0]}; beside ${beside.status} ${JSON.stringify(beside.body.slice(0, 40))})`);
   }
-  const listed = await client.rpc("tools/list", {}, { key: FORWARD_KEY, headers: { "x-access-key": READ_KEY } });
+  const listed = await mcp.rpc("tools/list", {}, { key: FORWARD_KEY, headers: { "x-access-key": READ_KEY } });
   const tools = (listed.result?.tools ?? []).map((x) => x.name).sort();
   assert(tools.join() === [...visibleToolNames({ scope: "read" })].sort().join(), `the MCP endpoint: a forwarder before a read key lists the read tools (${tools.length})`);
 }
