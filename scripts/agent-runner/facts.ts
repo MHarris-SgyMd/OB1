@@ -157,38 +157,10 @@ export const BOARD_QUERY = `query($team: String!, $label: String!, $initiative: 
 
 /**
  * The agent-rework label by its name at any level, each with its team (null for a workspace label), as
- * REWORK_BOARD_QUERY matches it by name (SMD-5325 review pass 2): the reader keeps the team's and the workspace's.
+ * the board's query matches it by name (SMD-5325 review pass 2): the reader keeps the team's and the workspace's.
  */
 export const REWORK_LABEL_QUERY = `query($name: String!) {
   issueLabels(first: 50, filter: { name: { eq: $name } }) { pageInfo { hasNextPage } nodes { id name team { key } } }
-}`;
-
-/**
- * The rework board (SMD-5325): every ticket of the team labelled agent-rework in a started state, in a project of the
- * initiative, with BOARD_QUERY's fields (its history and relations), so rework.ts reads a rework ticket as select.ts
- * reads a ready one.
- */
-export const REWORK_BOARD_QUERY = `query($team: String!, $label: String!, $initiative: ID!, $after: String) {
-  issues(first: ${BOARD_PAGE}, after: $after, filter: {
-    team: { key: { eq: $team } },
-    labels: { some: { name: { eq: $label } } },
-    project: { initiatives: { some: { id: { eq: $initiative } } } },
-    state: { type: { eq: "started" } }
-  }) {
-    pageInfo { hasNextPage endCursor }
-    nodes {
-      identifier title priority createdAt
-      state { name type }
-      assignee { id }
-      delegate { id }
-      labelIds
-      inverseRelations(first: ${RELATIONS_PAGE}) { pageInfo { hasNextPage } nodes { type issue { identifier state { type } } } }
-      history(first: ${HISTORY_PAGE}) {
-        pageInfo { hasNextPage }
-        nodes { createdAt updatedAt actorId botActor { name type } addedLabelIds updatedDescription toTitle }
-      }
-    }
-  }
 }`;
 
 /** One Linear issue as the selection rule reads it. Its blockers are the issues whose relation to it is "blocks". */
@@ -248,7 +220,8 @@ export async function readBoard(gql: Gql, cfg: Config): Promise<{ readyLabelId: 
 }
 
 /**
- * The agent-rework label's id and every ticket the rework board holds (REWORK_BOARD_QUERY), SMD-5325, in the initiative
+ * The agent-rework label's id and every open ticket carrying it (SMD-5325), read with BOARD_QUERY itself: every open
+ * state, so a ticket labelled in Todo or Backlog is said with its state's reason (review pass 5). In the initiative
  * readBoard found (`initiative`, its id: review pass 1, not asked again). The label is the team's or the workspace's
  * (review pass 2), and the maintainer's to make, so none of the name, or more than one, is no failure: `note` says so,
  * and no ticket is read. Any other read that fails throws, as readBoard's do.
@@ -265,7 +238,7 @@ export async function readReworkBoard(gql: Gql, cfg: Config, initiative: string)
   let after: string | null = null;
   for (let page = 0; page < 50; page++) {
     type Page = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: LinearIssue[] } };
-    const data: Page = await strict<Page>(gql, REWORK_BOARD_QUERY, { team: cfg.team, label: REWORK_LABEL, initiative, after });
+    const data: Page = await strict<Page>(gql, BOARD_QUERY, { team: cfg.team, label: REWORK_LABEL, initiative, after });
     tickets.push(...data.issues.nodes.map(toTicket));
     if (!data.issues.pageInfo.hasNextPage) return { reworkLabelId: hits[0].id, note: null, tickets };
     after = data.issues.pageInfo.endCursor;

@@ -31,7 +31,6 @@ import {
   GIT_SAFE,
   INITIATIVE_QUERY,
   LABELS_QUERY,
-  REWORK_BOARD_QUERY,
   REWORK_LABEL_QUERY,
   SAFE_REQUEST,
   TIME_LIMITS,
@@ -394,7 +393,7 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
 function reworkLines(w: ReworkRead, readyTaken: string | null): string[] {
   const lines = ["Rework (SMD-5325): the runner's published draft PRs labelled agent-rework. Rounds are not built yet (SMD-5327), so no tick takes one: this says what a round would take."];
   if (w.note) lines.push(`  ${shown(w.note, 300)}.`);
-  else lines.push(`  ${w.tickets} ticket(s) labelled agent-rework in a started state.`);
+  else lines.push(`  ${w.tickets} ticket(s) labelled agent-rework in an open state.`);
   for (const v of w.verdicts) {
     lines.push(`  ${shown(v.identifier, 20).padEnd(10)} ${v.take ? "take" : "skip"}  ${shown(v.title, 120)}`);
     if (v.pr !== null) lines.push(`      PR ${v.pr}${v.feedback ? `; the feedback a round would be handed, counted: ${v.feedback.comments} comment(s), ${v.feedback.reviews} review(s), ${v.feedback.lines} line comment(s)` : ""}`);
@@ -572,8 +571,7 @@ const QUERY_HASHES = {
   board: "d3e265a89c25922684e69f7d7772d5d12a9856cf6b78a15eb8afe8b4b2ae63f2",
   initiative: "99b069c290b70b50aa83a40d0c104e3e97f5e8579685c8894777e3bc39148901",
   labels: "1ea985ef8b6ff599efda4133e00676ad274582dceaab500c2219dceb821f3460",
-  /** SMD-5325: the rework board, and a PR's feedback from GitHub's GraphQL API. */
-  reworkBoard: "513b683dd4b332175a6d97491bf242786f4dc61c947c6509310fe686bed7c943",
+  /** SMD-5325: a PR's feedback from GitHub's GraphQL API. The rework board is BOARD_QUERY with its own label (review pass 5). */
   feedback: "09ce1757c12bdd77a8709c6d7c71bab7298af852c686d5c0213a79f13d7f75d9",
   /** SMD-5325 review pass 2: the agent-rework label by name, the team's or the workspace's. */
   reworkLabel: "6c9b55d3427343004137445b340dac9c3891067338de8119a8231f2580017141",
@@ -1273,8 +1271,7 @@ async function selfCheck(): Promise<number> {
   await section("rework (SMD-5325 PR 2): the reads that feed the rule, and the dry run's lines", async () => {
     // ── The board query, and the label not made yet ──
     const SMD_TEAM = { key: "SMD" };
-    await ok(() => sha256(REWORK_BOARD_QUERY) === QUERY_HASHES.reworkBoard && sha256(FEEDBACK_QUERY) === QUERY_HASHES.feedback && sha256(REWORK_LABEL_QUERY) === QUERY_HASHES.reworkLabel, "the rework label's, the rework board's and the feedback query are exactly the ones reviewed (change a query, then its hash here)");
-    await ok(() => REWORK_BOARD_QUERY === BOARD_QUERY.replace('state: { type: { nin: ["completed", "canceled", "duplicate"] } }', 'state: { type: { eq: "started" } }') && (REWORK_BOARD_QUERY as string) !== BOARD_QUERY, "the rework board is the board's query, its fields whole, with only the state filter changed: a started state");
+    await ok(() => sha256(FEEDBACK_QUERY) === QUERY_HASHES.feedback && sha256(REWORK_LABEL_QUERY) === QUERY_HASHES.reworkLabel, "the rework label's and the feedback query are exactly the ones reviewed (change a query, then its hash here)");
     type LabelRow = { id: string; name: string; team: { key: string } | null };
     const reworkGql = (labels: LabelRow[], nodes: unknown[], asked: { query: string; vars: Record<string, unknown> }[], moreLabels = false): Gql => async <T>(query: string, vars?: Record<string, unknown>) => {
       asked.push({ query, vars: vars ?? {} });
@@ -1292,7 +1289,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => tooMany.reworkLabelId === null && tooMany.note?.includes("more labels named agent-rework than the dry run reads") === true, "more labels of the name than one read takes is a note, not a guess");
     const askedOne: { query: string; vars: Record<string, unknown> }[] = [];
     const one = await readReworkBoard(reworkGql([{ id: "L-rework", name: "agent-rework", team: SMD_TEAM }], [issue({ identifier: "SMD-31", state: { name: "In Progress", type: "started" } })], askedOne), cfg, "i");
-    await ok(() => one.reworkLabelId === "L-rework" && one.note === null && one.tickets.map((t) => t.identifier).join() === "SMD-31" && askedOne.some((a) => a.query === REWORK_BOARD_QUERY && a.vars.label === "agent-rework" && a.vars.initiative === "i" && a.vars.team === "SMD") && !askedOne.some((a) => a.query === INITIATIVE_QUERY), "with the label, the rework board is read by its label's name, the team and the initiative readBoard found, never asked again (review pass 1)");
+    await ok(() => one.reworkLabelId === "L-rework" && one.note === null && one.tickets.map((t) => t.identifier).join() === "SMD-31" && askedOne.some((a) => a.query === BOARD_QUERY && a.vars.label === "agent-rework" && a.vars.initiative === "i" && a.vars.team === "SMD") && !askedOne.some((a) => a.query === INITIATIVE_QUERY), "with the label, the rework board is the board's own query, every open state (review pass 5), read by its label's name, the team and the initiative readBoard found, never asked again (review pass 1)");
 
     // ── The records, as published runs ──
     const root = mkdtempSync(join(tmpdir(), "agent-runner-rework-"));
@@ -1325,15 +1322,23 @@ async function selfCheck(): Promise<number> {
       await ok(() => !!of("SMD-33") && !of("SMD-34") && !of("SMD-36") && runs.length === 5, "a run with an outcome (its PR settled by step 0, or one that never published) is no published run: reconcile.ts classify decides");
       mkdirSync(runDir(state, "R6"), { recursive: true });
       writeFileSync(recordFile(runDir(state, "R6")), "{ torn");
-      await ok(() => { const r = readPublished(state, runner); return "unreadable" in r && r.unreadable.includes("1 run record(s) can't be read (R6)"); }, "a record that can't be read makes every ticket's published runs unreadable: its ticket can't be told");
+      await ok(() => { const r = readPublished(state, runner); return "unreadable" in r && r.unreadable === "the run record R6 can't be read"; }, "a record that can't be read, its ticket with it, makes every ticket's published runs unreadable: its ticket can't be told");
+      rmSync(runDir(state, "R6"), { recursive: true });
+      mkdirSync(runDir(state, "R6"), { recursive: true });
+      writeFileSync(recordFile(runDir(state, "R6")), JSON.stringify({ ticket: "SMD-39" }));
+      await ok(() => { const r = readPublished(state, runner); return !("unreadable" in r) && r.held.get("SMD-39") === "the run record R6 can't be read" && r.held.size === 1 && r.runs.some((x) => x.record.ticket === "SMD-31"); }, "a record that can't be read but names its ticket holds that ticket alone: the others' runs are read (review pass 5)");
       rmSync(runDir(state, "R6"), { recursive: true });
       // An outcome or a head of a shape the runner never writes: the record isn't one of its own (review pass 1).
       for (const [field, value] of [["outcome", 5], ["head", 7], ["ci", null], ["ci", { head: H }], ["owed", [null]], ["owed", [{ why: "x" }]]] as const) {
         record("R9", "SMD-38");
         updateRecord(runDir(state, "R9"), (r) => Object.assign(r, { [field]: value }));
-        await ok(() => { const r = readPublished(state, runner); return "unreadable" in r && r.unreadable.includes("R9") && r.unreadable.includes("isn't one the runner writes"); }, `a record whose ${field} is ${JSON.stringify(value)}, not of the runner's shape, is unreadable, named (review passes 1, 2)`);
+        await ok(() => { const r = readPublished(state, runner); return !("unreadable" in r) && r.held.get("SMD-38") === "the run record R9 isn't one the runner writes" && r.held.size === 1; }, `a record whose ${field} is ${JSON.stringify(value)}, not of the runner's shape, holds its own ticket, named (review passes 1, 2, 5)`);
         rmSync(runDir(state, "R9"), { recursive: true });
       }
+      record("R9", "SMD-38");
+      updateRecord(runDir(state, "R9"), (r) => Object.assign(r, { ticket: 38, owed: [null] }));
+      await ok(() => { const r = readPublished(state, runner); return "unreadable" in r && r.unreadable === "the run record R9 isn't one the runner writes"; }, "one whose ticket isn't text holds every ticket: whose run it is can't be told");
+      rmSync(runDir(state, "R9"), { recursive: true });
       record("R9", "SMD-38");
       updateRecord(runDir(state, "R9"), (r) => { delete (r as { head?: string | null }).head; });
       await ok(() => { const r = readPublished(state, runner); return !("unreadable" in r) && r.runs.some((x) => x.record.ticket === "SMD-38"); }, "a record with no head at all (from before cut 3b-2a, read as null) is still read");
@@ -1426,9 +1431,13 @@ async function selfCheck(): Promise<number> {
         issue({ identifier: "SMD-32", priority: 4, state: inProgress, labelIds: ["L-ready", "L-rework"], history: reworkHist, assignee: { id: "u" } }),
       ];
       const queries: string[] = [];
-      const gql: Gql = async <T>(query: string) => {
+      /** A board read under the agent-rework label: the rework board (BOARD_QUERY, review pass 5). */
+      const isRework = (query: string, vars?: Record<string, unknown>): boolean => query === BOARD_QUERY && vars?.label === "agent-rework";
+      let reworkReads = 0;
+      const gql: Gql = async <T>(query: string, vars?: Record<string, unknown>) => {
         queries.push(query);
-        const data = query.includes("issueLabels") ? { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }, { id: "L-rework", name: "agent-rework", team: { key: "SMD" } }], pageInfo: { hasNextPage: false } } } : query.includes("initiatives(") ? { initiatives: { nodes: [{ id: "i", name: "Initiative" }] } } : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: query === REWORK_BOARD_QUERY ? reworkBoard : readyBoard } };
+        if (isRework(query, vars)) reworkReads++;
+        const data = query.includes("issueLabels") ? { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }, { id: "L-rework", name: "agent-rework", team: { key: "SMD" } }], pageInfo: { hasNextPage: false } } } : query.includes("initiatives(") ? { initiatives: { nodes: [{ id: "i", name: "Initiative" }] } } : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: isRework(query, vars) ? reworkBoard : readyBoard } };
         return { data: data as T, errors: [] };
       };
       const gitCmds: string[][] = [];
@@ -1478,31 +1487,55 @@ async function selfCheck(): Promise<number> {
       const nearFrom = sentW.length;
       const runnerNear = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => runnerNear.rework?.taken === "SMD-31" && sentW.slice(nearFrom).filter((s) => /\/pulls\/\d+$/.test(s.url)).map((s) => s.url).join() === `${REPO}/pulls/320`, "a runner's live claim next door: that neighbour's PR alone is read, found open, and holds nothing (review pass 1)");
+      // Only where rework.ts runnersOwn reads it: a neighbour whose token is gone, or with two published runs, is read for
+      // nothing (review pass 5).
+      rmSync(join(claimsDir(runner), "c-SMD-32.json"));
+      const noToken32From = sentW.length;
+      const noToken32 = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      writeToken(claimsDir(runner), { id: "c-SMD-32", token: "wc_x", ticket: "SMD-32", piece: null, lease_seconds: 604800 });
+      startRecord(state, { run: "R2b", ticket: "SMD-32", base: "b".repeat(40), branch: "agent/smd-32-y" });
+      updateRecord(runDir(state, "R2b"), (r) => Object.assign(r, { head: H, claimId: "c-SMD-32b", pr: 321, step: "publish" }));
+      const twoRunsFrom = sentW.length;
+      const twoRuns32 = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      rmSync(runDir(state, "R2b"), { recursive: true });
+      const prReadsFrom = (n: number) => sentW.slice(n).filter((s) => /\/pulls\/\d+$/.test(s.url));
+      await ok(() => prReadsFrom(noToken32From).length === 0 && prReadsFrom(twoRunsFrom).length === 0 && noToken32.rework?.taken === null && twoRuns32.rework?.taken === null, "a runner's claim next door whose published run lost its token, or whose ticket has two published runs, has no PR state read: the claim holds the ticket (review pass 5)");
       pr320 = "closed";
       const closedNear = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => closedNear.rework?.taken === null && closedNear.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.includes("SMD-32")) === true, "the same claim with that PR closed holds the ticket");
       nearOf = () => [];
       pr320 = "open";
       const before = sentW.length;
-      const reworkBoards = queries.filter((q) => q === REWORK_BOARD_QUERY).length;
+      const reworkBoards = reworkReads;
       const without = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT } });
       const tickRead = (r: DryRun) => JSON.stringify({ tickets: r.tickets, claimsNote: r.claimsNote, taken: r.taken, verdicts: r.verdicts, board: r.board });
-      await ok(() => without.rework === undefined && tickRead(without) === tickRead(withRework) && !sentW.slice(before).some((s) => s.url === GRAPHQL_URL || s.url.includes("/pulls/300")) && queries.filter((q) => q === REWORK_BOARD_QUERY).length === reworkBoards, "a rework take changes nothing the tick reads: with no rework deps (the tick's call) nothing of rework is read, and the selection's answer is the same with or without it");
+      await ok(() => without.rework === undefined && tickRead(without) === tickRead(withRework) && !sentW.slice(before).some((s) => s.url === GRAPHQL_URL || s.url.includes("/pulls/300")) && reworkReads === reworkBoards, "a rework take changes nothing the tick reads: with no rework deps (the tick's call) nothing of rework is read, and the selection's answer is the same with or without it");
       const noToken = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: null }, rework: reworkDeps });
       await ok(() => noToken.rework?.taken === null && noToken.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.join() === "its PR 300's feedback can't be read: no read token: rework needs github.token", "with no read token, the rework ticket is skipped, saying rework needs github.token");
       const noLabel = await dryRun(rcfg, { gql: async <T>(q: string) => ({ data: (q.includes("issueLabels") ? { issueLabels: { pageInfo: { hasNextPage: false }, nodes: [{ id: "L-ready", name: "agent-ready", team: { key: "SMD" } }, { id: "L-back", name: "agent-handed-back", team: { key: "SMD" } }] } } : linearData(q, readyBoard)) as T, errors: [] }), run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => noLabel.taken === "SMD-30" && noLabel.rework?.note?.includes("has a label named agent-rework yet") === true && render(noLabel, rcfg).includes("  neither team SMD nor the workspace has a label named agent-rework yet (the maintainer makes it), so no rework ticket is read.\n") && !render(noLabel, rcfg).includes("A rework round would take"), "without the label the dry run says so in one note, reads no rework ticket, and still takes the agent-ready one");
-      const broken = await dryRun(rcfg, { gql: async <T>(q: string) => { if (q === REWORK_BOARD_QUERY) throw new Error("Linear answered 503"); return gql<T>(q); }, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const broken = await dryRun(rcfg, { gql: async <T>(q: string, v?: Record<string, unknown>) => { if (isRework(q, v)) throw new Error("Linear answered 503"); return gql<T>(q, v); }, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => broken.taken === "SMD-30" && broken.rework?.note === "the rework reads failed: Linear answered 503" && broken.rework.verdicts.length === 0, "a rework read that fails says so in one note, and the selection's verdicts stand");
       // The extra claims read failing (the brain's /v1/brain answering 500) is the extra ids' alone: a candidate's claims
       // are the selection's own read (review pass 4).
       const unassigned = reworkBoard.map((t) => ({ ...t, assignee: null }));
-      const gqlBoth: Gql = async <T>(q: string) => (q === REWORK_BOARD_QUERY ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: unassigned } } as T, errors: [] } : gql<T>(q));
+      const gqlBoth: Gql = async <T>(q: string, v?: Record<string, unknown>) => (isRework(q, v) ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: unassigned } } as T, errors: [] } : gql<T>(q, v));
       const brainDown: Fetch = (u, init) => (u === "http://127.0.0.1:8010/api/v1/brain" ? Promise.resolve(json({}, 500)) : fetchW(u, init));
       const selWork: Facts = { branches: [{ name: "agent/smd-31-x", sha: H }], worktrees: [], openPrs: [], trustedAuthors: [LOGIN], claims: (id) => (id === "SMD-31" ? { claims: [claim({ id: "c-SMD-31", issue: "SMD-31", holder: "agent-runner", label: "agent-runner agent/smd-31-x" })], truncated: false } : { unreadable: "not read" }), prsOfBranch: () => undefined };
       const split = await readRework(rcfg, { gql: gqlBoth, fetch: brainDown, keys: { brain: SENTINEL_KEY, github: GHT }, state, runnerDir: runner }, { readyLabelId: "L-ready", handedBackLabelId: "L-back", initiativeId: "i", work: selWork, candidates: ["SMD-31"], claimsNote: null });
       const reasonsOf = (id: string) => split.verdicts.find((v) => v.identifier === id)?.reasons ?? [];
       await ok(() => !reasonsOf("SMD-31").some((r) => r.startsWith("claims can't be read")) && reasonsOf("SMD-32").some((r) => r.startsWith("claims can't be read") && r.includes("answered 500")), "a failed read of the extra ids' claims holds those alone: a candidate's claims, read fine by the selection, carry no \"claims can't be read\" (review pass 4)");
+      // A labelled ticket in Backlog is read and said with its state's reason; a malformed record of another rework ticket
+      // holds that ticket alone (review pass 5).
+      const wider = [...reworkBoard, issue({ identifier: "SMD-34", priority: 4, labelIds: ["L-ready", "L-rework"], history: reworkHist }), issue({ identifier: "SMD-35", priority: 4, state: inProgress, labelIds: ["L-ready", "L-rework"], history: reworkHist })];
+      const gqlWider: Gql = async <T>(q: string, v?: Record<string, unknown>) => (isRework(q, v) ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: wider } } as T, errors: [] } : gql<T>(q, v));
+      mkdirSync(runDir(state, "R7"), { recursive: true });
+      writeFileSync(recordFile(runDir(state, "R7")), JSON.stringify({ ticket: "SMD-35", owed: [null] }));
+      const widened = await dryRun(rcfg, { gql: gqlWider, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      rmSync(runDir(state, "R7"), { recursive: true });
+      const wv = (id: string) => widened.rework?.verdicts.find((v) => v.identifier === id);
+      await ok(() => wv("SMD-34")?.take === false && wv("SMD-34")?.reasons.includes("in Backlog, not In Progress") === true && render(widened, rcfg).includes("4 ticket(s) labelled agent-rework in an open state."), "a ticket labelled agent-rework in Backlog is read, every open state as the board's query reads them, and skipped for its state (review pass 5)");
+      await ok(() => widened.rework?.taken === "SMD-31" && wv("SMD-35")?.reasons.join() === "the runner's records can't be read: the run record R7 can't be read", "a malformed record of SMD-35 holds SMD-35 alone, and SMD-31 is still taken (review pass 5)");
       rmSync(join(claimsDir(runner), "c-SMD-31.json"));
       const lost = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => lost.rework?.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.join() === "its published run (R1) no longer keeps its claim's token", "the token looked for in the runner's claims directory: gone, the ticket is held");

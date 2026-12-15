@@ -17,7 +17,7 @@ import { botLogin, prReads } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { branchLookups } from "./precheck.ts";
 import { classify } from "./reconcile.ts";
-import { listRuns, readRecord, runDir, runsDir, type RunRecord } from "./record.ts";
+import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, type RunRecord } from "./record.ts";
 import { reworkFirstReasons, selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
 import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 
@@ -49,24 +49,46 @@ export function publishedRun(r: RunRecord, tokenKept: boolean, prOpen: boolean |
   };
 }
 
-/** The runner's published records, each with whether its claim's token is kept; `unreadable` when any record can't be read. */
-export type PublishedRecords = { runs: { record: RunRecord; tokenKept: boolean }[] } | { unreadable: string };
+/**
+ * The runner's published records, each with whether its claim's token is kept, and the tickets a record that can't be
+ * read holds (`held`, ticket → why); `unreadable` when a record's ticket itself can't be read, so it holds every ticket.
+ */
+export type PublishedRecords = { runs: { record: RunRecord; tokenKept: boolean }[]; held: Map<string, string> } | { unreadable: string };
 
 /**
  * Every published run in the runner's records (`<state>/runs/`), its token looked for in the runner's claims directory.
- * No runs directory is no runs. A record that can't be read, or isn't one the runner writes, answers `unreadable`: its
- * ticket can't be told, so the rule holds every rework ticket (it could be any one's run).
+ * No runs directory is no runs. A record that can't be read, or isn't one the runner writes, holds its own ticket when
+ * its `ticket` reads as text (`held`): a torn record of a long-finished ticket holds no other (review pass 5). One whose
+ * ticket can't be read answers `unreadable`, and the rule holds every rework ticket (it could be any one's run).
  */
 export function readPublished(state: string, runnerDir: string): PublishedRecords {
   try {
     if (!lstatSync(runsDir(state)).isDirectory()) return { unreadable: `${runsDir(state)} is not a directory` };
   } catch (e) {
-    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return { runs: [] };
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return { runs: [], held: new Map() };
     return { unreadable: `${runsDir(state)} can't be read` };
   }
   const listed = listRuns(state);
   if (!listed.exists) return { unreadable: `${runsDir(state)} can't be read` };
-  if (listed.unreadable.length) return { unreadable: `${listed.unreadable.length} run record(s) can't be read (${listed.unreadable.slice(0, 3).map((n) => shownText(n, 60)).join(", ")})` };
+  const held = new Map<string, string>();
+  /** The ticket a record's file names, when it parses and names one as text; else null. */
+  const ticketOf = (name: string): string | null => {
+    try {
+      const t = (JSON.parse(readNoFollow(recordFile(runDir(state, name)))) as { ticket?: unknown } | null)?.ticket;
+      return typeof t === "string" ? t : null;
+    } catch {
+      return null;
+    }
+  };
+  const hold = (name: string, ticket: string | null, why: string): PublishedRecords | null => {
+    if (ticket === null) return { unreadable: why };
+    if (!held.has(ticket)) held.set(ticket, why);
+    return null;
+  };
+  for (const name of listed.unreadable) {
+    const all = hold(name, ticketOf(name), `the run record ${shownText(name, 60)} can't be read`);
+    if (all) return all;
+  }
   const dir = claimsDir(runnerDir);
   const runs: { record: RunRecord; tokenKept: boolean }[] = [];
   for (const name of listed.runs) {
@@ -74,18 +96,26 @@ export function readPublished(state: string, runnerDir: string): PublishedRecord
     try {
       r = readRecord(runDir(state, name));
     } catch {
-      return { unreadable: `the run record ${shownText(name, 60)} can't be read` };
+      const all = hold(name, ticketOf(name), `the run record ${shownText(name, 60)} can't be read`);
+      if (all) return all;
+      continue;
     }
+    const ticket = typeof r.ticket === "string" ? r.ticket : null;
+    const odd = (): PublishedRecords | null => hold(name, ticket, `the run record ${shownText(name, 60)} isn't one the runner writes`);
     // `head` absent is a record from before cut 3b-2a, which record.ts reads as null. `ci`, absent or step 0's object, and
     // each owed step, an object of a kind, are read below (review pass 2).
     const ci = (r as { ci?: unknown }).ci;
-    if (ci !== undefined && (ci === null || typeof ci !== "object" || typeof (ci as { head?: unknown }).head !== "string" || !Array.isArray((ci as { failed?: unknown }).failed))) return { unreadable: `the run record ${shownText(name, 60)} isn't one the runner writes` };
-    if (Array.isArray(r.owed) && !r.owed.every((o: unknown) => o !== null && typeof o === "object" && typeof (o as { kind?: unknown }).kind === "string")) return { unreadable: `the run record ${shownText(name, 60)} isn't one the runner writes` };
-    if (typeof r.ticket !== "string" || typeof r.branch !== "string" || !Array.isArray(r.owed) || (r.pr !== null && typeof r.pr !== "number") || (r.claimId !== null && typeof r.claimId !== "string") || (r.outcome !== null && typeof r.outcome !== "string") || (r.head !== undefined && r.head !== null && typeof r.head !== "string")) return { unreadable: `the run record ${shownText(name, 60)} isn't one the runner writes` };
+    const ciOdd = ci !== undefined && (ci === null || typeof ci !== "object" || typeof (ci as { head?: unknown }).head !== "string" || !Array.isArray((ci as { failed?: unknown }).failed));
+    const owedOdd = Array.isArray(r.owed) && !r.owed.every((o: unknown) => o !== null && typeof o === "object" && typeof (o as { kind?: unknown }).kind === "string");
+    if (ciOdd || owedOdd || ticket === null || typeof r.branch !== "string" || !Array.isArray(r.owed) || (r.pr !== null && typeof r.pr !== "number") || (r.claimId !== null && typeof r.claimId !== "string") || (r.outcome !== null && typeof r.outcome !== "string") || (r.head !== undefined && r.head !== null && typeof r.head !== "string")) {
+      const all = odd();
+      if (all) return all;
+      continue;
+    }
     if (classify(r, r.claimId === null ? "none" : tokenState(dir, r.claimId)) !== "published") continue;
     runs.push({ record: r, tokenKept: r.claimId !== null && hasToken(dir, r.claimId) });
   }
-  return { runs };
+  return { runs, held };
 }
 
 // ── Feedback, from GitHub's GraphQL API ──────────────────────────────────────────────────────────────────────────
@@ -283,7 +313,11 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
   if (!("unreadable" in records)) {
     for (const { record, tokenKept } of records.runs) byTicket.set(record.ticket, [...(byTicket.get(record.ticket) ?? []), publishedRun(record, tokenKept, null)]);
   }
-  const published = (id: string): PublishedRun[] | { unreadable: string } => ("unreadable" in records ? { unreadable: records.unreadable } : (byTicket.get(id) ?? []));
+  const published = (id: string): PublishedRun[] | { unreadable: string } => {
+    if ("unreadable" in records) return { unreadable: records.unreadable };
+    const why = records.held.get(id);
+    return why !== undefined ? { unreadable: why } : (byTicket.get(id) ?? []);
+  };
   // Only a ticket that passes the checks before any read (rework.ts reworkFirstReasons) has its work read: one held by
   // its labels, its board state or its published run asks the brain, GitHub and git nothing (review pass 2). The
   // runner's holder doesn't enter those checks.
@@ -343,7 +377,10 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
     for (const n of read.neighbours) if (n.claims.some((c) => rules.runnerHolder !== null && c.holder === rules.runnerHolder && c.state === "live" && c.piece === null)) runnersNear.add(n.key);
   }
   for (const key of runnersNear) {
-    for (const run of byTicket.get(key) ?? []) {
+    // Only where rework.ts runnersOwn reads it: one published run of the neighbour, its token kept (review pass 5).
+    const runs = published(key);
+    if ("unreadable" in runs || runs.length !== 1 || !runs[0].tokenKept) continue;
+    for (const run of runs) {
       const got = reads ? await reads.pr(run.pr, run.branch) : null;
       run.prOpen = got && got.ok ? got.state === "open" : null;
     }

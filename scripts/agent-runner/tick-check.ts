@@ -12,7 +12,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { START_FLAGS } from "./dry-run.ts";
-import { REWORK_BOARD_QUERY } from "./facts.ts";
 import { KILL_SWITCH, OUTAGES_FILE, OUTAGE_TICKS, lockTick, readOutages } from "./gates.ts";
 import { lockBareRepo, type ExecEnv, type Taken, type runTaken } from "./live-run.ts";
 import type { LiveResult } from "./live.ts";
@@ -198,9 +197,10 @@ export async function selfCheck(): Promise<number> {
         }
         if (u.startsWith("https://api.github.com/")) return o.githubFails || o.prsFail ? json({ message: "down" }, 500) : json([]);
         if (u !== "https://api.linear.app/graphql") return json({ message: "unrouted" }, 404);
-        const body = JSON.parse(String(init?.body)) as { query: string; variables?: { id?: string } };
+        const body = JSON.parse(String(init?.body)) as { query: string; variables?: { id?: string; label?: string } };
         const q = body.query;
-        queries.push(q);
+        // A board read under agent-rework is the rework board (BOARD_QUERY with that label, SMD-5325 review pass 5).
+        queries.push(body.variables?.label === "agent-rework" ? `rework board: ${q}` : q);
         if (q.includes("initiatives(") && o.linearLimited) return new Response("{}", { status: 429, headers: { "retry-after": "60" } });
         if (q.includes("initiatives(")) {
           if (o.linearDown) return new Response(`Service Unavailable, key lin_api_${"k".repeat(40)}`, { status: 503, statusText: "Service Unavailable" });
@@ -211,7 +211,7 @@ export async function selfCheck(): Promise<number> {
           return json({ data: { initiatives: { nodes: [{ id: "i", name: "I" }] } } });
         }
         if (q.includes("issueLabels")) return json({ data: { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }, ...(o.reworkLabel ? [{ id: "L-rework", name: "agent-rework" }] : [])] } } });
-        if (q === REWORK_BOARD_QUERY) return json({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ ...issue("SMD-50"), state: { name: "In Progress", type: "started" }, labelIds: ["L-ready", "L-rework"] }] } } });
+        if (body.variables?.label === "agent-rework") return json({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ ...issue("SMD-50"), state: { name: "In Progress", type: "started" }, labelIds: ["L-ready", "L-rework"] }] } } });
         if (q.includes("gitAutomationStates") && o.rulesLimited) return new Response("{}", { status: 429 });
         if (q.includes("gitAutomationStates") && o.rulesRefused) return new Response("Unauthorized", { status: 401, statusText: "Unauthorized" });
         if (q.includes("gitAutomationStates")) return json({ data: { teams: { nodes: [{ key: "SMD", gitAutomationStates: { nodes: o.moveRule ? [{ event: "draft", state: { name: "In Review", type: "started" }, targetBranch: null }] : [], pageInfo: { hasNextPage: false } } }] } } });
@@ -472,7 +472,7 @@ export async function selfCheck(): Promise<number> {
       ok(two.out.includes("candidates: SMD-9, SMD-10"), "the candidates said, in the selection's order");
       // SMD-5325: no tick takes a rework ticket until SMD-5327, so a tick reads nothing of rework.
       const rework = await drive({ reworkLabel: true });
-      ok(rework.out.includes("candidates: SMD-9, SMD-10") && JSON.stringify(rework.ran.map((r) => r.id)) === JSON.stringify(two.ran.map((r) => r.id)) && rework.code === two.code && !rework.out.includes("SMD-50") && !rework.queries.includes(REWORK_BOARD_QUERY) && !rework.sent.includes("https://api.github.com/graphql") && !rework.sent.some((u) => u.includes("SMD-50")), "a rework ticket on the board changes nothing the tick reads or runs: it reads no rework board and no PR's feedback (SMD-5325)");
+      ok(rework.out.includes("candidates: SMD-9, SMD-10") && JSON.stringify(rework.ran.map((r) => r.id)) === JSON.stringify(two.ran.map((r) => r.id)) && rework.code === two.code && !rework.out.includes("SMD-50") && !rework.queries.some((q) => q.startsWith("rework board: ")) && !rework.sent.includes("https://api.github.com/graphql") && !rework.sent.some((u) => u.includes("SMD-50")), "a rework ticket on the board changes nothing the tick reads or runs: it reads no rework board and no PR's feedback (SMD-5325)");
       ok(two.out.includes("note on SMD-9, the neighbour check did not run: the brain's answer carries no worker heartbeats") && two.out.includes("note on SMD-10, the neighbour check did not run:"), "a candidate's note is said in the log: a neighbour check that couldn't run is never silent in an unattended run (SMD-5137 review pass 1)");
     });
 
