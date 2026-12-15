@@ -859,9 +859,9 @@ how many are pending, how long ago the oldest was judged (a pass that re-judges
 a stale proposal restarts it), how many pair two tickets the board does not link
 — filed under two different tickets, `metadata.ticket` else `metadata.issue`,
 with no active Linear link between them now (079's `child_of`, `blocks`,
-`blocked_by`, `relates_to`, and a `duplicate_of` either way), so a link made
-after a verdict takes the pair out; not counted before 079 — and the stale
-ones; `none pending` when there is none.
+`blocked_by`, `relates_to`, 169's `parent_of`, and a `duplicate_of` either way),
+so a link made after a verdict takes the pair out; not counted before 079 — and
+the stale ones; `none pending` when there is none.
 `consolidate.ts --accept`/`--reject` and the `review_supersession_proposal` tool decide
 them (SMD-3338); `consolidate.ts --list` and the `list_supersession_proposals` tool list
 them — each accepted or rejected row with who decided it (114's columns, read by the
@@ -1711,7 +1711,10 @@ and MCP alike:
 - **`claimed_neighbours`** (`GET /v1/claims/neighbours?ticket=…`, read scope;
   SMD-5137): the tickets near one ticket that hold an unreleased claim, live or
   lapsed, as the agenda's `claimedNeighbours` note says them for its rows (SMD-4517):
-  one Linear link away (parent or child, blocks, relates, duplicate), or two through
+  one Linear link away (parent or child, blocks, relates, duplicate; a child read off
+  its own row's `child_of` or its parent's `parent_of`, migration 169 (SMD-5218), so a
+  child the brain holds no row for is still its parent's neighbour, and one both rows
+  name is listed once), or two through
   a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates
   or blocks links at each of the two hops. It answers `neighbours`, the nearest
   first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first),
@@ -2262,6 +2265,16 @@ capture.
 A role without the `deliverables` grant group has the deliverable calls fail, naming the
 table, and nothing else. Preflight's `deliverables` row checks the functions and the
 grant.
+Preflight's `link words` row (SMD-5218) reads the three bodies migration 169 gave the
+`parent_of` link: the facet validator, `record_source_links` and the linked-tickets
+rule. It names each that is older (169 not applied, an earlier file applied by hand
+over it, or an older tree's `--reapply`) and what goes wrong beside the others: a
+`parent_of` write refused where the validator alone is older, dropped where the writer
+is, a parent and child judged as unlinked where the rule is, and first, where the
+validator is from before 134, that it refuses whole facet kinds (the deliverable tools
+fail). It warns: a brain holding an older body starts today. Its remedy is 169,
+or the migrator's re-run from a tree that holds 169 where the ledger records it.
+Before 053, 079 or 134 it skips, naming what is missing.
 
 ### Validity (SMD-3887)
 

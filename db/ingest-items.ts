@@ -500,7 +500,7 @@ export const MALFORMED: readonly [label: string, line: string, field: string, re
   ["text not a string", JSON.stringify({ ...SAMPLE_ITEM, text: 42 }), "text", /a string/],
   ["blank text", JSON.stringify({ ...SAMPLE_ITEM, text: "  \n" }), "text", /blank/],
   ["links not an array", JSON.stringify({ ...SAMPLE_ITEM, links: {} }), "links", /an array/],
-  ["a relation outside the six", JSON.stringify({ ...SAMPLE_ITEM, links: [{ relation: "mentions", target: "x" }] }), "links[0].relation", /one of references/],
+  ["a relation outside the seven", JSON.stringify({ ...SAMPLE_ITEM, links: [{ relation: "mentions", target: "x" }] }), "links[0].relation", /one of references/],
   ["a link with an extra key", JSON.stringify({ ...SAMPLE_ITEM, links: [{ relation: "references", target: "x", id: 1 }] }), "links[0].id", /not a key of a link/],
   ["a target that is not a string", JSON.stringify({ ...SAMPLE_ITEM, links: [{ relation: "references", target: 7 }] }), "links[0].target", /a string/],
   ["mentions not an array", JSON.stringify({ ...SAMPLE_ITEM, mentions: "PostgreSQL" }), "mentions", /an array/],
