@@ -2548,28 +2548,35 @@ no stream names one, so that it ends when the authorization server answers
 again; `mcp` restarted holds no outage. A grant that ends meanwhile is listed
 all the same: its streams are ended at the first pass that is answered, and
 until then `end_listen_streams` ends them, by their caller's name.
-Where the server sends metrics, a gauge of its own says how long
-(SMD-5037): `ob1.mcp.listen_pass.grants_unanswered`, in seconds with no
-label. By the rule the other series follow it is
-`ob1_mcp_listen_pass_grants_unanswered_seconds` in the profile's
-Prometheus, which is not yet read on a stack. It is this outage's age,
-counted from the pass that first had no answer, and read while a held
-stream names a grant. It reads 0 once a pass is answered whole, while no
-held stream names a grant, and from the end of the stop's drain. A stream
-held for a caller with no digest counts here where its token names a
-grant, as it does not for the gauge above. In the rest the two are alike.
-It is not one stream's age: a stream opened
-under a grant late in an outage reads the whole of it, and one opened in
-the minute after the authorization server is well again reads it until the
-next pass is answered. A server that ends without a last export leaves its
-last reading for Prometheus's lookback. A pass that throws is said by its
-line and its record, and not by the gauge. A server that trades no OAuth
-token has no such question, and sends no such series. `listen`'s `pass` on
-keyed `/health` says since when, under `grants` (below), a stream held or
-not. No panel shows this gauge and no alert rule reads it yet: the
-dashboard's panel and the alert are of the REST core's question alone, and
-those for this one are SMD-5037's second pull request, which also reads
-the gauge's name on a stack. With `auth` stopped for four
+Where the server sends metrics, two series of their own tell of this
+outage (SMD-5037). The first is a gauge of how long:
+`ob1.mcp.listen_pass.grants_unanswered`, in seconds with no label. It is
+this outage's age, counted from the pass that first had no answer. It
+reads 0 once a pass is answered whole, and from the end of the stop's
+drain. Unlike the gauge above, it reads on whether or not a held stream
+names a grant (the maintainer's choice of 2026-12-15). Such an outage can
+only begin while one does; once the last has gone the server asks on, of
+no grant, and the gauge reads until that is answered. The second is a
+count of the streams that such an answer could end:
+`ob1.mcp.listen_streams.granted`, how many held streams name a grant, an
+up-down counter with no label, and a part of the count of all the streams
+(below). Two streams of one grant are two. A key caller's stream, and one
+under a token that names no grant, are none. It reads 0 from the end of
+the stop's drain too. So the gauge above 0 says that the authorization
+server is not answering this server, and the count above 0 beside it says
+that streams are kept meanwhile that an answer might end. By the rule the
+other series follow, the two are
+`ob1_mcp_listen_pass_grants_unanswered_seconds` and
+`ob1_mcp_listen_streams_granted` in the profile's Prometheus, and neither
+name is yet read on a stack. A server that ends without a last export
+leaves its last readings for Prometheus's lookback. A pass that throws is
+said by its line and its record, and not by the gauge. A server that
+trades no OAuth token has no such question, and sends neither series.
+`listen`'s `pass` on keyed `/health` says since when, under `grants`
+(below). No panel shows either series and no alert rule reads them yet:
+the dashboard's panel and the alert are of the REST core's question alone,
+and those for this one are SMD-5037's second pull request, which also
+reads the two names on a stack. With `auth` stopped for four
 and a half minutes on a scratch stack, the cause read `no answer within 10
 s`, every stream was kept, and the line that ended it read 300 s (measured
 once, SMD-4493).
@@ -3281,15 +3288,16 @@ What it holds, from the servers (the workers send nothing, SMD-2910):
   a classic histogram (`_bucket`, `_count`, `_sum`), each label the attribute
   underscored (`ob1_tool`, `gen_ai_request_model`, `error_type`); `job` is the
   service's name, `instance` its `service.instance.id`, new at each start, and
-  a pipeline tier's `deployment_environment_name` its tier. Four more are
+  a pipeline tier's `deployment_environment_name` its tier. Five more are
   single series with no label of their own: `process_uptime_seconds`, which
   every server sends from its start; `ob1_mcp_listen_streams`, which a
   server sends only where it holds listen streams (none does yet;
   SMD-4458); `ob1_mcp_listen_pass_unanswered_seconds`, which such a
   server sends too (SMD-4493), its name measured on a scratch stack; and
-  `ob1_mcp_listen_pass_grants_unanswered_seconds`, which such a server
-  sends where it trades OAuth tokens (SMD-5037), its name by the rule the
-  others follow and not yet read on a stack. Such a
+  `ob1_mcp_listen_pass_grants_unanswered_seconds` and
+  `ob1_mcp_listen_streams_granted`, which such a server sends where it
+  trades OAuth tokens (SMD-5037), their names by the rule the others
+  follow and not yet read on a stack. Such a
   server also sends one more histogram (`ob1.mcp.listen_stream.duration`,
   SMD-4459), the seconds each stream was held, by how it ended. Neither its
   name here nor its label's was measured: by the rule the six above follow,

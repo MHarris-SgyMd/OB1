@@ -25,8 +25,12 @@ const deadlineMs = process.env.OB1_TEST_LISTEN_PASS_DEADLINE_MS;
 // every reading, where a key caller's stream would have it read 0. So a row can see the entry's own guard, which
 // has that reading sent as 0 from the end of the stop's drain: seen above 0 only with a stream that names a grant
 // held at a stop, for which the suite has no authorization server to stand in.
-const GRANTS_READ = "    grantsUnansweredS: () => (grantsUnansweredSince === null || streams.grants().length === 0 ? 0 : Math.max(0, (now() - grantsUnansweredSince) / 1000)),";
+const GRANTS_READ = "    grantsUnansweredS: () => (grantsUnansweredSince === null ? 0 : Math.max(0, (now() - grantsUnansweredSince) / 1000)),";
 const grantsS = process.env.OB1_TEST_GRANTS_UNANSWERED_S;
+// …and how many held streams name a grant (listen-streams.ts, SMD-5037), for the same reason and the same row: the
+// count a row gives, where a key caller's stream would have it 0.
+const GRANTED_READ = "    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,";
+const grantedN = process.env.OB1_TEST_GRANTED_STREAMS;
 const FLOOR = "export const MIN_METRIC_EXPORT_INTERVAL_MS = 1_000;";
 const floorMs = process.env.OB1_TEST_METRIC_FLOOR_MS;
 /** A suite's time in whole milliseconds that a timer takes, or a throw that names the variable. */
@@ -42,7 +46,10 @@ plugin({
     build.onLoad({ filter: /[\\/]mcp-server[\\/]listen-streams\.ts$/ }, async (args) => {
       const source = await Bun.file(args.path).text();
       if (!source.includes(OFF)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${OFF}\` to turn on`);
-      return { contents: source.replace(OFF, "export const HOLD_LISTEN_STREAMS = true;"), loader: "ts" };
+      if (grantedN === undefined) return { contents: source.replace(OFF, "export const HOLD_LISTEN_STREAMS = true;"), loader: "ts" };
+      if (!/^[1-9]\d{0,2}$/.test(grantedN)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTED_STREAMS is ${JSON.stringify(grantedN)}, not a whole number from 1 to 999`);
+      if (!source.includes(GRANTED_READ)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${GRANTED_READ.trim()}\` to give a count`);
+      return { contents: source.replace(OFF, "export const HOLD_LISTEN_STREAMS = true;").replace(GRANTED_READ, `    granted: () => ${grantedN},`), loader: "ts" };
     });
     if (grantsS !== undefined && !/^[1-9]\d{0,5}$/.test(grantsS)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTS_UNANSWERED_S is ${JSON.stringify(grantsS)}, not a whole number of seconds from 1 to 999999`);
     if (passMs !== undefined || deadlineMs !== undefined || grantsS !== undefined) {

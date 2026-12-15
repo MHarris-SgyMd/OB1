@@ -157,7 +157,8 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   `ob1.mcp.listen_streams`, where the server sends metrics, and so is how long
   the pass has had no answer, `ob1.mcp.listen_pass.unanswered`, and how long
   its question to the authorization server has had none,
-  `ob1.mcp.listen_pass.grants_unanswered`;
+  `ob1.mcp.listen_pass.grants_unanswered`, with how many held streams name a
+  grant, `ob1.mcp.listen_streams.granted`;
   `deploy/README.md` says what each reads and when. A stream's end writes a
   line of its own, `listen_end` (SMD-4459): whose it was, how it ended
   (`client`, `stop`, `server` or, since SMD-4493, `revoked`, `ordered`,

@@ -164,13 +164,12 @@ export interface ListenPass {
   /** Whether this pass has the second question to ask: whether it was given the authorization server's asker. */
   asksGrants: boolean;
   /**
-   * The same of the second question (SMD-5037): the seconds since the pass that first had a request of it with no
-   * answer, while a held stream names a grant; 0 once every request of one pass is answered, while no held stream
-   * names a grant, and on a pass with no second question. What the entry's metric of this question reads. As
-   * above, it is the age of the time with no answer and not one stream's: a stream opened under a grant late in it
-   * reads the whole of it. While no held stream names a grant it reads 0 with that time still open, as the first
-   * reads 0 with no stream held, and keyed /health says since when. A stream held under a grant already known as
-   * listed names a grant like any other, until the next pass ends it.
+   * The second question's seconds with no answer (SMD-5037): since the pass that first had a request of it with no
+   * answer, until every request of one pass is answered; 0 then, and on a pass with no second question. What the
+   * entry's metric of this question reads. Unlike the reading above, it reads on whether or not a held stream
+   * names a grant (the maintainer's choice of 2026-12-15, among three). Such a time can only begin while one does;
+   * once the last has gone the pass asks on, a question of none, and this reads until that is answered. How many
+   * held streams name a grant is a reading of its own, the streams' `granted`, so that a rule can ask for both.
    */
   grantsUnansweredS: () => number;
 }
@@ -536,6 +535,6 @@ export function createListenPass(deps: {
     },
     unansweredS: () => (unansweredSince === null || streams.held().length === 0 ? 0 : Math.max(0, (now() - unansweredSince) / 1000)),
     asksGrants: Boolean(askGrants),
-    grantsUnansweredS: () => (grantsUnansweredSince === null || streams.grants().length === 0 ? 0 : Math.max(0, (now() - grantsUnansweredSince) / 1000)),
+    grantsUnansweredS: () => (grantsUnansweredSince === null ? 0 : Math.max(0, (now() - grantsUnansweredSince) / 1000)),
   };
 }

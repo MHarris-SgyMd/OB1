@@ -195,6 +195,13 @@ export interface ListenStreams {
    */
   grants: () => string[];
   /**
+   * How many held streams name a grant (SMD-5037): the streams a grant's end can reach, and so the ones kept while
+   * the pass's second question has no answer. Each stream, not each grant: two streams of one grant are two. One
+   * held under a grant already known as listed counts until the pass ends it. A key caller's stream, and one opened
+   * under a token that named no grant, do not. What the entry's count of them reads.
+   */
+  granted: () => number;
+  /**
    * Ends the streams held under these grants, and says how many. By the grant alone, whatever the name and the
    * digest: one grant is one row on the authorization server's page of grants, and every sign-in that shares it.
    * Each is ended as `end` ends one, and recorded `grant_ended`. Nothing is ended once the stop's drain has ended,
@@ -380,6 +387,7 @@ export function createListenStreams(hold: boolean = HOLD_LISTEN_STREAMS, max: nu
       for (const s of heldStreams) if (s.grant !== undefined) grants.add(s.grant);
       return [...grants];
     },
+    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,
     endGrants: (grants) => endWhere((s) => s.grant !== undefined && grants.includes(s.grant), "grant_ended"),
     ungranted: () => {
       let ungranted = 0;

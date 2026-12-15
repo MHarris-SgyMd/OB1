@@ -5543,6 +5543,30 @@ console.log("\n[22] A request's span and each tool call's (SMD-1849 PR 2b): the 
     assert(grantsBefore === 0 && grantsAsked === true && grantsAtRest.length === 1 && grantsAtRest[0].dataPointType === DataPointType.GAUGE && grantsAtRest[0].descriptor.unit === "s" && grantsAtRest[0].dataPoints.length === 1 && grantsRestPoint?.value === 0 && Object.keys(grantsRestPoint.attributes).length === 0
       && grantsInAnOutage.length === 1 && grantsInAnOutage[0].dataPoints[0]?.value === 301.25 && firstBeside.length === 1 && firstBeside[0].dataPoints[0]?.value === 125.5 && grantsMade === false && grantsThrew === "",
       `how long the listen pass's second question has had no answer: none until it is asked for, then ob1.mcp.listen_pass.grants_unanswered, a gauge in s, one point with no labels, 0 at rest and the seconds as each export reads them, the first question's gauge beside it reading its own; a meter that throws loses it, said by the answer, and nothing is thrown (${grantsBefore} before; ${JSON.stringify(grantsAtRest.map((m) => [m.descriptor.unit, m.dataPoints.map((pt) => pt.value)]))}; ${JSON.stringify(grantsInAnOutage.map((m) => m.dataPoints.map((pt) => pt.value)))}; the first ${JSON.stringify(firstBeside.map((m) => m.dataPoints.map((pt) => pt.value)))}; made ${grantsMade}, threw ${JSON.stringify(grantsThrew)})`);
+    // How many held streams name a grant (SMD-5037): a count of its own beside the count of all, made as that one
+    // is, and that one left as it was.
+    const grantedCounts = () => (metricsOut.getMetrics().at(-1)?.scopeMetrics ?? []).flatMap((sm) => sm.metrics).filter((m) => m.descriptor.name === "ob1.mcp.listen_streams.granted");
+    const grantedBefore = grantedCounts().length;
+    const { observeListenGranted } = await import("./tracing.ts");
+    let streamsGranted = 2;
+    const grantedAsked = observeListenGranted(() => streamsGranted);
+    await tracing.flush();
+    const grantedTwo = grantedCounts();
+    const grantedPoint = grantedTwo[0]?.dataPoints[0] as { value: number; attributes: Record<string, unknown> } | undefined;
+    streamsGranted = 0;
+    await tracing.flush();
+    const grantedNone = grantedCounts();
+    const allBeside = listenCounts();
+    let grantedThrew = "";
+    let grantedMade: boolean | undefined;
+    try {
+      grantedMade = observeListenGranted(() => 1, { getMeter: () => { throw new Error("a meter that throws"); } } as never);
+    } catch (e) {
+      grantedThrew = (e as Error).message;
+    }
+    assert(grantedBefore === 0 && grantedAsked === true && grantedTwo.length === 1 && grantedTwo[0].dataPointType === DataPointType.SUM && grantedTwo[0].isMonotonic === false && grantedTwo[0].descriptor.unit === "{stream}" && grantedTwo[0].dataPoints.length === 1 && grantedPoint?.value === 2 && Object.keys(grantedPoint.attributes).length === 0
+      && grantedNone.length === 1 && grantedNone[0].dataPoints[0]?.value === 0 && allBeside.length === 1 && allBeside[0].dataPoints[0]?.value === 1 && grantedMade === false && grantedThrew === "",
+      `the count of listen streams that name a grant: none until it is asked for, then ob1.mcp.listen_streams.granted, a sum of streams that may fall, one point with no labels, the count as each export reads it, the count of all the streams beside it reading its own; a meter that throws loses it, said by the answer, and nothing is thrown (${grantedBefore} before; ${JSON.stringify(grantedTwo.map((m) => [m.descriptor.unit, m.dataPoints.map((pt) => pt.value)]))}; then ${JSON.stringify(grantedNone.map((m) => m.dataPoints.map((pt) => pt.value)))}; all ${JSON.stringify(allBeside.map((m) => m.dataPoints.map((pt) => pt.value)))}; made ${grantedMade}, threw ${JSON.stringify(grantedThrew)})`);
     // …and a key the registry did not clear (revoked) is refused at its key too (review pass 4).
     const { agents: mirrorRegistryOf } = await import("./root.ts");
     const mirrorRegistry = mirrorRegistryOf();
