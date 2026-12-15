@@ -8,6 +8,8 @@
  * easy to omit and only fails on transports that use it.
  */
 
+import { resetSchema } from "../db/test-support.ts";
+
 /** A server a suite drives: its fetch, as Bun.serve takes it, and the MCP server's tool calls running and keepalive timing. */
 export type ServerUnderTest = {
   fetch: (req: Request) => Response | Promise<Response>;
@@ -227,7 +229,8 @@ export type StubOptions = {
 /**
  * A stub provider's answer to one request. The suite's own answer is asked first. Then a GET (a server's re-probe of
  * `/models`, SMD-2890) is answered with an empty list, `/embeddings` with `oneHot` at the text's axis, and anything
- * else as a chat call answering with the metadata.
+ * else as a chat call answering with the metadata. The body is parsed before the suite's answer is asked, so one that
+ * is not JSON throws as `answer` does (every provider call the server makes sends JSON).
  */
 export function stubAnswer(opts: StubOptions): (request: Request) => Promise<Response> {
   const axis = opts.axis ?? ((input: string) => input.length);
@@ -300,12 +303,8 @@ export type BootOptions = {
  * the egress gate (SMD-1903: the stub is on this box, and the gate reads the flag, never the address; without it the
  * default, deny, refuses every call to it, the case test-egress.ts holds), the two models and the width, and no
  * OpenRouter credential. The environment is read once, at the first request, so a knob a suite turns later is dead.
- * The reset is reached by a path read at run time, as mcpUnderTest reaches the stack, so this file's typecheck
- * stays off db/'s.
  */
 export async function bootBrain(assert: (cond: unknown, label: string) => void, opts: BootOptions): Promise<Booted & { client: (key: string) => McpClient }> {
-  const db = "../db/test-support.ts";
-  const { resetSchema } = (await import(db)) as { resetSchema: (url: string, shape: { dim: number; model: string }) => Promise<void> };
   await resetSchema(opts.url, { dim: opts.dim, model: opts.model });
   const env: Record<string, string | undefined> = {
     OB1_STORE: "sql",
