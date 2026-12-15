@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, installCommit, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -149,6 +149,41 @@ export async function selfCheck(): Promise<number> {
       rmSync(repo, { recursive: true, force: true });
     }
   }, "gitRunner counts stdout's bytes as git wrote them: ten 0xFF bytes are ten, not the thirty they decode to");
+
+  console.log("the install's commit, for a run's record (SMD-5250)");
+  await ok(() => {
+    const repo = mkdtempSync(join(tmpdir(), "obr-install-"));
+    try {
+      const g = gitRunner(repo);
+      g(["init", "-q", repo]);
+      g(["-C", repo, "-c", "user.name=X", "-c", "user.email=x@x", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "m"]);
+      const head = g(["-C", repo, "rev-parse", "HEAD"]).stdout.trim();
+      const at = installCommit(g, repo);
+      return /^[0-9a-f]{40}$/.test(head) && at.commit === head;
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }, "installCommit reads the commit a checkout is at");
+  await ok(() => {
+    const empty = mkdtempSync(join(tmpdir(), "obr-noinstall-"));
+    try {
+      const at = installCommit(gitRunner(empty), empty);
+      return at.commit === null && at.problem.includes("couldn't be read") && at.problem.includes(empty);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  }, "a directory that is no checkout: no commit, and the problem names the directory");
+  await ok(() => {
+    const junk: GitRun = () => ({ code: 0, stdout: "not-a-commit\n", stderr: "" });
+    const at = installCommit(junk, "/i");
+    return at.commit === null && at.problem.includes("git answered not-a-commit");
+  }, "git answering something that isn't a commit id: no commit, and the problem says what git answered");
+  await ok(() => {
+    const calls: string[][] = [];
+    const g: GitRun = (args) => { calls.push(args); return { code: 0, stdout: `${"d".repeat(40)}\n`, stderr: "" }; };
+    installCommit(g, "/i");
+    return calls.length === 1 && calls[0]!.join(" ") === "-C /i rev-parse --verify --end-of-options HEAD^{commit}";
+  }, "it asks git one thing, the commit HEAD names, in the install");
 
   console.log("the bare-repo provisioning");
   const tmp = mkdtempSync(join(tmpdir(), "obr-live-run-"));
@@ -772,6 +807,15 @@ export async function selfCheck(): Promise<number> {
     await ok(() => planText.includes("step 0:   no run records yet"), "the plan says what step 0 would find: here, no run records yet (cut 3b-3d)");
     await ok(() => planText.includes("  suites:   the self-check's stand-in: no podman asked"), "the plan says what it found of podman, through the seam: no real podman is asked here (SMD-4998)");
     await ok(() => planText.includes(`limits:   ${limitsText(DEFAULT_LIMITS)} (the defaults)`) && planText.includes("runs the sessions (~$13)"), "the plan says the limits a run and the day are held to: here, the defaults (SMD-4963)");
+    // What a run would run on (SMD-5250): the stub git answers every rev-parse with a's.
+    await ok(() => planText.includes(`  runner:   the install at ${"a".repeat(40)}; Claude Code pinned: no --version given (the stamp's is below)`), "the plan says the install's commit, and with no --version, that the stamp's line names the Claude Code (SMD-5250)");
+    const versionOut: string[] = [];
+    const versioned = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish", "--version", "2.1.329"], stateDir: planState, git: stubGit().git, out: versionOut, rules: [rule("draft", "In Review")] });
+    await ok(() => versioned.code === 0 && versionOut.join("\n").includes(`  runner:   the install at ${"a".repeat(40)}; Claude Code 2.1.329 pinned (--version)`), "with --version, the plan names the pinned version a run would record");
+    const headless: GitRun = (args) => (args.includes("HEAD^{commit}") ? { code: 128, stdout: "", stderr: "fatal: not a git repository" } : stubGit().git(args));
+    const headlessOut: string[] = [];
+    const headlessPlan = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: headless, out: headlessOut, rules: [rule("draft", "In Review")] });
+    await ok(() => headlessPlan.code === 0 && headlessOut.join("\n").includes("runner:   the install's commit couldn't be read in") && headlessOut.join("\n").includes("fatal: not a git repository), so a run's record would keep it as null"), "an install whose commit can't be read: the plan says so and why, and plans all the same");
     // The same plan with limits in the config, the config put back as it was after (SMD-4963).
     const configText = readFileSync(join(runnerDir, "config.json"), "utf8");
     const raisedLimits = { workerUsd: 20, reviewUsd: 5, runsPerDay: 6, usdPerDay: 60, reworkRounds: 2 };
@@ -1084,7 +1128,9 @@ export async function selfCheck(): Promise<number> {
       const raised = load(false);
       await ok(() => raised.ok && raised.loaded.cfg.limits.runsPerDay === 6 && raised.loaded.cfg.limits.usdPerDay === 60 && runLimitsOf(raised.loaded.cfg.limits).workerBudgetUsd === 20 && runLimitsOf(raised.loaded.cfg.limits).reviewBudgetUsd === 5, "and one with limits sets a run's budgets and the day's caps to its own (SMD-4963)");
       if (raised.ok) {
-        const input = runInputFor({ state: "/s", ticket: { identifier: "SMD-9", title: "Fix it" } as unknown as Parameters<typeof runInputFor>[0]["ticket"], base: "b", bareRepo: "/r", bot: { name: "Bot", email: "b@x" }, cfg: raised.loaded.cfg, deps: {} as unknown as Parameters<typeof runInputFor>[0]["deps"] });
+        const input = runInputFor({ state: "/s", ticket: { identifier: "SMD-9", title: "Fix it" } as unknown as Parameters<typeof runInputFor>[0]["ticket"], base: "b", bareRepo: "/r", bot: { name: "Bot", email: "b@x" }, cfg: raised.loaded.cfg, deps: {} as unknown as Parameters<typeof runInputFor>[0]["deps"], runner: { commit: null, pinned: "2.1.329" } });
+        const on = runInputFor({ state: "/s", ticket: { identifier: "SMD-9", title: "Fix it" } as unknown as Parameters<typeof runInputFor>[0]["ticket"], base: "b", bareRepo: "/r", bot: { name: "Bot", email: "b@x" }, cfg: raised.loaded.cfg, deps: {} as unknown as Parameters<typeof runInputFor>[0]["deps"], runner: { commit: "e".repeat(40), pinned: "2.1.329" } });
+        await ok(() => on.runner?.commit === "e".repeat(40) && on.runner?.pinned === "2.1.329" && input.runner?.commit === null && input.runner?.pinned === "2.1.329", "what runTaken hands liveRun carries the install's commit and the pinned version for the record, an unread commit as null (SMD-5250)");
         await ok(() => input.limits.workerBudgetUsd === 20 && input.limits.reviewBudgetUsd === 5 && input.limits.resumeMinUsd === RUN_LIMITS.resumeMinUsd && input.limits.workerMs === RUN_LIMITS.workerMs, "what runTaken hands liveRun carries the config's budgets, $20 and $5, and RUN_LIMITS' other limits (SMD-4963)");
       }
       sharedConfig({ limits: { workerUsd: 0.5 } });

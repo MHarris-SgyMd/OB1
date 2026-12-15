@@ -21,10 +21,11 @@
  * key or access list.
  */
 
-import { chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { linearClient, type Gql } from "../../db/linear-api.ts";
 import {
   BOARD_QUERY,
@@ -49,7 +50,8 @@ import {
   type Fetch,
   type Runner,
 } from "./facts.ts";
-import { printable, shownText } from "./guard.ts";
+import { isObject, printable, shownText } from "./guard.ts";
+import { DEFAULT_STATE } from "./record.ts";
 import { parseLimits } from "./gates.ts";
 import { readWorkFacts } from "./precheck.ts";
 import {
@@ -360,8 +362,41 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   return { tickets: board.tickets.length, claimsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts, board };
 }
 
-/** The dry run as text: a line per ticket, its reasons under it, and what a run would take. Untrusted text is shown on one line, made printable. */
-export function render(r: DryRun, cfg: Config): string {
+/**
+ * What a run would run on, as its record keeps it (SMD-5250, record.ts `runner`): the commit of the checkout this script
+ * is in (the install, for the schedule's runs), and the Claude Code version the probe stamp in `state` names, which a
+ * run on any other is refused for (probes.ts `stampProblem`). Each null when it can't be read, `notes` saying why.
+ * Reads only: git's `rev-parse` and the stamp, opened as the config is.
+ */
+export type RunsOn = { commit: string | null; pinned: string | null; notes: string[] };
+export async function runsOn(run: Runner, here: string, stampPath: string): Promise<RunsOn> {
+  const notes: string[] = [];
+  let commit: string | null = null;
+  const at = await run(["git", ...GIT_SAFE, "-C", here, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"], { cwd: "/" });
+  if (at.code === 0 && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(at.stdout.trim())) commit = at.stdout.trim();
+  else notes.push(`the install's commit couldn't be read in ${shown(here, 200)} (${at.code === 0 ? `git answered ${shown(at.stdout.trim(), 80)}` : shown(at.stderr.trim() || `exit ${at.code}`, 160)})`);
+  let pinned: string | null = null;
+  try {
+    const text = readOwnedFile(stampPath, false);
+    const stamp: unknown = text === null ? null : JSON.parse(text);
+    const claude = isObject(stamp) && isObject(stamp.claude) ? stamp.claude : null;
+    if (claude !== null && typeof claude.version === "string") pinned = shown(claude.version, 40);
+    else notes.push(text === null ? `there is no probe stamp at ${shown(stampPath, 200)}, so no Claude Code is pinned yet` : "the probe stamp names no Claude Code version");
+  } catch (e) {
+    notes.push(`the probe stamp couldn't be read: ${shown((e as Error).message, 200)}`);
+  }
+  return { commit, pinned, notes };
+}
+
+/** The dry run's line for what a run would run on (`runsOn`), and a line for each note. */
+export function runsOnLines(r: RunsOn): string[] {
+  const install = r.commit === null ? "the install's commit unread" : `the install at ${r.commit}`;
+  const claude = r.pinned === null ? "no pinned Claude Code read" : `Claude Code ${r.pinned}, the probe stamp's`;
+  return [`A run would run on ${install}, with ${claude}.`, ...r.notes.map((n) => `  note: ${shown(n, 300)}`)];
+}
+
+/** The dry run as text: a line per ticket, its reasons under it, and what a run would take, then what it would run on when read (`runsOn`). Untrusted text is shown on one line, made printable. */
+export function render(r: DryRun, cfg: Config, on?: RunsOn): string {
   const lines = [
     "Agent runner, dry run (SMD-4087 cut 1): reads only, claims nothing, writes nothing.",
     `${r.tickets} open ticket(s) labelled agent-ready in ${shown(cfg.team, 40)}'s projects of the initiative "${shown(cfg.initiative, 120)}".`,
@@ -373,6 +408,7 @@ export function render(r: DryRun, cfg: Config): string {
     for (const note of v.notes ?? []) lines.push(`      note: ${shown(note, 300)}`);
   }
   lines.push(r.taken ? `A run would take ${shown(r.taken, 20)}.` : `A run would take nothing${r.claimsNote ? ", since claims can't be read" : r.tickets ? ": every ticket has a reason above" : ""}.`);
+  if (on) lines.push(...runsOnLines(on));
   return lines.join("\n");
 }
 
@@ -476,8 +512,12 @@ export async function main(io: Io): Promise<number> {
     const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github } });
     // The board the verdicts were read from is for the tick (cut 3c-2b): neither --json nor the text prints it.
     const { board: _board, ...shown } = result;
-    const masked = JSON.parse(mask(JSON.stringify(shown))) as Omit<DryRun, "board">;
-    io.out(opts["--json"] ? safeJson(masked) : render({ ...masked, board: result.board }, cfg));
+    // What a run would run on (SMD-5250). The stamp's name is probes.ts's, imported here alone: the tick, which imports
+    // this module for dryRun, needs none of probes.ts.
+    const { STAMP_FILE } = await import("./probes.ts");
+    const on = await runsOn(run, realpathSync(fileURLToPath(new URL("../..", import.meta.url))), join(DEFAULT_STATE(io.home), STAMP_FILE));
+    const masked = JSON.parse(mask(JSON.stringify({ ...shown, runsOn: on }))) as Omit<DryRun, "board"> & { runsOn: RunsOn };
+    io.out(opts["--json"] ? safeJson(masked) : render({ ...masked, board: result.board }, cfg, masked.runsOn));
     return 0;
   } catch (e) {
     io.err(`dry-run: a read failed: ${shown(mask((e as Error).message), 400)}`);
@@ -1277,6 +1317,22 @@ async function selfCheck(): Promise<number> {
       await ok(async () => (await main(io())) === 0 && lines.at(-1)?.includes("A run would take SMD-20.") === true, "the dry run runs whole from main, and prints what a run would take");
       await ok(() => JSON.stringify(spawned.find((c) => c[0] === "/bin/ls")) === JSON.stringify(["/bin/ls", "-lde", runnerDir, configPath, join(runnerDir, "linear.key"), join(runnerDir, "brain.key")]), "the access lists are read with ls -lde, of the directory, the config and each key there is");
       await ok(async () => (await main(io({ platform: "linux", spawnImpl: aclSpawn }))) === 0, "off macOS, no ls -lde is run");
+      // What a run would run on (SMD-5250): the stub answers rev-parse with "a1a1 main", and no stamp is there yet.
+      const here = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
+      const stampDir = DEFAULT_STATE(root);
+      await ok(async () => (await main(io())) === 0 && lines.at(-1)?.includes(`A run would run on the install's commit unread, with no pinned Claude Code read.\n  note: the install's commit couldn't be read in ${here} (git answered a1a1 main)\n  note: there is no probe stamp at ${join(stampDir, "probe-stamp.json")}, so no Claude Code is pinned yet`) === true, "the dry run says what a run would run on, and why each part it couldn't read is unread (SMD-5250)");
+      const revParse = spawned.filter((c) => c.includes("rev-parse"));
+      await ok(() => revParse.length > 0 && revParse.every((c) => c.join(" ") === ["git", ...GIT_SAFE, "-C", here, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"].join(" ")), "the install's commit is read with git's safe arguments, in the checkout the dry run is in");
+      mkdirSync(stampDir, { recursive: true, mode: 0o700 });
+      writeFileSync(join(stampDir, "probe-stamp.json"), JSON.stringify({ claude: { path: "/c", sha256: "f".repeat(64), version: "2.1.329" } }), { mode: 0o600 });
+      const headSpawn: SpawnImpl = (cmd) => (cmd.includes("rev-parse") ? { stdout: stream(`${"b".repeat(40)}\n`), stderr: stream(""), exited: Promise.resolve(0), kill() {} } : mainSpawn(cmd, { stdout: "pipe", stderr: "pipe", env: {} }));
+      await ok(async () => (await main(io({ spawnImpl: headSpawn }))) === 0 && lines.at(-1)?.endsWith(`A run would take SMD-20.\nA run would run on the install at ${"b".repeat(40)}, with Claude Code 2.1.329, the probe stamp's.`) === true, "with the install at a commit and a stamp: both named, and no note");
+      await ok(async () => { if ((await main(io({ argv: ["--json"], spawnImpl: headSpawn }))) !== 0) return false; const on = JSON.parse(lines.at(-1) ?? "{}").runsOn; return on?.commit === "b".repeat(40) && on?.pinned === "2.1.329" && on?.notes?.length === 0; }, "--json carries what a run would run on");
+      writeFileSync(join(stampDir, "probe-stamp.json"), JSON.stringify({ claude: { path: "/c" } }), { mode: 0o600 });
+      await ok(async () => (await main(io({ spawnImpl: headSpawn }))) === 0 && lines.at(-1)?.includes("with no pinned Claude Code read.\n  note: the probe stamp names no Claude Code version") === true, "a stamp that names no version: none read, and the note says so");
+      writeFileSync(join(stampDir, "probe-stamp.json"), "{ not json", { mode: 0o600 });
+      await ok(async () => (await main(io({ spawnImpl: headSpawn }))) === 0 && lines.at(-1)?.includes("  note: the probe stamp couldn't be read: ") === true, "a stamp that isn't JSON: none read, the dry run goes on and says why");
+      rmSync(join(stampDir, "probe-stamp.json"));
       const linearCall = mainSent.find((s) => s.url === "https://api.linear.app/graphql");
       await ok(() => linearCall?.init?.redirect === "manual" && (linearCall?.init as { verbose?: boolean }).verbose === false && (linearCall?.init as { tls?: { rejectUnauthorized?: boolean } }).tls?.rejectUnauthorized === true && JSON.stringify(linearCall?.init?.headers).includes(linearKey) && linearCall?.init?.signal instanceof AbortSignal, "main hands Linear's client the no-redirect fetch, with the runner's own key and an abort signal");
       await ok(() => readdirSync(tmpRoot).length === 0, "main removes the temporary home git ran with");

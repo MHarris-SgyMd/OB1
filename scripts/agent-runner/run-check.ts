@@ -26,8 +26,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
-import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
-import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { branchFor, bundleFile, CLAUDE_CODE_CAP, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
+import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, claudeCodeOf, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
@@ -195,6 +195,8 @@ export async function selfCheck(): Promise<number> {
       suites?: RunDeps["suites"];
       /** `main` as GitHub has it (SMD-5306), made over the scenario's bare repository and base; none by default, as a run not asked to publish. */
       mainNow?: (bare: string, base: string) => NonNullable<RunDeps["mainNow"]>;
+      /** What the run runs on, for its record (SMD-5250); none by default, as a run given none. */
+      runner?: { commit: string | null; pinned: string };
     };
 
     /**
@@ -284,7 +286,7 @@ export async function selfCheck(): Promise<number> {
         ...(opts.mainNow ? { mainNow: opts.mainNow(bare, base) } : {}),
         now: () => new Date(Date.now() + skewMs),
       };
-      const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps });
+      const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps, ...(opts.runner ? { runner: opts.runner } : {}) });
       return { result, record: result.record, dir: result.dir, bare, base, branch, reviewCalls, installs, workerPrompts, workerBudgets, suitesCalls };
     };
 
@@ -305,6 +307,41 @@ export async function selfCheck(): Promise<number> {
       const raised = await runScenario({ limits: { workerBudgetUsd: 20, reviewBudgetUsd: 5 }, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
       ok(raised.workerBudgets[0] === 20 && raised.reviewCalls[0]?.maxBudgetUsd === 5, `the config's: the worker starts with $20 and the review with $5 (${raised.workerBudgets[0]}, ${raised.reviewCalls[0]?.maxBudgetUsd})`);
       ok(readRecord(raised.dir).ceilings?.workerUsd === 20 && readRecord(raised.dir).ceilings?.reviewUsd === 5, "and the record on disk keeps the ceilings it ran under");
+    });
+
+    await section("a run's record says which Claude Code ran each session, and what the run ran on (SMD-5250)", async () => {
+      const install = "c".repeat(40);
+      const { result, record, dir } = await runScenario({ runner: { commit: install, pinned: "2.1.329" }, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
+      const onDisk = readRecord(dir);
+      // The stub sessions' start events name version "x" and model "m" (`outcome`).
+      ok(result.gatePassed === true && onDisk.sessions.length === 2 && onDisk.sessions.every((s) => s.claudeCode?.version === "x" && s.claudeCode?.model === "m"), `each session's entry keeps the version and the model its start event named (${JSON.stringify(onDisk.sessions.map((s) => s.claudeCode))})`);
+      ok(onDisk.runner?.commit === install && onDisk.runner?.pinned === "2.1.329" && record.runner?.commit === install, "the record keeps the install's commit and the pinned version the run was given");
+      const unread = await runScenario({ runner: { commit: null, pinned: "2.1.329" }, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
+      ok(readRecord(unread.dir).runner?.commit === null && readRecord(unread.dir).runner?.pinned === "2.1.329", "an install whose commit couldn't be read is kept as null, the pinned version beside it");
+      const given = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
+      ok(!("runner" in readRecord(given.dir)), "a run given nothing of what it runs on keeps no `runner`");
+      const never = await runScenario({ worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2, sessionId: null } }, review: { report: "No issues found." } });
+      const worker = readRecord(never.dir).sessions.find((s) => s.role === "worker");
+      ok(worker !== undefined && worker.claudeCode === null && "claudeCode" in worker, `a session with no start event (it never started) keeps null (${JSON.stringify(worker?.claudeCode)})`);
+    });
+
+    await section("claudeCodeOf: a start event's version and model as the record keeps them (SMD-5250)", () => {
+      const init = (version: unknown, model: unknown): InitSummary => ({ version, permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model, cwd: "/", sessionId: "s", skills: [], slashCommands: [] });
+      ok(claudeCodeOf(null) === null, "no start event: null");
+      const plain = claudeCodeOf(init("2.1.329", "claude-opus-5-5"));
+      ok(plain?.version === "2.1.329" && plain?.model === "claude-opus-5-5", "strings kept as they are");
+      const odd = claudeCodeOf(init(2, { id: "m" }));
+      ok(odd?.version === "2" && odd?.model === '{"id":"m"}', `a value that isn't a string is written as JSON (${JSON.stringify(odd)})`);
+      ok(claudeCodeOf(init(undefined, null))?.version === "undefined" && claudeCodeOf(init(undefined, null))?.model === "null", "a missing version reads `undefined`, a null model `null`");
+      const long = claudeCodeOf(init("9".repeat(500), "a\nb\u001b[31mc"));
+      ok(long !== null && [...long.version].length === CLAUDE_CODE_CAP && long.version.endsWith("…") && !/[\n\u001b]/.test(long.model), `capped at ${CLAUDE_CODE_CAP} characters, on one line and printable (${JSON.stringify(long?.model)})`);
+    });
+
+    await section("a record written before SMD-5250 still reads: the new fields are optional", () => {
+      const old = mkdtempSync(join(fixture, "old-record-"));
+      writeFileSync(join(old, "record.json"), JSON.stringify({ run: "2026-12-14T15-15-14-903Z", ticket: "SMD-9", base: "b", branch: "agent/smd-9-x", claimId: null, pr: null, pgid: null, step: "gate", outcome: "gate-failed", owed: [], startedAt: "2026-12-14T15:15:14.903Z", endedAt: "2026-12-14T15:40:00.000Z", sessions: [{ role: "worker", turns: 3, costUsd: 1.5, ended: "result" }], gate: null, notes: [] }), { mode: 0o600 });
+      const r = readRecord(old);
+      ok(r.runner === undefined && r.sessions[0]?.claudeCode === undefined && r.sessions[0]?.costUsd === 1.5, "an old record reads, with no `runner` and no `claudeCode` on its session");
     });
 
     await section("the review's first report in the form its brief asks for: a prose report resumes nothing and goes to a person (SMD-5130)", async () => {

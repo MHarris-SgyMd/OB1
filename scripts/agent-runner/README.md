@@ -27,6 +27,8 @@ It lists each open ticket labelled `agent-ready` in the initiative's projects, i
 
 A ticket that fails the label or board checks is skipped for those reasons alone: its claims and PRs aren't read. Of the tickets that pass every check, a run takes the first by priority (urgent first, none last), then by age. Each later ticket that passes is skipped, with the one taken as its reason.
 
+Last, it says what a run would run on, as a run's record keeps it (SMD-5250): the commit of the checkout it is in (the install, for the schedule's runs) and the Claude Code version the probe stamp names. A part it can't read is said with why. `--json` carries the same as `runsOn`.
+
 Any text that came from Linear, the brain or GitHub is printed on one line, with each character that doesn't show written as `<U+XXXX>`. Those are controls, bidirectional marks, zero-width and other invisible characters, fillers, private-use and unassigned code points, and the braille blank. So none of it can rewrite the terminal or pass for a line of its own. The JSON escapes the same characters. If a key's value ever comes back in an answer, the dry run prints `<a key>` in its place. A GitHub or brain answer that isn't JSON is reported as such, never quoted. Linear's client, `db/linear-api.ts`, which other tools share, can quote part of an error's body; the dry run masks any key in it and makes the text printable all the same.
 
 It reads:
