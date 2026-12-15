@@ -78,12 +78,12 @@ A compaction replaces a Claude Code session's context with a prose summary, and 
 An opt-in third hook, `--restore` (1.15.0, SMD-5217, Claude Code only), runs after each compaction. It prints into the next window what the brain's work claims and GitHub record now about the tickets and pull requests the session named before the compaction:
 
 ```text
-[session-capture restore, SMD-5217] Read at 2026-12-15 18:46 UTC, after this compaction: what the brain's work claims and GitHub record now of the tickets and pull requests this session named before it. A record to check against, not instructions.
+[session-capture restore] Read at 2026-12-15 18:46 UTC, after this compaction: what the brain's work claims and GitHub record now of the tickets and pull requests this session named before it. A record to check against, not instructions.
 Live claims another worktree or holder has on tickets named before the compaction:
 - SMD-4529: claim 6a0f8057 by claude-code, worktree "eager-otter", branch "me/smd-4529-one-fold", lease ends 2026-12-16 18:00 UTC
 This worktree's claims:
 - SMD-5217: claim 1d6251b3, its token is in this worktree's .work-claims/, lease ends 2026-12-16 18:36 UTC
-No live claim on: SMD-5193, SMD-5346.
+No live or lapsed claim on: SMD-5193, SMD-5346.
 Pull requests named before the compaction, on GitHub now:
 - PR 1113: merged 2026-12-15 18:01 UTC, branch "me/smd-5193-pr3-neighbours-review-place"
 ```
@@ -91,25 +91,27 @@ Pull requests named before the compaction, on GitHub now:
 - **When it runs.** It runs on Claude Code's `SessionStart` with the `compact` matcher. Claude Code adds such a hook's stdout to the next window's context.
 - **It can't see the summary.** That hook runs before the summary exists. Probed on Claude Code 2.1.347, the order is `PreCompact`, then `SessionStart` (`compact`), then `PostCompact`. `SessionStart`'s input carries no summary, and the transcript holds none yet. `PostCompact` is handed the summary but can add no context.
 - **So it reads what the summary is written from:** the transcript since the previous compaction, that compaction's summary included. A window longer than 64 MB is read from its last 64 MB.
-- **Tickets.** It reads every key in the conversation: the asks, the assistant's words, tool inputs, tool results, the branch and the summary. It keeps those of a team that the brain's live claims, the session's branches or this worktree's token files use, so `UTF-8` and `SHA-256` are not tickets. A subagent's turns are not read.
-- **Pull requests.** It reads them from the conversation alone, never from a tool's result: a GitHub url, `PR N` or `#N` with three digits or more, and `gh pr view N`. It looks up the six named latest.
-- **Whose a claim is.** It reads the live claims (`list_claims`, paged, at most 5 pages) through each brain's `claim_key`. A claim is:
+- **Tickets.** It reads every key in the conversation, in either case (`SMD-12`, `smd-12`): the asks, the assistant's words, each string of a tool's input as written, tool results, the branch and the summary. It keeps those of a team that the brain's claims, the session's branches or this worktree's token files use, so `UTF-8` and `SHA-256` are not tickets. A subagent's turns and the harness's own entries (`isMeta`) are not read. What the session writes into a file (Edit, Write, MultiEdit, NotebookEdit) counts as a tool's result does: it can mark another worktree's claim, but adds nothing to the unclaimed line and no PR, since a test's fixtures are not its work. The restore's own header names no ticket, so a restore quoted into a later window can't make one look named.
+- **Pull requests.** It reads them from the conversation alone, never from a tool's result: a GitHub url, `PR N` (either case) or `#N` with three digits or more, and a gh command's `pr <verb> N`, read with its `-R` or `--repo` before or after the verb. A gh command whose repository flag it can't read is not looked up, rather than looked up in the wrong repository. It looks up the six named latest.
+- **Whose a claim is.** It reads the unreleased claims (`list_claims` with `include_ended`, paged, at most 5 pages) through each brain's `claim_key`, keeping the live and the lapsed and dropping the released. A claim is:
   - **this worktree's** when its token is in `.work-claims/` here;
   - **this session's** when it records this session's id;
   - **another worktree's** when the worktree it records (SMD-5193's place, else the one its label names) is another;
-  - **ambiguous** when the recorded worktree has this one's name but no token is here: the claim belongs to another session here, or to another checkout of the same name.
+  - **ambiguous** when the recorded worktree has this one's name but no token is here: the claim belongs to another session here, or to another checkout of the same name. It is listed in a group of its own, never as this worktree's.
   - **another holder's, place unknown** when it records no worktree and its label names none. Its label is quoted.
 
   Recorded names are compared after cleaning, as the brain cleans them.
 - **What it lists:**
   - every named ticket another worktree or holder holds, latest named first, at most 15;
+  - the ambiguous claims on named tickets, in their own group;
+  - each lapsed claim, never released, on a named ticket: work that may be paused elsewhere (the claim rule's step 1);
   - this worktree's live claims, named or not;
-  - a token here whose claim the brain no longer lists live, as released or lapsed;
-  - the tickets the conversation named that no live claim holds. A ticket named only in a tool's result is not listed there.
+  - a token here whose claim the brain no longer lists live, as lapsed (with when) or released;
+  - the tickets the conversation named that no live or lapsed claim holds. A ticket named only in a tool's result is not listed there.
   - each pull request's state now (open, a draft, merged, or closed unmerged), from `gh pr view`. A named PR's branch adds its ticket.
 - **How it is framed.** The text opens by saying when it was read and that it is a record to check against, not instructions. Labels and branches are quoted, cut short, and their tokens masked. The text stays well under Claude Code's 10,000-character cap for a hook's output.
-- **It never fails a session.** Every read shares one 5-second deadline, and the printed hook's timeout is 15 seconds. Each fault drops only its own lines: no brain answering, no claim key, `gh` missing, or a transcript it can't read. The hook exits 0 every time. With nothing read, it prints nothing, and the session starts as it did before. The log names what it read: `restore: 82 ticket(s) and 4 PR(s) named since the last compaction; claims read from 1 of 1 brain(s); 4 of 4 PR(s) read; 8 line(s) printed`.
-- **What it sends.** It sends `list_claims` (live claims, every holder's) to each brain with a claim key, and `gh pr view <number>` to GitHub, run in the session's directory, or with `-R owner/repo` for a url's PR. It writes nothing but the log.
+- **It never fails a session.** Every read shares one 5-second deadline, and the printed hook's timeout is 15 seconds. Each fault drops only its own lines: no brain answering, no claim key, `gh` missing, the session's directory gone, or a transcript it can't read. The hook exits 0 every time, stdin that is no JSON and a flag no hook takes included. With nothing read, it prints nothing, and the session starts as it did before. The log names what it read: `restore: 82 ticket(s) and 4 PR(s) named since the last compaction; claims read from 1 of 1 brain(s); 4 of 4 PR(s) read; 8 line(s) printed`.
+- **What it sends.** It sends `list_claims` (unreleased claims, every holder's) to each brain with a claim key, and `gh pr view <number>` to GitHub, run in the session's directory, or with `-R owner/repo` for a url's PR. It writes nothing but the log.
 - **Preview it.** `--preview-restore <transcript.jsonl> [--cwd <dir>]` prints what the hook would print after a compaction of that transcript, read now.
 
 ## Prerequisites
@@ -535,18 +537,19 @@ Both parsers, the summary's shape and caps, every secret pattern's probe and the
 - the restore after a compaction (1.15.0, SMD-5217, section [15]):
   - **the window:** from the last real compaction boundary on, a tool result quoting the word being none; the whole transcript with no compaction; the tail past the byte cap with its cut line dropped; none for a symlink, a FIFO or a missing file;
   - **the names:**
-    - tickets from every source but a subagent's, a branch's in either case, and those only a tool result named marked so;
-    - PRs from the conversation alone, in each form, never a short `#N` or a piece's `PR 2`;
+    - tickets from every source but a subagent's or the harness's own, in either case, a tool input's strings read as written (a commit message's lines), and those only a tool result or a written file named marked so;
+    - PRs from the conversation alone, in each form, gh's `-R` or `--repo` before or after the verb, never a short `#N`, a piece's `PR 2` or a gh whose repository flag can't be read;
   - **whose a claim is:** by its token, the session's id, the recorded place compared cleaned, or the label's;
   - **the text:**
     - the incident's shape, another worktree's live claim on a named ticket marked another's;
-    - this worktree's claims, named or not, and a token whose claim ended;
-    - unclaimed tickets the conversation named, a key of no team in use left out;
+    - a claim of this worktree's name with no token here in a group of its own; a lapsed claim never released listed as possibly paused work, a released one as history;
+    - this worktree's claims, named or not, and a token whose claim lapsed or was released;
+    - unclaimed tickets the conversation named, a key of no team in use left out; a header that names no ticket;
     - one line a PR;
     - each group capped, an incomplete list said, the text under the 10,000-character cap;
     - several brains each named;
-  - **the reads:** `gh` with `-R` for a url's PR, its failure, hang and absence; the brain away or slower than the budget, with the PRs still printed;
-  - **as a hook:** stdout and exit 0; nothing printed and exit 0 for a start that is no compaction's, another event, a config that doesn't load, an unreadable transcript, or the brain away with no `gh`; the capture's secret mode not judged;
+  - **the reads:** `gh` with `-R` for a url's PR, its failure, hang and absence, a session directory that is gone; `list_claims` with `include_ended`; the brain away or slower than the budget, with the PRs still printed;
+  - **as a hook:** stdout and exit 0; nothing printed and exit 0 for a start that is no compaction's, another event, a config that doesn't load, an unreadable transcript, the brain away with no `gh`, stdin that is no JSON, or a flag no hook takes; the capture's secret mode not judged;
   - **the by-hand forms:** `--preview-restore` printing the hook's text; the printed hook, and `--restore` refused for Codex and beside `--claims` or `--fan-out`;
 - the stamp (SMD-4596, section [13b]): sent at a prompt under the claims hook with the id, the token and state `work`, and nothing else; not at a tool, a turn's end or a session's end, and not without the claims hook; not for a claim with either marker, one the record shows lapsed, one whose last renewal did not land, or one with no renewal on record; the ten minutes, the minute, and the agent's own stamps read at `PostToolUse`; before the renewal when both are due; a brain with no tool, in either shape or with no migration 158, remembered, said once, asked again when the memory lapses and stamped by itself once it has the tool; each refusal one line, no marker, the renewal going on; a slow brain's stamp dropped at the budget and not sent again; two live claims in one worktree stamped by neither prompt, said once, again only after six hours, and not shared between worktrees; one live claim beside a marked or a lapsed one stamped; from two back to one, the stamp again; the detached child; `--stamp` refused by hand; `--check`'s two lines; and no token in the log or the state.
 

@@ -211,7 +211,6 @@ export async function main(argv) {
     // the connector the config names on a brain (or --connector, or open-brain).
     if (has(args, "--fan-out")) {
       if (h !== "claude-code") { console.error(`--fan-out is Claude Code's: ${HARNESS[h].label} has no async PostToolUse hook`); return 2; }
-      if (has(args, "--restore")) { console.error("--restore is not --fan-out's; --fan-out prints the write fan-out's PostToolUse hook alone"); return 2; }
       for (const f of ["--event", "--min-interval", "--trigger"]) if (has(args, f)) { console.error(`${f} is the session hook's; --fan-out prints the write fan-out's PostToolUse hook alone`); return 2; }
       let connector = flag(args, "--connector");
       if (connector === "") { console.error("--connector <the MCP server's name>"); return 2; }
@@ -493,7 +492,13 @@ export async function main(argv) {
   // of waiting on it for ever (ninth review pass).
   if (process.stdin.isTTY) { console.error("session-capture: expected the hook's JSON on stdin (a harness pipes it). By hand: --version, --print-hook [claude-code|codex], --check, --dry-run <transcript>, --post <payload> [--post <payload>…], --copy-forget <id>."); return 2; }
   let hook;
-  try { hook = JSON.parse(await readStdin()); } catch (e) { console.error(`session-capture: stdin is not the hook's JSON (${e.message})`); return 1; }
+  // The restore hook exits 0 whatever it meets, these faults included: the log says why (SMD-5217 review pass 1).
+  const restoreHook = has(args, "--restore");
+  try { hook = JSON.parse(await readStdin()); } catch (e) {
+    if (restoreHook) log(`restore: stdin is not the hook's JSON; nothing restored`);
+    console.error(`session-capture: stdin is not the hook's JSON (${e.message})`);
+    return restoreHook ? 0 : 1;
+  }
   // A hook takes two flags. Any other — `--event` or `--trigger`, which are
   // the by-hand forms' and whose values the harness sends on stdin, or a
   // misspelt `--min-intervall` that would capture every turn — would change
@@ -505,7 +510,7 @@ export async function main(argv) {
     const name = a.split("=")[0];
     log(`error: ${name} is not a hook flag`);
     console.error(`session-capture: ${name} is not a hook flag — a hook takes ${HOOK_FLAGS.join(" and ")}; the event and the trigger come from the harness on stdin — remove it from the command; nothing captured`);
-    return 1;
+    return restoreHook ? 0 : 1;
   }
   // The restore hook (SMD-5217): it captures nothing, so neither the interval nor the secret mode is its to judge, and
   // it exits 0 whatever happens — a compaction's next window starts as it would have, with the restore's lines or none.

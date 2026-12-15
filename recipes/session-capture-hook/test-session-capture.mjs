@@ -7231,20 +7231,28 @@ try {
 
   // ── What the window names ──
   const names = namesOf([
-    JSON.stringify(userText("This session is being continued. Options: SMD-12, or PR 101 and https://github.com/o/other/pull/7.", { isCompactSummary: true })),
+    JSON.stringify(userText("This session is being continued. Options: SMD-12, SMD-95, or PR 101 and https://github.com/o/other/pull/7.", { isCompactSummary: true })),
     JSON.stringify(userText("work on smd-21 now, not UTF-8 or SHA-256; PR 2 is a piece; #12 is short", { gitBranch: "me/smd-20-words" })),
     JSON.stringify(assistant([{ type: "text", text: "SMD-70 too" }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "gh pr view 102 --json state" } }])),
     JSON.stringify(result("list: SMD-30 and SMD-40, PR 103, #104")),
     JSON.stringify(userText("a subagent's SMD-50 and PR 105", { isSidechain: true })),
     JSON.stringify({ type: "pr-link", prUrl: "https://github.com/o/r/pull/106" }),
     "not json",
+    // Review pass 1: gh's repository flag before or after the verb; a commit message's lines; an ask in lower case; the harness's own entries.
+    JSON.stringify(assistant([{ type: "tool_use", id: "t2", name: "Bash", input: { command: "gh pr view 42 -R other/repo --json state; gh -R o2/r2 pr checks 43 && gh pr view 44 --repo=o3/r3 | jq .; gh pr view 45 -R" } }])),
+    JSON.stringify(assistant([{ type: "tool_use", id: "t3", name: "Bash", input: { command: "git commit -m \"[recipes] x\n\nSMD-90 and PR 1110\n#1113\"", options: [{ note: "nested\nSMD-93" }] } }])),
+    JSON.stringify(userText("please look at smd-91 and pr 1120")),
+    JSON.stringify(userText("a caveat naming SMD-92 and PR 1121", { isMeta: true })),
+    JSON.stringify(assistant([{ type: "tool_use", id: "t4", name: "Write", input: { file_path: "/w/test.mjs", content: "a fixture naming SMD-97 and PR 1122" } }])),
   ]);
   const prKeys = [...names.prs.keys()].sort();
-  assert(["SMD-12", "SMD-20", "SMD-70", "SMD-30", "SMD-40"].every((k) => names.tickets.has(k)) && !names.tickets.has("SMD-50") && !names.tickets.has("SMD-21")
-    && names.tickets.get("SMD-30").said === false && names.tickets.get("SMD-12").said === true && names.tickets.get("SMD-20").said === true && names.teams.has("SMD") && names.teams.size === 1,
-    `tickets are read from every source but a subagent's, a branch's in either case; a prose key in capitals; only a tool result's are marked unsaid (${[...names.tickets.keys()].join(",")})`);
-  assert(JSON.stringify(prKeys) === JSON.stringify(["#101", "#102", "o/other#7", "o/r#106"]),
-    `PRs are read from the conversation alone (a url with its repo, PR N of three digits, a tool's input, a PR link), never a tool result, a piece's PR 2, a short #N or a subagent's (${prKeys.join(",")})`);
+  assert(["SMD-12", "SMD-20", "SMD-21", "SMD-70", "SMD-30", "SMD-40"].every((k) => names.tickets.has(k)) && !names.tickets.has("SMD-50")
+    && names.tickets.get("SMD-30").said === false && names.tickets.get("SMD-12").said === true && names.tickets.get("SMD-20").said === true && names.tickets.get("SMD-21").said === true && names.teams.has("SMD") && names.teams.size === 1,
+    `tickets are read from every source but a subagent's, a branch's and an ask's in either case; only a tool result's are marked unsaid (${[...names.tickets.keys()].join(",")})`);
+  assert(JSON.stringify(prKeys) === JSON.stringify(["#101", "#102", "#1110", "#1113", "#1120", "o/other#7", "o/r#106", "o2/r2#43", "o3/r3#44", "other/repo#42"]),
+    `PRs are read from the conversation alone (a url with its repo, PR N of three digits in either case, a tool's input, a PR link, gh's -R or --repo before or after the verb), never a tool result, a piece's PR 2, a short #N, a subagent's, the harness's own, or a gh whose repository flag can't be read (${prKeys.join(",")})`);
+  assert(names.tickets.get("SMD-90")?.said === true && names.tickets.has("SMD-93") && names.tickets.get("SMD-91")?.said === true && !names.tickets.has("SMD-92") && names.tickets.get("SMD-97")?.said === false,
+    "a key at the start of a line in a tool's input (a commit message), in a nested input, and in an ask in lower case is read; a harness entry's (isMeta) is not; a file the session wrote names its keys unsaid, as a tool result does, and its PRs not at all (review pass 1)");
   assert(ticketOfBranch("me/smd-20-words") === "SMD-20" && ticketOfBranch("main") === null && ticketOfBranch(null) === null, "a branch's first ticket-shaped word is its ticket");
 
   // ── Whose a claim is ──
@@ -7275,8 +7283,11 @@ try {
     live(9104, "SMD-60", { worktree: "calm wt" }),
     live(9105, "SMD-50", { worktree: "busy-bee" }),
     live(9106, "SMD-70", { worktree: "calm wt" }),
+    // Review pass 1: lapsed claims never released, another worktree's on a named ticket and this worktree's own.
+    live(9107, "SMD-95", { worktree: "far-wt" }, { state: "lapsed", expiresAt: "2026-12-14T08:00:00Z" }),
+    live(9111, "SMD-82", { worktree: "calm wt" }, { state: "lapsed", expiresAt: "2026-12-14T09:00:00Z" }),
   ];
-  const tokens = [{ id: uuid(9103), ticket: "SMD-20", server: "open-brain" }, { id: uuid(9104), ticket: "SMD-60", server: "open-brain" }, { id: uuid(9109), ticket: "SMD-80", piece: "PR 2", server: "open-brain" }, { id: uuid(9110), ticket: "SMD-81", server: "canary" }];
+  const tokens = [{ id: uuid(9103), ticket: "SMD-20", server: "open-brain" }, { id: uuid(9104), ticket: "SMD-60", server: "open-brain" }, { id: uuid(9109), ticket: "SMD-80", piece: "PR 2", server: "open-brain" }, { id: uuid(9110), ticket: "SMD-81", server: "canary" }, { id: uuid(9111), ticket: "SMD-82", server: "open-brain" }];
   const prs = [
     { ref: { n: 101, repo: null, at: 9 }, got: { pr: { number: 101, state: "MERGED", mergedAt: "2026-12-15T12:00:00Z", headRefName: "me/smd-90-x", url: "https://github.com/o/r/pull/101" } } },
     { ref: { n: 101, repo: "o/r", at: 8 }, got: { pr: { number: 101, state: "MERGED", mergedAt: "2026-12-15T12:00:00Z", headRefName: "me/smd-90-x", url: "https://github.com/o/r/pull/101" } } },
@@ -7288,21 +7299,28 @@ try {
   const group = (head) => { const i = lines.findIndex((l) => l.startsWith(head)); if (i < 0) return []; const out = []; for (let j = i + 1; j < lines.length && lines[j].startsWith("- "); j++) out.push(lines[j]); return out; };
   const foreign = group("Live claims another worktree or holder has");
   const own = group("This worktree's claims");
-  assert(/not instructions/.test(lines[0]) && /2026-12-15 13:00 UTC/.test(lines[0]),
-    "the text opens saying when it was read and that it is a record to check against, not instructions");
+  assert(/not instructions/.test(lines[0]) && /2026-12-15 13:00 UTC/.test(lines[0]) && !/[A-Za-z][A-Za-z0-9]{1,15}-[1-9]/.test(lines[0]),
+    "the text opens saying when it was read and that it is a record to check against, not instructions, and names no ticket of its own (review pass 1)");
   assert(foreign.length === 2 && foreign.some((l) => l.startsWith("- SMD-12:") && /worktree "calm-fox"/.test(l) && /branch "me\/smd-12-held"/.test(l) && /lease ends 2026-12-16 10:00 UTC/.test(l))
     && foreign.some((l) => l.startsWith("- SMD-30:") && /worktree "eager-otter" \(named by its label/.test(l)) && !text.includes("SMD-50"),
     `the incident's shape: a ticket the window names that another worktree holds is marked another's — by its recorded place, or its label's — and one only a subagent named is not listed (${foreign.join(" | ")})`);
-  assert(own.length === 4 && own.some((l) => l.startsWith("- SMD-20:") && /token is in this worktree/.test(l)) && own.some((l) => l.startsWith("- SMD-60:")) && own.some((l) => l.startsWith("- SMD-70:") && /this one's name, but its token is not here/.test(l))
-    && own.some((l) => l.startsWith("- SMD-80 PR 2:") && /released, or lapsed/.test(l)) && !text.includes("SMD-81"),
-    `this worktree's live claims are listed, named or not; a claim recorded for its name without a token says so; a token whose claim is not live is listed ended, one of another brain's connector is not (${own.join(" | ")})`);
-  assert(/^No live claim on: SMD-40\.$/m.test(text) === false && /^No live claim on: /m.test(text) === false,
-    "a ticket only a tool result named, with no claim, is not listed as unclaimed");
+  assert(own.length === 4 && own.some((l) => l.startsWith("- SMD-20:") && /token is in this worktree/.test(l)) && own.some((l) => l.startsWith("- SMD-60:"))
+    && own.some((l) => l.startsWith("- SMD-80 PR 2:") && /the claim was released$/.test(l)) && own.some((l) => l.startsWith("- SMD-82:") && /lapsed 2026-12-14 09:00 UTC and was never released$/.test(l)) && !text.includes("SMD-81") && !own.some((l) => l.startsWith("- SMD-70")),
+    `this worktree's live claims are listed, named or not; a token whose claim is not live is listed released or lapsed, one of another brain's connector is not (${own.join(" | ")})`);
+  const ambiguous = group("Live claims recorded for a worktree of this one's name");
+  assert(ambiguous.length === 1 && ambiguous[0].startsWith("- SMD-70:") && /recorded for worktree "calm wt", its token not here/.test(ambiguous[0]) && /another session's, or another checkout's/.test(lines.find((l) => l.startsWith("Live claims recorded for")) ?? ""),
+    `a claim recorded for this worktree's name with no token here has a group of its own, not this worktree's (review pass 1) (${ambiguous.join(" | ")})`);
+  const paused = group("Lapsed claims, never released");
+  assert(paused.length === 1 && paused[0].startsWith("- SMD-95:") && /worktree "far-wt"/.test(paused[0]) && /lapsed 2026-12-14 08:00 UTC, never released/.test(paused[0]) && !/SMD-95/.test(text.split("\n").find((l) => l.startsWith("No live or lapsed claim")) ?? ""),
+    `a named ticket's lapsed claim, never released, is listed as work that may be paused, never as unclaimed (review pass 1) (${paused.join(" | ")})`);
+  const unheldLine = lines.find((l) => l.startsWith("No live or lapsed claim on: ")) ?? "";
+  assert(/SMD-21/.test(unheldLine) && /SMD-90/.test(unheldLine) && !/SMD-40/.test(unheldLine) && !/SMD-30/.test(unheldLine),
+    `a ticket only a tool result named, with no claim, is not listed as unclaimed; one an ask named is (${unheldLine})`);
   assert(group("Pull requests named before the compaction").join("|") === "- PR 101: merged 2026-12-15 12:00 UTC, branch \"me/smd-90-x\"|- o/other PR 7: open, a draft, branch \"x\"",
     `one line a PR, its url's repo named only when not the session's; a PR gh could not read is left out (${group("Pull requests named before the compaction").join(" | ")})`);
   const unheldNames = namesOf([JSON.stringify(userText("SMD-40 and SMD-41, UTF-8"))]);
   const unheld = renderRestore({ names: unheldNames, brains: [{ name: "stable", connector: "open-brain", claims, complete: true }], prs: [], root: RWT, session: null, tokens: [] });
-  assert(/^No live claim on: SMD-41, SMD-40\.$|^No live claim on: SMD-40, SMD-41\.$/m.test(unheld) && !unheld.includes("UTF-8"), `tickets the conversation named with no live claim are listed; a key of no team in use is none (${unheld})`);
+  assert(/^No live or lapsed claim on: SMD-41, SMD-40\.$|^No live or lapsed claim on: SMD-40, SMD-41\.$/m.test(unheld) && !unheld.includes("UTF-8"), `tickets the conversation named with no live claim are listed; a key of no team in use is none (${unheld})`);
   assert(renderRestore({ names: namesOf([]), brains: [{ name: "stable", error: "away" }], prs: [{ ref: { n: 1 }, got: null }], root: RWT, session: null, tokens: [] }) === null,
     "with nothing read, the restore says nothing");
   const many = renderRestore({ names: namesOf([JSON.stringify(userText(Array.from({ length: 40 }, (_, i) => `SMD-${200 + i}`).join(" ")))]), brains: [{ name: "stable", connector: "open-brain", claims: Array.from({ length: 40 }, (_, i) => live(9200 + i, `SMD-${200 + i}`, { worktree: "other" })), complete: false }], prs: [], root: RWT, session: null, tokens: [] });
@@ -7323,6 +7341,8 @@ try {
   const g3 = await ghPr({ n: 109, repo: null }, R15, 300, join(GH, "gh"));
   const slowMs = Date.now() - t0;
   const g4 = await ghPr({ n: 101, repo: null }, R15, 3000, join(R15, "no-such-gh"));
+  const g5 = await ghPr({ n: 101, repo: null }, join(R15, "gone-dir"), 3000, join(GH, "gh"));
+  assert(g5 === null, `a session directory that is gone reads as nothing, not as no gh (review pass 1) (${JSON.stringify(g5)})`);
   const ghCalls = readFileSync(join(R15, "gh-calls"), "utf8");
   assert(g1?.pr?.state === "MERGED" && g2 === null && g3 === null && slowMs < 2000 && g4?.missing === true && /pr view 7 --json \S+ -R o\/other/.test(ghCalls),
     `gh pr view answers a PR's state; a url's repo goes as -R; a failure, a hang past its time (${slowMs} ms) and a missing gh read as nothing`);
@@ -7336,7 +7356,8 @@ try {
     const envelope = (payload) => ({ jsonrpc: "2.0", id: body.id, ...payload });
     if (req.headers.get("x-brain-key") !== "claim-key") return Response.json(envelope({ error: { code: -32001, message: "bad key" } }));
     listed.push(body.params?.arguments ?? {});
-    const value = { claims, truncated: false, cursor: null };
+    // With include_ended the brain answers released claims too: history, which the restore drops.
+    const value = { claims: [...claims, live(9112, "SMD-96", { worktree: "old-wt" }, { state: "released" })], truncated: false, cursor: null };
     return Response.json(envelope({ result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value } }));
   } });
   try {
@@ -7344,14 +7365,16 @@ try {
     const RCFG = join(R15, "config.json");
     writeFileSync(RCFG, JSON.stringify({ url: `http://127.0.0.1:${restoreBrain.port}/mcp`, connector: "open-brain", key: "cap-key", claim_key: "claim-key" }), { mode: 0o600 });
     const T3 = join(R15, "t3.jsonl");
-    writeFileSync(T3, jl([BOUNDARY, userText("This session is being continued. The options: SMD-12, SMD-30, or PR 101.", { isCompactSummary: true }), assistant([{ type: "tool_use", id: "t1", name: "Bash", input: { command: "gh pr view 102" } }])]));
+    writeFileSync(T3, jl([BOUNDARY, userText("This session is being continued. The options: SMD-12, SMD-30, SMD-95, SMD-96, or PR 101.", { isCompactSummary: true }), assistant([{ type: "tool_use", id: "t1", name: "Bash", input: { command: "gh pr view 102" } }])]));
     const hookIn = { session_id: "sess-r", transcript_path: T3, cwd: RWT, hook_event_name: "SessionStart", source: "compact" };
     const env = { OB1_SESSION_CAPTURE_CONFIG: RCFG, PATH: `${GH}:${process.env.PATH}` };
     const r1 = await runHook(hookIn, env, ["--restore"]);
-    assert(r1.code === 0 && /^\[session-capture restore, SMD-5217\]/.test(r1.out) && /- SMD-12: claim 00009101 by claude-code, worktree "calm-fox"/.test(r1.out) && /- SMD-30: .*"eager-otter"/.test(r1.out)
-      && /- SMD-20: claim 00009103, its token is in this worktree/.test(r1.out) && /- PR 101: merged/.test(r1.out) && /- PR 102: open, branch "me\/smd-91-y"/.test(r1.out) && listed.at(-1)?.limit === 1000,
+    assert(r1.code === 0 && /^\[session-capture restore\] /.test(r1.out) && /- SMD-12: claim 00009101 by claude-code, worktree "calm-fox"/.test(r1.out) && /- SMD-30: .*"eager-otter"/.test(r1.out)
+      && /- SMD-20: claim 00009103, its token is in this worktree/.test(r1.out) && /- PR 101: merged/.test(r1.out) && /- PR 102: open, branch "me\/smd-91-y"/.test(r1.out) && listed.at(-1)?.limit === 1000 && listed.at(-1)?.include_ended === true,
       `as a SessionStart(compact) hook it prints the restore on stdout, exit 0: another worktree's claims marked, this worktree's, and the PRs' states (${r1.code}; ${r1.out.split("\n").length} lines; ${r1.err.slice(0, 200)})`);
     assert(r1.ms < 4000, `the restore returns well inside the printed hook's timeout (${r1.ms} ms)`);
+    assert(/^- SMD-95: claim 00009107 .*lapsed 2026-12-14 08:00 UTC, never released$/m.test(r1.out) && /^No live or lapsed claim on: .*SMD-96/m.test(r1.out) && !/^- SMD-96:/m.test(r1.out),
+      `the brain's lapsed claims are read and listed as work that may be paused; a released one is history, its ticket unclaimed (review pass 1) (${r1.out.split("\n").filter((l) => /SMD-9[56]/.test(l)).join(" | ")})`);
     restoreAway = true;
     // No gh at all: a PATH of an empty directory (a GitHub runner keeps gh in /usr/bin).
     mkdirSync(join(R15, "empty"), { recursive: true });
@@ -7374,6 +7397,11 @@ try {
       `a start that is no compaction's, another event, a config that does not load and a transcript that is no file each print nothing, exit 0 (${[r3, r4, r5, r6].map((r) => `${r.code}:${r.out.length}`).join(" ")})`);
     const r7 = await runHook(hookIn, { ...env, OB1_CAPTURE_ON_SECRET: "nonsense" }, ["--restore"]);
     assert(r7.code === 0 && /SMD-12/.test(r7.out), "the capture's secret mode is not the restore's to judge: a typo there restores all the same");
+    const r8 = await runHook("{ not json", env, ["--restore"], true);
+    const r9 = await runHook(hookIn, env, ["--restore", "--event"]);
+    const r10 = await runHook("{ not json", env, [], true);
+    assert(r8.code === 0 && r8.out === "" && r9.code === 0 && r9.out === "" && r10.code === 1,
+      `as the restore hook, stdin that is no JSON and a flag no hook takes print nothing and exit 0; the capture hook still exits 1 (review pass 1) (${r8.code} ${r9.code} ${r10.code})`);
     const preview = await spawnScript(["--preview-restore", T3, "--cwd", RWT], { env });
     assert(preview.code === 0 && preview.out.trim() === r1.out.trim().replace(/Read at [^,]+,/, preview.out.match(/Read at [^,]+,/)?.[0] ?? ""), "--preview-restore prints what the hook would, from the worktree --cwd names");
   } finally {
