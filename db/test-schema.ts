@@ -214,6 +214,17 @@ function definedIn(file: string): string[] {
   return [...readFileSync(join(MIGRATIONS, file), "utf8").matchAll(/^\s*CREATE(?: OR REPLACE)? FUNCTION (?:public\.)?(\w+)\(/gm)].map((m) => m[1]);
 }
 /**
+ * The files a restore re-applied, for a row's message only: `${restored}` prints their names. It offers nothing to
+ * compare, so no row can hold a restore by the files it ran: a later migration that redefines a function changes
+ * that list, whatever the restore put back (SMD-5232). A row reads what the restore put back from the database.
+ * Check 65 holds that restoreShipped answers one.
+ */
+class Restored {
+  constructor(private readonly files: readonly string[]) {}
+  toString(): string { return this.files.join(", "); }
+  toJSON(): string { return this.toString(); }
+}
+/**
  * Re-apply the last definer of each named function. A file re-applied for one
  * function redefines EVERY function it holds, and some of those a later file
  * last defines — 046 holds the audit trigger and the refusal trigger with
@@ -306,17 +317,6 @@ function definedIn(file: string): string[] {
  * closure would bring back what later files replaced.
  */
 const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
-/**
- * The files a restore re-applied, for a row's message only: `${restored}` prints their names. It offers nothing to
- * compare, so no row can hold a restore by the files it ran: a later migration that redefines a function changes
- * that list, whatever the restore put back (SMD-5232). A row reads what the restore put back from the database.
- * Check 65 holds that restoreShipped answers one.
- */
-class Restored {
-  constructor(private readonly files: readonly string[]) {}
-  toString(): string { return this.files.join(", "); }
-  toJSON(): string { return this.toString(); }
-}
 async function restoreShipped(...fns: string[]): Promise<Restored> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {

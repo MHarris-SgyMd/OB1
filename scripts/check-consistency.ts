@@ -16202,7 +16202,7 @@ function checkDefinerPins() {
   // The restore's half rests on the type: restoreShipped answers a Restored.
   if (!text.split("\n").includes(RESTORE_SIGNATURE)) fail(`${DEFINER_SUITE}`, `restoreShipped no longer answers a Restored as \`${RESTORE_SIGNATURE}\`. Its answer must offer nothing to compare, so the db typecheck refuses a row that holds a restore by the files it ran (SMD-5022); print it in a message as \`\${restored}\` (check 65, SMD-5232)`);
   for (const [line, t] of read.problems) {
-    fail(`${DEFINER_SUITE}:${line}`, `names lastDefinerOf as code in a section, on a line DEFINER_USES does not list (or lists once): ${t.slice(0, 100)}. Its answer is the migration files', not the database's, so a row that compares it with a file fails when a later migration redefines the function, whatever the body (SMD-5022). Print it in the row's message; or, to apply or read the file it names, call applyLastDefiner or lastDefinerText (check 65, SMD-5232)`);
+    fail(`${DEFINER_SUITE}:${line}`, `names lastDefinerOf as code in a section, on a line DEFINER_USES does not list or on a listed line's second copy: ${t.slice(0, 100)}. Its answer is the migration files', not the database's, so a row that compares it with a file fails when a later migration redefines the function, whatever the body (SMD-5022). Print it in the row's message; or, to apply or read the file it names, call applyLastDefiner or lastDefinerText (check 65, SMD-5232)`);
   }
 }
 checkDefinerPins();
