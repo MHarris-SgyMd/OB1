@@ -2082,6 +2082,12 @@ export class SqlStore implements ThoughtStore {
     return typeof r?.t === "string" ? r.t : null;
   }
 
+  async registryKind(agentId: string): Promise<string | null> {
+    if (!UUID_RE.test(agentId)) return null;
+    const [r] = await this.sql`SELECT ob1_registry_kind(${agentId}::uuid, NULL) AS k` as { k: unknown }[];
+    return typeof r?.k === "string" ? r.k : null;
+  }
+
   async existingIds(ids: string[]): Promise<Set<string>> {
     const valid = idList(ids);
     if (valid.length === 0) return new Set();
