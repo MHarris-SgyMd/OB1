@@ -114,7 +114,7 @@
 --   let through, and one that gave a p_was of accepted or rejected raises
 --   for want of p_was_at. One trigger and its function added to
 --   settled_parts. MINOR under MAINTAINING.md's
---   versioning: a new argument and new columns. test-schema [154],
+--   versioning: a new argument and new columns. test-schema [155],
 --   test-upgrade [20dc].
 --   Re-applying 151 alone, by hand or in a suite, puts the six-argument form
 --   back beside this one, and a call that gives six arguments or fewer is

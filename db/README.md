@@ -387,7 +387,7 @@ guards against the accident (`plugins/README.md`).
 `bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and seventy (170) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and seventy-one (171) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -6441,7 +6441,7 @@ rules are under `review_settled_part`, above.
 
 Needs 016, 151 and 166, refusing by name without 166's helpers, 151's table
 or a column of it the decision reads; a re-apply is a no-op. test-schema
-[154], test-upgrade [20dc].
+[155], test-upgrade [20dc].
 
 ### `consolidate.ts`
 
