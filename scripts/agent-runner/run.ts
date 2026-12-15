@@ -33,7 +33,7 @@ import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets }
 import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type ReviewCounts, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubPaths, scrubUser, type HostPath } from "./text.ts";
+import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, scrubPaths, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
 
@@ -91,6 +91,13 @@ export type RunDeps = {
    * those lines. Null when none is known.
    */
   hostUser: string | null;
+  /**
+   * This host's names (SMD-5270; live-run.ts `ExecCtx.hostNames`, text.ts hostNameSpellings), which the PR body shows
+   * as `<host>`: handed on where hostUser is, and replaced before it. The gate's too, unlike the user name: it refuses a
+   * commit whose message or added lines hold one the base doesn't (gate.ts checkHostPaths). None, and no name is
+   * replaced or looked for.
+   */
+  hostNames: string[];
   /**
    * `main` as GitHub has it now, fetched into the bare repository with no ref written (SMD-5306; github.ts
    * `fetchMain`): read once the gate has passed, so a commit whose workflow files differ from `main`'s is put on `main`
@@ -199,7 +206,7 @@ export type Publishable = {
 export type ReviewUnread = "empty" | "unparsed" | null;
 
 /** What a run asks of the container suites' seam (RunDeps `suites`). */
-export type SuitesRequest = { checkout: string; installCheckout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number; runDir: string; hostUser: string | null };
+export type SuitesRequest = { checkout: string; installCheckout: string; bareRepo: string; branch: string; base: string; head: string; suites: Suite[]; installs: string[]; deadline: number; runDir: string; hostUser: string | null; hostNames: string[] };
 
 /**
  * The runner's container suites for a gated commit (SMD-4998): every listed suite (suites.ts SUITES), whatever the
@@ -207,11 +214,11 @@ export type SuitesRequest = { checkout: string; installCheckout: string; bareRep
  * install is the base's. A seam that throws is said as not run: the step never stops a publish.
  */
 async function containerSuites(dir: string, base: string, head: string, branch: string, input: RunInput, deps: RunDeps): Promise<SuitesOutcome> {
-  // The reason goes into the public PR body: the host's paths and the user name in an error's words are placeholders,
-  // put in before the cut (SMD-5247 review pass 2).
-  const scrub = (t: string): string => scrubUser(scrubPaths(t, [[dir, "<run>"], [input.bareRepo, "<repository>"], [homedir(), "~"]]), deps.hostUser);
+  // The reason goes into the public PR body: the host's paths, its names and the user name in an error's words are
+  // placeholders, put in before the cut (SMD-5247 review pass 2, SMD-5270).
+  const scrub = (t: string): string => scrubNames(scrubPaths(t, [[dir, "<run>"], [input.bareRepo, "<repository>"], [homedir(), "~"]]), deps.hostUser, deps.hostNames);
   try {
-    return await deps.suites({ checkout: suitesCheckout(dir), installCheckout: suitesInstallCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: SUITES, installs: installsFor(SUITES), deadline: deps.now().getTime() + input.limits.suitesMs, runDir: dir, hostUser: deps.hostUser });
+    return await deps.suites({ checkout: suitesCheckout(dir), installCheckout: suitesInstallCheckout(dir), bareRepo: input.bareRepo, branch, base, head, suites: SUITES, installs: installsFor(SUITES), deadline: deps.now().getTime() + input.limits.suitesMs, runDir: dir, hostUser: deps.hostUser, hostNames: deps.hostNames });
   } catch (e) {
     return { kind: "not-run", why: `the step failed: ${trunc(scrub(String((e as Error)?.message ?? e)))}` };
   }
@@ -1178,11 +1185,11 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The review's own findings, each addressed only as its second read said, an open one with that read's answer
   // (`not a finding` included, so a person sees it); then the second read's new ones, open; and an unparsed report's
   // text, and any coded line in neither form, open, so a person reads what the review said (SMD-5130). The review's
-  // words have this host's paths and the user name replaced here, before the runner's own words frame them: a name
-  // that is one of those words (`review`, `runner`) would garble the framing, so the PR body gives these the paths
-  // alone (SMD-5247 review pass 4).
+  // words have this host's paths, its names and the user name replaced here, before the runner's own words frame them:
+  // a name that is one of those words (`review`, `runner`) would garble the framing, so the PR body gives these the
+  // paths alone (SMD-5247 review pass 4, SMD-5270).
   const bodyPaths = [...hostPathList([[dir, "<run>"]], realOrNull), ...deps.hostPaths];
-  const theirs = (t: string): string => scrubUser(scrubHost(t, bodyPaths), deps.hostUser);
+  const theirs = (t: string): string => scrubNames(scrubHost(t, bodyPaths), deps.hostUser, deps.hostNames);
   const reviewFindings = [
     ...findings.map((summary, i) => ({ summary: !addressed[i] && answers[i] ? `${theirs(summary)} (the review's second read answered: ${theirs(answers[i])})` : theirs(summary), fixed: addressed[i] === true })),
     ...added.map((summary) => ({ summary: theirs(summary), fixed: false })),
@@ -1224,15 +1231,16 @@ export async function run(input: RunInput): Promise<RunResult> {
     reviewFindings,
     sizeCapBytes,
     hostPaths: bodyPaths,
+    hostNames: deps.hostNames,
     deps: { git, commitlint: deps.commitlint, scanSecrets: deps.scanSecrets },
   });
   const summaryOf = (g: ReturnType<typeof gate>): GateSummary => ({ pass: g.pass, failed: g.checks.filter((c) => !c.pass).map((c) => c.name), ciCheckFiles: g.ciCheckFiles });
   const result = gateAt(base, firstGated);
   const summary = summaryOf(result);
-  // Where a host path was found, for the person the run goes to (SMD-5199): the commit, and its message or the file of
-  // the added line, with the path's placeholder, never the path.
+  // Where a host path or name was found, for the person the run goes to (SMD-5199, SMD-5270): the commit, and its
+  // message or the file of the added line, with the path's placeholder or `<host>`, never the path or the name.
   const pathsFound = result.checks.find((c) => c.name === HOST_PATH_CHECK && !c.pass);
-  updateRecord(dir, (r) => { r.gate = summary; if (pathsFound) r.notes.push(`the gate found this host's paths: ${pathsFound.detail}`); });
+  updateRecord(dir, (r) => { r.gate = summary; if (pathsFound) r.notes.push(`the gate found this host's paths or names: ${pathsFound.detail}`); });
   if (!result.pass) return finish("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`, false);
 
   // `main` as GitHub has it now (SMD-5306): where its workflow files differ from the gated commit's, GitHub would refuse
