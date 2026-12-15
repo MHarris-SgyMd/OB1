@@ -1325,12 +1325,12 @@ export type PartReviewCode = "NOT_FOUND" | "REFUSED_REVIEW_ARGUMENT" | "REFUSED_
 
 /**
  * Accept or reject a settled part (SMD-4446 PR 3b-2), open to any write key, the key that recorded the part included
- * (the maintainer's answer of 2026-12-13: no bar, as a proposal's). The decision is 167's: it asks an actor, which
+ * (the maintainer's answer of 2026-12-13: no bar, as a proposal's). The decision is 171's: it asks an actor, which
  * this passes from the key, and the decision its caller read, which this requires where SQL leaves it to the
  * caller: `was` always, and `was_at` with a decided status. An accepted part writes no thought.
  */
 export async function reviewSettledPart(ctx: Ctx, principal: Principal, { id, decision, was, was_at: wasAt, note, force }: Input<"review_settled_part">): Promise<Outcome<PartReview, PartReviewCode>> {
-  // The argument rules, each refused by name before the store is asked. 167 raises on the two about the time, which
+  // The argument rules, each refused by name before the store is asked. 171 raises on the two about the time, which
   // would reach the caller as a fault.
   if (decision === "reject" && force === true) return refuse({ code: "REFUSED_REVIEW_ARGUMENT", retryable: false, problem: "force_on_reject" });
   const decided = was === "accepted" || was === "rejected";
@@ -1353,7 +1353,7 @@ export async function reviewSettledPart(ctx: Ctx, principal: Principal, { id, de
         // decision with a time that is not its own, and nobody need have decided since (review pass 2: it was told
         // a reviewer had; and the two answers told a guessed time from the right one, at no cost to the guesser).
         // That is closed for a repeat. An accept without force of a decided part at a moved text still answers
-        // EDITED_SINCE on the right time and a stale read on another, the part unchanged either way: 167 compares the
+        // EDITED_SINCE on the right time and a stale read on another, the part unchanged either way: 171 compares the
         // read before it reads the texts (review pass 3, which read this as closing every such case).
         if (status === (decision === "accept" ? "accepted" : "rejected")) return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status, sinceRead: status !== was });
         // The function gives the time of the part's decision too. It is not passed on: the caller reads the part

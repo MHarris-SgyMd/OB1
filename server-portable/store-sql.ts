@@ -1865,8 +1865,8 @@ export class SqlStore implements ThoughtStore {
   }
 
   async reviewSettledPart(opts: { id: string; decision: "accept" | "reject"; note?: string; force?: boolean; was: PartStatus; wasAt?: string; actor?: Actor }): Promise<PartReviewResult> {
-    // SMD-4446 PR 3b-2: 167's decision and the reviewer it stamps, in one transaction (part-review.ts). The row names
-    // the actor as its envelope does, and 167 refuses a decision whose envelope names nobody.
+    // SMD-4446 PR 3b-2: 171's decision and the reviewer it stamps, in one transaction (part-review.ts). The row names
+    // the actor as its envelope does, and 171 refuses a decision whose envelope names nobody.
     return reviewPart(this.sql, { id: opts.id, decision: opts.decision, note: opts.note ?? null, force: opts.force === true, was: opts.was, wasAt: opts.wasAt ?? null, actor: actorPayload(opts.actor) });
   }
 

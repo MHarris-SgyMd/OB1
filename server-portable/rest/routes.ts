@@ -167,7 +167,7 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   // A caller's statement of a thought's entity mentions from one source (SMD-3339 PR 2, migration 162).
   record_thought_mentions: { method: "POST", path: "/v1/thoughts/{id}/mentions", ok: 200, call: CALLS.record_thought_mentions },
   review_supersession_proposal: { method: "POST", path: "/v1/proposals/{id}/review", ok: 200, call: CALLS.review_supersession_proposal },
-  // A reviewer's decision on a settled part (SMD-4446 PR 3b-2, migration 167).
+  // A reviewer's decision on a settled part (SMD-4446 PR 3b-2, migration 171).
   review_settled_part: { method: "POST", path: "/v1/settled-parts/{id}/review", ok: 200, call: CALLS.review_settled_part },
   retry_failed: { method: "POST", path: "/v1/workers/retry", ok: 200, call: CALLS.retry_failed },
   release_stale_leases: { method: "POST", path: "/v1/workers/release-leases", ok: 200, call: CALLS.release_stale_leases },

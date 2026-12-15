@@ -1053,7 +1053,7 @@ console.log("\n[3a] review_supersession_proposal (SMD-3338): a decision through 
   }
 }
 
-console.log("\n[3c] review_settled_part (SMD-4446 PR 3b-2, migration 167): a part decided through either door under the caller's key, no thought written; the read required and proved — the listing's own status and time passed back, a decision made in between refused through both doors alike with the part's read now; each argument the decision does not take refused by name; a moved text refused, then forced and recorded so; a read key and a capture key refused");
+console.log("\n[3c] review_settled_part (SMD-4446 PR 3b-2, migration 171): a part decided through either door under the caller's key, no thought written; the read required and proved — the listing's own status and time passed back, a decision made in between refused through both doors alike with the part's read now; each argument the decision does not take refused by name; a moved text refused, then forced and recorded so; a read key and a capture key refused");
 {
   const capture = async (content: string) => String((await rest("POST", "/v1/thoughts", { content, source: "rest-suite" })).body.id);
   const O = await capture("lambda parts: the count stands at 40; the review is open; the gate opens at nine; the door is red");

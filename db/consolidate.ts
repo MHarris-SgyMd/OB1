@@ -44,7 +44,7 @@
  *   bun db/consolidate.ts --url … --reject <proposal-id> [--note "…"]
  *   bun db/consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163, SMD-4446)
  *   bun db/consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
- *   bun db/consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (167, SMD-4446): --was its status as --parts showed it; --was-at, for an accepted or rejected part, its `decided at:` time
+ *   bun db/consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (171, SMD-4446): --was its status as --parts showed it; --was-at, for an accepted or rejected part, its `decided at:` time
  *                                                                                                                  # --force: accept though a thought was edited since the part was judged
  *   bun db/consolidate.ts --url … --reject-part <part-id> --was <status> [--was-at <time>] [--note "…"]
  *   bun db/consolidate.ts --url … --stale [DAYS]          # entities nothing has mentioned within DAYS (90; at most 2000000, inside Postgres's timestamp range)
@@ -607,7 +607,7 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   }
   if (accept && reject) return "--accept and --reject are one decision each; pass one.";
   // SMD-4446 PR 3b-3: a settled part's decision, one a run as a proposal's is, and made on the read its reviewer
-  // made: the part's status as --parts showed it, and for a decided part the time of that decision. 167 asks the
+  // made: the part's status as --parts showed it, and for a decided part the time of that decision. 171 asks the
   // read of a surface and leaves it to SQL by hand; this is a surface.
   const acceptPart = opts.acceptPart ?? undefined, rejectPart = opts.rejectPart ?? undefined, was = opts.was ?? undefined, wasAt = opts.wasAt ?? undefined;
   for (const [name, v] of [["accept-part", acceptPart], ["reject-part", rejectPart]] as const) {
@@ -1337,14 +1337,14 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       const decision = ACCEPT_PART ? "accept" : "reject";
       const flag = ACCEPT_PART ? "--accept-part" : "--reject-part";
       const id = (ACCEPT_PART ?? REJECT_PART)!;
-      // 167's decision and the reviewer the row records, in one transaction (part-review.ts): the one decision the
+      // 171's decision and the reviewer the row records, in one transaction (part-review.ts): the one decision the
       // REST core's review_settled_part makes (SMD-4446 PR 3b-2), on the read --was and --was-at give. A refusal
-      // writes nothing, and no decision writes a thought. A brain short of 167 has no seven-argument form: the one
+      // writes nothing, and no decision writes a thought. A brain short of 171 has no seven-argument form: the one
       // error a part's decision meets there, named with its file.
       const res = await reviewPart(sql, { id, decision, note: NOTE ?? null, force: FORCE, was: WAS, wasAt: WAS_AT === undefined ? null : isoTime(WAS_AT, false) ?? WAS_AT, actor: passActor() })
         .catch((e: unknown) => (PART_REVIEW_MISSING.test((e as Error).message) ? null : Promise.reject(e)));
       if (res === null) {
-        err(`  ${flag} needs migration 167 (db/migrations/167_part_decisions.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>`);
+        err(`  ${flag} needs migration 171 (db/migrations/171_part_decisions.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>`);
         code = 1;
       } else if (res.ok) {
         out(decision === "accept"
