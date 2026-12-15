@@ -23,7 +23,7 @@
  */
 
 import { SQL } from "bun";
-import { answersHealth, applyMigrations, childPort, createAssert, guarded, guardedAwaited, migrationFiles, plantLedger, plantLegacyRow, resetSchema, REST_HEALTH_BODY, runScript } from "../db/test-support.ts";
+import { answersHealth, applyMigrations, childPort, createAssert, guarded, guardedAwaited, migrationFiles, plantLedger, plantLegacyRow, requireDatabaseUrl, resetSchema, REST_HEALTH_BODY, runScript } from "../db/test-support.ts";
 import { readdirSync } from "node:fs";
 import { BRAIN_VERSION } from "../db/version.mjs";
 import { join, dirname } from "node:path";
@@ -37,11 +37,7 @@ import { createCore, newMendState } from "./core/index.ts";
 import { createStore, type ThoughtStore } from "./store.ts";
 import { parseListCursor, parsePartsCursor as readPartsCursor, parseProposalCursor as readProposalCursor, parseRelationsCursor as readRelationsCursor, parseThreadCursor as readThreadCursor } from "./core/list-cursor.ts";
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-e2e-sql.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-e2e-sql.ts");
 
 // Pinned, not inherited from the shipped defaults. This suite asserts the data
 // layer, not the model choice, and reading the default meant the schema it built

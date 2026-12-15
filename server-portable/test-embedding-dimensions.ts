@@ -24,16 +24,12 @@
  */
 
 import { SQL } from "bun";
-import { createAssert, resetSchema } from "../db/test-support.ts";
+import { createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
 import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-embedding-dimensions.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-embedding-dimensions.ts");
 
 const DIM = 1024;                        // the indexable width we ask for
 const NATIVE = 2560;                     // what the model emits unasked

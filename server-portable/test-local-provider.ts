@@ -23,18 +23,14 @@
 
 import { SQL } from "bun";
 import type { Extraction, ExtractionWindow, ExtractProgress, ExtractWindowObservation } from "./entities.ts";
-import { createAssert, resetSchema } from "../db/test-support.ts";
+import { createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
 import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const { assert, report } = createAssert();
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-local-provider.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-local-provider.ts");
 
 const DIM = 768;                        // nomic-embed-text
 const EMB_MODEL = "nomic-embed-text";

@@ -21,7 +21,7 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, guarded, resetSchema } from "../db/test-support.ts";
+import { childPort, createAssert, guarded, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
 import { mcpClient, mcpUnderTest, replyOf, servedByMcpServer } from "./test-support.ts";
 import { authenticate, CLIENT_SCOPES, hashKey } from "./auth.ts";
 import { z } from "zod";
@@ -41,11 +41,7 @@ import { checkerOver, subjectHash, tokenSettings } from "./oauth-token.ts";
 const CLAIM_RULES = (section: string) => ` (claim rules: docs/work-claims.md, "${section}")`;
 const unruled = (t: string, section: string) => (t.endsWith(CLAIM_RULES(section)) ? t.slice(0, -CLAIM_RULES(section).length) : `${t} [no pointer to ${section}]`);
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-rest-sql.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-rest-sql.ts");
 
 const EMBEDDING_DIM = 1536;
 const EMBEDDING_MODEL = "openai/text-embedding-3-small";

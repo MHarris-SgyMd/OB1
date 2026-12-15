@@ -27,7 +27,7 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, resetSchema } from "../db/test-support.ts";
+import { childPort, createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
 import { mcpClient, mcpUnderTest, quietPort, replyOf, servedByMcpServer } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 import {
@@ -41,11 +41,7 @@ import { extractEntities } from "./entities.ts";
 
 const { assert, report } = createAssert();
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-egress.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-egress.ts");
 
 const DIM = 768;
 const EMB_MODEL = "nomic-embed-text";
