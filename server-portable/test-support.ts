@@ -88,7 +88,7 @@ export type McpSend = { key?: string; via?: "header" | "query" | "bearer"; path?
 export type McpClient = {
   /** Call a tool and return its joined text content. Throws on a JSON-RPC error or a tool error. */
   call: (name: string, args?: Record<string, unknown>, send?: McpSend) => Promise<string>;
-  /** Call a tool and return its whole reply, a tool error included. Throws on a JSON-RPC error only. */
+  /** Call a tool and return its whole reply, a tool error included. Throws on a JSON-RPC error, and on an answer holding no message. */
   result: (name: string, args?: Record<string, unknown>, send?: McpSend) => Promise<McpReply>;
   /** Issue a raw JSON-RPC method, for `tools/list`, the handshake, and an answer read whatever it is. */
   rpc: (method: string, params?: Record<string, unknown>, send?: McpSend) => Promise<McpEnvelope>;
