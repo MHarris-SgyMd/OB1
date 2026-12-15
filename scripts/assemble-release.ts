@@ -19,7 +19,8 @@
  * range, an index file with no marker pair or a CHANGELOG.md with no
  * Unreleased section or a hand-written note under it, a half-applied earlier
  * cut (its numbered files, changelog section or release entry already
- * present), a shallow clone — is refused in the plan, before
+ * present), a shallow clone, a change file or CHANGELOG.md that would not say
+ * what the fragments do (SMD-5296) — is refused in the plan, before
  * --write touches a file, and --write itself refuses a working tree that is
  * not clean. An I/O failure during --write is not planned for: revert the
  * working tree and run again.
@@ -30,16 +31,18 @@
  *
  * The pieces this computes — the next version, the change numbering, the section
  * and changelog rendering, the frozen shas over the new migration range — are pure
- * functions, self-checked below. --write is the glue that applies them; a
- * maintainer runs it on a branch, and it is never run in CI's checks.
+ * functions, self-checked below (repo-consistency runs --self-check, SMD-5296).
+ * --write is the glue that applies them; a maintainer runs it on a branch, and
+ * it is never run in CI's checks.
  *
  * A cut is two commits on one branch, in this order (SMD-1860): first the version
  * — the dry run names it — bumped in db/version.mjs's BRAIN_VERSION and written by
  * a new `NNN_schema_version.sql` upserting it, the highest migration on disk, so
  * the range this cut freezes ends on the migration that names the release and a
  * brain that applies the range reports the version (check 17d holds the two
- * equal; db/README.md's map and the suites' migration counts move with it, and
- * `bun scripts/gen-version.ts` regenerates server-portable/version.ts — 17e); then
+ * equal; db/README.md's migration count, map and stamp sentence move with it, as
+ * do version.mjs's doc comment and self-check, and `bun scripts/gen-version.ts`
+ * regenerates server-portable/version.ts — 17e); then
  * --write, which refuses a tree whose BRAIN_VERSION or highest migration does not
  * say the version it is about to record. The PR lands the two; the maintainer
  * tags the merge commit `v<core>` and pushes the tag, and
@@ -139,6 +142,128 @@ export function insertChangelogSection(clText: string, sectionText: string, core
   if (withSection === clText) throw new Error("CHANGELOG.md has no ## [Unreleased] section to insert under");
   // The Unreleased compare link now runs from this version's tag; the version's own link follows it.
   return withSection.replace(/\[Unreleased\]:\s*(\S+?)\/compare\/\S+\n/, (_m, base: string) => `[Unreleased]: ${base}/compare/v${core}...HEAD\n[${core}]: ${compareUrl}\n`);
+}
+
+/**
+ * What a cut is about to write, read against what its fragments say (SMD-5296). v2.3.0's first cut wrote SMD-3330's
+ * changelog line cut short, CHANGELOG.md's preamble pasted into it, and every check passed it (SMD-5294). This reads
+ * the output as text, not through renderChangeFile, renderChangelogSection or insertChangelogSection, so a slip in
+ * those is seen; the fragments themselves are read through fragments.ts's parsers, check 16's, as the cut reads
+ * them. White space is folded in the records, the headings and the bullets. A problem is a sentence naming the
+ * fragment, the change file or the text that does not match; an empty list is a match:
+ *   - each fragment's record is exactly one of the change files written, the title's `# N. ` heading aside (a `#`
+ *     mark on the fragment's title line is dropped, as the cut drops it), and each file is one fragment's;
+ *   - the new version's CHANGELOG section holds one bullet per fragment, its `## Changelog` text under its type's
+ *     heading, and nothing else but type headings;
+ *   - the text before `## [Unreleased]` is as it was, and appears exactly as often as the file before the cut
+ *     held it plus the copies the new entries carry.
+ * It compares no more of CHANGELOG.md: the older sections, the Unreleased heading's body and the compare links are
+ * only searched for the text before `## [Unreleased]`.
+ */
+export function outputProblems(
+  fragments: { name: string; fm: { type: string }; body: string }[],
+  written: { name: string; text: string }[],
+  core: string,
+  changelogBefore: string,
+  changelogAfter: string,
+): string[] {
+  const fold = (s: string) => s.replace(/\s+/g, " ").trim();
+  const clip = (s: string) => JSON.stringify(s.length > 80 ? `${s.slice(0, 80)}…` : s);
+  const problems: string[] = [];
+
+  const files = written.map((w) => ({ name: w.name, body: fold(w.text.replace(/^# \d+\. /, "")) }));
+  const matched = new Set<string>();
+  for (const f of fragments) {
+    const record = fold((fragmentRecord(f.body) ?? "").replace(/^#+[ \t]*/, ""));
+    const holders = files.filter((w) => w.body === record).map((w) => w.name);
+    holders.forEach((n) => matched.add(n));
+    if (holders.length === 0) problems.push(`${f.name}: its record is in none of the change files this cut writes`);
+    else if (holders.length > 1) problems.push(`${f.name}: its record is in ${holders.length} change files (${holders.join(", ")}), where it is one`);
+  }
+  for (const w of files) if (!matched.has(w.name)) problems.push(`${w.name}: holds no fragment's record — it begins ${clip(w.body)}`);
+
+  const escaped = core.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const section = new RegExp(`(?:^|\\n)## \\[${escaped}\\] - [^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[|\\n\\[Unreleased\\]:|$)`).exec(changelogAfter);
+  if (!section) problems.push(`CHANGELOG.md: no ## [${core}] section`);
+  else {
+    // A bullet is counted under the heading it sits under, keyed `<heading>\t<entry>`, white space folded.
+    const types = new Set(Object.values(TYPE_HEADING));
+    const bullets = new Map<string, number>();
+    let heading = "";
+    for (const line of section[1].split("\n")) {
+      if (!line.trim()) continue;
+      const h = /^### (.*)$/.exec(line);
+      if (h) {
+        heading = fold(h[1]);
+        if (!types.has(heading)) problems.push(`CHANGELOG.md: the [${core}] section holds a heading that is no change type: ${clip(heading)}`);
+      } else if (line.startsWith("- ")) {
+        const key = `${heading}\t${fold(line.slice(2))}`;
+        bullets.set(key, (bullets.get(key) ?? 0) + 1);
+      } else problems.push(`CHANGELOG.md: the [${core}] section holds a line that is no heading and no bullet: ${clip(fold(line))}`);
+    }
+    for (const f of fragments) {
+      const entry = fold(fragmentSection(f.body, "Changelog") ?? "");
+      const key = `${TYPE_HEADING[f.fm.type]}\t${entry}`;
+      const left = bullets.get(key) ?? 0;
+      if (left > 0) bullets.set(key, left - 1);
+      else problems.push(`${f.name}: its changelog entry is no bullet under ### ${TYPE_HEADING[f.fm.type]} in the [${core}] section — the entry begins ${clip(entry)}`);
+    }
+    for (const [key, left] of bullets) {
+      const [under, bullet] = key.split("\t");
+      for (let i = 0; i < left; i++) problems.push(`CHANGELOG.md: the [${core}] section holds a bullet no fragment wrote${under ? ` under ### ${under}` : ", under no heading"}: ${clip(bullet)}`);
+    }
+  }
+
+  const at = changelogBefore.indexOf("## [Unreleased]");
+  if (at < 0) problems.push("CHANGELOG.md: no ## [Unreleased] heading before the cut");
+  else {
+    const preamble = changelogBefore.slice(0, at);
+    if (!changelogAfter.startsWith(preamble + "## [Unreleased]")) problems.push("CHANGELOG.md: the text before ## [Unreleased] is not as it was");
+    // As often as the file before the cut held it, plus the copies the new entries carry: a short preamble such as
+    // `# Changelog` sits inside an entry naming `## Changelog`, and a copy pasted mid-line, as SMD-5294's was, counts.
+    const text = preamble.trim();
+    const count = (s: string) => (text ? s.split(text).length - 1 : 0);
+    const times = count(changelogAfter);
+    const want = count(changelogBefore) + fragments.reduce((n, f) => n + count((fragmentSection(f.body, "Changelog") ?? "").replace(/\n+/g, " ")), 0);
+    if (times !== want) problems.push(`CHANGELOG.md: the text before ## [Unreleased] appears ${times} times, where the file before the cut and the new entries hold it ${want}`);
+  }
+  return problems;
+}
+
+/**
+ * The dry run's advice on the version stamp, or null when the highest
+ * migration already writes `version` (SMD-5342). `hi` is the highest migration
+ * on disk, `frozenThrough` the highest a release froze, `writes` the
+ * schema_version `hi` upserts (null for none), `onMain` whether `hi`'s file is
+ * on the project's main as last fetched (null when git cannot say). A
+ * migration a brain has applied is never edited (migrate.ts refuses a changed
+ * one as drift), and a brain that runs main may have applied any file on it,
+ * so the stamp is a new file after `hi`. The one exception is an unfrozen
+ * stamp main does not have: this cut's own, written with the wrong value on
+ * its branch, is changed in place. When git cannot say, the stamp is added,
+ * and the advice says when to change it instead.
+ */
+export function versionMigrationAdvice(hi: number, frozenThrough: number, writes: string | null, version: string, onMain: boolean | null): string | null {
+  if (writes === version) return null;
+  const gen = "then run `bun scripts/gen-version.ts` to regenerate server-portable/version.ts (check 17e)";
+  const inPlace = `change its value to '${version}', its comment and db/README.md's sentence naming what each stamp writes`;
+  if (writes !== null && hi > frozenThrough && onMain === false) {
+    return `the highest migration, ${pad3(hi)}, writes schema_version '${writes}' and is not on main as last fetched, so it is this cut's own stamp, which no brain that runs main has applied — fetch main first, and if main has it, add the next migration instead; otherwise ${inPlace}; ${gen}`;
+  }
+  const has = writes === null
+    ? "writes no schema_version"
+    : hi <= frozenThrough
+      ? `writes schema_version '${writes}', and a release froze it`
+      : onMain
+        ? `writes schema_version '${writes}' and is on main, where a brain may have applied it`
+        : `writes schema_version '${writes}', and git cannot say whether it is on main (if it is this cut's own stamp, not yet on main: ${inPlace}, and run gen-version.ts, in place of what follows)`;
+  return `the highest migration, ${pad3(hi)}, ${has} — add db/migrations/${pad3(hi + 1)}_schema_version.sql upserting '${version}' (the last stamp's shape, its comment naming db/version.mjs's BRAIN_VERSION and check-consistency); move db/README.md's migration count, its map and its sentence naming what each stamp writes (check-consistency holds the count and the map), and the stamp's number in db/version.mjs's "(NNN today)" to ${pad3(hi + 1)}; ${gen}; this cut's range then ends on it`;
+}
+
+/** Whether a git remote's URL names the repository at `repoUrl` (an https URL): https or ssh, with or without `.git` or a trailing slash, the host's case aside. */
+export function isRepoUrl(url: string, repoUrl: string): boolean {
+  const norm = (u: string) => u.trim().replace(/^git@([^:]+):/, "https://$1/").replace(/^ssh:\/\/git@/, "https://").replace(/\/+$/, "").replace(/\.git$/, "").replace(/^https:\/\/([^/]+)/, (_, host: string) => `https://${host.toLowerCase()}`);
+  return norm(url) === norm(repoUrl);
 }
 
 /** The frozen shas for a migration range, computed from the templates on disk. */
@@ -256,11 +381,14 @@ function buildPlan() {
   // as the highest on disk — inside the range this cut freezes, so a brain that
   // applies the range reports the version, and no later cut has to close a
   // one-migration gap. The dry run prints these as the next step; --write
-  // refuses on them (SMD-1860).
+  // refuses on them (SMD-1860). The new migration follows the highest, except
+  // that a stamp this cut wrote with the wrong value, which main does not
+  // have, is changed in place (versionMigrationAdvice, SMD-5342).
   const before: string[] = [];
-  if (BRAIN_VERSION !== version) before.push(`db/version.mjs's BRAIN_VERSION is '${BRAIN_VERSION}'; this cut is ${version} — bump it`);
+  if (BRAIN_VERSION !== version) before.push(`db/version.mjs's BRAIN_VERSION is '${BRAIN_VERSION}'; this cut is ${version} — bump it, with its doc comment's release list and the two lines of its self-check that name it`);
   const writes = readMig(hi) === null ? null : schemaVersionValue(readMig(hi)!); // hi is a key of migrationFiles()
-  if (writes !== version) before.push(`the highest migration, ${pad3(hi)}, ${writes === null ? "writes no schema_version" : `writes schema_version '${writes}'`} — add db/migrations/${pad3(hi + (writes === null ? 1 : 0))}_schema_version.sql upserting '${version}' (044's shape, its comment naming db/version.mjs's BRAIN_VERSION and check-consistency, FORK_VERSION and check-fork-consistency until SMD-3765), with db/README.md's map and the suites' migration counts moved (check-consistency holds them); the range below then ends on it`);
+  const stamp = versionMigrationAdvice(hi, highestReleasedMigration(releases), writes, version, onMain(migrationFiles().get(hi)!));
+  if (stamp) before.push(stamp);
   // Every migration a fragment says it ships lies in the range this cut freezes:
   // one already frozen by an earlier release, or one with no file, is a fragment
   // that lies about its migration and a changelog that would say so.
@@ -307,6 +435,10 @@ function buildPlan() {
     core,
     releases.length ? `${REPO_URL}/compare/v${releases[releases.length - 1].version.split("+")[0]}...v${core}` : `${REPO_URL}/compare/upstream-pin-${UPSTREAM_PIN}...v${core}`,
   );
+  // The output read back against the fragments before a file is written, so a cut that would say something other
+  // than they do is refused, by the dry run too (SMD-5296).
+  const wrong = outputProblems(numbered, numbered.map((f) => f.file), core, changelogBefore, changelogAfter);
+  if (wrong.length) throw new Error(`the cut would not write what its fragments say, so it writes nothing:\n  - ${wrong.join("\n  - ")}`);
   const entry: Release = { version, range, server: gitHead(), upstream: UPSTREAM_PIN, date, tickets, changes: changeRange };
   if (range) entry.frozenShas = frozenShasForRange(range[0], range[1], readMig);
   return { releases, fragments: numbered, version, range, tickets, date, indexAfter, changelogAfter, entry, before };
@@ -366,6 +498,22 @@ function isShallow() {
   catch { return false; } // no repository at all (a copied tree): a dry run orders by ticket number, as landedAt says; --write refuses
 }
 
+/**
+ * Whether db/migrations/<file> is on the project's main as last fetched: the
+ * main of the remote whose URL is REPO_URL, since `origin` may be another copy
+ * or upstream, whose main says nothing of this one's. Null when git cannot
+ * say: no repository, no such remote, or no main fetched from it.
+ */
+function onMain(file: string): boolean | null {
+  const git = (args: string[]) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  let remote: string | undefined;
+  try { remote = git(["remote"]).split("\n").filter(Boolean).find((r) => isRepoUrl(git(["remote", "get-url", r]), REPO_URL)); } catch { return null; }
+  if (!remote) return null;
+  const ref = `refs/remotes/${remote}/main`;
+  try { git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); } catch { return null; }
+  try { git(["cat-file", "-e", `${ref}:db/migrations/${file}`]); return true; } catch { return false; }
+}
+
 function gitHead() {
   try { return execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
   catch { return "unknown"; }
@@ -420,6 +568,60 @@ function selfCheck() {
   let clThrew = false;
   try { insertChangelogSection("# Changelog\n\nno unreleased\n", "x", "1.0.0", "u"); } catch { clThrew = true; }
   ok(clThrew, "insertChangelogSection throws when there is no Unreleased section");
+  // SMD-5296: the output read back against the fragments. A cut of two fragments, rendered by the functions above,
+  // matches; then the output is changed one way at a time.
+  const outFrags = [
+    { name: "smd-1.md", fm: { type: "fixed" }, body: "## Changelog\nA `$tag$` in a comment\nno longer hides a function (SMD-1).\n\n## Record\n### A first title (SMD-1)\n\nIts body.\n" },
+    { name: "smd-2.md", fm: { type: "added" }, body: "## Changelog\nA second thing (SMD-2).\n\n## Record\nA second title (SMD-2)\n" },
+  ];
+  const outFiles = outFrags.map((f, i) => renderChangeFile(200 + i, fragmentRecord(f.body)!)); // each has a record
+  const outBefore = "# Changelog\n\nAll notable changes, newest first.\n\n## [Unreleased]\n\n_Nothing yet._\n\n## [1.0.0] - 2026-01-01\n\n### Added\n- the first (SMD-0)\n\n[Unreleased]: https://x/compare/v1.0.0...HEAD\n[1.0.0]: https://x/compare/p...v1.0.0\n";
+  const outSection = renderChangelogSection("1.1.0", "2026-02-02", outFrags);
+  const outAfter = insertChangelogSection(outBefore, outSection, "1.1.0", "https://x/compare/v1.0.0...v1.1.0");
+  const outOf = (written: { name: string; text: string }[] = outFiles, after = outAfter) => outputProblems(outFrags, written, "1.1.0", outBefore, after);
+  const says = (problems: string[], ...parts: string[]) => problems.some((p) => parts.every((part) => p.includes(part)));
+  ok(outOf().length === 0, "a cut's change files and changelog section, as the cut renders them, say what its fragments do (SMD-5296)");
+  ok(says(outOf([{ ...outFiles[0], text: outFiles[0].text.replace("Its body.", "Its bo") }, outFiles[1]]), "smd-1.md", "none of the change files"), "a record cut short in its change file is refused, naming the fragment (SMD-5296)");
+  ok(says(outOf([...outFiles, { name: "202-copy.md", text: outFiles[0].text.replace("# 200.", "# 202.") }]), "smd-1.md", "2 change files"), "a record written to two change files is refused, naming the fragment (SMD-5296)");
+  ok(says(outOf([outFiles[0], { ...outFiles[1], text: outFiles[1].text + "\nA line no fragment wrote.\n" }]), "201-a-second-title.md", "no fragment's record"), "a change file holding more than its record is refused, naming the file (SMD-5296)");
+  ok(says(outOf(outFiles, outAfter.replace("no longer hides", "no longer hide")), "smd-1.md", "no bullet") && says(outOf(outFiles, outAfter.replace("no longer hides", "no longer hide")), "a bullet no fragment wrote"), "a changelog entry changed on the way out is refused, naming the fragment and the stray bullet (SMD-5296)");
+  ok(says(outOf(outFiles, outAfter.replace("- A second thing (SMD-2).\n", "")), "smd-2.md", "no bullet"), "a changelog entry lost from the section is refused, naming the fragment (SMD-5296)");
+  ok(says(outOf(outFiles, outAfter.replace("### Added\n", "### Added\nA line under a heading.\n")), "no heading and no bullet"), "a line in the section that is no heading and no bullet is refused (SMD-5296)");
+  ok(says(outOf(outFiles, outAfter.replace("### Fixed", "### Added")), "smd-1.md", "under ### Fixed"), "a changelog entry under another type's heading is refused, naming the fragment (SMD-5296)");
+  ok(says(outOf(outFiles, outAfter.replace("### Fixed", "### Mended")), "no change type"), "a heading in the section that is no change type is refused (SMD-5296)");
+  ok(says(outOf(outFiles, outAfter.replace("newest first", "oldest first")), "is not as it was"), "the text before ## [Unreleased] changed is refused (SMD-5296)");
+  const shortFrag = [{ name: "smd-3.md", fm: { type: "fixed" }, body: "## Changelog\nA fragment's `## Changelog` is read whole (SMD-3).\n\n## Record\nA third title (SMD-3)\n" }];
+  const shortBefore = "# Changelog\n\n## [Unreleased]\n\n_Nothing yet._\n\n[Unreleased]: https://x/compare/v1.0.0...HEAD\n";
+  const shortAfter = insertChangelogSection(shortBefore, renderChangelogSection("1.1.0", "2026-02-02", shortFrag), "1.1.0", "https://x/compare/v1.0.0...v1.1.0");
+  ok(outputProblems(shortFrag, [renderChangeFile(300, fragmentRecord(shortFrag[0].body)!)], "1.1.0", shortBefore, shortAfter).length === 0, "an entry naming `## Changelog` holds a short preamble's `# Changelog` and is no second copy of it (SMD-5296)");
+  // SMD-5294's cut, replayed: it inserted the section with a replacement string, which read the entry's `$`` as
+  // "the text before the match" and pasted the preamble into the section.
+  const oldInsert = outBefore.replace(/(## \[Unreleased\]\n)([\s\S]*?)(?=\n## \[|\n\[Unreleased\]:)/, `$1\n${outSection}`);
+  const replayed = outOf(outFiles, oldInsert);
+  ok(says(replayed, "smd-1.md", "no bullet") && says(replayed, "appears 2 times"), "SMD-5294's replacement string on a `$tag$` entry is refused, naming the fragment and the preamble found twice (SMD-5296)");
+  // SMD-5342: the advice on the version stamp. v2.3.0's stamp, 168, is frozen; the dry run after it said to add 168.
+  const frozenStamp = versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", true) ?? "";
+  ok(frozenStamp.includes("168, writes schema_version '2.3.0', and a release froze it — add db/migrations/169_schema_version.sql upserting '2.4.0'") && frozenStamp.includes("move db/README.md's migration count, its map and its sentence naming what each stamp writes") && frozenStamp.includes("the stamp's number in db/version.mjs's \"(NNN today)\" to 169"), "a frozen highest stamp: the advice adds the next migration, never the frozen one, and moves README's count, map and stamp sentence (SMD-5342)");
+  ok((versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", false) ?? "").includes("and a release froze it — add db/migrations/169_schema_version.sql"), "a frozen highest stamp is followed whatever git says of main (SMD-5342)");
+  const noVersion = versionMigrationAdvice(170, 168, null, "2.4.0", false) ?? "";
+  ok(noVersion.includes("170, writes no schema_version — add db/migrations/171_schema_version.sql"), "an unreleased highest migration that writes no version: the advice adds the next one (SMD-5342)");
+  // version.mjs's "(NNN today)" names the highest stamp (168 here), not the highest migration: the advice gives only the new number.
+  ok(noVersion.includes("\"(NNN today)\" to 171") && !noVersion.includes("(170 today)"), "the advice does not name the highest migration as version.mjs's stamp when it writes no version (SMD-5342)");
+  ok((versionMigrationAdvice(168, 168, null, "2.4.0", true) ?? "").includes("168, writes no schema_version — add db/migrations/169_schema_version.sql"), "a frozen highest migration that writes no version: the advice adds the next one (SMD-5342)");
+  const ownStamp = versionMigrationAdvice(169, 168, "2.3.1", "2.4.0", false) ?? "";
+  ok(ownStamp.includes("169, writes schema_version '2.3.1' and is not on main as last fetched") && ownStamp.includes("fetch main first, and if main has it, add the next migration instead") && ownStamp.includes("change its value to '2.4.0'") && ownStamp.includes("db/README.md's sentence") && !/\badd db\/migrations\/|count/.test(ownStamp), "a stamp main does not have, with the wrong value: the advice changes it in place, adds no file and moves no count (SMD-5342)");
+  // A brain that runs main may have applied any file on it, and migrate.ts refuses an applied file that changed,
+  // so a stamp on main is followed, never changed.
+  const applied = versionMigrationAdvice(169, 168, "2.3.0", "2.4.0", true) ?? "";
+  ok(applied.includes("169, writes schema_version '2.3.0' and is on main, where a brain may have applied it — add db/migrations/170_schema_version.sql"), "a stamp on main, unreleased: the advice adds the next one (SMD-5342)");
+  const unknown = versionMigrationAdvice(169, 168, "2.3.1", "2.4.0", null) ?? "";
+  ok(unknown.includes("add db/migrations/170_schema_version.sql") && unknown.includes("git cannot say whether it is on main (if it is this cut's own stamp, not yet on main: change its value to '2.4.0', its comment and db/README.md's sentence naming what each stamp writes, and run gen-version.ts, in place of what follows)"), "where git cannot say, an unreleased stamp is followed, and the advice says when to change it instead (SMD-5342)");
+  ok(versionMigrationAdvice(169, 168, "2.4.0", "2.4.0", false) === null, "a highest stamp that already writes the version: no advice (SMD-5342)");
+  ok([frozenStamp, ownStamp, applied, unknown].every((a) => a.includes("bun scripts/gen-version.ts") && !/FORK_VERSION|check-fork|suites/.test(a)), "the advice names gen-version.ts, and neither the names before SMD-3765 nor the suites' counts (SMD-5342)");
+  // `isRepoUrl` is how `onMain` finds the project's remote.
+  const repo = "https://github.com/MHarris-SgyMd/OB1";
+  ok(["https://github.com/MHarris-SgyMd/OB1.git", "https://github.com/MHarris-SgyMd/OB1/", "git@github.com:MHarris-SgyMd/OB1.git", "ssh://git@github.com/MHarris-SgyMd/OB1.git", "https://GitHub.com/MHarris-SgyMd/OB1"].every((u) => isRepoUrl(u, repo)), "the project's remote is known by its URL, https or ssh, with or without .git (SMD-5342)");
+  ok(!["https://github.com/NateBJones-Projects/OB1.git", "https://github.com/MHarris-SgyMd/OB1-copy", "/Users/x/OB1", "https://github.com/MHarris-SgyMd/ob1x"].some((u) => isRepoUrl(u, repo)), "another repository's remote, a local path or a longer name is not the project's (SMD-5342)");
   // SMD-4630: the cut's order, run without git. The comparator's own cases are check 15's.
   const named = (...names: string[]) => classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments;
   const arrived: Record<string, number | null> = { "smd-9.md": 300, "smd-9-pr-3.md": 200, "smd-9-pr-2.md": 200, "smd-7.md": 200, "smd-8.md": null, "smd-9-pr-10.md": 200, "smd-5.md": 100, "smd-6-pr-1.md": 200, "smd-6.md": 200 };

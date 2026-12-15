@@ -18551,7 +18551,8 @@ if (want("16")) {
       `--status and --dry-run count the one judge call the k cut no longer spends on another ticket's rows (${line(statusT.out, /tickets:/)})`);
     await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("066_") });
     const undone = await consolidate("--status");
-    await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079_") });
+    // 079 back over 066, then 169 over 079: 169 last defines consolidation_tickets_linked, with parent_of (SMD-5218).
+    await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079_") || /^\d{3}_parent_of_link\.sql$/.test(f) });
     assert(/tickets: pairs of two tickets Linear links are still judged — consolidation_candidates is from before migration 079/.test(undone.out),
       `with 066 re-applied by hand over 079 the count still stands but the rule is gone, and --status says such pairs are still judged (${line(undone.out, /tickets:/)})`);
     // One thought claimed and judged: the other four are pending now, and the
@@ -19768,8 +19769,9 @@ if (want("16")) {
     // carries 120's with the deliverable kind (SMD-1715), and the settled parts' file, whose lineage writer carries
     // 111's with the part kind (SMD-4446: [31], after this section in the rest shard, was refused its part's lineage row),
     // and the subject-repo file, whose key rule replaces 111's with a key scoped to its repository, and the subject-key
-    // links file, whose door carries the subject-repo file's with a link's repository first (SMD-3887).
-    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) });
+    // links file, whose door carries the subject-repo file's with a link's repository first (SMD-3887), and the
+    // parent_of file, whose validator carries 134's with the parent's side of child_of (SMD-5218).
+    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) || /^\d{3}_parent_of_link\.sql$/.test(f) });
 
     // Review pass 4 (walkthrough): a thought this key judged before 084 was
     // applied is counted, with the statement that re-pools exactly those; an
@@ -24944,7 +24946,24 @@ if (want("22")) {
   // 'stale' — the word is for a record that had something to say (second
   // review pass; the fragment claimed it and nothing held it).
   const sameAgain = await upsertRecord(sql, docOf(corpusIngested(dumpOf(moved, viewOfMoved))), "test-live@dumpB-third");
-  assert(sameAgain.outcome === "unchanged", `a view the brain's clock would refuse, with nothing to write, is 'unchanged' — 'stale' is for a record with something to say (${sameAgain.outcome})`);
+  assert(sameAgain.outcome === "unchanged" && sameAgain.structure?.canonical === "unchanged", `a view the brain's clock would refuse, with nothing to write, is 'unchanged' — 'stale' is for a record with something to say — and records its structure: a re-run is how a kind of link a mapping learned since reaches the row (SMD-5218 review pass 2) (${JSON.stringify(sameAgain)})`);
+  // …and keeps the parent_of the sync wrote (SMD-5218 review passes 1 and 2): a view built before children were fetched
+  // merges to the row as it stands, the `children` facet kept, and its links, as a set, would have closed the parent_of,
+  // which the census, reading the facet, would never write back. The record speaks for no parent_of (keepLinks), and
+  // the canonical that read the children is left standing (review pass 3).
+  const withKids: LinearIssue = { ...moved, children: { nodes: [{ identifier: "SMD-90012" }] } };
+  await sync(withKids);
+  const kidLinks = async () => ((await sql`SELECT (f.payload->>'target') || CASE WHEN f.valid_until IS NULL THEN '' ELSE ' (closed)' END AS l FROM thought_facets f
+    WHERE f.thought_id = ${docA.id}::uuid AND f.kind = 'link' AND f.payload->>'relation' = 'parent_of' ORDER BY 1`) as { l: string }[]).map((r) => r.l).join(" ");
+  const kidsWritten = await kidLinks();
+  const oldView = await upsertRecord(sql, docOf(corpusIngested(dumpOf(moved, viewOfMoved))), "test-live@dumpB-fourth");
+  const canonicalKids = async () => (((await sql`SELECT canonical FROM thought_sources WHERE system = 'linear' AND identity = 'SMD-90010'`) as { canonical: string }[])[0]?.canonical ?? "").includes("SMD-90012");
+  assert(kidsWritten === "SMD-90012" && oldView.outcome === "unchanged" && oldView.structure?.links.closed === 0 && oldView.structure.canonical === "unchanged" && (await kidLinks()) === "SMD-90012" && (await canonicalKids()),
+    `a view built before children were fetched records its structure and closes no parent_of, and leaves the canonical that read them (review pass 3): the sub-issue the sync wrote stays the parent's (${kidsWritten} -> ${await kidLinks()}; canonical names it: ${await canonicalKids()}; ${JSON.stringify(oldView)})`);
+  // …and a view that carries the children speaks for them: one built since, naming none, closes the link.
+  const noKidsNow = await upsertRecord(sql, docOf(corpusIngested(dumpOf({ ...withKids, children: { nodes: [] } }, await dbNow()))), "test-live@dumpB-fifth");
+  assert(noKidsNow.structure?.links.closed === 1 && (await kidLinks()) === "SMD-90012 (closed)",
+    `a view that carries the children, none now, closes the parent_of: keepLinks is for a record that never read them (${JSON.stringify(noKidsNow.structure?.links)}; ${await kidLinks()})`);
 
   // Order B: the sync first, then the dump.
   const issueB: LinearIssue = { ...issue, identifier: "SMD-90020", title: "Converges from the sync", description: "Plain.", updatedAt: "2026-09-22T03:00:00.000Z" };
@@ -25352,6 +25371,50 @@ if (want("23e")) {
   } finally {
     rmSync(vault, { recursive: true, force: true });
     await watch.close();
+  }
+}
+
+if (want("23f")) {
+  console.log("\n[23f] A parent's children, through board-sync's own writer on a real Postgres (SMD-5218): a synced parent names a claimed sub-issue board-sync never took in (no project) as parent_of, so claimed_neighbours lists it as the parent's child; a child both rows name is one neighbour; the row's children facet is the census's to compare; a child moved away is closed on the parent's next write and no longer read as its child");
+  const { store, sync } = syncHarness(15);
+  const watch = new SQL({ url: URL_!, max: 1 });
+  const ISSUES = ["SMD-90701", "SMD-90702", "SMD-90703"];
+  const actor = { name: "live-23f-agent", via: "test-live" } as never;
+  const issueOf = (n: number, at: string, extra: Partial<LinearIssue> = {}): LinearIssue =>
+    ({ ...SAMPLE_ISSUE, identifier: `SMD-${n}`, title: `[23f] ticket ${n}`, description: "The synced text.", project: null, labels: { nodes: [] }, state: { name: "Backlog", type: "backlog" }, parent: null, updatedAt: at, ...extra });
+  const neighboursOf = async (key: string) => {
+    const got = await store.claimedNeighbours([key], { known: true });
+    return { of: got.neighbours.filter((n) => n.of === key).map((n) => `${n.key}:${n.relation}`).join(" "), known: got.known.includes(key) };
+  };
+  const linksOf = async (key: string) => ((await watch`
+    SELECT f.payload->>'relation' || '=' || (f.payload->>'target') || CASE WHEN f.valid_until IS NULL THEN '' ELSE ' (closed)' END AS l
+      FROM thought_facets f JOIN thought_sources s ON s.thought_id = f.thought_id AND s.system = 'linear' AND s.identity = ${key}
+     WHERE f.kind = 'link' AND f.payload->>'relation' IN ('parent_of', 'child_of') ORDER BY 1`) as { l: string }[]).map((r) => r.l).join(" ");
+  const facetOf = async (key: string) => ((await watch`SELECT t.metadata->'children' AS c FROM thoughts t WHERE t.id = source_thought('linear', ${key})`) as { c: unknown }[])[0]?.c;
+  try {
+    // The parent, in a synced project, with two sub-issues: SMD-90702 never taken in (no project), SMD-90703 synced,
+    // its own row naming the parent too. Each claimed.
+    await sync(issueOf(90701, "2026-12-15T01:00:00.000Z", { children: { nodes: [{ identifier: "SMD-90703" }, { identifier: "SMD-90702" }] } }));
+    await sync(issueOf(90703, "2026-12-15T01:00:00.000Z", { parent: { identifier: "SMD-90701" } }));
+    const claims = [await store.claimWork({ issue: "SMD-90702", actor }), await store.claimWork({ issue: "SMD-90703", actor })];
+    const first = await neighboursOf("SMD-90701");
+    assert(claims.every((c) => c.outcome === "claimed") && first.known && first.of === "SMD-90702:child SMD-90703:child",
+      `claimed_neighbours of the synced parent lists the claimed sub-issue board-sync never took in as its child, and the one both rows name once (${first.of}; known ${first.known})`);
+    const facet = await facetOf("SMD-90701"), links = await linksOf("SMD-90701");
+    assert(JSON.stringify(facet) === JSON.stringify(["SMD-90702", "SMD-90703"]) && links === "parent_of=SMD-90702 parent_of=SMD-90703",
+      `the parent's row holds a parent_of link per child and the children facet the census compares, in one order (${JSON.stringify(facet)}; ${links})`);
+    const fromChild = await neighboursOf("SMD-90703");
+    assert(fromChild.of === "", `from the synced child, its parent holds no claim and its sibling is no neighbour (${fromChild.of || "none"})`);
+
+    // SMD-90702 moved to another parent: Linear lists the parent without it, and the pass writes the parent again.
+    await sync(issueOf(90701, "2026-12-15T02:00:00.000Z", { children: { nodes: [{ identifier: "SMD-90703" }] } }));
+    const moved = await neighboursOf("SMD-90701"), movedLinks = await linksOf("SMD-90701");
+    assert(moved.of === "SMD-90703:child" && movedLinks === "parent_of=SMD-90702 (closed) parent_of=SMD-90703" && JSON.stringify(await facetOf("SMD-90701")) === JSON.stringify(["SMD-90703"]),
+      `a child moved away: its parent_of is closed (history kept) and it is no longer the parent's child; the other stays (${moved.of}; ${movedLinks})`);
+  } finally {
+    await watch`UPDATE work_claims SET released_at = now(), released_by = 'test-live', release_reason = '[23f]' WHERE issue IN ${watch(ISSUES)} AND released_at IS NULL`;
+    await watch.close();
+    await store.close();
   }
 }
 

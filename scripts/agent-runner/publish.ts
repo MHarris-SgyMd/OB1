@@ -611,7 +611,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   // Step 8 — confirm the claim with a day-lease renewal; publish only on a clean renewal (the week lease waits for the PR).
   let renewReply: ClaimReply;
   try {
-    renewReply = await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseDaySeconds });
+    renewReply = await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseDaySeconds, branch: input.branch });
   } catch (e) {
     return owedPublish(`the renewal before publishing threw: ${errText(e)}`, "renew");
   }
@@ -670,7 +670,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   }
   // The brain is live at the day lease the step-8 renewal set, so this renewal is a best-effort immediate bump.
   try {
-    await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseWeekSeconds });
+    await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseWeekSeconds, branch: input.branch });
   } catch {
     // Best-effort: the token now targets the week lease, so step 0's next renewal bumps the brain to it.
   }

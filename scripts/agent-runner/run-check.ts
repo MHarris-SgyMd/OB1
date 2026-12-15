@@ -475,6 +475,20 @@ export async function selfCheck(): Promise<number> {
       ok(result.publishable?.workerReport === `${WORKED} Addressed the review.` && result.publishable?.openFindings.length === 0 && JSON.stringify(result.publishable?.addressed) === JSON.stringify(["Finding one: rename x.", "Finding two: add a test."]), "with the resumed run's report, none open, and both findings handed on as the second read found them addressed");
       ok(note(record, "2 of 2 finding(s) addressed, 0 new"), "the note counts what the second read found");
       ok(JSON.stringify(record.review) === JSON.stringify({ read: "findings", findings: 2, addressed: 2, added: 0, open: 0, resume: "taken" }), "and the record keeps the same as counts (SMD-4091)");
+      // Which report the gate reads once a resume is taken: the resume's brief tells the worker it is the resumed one
+      // (SMD-4091 PR 3 review pass 3: a gate given the first report passed every row).
+      const gated = (first: string, resumed: string) => runScenario({
+        worker: { first: { act: commitAndBundle("v1\n"), report: first, cost: 2 }, resume: { act: commitAndBundle("v2 fixed\n", "[core] address review (SMD-9)"), report: resumed, cost: 3.5 } },
+        review: { report: "Finding one: rename x.\nFinding two: add a test.", cost: 0.5, elapsedMs: 15_000, second: { report: "@@ F1: addressed\n@@ F2: addressed", cost: 0.8 } },
+      });
+      const mute = await gated(WORKED, "Resumed: addressed it.");
+      ok(mute.result.gatePassed === false && mute.record.gate?.failed.some((f) => f.includes("the report addresses each Verify item")) === true, "a taken resume's report is the one gated: one that answers no Verify item fails the gate, though the first report answered each");
+      const late = await gated("Did it.", WORKED);
+      ok(late.result.gatePassed === true, `and one that answers each passes it, though the first report answered none${late.result.gatePassed ? "" : `: ${late.record.gate?.failed.join(", ")}`}`);
+      const silent = await gated(WORKED, "");
+      ok(silent.result.gatePassed === true && silent.result.publishable?.workerReport === WORKED, "a resumed worker that wrote no report leaves the first one gated and handed on");
+      const blank = await gated(WORKED, "  \n");
+      ok(blank.result.gatePassed === false && blank.record.gate?.failed.some((f) => f.includes("the worker left a report")) === true, "one whose report is white space alone has it read, and fails the gate as an empty report");
     });
 
     await section("a cost the record can't vouch for is recorded as not reported (SMD-4087 cut 3c-1 review pass 4)", async () => {

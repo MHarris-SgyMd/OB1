@@ -112,6 +112,18 @@ export async function selfCheck(): Promise<number> {
       await ok(() => REFUSED_EXT.test("x.zip") && REFUSED_EXT.test("a/b.tar.gz") && REFUSED_EXT.test("i.png") && !REFUSED_EXT.test("x.ts") && !REFUSED_EXT.test("readme.md"), "REFUSED_EXT catches archives, binaries and images, not source");
       await ok(() => DEP_FILE.test("package.json") && DEP_FILE.test("x/bun.lock") && DEP_FILE.test("yarn.lock") && !DEP_FILE.test("x/config.json"), "DEP_FILE catches manifests and lockfiles");
       await ok(() => mentionsVerify("the report checks the sandbox denies the socket", "the sandbox denies the socket") && !mentionsVerify("unrelated text here entirely", "the sandbox denies the socket entirely"), "mentionsVerify is a loose word-overlap check");
+      // The reader's definition, as docs/agent-runner.md, "The gate", states it and the worker's brief relies on it
+      // (SMD-4091 PR 3 review pass 1: a reader with a share of 0.9, with words of two or six characters, that minded
+      // case, that matched whole words alone, or that left a wordless item unanswered passed every row; pass 2: so
+      // did one with a share of 0.3, one that rounded to the nearest, and one whose words held no digit).
+      const five = "alpha bravo charlie delta echoes";
+      const ten = `${five} foxtrot golfer hotel india juliet`;
+      const twenty = `${ten} kilos limas mikes novembers oscars papas quebecs romeos sierras tangos`;
+      await ok(() => mentionsVerify("alpha bravo", five) && !mentionsVerify("alpha", five) && mentionsVerify("alpha bravo charlie delta", ten) && !mentionsVerify("alpha bravo charlie", ten) && mentionsVerify("alpha bravo", "alpha bravo charlie") && !mentionsVerify("alpha", "alpha bravo charlie") && mentionsVerify(`${five} foxtrot golfer hotel`, twenty) && !mentionsVerify(`${five} foxtrot golfer`, twenty) && !mentionsVerify("zulu", "alpha bravo"), "an item is answered at two in five of its words, rounded up: two of five, four of ten, two of three, eight of twenty, and never one fewer; none of two is none");
+      await ok(() => mentionsVerify("defg", "abc defg") && !mentionsVerify("abc", "abc defg") && mentionsVerify("defg", "defg hijklm") && mentionsVerify("abc1", "abc1 wxyz") && mentionsVerify("ab_c", "ab_c wxyz") && !mentionsVerify("ab.cd ef-gh", "ab.cd ef-gh wxyz"), "a word is a run of four or more of a to z, digits and underscores: three don't count, a digit or an underscore makes a fourth, and a dot or a dash ends a run");
+      await ok(() => mentionsVerify("THE SUITE PASSES", "the suite passes") && mentionsVerify("suite thing", "SUITE THING passes"), "case doesn't matter, the report's or the item's");
+      await ok(() => mentionsVerify("all reruns went green", "the test runs") && !mentionsVerify("all rerun went green", "the test runs"), "a word is looked for anywhere in the report, inside another word too");
+      await ok(() => mentionsVerify("", "It is ok.") && mentionsVerify("anything", "a b c"), "an item with no such word counts as answered, whatever the report says");
     });
 
     // A real fixture: a bare "runner" repo, a base commit, and a session branch the bot committed, so the whole gate runs.
@@ -352,6 +364,16 @@ export async function selfCheck(): Promise<number> {
       const between = gate(input({ branch: "agent/smd-9-between" }));
       await ok(() => fails("agent/smd-9-between", "no symlink or submodule", "link (symlink)") && fails("agent/smd-9-between", "no symlink or submodule", "sub (submodule)"), "a symlink and a submodule one commit adds and the next removes fail, though the net diff has neither");
       await ok(() => fails("agent/smd-9-between", "no binary file in the diff", "data.dat") && fails("agent/smd-9-between", "no refused file type", "tool.exe"), "so do a binary file and a refused type an intermediate commit carries");
+      // Every commit's subject names the ticket, as the worker's brief says (SMD-4091 PR 3 review passes 2 to 4: a
+      // gate that read one commit's subject alone, the first and the last, all but the newest or the oldest, a [core]
+      // subject alone, or the whole message for the id passed the rows before). Three branches of three commits: in
+      // each a different one's subject is not [core] and names no ticket, though its body does.
+      const trees = [plainTree, treeOf([{ mode: "100644", id: blobOf("more\n"), name: "more.txt" }]), treeOf([{ mode: "100644", id: blobOf("most\n"), name: "most.txt" }])];
+      for (const unnamed of [0, 1, 2]) {
+        let parent = base;
+        for (const n of [0, 1, 2]) parent = commitOn(`agent/smd-9-subject${unnamed}`, parent, trees[n], n === unnamed ? `[docs] number ${n + 1} of three\n\nFor SMD-9.\n` : `[core] number ${n + 1} of three (SMD-9)\n`);
+      }
+      await ok(() => [0, 1, 2].every((unnamed) => { const r = gate(input({ branch: `agent/smd-9-subject${unnamed}` })); return !r.pass && r.checks.some((x) => x.name.includes("names SMD-9") && !x.pass); }), "every commit's subject must name the ticket: of three commits, whichever one's subject is not [core] and names none fails the branch, though its body names it");
       await ok(() => (between.checks.find((c) => c.name === "no symlink or submodule")?.detail ?? "").includes(`[${c1.slice(0, 8)}]`), "each finding names the commit that carried it");
 
       // Names a pathspec or a UTF-8 read would miss: a symlink named with pathspec magic, and one with a byte that isn't UTF-8.
@@ -782,6 +804,11 @@ export async function selfCheck(): Promise<number> {
       await ok(() => { const r = gate(input({ sizeCapBytes: 10 })); return !r.pass && r.checks.some((c) => c.name === "diff under the size cap" && !c.pass); }, "a diff over the size cap fails");
       await ok(() => { const r = gate(input({ workerReport: "" })); return !r.pass && r.checks.some((c) => c.name === "the worker left a report" && !c.pass); }, "an empty report fails");
       await ok(() => { const r = gate(input({ ticket: { identifier: "SMD-9", verify: ["something the report never mentions at all anywhere"] } })); return !r.pass && r.checks.some((c) => c.name === "the report addresses each Verify item" && !c.pass); }, "a Verify item the report never addresses fails");
+      // Every Verify item is looked for, wherever it stands in the list (SMD-4091 PR 3 review passes 1 to 4: a check
+      // that read the first item alone, the first three, the last alone, or skipped one place passed the rows before).
+      const unaddressed = (verify: string[]) => checkWork(input({ workerReport: "the first thing changed again, twice, thrice, and once more", ticket: { identifier: "SMD-9", verify } })).find((x) => x.name === "the report addresses each Verify item");
+      const answeredItems = ["the first thing changed", "the first thing changed again", "the first thing changed twice", "the first thing changed thrice", "the first thing changed once more"];
+      await ok(() => unaddressed(answeredItems)?.pass === true && [0, 1, 2, 3, 4, 5].every((at) => { const c = unaddressed([...answeredItems.slice(0, at), "another matter entirely unaddressed", ...answeredItems.slice(at)]); return c?.pass === false && c.detail.startsWith("1 unaddressed: another matter"); }), "every Verify item is looked for: of six, the one left unanswered fails the check and is named at each of the six places; five all answered pass");
       await ok(() => { const r = gate(input({ reviewFindings: [{ summary: "", fixed: false }] })); return !r.pass && r.checks.some((c) => c.name === "every review finding is fixed or listed" && !c.pass); }, "an open finding with no text to list fails");
       await ok(() => checkWork(input({ reviewFindings: [{ summary: "x", fixed: false }, { summary: "y", fixed: true }] })).every((c) => c.pass), "an open finding WITH text, and a fixed one, pass the work check");
       // A CI-check file touched: named for the PR body.

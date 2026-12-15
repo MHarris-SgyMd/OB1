@@ -95,9 +95,10 @@ type RenewScenario = "clean" | "closed" | "taken-over" | "unattributed-retry" | 
 /** How the stub answers the stamp (`POST …/waiting`): as the REST core does for each case, or a transport failure. */
 type StampScenario = "stamped" | "unchanged" | "released" | "not-yours" | "unattributed" | "no-route" | "other-404" | "fault" | "odd-200" | "network" | "echo";
 type StampCall = { url: string; method: string; key: string | null; body: Record<string, unknown> };
-function stubFetch(s: RenewScenario, seq: string[] = [], stamp: StampScenario = "stamped"): { fetch: Fetch; calls: string[]; leases: number[]; stamps: StampCall[] } {
+function stubFetch(s: RenewScenario, seq: string[] = [], stamp: StampScenario = "stamped"): { fetch: Fetch; calls: string[]; leases: number[]; branches: (string | undefined)[]; stamps: StampCall[] } {
   const calls: string[] = [];
   const leases: number[] = [];
+  const branches: (string | undefined)[] = []; // each renewal's branch, the claim's place (SMD-5193 PR 2 review pass 9)
   const stamps: StampCall[] = [];
   let renewN = 0;
   const resp = (status: number, b: unknown): Response => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
@@ -123,7 +124,7 @@ function stubFetch(s: RenewScenario, seq: string[] = [], stamp: StampScenario = 
     }
     try {
       const parsed = JSON.parse(String((init as RequestInit | undefined)?.body ?? "{}"));
-      if (typeof parsed.lease_seconds === "number") leases.push(parsed.lease_seconds);
+      if (typeof parsed.lease_seconds === "number") { leases.push(parsed.lease_seconds); branches.push(typeof parsed.branch === "string" ? parsed.branch : undefined); }
     } catch {
       // not a JSON body
     }
@@ -140,7 +141,7 @@ function stubFetch(s: RenewScenario, seq: string[] = [], stamp: StampScenario = 
     if (s === "taken-over") return resp(200, { claim: CLAIM_ROW, lapsed: { at: "t0", claimedSince: [{ id: "c2", holder: "someone", holderKind: "agent", ownKey: false, expiresAt: "t9" }], moreSince: 0 } });
     return resp(200, { claim: CLAIM_ROW });
   };
-  return { fetch, calls, leases, stamps };
+  return { fetch, calls, leases, branches, stamps };
 }
 
 /** A stubbed Linear client for the PR-link comment (board.comment reads the issue then creates the comment). */
@@ -184,7 +185,7 @@ function stubGithub(opts: { push?: boolean; pr?: boolean; pushThrows?: boolean; 
 function makePublish(
   state: string,
   opts: { renew?: RenewScenario; stamp?: StampScenario; push?: boolean; pr?: boolean; pushThrows?: boolean; prThrows?: boolean; pushDetail?: string; final?: boolean; unsent?: boolean; workflow?: boolean; comment?: boolean; precheck?: boolean | "throw" } = {},
-): { input: PublishInput; deps: PublishDeps; dir: string; seq: string[]; pushes: PushArg[]; prs: PrArg[]; fetchCalls: string[]; gqlCalls: string[]; leases: number[]; stamps: StampCall[] } {
+): { input: PublishInput; deps: PublishDeps; dir: string; seq: string[]; pushes: PushArg[]; prs: PrArg[]; fetchCalls: string[]; gqlCalls: string[]; leases: number[]; branches: (string | undefined)[]; stamps: StampCall[] } {
   const n = runSeq++;
   const run = `2026-01-02T03-04-05-${String(n).padStart(3, "0")}Z`;
   startRecord(state, { run, ticket: "SMD-1234", base: "abc1234", branch: "agent/smd-1234-fix-the-thing" });
@@ -213,7 +214,7 @@ function makePublish(
     body: "the pre-built body",
     precheck,
   };
-  return { input, deps, dir, seq, pushes: gh.pushes, prs: gh.prs, fetchCalls: f.calls, gqlCalls: g.calls, leases: f.leases, stamps: f.stamps };
+  return { input, deps, dir, seq, pushes: gh.pushes, prs: gh.prs, fetchCalls: f.calls, gqlCalls: g.calls, leases: f.leases, branches: f.branches, stamps: f.stamps };
 }
 
 export async function selfCheck(): Promise<number> {
@@ -717,6 +718,7 @@ export async function selfCheck(): Promise<number> {
       ok(readToken(claimsDir(root), m.input.claimId).lease_seconds === WEEK, "the token file's lease is bumped to a week after the PR opens");
       ok(m.seq.filter((s) => s === "renew").length === 2, "two renewals: the day-lease confirm, then the week lease after the PR");
       ok(m.leases.length === 2 && m.leases[0] === DAY && m.leases[1] === WEEK, "step 8 renews with the day lease, step 9 with the week lease");
+      ok(m.branches.length === 2 && m.branches.every((b) => b === m.input.branch), "…each renewal carrying the run's branch as the claim's place (SMD-5193 PR 2 review pass 9)");
       ok(m.seq.indexOf("renew") < m.seq.indexOf("push") && m.seq.indexOf("push") < m.seq.indexOf("pr") && m.seq.indexOf("pr") < m.seq.indexOf("comment"), "the order is renew, push, PR, comment");
     });
 

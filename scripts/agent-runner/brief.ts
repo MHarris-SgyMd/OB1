@@ -2,7 +2,8 @@
  * brief.ts — the sessions' first messages (SMD-4087 cut 2b-2a onward; docs/agent-runner.md, "The brief", "A run, step
  * by step" steps 5 and 6): the worker's brief (buildBrief), the review's brief (buildReviewBrief), the worker's
  * resume with the review's findings (buildResumeBrief), and the review's second read of what that resume changed
- * (buildSecondReviewBrief, SMD-4573). The runner builds each from a template here and the run's fields, and session.ts
+ * (buildSecondReviewBrief, SMD-4573). The worker's brief carries the bar its work is held to (barSection, SMD-4091;
+ * docs, "The bar"). The runner builds each message from a template here and the run's fields, and session.ts
  * delivers it on the session's stdin (SessionSpec.prompt). It is pure string work: no git, no session, no I/O, so it
  * runs on fixtures.
  *
@@ -111,6 +112,28 @@ function sandboxSection(installed: string[]): string[] {
 }
 
 /**
+ * The brief's section on the bar an unattended run's work is held to on its way to a maintainer (SMD-4091;
+ * docs/agent-runner.md, "The bar"): five parts in the worker's terms. The first and the last are the worker's own to
+ * do. The review (run.ts), the gate (gate.ts) and CI hold the others once the worker has stopped, so the brief says
+ * them while it can still meet them. The gate part is no list of the gate's checks: it names what a worker can do
+ * something about (review passes 1 to 3: a list by hand was wrong both ways, a pointer to the docs' section cost a long
+ * read, and a description of the secret scan by kinds of secret missed that it flags ordinary lines; pass 4: a report
+ * that echoes an example of such a line fails the gate, so the brief holds none). The last part says how the gate
+ * reads a report (gate.ts `mentionsVerify`). brief-check.ts holds the text word for word.
+ */
+function barSection(): string[] {
+  return [
+    "# The bar your work must pass",
+    "Your work goes to a maintainer as a draft PR, and this is what it is held to. After you stop, only the review can bring you back, once, so meet it now.",
+    "- Your own checks: run the checks for the directories you touched that your sandbox can run (above) — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went.",
+    "- One review: a review session reads your diff against the ticket. If it has findings you may be resumed once to address them; what it does not then read as fixed stays open, for the maintainer.",
+    "- The runner's gate: it reads your branch and your report as data, and runs none of your code. A branch that fails it is not published, and the ticket goes back to a person. Among what it fails: a commit message outside the commit grammar (it runs commitlint), or a subject, `[core]` or not, that doesn't name the ticket; a Verify item your report leaves unanswered (the last part); and whatever its secret scan flags, in a commit or in your report. The scan is wide: besides keys and tokens it can flag a fixture's default password, and a line that only gives a password a type or passes it on. If the work can't be done without a line of that kind, stop and say so (the way out), and put no such line in your report.",
+    "- CI on the draft PR: it runs your code under every check the paths you touched call for, and the suites your sandbox can't run. Past your own checks (the first part), its checks are CI's to run, not yours, the consistency checker and the landing check among them, and you will not see the result.",
+    "- Each Verify item answered: in your report, quote each of the ticket's Verify items, then say how you checked it or why you couldn't. The gate looks in your report for the item's own words, so a paraphrase, or an answer by number (\"item 2: done\"), can read as unanswered. If only CI or a live run can show an item, say that in your report: the way out is for work you can't do, not for an item you can't check.",
+  ];
+}
+
+/**
  * The first hidden code point in a text as `<U+XXXX>`, or null if it has none. Tab, newline and carriage return show —
  * as spacing and line breaks — and are expected in a multi-line description, so they are not hidden; only a genuinely
  * invisible character (zero-width, bidi, a line or paragraph separator, unassigned) can smuggle an instruction past the
@@ -184,16 +207,15 @@ export function buildBrief(input: BriefInput): string {
     "# House rules",
     `- Follow CLAUDE.md (the copy in your config), the commit grammar, and "a [core] subject ends in its ticket" — here, ${ticket.identifier}.`,
     "",
-    "# Before you stop",
-    "- Run the checks for the directories you touched that your sandbox can run (above) — the typecheck, and the suites and self-checks CI runs for them — and say in your report how each went.",
+    ...barSection(),
     "",
     "# Done condition",
     `- Commits on ${branch} and a clean working tree.`,
     `- A git bundle of the branch written to ${bundlePath} (\`git bundle create ${bundlePath} ${branch}\`).`,
-    "- A short final message as your report: what changed, how you checked each Verify item, and anything left undone.",
+    "- A short final message as your report: what changed, each Verify item quoted with how you checked it (the bar's last part), and anything left undone.",
     "",
     "# The way out",
-    "- If the ticket is unclear, unsafe, needs a decision, needs a container or a service you don't have, or is bigger than one PR: stop and say why. That is an expected, clean end, not a failure — the runner hands the ticket back to a person with your reason.",
+    "- If the ticket is unclear, unsafe, needs a decision, needs a container or a service you don't have, needs a line the gate's secret scan would flag (the bar, above), or is bigger than one PR: stop and say why. That is an expected, clean end, not a failure — the runner hands the ticket back to a person with your reason.",
   ].join("\n");
 }
 
@@ -305,7 +327,7 @@ export function buildResumeBrief(input: ResumeBriefInput): string {
     "# Done condition",
     `- Commits on ${branch} and a clean working tree.`,
     `- A fresh git bundle of the branch written to ${bundlePath} (\`git bundle create ${bundlePath} ${branch}\`), replacing the earlier one.`,
-    "- An updated short report: what you changed for the findings, how each Verify item now stands, and anything left undone.",
+    "- An updated short report, whole in itself: when your changes are taken it takes your first one's place, at the gate and on the PR. Say what the branch changes, what you changed for the findings, each of the ticket's Verify items again (quote it, then say how you checked it or why you couldn't), and anything left undone.",
     "",
     "# The way out",
     "- If addressing a finding needs a decision, is unsafe, needs a container or service you don't have, or is bigger than this ticket: stop and say why, writing no new bundle. That is a clean end, not a failure — the runner keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them, for a person to decide.",

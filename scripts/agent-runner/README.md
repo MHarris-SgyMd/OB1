@@ -50,6 +50,12 @@ It reads:
 
 No request it makes follows a redirect, logs its headers or relaxes TLS. A redirect would carry the key to wherever it points. Each request has a time limit: 20 seconds for GitHub and the brain, 30 for Linear. It exits 0 once it has printed, 1 when a read fails, and 2 for a refused option, start, environment, runner directory, config, key or access list.
 
+The rework rule (SMD-5325, `rework.ts`; `docs/agent-runner.md`, "Responding to review") is offline so far: which published ticket labelled `agent-rework` a round would take, and the feedback it would be handed. PR 2 gives it the reads and the dry run's lines; no tick takes a rework verdict until SMD-5327.
+
+```bash
+bun scripts/agent-runner/rework-check.ts --self-check                                    # offline, on fixtures; CI runs it
+```
+
 ## The runner's files
 
 Everything the runner reads of its own sits in `~/.config/open-brain/agent-runner/`. That directory must be a real directory, not a link, and yours alone (`chmod 700`). On macOS, any access control list on the directory, the config or a key is refused too, since one can grant what the mode doesn't. `chmod -N` removes it.
@@ -92,15 +98,17 @@ The parentheses keep `umask 077` to those commands alone. Or use `setup.ts` ("Pr
 | `githubAppSlug` | `null` | The App's slug, as its URL shows it. Its PRs carry the login `<slug>[bot]`, which counts as the bot's in "nobody's work". |
 | `githubAppBotUserId` | `null` | The id of the App's bot user, `<slug>[bot]`, in a string: `curl -s https://api.github.com/users/<slug>%5Bbot%5D` answers it as `id`. It is not the App's id. The sessions commit as `<slug>[bot]` at `<this id>+<slug>[bot]@users.noreply.github.com`, which GitHub attributes to the App. It is given only with the three App keys above, which come together; without it (a config from before it) the sessions commit as a placeholder and `check-github-app` fails, naming the id to add. |
 | `restUrl` | `null` | The stable brain's REST core, as this host reaches it. It must be http or https, with no credentials, query or fragment, and plain http only on a loopback address. Plain http proves nothing about the server: while stable is down, any process on this Mac that takes its port receives the key. |
-| `limits` | see below | The spending limits (SMD-4963), an object of four optional keys, each left out holding its default: `workerUsd` (`10`) and `reviewUsd` (`3`), the worker's and the review's `--max-budget-usd` over both their sessions; `runsPerDay` (`3`), the runs started on one Central day; and `usdPerDay` (`40`), the dollars a day, which a run starts within only if the day's spend plus its two ceilings fits. |
+| `maintainerGithubLogin` | `null` | The maintainer's GitHub login (SMD-5325): only feedback written under it on the runner's draft PR is read for a rework round (`docs/agent-runner.md`, "Responding to review"). While it is `null`, no rework ticket is taken, and the dry run says so. A placeholder, anything GitHub wouldn't take as a login, or the App's own login, is refused. An install from before SMD-5325 refuses the key, and a refused config stops every tick: move the install first, then add it. |
+| `limits` | see below | The spending limits (SMD-4963), an object of five optional keys, each left out holding its default: `workerUsd` (`10`) and `reviewUsd` (`3`), the worker's and the review's `--max-budget-usd` over both their sessions; `runsPerDay` (`3`), the runs started on one Central day; `usdPerDay` (`40`), the dollars a day, which a run starts within only if the day's spend plus its two ceilings fits; and `reworkRounds` (`2`), the rework rounds one draft PR may have (SMD-5325, `0` turning rework off). |
 
 The limits are read at each tick and each run, so a change holds from the next tick, with no move of the install and no new schedule. A `limits` the runner refuses stops every tick at its start, as any refused config does, step 0's renewals and releases with it, until it is put right: run `setup.ts verify` after an edit. `setup.ts verify` and `live-run.ts --plan` say the limits in force, and a run's record keeps the ceilings it ran under. Each is checked, and a bad one refuses the whole config, naming it:
 
 * `workerUsd` and `reviewUsd` are numbers of dollars from $1, the least a resume or a second read needs left. The worker is resumed only when the review has $1 left for its second read, so a `reviewUsd` under about $2 means a resume is rarely taken: the first read seldom costs under $1;
 * `usdPerDay` is above $0, and no less than `workerUsd` plus `reviewUsd`, or no run could ever start;
-* `runsPerDay` is a whole number from 1.
+* `runsPerDay` is a whole number from 1;
+* `reworkRounds` is a whole number from 0, said as a count, not dollars. As with `maintainerGithubLogin`, an install from before SMD-5325 refuses it: move the install first.
 
-Dollar amounts are whole cents ($10.005 is refused), and the runner compares them in cents. There is no upper bound. A limit at ten times its default or more ($100, $30, 30 runs, $400 a day: `LIMITS_HIGH` in `gates.ts`) is used as given, and `verify`, `--plan` and each tick's lines in launchd's log warn of it, since it is more likely a slip of the keyboard ($400 for $40) than a choice. The Anthropic key's workspace limit in the Console stays the ceiling past all of these. For example, four runs a day within $60:
+Dollar amounts are whole cents ($10.005 is refused), and the runner compares them in cents. There is no upper bound. A limit at ten times its default or more ($100, $30, 30 runs, $400 a day, 20 rework rounds: `LIMITS_HIGH` in `gates.ts`) is used as given, and `verify`, `--plan` and each tick's lines in launchd's log warn of it, since it is more likely a slip of the keyboard ($400 for $40) than a choice. The Anthropic key's workspace limit in the Console stays the ceiling past all of these. For example, four runs a day within $60:
 
 ```json
 { "limits": { "runsPerDay": 4, "usdPerDay": 60 } }
@@ -176,7 +184,7 @@ A ticket the runner takes meets every criterion below. The runner checks the fir
 
   A check that can't run holds nothing: the ticket is taken, and the dry run's `note:` line and the tick's `note on <ticket>` line say why. The live run reads the neighbours again after its claim (SMD-5137 PR 3b): a live claim next door then releases the claim and the tick goes on, and lapsed claims next door, or a check that couldn't run, go into the worker's brief. It can't run with no route on the brain (a release before SMD-5137), a read that fails or answers in a shape the runner doesn't read, or board-sync stale, stopped, its last pass failed or stopped, no pass finished since it started, or holding on Linear's rate limit. Only a ticket the other checks leave clear is asked.
 
-  **Limits.** The links are board-sync's copy. A link made on the board since its last pass is unseen, and board-sync reads each ticket's parent but not its children, so a claimed child it never takes in is no neighbour of its parent (SMD-5218). Two links away, the server steps only through a settled ticket reached over relates-to or blocks links and linked to at most 20 tickets, so a claim beyond a settled parent, child or hub is not seen.
+  **Limits.** The links are board-sync's copy. A link made on the board since its last pass is unseen. Board-sync writes each ticket's sub-issues on its row, so a claimed child it never takes in (one with no project) is still its parent's neighbour, up to 25 sub-issues an issue; its pass names an issue with more (SMD-5218). Two links away, the server steps only through a settled ticket reached over relates-to or blocks links and linked to at most 20 tickets, so a claim beyond a settled parent, child or hub is not seen.
 
 **Vouched for by the label:**
 
@@ -484,7 +492,7 @@ It is read-only: it writes nothing and takes no lock, so it can run while a tick
   * Once three runs with a PR, one after another, have had a read of GitHub fail, GitHub is read no further, and the report says after which run.
 * **Pasting a report.** Paste it inside a code block. Nothing printed is model text: a record's notes are never printed, and each word of a record and each directory's name is shown printable, on one line. Printable is not inert: a workflow's name or GitHub's own words can hold an `@name`, a `#number` or a link, and a commit's first twelve characters link by themselves. The report names no path of the Mac's: a work tree and a token are given from the runner's two directories, and the read token's file by its name. An exit of 1, and a refusal about the runner's directory or its config, does name that directory by its path; no report is printed with either.
 
-Still to come on SMD-4091: the runner writing each run's report beside its record and capturing it on stable (step 10's "capture the run's summary"), and the bar an unattended run must pass, written into the brief.
+The bar an unattended run's work must pass is written into the worker's brief (SMD-4091 PR 3; `brief.ts`, `barSection`; `docs/agent-runner.md`, "The bar"). Still to come on SMD-4091: the runner writing each run's report beside its record. Capturing it on stable (step 10's "capture the run's summary") is SMD-5297's.
 
 ## The GitHub App (`github.ts`)
 
@@ -548,4 +556,4 @@ Cut 2's local run is built: the sessions' profile and its probes (2a, SMD-4088),
 
 * **2c:** the outward steps, over the runner's own keys (SMD-4089): the claim and its release with a reason, and the ticket's moves on Linear. It also covers the brain's identity, CLAUDE.md's amendment for a runner (decision 6), and a first real run with a model.
 * **3:** publishing, reconciliation and the launchd schedule, in three PRs — **3a, the publish step (`publish.ts`), is built** (offline); **3b** in three: **3b-1, the App's client (`github.ts`), is built** (offline); **3b-2** the wiring, in two: **3b-2a, what the publish needs, is built** (the gated commit resolved once and recorded, the reads before a publish, the App's commit identity), and **3b-2b** `publish` on the live run (its gates SMD-4573, SMD-4574 and SMD-4635 met): **3b-2b-1, the publish path in `live.ts`, is built** (offline), and **3b-2b-2, `live-run.ts --publish`, is built**; **3b-3** reconcile, in four: **3b-3a, dead runs and owed steps (`reconcile.ts`), 3b-3b, published runs, and 3b-3c, an owed publish retried, are built**, and **3b-3d, step 0 in `live-run.ts --execute`, is built**. **3c** the launchd schedule (SMD-3606 is done), in three: **3c-1, the gates and the tick lock (`gates.ts`), is built** (offline), then 3c-2 the tick, in two (**3c-2a, the execute path shared, and 3c-2b, the tick (`tick.ts`), are built**), and **3c-3, the launchd job (`schedule.ts`, `setup.ts schedule`), is built**. A live publish needs the App (SMD-4089) and its fence (`.github/rulesets/main-merge.json` and `tags.json`).
-* **4:** the pilot and its report (SMD-4091): **the report of the runs (`report.ts`) is built**, read-only; the runner writing each run's report and capturing it on stable, and the bar in the brief, are still to come.
+* **4:** the pilot and its report (SMD-4091): **the report of the runs (`report.ts`) is built**, read-only, and **the bar is written into the brief**; the runner writing each run's report is still to come, and capturing it on stable is SMD-5297's.

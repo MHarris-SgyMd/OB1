@@ -271,7 +271,7 @@ export function docOf(ingested: Ingested): Doc {
     source,
     meta: { ...ingested.facets, ...(wm ? { [wm.key]: wm.value } : {}) },
     createdAt: ingested.createdAt,
-    structure: { identity: ingested.identity, canonical: ingested.canonical, links: ingested.links, mentions: ingested.mentions },
+    structure: { identity: ingested.identity, canonical: ingested.canonical, links: ingested.links, mentions: ingested.mentions, ...(ingested.keepLinks ? { keepLinks: ingested.keepLinks } : {}) },
     scope: ingested.scope,
     ...(ingested.watermark ? { watermark: ingested.watermark } : {}),
     ...(p ? { priority: { kind: p.on?.kind ?? "thought", key: p.on?.key ?? id, level: levelOf(p.scale, p.value), due: dueInstant(p.due), reason: p.value === null ? null : reasonOf(p.scale, p.value) } } : {}),
@@ -623,7 +623,13 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
       // no, to a record that had something to write? Then the structure is not
       // recorded either — the record's links and mentions are the older
       // state's, and would close what the sync wrote. A record with nothing to
-      // write is `unchanged` whatever the clocks say (the same dump twice).
+      // write is `unchanged` whatever the clocks say (the same dump twice), and
+      // records its structure: a re-run is how a link or mention kind a mapping
+      // learned since reaches a row. A relation the record does not speak for
+      // (a dump built before Linear's children were fetched says nothing of
+      // parent_of) is kept by recordStructure, not closed (`keepLinks`,
+      // SMD-5218 review pass 2: pass 1 skipped the structure here instead, and
+      // every re-run of a dump with `fetchedAt` wrote none).
       if (!rows.length && wmValue !== null) {
         const [w] = (await tx`
           SELECT ((metadata->>(${wmKey}::text)) > ${wmValue}::text
@@ -642,7 +648,9 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
         // (cold read, SMD-1731's second review pass).
         await tx`DELETE FROM derivations WHERE artifact_kind = 'chunks' AND artifact_id = ${doc.id}::uuid`;
       }
-      const structure = doc.structure ? await recordStructure(tx, doc.id, doc.structure, run) : undefined;
+      // A partial view (keepLinks) with nothing to write is no newer than the row: its canonical is not written over the
+      // row's (SMD-5218 review pass 3).
+      const structure = doc.structure ? await recordStructure(tx, doc.id, doc.structure, run, { keepCanonical: outcome === "unchanged" && (doc.structure.keepLinks?.length ?? 0) > 0 }) : undefined;
       // The record's priority, stated as the run's actor in the record's own transaction, once its row stands
       // (SMD-3666): the row's thought is there for 116's existence check, and a ticket's head is the trigger's.
       const priority = priorities && doc.priority ? await statePriority(tx, doc.priority, actor) : undefined;

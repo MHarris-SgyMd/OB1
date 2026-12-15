@@ -30,8 +30,8 @@
 import { ENTITY_TYPES, type EntityType } from "../server-portable/entities.ts";
 import type { PriorityScale } from "../server-portable/priority-scale.ts";
 
-/** The relations a source's structured layer may state between two of its items — 053's `link` facet admits exactly these. */
-export const LINK_RELATIONS = ["references", "child_of", "blocks", "blocked_by", "relates_to", "duplicate_of"] as const;
+/** The relations a source's structured layer may state between two of its items — 053's `link` facet admits exactly these (`parent_of` since 169, SMD-5218: the parent's side of `child_of`, as `blocked_by` is of `blocks`). */
+export const LINK_RELATIONS = ["references", "child_of", "parent_of", "blocks", "blocked_by", "relates_to", "duplicate_of"] as const;
 export type LinkRelation = (typeof LINK_RELATIONS)[number];
 
 /** A source system's name: one lower-case word, as thought_sources.system and a link's `system` spell it. */
@@ -58,6 +58,13 @@ export type Ingested = {
   /** The clean projection: what is stored as content and embedded. */
   text: string;
   links: Link[];
+  /**
+   * Relations this record does not speak for (SMD-5218): `links` is written as the source's whole SET, and a link
+   * the set leaves out is closed, so a record that never read a relation would close every link of it the row holds.
+   * The writer keeps the row's active links of these relations instead. Linear: `parent_of`, from a dump built before
+   * the issue's children were fetched. Absent: the record speaks for every relation.
+   */
+  keepLinks?: LinkRelation[];
   mentions: Mention[];
   /** Metadata for the row: tags, properties, status, people, dates. `source` is the pipeline's; an adapter's own `source` key is overwritten. */
   facets: Record<string, unknown>;
@@ -171,8 +178,8 @@ export function decodeUtf8Strict(bytes: Uint8Array): { ok: true; text: string } 
 /**
  * Links as the writer wants them: one per (relation, target), sorted so two
  * runs emit one order, none to the item itself, none with an empty target or
- * a relation outside the six. Returns what was dropped so an adapter's
- * self-check can say why.
+ * a relation outside the seven (LINK_RELATIONS). Returns what was dropped so
+ * an adapter's self-check can say why.
  */
 export function normaliseLinks(links: readonly Link[], self: string): { links: Link[]; dropped: number } {
   const seen = new Set<string>();
