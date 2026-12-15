@@ -216,11 +216,11 @@
  * no subject and says so once; the entities stand either way.
  *
  * ── Where the pass stands (SMD-4313) ────────────────────────────────────────
- * --status and --dry-run, the counts and lists the run shares with them, and
- * the predicates and return of the rows a run sends back to the pool, are
- * db/extract-status.ts's: top-level functions over the run's StatusContext,
- * which extractWith builds once its job and windowing are settled. This file
- * keeps the options, the start, the run and the CLI.
+ * db/extract-status.ts holds --status and --dry-run, the counts and lists the
+ * run shares with them, the predicates that pick the rows a run sends back to
+ * the pool, and returnRows. They are top-level functions over the run's
+ * StatusContext, which extractWith builds once its job and windowing are
+ * settled. This file keeps the options, the start, the run and the CLI.
  */
 
 import type { SQL } from "bun";
@@ -590,10 +590,10 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   const JOB = opts.job ?? extractionKey(cfg.metadataModel);
   /**
    * What the status half (db/extract-status.ts) reads of this run, built once
-   * its job and windowing are settled: --status and --dry-run print through
-   * it, and the run returns rows, builds its --retry-partial or
-   * --retry-left-out statement's predicate, counts each pass and prints a
-   * pass's "before" line, and prints its summary through it.
+   * its job and windowing are settled. --status and --dry-run print through
+   * it. The run passes it to return rows, to build the predicate of its
+   * --retry-partial or --retry-left-out statement, to count each pass, and to
+   * print a pass's "before" line and the run's summary.
    */
   const ctx: StatusContext = { sql, job: JOB, out, err, cfg, windowing: WINDOWING };
 

@@ -4,20 +4,23 @@
  * on a claim that did not finish, the rows a run or a --switch-key returns to
  * the pool, and printStatus, which is --status and --dry-run.
  *
- * The engine's status half, a module of its own beside it, so the operator's
- * reads and the run's loop no longer share one closure. The run calls most of
- * it too: all but printStatus, printKept and countRows, and prefixOnlyRow,
- * which it reaches only through printPartials. It calls them at its start
- * (--switch-key's return, and the --retry-partial or --retry-left-out
- * statement), at each pass (its counts, and at the first the return of the
- * rows another key read since), and in its summary. Each function that reads
- * the run takes its StatusContext, which extractWith builds once its job and
- * windowing are settled, and what else it reads as arguments; none holds
- * state of its own between calls, and nothing happens at import.
+ * It is the engine's status half, moved into a module of its own so that the
+ * operator's reads and the run's loop no longer share one closure. The run
+ * calls most of it too. It does not call printStatus, printKept or countRows,
+ * and it reaches prefixOnlyRow only through printPartials. It calls the rest
+ * at its start (--switch-key's return, and the --retry-partial or
+ * --retry-left-out statement), at each pass (the counts, and at the first
+ * pass the return of the rows another key read since), and in its summary.
+ *
+ * Each function that reads the run takes the run's StatusContext, which
+ * extractWith builds once its job and windowing are settled, and takes
+ * anything else it reads as arguments. No function keeps state between
+ * calls, and importing the module does nothing.
  *
  * The server image (server-portable/Dockerfile) copies it beside
- * extract-entities.ts, which the coordinator's sleep pass runs;
- * db/test-coordinator.ts holds that copy list to the passes' import graph.
+ * extract-entities.ts, which the coordinator runs as its extract pass and
+ * its sleep pass imports; db/test-coordinator.ts holds that copy list to the
+ * passes' import graph.
  */
 
 import type { SQL } from "bun";
@@ -239,11 +242,11 @@ export async function printKept({ sql, job: JOB, out, windowing: WINDOWING }: St
 export type StatusRun = { recordedKey: string | undefined; statusOnly: boolean; dryRun: boolean; retryFailed: boolean; retryPartial: boolean; retryLeftOut: boolean; limit: number; workers: number; ttl: number; heartbeat: number };
 
 /**
- * --status, or --dry-run: the pool's counts, what a run would return to it,
- * the lease holders, the graph, the rows extracted in part, the failed rows
- * and the windows kept; a dry run then says what a run would do. It reads
- * and prints, writes nothing to the database, and returns the run's exit
- * code, 0.
+ * --status or --dry-run: the pool's counts, the lease holders, the graph,
+ * the rows extracted in part, the failed rows and the windows kept. --status
+ * also says how many rows a run would return to the pool, and a dry run ends
+ * with what a run would do. It reads and prints, writes nothing to the
+ * database, and returns the run's exit code, 0.
  */
 export async function printStatus(ctx: StatusContext, run: StatusRun): Promise<number> {
   const { sql, job: JOB, out, err, cfg } = ctx;
