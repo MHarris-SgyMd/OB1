@@ -6169,7 +6169,7 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
       `by name: a name under two types lists both, in type order, each counted; a type asked lists its own; a merged name finds the entity; a role and a source's key keep those with a mention under them; a name of punctuation alone or of nothing lists none; no cursor (${JSON.stringify(page(kjName).entities?.map((e) => [e.type, e.mentions]))} ${JSON.stringify(page(kjAuthor).entities?.map((e) => e.mentions))})`);
     assert(!kjNameMcp.isError && kjR.content[0].text === kjNameMcp.text && same(kjR.structuredContent, kjNameMcp.sc) && !("name" in kjNameMcp.sc)
         && kjNameMcp.text.startsWith(`The name "katherine JOHNSON" stands for 2 entities with 1 mention or more, one a type:\n\n1. "Katherine Johnson" — person`)
-        && (await mcp("list_entities", { name: "Nobody At All" })).text === "The name \"Nobody At All\" stands for no entity with 1 mention or more.",
+        && (await mcp("list_entities", { name: "Nobody At All" })).text === "The name \"Nobody At All\" stands for no entity: none has that name, nor one a person merged into it.",
       `a name through both doors, one reply: the name asked in the text alone; none said so (${kjNameMcp.text.slice(0, 160).replace(/\n/g, " | ")})`);
 
     // Under a source's key: counted by migration 170's partial index, the most recently seen first or the most mentioned.
@@ -6210,6 +6210,25 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
         && boundedText.includes("This page stopped short: a call walks a bounded number of entities") && boundedText.includes("pass it as `after` with extraction_key"),
       `a walk bounded to one window of two a call: the first page full, the next short with a cursor (one of two qualifying), the next empty with a cursor, and the cursor goes on to the end; each entity once (${JSON.stringify(bounded.map((p) => [p.entities.length, p.partial]))} ${JSON.stringify(boundedIds.map(name))})`);
 
+    // A name for an entity none mentions: it stands for one, none at the minimum, said so with the way to list it; listed
+    // at a minimum of 0, in either order, with 0 (review pass 1: alike to a name of nothing, and 0 read as 1 under mentions).
+    const [orphanName, orphanMcp, orphanZero] = await Promise.all([list({ name: "Orphan Ledger 37" }), mcp("list_entities", { name: "Orphan Ledger 37" }),
+      list({ name: "orphan ledger 37", min_mentions: 0, order: "mentions" })]);
+    assert(page(orphanName).entities.length === 0 && (page(orphanName) as LPage & { nameMatched?: number }).nameMatched === 1 && (page(nobody) as LPage & { nameMatched?: number }).nameMatched === 0
+        && orphanMcp.text === "The name \"Orphan Ledger 37\" stands for 1 entity, none with 1 mention or more. min_mentions: 0 lists them with their counts." && orphanMcp.sc.nameMatched === 1
+        && page(orphanZero).entities.length === 1 && page(orphanZero).entities[0].mentions === 0 && page(orphanZero).minMentions === 0 && page(orphanZero).order === "mentions",
+      `a name for an entity none mentions: none at the minimum, said apart from a name of nothing, with min_mentions 0 named; at 0, listed with its 0, in the most mentioned order too (${orphanMcp.text} | ${JSON.stringify(page(orphanZero).entities)})`);
+
+    // A group sharing one sighting (one writer's time), paged one at a time: each once, in id order, the place a row comparison.
+    await sql`UPDATE ob1_entities SET last_seen_at = '2030-01-05' WHERE id IN (${ids.kj}::uuid, ${ids.dv}::uuid, ${ids.fm}::uuid)`;
+    const tiedWalk = await walk({ extraction_key: KEY, min_mentions: 1, limit: 1, type: "person" });
+    const tiedAll = await walk({ extraction_key: KEY, limit: 1 });
+    await sql`UPDATE ob1_entities SET last_seen_at = '2030-01-06' WHERE id = ${ids.kj}::uuid`;
+    await sql`UPDATE ob1_entities SET last_seen_at = '2030-01-04' WHERE id = ${ids.fm}::uuid`;
+    const desc = (xs: string[]) => [...xs].sort().reverse();
+    assert(same(tiedWalk.flatMap((p) => p.entities.map((e) => e.id)), desc([ids.kj, ids.dv])) && same(tiedAll.flatMap((p) => p.entities.map((e) => e.id)), [...desc([ids.kj, ids.dv, ids.fm]), ids.ibm, ids.kjp]),
+      `three entities sharing one sighting, paged one at a time, of a type and of all: each once, ties by id descending (${tiedAll.map((p) => p.entities.map((e) => name(e.id)).join(",")).join(" | ")})`);
+
     // An entity seen again during a walk moves to the front: it is never listed twice; one not yet listed is listed by a
     // walk from the start.
     const first = page(await list({ extraction_key: KEY, limit: 2 }));
@@ -6232,9 +6251,11 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
       list({ after: c1 }), list({ extraction_key: KEY, role: "author", after: c1 }), list({ extraction_key: KEY, after: cm }), list({ name: "Katherine Johnson", extraction_key: KEY, after: c1 }),
       list({ extraction_key: KEY, after: "bm90LWEtY3Vyc29y" }), list({ extraction_key: KEY, after: entityCursor({ entity: ids.kj, role: null, extractionKey: null, at: null, id: ids.kj }) }),
       list({ extraction_key: KEY, after: entitiesCursor({ order: "recent", type: null, role: null, extractionKey: KEY, minMentions: 1, at: "2030-01-01 00:00:00+00", n: 3, id: ids.kj }) }),
-      list({ extraction_key: KEY, after: entitiesCursor({ order: "recent", type: null, role: null, extractionKey: KEY, minMentions: 1, at: "294277-01-01 00:00:00+00", n: null, id: ids.kj }) })]);
+      list({ extraction_key: KEY, after: entitiesCursor({ order: "recent", type: null, role: null, extractionKey: KEY, minMentions: 1, at: "294277-01-01 00:00:00+00", n: null, id: ids.kj }) }),
+      // A count past Postgres's int (review pass 1, run: a 500 on the cast).
+      list({ extraction_key: KEY, order: "mentions", after: entitiesCursor({ order: "mentions", type: null, role: null, extractionKey: KEY, minMentions: 1, at: null, n: 2147483648, id: ids.kj }) })]);
     const badMcp = await mcp("list_entities", { extraction_key: KEY, type: "person", after: c1 });
-    assert(same(bad.map((r) => [r.status, r.body.code, r.body.reason]), [...Array(7).fill([400, "REFUSED_CURSOR", "filters"]), ...Array(4).fill([400, "REFUSED_CURSOR", "shape"])])
+    assert(same(bad.map((r) => [r.status, r.body.code, r.body.reason]), [...Array(7).fill([400, "REFUSED_CURSOR", "filters"]), ...Array(5).fill([400, "REFUSED_CURSOR", "shape"])])
         && badMcp.text.startsWith("Refused: that cursor was made under another type, role, extraction_key, min_mentions or order, or given with a name"),
       `a cursor under another type, order, minimum, key or role, or one given with a name, refused (filters); none of this tool's, another tool's, a place of both kinds, or a time Postgres cannot read refused (shape) (${JSON.stringify(bad.map((r) => r.body.reason ?? r.status))})`);
 
@@ -6265,7 +6286,8 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
       `under no filter the brain's own counts: every mention and every entity with one, by role as the database counts them (${JSON.stringify(whole.total)} ${JSON.stringify(db)})`);
 
     // The schema's bounds, before the brain is asked; scope.
-    const shaped = await Promise.all([list({ min_mentions: -1 }), list({ order: "newest" }), list({ name: "" }), list({ type: "planet" }), list({ limit: 0 }), list({ extraction_key: "a key" }),
+    // A NUL in a name (review pass 1, run: a 500 from Postgres's text).
+    const shaped = await Promise.all([list({ min_mentions: -1 }), list({ order: "newest" }), list({ name: "" }), list({ name: "a\u0000b" }), list({ type: "planet" }), list({ limit: 0 }), list({ extraction_key: "a key" }),
       counts({ role: "editor" }), counts({ type: "planet" })]);
     const [rL, rC, hL, hC] = await Promise.all([list({}, KEYS.reader), counts({}, KEYS.reader), list({}, KEYS.hook), counts({}, KEYS.hook)]);
     assert(shaped.every((r) => r.status === 400) && rL.status === 200 && rC.status === 200 && hL.status === 403 && hL.body.code === "FORBIDDEN" && hC.status === 403 && hC.body.code === "FORBIDDEN",

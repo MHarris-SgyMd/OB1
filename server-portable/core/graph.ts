@@ -99,13 +99,14 @@ export async function entity(ctx: Ctx, _principal: Principal, { id, role, extrac
 /** An entity as the listing shows it: the entity, and how many mentions it has under the listing's role and pass. */
 export type EntityListed = EntityRecord & { mentions: number };
 /**
- * The `list_entities` read (SMD-2993 PR 2): the selection read under (the name asked, or null; the type, role and pass,
+ * The `list_entities` read (SMD-2993 PR 2): the selection read under (the name asked, or null, and how many entities it
+ * stands for before the minimum, `nameMatched`, null without a name; the type, role and pass,
  * each null for none; the minimum mention count as applied; the order), the page, the cursor past it (null at the end,
  * and always for a name), and whether the page stopped short of `limit` with more to read (`partial`: the walk of the
  * most recently seen reads a bounded number of entities a call).
  */
 export type EntityListResult = {
-  name: string | null; type: string | null; role: string | null; extractionKey: string | null; minMentions: number; order: EntityListOrder;
+  name: string | null; nameMatched: number | null; type: string | null; role: string | null; extractionKey: string | null; minMentions: number; order: EntityListOrder;
   entities: EntityListed[]; cursor: string | null; partial: boolean;
 };
 /** The `entity_counts` read (SMD-2993 PR 2): the selection read under, and the counts by type, by role and in all. */
@@ -115,8 +116,9 @@ export async function listEntities(ctx: Ctx, _principal: Principal, { name, type
   const cur = after === undefined ? undefined : parseEntitiesCursor(after);
   if (cur === null) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: after ?? "", reason: "shape" });
   const typeAsked = type ?? null, roleAsked = role ?? null, keyAsked = extraction_key ?? null;
-  // The most mentioned are counted from the mentions, so they are the entities with one: a minimum of 0 is 1 there.
-  const minMentions = order === "mentions" ? Math.max(1, min_mentions) : min_mentions;
+  // The most mentioned are counted from the mentions, so they are the entities with one: a minimum of 0 is 1 there. A
+  // name's entities are each counted, so its minimum stands as asked, in either order (review pass 1).
+  const minMentions = order === "mentions" && name === undefined ? Math.max(1, min_mentions) : min_mentions;
   // A name's entities come whole, with no cursor; a cursor read under another selection would page this one from a
   // place in another order.
   if (cur && (name !== undefined || cur.order !== order || cur.type !== typeAsked || cur.role !== roleAsked || cur.extractionKey !== keyAsked || cur.minMentions !== minMentions)) {
@@ -141,7 +143,7 @@ export async function listEntities(ctx: Ctx, _principal: Principal, { name, type
   const more = ids === undefined && page.rows.length > limit, last = rows[rows.length - 1];
   const at = more && last ? last.position : ids === undefined ? page.next : null;
   return ok({
-    name: name ?? null, type: typeAsked, role: roleAsked, extractionKey: keyAsked, minMentions, order,
+    name: name ?? null, nameMatched: ids === undefined ? null : ids.length, type: typeAsked, role: roleAsked, extractionKey: keyAsked, minMentions, order,
     entities: rows.map(({ position: _p, ...e }) => e),
     cursor: at ? entitiesCursor({ order, type: typeAsked, role: roleAsked, extractionKey: keyAsked, minMentions, ...at }) : null,
     // Short of the page with a place to go on from: the walk's bound reached, not the listing's end.

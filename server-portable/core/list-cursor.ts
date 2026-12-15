@@ -180,7 +180,9 @@ export function parseEntitiesCursor(raw: string): EntitiesCursorAt | null {
   if (extractionKey !== null && (typeof extractionKey !== "string" || !PASS_KEY_CHARS.test(extractionKey))) return null;
   if (typeof minMentions !== "number" || !Number.isSafeInteger(minMentions) || minMentions < 0 || minMentions > ENTITY_MIN_MENTIONS_MAX) return null;
   // The place its order reads: a time under `recent`, a count under `mentions` — never both.
-  if (order === "recent" ? !(n === null && pgStamp(at)) : !(at === null && typeof n === "number" && Number.isSafeInteger(n) && n >= 0)) return null;
+  // A count is Postgres's int, as the listing counts: one past it is no cursor of the listing's (review pass 1, run: a
+  // 500 on the cast).
+  if (order === "recent" ? !(n === null && pgStamp(at)) : !(at === null && typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 2_147_483_647)) return null;
   return { order: order as EntityListOrder, type: type as string | null, role: role as string | null, extractionKey: extractionKey as string | null, minMentions, at: at as string | null, n: n as number | null, id: id.toLowerCase() };
 }
 

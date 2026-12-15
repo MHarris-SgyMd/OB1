@@ -1617,12 +1617,12 @@ const keyHint = (extractionKey: string | null) => extractionKey !== null && !/^(
   ? " A pass's key reads extract:<model>@p<prompt> for the extraction, or source:<system> and source:api:<source> for a statement — source:api:gmail for what a caller recorded under the source gmail (record_thought_mentions' reply names its key)." : "";
 /** list_entities: the selection, the cursor and whether the page stopped short, each entity's typed fields and count — no name, and not the name asked. */
 const safeListEntities: Safe<EntityListResult> = (v) => ({
-  type: v.type, role: v.role, extractionKey: v.extractionKey, minMentions: v.minMentions, order: v.order, cursor: v.cursor, partial: v.partial,
+  nameMatched: v.nameMatched, type: v.type, role: v.role, extractionKey: v.extractionKey, minMentions: v.minMentions, order: v.order, cursor: v.cursor, partial: v.partial,
   entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt, mentions: e.mentions })),
 });
 
 export function renderListEntities(o: Outcome<EntityListResult>): Reply {
-  return render(o, ({ name, type, role, extractionKey, minMentions, order, entities, cursor, partial }) => {
+  return render(o, ({ name, nameMatched, type, role, extractionKey, minMentions, order, entities, cursor, partial }) => {
     const filters = mentionFiltersSaid(role, extractionKey);
     const atLeast = `${counted(minMentions, "mention", "mentions")} or more${filters}`;
     const rows = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type}\n   Entity ID: ${e.id}\n   ${counted(e.mentions, "mention", "mentions")}${filters}; first seen ${e.firstSeenAt ?? "at an unknown time"}, last seen ${e.lastSeenAt ?? "at an unknown time"}`);
@@ -1631,14 +1631,19 @@ export function renderListEntities(o: Outcome<EntityListResult>): Reply {
     if (name !== null) {
       const asked = `The name ${JSON.stringify(oneLine(snipText(name, 200)))}`;
       const ofType = type === null ? "" : ` of type ${type}`;
-      if (entities.length === 0) return `${asked} stands for no entity${ofType} with ${atLeast}.${keyHint(extractionKey)}`;
+      if (entities.length === 0) {
+        if (!nameMatched) return `${asked} stands for no entity${ofType}: none has that name, nor one a person merged into it.`;
+        // It stands for some, none at the minimum: say so, and how to list them (review pass 1, walkthrough: a reply alike
+        // for both read as "not in my brain").
+        return `${asked} stands for ${counted(nameMatched, "entity", "entities")}${ofType}, none with ${atLeast}.${minMentions > 0 ? " min_mentions: 0 lists them with their counts." : ""}${keyHint(extractionKey)}`;
+      }
       return `${asked} stands for ${counted(entities.length, "entity", "entities")}${ofType} with ${atLeast}${entities.length > 1 ? ", one a type" : ""}:\n\n${rows.join("\n\n")}\n\n${asRecorded}`;
     }
     const of = type === null ? "Entities" : `Entities of type ${type}`;
     const sorted = order === "recent" ? "the most recently seen first" : "the most mentioned first";
     const selection = `${type === null ? "" : `type ${type}, `}${role === null ? "" : `role ${role}, `}${extractionKey === null ? "" : `extraction_key ${judgeKeyText(extractionKey)}, `}min_mentions ${minMentions} and order ${order}`;
     const next = cursor === null ? "" : partial
-      ? `\n\nThis page stopped short: a call walks a bounded number of entities, and under these filters or this minimum few of them qualify. More may follow. Cursor: ${cursor} — pass it as \`after\` with ${selection} for the rest.`
+      ? `\n\nThis page stopped short: a call walks a bounded number of entities, and under these filters or this minimum few of them qualify. More may follow. Cursor: ${cursor} — pass it as \`after\` with ${selection} for the rest; on a large brain that can take many calls. order: mentions, or an extraction_key of a source (source:…), counts every entity under the filters in one call.${keyHint(extractionKey)}`
       : `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\` with ${selection} for the next page.`;
     if (entities.length === 0) {
       return partial ? `${of} with ${atLeast}, ${sorted}: none on this page.${next}`
@@ -1664,7 +1669,7 @@ export function renderEntityCounts(o: Outcome<EntityCountsResult>): Reply {
     const filters = mentionFiltersSaid(role, extractionKey);
     const head = `${type === null ? "The brain holds" : `Of type ${type}, the brain holds`} ${counted(total.entities, "entity", "entities")}; ${total.mentioned} of them with a mention${filters}, holding ${counted(total.mentions, "mention", "mentions")}.`;
     const byType = types.length > 1 ? `\n\nBy type:\n${types.map((t) => `- ${t.type}: ${counted(t.entities, "entity", "entities")}, ${t.mentioned} with a mention${filters}, ${counted(t.mentions, "mention", "mentions")}`).join("\n")}` : "";
-    const byRole = roles.length ? `\n\nBy role${filters}:\n${roles.map((r) => `- ${r.role ?? "plain mention"}: ${counted(r.mentions, "mention", "mentions")}`).join("\n")}` : "";
+    const byRole = roles.length ? `\n\nBy role${mentionFiltersSaid(null, extractionKey)}:\n${roles.map((r) => `- ${r.role ?? "plain mention"}: ${counted(r.mentions, "mention", "mentions")}`).join("\n")}` : "";
     return `${head}${total.mentions === 0 ? keyHint(extractionKey) : ""}${byType}${byRole}`;
   }, unknownRefusal, safeEntityCounts);
 }

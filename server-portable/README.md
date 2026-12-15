@@ -1550,7 +1550,9 @@ the same, slower.
   `role` and `extraction_key` (the `total` the entity read gives under the same filters).
   - **By name**, every entity the name stands for as the writer resolves it (a name a
     person merged into an entity finds that entity), one a type, in type order, with no
-    cursor: a name under two types lists both.
+    cursor: a name under two types lists both. `min_mentions` still applies (in either
+    order), and `nameMatched` says how many the name stood for before it, so "none by that
+    name" and "none at the minimum" read apart.
   - **Otherwise** the entities of `type` (all six when omitted) with at least
     `min_mentions` mentions (1 by default; 0 lists the unmentioned too), in `order`:
     `recent`, the most recently seen first (last_seen_at, ties by id), or `mentions`, the
@@ -1566,7 +1568,11 @@ the same, slower.
     after five windows comes back with a cursor and `partial: true` (sparse filters, or a
     high minimum, over many entities): pass it on for the rest. A walk lists each entity
     once while its last sighting holds; one mentioned again meanwhile moves to the front,
-    behind the walk's place, and a walk from the start lists it.
+    behind the walk's place, and a walk from the start lists it. A writer stamps the time
+    its transaction began, so one that began before a page and commits after it can move an
+    entity back past the walk's place, and the walk lists it again (SMD-5338). A place in
+    the walk is one row comparison, `(last_seen_at, id) <`, which the index reads as its
+    condition, so a page deep in a group sharing one sighting reads no more than the page.
   - **Under a source's key** (`source:…`) the key's mentions are counted first, by
     migration 170's partial index on `(extraction_key, mention_role, entity_id)` over
     `source:` keys: the statement names the index's predicate beside the key, so the plan
@@ -1578,7 +1584,8 @@ the same, slower.
   alone), its entities (every one, mentioned or not), those with a mention under the role
   and pass (`mentioned`), and the mentions (`mentions`); the mentions by role (`roles`:
   author, recipient, cc, participant, and null for a plain mention, those present); and
-  the whole (`total`). Under `source:api:gmail` it is a source's authors, recipients and
+  the whole (`total`), all three read in one snapshot (REPEATABLE READ, read only). Under
+  `source:api:gmail` it is a source's authors, recipients and
   copies (SMD-2140's audit). A source's counts can fall short of what it stated where
   another pass's row stood first (`heldElsewhere`).
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
@@ -1591,11 +1598,14 @@ the same, slower.
   later, preflight's `thought mentions` row names the group's missing grants.
 - **The listing's cost** (PR 2, `changes/smd-2993-pr-2.md`), at a million thoughts
   (4.95 million entities, 15.7 million mentions) with migration 170's indexes: a page of
-  the most recently seen, 1 ms; at a minimum of 50, 26 ms; a sparse walk (a role under
-  no key, a minimum of 1,000) 0.1 to 0.3 s a call; under a source's key, 0.05 to 0.1 s
-  most recently seen and 7 ms most mentioned; the most mentioned under no key, 1.1 to
-  1.4 s. The counts: 0.4 s under a source's key, 4 to 5 s under none. Every read is a
-  few milliseconds at stable's size.
+  the most recently seen, 1 ms; at a minimum of 50, 26 ms; under a source's key, 0.05 to
+  0.15 s most recently seen and 7 ms most mentioned; the most mentioned under no key, 1.1
+  to 1.4 s. A walk under sparse filters costs 0.1 to 2 s a call (a role under no key 0.4
+  to 0.5 s, an extraction's key with a role it never carries up to 2 s) and can take many
+  calls to its end; its short page says so and names the reads that answer in one call.
+  The counts: 0.4 s under a source's key, 5 to 20 s under none or an extraction's. At
+  stable's size every read is tens of milliseconds at most. No read has a time bound
+  yet (SMD-5256).
 - **Cost** at stable's size and at a million thoughts is in `changes/smd-2993-pr-1.md`.
   Every read is a few milliseconds at stable's size, and at most a few tens of
   milliseconds at a million thoughts, but two, for an entity on a large share of the
