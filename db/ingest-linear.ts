@@ -11,6 +11,7 @@
  *
  *   `<issue …>SMD-x</issue>` in the description  →  references SMD-x
  *   parent                                       →  child_of <parent>
+ *   children                                     →  parent_of <child> (SMD-5218)
  *   relations  (this issue holds the relation)   →  blocks / relates_to / duplicate_of
  *   inverseRelations (another issue holds it)    →  blocked_by / relates_to
  *   project, labels                              →  mentions (project, topic), extraction_key source:linear
@@ -53,6 +54,12 @@ export type LinearIssue = {
   state: { name: string; type: string };
   project: { id: string; name: string } | null;
   parent: { identifier: string } | null;
+  /**
+   * Its sub-issues, up to CHILDREN_BOUND (SMD-5218): each a parent_of link on this row, so a parent knows a child
+   * board-sync never takes in (one with no project). Absent from a dump built before it was fetched, which then
+   * yields no parent_of links and writes no `children` facet.
+   */
+  children?: { nodes: { identifier: string }[] };
   labels: { nodes: { name: string }[] };
   /** Relations this issue holds: `type` is blocks | duplicate | related | similar; `relatedIssue` is the other end. */
   relations?: { nodes: { type: string; relatedIssue: { identifier: string } | null }[] };
@@ -68,13 +75,20 @@ export const LABELS_BOUND = 20;
 /** Relations an issue holds, and those held toward it, per request; a ticket with more is rare and its links beyond the bound wait for the day the bound is raised. */
 export const RELATIONS_BOUND = 25;
 /**
+ * Sub-issues per issue, per request (SMD-5218). Linear refuses a query past 10,000 points of complexity, a
+ * connection multiplying its nodes' points by its `first`: with 25 children the fetch's fifty issues a request
+ * come to about 8,300, with 50 about 9,650. The census asks for the same bound, and says which issues have more
+ * (db/sync-linear.ts): their children past it are no parent_of links, as relations past theirs are none.
+ */
+export const CHILDREN_BOUND = 25;
+/**
  * The GraphQL selection that yields a `LinearIssue` — what the adapter maps,
  * so the adapter names it, and every fetcher (the sync's full fetch, the
  * corpus builder) asks for the same shape and the two write one text
  * (SMD-1958). The self-check holds it to the type: every key of a LinearIssue
  * is selected.
  */
-export const ISSUE_FIELDS = `identifier title description url createdAt updatedAt archivedAt priorityLabel dueDate state { name type } project { id name } parent { identifier } labels(first: ${LABELS_BOUND}) { nodes { name } } relations(first: ${RELATIONS_BOUND}) { nodes { type relatedIssue { identifier } } } inverseRelations(first: ${RELATIONS_BOUND}) { nodes { type issue { identifier } } }`;
+export const ISSUE_FIELDS = `identifier title description url createdAt updatedAt archivedAt priorityLabel dueDate state { name type } project { id name } parent { identifier } children(first: ${CHILDREN_BOUND}) { nodes { identifier } } labels(first: ${LABELS_BOUND}) { nodes { name } } relations(first: ${RELATIONS_BOUND}) { nodes { type relatedIssue { identifier } } } inverseRelations(first: ${RELATIONS_BOUND}) { nodes { type issue { identifier } } }`;
 /** The facet that is the issue's clock — the sync's watermark, and the pipeline's rule against an older record (ingest-contract.ts `watermark`). */
 export const WATERMARK_KEY = "linear_updated_at";
 
@@ -119,6 +133,10 @@ export function issueFacets(issue: LinearIssue): Record<string, unknown> {
     ...("dueDate" in issue ? { due_date: issue.dueDate ?? null } : {}),
     labels: labelNames(issue),
     parent: issue.parent?.identifier ?? null,
+    // Its sub-issues, in one order (SMD-5218): the census compares them, so a child added or moved away re-reads the
+    // parent though its updatedAt did not move. Written only when the issue carries `children`, as `due_date` is: a
+    // dump built before they were fetched has none, and its empty list would read as every child gone.
+    ...("children" in issue ? { children: childIdentifiers(issue) } : {}),
     url: issue.url,
     linear_updated_at: issue.updatedAt,
     archived_at: issue.archivedAt ?? null,
@@ -133,6 +151,11 @@ export function issueFacets(issue: LinearIssue): Record<string, unknown> {
  */
 export function labelNames(issue: LinearIssue): string[] {
   return issue.labels.nodes.map((l) => l.name).sort((a, b) => a.localeCompare(b, "en"));
+}
+
+/** Its sub-issues' identifiers, each once, in one order — the `children` facet and the census's, compared as written (SMD-5218). */
+export function childIdentifiers(issue: Pick<LinearIssue, "children">): string[] {
+  return [...new Set((issue.children?.nodes ?? []).map((c) => c.identifier))].sort((a, b) => a.localeCompare(b, "en"));
 }
 
 /**
@@ -160,10 +183,11 @@ export function renderIssue(issue: LinearIssue): string {
 const RELATION_HELD: Record<string, Link["relation"] | undefined> = { blocks: "blocks", related: "relates_to", duplicate: "duplicate_of" };
 const RELATION_INVERSE: Record<string, Link["relation"] | undefined> = { blocks: "blocked_by", related: "relates_to" };
 
-/** The links an issue's structured layer states — every cross-reference, the parent, the relations — normalised (one per pair, sorted, none to itself). */
+/** The links an issue's structured layer states — every cross-reference, the parent, the children, the relations — normalised (one per pair, sorted, none to itself). */
 export function issueLinks(issue: LinearIssue): Link[] {
   const links: Link[] = autolinkTargets(issue.description ?? "").map((target) => ({ relation: "references", target }));
   if (issue.parent) links.push({ relation: "child_of", target: issue.parent.identifier });
+  for (const child of childIdentifiers(issue)) links.push({ relation: "parent_of", target: child });
   for (const r of issue.relations?.nodes ?? []) {
     const relation = RELATION_HELD[r.type];
     if (relation && r.relatedIssue) links.push({ relation, target: r.relatedIssue.identifier });
@@ -366,12 +390,14 @@ export function selfCheck(): number {
     topLevel = next;
   }
   const selected = new Set(topLevel.split(/\s+/).filter((t) => /^\w+$/.test(t)));
-  const keys = Object.keys({ ...SAMPLE_ISSUE, relations: undefined, inverseRelations: undefined });
-  ok(keys.every((k) => selected.has(k)) && selected.has("relations") && selected.has("inverseRelations"), `ISSUE_FIELDS selects every key of a LinearIssue (${keys.filter((k) => !selected.has(k)).join(",") || "none missing"})`);
+  const keys = Object.keys({ ...SAMPLE_ISSUE, relations: undefined, inverseRelations: undefined, children: undefined });
+  ok(keys.every((k) => selected.has(k)) && selected.has("relations") && selected.has("inverseRelations") && selected.has("children"), `ISSUE_FIELDS selects every key of a LinearIssue, the children among them (SMD-5218) (${keys.filter((k) => !selected.has(k)).join(",") || "none missing"})`);
+  ok(ISSUE_FIELDS.includes(`children(first: ${CHILDREN_BOUND}) { nodes { identifier } }`), "…the children by identifier, up to the bound the census asks for");
 
   const rich: LinearIssue = {
     ...issue, identifier: "SMD-1867", description: "x <issue id=\"a\" href=\"h\">SMD-1865</issue> <issue id=\"s\" href=\"h\">SMD-1867</issue>",
     parent: { identifier: "SMD-949" },
+    children: { nodes: [{ identifier: "SMD-1870" }, { identifier: "SMD-1868" }, { identifier: "SMD-1870" }] },
     relations: { nodes: [{ type: "blocks", relatedIssue: { identifier: "SMD-1814" } }, { type: "related", relatedIssue: { identifier: "SMD-1865" } }, { type: "duplicate", relatedIssue: { identifier: "SMD-1" } }, { type: "similar", relatedIssue: { identifier: "SMD-2" } }, { type: "blocks", relatedIssue: null }] },
     inverseRelations: { nodes: [{ type: "blocks", issue: { identifier: "SMD-1813" } }, { type: "related", issue: { identifier: "SMD-1958" } }, { type: "duplicate", issue: { identifier: "SMD-3" } }] },
   };
@@ -381,10 +407,15 @@ export function selfCheck(): number {
     { relation: "blocks", target: "SMD-1814" },
     { relation: "child_of", target: "SMD-949" },
     { relation: "duplicate_of", target: "SMD-1" },
+    { relation: "parent_of", target: "SMD-1868" },
+    { relation: "parent_of", target: "SMD-1870" },
     { relation: "references", target: "SMD-1865" },
     { relation: "relates_to", target: "SMD-1865" },
     { relation: "relates_to", target: "SMD-1958" },
-  ]), `parent, held and inverse relations, references — sorted, no similar, no inverse duplicate, no self-link, no null end (${JSON.stringify(links)})`);
+  ]), `parent, children, held and inverse relations, references — sorted, a child named twice once, no similar, no inverse duplicate, no self-link, no null end (${JSON.stringify(links)})`);
+  const facetsOf = (i: LinearIssue) => issueFacets(i) as Record<string, unknown>;
+  ok(JSON.stringify(facetsOf(rich).children) === JSON.stringify(["SMD-1868", "SMD-1870"]) && JSON.stringify(facetsOf({ ...issue, children: { nodes: [] } }).children) === "[]" && !("children" in facetsOf(issue)),
+    "the children facet: each once, in one order; none an empty list; a dump without them writes no facet (SMD-5218)");
   ok(issueLinks(issue).length === 1 && issueLinks({ ...issue, description: null, parent: null }).length === 0, "an issue with no structure yields no links");
   ok(autolinkTargets("<issue id=\"1\">SMD-1</issue> <issues>SMD-9</issues> <issue>lowercase-1</issue>").join(",") === "SMD-1", "only the autolink element, only identifiers");
   ok(stripAutolinks("a <issue id=\"1\" href=\"h\">SMD-1</issue> b <issue>SMD-2</issue>") === "a SMD-1 b SMD-2", "every autolink element becomes its identifier");

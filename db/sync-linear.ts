@@ -123,7 +123,7 @@ import { dueInstant, levelOf, reasonOf, type PriorityLevel } from "../server-por
 import { priorityWritersProblem } from "./priority-writers.ts";
 import { describeEnv, loadEnv } from "./env.ts";
 import { isRateLimited, LinearRateLimited, linearClient, rateLimitReset, strict, type Gql } from "./linear-api.ts";
-import { IDENTIFIER_PATTERN, ISSUE_FIELDS, issueFacets, LABELS_BOUND, labelNames, LINEAR_SYSTEM, linearAdapter, RELATIONS_BOUND, renderIssue, SAMPLE_ISSUE, stripAutolinks, type LinearIssue } from "./ingest-linear.ts";
+import { CHILDREN_BOUND, childIdentifiers, IDENTIFIER_PATTERN, ISSUE_FIELDS, issueFacets, LABELS_BOUND, labelNames, LINEAR_SYSTEM, linearAdapter, RELATIONS_BOUND, renderIssue, SAMPLE_ISSUE, stripAutolinks, type LinearIssue } from "./ingest-linear.ts";
 import type { Derived } from "./ingest-contract.ts";
 // From ingest-structure.ts, NOT ingest-records.ts: the ingester imports evals/
 // and scripts/, which the board-sync container does not mount (third review
@@ -296,8 +296,13 @@ export function facetPatch(current: Record<string, unknown>, wanted: Record<stri
  * them with the current row's facets, so a renamed project or workflow state
  * reaches the brain on the next pass instead of waiting for `--full` (ninth
  * review pass). Optional, so a plan can still be made from identifiers alone.
+ * And its sub-issues (SMD-5218), compared with the row's `children` facet: a
+ * child added, or moved to another parent, re-reads the parent whether or not
+ * its updatedAt moved, so the parent_of links its row holds follow the board
+ * (a stale one on a former parent's row would read as a second parent).
+ * `childrenMore`: Linear listed more than CHILDREN_BOUND, the rest unread.
  */
-export type CensusRow = { identifier: string; updatedAt: string; project?: string | null; status?: string; labels?: string[] };
+export type CensusRow = { identifier: string; updatedAt: string; project?: string | null; status?: string; labels?: string[]; children?: string[]; childrenMore?: boolean };
 export type Census = CensusRow[];
 
 /** Whether a census row's names disagree with what the current row's facets say — a rename the watermark cannot see. */
@@ -306,6 +311,8 @@ export function namesMoved(c: CensusRow, metadata: Record<string, unknown> | und
   if (c.project !== undefined && JSON.stringify(m.project ?? null) !== JSON.stringify(c.project ?? null)) return true;
   if (c.status !== undefined && m.status !== c.status) return true;
   if (c.labels !== undefined && JSON.stringify(m.labels ?? []) !== JSON.stringify([...c.labels].sort((a, b) => a.localeCompare(b, "en")))) return true;
+  // A row written before the children were fetched has no facet: none, so a parent with children is re-read once.
+  if (c.children !== undefined && JSON.stringify(m.children ?? []) !== JSON.stringify(childIdentifiers({ children: { nodes: c.children.map((identifier) => ({ identifier })) } }))) return true;
   return false;
 }
 export type Plan = { fetch: string[]; missing: string[]; stale: string[]; extra: string[]; unchanged: number; forgotten: string[] };
@@ -417,7 +424,7 @@ export async function initiativeProjects(gql: Gql, name: string): Promise<{ init
  * shows up as `extra` and a fresh deletion is never captured (third review pass).
  */
 export async function censusOf(gql: Gql, projectIds: string[]): Promise<Census> {
-  type Node = { identifier: string; updatedAt: string; trashed: boolean | null; project: { name: string } | null; state: { name: string }; labels: { nodes: { name: string }[] } };
+  type Node = { identifier: string; updatedAt: string; trashed: boolean | null; project: { name: string } | null; state: { name: string }; labels: { nodes: { name: string }[] }; children?: { pageInfo?: { hasNextPage: boolean }; nodes: { identifier: string }[] } };
   type R = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string }; nodes: Node[] } };
   const out: Census = [];
   let after: string | null = null;
@@ -428,10 +435,15 @@ export async function censusOf(gql: Gql, projectIds: string[]): Promise<Census> 
       // request by its nodes, and 250 issues each with an unbounded connection
       // could reach its per-request cap on a board this size or larger — a
       // refused census is no census (eleventh review pass).
-      `query($ids: [ID!], $after: String) { issues(first: 100, after: $after, includeArchived: true, filter: { project: { id: { in: $ids } } }) { pageInfo { hasNextPage endCursor } nodes { identifier updatedAt trashed project { name } state { name } labels(first: ${LABELS_BOUND}) { nodes { name } } } } }`,
+      // The children too (SMD-5218), bounded as the fetch bounds them: about 5,500 points a page of 100 against
+      // Linear's 10,000.
+      `query($ids: [ID!], $after: String) { issues(first: 100, after: $after, includeArchived: true, filter: { project: { id: { in: $ids } } }) { pageInfo { hasNextPage endCursor } nodes { identifier updatedAt trashed project { name } state { name } labels(first: ${LABELS_BOUND}) { nodes { name } } children(first: ${CHILDREN_BOUND}) { pageInfo { hasNextPage } nodes { identifier } } } } }`,
       { ids: projectIds, after },
     );
-    out.push(...d.issues.nodes.filter((n) => !n.trashed).map((n) => ({ identifier: n.identifier, updatedAt: n.updatedAt, project: n.project?.name ?? null, status: n.state.name, labels: n.labels.nodes.map((l) => l.name) })));
+    out.push(...d.issues.nodes.filter((n) => !n.trashed).map((n) => ({
+      identifier: n.identifier, updatedAt: n.updatedAt, project: n.project?.name ?? null, status: n.state.name, labels: n.labels.nodes.map((l) => l.name),
+      ...(n.children ? { children: childIdentifiers(n), childrenMore: n.children.pageInfo?.hasNextPage === true } : {}),
+    })));
     after = d.issues.pageInfo.hasNextPage ? d.issues.pageInfo.endCursor : null;
   } while (after);
   return out;
@@ -521,6 +533,8 @@ export type PassReport = {
   stopped?: number;
   /** The identifiers the census listed — the board as Linear holds it now; the findings step posts only between these (SMD-2681). */
   listed: string[];
+  /** Issues Linear lists more than CHILDREN_BOUND sub-issues for: the rest are no parent_of links (SMD-5218). */
+  childrenPast?: string[];
 };
 
 export type Writer = {
@@ -1113,6 +1127,8 @@ export async function runPass(opts: { gql: Gql; readRows: ReadRows; readForgotte
   const writer: Writer = forgotten.size ? { ...opts.writer, forgotten } : opts.writer;
   const tally: Record<Outcome, number> = { captured: 0, updated: 0, patched: 0, unchanged: 0, refused: 0 };
   const report: PassReport = { initiative, projects: projects.length, census: census.length, plan, tally, derived: noDerived(), twinsMarked: 0, noVector: 0, errors: [], chainRefusals: [], headWindow: 0, listed: census.map((c) => c.identifier) };
+  const childrenPast = census.filter((c) => c.childrenMore).map((c) => c.identifier);
+  if (childrenPast.length) report.childrenPast = childrenPast;
   let wanted = plan.fetch;
   if (opts.only) {
     const listed = new Set(census.map((c) => c.identifier));
@@ -1161,6 +1177,7 @@ export function formatReport(r: PassReport, dryRun: boolean): string {
   if (r.chainRefusals.length) lines.push(`  chain refusals: ${r.chainRefusals.length} — ${r.chainRefusals.slice(0, 5).map((c) => `${c.identifier}: ${c.refusal}`).join("; ")}`);
   if (r.headWindow) lines.push(`  head-window vectors: ${r.headWindow} row(s) the provider refused whole — reembed.ts --retry-fallbacks repairs them`);
   if (r.stopped) lines.push(`  stopped: ${r.stopped} issue(s) left for the next pass`);
+  if (r.childrenPast?.length) lines.push(`  children past the bound: ${r.childrenPast.length} issue(s) with more than ${CHILDREN_BOUND} sub-issues — ${r.childrenPast.slice(0, 5).join(", ")}${r.childrenPast.length > 5 ? ", …" : ""}: those past it are no parent_of links (SMD-5218)`);
   if (r.forgotten?.length) lines.push(`  forgotten: ${r.forgotten.length} ticket(s) whose text was forgotten (forget_thought), nothing written — ${r.forgotten.slice(0, 5).join(", ")}`);
   if (r.errors.length) lines.push(`  errors: ${r.errors.length} — ${r.errors.slice(0, 5).map((e) => `${e.identifier}: ${e.error}`).join("; ")}`);
   return lines.join("\n");
@@ -1823,6 +1840,34 @@ function selfCheck(): Promise<number> {
       return fakeGql<T>(q, vars);
     };
     const census2 = await censusOf(board, ["p1"]);
+    // SMD-5218: the census asks for each issue's children, bounded as the fetch is, and says when Linear has more.
+    let censusQuery = "";
+    const kids: Gql = async <T,>(q: string) => {
+      censusQuery = q;
+      return { data: { issues: { pageInfo: { hasNextPage: false, endCursor: "" }, nodes: [
+        { identifier: "SMD-10", updatedAt: "2026-09-22T02:00:00.000Z", trashed: false, project: { name: "P" }, state: { name: "Backlog" }, labels: { nodes: [] }, children: { pageInfo: { hasNextPage: true }, nodes: [{ identifier: "SMD-12" }, { identifier: "SMD-11" }] } },
+        { identifier: "SMD-20", updatedAt: "2026-09-22T02:00:00.000Z", trashed: false, project: { name: "P" }, state: { name: "Backlog" }, labels: { nodes: [] }, children: { pageInfo: { hasNextPage: false }, nodes: [] } },
+      ] } } as T, errors: [] };
+    };
+    const census3 = await censusOf(kids, ["p1"]);
+    ok(censusQuery.includes(`children(first: ${CHILDREN_BOUND}) { pageInfo { hasNextPage } nodes { identifier } }`)
+        && JSON.stringify(census3.map((c) => [c.identifier, c.children, c.childrenMore])) === JSON.stringify([["SMD-10", ["SMD-11", "SMD-12"], true], ["SMD-20", [], false]]),
+      `the census asks for each issue's children up to the fetch's bound, each row carrying them in one order and whether Linear has more (SMD-5218) (${JSON.stringify(census3)})`);
+    // The plan: children compared with the row's facet, a row from before the facet read as none.
+    const kidRow = (children?: string[]) => new Map([["SMD-10", [row("k", "", { linear_updated_at: "2026-09-22T02:00:00.000Z", ...(children ? { children } : {}) }, null, null)]]]);
+    const kidCensus = (children: string[]): Census => [{ identifier: "SMD-10", updatedAt: "2026-09-22T02:00:00.000Z", children }];
+    const kidPlans = [
+      planPass(kidCensus(["SMD-12", "SMD-11"]), kidRow(["SMD-11", "SMD-12"])),
+      planPass(kidCensus(["SMD-11", "SMD-12", "SMD-13"]), kidRow(["SMD-11", "SMD-12"])),
+      planPass(kidCensus(["SMD-11"]), kidRow(["SMD-11", "SMD-12"])),
+      planPass(kidCensus([]), kidRow()),
+      planPass(kidCensus(["SMD-11"]), kidRow()),
+    ].map((pl) => (pl.stale.length ? "stale" : "unchanged"));
+    ok(JSON.stringify(kidPlans) === JSON.stringify(["unchanged", "stale", "stale", "unchanged", "stale"]),
+      `a parent is re-read when a child is added or moves away though its updatedAt did not move; the same children in another order, and none on a row from before the facet, are unchanged; children on such a row re-read it once (SMD-5218) (${kidPlans.join(", ")})`);
+    const pastLine = formatReport({ initiative: "I", projects: 1, census: 1, plan: planPass([], new Map()), tally: { captured: 0, updated: 0, patched: 0, unchanged: 0, refused: 0 }, derived: noDerived(), twinsMarked: 0, noVector: 0, errors: [], chainRefusals: [], headWindow: 0, listed: [], childrenPast: ["SMD-10"] }, false);
+    ok(pastLine.includes(`  children past the bound: 1 issue(s) with more than ${CHILDREN_BOUND} sub-issues — SMD-10: those past it are no parent_of links (SMD-5218)`),
+      `the pass says which issues have more children than the bound (${pastLine.split("\n").at(-1)})`);
     ok(census2.map((c) => c.identifier).join(",") === "SMD-1936,SMD-2000", `a trashed issue falls out of the census, so its row would be extra and a fresh deletion is never captured (${census2.map((c) => c.identifier).join(",")})`);
     const onlyBrain = fakeBrain({ K: { content: text, metadata: withFacets, supersedes: null, created_at: null } });
     const onlyWriter: Writer = { ...live, store: onlyBrain.store, fingerprintOf: onlyBrain.fingerprintOf, holderOf: onlyBrain.holderOf, log: () => {} };

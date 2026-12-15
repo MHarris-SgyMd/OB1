@@ -25357,6 +25357,50 @@ if (want("23e")) {
   }
 }
 
+if (want("23f")) {
+  console.log("\n[23f] A parent's children, through board-sync's own writer on a real Postgres (SMD-5218): a synced parent names a claimed sub-issue board-sync never took in (no project) as parent_of, so claimed_neighbours lists it as the parent's child; a child both rows name is one neighbour; the row's children facet is the census's to compare; a child moved away is closed on the parent's next write and no longer read as its child");
+  const { store, sync } = syncHarness(15);
+  const watch = new SQL({ url: URL_!, max: 1 });
+  const ISSUES = ["SMD-90701", "SMD-90702", "SMD-90703"];
+  const actor = { name: "live-23f-agent", via: "test-live" } as never;
+  const issueOf = (n: number, at: string, extra: Partial<LinearIssue> = {}): LinearIssue =>
+    ({ ...SAMPLE_ISSUE, identifier: `SMD-${n}`, title: `[23f] ticket ${n}`, description: "The synced text.", project: null, labels: { nodes: [] }, state: { name: "Backlog", type: "backlog" }, parent: null, updatedAt: at, ...extra });
+  const neighboursOf = async (key: string) => {
+    const got = await store.claimedNeighbours([key], { known: true });
+    return { of: got.neighbours.filter((n) => n.of === key).map((n) => `${n.key}:${n.relation}`).join(" "), known: got.known.includes(key) };
+  };
+  const linksOf = async (key: string) => ((await watch`
+    SELECT f.payload->>'relation' || '=' || (f.payload->>'target') || CASE WHEN f.valid_until IS NULL THEN '' ELSE ' (closed)' END AS l
+      FROM thought_facets f JOIN thought_sources s ON s.thought_id = f.thought_id AND s.system = 'linear' AND s.identity = ${key}
+     WHERE f.kind = 'link' AND f.payload->>'relation' IN ('parent_of', 'child_of') ORDER BY 1`) as { l: string }[]).map((r) => r.l).join(" ");
+  const facetOf = async (key: string) => ((await watch`SELECT t.metadata->'children' AS c FROM thoughts t WHERE t.id = source_thought('linear', ${key})`) as { c: unknown }[])[0]?.c;
+  try {
+    // The parent, in a synced project, with two sub-issues: SMD-90702 never taken in (no project), SMD-90703 synced,
+    // its own row naming the parent too. Each claimed.
+    await sync(issueOf(90701, "2026-12-15T01:00:00.000Z", { children: { nodes: [{ identifier: "SMD-90703" }, { identifier: "SMD-90702" }] } }));
+    await sync(issueOf(90703, "2026-12-15T01:00:00.000Z", { parent: { identifier: "SMD-90701" } }));
+    const claims = [await store.claimWork({ issue: "SMD-90702", actor }), await store.claimWork({ issue: "SMD-90703", actor })];
+    const first = await neighboursOf("SMD-90701");
+    assert(claims.every((c) => c.outcome === "claimed") && first.known && first.of === "SMD-90702:child SMD-90703:child",
+      `claimed_neighbours of the synced parent lists the claimed sub-issue board-sync never took in as its child, and the one both rows name once (${first.of}; known ${first.known})`);
+    const facet = await facetOf("SMD-90701"), links = await linksOf("SMD-90701");
+    assert(JSON.stringify(facet) === JSON.stringify(["SMD-90702", "SMD-90703"]) && links === "parent_of=SMD-90702 parent_of=SMD-90703",
+      `the parent's row holds a parent_of link per child and the children facet the census compares, in one order (${JSON.stringify(facet)}; ${links})`);
+    const fromChild = await neighboursOf("SMD-90703");
+    assert(fromChild.of === "", `from the synced child, its parent holds no claim and its sibling is no neighbour (${fromChild.of || "none"})`);
+
+    // SMD-90702 moved to another parent: Linear lists the parent without it, and the pass writes the parent again.
+    await sync(issueOf(90701, "2026-12-15T02:00:00.000Z", { children: { nodes: [{ identifier: "SMD-90703" }] } }));
+    const moved = await neighboursOf("SMD-90701"), movedLinks = await linksOf("SMD-90701");
+    assert(moved.of === "SMD-90703:child" && movedLinks === "parent_of=SMD-90702 (closed) parent_of=SMD-90703" && JSON.stringify(await facetOf("SMD-90701")) === JSON.stringify(["SMD-90703"]),
+      `a child moved away: its parent_of is closed (history kept) and it is no longer the parent's child; the other stays (${moved.of}; ${movedLinks})`);
+  } finally {
+    await watch`UPDATE work_claims SET released_at = now(), released_by = 'test-live', release_reason = '[23f]' WHERE issue IN ${watch(ISSUES)} AND released_at IS NULL`;
+    await watch.close();
+    await store.close();
+  }
+}
+
 if (want("24")) {
   console.log("\n[24] resolve_agent under a held key row: a recently used key answers without waiting, a stale one waits, and a revocation or a delete that commits during the wait is what the lookup answers (migration 054, SMD-2090)");
   type R = { ok: boolean; error?: string; agent_id?: string; created?: boolean; rotated?: boolean };
