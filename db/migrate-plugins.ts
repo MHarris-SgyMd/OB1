@@ -2,21 +2,20 @@
  * migrate-plugins.ts — the migrator's plugin phase (SMD-2310, SMD-4747): the
  * enabled plugins' migration files read, whether a run would log in as a
  * plugin's login role, each plugin's files applied on its own login into
- * plugin_migrations, and the shared login a brain migrated before SMD-2756
- * holds retired.
+ * plugin_migrations, and the retirement of the shared login that a brain
+ * migrated before SMD-2756 still holds.
  *
  * Plugins are a contract of their own, curated apart from the core's
  * migrations, so their phase is a module of its own beside db/migrate.ts,
- * which imports it and calls each function where it called it before, in the
- * same order and under the same lock. Two run before the core's files are
+ * which imports it. Two of its functions run before the core's files are
  * applied and before the run takes its lock: loadPluginMigrations, once the
- * core's files are read, reads the plugins (its options, the substitution
- * values and the writer's err), and pluginsNeedLogin, after the core's
- * refusals, asks whether a run would log in (the connection).
- * The other two run after the core's files, over the run's context
- * (RunContext), which migrateWith builds once its lock and transactions are
- * defined. Each takes what it reads of the run as arguments; none holds state
- * of its own between calls.
+ * core's files are read, reads the plugins (given the run's options, the
+ * substitution values and the writer's err), and pluginsNeedLogin, after the
+ * core's refusals, asks over the run's connection whether a run would log
+ * in. The other two, migratePlugins and retireSharedLogin, run after the
+ * core's files, over the run's context (RunContext), which migrateWith builds
+ * once its lock and transactions are defined. Each takes what it reads of the
+ * run as arguments; none holds state of its own between calls.
  *
  * The migrate image (db/Dockerfile) copies it beside migrate.ts. It imports
  * only modules migrate.ts imports, so the image needs no other file.
@@ -46,7 +45,7 @@ import { openSql } from "./connect.ts";
 const PLUGINS_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "plugins");
 
 /**
- * What a step of the run shares with migrateWith (SMD-4747): its connection,
+ * What migrateWith shares with a step of its run (SMD-4747): its connection,
  * its writer, --dry-run, its lock and the two closures over them. `takeLock`
  * takes the run's advisory lock before a write ("took" just now, "had"
  * already, false refused and said), and `begin` opens a READ COMMITTED

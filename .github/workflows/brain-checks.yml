@@ -1212,7 +1212,7 @@ jobs:
       # and refuse through run() in the CLI's words before connecting. The
       # libraries they call are held to the same census over their whole files:
       # subject-sweep.ts, claim-loop.ts, and migrate.ts's plugin phase and
-      # --grant helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747).
+      # --grant's helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747).
       - name: Engines (importable db/ scripts, no database)
         working-directory: db
         run: bun test-engines.ts

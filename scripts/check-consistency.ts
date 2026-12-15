@@ -10012,9 +10012,9 @@ checkHostIpTemplates();
 // (db/migrate-plugins.ts's migratePlugins, store-sql.ts's pluginTx), and
 // Postgres refuses both roles the core's tables and every other plugin's: that
 // is the boundary. This check is the accident guard in front of it — code that
-// would read like an attempt to leave it fails a push, so it is seen in review
-// — not a sandbox: a plugin's TypeScript runs in the server's process, and
-// curation is what holds hostile code (plugins/README.md). It reads:
+// would read like an attempt to leave it fails a push, so it is seen in
+// review — not a sandbox: a plugin's TypeScript runs in the server's process,
+// and curation is what holds hostile code (plugins/README.md). It reads:
 //  - its SQL, a migration file or a TAGGED template literal in its
 //    TypeScript (found by a lexer, `${…}` and nested templates included):
 //    no core table's name anywhere (db/migrations/' CREATE TABLEs and the two

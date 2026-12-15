@@ -75,10 +75,9 @@
  *
  * Two parts live in modules of their own beside this file (SMD-4747): the
  * plugin phase in migrate-plugins.ts, and --grant's helpers, --exact's revokes
- * and checks among them, in migrate-grant.ts. This file calls both: the plugin
- * phase where it did, its writes under the run's lock above; --exact's helpers
- * inside --grant's own transaction, under GRANT_LOCK, which takes none of the
- * run's.
+ * and checks among them, in migrate-grant.ts. The plugin phase makes its
+ * writes under the run's lock above; --exact's helpers run inside --grant's
+ * own transaction, under GRANT_LOCK and not the run's lock.
  */
 
 import type { SQL } from "bun";
@@ -699,7 +698,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
    * What the plugin steps after the core's files (migrate-plugins.ts's
    * migratePlugins and retireSharedLogin) and the 096 repair
    * (confineStatStatements) share with this run (SMD-4747): its connection,
-   * its writer, its lock and its transactions.
+   * its writer, --dry-run, its lock and its transactions.
    */
   const ctx: RunContext = { sql, out, err, dryRun, lock, takeLock, begin };
   // The core's work, and --reapply, judged before the ledger is made, so a run

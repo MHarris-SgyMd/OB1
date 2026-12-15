@@ -207,10 +207,10 @@ for (const [lib, entry] of [["subject-sweep.ts", "sweepSubjects"]] as const) {
 // migrate.ts's two modules (SMD-4747): the plugin phase and --grant's helpers,
 // engine code moved out of migrate.ts, held to the census over the whole file
 // as migrate.ts's engine code is. Neither names consoleWriter: the plugin
-// phase writes through the writer it is handed, and --grant's helpers write
-// nothing. Each one's import does nothing, read in a child of its own: this
-// process imported migrate.ts above, and with it both modules, so an import
-// here would run neither again.
+// phase writes through the writer it is handed, and --grant's helpers print
+// nothing. That each one's import does nothing is read in a child process of
+// its own: this process imported migrate.ts above, and with it both modules,
+// so an import here would run neither again.
 for (const [lib, entry] of [["migrate-plugins.ts", "migratePlugins"], ["migrate-grant.ts", "exactTransaction"]] as const) {
   const text = code(readFileSync(join(HERE, lib), "utf8"));
   ok(!text.includes("import.meta.main"), `${lib} is a library: no CLI block of its own`);
