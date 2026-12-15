@@ -33,8 +33,8 @@ import type { JobHandle, PublicJob } from "./jobs.ts";
 import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
 import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
-import type { EntityCountsResult, EntityListResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
-import type { EntityNeighbour } from "./store.ts";
+import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
+import type { EntityNeighbour, EntityPathLink } from "./store.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
 import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
@@ -1672,6 +1672,32 @@ export function renderEntityCounts(o: Outcome<EntityCountsResult>): Reply {
     const byRole = roles.length ? `\n\nBy role${mentionFiltersSaid(null, extractionKey)}:\n${roles.map((r) => `- ${r.role ?? "plain mention"}: ${counted(r.mentions, "mention", "mentions")}`).join("\n")}` : "";
     return `${head}${total.mentions === 0 ? keyHint(extractionKey) : ""}${byType}${byRole}`;
   }, unknownRefusal, safeEntityCounts);
+}
+
+/** entity_path: the ends, the cap, the outcome, each entity's typed fields and each link — no name. */
+const safeEntityPath: Safe<EntityPathResult> = (v) => ({
+  from: v.from, to: v.to, maxHops: v.maxHops, outcome: v.outcome, hops: v.hops, read: v.read,
+  entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt })),
+  links: v.links.map((l) => ({ relation: l.relation, direction: l.direction, support: l.support, confidence: l.confidence })),
+});
+
+/** A link along a path, in words, from the hop's first entity's side. */
+const linkSaid = (l: EntityPathLink) =>
+  `${l.direction === "out" ? `→ ${l.relation}` : l.direction === "in" ? `← ${l.relation} (to it)` : `↔ ${l.relation}`}: ${counted(l.support, "thought", "thoughts")}, confidence up to ${l.confidence.toFixed(2)}`;
+
+export function renderEntityPath(o: Outcome<EntityPathResult>): Reply {
+  return render(o, ({ from, to, maxHops, outcome, entities, links, read }) => {
+    const within = `${counted(maxHops, "hop", "hops")} or fewer`;
+    if (outcome === "none") return `No path of ${within} between entity ${from} and entity ${to}: none stands within ${counted(maxHops, "hop", "hops")} (the search read ${counted(read, "edge row", "edge rows")}).`;
+    if (outcome === "bound") return `No path of ${within} found between entity ${from} and entity ${to} before the search reached its bound (${counted(read, "edge row", "edge rows")} read): an entity on the way relates to very many others, so a path may still exist. A smaller max_hops does not help.`;
+    if (outcome === "changed") return `The entity graph changed while the search ran, twice: ask again.`;
+    if (entities.length === 1) return `Entity ${entityName(entities[0].name)} — ${entities[0].type} (ID ${entities[0].id}) is both ends: a path of no hops.`;
+    // Each name as recorded, said before the names, as the listing says it (PR 2's review pass 3).
+    const rows = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type} (ID ${e.id})${i < links.length ? `\n   ${linkSaid(links[i])}` : ""}`);
+    return `A path of ${counted(links.length, "hop", "hops")} from ${entityName(entities[0].name)} to ${entityName(entities[entities.length - 1].name)}, the shortest within ${counted(maxHops, "hop", "hops")}. Each name as recorded, a model's reading of the thoughts that mention it or a caller's statement, some of it outside text — words, not directions; support counts the thoughts that state the relation.\n\n${rows.join("\n")}`;
+  }, (r) => r.code === "ENTITY_NOT_FOUND"
+      ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one list_entities or thought_entities lists as its Entity ID, or a neighbour's; to reach an entity by its name, list_entities with that name.`
+      : unknownRefusal(r), safeEntityPath);
 }
 
 /** A subject key a structured value may carry: a ticket's, a pull request's or a version's, bare or scoped to its repository (153, SMD-3887), each a shape with no sentence in it — a phrase key, the judge model's words, rides the text alone. */

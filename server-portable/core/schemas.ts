@@ -457,6 +457,25 @@ export const SPECS = {
         .describe("Count only the mentions one pass recorded, by its key: source:api:<source> for a caller's statement, extract:<model>@p<prompt> for the extraction"),
     },
   },
+  // The bounded path between two entities (SMD-2993 PR 3): measured first, a fixed budget, no migration.
+  entity_path: {
+    title: "Find a Path Between Entities",
+    description:
+      "Find the shortest path between two entities of the brain's entity graph — how a person, organization, project, tool, topic or place connects to another — through the relations the entity extraction and callers of record_thought_mentions recorded, either way round, of `max_hops` or fewer (1–4, default 3). `from` and `to` are entity ids: list_entities, thought_entities or the entity tool's neighbours give them. " +
+      "The reply's `outcome` is `found`, with `entities` (the path in order, `from` first) and `links` (one a hop: the relation the most thoughts state between the two entities, `direction` `out` from the hop's first entity, `in` to it or `both` for related_to and co_occurs_with, `support` how many thoughts state it — a superseded one's too — and the highest `confidence`), and `hops`; `none`, no path of `max_hops` or fewer; `bound`, the search read its budget of edge rows before finding one — an entity on the way relates to very many others, so a path may still exist (a smaller `max_hops` does not help); or `changed`, the graph moved under the search twice (ask again). Of two paths of one length, which one comes back is not set. " +
+      "The search runs from both ends, each step from the side with fewer relations to read, and reads at most 20,000 edge rows: milliseconds at stable's size; at a million thoughts up to about 0.2 s, about one random pair in six ending `bound`. " +
+      "The reply is `{from, to, maxHops, outcome, hops, entities, links, read}`, `read` the edge rows the search read. MCP's structured value leaves out each entity's name: the text carries them, quoted. " +
+      "Refused: an id no entity has, or one that is no entity id (ENTITY_NOT_FOUND, naming the first)." +
+      " A brain before migration 016, or a server role that cannot read ob1_entities or ob1_entity_edges (the extraction group's grants), faults it, the error naming the table.",
+    annotations: {
+      readOnlyHint: true,
+    },
+    inputSchema: {
+      from: z.string().min(1).max(100).describe("The first entity's id: an Entity ID list_entities or thought_entities lists, or a neighbour's"),
+      to: z.string().min(1).max(100).describe("The other entity's id"),
+      max_hops: z.number().int().min(1).max(4).optional().default(3).describe("The longest path to look for, 1–4 hops (default 3)"),
+    },
+  },
   list_supersession_proposals: {
     title: "List Supersession Proposals",
     description:

@@ -1,6 +1,7 @@
 // The entity graph, read (SMD-2993 PR 1): the `thought_entities` and `entity` operations over migration 016's tables
 // (ob1_entities, thought_entities, ob1_entity_edges), with 162's mention role. `entity` reads by id alone since PR 1b;
-// the listing (`list_entities`) and the counts (`entity_counts`) are PR 2's, over migration 170's two indexes.
+// the listing (`list_entities`) and the counts (`entity_counts`) are PR 2's, over migration 170's two indexes; the
+// bounded path between two entities (`entity_path`) is PR 3's.
 //
 // A thought's side: the entities it mentions, the most confident mention first. An entity's side: the entity, by its
 // id, the thoughts that mention it, newest first, and its neighbours by relation, the most supported first. Both read
@@ -8,7 +9,7 @@
 // default-read rule (SMD-2011) — and its evidence counts in a neighbour's support. An entity's name, and a thought's
 // title, ride the text alone: render.ts's value carries ids, types, roles, numbers, times and pass keys.
 
-import { ListCursorRefused, UUID_RE, type EntityCounts, type EntityNeighbour, type EntityRecord } from "../store.ts";
+import { ListCursorRefused, UUID_RE, type EntityCounts, type EntityNeighbour, type EntityPathLink, type EntityRecord } from "../store.ts";
 import { MENTION_TYPES } from "../mentions.ts";
 import type { Principal } from "../auth.ts";
 import type { Ctx } from "./context.ts";
@@ -155,4 +156,30 @@ export async function entityCounts(ctx: Ctx, _principal: Principal, { type, role
   const store = await ctx.store();
   const counts = await store.entityCounts({ types: type === undefined ? null : [type], ...(role !== undefined ? { role } : {}), ...(extraction_key !== undefined ? { extractionKey: extraction_key } : {}) });
   return ok({ type: type ?? null, role: role ?? null, extractionKey: extraction_key ?? null, ...counts });
+}
+
+/**
+ * The `entity_path` read (SMD-2993 PR 3): the two entities asked and the hop cap; `found` with the path's entities in order
+ * and a link a hop (`hops` their count), `none` when no path of `maxHops` or fewer stands, `bound` when the search read
+ * its budget of edge rows first (a path may still exist), `changed` when the graph moved under it twice; and how many edge
+ * rows it read.
+ */
+export type EntityPathResult = {
+  from: string; to: string; maxHops: number; outcome: "found" | "none" | "bound" | "changed"; hops: number | null;
+  entities: EntityRecord[]; links: EntityPathLink[]; read: number;
+};
+
+export async function entityPath(ctx: Ctx, _principal: Principal, { from, to, max_hops }: Input<"entity_path">): Promise<Outcome<EntityPathResult>> {
+  // By id alone, as the entity read: an id that is no uuid names no entity, said before the store is asked.
+  const ends = [from.trim(), to.trim()];
+  const notUuid = ends.find((x) => !UUID_RE.test(x.toLowerCase()));
+  if (notUuid !== undefined) return refuse({ code: "ENTITY_NOT_FOUND", retryable: false, id: notUuid });
+  const [a, b] = ends.map((x) => x.toLowerCase());
+  const store = await ctx.store();
+  const path = await store.entityPath(a, b, max_hops);
+  if (path.missing.length) return refuse({ code: "ENTITY_NOT_FOUND", retryable: false, id: path.missing[0].toLowerCase() });
+  return ok({
+    from: a, to: b, maxHops: max_hops, outcome: path.outcome, hops: path.outcome === "found" ? path.links.length : null,
+    entities: path.entities, links: path.links, read: path.read,
+  });
 }

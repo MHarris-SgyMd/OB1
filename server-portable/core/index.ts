@@ -94,6 +94,7 @@ export function createCore(deps: CoreDeps) {
     entity: bind(ctx, graph.entity),
     listEntities: bind(ctx, graph.listEntities),
     entityCounts: bind(ctx, graph.entityCounts),
+    entityPath: bind(ctx, graph.entityPath),
     setPriority: bind(ctx, priority.setPriority),
     clearPriority: bind(ctx, priority.clearPriority),
     priorityHistory: bind(ctx, priority.priorityHistory),

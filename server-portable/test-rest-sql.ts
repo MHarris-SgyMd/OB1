@@ -6372,6 +6372,154 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
   }
 }
 
+console.log("\n[38] The bounded path between two entities through both doors (SMD-2993 PR 3): GET /v1/entity-path and MCP entity_path, one reply — the shortest path's entities in order and each hop's relation, direction and support (a superseded thought's counted), names in the text alone; a path of three hops found at the default cap, none at two, one of four found only at four, read from either end; one entity both ends, no hops; an entity with no relation, none; the search's budget reached, bound; from a hub to an entity on one of its relations within a small budget, the cheaper side expanded; a hop withdrawn between the search and its links searched again, and withdrawn twice, changed; an id no entity has, or none, refused 404 naming it; the schema's bounds; a read key reads it, a capture key is refused");
+{
+  const { ENTITY_PATH } = await import("./store-sql.ts");
+  const q = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
+  const path = (o: Record<string, string | number>, key: string = KEYS.writer) => rest("GET", `/v1/entity-path?${q(o)}`, undefined, key);
+  type PEntity = { id: string; type: string; name?: string };
+  type PLink = { relation: string; direction: string; support: number; confidence: number };
+  type PPage = { from: string; to: string; maxHops: number; outcome: string; hops: number | null; entities: PEntity[]; links: PLink[]; read: number };
+  const page = (r: { body: unknown }) => r.body as PPage;
+  const own = async (content: string) => String((await rest("POST", "/v1/thoughts", { content })).body.id);
+  const KEY = "extract:test38@p1";
+  const record = (id: string, entities: unknown[], relations: unknown[]) =>
+    sql`SELECT record_thought_entities(${id}::uuid, ${KEY}, (${JSON.stringify(entities)}::text)::jsonb, (${JSON.stringify(relations)}::text)::jsonb, NULL, NULL, NULL)`;
+  const E = (name: string, type: string) => ({ name, type, confidence: 0.8 });
+  try {
+    const t = await Promise.all([1, 2, 3, 4, 5, 6, 7].map((n) => own(`[38] path: note ${n} on the harbour survey`)));
+    const alan = E("Alan Brook", "person"), bea = E("Bea Cole", "person"), harbour = E("Harbour Board", "organization");
+    const delta = E("Delta Survey", "project"), deltaB = E("Delta Bathymetry", "project"), echo = E("Echo Sounder", "tool"), fern = E("Fern Quay", "place");
+    // Alan and Bea are members of the Harbour Board (Alan in two thoughts); the board works on two projects, each using the
+    // sounder; the sounder co-occurs with the quay; Gale stands alone.
+    await record(t[0], [alan, bea, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "member_of", confidence: 0.9 }, { from: "Bea Cole", to: "Harbour Board", relation: "member_of", confidence: 0.7 }]);
+    await record(t[1], [harbour, delta, deltaB], [{ from: "Harbour Board", to: "Delta Survey", relation: "works_on", confidence: 0.8 }, { from: "Harbour Board", to: "Delta Bathymetry", relation: "works_on", confidence: 0.6 }]);
+    await record(t[2], [delta, deltaB, echo], [{ from: "Delta Survey", to: "Echo Sounder", relation: "uses", confidence: 0.8 }, { from: "Delta Bathymetry", to: "Echo Sounder", relation: "uses", confidence: 0.6 }]);
+    await record(t[3], [echo, fern], [{ from: "Echo Sounder", to: "Fern Quay", relation: "co_occurs_with", confidence: 0.5 }]);
+    await record(t[4], [alan, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "member_of", confidence: 0.6 }]);
+    await record(t[5], [E("Gale Solo", "person")], []);
+    // A second relation on the Alan-board hop, stated once: the hop's link stays the most supported, its support its own.
+    await record(t[6], [alan, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "works_on", confidence: 0.4 }]);
+    // t[4] superseded: its relation still counts in the support (labelled, never left out).
+    await sql`UPDATE thoughts SET supersedes = ${t[4]}::uuid WHERE id = ${t[6]}::uuid`;
+    const [ids] = await sql`
+      SELECT (SELECT id::text FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'alan brook') AS alan,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'bea cole') AS bea,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'organization' AND normalized_name = 'harbour board') AS harbour,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'project' AND normalized_name = 'delta survey') AS delta,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'project' AND normalized_name = 'delta bathymetry') AS "deltaB",
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'tool' AND normalized_name = 'echo sounder') AS echo,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'place' AND normalized_name = 'fern quay') AS fern,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'gale solo') AS gale`;
+    assert(Object.values(ids).every((v) => typeof v === "string"), `the case stands: seven notes, eight entities, the relations among them (${JSON.stringify(ids)})`);
+
+    // Through both doors, one reply: Alan to Bea, two hops through the board.
+    const [p1, p1Mcp] = await Promise.all([path({ from: ids.alan, to: ids.bea }), mcp("entity_path", { from: ids.alan, to: ids.bea })]);
+    const pp = page(p1);
+    const p1R = rendered((v) => say.renderEntityPath(ok(v)), p1.body);
+    assert(p1.status === 200 && pp.outcome === "found" && pp.hops === 2 && pp.maxHops === 3 && pp.from === ids.alan && pp.to === ids.bea
+        && same(pp.entities.map((e) => e.id), [ids.alan, ids.harbour, ids.bea]) && same(pp.entities.map((e) => e.name), ["Alan Brook", "Harbour Board", "Bea Cole"])
+        && same(pp.links.map((l) => [l.relation, l.direction, l.support, l.confidence]), [["member_of", "out", 2, 0.9], ["member_of", "in", 1, 0.7]]) && pp.read > 0
+        && !p1Mcp.isError && p1R.content[0].text === p1Mcp.text && same(p1R.structuredContent, p1Mcp.sc)
+        && (p1Mcp.sc.entities as PEntity[]).every((e) => !("name" in e))
+        && p1Mcp.text.startsWith(`A path of 2 hops from "Alan Brook" to "Bea Cole", the shortest within 3 hops. Each name as recorded,`)
+        && p1Mcp.text.includes(`1. "Alan Brook" — person (ID ${ids.alan})\n   → member_of: 2 thoughts, confidence up to 0.90\n2. "Harbour Board" — organization (ID ${ids.harbour})\n   ← member_of (to it): 1 thought, confidence up to 0.70\n3. "Bea Cole" — person (ID ${ids.bea})`),
+      `a path through both doors, one reply: the entities in order, each hop's relation, its direction from the hop's first entity and its support (a superseded thought's counted), the names in the text alone (${p1.status} ${JSON.stringify(pp.links)} | first difference: ${firstDiff(p1R.structuredContent, p1Mcp.sc)} | ${p1Mcp.text.slice(0, 160).replace(/\n/g, " | ")})`);
+
+    // A cap: three hops found at the default, none at two; four hops found only at four, from either end.
+    const [three, two, four3, four4, back4] = await Promise.all([path({ from: ids.alan, to: ids.echo }), path({ from: ids.alan, to: ids.echo, max_hops: 2 }),
+      path({ from: ids.alan, to: ids.fern }), path({ from: ids.alan, to: ids.fern, max_hops: 4 }), path({ from: ids.fern, to: ids.alan, max_hops: 4 })]);
+    const twoMcp = await mcp("entity_path", { from: ids.alan, to: ids.echo, max_hops: 2 });
+    const viaProject = (p: PPage) => [ids.delta, ids.deltaB].includes(p.entities[2]?.id);
+    assert(page(three).outcome === "found" && page(three).hops === 3 && page(three).entities[0].id === ids.alan && page(three).entities[1].id === ids.harbour && viaProject(page(three)) && page(three).entities[3].id === ids.echo
+        && page(two).outcome === "none" && page(two).hops === null && page(two).entities.length === 0 && twoMcp.text.startsWith(`No path of 2 hops or fewer between entity ${ids.alan} and entity ${ids.echo}: none stands within 2 hops`)
+        && page(four3).outcome === "none" && page(four4).outcome === "found" && page(four4).hops === 4 && same(page(four4).links.at(-1) && [page(four4).links.at(-1)!.relation, page(four4).links.at(-1)!.direction], ["co_occurs_with", "both"])
+        && page(back4).hops === 4 && same(page(back4).entities.map((e) => e.id), [...page(four4).entities.map((e) => e.id)].reverse())
+        && same(page(back4).links.map((l) => l.direction), [...page(four4).links.map((l) => l.direction)].reverse().map((d) => d === "out" ? "in" : d === "in" ? "out" : d)),
+      `three hops found at the default cap and none at two (said so); four found only at four, ending in a symmetric relation; read from the other end, the same path reversed, each direction turned (${JSON.stringify([page(three).hops, page(two).outcome, page(four3).outcome, page(four4).hops, page(back4).links.map((l) => l.direction)])})`);
+
+    // One entity both ends; an entity with no relation; ids no entity has, or none.
+    const [self, alone, noUuid, unknown, unknownMcp] = await Promise.all([path({ from: ids.alan, to: ids.alan }), path({ from: ids.gale, to: ids.alan, max_hops: 4 }),
+      path({ from: "not-an-entity", to: ids.alan }), path({ from: ids.alan, to: "00000000-0000-4000-8000-000000000038" }), mcp("entity_path", { from: ids.alan, to: "00000000-0000-4000-8000-000000000038" })]);
+    const selfMcp = await mcp("entity_path", { from: ids.alan, to: ids.alan });
+    assert(page(self).outcome === "found" && page(self).hops === 0 && same(page(self).entities.map((e) => e.id), [ids.alan]) && page(self).links.length === 0
+        && selfMcp.text === `Entity "Alan Brook" — person (ID ${ids.alan}) is both ends: a path of no hops.`
+        && page(alone).outcome === "none" && page(alone).read === 0
+        && noUuid.status === 404 && noUuid.body.code === "ENTITY_NOT_FOUND" && !("id" in noUuid.body)
+        && unknown.status === 404 && unknown.body.code === "ENTITY_NOT_FOUND" && unknown.body.id === "00000000-0000-4000-8000-000000000038"
+        && unknownMcp.isError && unknownMcp.text.startsWith(`Refused: no entity with id "00000000-0000-4000-8000-000000000038".`),
+      `one entity both ends, a path of no hops; an entity with no relation, none, nothing read; an id that is no uuid refused 404 with no id among the facts, an id no entity has refused 404 naming it (${JSON.stringify([page(self).hops, page(alone).outcome, noUuid.status, unknown.body.id])})`);
+
+    // The budget reached: bound, said so.
+    const saved = { ...ENTITY_PATH };
+    let bound: PPage | null = null, boundText = "";
+    try {
+      Object.assign(ENTITY_PATH, { budget: 1 });
+      bound = page(await path({ from: ids.alan, to: ids.echo }));
+      boundText = (await mcp("entity_path", { from: ids.alan, to: ids.echo })).text;
+    } finally {
+      Object.assign(ENTITY_PATH, saved);
+    }
+    assert(bound?.outcome === "bound" && bound.hops === null && bound.entities.length === 0
+        && boundText.startsWith(`No path of 3 hops or fewer found between entity ${ids.alan} and entity ${ids.echo} before the search reached its bound`) && boundText.includes("a path may still exist"),
+      `a search past its budget answers bound, a path perhaps still standing (${bound?.outcome} | ${boundText.slice(0, 120)})`);
+
+    // A hub, thirty relations, and one entity on a single one of them: from the hub, a budget of ten rows finds it, the
+    // search expanding the side with fewer edge rows (the entity's one) and reading no more than its budget; by frontier
+    // size alone the hub (one entity, thirty rows) went first and overran it (the measurement's first finding).
+    const spokes = Array.from({ length: 30 }, (_, i) => E(`Spoke ${i} of 38`, "topic"));
+    await record(t[5], [E("Gale Solo", "person"), E("Hub Station", "place"), ...spokes],
+      spokes.map((sp) => ({ from: "Hub Station", to: sp.name, relation: "located_in", confidence: 0.5 })));
+    const [{ hub, spoke }] = await sql`SELECT (SELECT id::text FROM ob1_entities WHERE normalized_name = 'hub station') AS hub, (SELECT id::text FROM ob1_entities WHERE normalized_name = 'spoke 7 of 38') AS spoke`;
+    const hubSaved = { ...ENTITY_PATH };
+    let fromHub: PPage | null = null, exact: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 10 });
+      fromHub = page(await path({ from: hub, to: spoke }));
+      // A budget exactly the cheaper side's rows (the spoke's one) is enough.
+      Object.assign(ENTITY_PATH, { budget: 1 });
+      exact = page(await path({ from: hub, to: spoke }));
+    } finally {
+      Object.assign(ENTITY_PATH, hubSaved);
+    }
+    assert(fromHub?.outcome === "found" && fromHub.hops === 1 && same(fromHub.entities.map((e) => e.id), [hub, spoke]) && fromHub.read <= 10 && exact?.outcome === "found" && exact.read === 1,
+      `from a hub of thirty relations to an entity on one, a budget of ten rows: found, the side with fewer edge rows expanded, no more read than the budget; a budget of exactly that side's one row, found too (${fromHub?.outcome} read ${fromHub?.read}; ${exact?.outcome} read ${exact?.read})`);
+
+    // A hop withdrawn between the search and its links: searched again, the other route found; withdrawn again, changed.
+    const middle = async (nodes: string[]) => sql`DELETE FROM ob1_entity_edges WHERE (from_entity_id = ${nodes[1]}::uuid AND to_entity_id = ${nodes[2]}::uuid) OR (from_entity_id = ${nodes[2]}::uuid AND to_entity_id = ${nodes[1]}::uuid)`;
+    const restore = () => record(t[1], [harbour, delta, deltaB], [{ from: "Harbour Board", to: "Delta Survey", relation: "works_on", confidence: 0.8 }, { from: "Harbour Board", to: "Delta Bathymetry", relation: "works_on", confidence: 0.6 }]);
+    let once: PPage | null = null, twice: PPage | null = null, twiceText = "", calls = 0;
+    try {
+      calls = 0;
+      ENTITY_PATH.beforeLinks = async (nodes) => { if (calls++ === 0) await middle(nodes); };
+      once = page(await path({ from: ids.alan, to: ids.echo }));
+      await restore();
+      calls = 0;
+      ENTITY_PATH.beforeLinks = async (nodes) => { calls++; await middle(nodes); };
+      twice = page(await path({ from: ids.alan, to: ids.echo }));
+      await restore();
+      ENTITY_PATH.beforeLinks = async (nodes) => { await middle(nodes); };
+      twiceText = (await mcp("entity_path", { from: ids.alan, to: ids.echo })).text;
+    } finally {
+      ENTITY_PATH.beforeLinks = null;
+      await restore();
+    }
+    assert(once?.outcome === "found" && once.hops === 3 && viaProject(once) && twice?.outcome === "changed" && calls === 2 && twiceText === "The entity graph changed while the search ran, twice: ask again.",
+      `a hop withdrawn between the search and its links: searched again, the other route of three hops found; withdrawn the second time too, changed, said so (${once?.outcome} ${twice?.outcome} ${calls})`);
+
+    // The schema's bounds; scope.
+    const shaped = await Promise.all([path({ from: ids.alan, to: ids.bea, max_hops: 0 }), path({ from: ids.alan, to: ids.bea, max_hops: 5 }), path({ from: ids.alan }), path({ from: "", to: ids.bea })]);
+    const [r, h] = await Promise.all([path({ from: ids.alan, to: ids.bea }, KEYS.reader), path({ from: ids.alan, to: ids.bea }, KEYS.hook)]);
+    assert(shaped.every((x) => x.status === 400) && r.status === 200 && h.status === 403 && h.body.code === "FORBIDDEN",
+      `a cap of 0 or 5, no other end, an empty id: 400; a read key reads it, a capture key is refused 403 (${JSON.stringify(shaped.map((x) => x.status))} ${r.status} ${h.status})`);
+  } finally {
+    ENTITY_PATH.beforeLinks = null;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[38] path:%'`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id)`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('alan brook', 'bea cole', 'harbour board', 'delta survey', 'delta bathymetry', 'echo sounder', 'fern quay', 'gale solo', 'hub station') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

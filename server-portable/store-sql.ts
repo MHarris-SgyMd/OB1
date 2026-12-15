@@ -36,7 +36,7 @@ import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { visibleIn } from "./one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
-import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
+import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, normaliseEntityListRow, SYMMETRIC_ENTITY_RELATIONS, type EntityListWindow, type EntityListPage, type EntityListPosition, type EntityCounts, type EntityPath, type EntityPathLink, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
   AgentResolution,
@@ -327,6 +327,13 @@ export const ENTITY_WALK: { minMentions: number; minShare: number; minWindow: nu
 export const ENTITY_LIST: { firstWindow: number; maxWindow: number; windows: number; lastPlan: string | null } = {
   firstWindow: 100, maxWindow: 20_000, windows: 5, lastPlan: null,
 };
+/**
+ * SMD-2993 PR 3's bounded path (store.entityPath): the search reads at most `budget` edge rows, then answers `bound`.
+ * Measured on PR 1's bench graph at a million thoughts (14.3 million edge rows, a hub on 36% of them), four hops:
+ * 20,000 rows answered random pairs at p95 0.2 s, 17% of them `bound`; 50,000 cost up to 1.9 s; 200,000, up to 97 s.
+ * `beforeLinks` is the suites': run between the search and the read of its links, given the path's entity ids.
+ */
+export const ENTITY_PATH: { budget: number; beforeLinks: ((nodes: string[]) => Promise<void>) | null } = { budget: 20_000, beforeLinks: null };
 export class MentionsGate {
   private held = false;
   private readonly waiters: (() => void)[] = [];
@@ -2857,6 +2864,106 @@ export class SqlStore implements ThoughtStore {
         .sort((a: { role: string | null }, b: { role: string | null }) => roleOrder(a.role) - roleOrder(b.role)),
       total: lines.reduce((t, l) => ({ entities: t.entities + l.entities, mentioned: t.mentioned + l.mentioned, mentions: t.mentions + l.mentions }), { entities: 0, mentioned: 0, mentions: 0 }),
     };
+  }
+
+  async entityPath(from: string, to: string, maxHops: number): Promise<EntityPath> {
+    const [a] = idList([from]), [b] = idList([to]);
+    const ends = idList([a ?? "", b ?? ""]);
+    const known = new Map<string, EntityRecord>((await this.sql`SELECT id, entity_type, name, first_seen_at, last_seen_at FROM ob1_entities WHERE id = ANY(${this.sql.array(ends, "TEXT")}::uuid[])`)
+      .map((r: Record<string, unknown>) => [String(r.id), normaliseEntityRecord(r)] as const));
+    const missing = [from, to].filter((x, i) => { const id = [a, b][i]; return id === undefined || !known.has(id); });
+    if (missing.length || a === undefined || b === undefined) return { outcome: "none", entities: [], links: [], read: 0, missing };
+    if (a === b) return { outcome: "found", entities: [known.get(a)!], links: [], read: 0, missing: [] };
+    // Twice at most: a hop gone by the time its links are read (a re-extraction meanwhile) searches again once.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const found = await this.pathSearch(a, b, maxHops);
+      if (found.nodes === null) return { outcome: found.outcome, entities: [], links: [], read: found.read, missing: [] };
+      if (ENTITY_PATH.beforeLinks) await ENTITY_PATH.beforeLinks(found.nodes);
+      const links = await this.pathLinks(found.nodes);
+      if (links.every((l) => l !== null)) {
+        const names = new Map<string, EntityRecord>((await this.sql`SELECT id, entity_type, name, first_seen_at, last_seen_at FROM ob1_entities WHERE id = ANY(${this.sql.array(found.nodes, "TEXT")}::uuid[])`)
+          .map((r: Record<string, unknown>) => [String(r.id), normaliseEntityRecord(r)] as const));
+        // An entity of the path gone meanwhile (a merge) is a hop that changed, as a withdrawn relation is.
+        if (found.nodes.every((n) => names.has(n))) {
+          return { outcome: "found", entities: found.nodes.map((n) => names.get(n)!), links: links as EntityPathLink[], read: found.read, missing: [] };
+        }
+      }
+    }
+    return { outcome: "changed", entities: [], links: [], read: 0, missing: [] };
+  }
+
+  /**
+   * The bounded path's search: breadth-first from both ends over 016's edges, either way round. Each step expands the
+   * side whose frontier has fewer edge rows, each side counted from the from- and to-indexes no further than the rows
+   * left — a hub is one entity and hundreds of thousands of rows, so the frontier's size alone expanded the hub first and
+   * spent the budget there (measured) — and stops as the two meet, at `maxHops`, or past the budget.
+   */
+  private async pathSearch(a: string, b: string, maxHops: number): Promise<{ nodes: string[] | null; outcome: "none" | "bound"; read: number }> {
+    const parents = [new Map<string, string | null>([[a, null]]), new Map<string, string | null>([[b, null]])];
+    const fronts = [[a], [b]], depth = [0, 0];
+    let read = 0;
+    const rows = async (front: string[], limit: number) => Number((await this.sql`
+      SELECT (SELECT count(*) FROM (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = ANY(${this.sql.array(front, "TEXT")}::uuid[]) LIMIT ${limit + 1}::int) x)
+           + (SELECT count(*) FROM (SELECT 1 FROM ob1_entity_edges g WHERE g.to_entity_id = ANY(${this.sql.array(front, "TEXT")}::uuid[]) LIMIT ${limit + 1}::int) y) AS n`)[0]?.n ?? 0);
+    const walk = (side: number, from: string) => {
+      const out: string[] = [];
+      for (let at: string | null = from; at !== null; at = parents[side].get(at) ?? null) out.push(at);
+      return out;
+    };
+    while (depth[0] + depth[1] < maxHops && fronts[0].length && fronts[1].length) {
+      const left = ENTITY_PATH.budget - read;
+      const costs = [await rows(fronts[0], left), await rows(fronts[1], left)];
+      if (Math.min(costs[0], costs[1]) > left) return { nodes: null, outcome: "bound", read };
+      const side = costs[0] <= costs[1] ? 0 : 1;
+      // Its distinct neighbours either way round: no more than the rows counted, which are within the budget.
+      const next = await this.sql`
+        SELECT DISTINCT x.via, x.other FROM (
+          SELECT g.from_entity_id::text AS via, g.to_entity_id::text AS other FROM ob1_entity_edges g WHERE g.from_entity_id = ANY(${this.sql.array(fronts[side], "TEXT")}::uuid[])
+          UNION ALL
+          SELECT g.to_entity_id::text, g.from_entity_id::text FROM ob1_entity_edges g WHERE g.to_entity_id = ANY(${this.sql.array(fronts[side], "TEXT")}::uuid[])) x
+         ORDER BY x.other, x.via`;
+      read += costs[side];
+      depth[side]++;
+      const frontier: string[] = [];
+      for (const r of next as { via: string; other: string }[]) {
+        if (parents[side].has(r.other)) continue;
+        parents[side].set(r.other, r.via);
+        if (parents[1 - side].has(r.other)) {
+          // Met: the path runs from a through the meeting entity to b.
+          const towardA = walk(0, r.other), towardB = walk(1, r.other);
+          return { nodes: [...towardA.reverse(), ...towardB.slice(1)], outcome: "none", read };
+        }
+        frontier.push(r.other);
+      }
+      fronts[side] = frontier;
+    }
+    return { nodes: null, outcome: "none", read };
+  }
+
+  /**
+   * Each hop's link along a path: of the edge rows between its two entities, either way round, the relation and
+   * direction the most thoughts state (ties by relation, then direction), with how many and the highest confidence.
+   * Null for a hop no row holds any longer.
+   */
+  private async pathLinks(nodes: string[]): Promise<(EntityPathLink | null)[]> {
+    const sym = this.sql.array([...SYMMETRIC_ENTITY_RELATIONS], "TEXT");
+    const rows = await this.sql`
+      WITH p AS (SELECT o.i, o.x, o.y FROM unnest(${this.sql.array(nodes.slice(0, -1), "TEXT")}::uuid[], ${this.sql.array(nodes.slice(1), "TEXT")}::uuid[]) WITH ORDINALITY AS o(x, y, i)),
+      l AS (
+        SELECT p.i, g.relation, CASE WHEN g.relation = ANY(${sym}::text[]) THEN 'both' WHEN g.from_entity_id = p.x THEN 'out' ELSE 'in' END AS direction, g.confidence
+          FROM p JOIN ob1_entity_edges g ON g.from_entity_id = p.x AND g.to_entity_id = p.y
+        UNION ALL
+        SELECT p.i, g.relation, CASE WHEN g.relation = ANY(${sym}::text[]) THEN 'both' ELSE 'in' END, g.confidence
+          FROM p JOIN ob1_entity_edges g ON g.from_entity_id = p.y AND g.to_entity_id = p.x)
+      SELECT DISTINCT ON (i) i, relation, direction, count(*) OVER (PARTITION BY i, relation, direction)::int AS support,
+             max(confidence) OVER (PARTITION BY i, relation, direction) AS confidence
+        FROM l
+       ORDER BY i, support DESC, relation, direction`;
+    const by = new Map<number, Record<string, unknown>>(rows.map((r: Record<string, unknown>) => [Number(r.i), r] as const));
+    return nodes.slice(1).map((_, k) => {
+      const r = by.get(k + 1);
+      return r ? { relation: String(r.relation), direction: r.direction as EntityPathLink["direction"], support: Number(r.support), confidence: Number(r.confidence) } : null;
+    });
   }
 
   /**

@@ -1253,6 +1253,19 @@ export type EntityCounts = {
   roles: { role: string | null; mentions: number }[];
   total: EntityCountLine;
 };
+/**
+ * One hop of an entity path (SMD-2993 PR 3): the relation between two consecutive entities that the most thoughts state
+ * (ties by relation, then direction), which way it runs along the path — `out` from the hop's first entity, `in` to it,
+ * `both` for a symmetric one — how many thoughts state it (one edge row each), and the highest confidence among them.
+ */
+export type EntityPathLink = { relation: string; direction: "out" | "in" | "both"; support: number; confidence: number };
+/**
+ * A bounded path between two entities (SMD-2993 PR 3): `found` with the entities in order and a link a hop; `none` when
+ * no path of `maxHops` or fewer stands; `bound` when the search read its budget of edge rows first (a path may still
+ * exist); `changed` when a hop it found was gone by the time its links were read, twice; `missing`, the ids no entity
+ * has (no search run). `read` counts the edge rows the search read.
+ */
+export type EntityPath = { outcome: "found" | "none" | "bound" | "changed"; entities: EntityRecord[]; links: EntityPathLink[]; read: number; missing: string[] };
 
 const numberOr = (v: unknown, fallback: number): number => {
   const n = Number(v);
@@ -4100,6 +4113,13 @@ export interface ThoughtStore {
   entityCounts(filter: { types: readonly string[] | null; role?: string; extractionKey?: string }): Promise<EntityCounts>;
 
   /**
+   * The shortest path between two entities over 016's edges, either way round, of `maxHops` or fewer (SMD-2993 PR 3):
+   * a breadth-first search from both ends, each step the side whose frontier has fewer edge rows, stopping at the
+   * store's budget of edge rows read. Each entity is one of the path's ids or `missing`.
+   */
+  entityPath(from: string, to: string, maxHops: number): Promise<EntityPath>;
+
+  /**
    * Migration 029's review queue (SMD-1294): the pairs db/consolidate.ts
    * judged to conflict, in one status (null for every status), most confident
    * first, each with both thoughts. Read-only — accepting or rejecting is the
@@ -4272,7 +4292,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
   resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
-  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
+  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 

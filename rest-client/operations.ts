@@ -17,6 +17,7 @@ export const OPERATIONS = {
   end_listen_streams: { method: "POST", path: "/v1/listen-streams/orders" },
   entity: { method: "GET", path: "/v1/entities/{id}" },
   entity_counts: { method: "GET", path: "/v1/entity-counts" },
+  entity_path: { method: "GET", path: "/v1/entity-path" },
   fetch: { method: "GET", path: "/v1/thoughts/{id}" },
   forget_thought: { method: "POST", path: "/v1/thoughts/{id}/forget" },
   health: { method: "GET", path: "/health" },

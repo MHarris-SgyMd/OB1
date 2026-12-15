@@ -1492,7 +1492,7 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
 
 ## The entity graph, read (SMD-2993)
 
-Four **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
+Five **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
 `thought_entities`, `ob1_entity_edges`, with 162's mention role): what the entity
 extraction recorded, and what callers of `record_thought_mentions` stated. Nothing they
 return is a table's shape, so a graph store can answer them later (SMD-2758). All need
@@ -1596,6 +1596,22 @@ the same, slower.
   pass's row (another `source:` key) stood first (`heldElsewhere`, given only to the
   writer: no read shows the shortfall), and a person stated in two roles of one thought
   counts once. `entities` counts every row of the type whatever the filters.
+- **`entity_path(from, to, max_hops?)`** (REST `GET /v1/entity-path`, SMD-2993 PR 3) finds
+  the shortest path between two entities through 016's relations, either way round, of
+  `max_hops` or fewer (1–4, default 3). It searches breadth-first from both ends, each
+  step from the side whose frontier has fewer edge rows (counted from the from- and
+  to-indexes no further than the rows left: a hub is one entity and hundreds of thousands
+  of rows, so the frontier's size alone spent the budget on it), and reads at most 20,000
+  edge rows (`ENTITY_PATH` in `store-sql.ts`). `outcome` is `found` (the entities in
+  order, and a link a hop: the relation the most thoughts state between the two, its
+  direction from the hop's first entity, its support and highest confidence), `none` (no
+  path within the cap), `bound` (the budget read first: a path may still exist) or
+  `changed` (a hop withdrawn between the search and the read of its links, twice; once,
+  it searches again). By id alone: an id no entity has is `ENTITY_NOT_FOUND` (404). Cost
+  (`changes/smd-2993-pr-3.md`): milliseconds at stable's size; at a million thoughts
+  (14.3 million edge rows) up to about 0.2 s, a random pair `bound` one time in fifteen at
+  three hops and one in six at four. A* was weighed and declined: entities have no
+  coordinates, and a landmark table's bounds are weak in a graph around a hub.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
   confidences, counts, times and pass keys; an entity's name and a thought's title are
   the text's alone, quoted, as other reads keep outside text out of the value. REST

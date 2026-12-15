@@ -130,6 +130,10 @@
       "scope": "read"
     },
     {
+      "name": "entity_path",
+      "scope": "read"
+    },
+    {
       "name": "capture_thought",
       "scope": "capture"
     },
