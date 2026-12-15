@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
-import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS } from "./dry-run.ts";
@@ -458,9 +458,13 @@ export async function selfCheck(): Promise<number> {
     install: "/Users/x/install", bun: "/Users/x/bun", devGit: "/usr/bin/git", runnerGit: (() => ({ code: 0, stdout: "", stderr: "" })) as GitRun,
     pinned: { path: "/Users/x/claude", sha256: "a".repeat(64), version: "2.1.319" }, gitConfig: "/Users/x/bot.gitconfig", keyFile: "/Users/x/anthropic.key", home: "/Users/x",
     user: "x", uid: 501, bareRepo: "/Users/x/repo.git", base: "a".repeat(40), workerTmp: "/private/tmp/obr-aabbccdd", reviewTmp: "/private/tmp/obr-eeff0011",
-    installCache: "/Users/x/state/bun-cache", installHome: "/Users/x/state/bun-home", suitesCache: "/Users/x/state/bun-cache-linux", hostPaths: [],
+    installCache: "/Users/x/state/bun-cache", installHome: "/Users/x/state/bun-home", suitesCache: "/Users/x/state/bun-cache-linux", hostPaths: [], hostNames: [],
   };
-  await ok(() => { const hp: HostPath[] = [["/Users/x", "~"]]; const d = runDepsFor({ ...ctx, user: "x-user", hostPaths: hp }, () => []); return d.hostUser === "x-user" && d.hostPaths === hp; }, "the run's deps carry the host's paths and the user name from the context, for the gate and the PR body (SMD-5199, SMD-5247)");
+  await ok(() => { const hp: HostPath[] = [["/Users/x", "~"]]; const hn = ["x-mbp.local", "x-mbp"]; const d = runDepsFor({ ...ctx, user: "x-user", hostPaths: hp, hostNames: hn }, () => []); return d.hostUser === "x-user" && d.hostPaths === hp && d.hostNames === hn; }, "the run's deps carry the host's paths, its names and the user name from the context, for the gate and the PR body (SMD-5199, SMD-5247, SMD-5270)");
+  // SMD-5270: the names read once a run, from os.hostname() and scutil's computer and local host names.
+  await ok(() => { const asked: string[] = []; const names = hostNamesOf({ hostname: () => "Example-MacBook-Pro.local", scutil: (k) => { asked.push(k); return k === "ComputerName" ? "Example\u2019s MacBook Pro\n" : "Example-MacBook-Pro\n"; } }); return asked.join() === "ComputerName,LocalHostName" && JSON.stringify(names) === JSON.stringify(["Example-MacBook-Pro.local", "Example\u2019s MacBook Pro", "Example-MacBook-Pro"]); }, "hostNamesOf: the host name, scutil's computer name and local host name, as hostNameSpellings gives them");
+  await ok(() => JSON.stringify(hostNamesOf({ hostname: () => "Example-Mini.lan", scutil: () => null })) === JSON.stringify(["Example-Mini.lan", "Example-Mini"]), "hostNamesOf: where scutil doesn't answer (not macOS), the host name and its first label");
+  await ok(() => { const names = hostNamesOf(); return Array.isArray(names) && names.every((n) => typeof n === "string" && n.length >= 3); }, "hostNamesOf on this machine answers a list of names, each of three characters or more (none printed)");
   await ok(async () => {
     const d = runDepsFor(ctx, () => []);
     const asked: string[] = [];
@@ -492,6 +496,8 @@ export async function selfCheck(): Promise<number> {
   const withApp = { githubAppId: "5981420", githubAppInstallationId: "187225336", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "362792923" } as unknown as Config;
   await ok(() => { const b = runBot(withApp); return b.app && b.name === "ob1-agent-runner[bot]" && b.email === "362792923+ob1-agent-runner[bot]@users.noreply.github.com"; }, "with the App configured, the sessions commit as its bot user, at the noreply address GitHub attributes to it");
   await ok(() => { const b = runBot(noApp); const old = runBot({ ...withApp, githubAppBotUserId: null }); return !b.app && b.name === PLACEHOLDER_BOT.name && b.email === PLACEHOLDER_BOT.email && !old.app && old.email === PLACEHOLDER_BOT.email; }, "with none, or with the App but not its bot user's id, as the placeholder");
+  // The claim a run makes carries its branch as the claim's place (SMD-5193 PR 2 mutation pass: nothing held it).
+  await ok(() => { const f = claimFactsFor("me", "agent/smd-9-words"); return f.claimBranch === "agent/smd-9-words" && f.claimLabel === "agent-runner@me agent/smd-9-words" && f.leaseSeconds === 86400; }, "a run claims on a day's lease, labelled with the runner, its user and the branch, and the branch as the claim's place");
 
   console.log("the run's own files, never written through a link (SMD-4773)");
   const filesRoot = mkdtempSync(join(tmpdir(), "live-run-files-"));
