@@ -36,7 +36,7 @@
  */
 
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -65,7 +65,7 @@ import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
 import { LINUX_CACHE_DIR, PODMAN_PATHS, SUITES, findPodman, podmanProblem, podmanRunner, runSuites } from "./suites.ts";
 import { PROBES, STAMP_FILE, developerGit, hostStamp, stampProblem } from "./probes.ts";
 import type { Commitlint, GitRun, ScanSecrets } from "./gate.ts";
-import { hostPathList, realOrNull, type HostPath } from "./text.ts";
+import { hostNameSpellings, hostPathList, realOrNull, type HostPath } from "./text.ts";
 
 /** The commit identity a run's sessions use while the config names no GitHub App, or not its bot user's id: a placeholder, under which nothing could be published as the App's. */
 export const PLACEHOLDER_BOT = { name: "Agent Runner", email: "agent-runner@runner.invalid" } as const;
@@ -750,6 +750,8 @@ export type ExecCtx = {
   suitesCache: string;
   /** This host's own paths (hostPathsFor, SMD-5199), for the gate and the PR body. */
   hostPaths: HostPath[];
+  /** This host's names (hostNamesOf, SMD-5270), for the gate and the PR body. */
+  hostNames: string[];
 };
 
 /** Temp directories every user's programs share: no path of this host's alone, and a line naming one is no leak. */
@@ -768,6 +770,25 @@ export function hostPathsFor(a: { home: string; state: string; runnerDir: string
     [a.home, "~"], [a.state, "<state>"], [a.runnerDir, "<config>"], [a.install, "<install>"], [a.mainCheckout, "<main-checkout>"],
     [a.bareRepo, "<repository>"], ...a.tmps.map((t): HostPath => [t, "<tmp>"]), ...userTmp,
   ], real);
+}
+
+/** What `scutil --get <key>` answers, or null where it doesn't: not macOS, no such name set, or no answer within 5 s. */
+function scutilName(key: string): string | null {
+  try {
+    const r = Bun.spawnSync(["/usr/sbin/scutil", "--get", key], { env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" }, stdout: "pipe", stderr: "ignore", timeout: 5000, killSignal: "SIGKILL" });
+    return r.exitCode === 0 ? r.stdout.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * This host's names as tools print them (SMD-5270), which macOS builds from its owner's full name: `os.hostname()`
+ * (what `uname -a` and `hostname` print), the computer name and the local host name (scutil's), in text.ts
+ * hostNameSpellings's spellings. Read once a run, into its ExecCtx. Exported for the self-check, which gives its own reads.
+ */
+export function hostNamesOf(read: { hostname: () => string; scutil: (key: string) => string | null } = { hostname, scutil: scutilName }): string[] {
+  return hostNameSpellings([read.hostname(), read.scutil("ComputerName"), read.scutil("LocalHostName")]);
 }
 
 /** The run's config directory holds the base commit's CLAUDE.md, loaded as the session's user memory (profile.ts decision 3). Written once per run, from the bare repo; an empty file if the base has none. */
@@ -821,7 +842,7 @@ function makeRunSession(ctx: ExecCtx, role: "worker" | "review"): RunSession {
   };
 }
 
-/** Assemble the real RunDeps for a run: the runner's own git for the bare repo, the two session seams, the worker's temp directory, the house commitlint, the session hook's secret scanner, this host's paths and user name, and the clock. Exported for the self-check, which reads what it hands on; it starts nothing. */
+/** Assemble the real RunDeps for a run: the runner's own git for the bare repo, the two session seams, the worker's temp directory, the house commitlint, the session hook's secret scanner, this host's paths, names and user name, and the clock. Exported for the self-check, which reads what it hands on; it starts nothing. */
 export function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
   return {
     git: ctx.runnerGit,
@@ -834,6 +855,7 @@ export function runDepsFor(ctx: ExecCtx, scanSecrets: ScanSecrets): RunDeps {
     scanSecrets,
     hostPaths: ctx.hostPaths,
     hostUser: ctx.user,
+    hostNames: ctx.hostNames,
     now: () => new Date(),
   };
 }
@@ -852,7 +874,7 @@ function suitesRunner(ctx: ExecCtx): RunDeps["suites"] {
   return async (req) => {
     const podman = findPodman();
     if (podman === null) return { kind: "not-run", why: `there is no podman at ${PODMAN_PATHS.join(", ")}` };
-    const problem = podmanProblem(podman, ctx.home, undefined, req.hostUser);
+    const problem = podmanProblem(podman, ctx.home, undefined, req.hostUser, req.hostNames);
     if (problem) return { kind: "not-run", why: problem };
     return runSuites({ ...req, git: ctx.runnerGit, container: podmanRunner(podman, ctx.home), cacheDir: ctx.suitesCache, now: () => new Date(), name: `obr-suites-${randomHex(4)}`, home: ctx.home });
   };
@@ -1284,6 +1306,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     user: userInfo().username, uid: process.getuid?.() ?? 0,
     bareRepo, base, workerTmp, reviewTmp, installCache: join(state, CACHE_DIR), installHome: join(state, HOME_DIR), suitesCache: join(state, LINUX_CACHE_DIR),
     hostPaths: hostPathsFor({ home: homedir(), state, runnerDir: io.runnerDir, install, mainCheckout: cfg.mainCheckout, bareRepo, tmps: [workerTmp, reviewTmp], tmpdir: tmpdir() }),
+    hostNames: hostNamesOf(),
   };
   // A run asked to publish reads `main` as GitHub has it once its gate passes, through the App (SMD-5306): its commits
   // are put on it when its workflow files differ from the gated commit's, which GitHub would otherwise refuse to push.
