@@ -131,8 +131,8 @@ if (import.meta.main) {
     // …and how long its pass has had no answer (SMD-4493), which keyed /health cannot show while the REST core is away.
     // From the end of the stop's drain it reads 0, as the count does: no pass is made after it.
     if (set && listenPass && !observeListenPass(() => (stop.drainEnded ? 0 : listenPass.unansweredS()))) console.warn("telemetry: how long the listen pass has had no answer (ob1.mcp.listen_pass.unanswered) could not be made, and is not sent (SMD-4493)");
-    // …and how long its second question, to the authorization server, has had none (SMD-5037): on a server whose
-    // pass has that question, and 0 from the end of the stop's drain as the two above are.
+    // …and how long its second question, to the authorization server, has had no answer (SMD-5037): on a server
+    // whose pass has that question, and 0 from the end of the stop's drain as the two above are.
     if (set && listenPass?.asksGrants && !observeListenGrants(() => (stop.drainEnded ? 0 : listenPass.grantsUnansweredS()))) console.warn("telemetry: how long the listen pass's second question has had no answer (ob1.mcp.listen_pass.grants_unanswered) could not be made, and is not sent (SMD-5037)");
     // …and, beside it, how many held streams name a grant (SMD-5037): the ones kept while that question has no
     // answer. On the same servers, and 0 from the end of the stop's drain as the count of all the streams is.

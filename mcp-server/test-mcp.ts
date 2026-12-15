@@ -1052,7 +1052,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
   const silent = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Promise<Response>(() => {}) });
   try {
     // The entry as it is: it says it holds no stream, and its stop says nothing of one. Started as on a stack with
-    // the authorization server, which trades tokens and holds no stream, as every server that trades tokens does today (SMD-5037).
+    // the authorization server: an entry that trades tokens and holds no stream, as every server that trades tokens
+    // does today (SMD-5037).
     answer = () => ok({});
     const plain = await start(false, collector.port!, true, trades);
     const plainSays = await capabilityOf(plain);
@@ -1358,6 +1359,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     assert(passGaps.length >= 6 && passMedianGap > EXPORT_MS / 2 && passMedianGap < EXPORT_MS * 1.8,
       `…and the entry exports at the interval it is given, ${EXPORT_MS} ms: the median gap between its exports over half an interval and under 1.8 (${Math.round(passMedianGap)} ms, of ${passGaps.length} gap(s))`);
 
+    /** Why an entry read nothing, where it never started: the preload's own word, if it refused a line it does not know. */
+    const whyDown = (up: boolean, err: string) => (up ? "" : `; the entry did not start: ${(err.split("\n").find((l) => l.includes("test-listen-on.ts: ")) ?? err.split("\n").find((l) => l.trim() !== "") ?? "nothing on its stderr").trim().slice(0, 300)}`);
     // The entry as a server that trades OAuth tokens (SMD-5037): started with the three settings that make it one, so
     // that its pass is given the second question. Only a key caller's stream is held, which names no grant: the pass
     // asks the authorization server nothing, so none stands in here, and its own reading would be 0 throughout. The
@@ -1366,12 +1369,11 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // is the entry's own line: that such a server sends the second question's series at all, beside the first's and
     // reading its own, that it sends 0 from the end of the stop's drain, and that it says `grants` on keyed /health.
     // The count of held streams that name a grant is held the same way, by a count of the suite's, 3, where the
-    // entry's own would be 0: sent at each export, and 0 from the end of the stop's drain.
-    // What it cannot show, holding no stream that names a grant: the pass asking the authorization server from the
-    // entry, or the exchanger's time used. (Review pass 1: with the line that makes the gauge deleted, and with the
-    // line that gives the pass its asker deleted, every row passed. Review pass 2: so it did with the guard for the drain taken out.)
-    /** Why an entry read nothing, where it never started: the preload's own word, if it refused a line it does not know. */
-    const whyDown = (up: boolean, err: string) => (up ? "" : `; the entry did not start: ${(err.split("\n").find((l) => l.includes("test-listen-on.ts: ")) ?? err.split("\n").find((l) => l.trim() !== "") ?? "nothing on its stderr").trim().slice(0, 300)}`);
+    // entry's own would be 0.
+    // What the row cannot show, holding no stream that names a grant: the pass asking the authorization server from
+    // the entry, or the exchanger's time used. (Review pass 1: with the line that makes the gauge deleted, and with
+    // the line that gives the pass its asker deleted, every row passed. Review pass 2: so it did with the guard for
+    // the drain taken out.)
     const trader = await start(true, collector.port!, true, { OB1_TEST_LISTEN_PASS_MS: "150", OB1_TEST_LISTEN_PASS_DEADLINE_MS: "300", OB1_TEST_GRANTS_UNANSWERED_S: "7", OB1_TEST_GRANTED_STREAMS: "3", ...trades, ...exportsOften });
     const traderStream = toEnd(await trader.send("subscriptions/listen", listenParams, "read-raw"), 15_000);
     // Three exports of the second question's reading from here, with the stream held, some passes made meanwhile.
@@ -1395,14 +1397,14 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // its streams after its flush and exits after that: an export at the reader's own interval can fall between the
     // two, and reads 0 as the flush did. So the 0 of the stop's flush may be sent twice, and the rows take a run of
     // them (review pass 4: 2 of 45 stops made at a random moment sent two, and one suite run of 206 under load).
-    // The run of 0 alone would let a series fall to 0 before the stop, as a gauge would that read 0 while the REST
-    // core is away: so what reached the collector before the stop was asked for is held too, every reading the
-    // suite's (review pass 5: such a gauge, and such a count, passed every row).
     const untilZero = (read: number[]) => {
       const at = read.indexOf(0);
       return { before: at < 0 ? read : read.slice(0, at), ended: at >= 0 && read.slice(at).every((value) => value === 0) };
     };
     const [grantedTo, grantsTo] = [untilZero(grantedRead), untilZero(grantsRead)];
+    // The run of 0 alone would let a series fall to 0 before the stop, as a gauge would that read 0 while the REST
+    // core is away: so what reached the collector before the stop was asked for is held too, every reading the
+    // suite's (review pass 5: such a gauge, and such a count, passed every row).
     const [grantedBefore, grantsBefore] = [pointsOf("ob1.mcp.listen_streams.granted", meteredAtTrader, -Infinity, traderStopAt), pointsOf("ob1.mcp.listen_pass.grants_unanswered", meteredAtTrader, -Infinity, traderStopAt)];
     assert(trader.up && traderHealth.listen?.open === 1 && grantedBefore.length >= 4 && grantedBefore.every((streams) => streams === 3) && grantsBefore.length >= 4 && grantsBefore.every((seconds) => seconds === 7) && grantedTo.before.length >= 3 && grantedTo.before.every((streams) => streams === 3) && grantedTo.ended && grantsTo.before.length >= 3 && grantsTo.before.every((seconds) => seconds === 7) && grantsTo.ended && firstRead.length >= 3 && firstRead.some((seconds) => seconds > 0) && firstRead.every((seconds) => seconds !== 7)
       && same(traderHealth.listen.pass?.grants, { answered: null, unanswered_since: null }) && typeof traderHealth.listen.pass?.answered === "string" && !/could not be made/.test(traderStopped.err) && traderStopped.code === 0,
@@ -4345,10 +4347,10 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
           `a list the authorization server cannot read is no answer, said there and here; with no grant left to ask of the pass asks on, a question of none, until it is answered, says so with the time since the first such pass began, and then asks nothing (${JSON.stringify([listUnread.grants, askedOn.grants, answeredAgain.grants, quiet.grants])}; ${JSON.stringify(unreadSaid)}; ${JSON.stringify(sawNone)}; ${afterS} s)`);
         // The same time with no answer, as keyed /health has it and as the gauge and the count would read it: the
         // route's own answer, and the two functions the entry's instruments call, with no instrument made here
-        // (SMD-5037). `unanswered_since` is the
-        // first such pass's start, whatever that pass took; the gauge counts from it, the pass's 40 s and the row's
-        // 125 s and what the row took; with no stream that names a grant it reads on, the count of such streams then
-        // 0, until the question of none is answered (the maintainer's choice of 2026-12-15).
+        // (SMD-5037). `unanswered_since` is the first such pass's start, whatever that pass took; the gauge counts
+        // from it, the pass's 40 s and the row's 125 s and what the row took; with no stream that names a grant it
+        // reads on, the count of such streams then 0, until the question of none is answered (the maintainer's
+        // choice of 2026-12-15).
         const sinceMs = Date.parse(seenUnread.view?.unanswered_since ?? "");
         const answeredMs = Date.parse(seenAnswered.view?.answered ?? "");
         // A pass with no second question says nothing of one: made over the same streams, in place of the pass

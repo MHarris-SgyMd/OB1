@@ -21,13 +21,13 @@ const TEN_SECONDS = "export const LISTEN_PASS_DEADLINE_MS = 10_000;";
 const deadlineMs = process.env.OB1_TEST_LISTEN_PASS_DEADLINE_MS;
 // …and what the pass's second question reads as unanswered (listen-pass.ts, SMD-5037): the seconds a row gives, at
 // every reading, where a key caller's stream would have it read 0. So a row can see the entry's own guard, which
-// has that reading sent as 0 from the end of the stop's drain, and another that the entry sends it as read with
-// no stream held: it is above 0 only once a stream that names a grant has been held, for which the suite has no
-// authorization server to stand in.
+// has that reading sent as 0 from the end of the stop's drain, and another can see that the entry sends it as read
+// with no stream held. As it comes it is above 0 only once a stream that names a grant has been held, for which the
+// suite has no authorization server to stand in.
 const GRANTS_READ = "    grantsUnansweredS: () => (grantsUnansweredSince === null ? 0 : Math.max(0, (now() - grantsUnansweredSince) / 1000)),";
 const grantsS = process.env.OB1_TEST_GRANTS_UNANSWERED_S;
-// …and how many held streams name a grant (listen-streams.ts, SMD-5037), for the same reason and the same row: the
-// count a row gives, where a key caller's stream would have it 0.
+// …and how many held streams name a grant (listen-streams.ts, SMD-5037), for the same reason and the first of those
+// rows: the count a row gives, where a key caller's stream would have it 0.
 const GRANTED_READ = "    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,";
 const grantedN = process.env.OB1_TEST_GRANTED_STREAMS;
 // …and the metric reader's shortest interval (otel-setup.ts), a second as it comes, so that a row waiting on the

@@ -151,7 +151,7 @@ export interface ListenPass {
   /**
    * The second question's seconds with no answer (SMD-5037): since the pass that first had a request of it with no
    * answer, until every request of one pass is answered; 0 then, and on a pass with no second question. What the
-   * entry's metric of this question reads. Unlike the reading above, it reads on whether or not a held stream
+   * entry's metric of this question reads. Unlike `unansweredS`, it reads on whether or not a held stream
    * names a grant (the maintainer's choice of 2026-12-15, among three). Such a time can only begin while one does;
    * once the last has gone the pass asks on, a question of none, and this reads until that is answered. How many
    * held streams name a grant is a reading of its own, the streams' `granted`, so that a rule can ask for both.
@@ -265,8 +265,8 @@ export function createListenPass(deps: {
   const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
 
   // The second question (decision 5). The grants told as listed, each with the time until which it is remembered,
-  // the grant told last coming last; since when the question has had no answer; and whether the line for streams
-  // held under a token that names no grant has been written, for as long as any is held.
+  // the grant told last coming last; since when the question has had no answer, and when it was last answered; and
+  // whether the line for streams held under a token that names no grant has been written, for as long as any is held.
   const askGrants = deps.grants;
   const [grantsARequest, grantsRemembered] = [deps.grantsARequest ?? ENDED_GRANTS_MAX, deps.grantsRemembered ?? LISTED_GRANTS_REMEMBERED];
   const listedUntil = new Map<string, number>();
@@ -452,6 +452,7 @@ export function createListenPass(deps: {
       warn(`listen pass: the authorization server lists grant ${grant} as ended: ${endedFor} listen stream${endedFor === 1 ? "" : "s"} ended for it`, { state: "grant_listed", grant, streams: endedFor });
     }
     // The second question's time with no answer: one line as it begins, with the first cause, and one as it ends.
+    // And when it was last answered, kept at any pass that had a request of it answered, whole or in part.
     if (grants !== null && grants.requests > 0) {
       if (grants.answered > 0) grantsAnsweredAt = now();
       if (grants.answered === grants.requests) {
