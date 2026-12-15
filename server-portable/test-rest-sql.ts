@@ -6398,8 +6398,10 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     await record(t[3], [echo, fern], [{ from: "Echo Sounder", to: "Fern Quay", relation: "co_occurs_with", confidence: 0.5 }]);
     await record(t[4], [alan, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "member_of", confidence: 0.6 }]);
     await record(t[5], [E("Gale Solo", "person")], []);
-    // A second relation on the Alan-board hop, stated once: the hop's link stays the most supported, its support its own.
-    await record(t[6], [alan, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "works_on", confidence: 0.4 }]);
+    // A second relation on the Alan-board hop, stated once and sorting before member_of by name (review pass 1: works_on
+    // sorted after it, so the order by name alone picked the same): the hop's link stays the most supported, its support
+    // its own.
+    await record(t[6], [alan, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "located_in", confidence: 0.4 }]);
     // t[4] superseded: its relation still counts in the support (labelled, never left out).
     await sql`UPDATE thoughts SET supersedes = ${t[4]}::uuid WHERE id = ${t[6]}::uuid`;
     const [ids] = await sql`
@@ -6421,7 +6423,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
         && same(pp.entities.map((e) => e.id), [ids.alan, ids.harbour, ids.bea]) && same(pp.entities.map((e) => e.name), ["Alan Brook", "Harbour Board", "Bea Cole"])
         && same(pp.links.map((l) => [l.relation, l.direction, l.support, l.confidence]), [["member_of", "out", 2, 0.9], ["member_of", "in", 1, 0.7]]) && pp.read > 0
         && !p1Mcp.isError && p1R.content[0].text === p1Mcp.text && same(p1R.structuredContent, p1Mcp.sc)
-        && (p1Mcp.sc.entities as PEntity[]).every((e) => !("name" in e))
+        && (p1Mcp.sc.entities as PEntity[]).every((e) => !("name" in e)) && p1Mcp.sc.from === ids.alan && p1Mcp.sc.to === ids.bea
         && p1Mcp.text.startsWith(`A path of 2 hops from "Alan Brook" to "Bea Cole", the shortest within 3 hops. Each name as recorded,`)
         && p1Mcp.text.includes(`1. "Alan Brook" — person (ID ${ids.alan})\n   → member_of: 2 thoughts, confidence up to 0.90\n2. "Harbour Board" — organization (ID ${ids.harbour})\n   ← member_of (to it): 1 thought, confidence up to 0.70\n3. "Bea Cole" — person (ID ${ids.bea})`),
       `a path through both doors, one reply: the entities in order, each hop's relation, its direction from the hop's first entity and its support (a superseded thought's counted), the names in the text alone (${p1.status} ${JSON.stringify(pp.links)} | first difference: ${firstDiff(p1R.structuredContent, p1Mcp.sc)} | ${p1Mcp.text.slice(0, 160).replace(/\n/g, " | ")})`);
@@ -6432,7 +6434,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     const twoMcp = await mcp("entity_path", { from: ids.alan, to: ids.echo, max_hops: 2 });
     const viaProject = (p: PPage) => [ids.delta, ids.deltaB].includes(p.entities[2]?.id);
     assert(page(three).outcome === "found" && page(three).hops === 3 && page(three).entities[0].id === ids.alan && page(three).entities[1].id === ids.harbour && viaProject(page(three)) && page(three).entities[3].id === ids.echo
-        && page(two).outcome === "none" && page(two).hops === null && page(two).entities.length === 0 && twoMcp.text.startsWith(`No path of 2 hops or fewer between entity ${ids.alan} and entity ${ids.echo}: none stands within 2 hops`)
+        && page(two).outcome === "none" && page(two).hops === null && page(two).entities.length === 0 && twoMcp.text.startsWith(`No path of 2 hops or fewer between entity ${ids.alan} and entity ${ids.echo}: none stands within 2 hops`) && twoMcp.text.endsWith("max_hops up to 4 looks further.")
         && page(four3).outcome === "none" && page(four4).outcome === "found" && page(four4).hops === 4 && same(page(four4).links.at(-1) && [page(four4).links.at(-1)!.relation, page(four4).links.at(-1)!.direction], ["co_occurs_with", "both"])
         && page(back4).hops === 4 && same(page(back4).entities.map((e) => e.id), [...page(four4).entities.map((e) => e.id)].reverse())
         && same(page(back4).links.map((l) => l.direction), [...page(four4).links.map((l) => l.direction)].reverse().map((d) => d === "out" ? "in" : d === "in" ? "out" : d)),
@@ -6461,7 +6463,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
       Object.assign(ENTITY_PATH, saved);
     }
     assert(bound?.outcome === "bound" && bound.hops === null && bound.entities.length === 0
-        && boundText.startsWith(`No path of 3 hops or fewer found between entity ${ids.alan} and entity ${ids.echo} before the search reached its bound`) && boundText.includes("a path may still exist"),
+        && boundText.startsWith(`No path of 3 hops or fewer found between entity ${ids.alan} and entity ${ids.echo} before the search reached its bound`) && boundText.includes("a path may still exist") && boundText.includes("ask for a path from one of an end's neighbours"),
       `a search past its budget answers bound, a path perhaps still standing (${bound?.outcome} | ${boundText.slice(0, 120)})`);
 
     // A hub, thirty relations, and one entity on a single one of them: from the hub, a budget of ten rows finds it, the
@@ -6484,6 +6486,17 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     }
     assert(fromHub?.outcome === "found" && fromHub.hops === 1 && same(fromHub.entities.map((e) => e.id), [hub, spoke]) && fromHub.read <= 10 && exact?.outcome === "found" && exact.read === 1,
       `from a hub of thirty relations to an entity on one, a budget of ten rows: found, the side with fewer edge rows expanded, no more read than the budget; a budget of exactly that side's one row, found too (${fromHub?.outcome} read ${fromHub?.read}; ${exact?.outcome} read ${exact?.read})`);
+
+    // A chain into the hub, Chain Start - Chain Link - spoke 7 - hub: the start's side expands three times running, and
+    // `read` is the rows each expanded frontier had, 1 + 2 + 2 (review pass 1: a count kept past its side's expansion
+    // read 1 + 1 + 1, and nothing held it).
+    const t8 = await own("[38] path: note 8, the chain to the hub station");
+    await record(t8, [E("Chain Start", "tool"), E("Chain Link", "tool"), E("Spoke 7 of 38", "topic")],
+      [{ from: "Chain Start", to: "Chain Link", relation: "uses", confidence: 0.5 }, { from: "Chain Link", to: "Spoke 7 of 38", relation: "uses", confidence: 0.5 }]);
+    const [{ chainStart }] = await sql`SELECT id::text AS "chainStart" FROM ob1_entities WHERE normalized_name = 'chain start'`;
+    const chain = page(await path({ from: chainStart, to: hub }));
+    assert(chain.outcome === "found" && chain.hops === 3 && chain.entities.at(-1)?.id === hub && chain.read === 5,
+      `a chain into the hub, its start's side expanded three times running: found in three hops, \`read\` the rows of each frontier expanded, 1 + 2 + 2 (${chain.outcome} ${chain.hops} read ${chain.read})`);
 
     // A hop withdrawn between the search and its links: searched again, the other route found; withdrawn again, changed.
     const middle = async (nodes: string[]) => sql`DELETE FROM ob1_entity_edges WHERE (from_entity_id = ${nodes[1]}::uuid AND to_entity_id = ${nodes[2]}::uuid) OR (from_entity_id = ${nodes[2]}::uuid AND to_entity_id = ${nodes[1]}::uuid)`;
@@ -6516,7 +6529,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     ENTITY_PATH.beforeLinks = null;
     await sql`DELETE FROM thoughts WHERE content LIKE '[38] path:%'`;
     await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id)`;
-    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('alan brook', 'bea cole', 'harbour board', 'delta survey', 'delta bathymetry', 'echo sounder', 'fern quay', 'gale solo', 'hub station') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('alan brook', 'bea cole', 'harbour board', 'delta survey', 'delta bathymetry', 'echo sounder', 'fern quay', 'gale solo', 'hub station', 'chain start', 'chain link') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
   }
 }
 

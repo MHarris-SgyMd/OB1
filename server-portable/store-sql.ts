@@ -330,7 +330,8 @@ export const ENTITY_LIST: { firstWindow: number; maxWindow: number; windows: num
 /**
  * SMD-2993 PR 3's bounded path (store.entityPath): the search reads at most `budget` edge rows, then answers `bound`.
  * Measured on PR 1's bench graph at a million thoughts (14.3 million edge rows, a hub on 36% of them), four hops:
- * 20,000 rows answered random pairs at p95 0.2 s, 17% of them `bound`; 50,000 cost up to 1.9 s; 200,000, up to 97 s.
+ * 20,000 rows answered random pairs at a p95 of 0.2 to 0.3 s, 18% of them `bound`; 50,000 cost up to 1.9 s; 200,000,
+ * up to 97 s. Each step also counts each side's rows, no further than the rows left, from the from- and to-indexes.
  * `beforeLinks` is the suites': run between the search and the read of its links, given the path's entity ids.
  */
 export const ENTITY_PATH: { budget: number; beforeLinks: ((nodes: string[]) => Promise<void>) | null } = { budget: 20_000, beforeLinks: null };
@@ -2879,7 +2880,7 @@ export class SqlStore implements ThoughtStore {
       const found = await this.pathSearch(a, b, maxHops);
       if (found.nodes === null) return { outcome: found.outcome, entities: [], links: [], read: found.read, missing: [] };
       if (ENTITY_PATH.beforeLinks) await ENTITY_PATH.beforeLinks(found.nodes);
-      const links = await this.pathLinks(found.nodes);
+      const links = await this.pathLinks(found.nodes, found.expanded);
       if (links.every((l) => l !== null)) {
         const names = new Map<string, EntityRecord>((await this.sql`SELECT id, entity_type, name, first_seen_at, last_seen_at FROM ob1_entities WHERE id = ANY(${this.sql.array(found.nodes, "TEXT")}::uuid[])`)
           .map((r: Record<string, unknown>) => [String(r.id), normaliseEntityRecord(r)] as const));
@@ -2898,7 +2899,7 @@ export class SqlStore implements ThoughtStore {
    * left — a hub is one entity and hundreds of thousands of rows, so the frontier's size alone expanded the hub first and
    * spent the budget there (measured) — and stops as the two meet, at `maxHops`, or past the budget.
    */
-  private async pathSearch(a: string, b: string, maxHops: number): Promise<{ nodes: string[] | null; outcome: "none" | "bound"; read: number }> {
+  private async pathSearch(a: string, b: string, maxHops: number): Promise<{ nodes: string[] | null; expanded: string[]; outcome: "none" | "bound"; read: number }> {
     const parents = [new Map<string, string | null>([[a, null]]), new Map<string, string | null>([[b, null]])];
     const fronts = [[a], [b]], depth = [0, 0];
     let read = 0;
@@ -2910,11 +2911,14 @@ export class SqlStore implements ThoughtStore {
       for (let at: string | null = from; at !== null; at = parents[side].get(at) ?? null) out.push(at);
       return out;
     };
+    // Each side's count is kept until that side expands: the other's frontier is the same, and a count already past
+    // the rows left is past them still (review pass 1: both were counted every step).
+    const costs: (number | null)[] = [null, null];
     while (depth[0] + depth[1] < maxHops && fronts[0].length && fronts[1].length) {
       const left = ENTITY_PATH.budget - read;
-      const costs = [await rows(fronts[0], left), await rows(fronts[1], left)];
-      if (Math.min(costs[0], costs[1]) > left) return { nodes: null, outcome: "bound", read };
-      const side = costs[0] <= costs[1] ? 0 : 1;
+      for (const k of [0, 1]) if (costs[k] === null) costs[k] = await rows(fronts[k], left);
+      if (Math.min(costs[0]!, costs[1]!) > left) return { nodes: null, expanded: [], outcome: "bound", read };
+      const side = costs[0]! <= costs[1]! ? 0 : 1;
       // Its distinct neighbours either way round: no more than the rows counted, which are within the budget.
       const next = await this.sql`
         SELECT DISTINCT x.via, x.other FROM (
@@ -2922,39 +2926,47 @@ export class SqlStore implements ThoughtStore {
           UNION ALL
           SELECT g.to_entity_id::text, g.from_entity_id::text FROM ob1_entity_edges g WHERE g.to_entity_id = ANY(${this.sql.array(fronts[side], "TEXT")}::uuid[])) x
          ORDER BY x.other, x.via`;
-      read += costs[side];
+      read += costs[side]!;
+      costs[side] = null;
       depth[side]++;
       const frontier: string[] = [];
       for (const r of next as { via: string; other: string }[]) {
         if (parents[side].has(r.other)) continue;
         parents[side].set(r.other, r.via);
         if (parents[1 - side].has(r.other)) {
-          // Met: the path runs from a through the meeting entity to b.
-          const towardA = walk(0, r.other), towardB = walk(1, r.other);
-          return { nodes: [...towardA.reverse(), ...towardB.slice(1)], outcome: "none", read };
+          // Met: the path runs from a through the meeting entity to b. Each hop was found by expanding the end nearer
+          // its own side's root — the earlier entity before the meeting one, the later after it — whose rows the
+          // search read within its budget: the links are read from that end.
+          const towardA = walk(0, r.other).reverse(), towardB = walk(1, r.other);
+          const nodes = [...towardA, ...towardB.slice(1)], meet = towardA.length - 1;
+          return { nodes, expanded: nodes.slice(0, -1).map((n, i) => (i < meet ? n : nodes[i + 1])), outcome: "none", read };
         }
         frontier.push(r.other);
       }
       fronts[side] = frontier;
     }
-    return { nodes: null, outcome: "none", read };
+    return { nodes: null, expanded: [], outcome: "none", read };
   }
 
   /**
    * Each hop's link along a path: of the edge rows between its two entities, either way round, the relation and
    * direction the most thoughts state (ties by relation, then direction), with how many and the highest confidence.
-   * Null for a hop no row holds any longer.
+   * Null for a hop no row holds any longer. Read from each hop's expanded end alone (`expanded`, one a hop), by its
+   * from- or to-index, the other end compared as text so no index of its own is read: joined on both ends, the two
+   * single-column indexes were ANDed whole, and a hop at the hub read every row of the hub's, 1.7 million index
+   * entries at a million thoughts, none of it within the budget (review pass 1, run).
    */
-  private async pathLinks(nodes: string[]): Promise<(EntityPathLink | null)[]> {
+  private async pathLinks(nodes: string[], expanded: string[]): Promise<(EntityPathLink | null)[]> {
     const sym = this.sql.array([...SYMMETRIC_ENTITY_RELATIONS], "TEXT");
     const rows = await this.sql`
-      WITH p AS (SELECT o.i, o.x, o.y FROM unnest(${this.sql.array(nodes.slice(0, -1), "TEXT")}::uuid[], ${this.sql.array(nodes.slice(1), "TEXT")}::uuid[]) WITH ORDINALITY AS o(x, y, i)),
+      WITH p AS (SELECT o.i, o.x, o.e, CASE WHEN o.e = o.x THEN o.y ELSE o.x END AS o
+                   FROM unnest(${this.sql.array(nodes.slice(0, -1), "TEXT")}::uuid[], ${this.sql.array(nodes.slice(1), "TEXT")}::uuid[], ${this.sql.array(expanded, "TEXT")}::uuid[]) WITH ORDINALITY AS o(x, y, e, i)),
       l AS (
         SELECT p.i, g.relation, CASE WHEN g.relation = ANY(${sym}::text[]) THEN 'both' WHEN g.from_entity_id = p.x THEN 'out' ELSE 'in' END AS direction, g.confidence
-          FROM p JOIN ob1_entity_edges g ON g.from_entity_id = p.x AND g.to_entity_id = p.y
+          FROM p JOIN ob1_entity_edges g ON g.from_entity_id = p.e AND g.to_entity_id::text = p.o::text
         UNION ALL
-        SELECT p.i, g.relation, CASE WHEN g.relation = ANY(${sym}::text[]) THEN 'both' ELSE 'in' END, g.confidence
-          FROM p JOIN ob1_entity_edges g ON g.from_entity_id = p.y AND g.to_entity_id = p.x)
+        SELECT p.i, g.relation, CASE WHEN g.relation = ANY(${sym}::text[]) THEN 'both' WHEN g.from_entity_id = p.x THEN 'out' ELSE 'in' END, g.confidence
+          FROM p JOIN ob1_entity_edges g ON g.to_entity_id = p.e AND g.from_entity_id::text = p.o::text)
       SELECT DISTINCT ON (i) i, relation, direction, count(*) OVER (PARTITION BY i, relation, direction)::int AS support,
              max(confidence) OVER (PARTITION BY i, relation, direction) AS confidence
         FROM l

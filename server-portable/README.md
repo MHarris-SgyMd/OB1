@@ -1602,15 +1602,17 @@ the same, slower.
   step from the side whose frontier has fewer edge rows (counted from the from- and
   to-indexes no further than the rows left: a hub is one entity and hundreds of thousands
   of rows, so the frontier's size alone spent the budget on it), and reads at most 20,000
-  edge rows (`ENTITY_PATH` in `store-sql.ts`). `outcome` is `found` (the entities in
+  edge rows (`ENTITY_PATH` in `store-sql.ts`), beside counting each side's rows to that
+  bound before a step (a side's count kept until it expands). Each hop's link is read from
+  the end the search expanded, whose rows it read within the budget. `outcome` is `found` (the entities in
   order, and a link a hop: the relation the most thoughts state between the two, its
   direction from the hop's first entity, its support and highest confidence), `none` (no
   path within the cap), `bound` (the budget read first: a path may still exist) or
   `changed` (a hop withdrawn between the search and the read of its links, twice; once,
   it searches again). By id alone: an id no entity has is `ENTITY_NOT_FOUND` (404). Cost
   (`changes/smd-2993-pr-3.md`): milliseconds at stable's size; at a million thoughts
-  (14.3 million edge rows) up to about 0.2 s, a random pair `bound` one time in fifteen at
-  three hops and one in six at four. A* was weighed and declined: entities have no
+  (14.3 million edge rows) tenths of a second at worst, a random pair `bound` one time in
+  fifteen to sixty at three hops and one in six or eight at four. A* was weighed and declined: entities have no
   coordinates, and a landmark table's bounds are weak in a graph around a hub.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
   confidences, counts, times and pass keys; an entity's name and a thought's title are
