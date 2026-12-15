@@ -83,6 +83,11 @@ export type FeedbackItem = {
   reviewState: string | null;
   /** A line comment's file and line (null for an outdated one with no line). */
   path?: string;
+  /**
+   * A review the maintainer hid (GraphQL `isMinimized`): kept so its verdict still counts where step 0's REST read,
+   * which has no hidden flag, counts it, but no feedback (SMD-5325 PR 2 review pass 4).
+   */
+  hidden?: boolean;
   line?: number | null;
 };
 
@@ -102,11 +107,6 @@ export type ReworkFacts = Facts & {
   published: (identifier: string) => PublishedRun[] | { unreadable: string };
   /** A PR's feedback as GitHub's GraphQL answers it; `unread` with why (no read token, GitHub not answering). */
   feedback: (pr: number) => PrFeedback | { unread: string };
-  /**
-   * Whether a worktree holds no change of its own (`git status` empty): true, false, or null when it couldn't be read.
-   * Absent where nothing read it, and then no worktree is the run's own (review pass 5).
-   */
-  worktreeClean?: (path: string) => boolean | null;
 };
 
 /** What the rework rule needs besides the facts: the labels' ids, the maintainer on both services, the App's logins, the cap. */
@@ -215,7 +215,8 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   // feedback yet, and is left out before any time is read (review pass 1).
   // The App's own never counts, even under a login configured as the maintainer's by mistake (review pass 3).
   // A dismissed review is withdrawn, and no round's (review pass 4).
-  const mine = pr.items.filter((i) => same(i.author, login) && !bot(i.author) && i.reviewState !== "PENDING" && i.reviewState !== "DISMISSED" && i.at !== null);
+  // A hidden review is no feedback, though its verdict counted above (PR 2 review pass 4).
+  const mine = pr.items.filter((i) => same(i.author, login) && !bot(i.author) && !i.hidden && i.reviewState !== "PENDING" && i.reviewState !== "DISMISSED" && i.at !== null);
   if (mine.some((i) => !Number.isFinite(time(i.at as string)) || (i.editedAt !== null && !Number.isFinite(time(i.editedAt))))) return { items: [], reasons: [...reasons, "the maintainer's feedback holds a time the read can't place"] };
   const inWindow = mine.filter((i) => time(i.at as string) > since && time(i.at as string) <= labelAt);
   // An edit voids the label only where the label vouched: the window's feedback (review pass 1). A comment written
@@ -282,16 +283,16 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   // Someone else's push to the branch makes its head no longer the runner's: a round would build over their commits,
   // and the branch at that head would pass as the run's own below (review pass 4).
   if (pr.headSha !== run.pushedHead) reasons.push(`its PR ${run.pr}'s head is not the commit the runner last pushed (${run.pushedHead.slice(0, 9)}): someone pushed to its branch since`);
-  // The run's own branch and a worktree on it count as the run's only while they are at the PR's head: a copy at
-  // another commit may hold a person's unpushed work (review pass 2). A worktree must be clean too: one with changes of
-  // its own is a person's work in progress (review pass 5).
+  // The run's own branch counts as the run's only while it is at the PR's head: a copy at another commit may hold a
+  // person's unpushed work (review pass 2). Any worktree on it holds the ticket, whatever commit it is at and whatever
+  // it holds: a checkout to read the PR blocks rework until it is removed (the maintainer's rule, SMD-5325 PR 2 review
+  // pass 4, over PR 1's review pass 5 clean check).
   const ownAt = (name: string | null, sha: string | null): boolean => name === run.branch && sha === pr.headSha;
   // The ticket's claims, read once, so the own-claim check and the work checks read one answer (review pass 5).
   const claims = facts.claims(t.identifier);
   const own: Facts = {
     ...facts,
     branches: facts.branches.filter((b) => !ownAt(b.name, b.sha)),
-    worktrees: facts.worktrees.filter((w) => !(ownAt(w.branch, w.sha) && facts.worktreeClean?.(w.path) === true)),
     openPrs: facts.openPrs.filter((p) => p.number !== run.pr),
     claims: (id) => {
       const read = id === t.identifier ? claims : facts.claims(id);

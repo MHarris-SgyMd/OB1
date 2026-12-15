@@ -1,18 +1,17 @@
 /**
  * rework-reads.ts — the reads that feed the rework rule (SMD-5325 PR 2; rework.ts; docs/agent-runner.md, "Responding to
  * review"): the rework board from Linear (facts.ts `readReworkBoard`), the runner's published runs from its records,
- * each PR's feedback from GitHub's GraphQL API on the read token, whether a worktree on a published run's branch holds
- * changes of its own, and the rules. dry-run.ts calls `readRework` after its selection, on the work facts that selection
- * read; the tick doesn't, since no tick takes a rework ticket until SMD-5327 builds the round.
+ * each PR's feedback from GitHub's GraphQL API on the read token, and the rules. dry-run.ts calls `readRework` after its
+ * selection, on the work facts that selection read; the tick doesn't, since no tick takes a rework ticket until SMD-5327
+ * builds the round. No git runs here: any worktree on a published run's branch holds its ticket (review pass 4).
  *
- * Every read is a GET, a GraphQL query, a record or token file looked at, or a git command that takes no lock: nothing
- * here claims or writes. A read a rule asks for is made only when the rule asks for it: the rule runs once to learn
+ * Every read is a GET, a GraphQL query, or a record or token file looked at: nothing here claims or writes. A read a rule asks for is made only when the rule asks for it: the rule runs once to learn
  * which PRs' feedback it wants, again to learn which tickets' neighbours, then on the answers.
  */
 
 import { lstatSync } from "node:fs";
 import type { Gql } from "../../db/linear-api.ts";
-import { GIT_SAFE, NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, readBranchPrs, readClaims, readNeighbours, readOpenPrs, readReworkBoard, type Config, type Fetch, type Runner } from "./facts.ts";
+import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, readBranchPrs, readClaims, readNeighbours, readOpenPrs, readReworkBoard, type Config, type Fetch } from "./facts.ts";
 import { claimsDir, hasToken, tokenState } from "./claims.ts";
 import { botLogin, prReads } from "./github.ts";
 import { shownText } from "./guard.ts";
@@ -135,7 +134,8 @@ const connection = (v: unknown): { nodes: unknown[]; more: boolean } | null => {
  * FEEDBACK_QUERY's answer as rework.ts reads it, or why it can't be. A comment counts from its creation; a review from
  * its submission (null while pending); a line comment carries its review's state and submission, so a dismissed or
  * pending review takes its line comments with it. A comment the maintainer hid (`isMinimized`), and a line comment in a
- * resolved thread, are withdrawn (review pass 1); so is a hidden review, with its line comments (review pass 3). Any kind, or any thread, past what one read takes makes the PR
+ * resolved thread, are withdrawn (review pass 1); so is a hidden review's body, marked `hidden`, with its line comments
+ * (review passes 3, 4). Any kind, or any thread, past what one read takes makes the PR
  * `complete: false`.
  * An answer of any other shape is unread, and nothing of it is quoted.
  */
@@ -176,9 +176,11 @@ export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
     const who = isObj(r) ? loginOf(r.author) : null;
     const lines = isObj(r) ? connection(r.comments) : null;
     if (!isObj(r) || who === null || !lines || !str(r.state) || !strOrNull(r.submittedAt) || !strOrNull(r.lastEditedAt) || typeof r.isMinimized !== "boolean" || !str(r.body)) return odd;
-    // A review the maintainer hid is withdrawn whole, its line comments with it, as a dismissed one is (review pass 3).
+    // A review the maintainer hid is no feedback, and its line comments go with it, as a dismissed one's do (review pass
+    // 3). Its verdict still counts, as step 0's REST read, which has no hidden flag, counts it: it is kept, marked
+    // `hidden`, for rework.ts feedbackFor's latest-verdict check alone (review pass 4).
     const hidden = r.isMinimized;
-    if (!hidden) items.push({ kind: "review", author: who, at: r.submittedAt, editedAt: r.lastEditedAt, body: r.body, reviewState: r.state });
+    items.push({ kind: "review", author: who, at: r.submittedAt, editedAt: r.lastEditedAt, body: r.body, reviewState: r.state, ...(hidden ? { hidden: true } : {}) });
     more ||= lines.more;
     for (const l of lines.nodes) {
       const by = isObj(l) ? loginOf(l.author) : null;
@@ -227,41 +229,7 @@ export async function readFeedback(fetchImpl: Fetch, cfg: Config, token: string 
   return mapFeedback(body);
 }
 
-// ── Worktrees, the rules, and the whole read ─────────────────────────────────────────────────────────────────────
-
-/**
- * `git status`'s arguments that keep it from running what a worktree's config names: `status` honours an fsmonitor hook
- * and a clean filter (and its untracked cache writes), where the plumbing the runner reads elsewhere runs none. The
- * hooks path goes nowhere, submodules are not entered, and no optional lock is taken, so the index is never written.
- * And so a repo's config can't hide a new file (review pass 3): no excludes file but the repo's own .gitignore (which
- * still ignores Claude Code's session files), and untracked files listed whatever `status.showUntrackedFiles` says
- * (`--untracked-files=normal`, on the call).
- */
-export const STATUS_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false", "-c", "core.excludesFile=", "--no-optional-locks"];
-
-/**
- * Whether each worktree holds no change of its own, with the runner's git environment (the Runner's). Its config is read
- * first, which runs nothing: a clean filter there could run under `status`, so any `filter.` key is null, and so is a
- * config read that fails (exit 1 with nothing is no such key). Then `git status --porcelain` with STATUS_SAFE: empty
- * output is clean; any output is not; a git that fails, or can't be run, is null (review pass 1).
- */
-export async function readWorktreeClean(run: Runner, paths: string[]): Promise<Map<string, boolean | null>> {
-  const out = new Map<string, boolean | null>();
-  for (const path of paths) {
-    try {
-      const filters = await run(["git", ...GIT_SAFE, "--no-optional-locks", "-C", path, "config", "--get-regexp", "^filter\\."]);
-      if (filters.code !== 1 || filters.stdout.trim() !== "") {
-        out.set(path, null);
-        continue;
-      }
-      const r = await run(["git", ...GIT_SAFE, ...STATUS_SAFE, "-C", path, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"]);
-      out.set(path, r.code === 0 ? r.stdout.trim() === "" : null);
-    } catch {
-      out.set(path, null);
-    }
-  }
-  return out;
-}
+// ── The rules, and the whole read ──────────────────────────────────────────────────────────────────────────────
 
 /** The rework rule's rules from the config and the labels: the App's logins are its `<slug>[bot]` and the `<slug>` GraphQL names it by. */
 export function reworkRulesOf(cfg: Config, labels: { reworkLabelId: string; readyLabelId: string; handedBackLabelId: string }, runnerHolder: string | null): ReworkRules {
@@ -290,7 +258,7 @@ export function runnerHolderOf(runs: { ticket: string; claimId: string }[], clai
 }
 
 /** What the rework reads read with: the dry run's readers, and where the runner keeps its records and its claims' tokens. */
-export type ReworkDeps = { gql: Gql; run: Runner; fetch: Fetch; keys: { brain: string | null; github: string | null }; state: string; runnerDir: string };
+export type ReworkDeps = { gql: Gql; fetch: Fetch; keys: { brain: string | null; github: string | null }; state: string; runnerDir: string };
 
 /** What the dry run says of rework: the tickets the rework board holds, a note when none could be read, and the verdicts. */
 export type ReworkRead = { tickets: number; note: string | null; taken: string | null; verdicts: ReworkVerdict[] };
@@ -300,9 +268,9 @@ export type SelectionReads = { readyLabelId: string; handedBackLabelId: string; 
 
 /**
  * The rework verdicts, after the selection. The rework board; the records; then, only for the rework tickets that pass
- * the checks before any read, the claims the selection didn't read, their branches' PRs, the open PRs when the
- * selection read none, and the worktrees on their published runs' branches. Then the rule, asking GitHub's GraphQL API only for the PRs it reaches, the brain only for the neighbours
- * it reaches, and GitHub whether a PR is open only for a neighbour's published run whose live claim the runner holds:
+ * the checks before any read, the claims the selection didn't read, their branches' PRs, and the open PRs when the
+ * selection read none. Then the rule, asking GitHub's GraphQL API only for the PRs it reaches, the brain only for the
+ * neighbours it reaches, and GitHub whether a PR is open only for a neighbour's published run whose live claim the runner holds:
  * the one place the rule reads it (rework.ts `runnersOwn`; review pass 1). Every other run's `prOpen` stays null.
  */
 export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionReads): Promise<ReworkRead> {
@@ -326,7 +294,9 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
   // The claims of rework tickets the selection didn't read; with claims unreadable there, they are here too.
   const extra = ids.filter((id) => !sel.candidates.includes(id));
   const extraRead = sel.claimsNote !== null ? { unreadable: sel.claimsNote } : extra.length ? await readClaims(deps.fetch, cfg, deps.keys.brain, extra) : new Map<string, ClaimsRead>();
-  const claims = (id: string): ClaimsRead => ("unreadable" in extraRead ? { unreadable: extraRead.unreadable } : (extraRead.get(id) ?? sel.work.claims(id)));
+  // A candidate's claims are the selection's own read; the extra read's failure is the extra ids' alone (PR 2 review
+  // pass 4).
+  const claims = (id: string): ClaimsRead => (sel.candidates.includes(id) ? sel.work.claims(id) : "unreadable" in extraRead ? { unreadable: extraRead.unreadable } : (extraRead.get(id) ?? sel.work.claims(id)));
 
   const runBranches = ids.flatMap((id) => {
     const runs = published(id);
@@ -340,7 +310,6 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
     }
   }
   const openPrs = sel.candidates.length || !ids.length ? sel.work.openPrs : await readOpenPrs(deps.fetch, cfg, deps.keys.github);
-  const clean = await readWorktreeClean(deps.run, sel.work.worktrees.filter((w) => w.branch !== null && runBranches.includes(w.branch)).map((w) => w.path));
 
   const holderRuns = ids.flatMap((id) => {
     const runs = published(id);
@@ -353,7 +322,6 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
     claims,
     prsOfBranch: (b) => (prs.has(b) ? (prs.get(b) ?? null) : sel.work.prsOfBranch(b)),
     published,
-    worktreeClean: (path) => clean.get(path) ?? null,
   };
 
   // The rule, first to learn which PRs' feedback it reaches (a ticket held before it reads none: rework.ts), then which

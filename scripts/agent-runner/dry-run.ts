@@ -21,7 +21,7 @@
  * key or access list.
  */
 
-import { chmodSync, closeSync, copyFileSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -55,9 +55,10 @@ import {
 import { printable, shownText } from "./guard.ts";
 import { parseLimits } from "./gates.ts";
 import { readWorkFacts } from "./precheck.ts";
+import { feedbackFor } from "./rework.ts";
 import { DEFAULT_STATE, recordFile, runDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
 import { claimsDir, writeToken } from "./claims.ts";
-import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, readPublished, readRework, readWorktreeClean, reworkRulesOf, runnerHolderOf, type ReworkRead } from "./rework-reads.ts";
+import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, readPublished, readRework, reworkRulesOf, runnerHolderOf, type ReworkRead } from "./rework-reads.ts";
 import {
   HIDDEN_TEXT,
   boardReasons,
@@ -1368,7 +1369,11 @@ async function selfCheck(): Promise<number> {
     const hiddenLine = mapFeedback(gqlPr({ reviews: conn([{ author: { login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: false, body: "", comments: conn([{ id: "L9", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: true, body: "hidden line", path: "a.ts", line: 1 }]) }]) }));
     await ok(() => !("unread" in hiddenLine) && !hiddenLine.items.some((i) => i.kind === "line"), "a hidden line comment is withdrawn too");
     const hiddenReview = mapFeedback(gqlPr({ reviewThreads: conn([]), reviews: conn([{ author: { login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: true, body: "hidden review", comments: conn([{ id: "L8", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "its line", path: "a.ts", line: 2 }]) }]) }));
-    await ok(() => !("unread" in hiddenReview) && !hiddenReview.items.some((i) => i.kind === "review" || i.kind === "line") && "unread" in mapFeedback(gqlPr({ reviews: conn([{ author: { login: "x" }, state: "COMMENTED", submittedAt: null, lastEditedAt: null, body: "", comments: conn([]) }]) })), "a review the maintainer hid is withdrawn whole, its line comments with it; a review with no hidden flag is unread (review pass 3)");
+    await ok(() => !("unread" in hiddenReview) && hiddenReview.items.filter((i) => i.kind === "review").every((i) => i.hidden === true && i.body === "hidden review") && hiddenReview.items.some((i) => i.kind === "review") && !hiddenReview.items.some((i) => i.kind === "line") && "unread" in mapFeedback(gqlPr({ reviews: conn([{ author: { login: "x" }, state: "COMMENTED", submittedAt: null, lastEditedAt: null, body: "", comments: conn([]) }]) })), "a review the maintainer hid is kept marked hidden, its line comments dropped; a review with no hidden flag is unread (review passes 3, 4)");
+    const hiddenAsk = mapFeedback(gqlPr({ reviewThreads: conn([]), reviews: conn([{ author: { login: "MHarris-SgyMd" }, state: "CHANGES_REQUESTED", submittedAt: "2026-12-14T11:20:00Z", lastEditedAt: null, isMinimized: true, body: "hidden ask", comments: conn([]) }]) }));
+    const askRules = reworkRulesOf({ ...cfg, maintainerGithubLogin: "MHarris-SgyMd" }, { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-back" }, null);
+    const asked2 = "unread" in hiddenAsk ? null : feedbackFor(hiddenAsk, askRules, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"));
+    await ok(() => asked2 !== null && asked2.reasons.some((r) => r.includes("requests changes")) && !asked2.items.some((i) => i.body === "hidden ask"), "a hidden review requesting changes, the reviewer's latest, still holds the ticket as step 0 would hand it over, and its body is no feedback (review pass 4)");
     const settled = mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: true, comments: conn([{ id: "L1" }]) }, { isResolved: false, comments: conn([{ id: "L2" }]) }]) }));
     await ok(() => !("unread" in settled) && settled.complete && settled.items.filter((i) => i.kind === "line").map((i) => i.body).join() === "outdated,drafted", "a line comment in a resolved thread is withdrawn; one in an open thread, or in none read, stays (review pass 1)");
     await ok(() => ["unread" in mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: "yes", comments: conn([]) }]) })), "unread" in mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: true, comments: conn([{ id: 5 }]) }]) })), "unread" in mapFeedback(gqlPr({ comments: conn([{ author: null, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, body: "x" }]) }))].every(Boolean), "a thread, a thread's comment id or a comment's hidden flag of another shape is unread");
@@ -1391,47 +1396,7 @@ async function selfCheck(): Promise<number> {
     const threw = await readFeedback(answer(() => { throw new Error(`boom ${GH}`); }), cfg, GH, 300);
     await ok(() => "unread" in status && status.unread === "GitHub's GraphQL API answered 502" && "unread" in limited && limited.unread.includes("rate limit") && "unread" in notJson && notJson.unread.includes("isn't JSON") && "unread" in threw && threw.unread === "the request failed (Error)" && ![status, limited, notJson, threw].some((r) => JSON.stringify(r).includes(GH)), "a status but 200, a spent rate limit, a body that isn't JSON and a request that throws are unread, each in a few words, never the token");
 
-    // ── Worktrees, and the rules ──
-    const gitCalls: string[][] = [];
-    const wtRun: Runner = async (cmd) => {
-      gitCalls.push(cmd);
-      const path = cmd[cmd.indexOf("-C") + 1];
-      if (cmd.includes("config")) return path === "/f" ? { code: 0, stdout: "filter.lfs.clean git-lfs clean -- %f\n", stderr: "" } : path === "/g" ? { code: 128, stdout: "", stderr: "fatal" } : { code: 1, stdout: "", stderr: "" };
-      if (path === "/d") throw new Error("spawn failed");
-      return { code: path === "/c" ? 128 : 0, stdout: path === "/b" ? " M a.ts\n?? new.ts\n" : "", stderr: "" };
-    };
-    const wt = await readWorktreeClean(wtRun, ["/a", "/b", "/c", "/d", "/f", "/g"]);
-    await ok(() => wt.get("/a") === true && wt.get("/b") === false && wt.get("/c") === null && wt.get("/d") === null, "git status empty is clean, any output is not, and a git that fails or can't run is null");
-    const statusOf = (p: string) => gitCalls.filter((c) => c.includes("status") && c[c.indexOf("-C") + 1] === p);
-    await ok(() => wt.get("/f") === null && statusOf("/f").length === 0 && wt.get("/g") === null && statusOf("/g").length === 0, "a worktree whose config names a filter, or whose config can't be read, is null, and no status runs there: a clean filter could run (review pass 1)");
-    await ok(() => gitCalls.filter((c) => c.includes("config")).every((c) => c.slice(1 + GIT_SAFE.length).join(" ") === `--no-optional-locks -C ${c[c.indexOf("-C") + 1]} config --get-regexp ^filter\\.`) && gitCalls.filter((c) => c.includes("status")).every((c) => c[0] === "git" && c.slice(1, 1 + GIT_SAFE.length).join(" ") === GIT_SAFE.join(" ") && c.slice(1 + GIT_SAFE.length).join(" ") === `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.untrackedCache=false -c core.excludesFile= --no-optional-locks -C ${c[c.indexOf("-C") + 1]} status --porcelain --untracked-files=normal --ignore-submodules=all`), "its config's filter keys are read first, then git status --porcelain runs with the safe arguments, no fsmonitor, hooks or untracked cache, no optional lock and no submodule entered (review pass 1)");
-    // A real repository holding this repo's .gitignore, read by the runner's own git environment (no global ignore): a
-    // worktree whose only untracked files are Claude Code's session files reads clean, and any other file still counts
-    // (review pass 2).
-    const gitHome = mkdtempSync(join(tmpdir(), "agent-runner-wt-home-"));
-    const repoDir = mkdtempSync(join(tmpdir(), "agent-runner-wt-"));
-    try {
-      const realRun = spawner(gitHome, Bun.spawn as unknown as SpawnImpl);
-      copyFileSync(join(import.meta.dir, "..", "..", ".gitignore"), join(repoDir, ".gitignore"));
-      const setup = [await realRun(["git", "-C", repoDir, "init", "-q"]), await realRun(["git", "-C", repoDir, "add", ".gitignore"]), await realRun(["git", "-C", repoDir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"])];
-      mkdirSync(join(repoDir, ".claude", ".cc-writes"), { recursive: true });
-      writeFileSync(join(repoDir, ".claude", "settings.local.json"), "{}");
-      writeFileSync(join(repoDir, ".claude", ".cc-writes", "w"), "x");
-      const sessionOnly = (await readWorktreeClean(realRun, [repoDir])).get(repoDir);
-      writeFileSync(join(repoDir, "notes.txt"), "x");
-      const withNotes = (await readWorktreeClean(realRun, [repoDir])).get(repoDir);
-      // The repo's own config hiding untracked files, and naming an excludes file that ignores a new one (review pass 3).
-      rmSync(join(repoDir, "notes.txt"));
-      writeFileSync(join(gitHome, "excludes"), "new.ts\n");
-      const hide = [await realRun(["git", "-C", repoDir, "config", "status.showUntrackedFiles", "no"]), await realRun(["git", "-C", repoDir, "config", "core.excludesFile", join(gitHome, "excludes")])];
-      writeFileSync(join(repoDir, "new.ts"), "x");
-      const hiddenNew = (await readWorktreeClean(realRun, [repoDir])).get(repoDir);
-      await ok(() => hide.every((r) => r.code === 0) && hiddenNew === false, "a new file the repo's config would hide (status.showUntrackedFiles=no, an excludes file naming it) still reads as a change (review pass 3)");
-      await ok(() => setup.every((r) => r.code === 0) && sessionOnly === true && withNotes === false, "a real worktree with this repo's .gitignore, read with the runner's git (no global ignore): Claude Code's session files alone read clean, and any other untracked file is a change (review pass 2)");
-    } finally {
-      rmSync(repoDir, { recursive: true, force: true });
-      rmSync(gitHome, { recursive: true, force: true });
-    }
+    // ── The rules ──
     const rr = reworkRulesOf({ ...cfg, maintainerGithubLogin: "MHarris-SgyMd", limits: { ...cfg.limits, reworkRounds: 5 } }, { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-back" }, "agent-runner");
     await ok(() => JSON.stringify(rr) === JSON.stringify({ reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-back", maintainerId: MAINTAINER, maintainerLogin: "MHarris-SgyMd", botLogins: ["ob1-agent-runner[bot]", "ob1-agent-runner"], rounds: 5, runnerHolder: "agent-runner" }) && reworkRulesOf(noUrl, { reworkLabelId: "r", readyLabelId: "a", handedBackLabelId: "b" }, null).botLogins.length === 0, "the rules: the maintainer on both services, the App's two logins (GraphQL drops [bot]), the round cap; no App, no logins");
     const holderClaims = (id: string): ClaimsRead => (id === "SMD-41" ? { unreadable: "x" } : { claims: [claim({ id: "c-other", holder: "codex" }), claim({ id: "c-42", holder: "agent-runner" })], truncated: false });
@@ -1467,7 +1432,8 @@ async function selfCheck(): Promise<number> {
         return { data: data as T, errors: [] };
       };
       const gitCmds: string[][] = [];
-      const gitRun: Runner = async (cmd) => (gitCmds.push(cmd), { code: 0, stderr: "", stdout: cmd.includes("ls-remote") ? `a1a1\trefs/heads/main\n${H}\trefs/heads/agent/smd-31-x\n${H}\trefs/heads/agent/smd-32-x\n` : cmd.includes("worktree") ? `worktree /m\nHEAD a1a1\nbranch refs/heads/main\n\nworktree /w/review\nHEAD ${H}\nbranch refs/heads/agent/smd-31-x\n\nworktree /w/review32\nHEAD ${H}\nbranch refs/heads/agent/smd-32-x\n` : cmd.includes("status") || cmd.includes("config") ? "" : "a1a1 main\n", ...(cmd.includes("config") ? { code: 1 } : {}) });
+      let reviewTree = false;
+      const gitRun: Runner = async (cmd) => (gitCmds.push(cmd), { code: 0, stderr: "", stdout: cmd.includes("ls-remote") ? `a1a1\trefs/heads/main\n${H}\trefs/heads/agent/smd-31-x\n${H}\trefs/heads/agent/smd-32-x\n` : cmd.includes("worktree") ? `worktree /m\nHEAD a1a1\nbranch refs/heads/main\n\n${reviewTree ? `worktree /w/review\nHEAD ${H}\nbranch refs/heads/agent/smd-31-x\n\n` : ""}worktree /w/review32\nHEAD ${H}\nbranch refs/heads/agent/smd-32-x\n` : "a1a1 main\n" });
       const sentW: { url: string; init?: RequestInit }[] = [];
       const REPO = "https://api.github.com/repos/MHarris-SgyMd/OB1";
       const prRow = (n: number, branch: string) => ({ number: n, html_url: `https://github.com/MHarris-SgyMd/OB1/pull/${n}`, state: "open", merged: false, user: { login: "ob1-agent-runner[bot]" }, head: { ref: branch, sha: H, repo: { full_name: "MHarris-SgyMd/OB1" } }, base: { ref: "main" } });
@@ -1506,7 +1472,7 @@ async function selfCheck(): Promise<number> {
       await ok(() => posts.length === 1 && JSON.parse(String(posts[0].init?.body)).variables.number === 300 && sentW.every((s) => s.url === GRAPHQL_URL ? s.init?.method === "POST" : (s.init?.method ?? "GET") === "GET") && sentW.every((s) => s.init?.redirect === "manual") && queries.every((q) => !/^\s*mutation\b/.test(q)), "GitHub's GraphQL API is asked only for the PR the rule reaches (none for a ticket held before it), every other request is a GET, none follows a redirect: the dry run writes nothing");
       await ok(() => sentW.filter((s) => s.url.startsWith("https://api.github.com/")).every((s) => (s.init?.headers as Record<string, string>).Authorization === `Bearer ${GHT}`) && sentW.filter((s) => !s.url.startsWith("https://api.github.com/")).every((s) => !JSON.stringify(s.init?.headers ?? {}).includes(GHT)), "the read token goes to GitHub alone");
       await ok(() => sentW.some((s) => s.url.includes("/v1/claims?ticket=SMD-31&")) && sentW.some((s) => s.url.includes("/v1/claims/neighbours?ticket=SMD-31")) && !sentW.some((s) => s.url.includes("/v1/claims/neighbours?ticket=SMD-32")), "a rework ticket's claims are read, and its neighbours only where the rule reaches them");
-      await ok(() => !sentW.some((s) => s.url.includes("/v1/claims?ticket=SMD-32&") || (s.url.includes("pulls?state=all") && s.url.includes("smd-32"))) && !gitCmds.some((c) => c.includes("/w/review32")) && gitCmds.some((c) => c.includes("status") && c.includes("/w/review")), "a rework ticket its board state holds (assigned) has no claims, branch PRs or git status read; the one that passes does (review pass 2)");
+      await ok(() => !sentW.some((s) => s.url.includes("/v1/claims?ticket=SMD-32&") || (s.url.includes("pulls?state=all") && s.url.includes("smd-32"))), "a rework ticket its board state holds (assigned) has no claims or branch PRs read; the one that passes does (review pass 2)");
       // SMD-31's neighbour SMD-32 holds a live claim of the runner's: its published run's PR is read, and only it.
       nearOf = (t) => (t === "SMD-31" ? [{ key: "SMD-32", relation: "blocks", via: null, claims: [{ holder: "agent-runner", piece: null, label: "x", state: "live", expiresAt: "2026-12-20T00:00:00.000Z", waiting: null }] }] : []);
       const nearFrom = sentW.length;
@@ -1528,13 +1494,23 @@ async function selfCheck(): Promise<number> {
       await ok(() => noLabel.taken === "SMD-30" && noLabel.rework?.note?.includes("has a label named agent-rework yet") === true && render(noLabel, rcfg).includes("  neither team SMD nor the workspace has a label named agent-rework yet (the maintainer makes it), so no rework ticket is read.\n") && !render(noLabel, rcfg).includes("A rework round would take"), "without the label the dry run says so in one note, reads no rework ticket, and still takes the agent-ready one");
       const broken = await dryRun(rcfg, { gql: async <T>(q: string) => { if (q === REWORK_BOARD_QUERY) throw new Error("Linear answered 503"); return gql<T>(q); }, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => broken.taken === "SMD-30" && broken.rework?.note === "the rework reads failed: Linear answered 503" && broken.rework.verdicts.length === 0, "a rework read that fails says so in one note, and the selection's verdicts stand");
+      // The extra claims read failing (the brain's /v1/brain answering 500) is the extra ids' alone: a candidate's claims
+      // are the selection's own read (review pass 4).
+      const unassigned = reworkBoard.map((t) => ({ ...t, assignee: null }));
+      const gqlBoth: Gql = async <T>(q: string) => (q === REWORK_BOARD_QUERY ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: unassigned } } as T, errors: [] } : gql<T>(q));
+      const brainDown: Fetch = (u, init) => (u === "http://127.0.0.1:8010/api/v1/brain" ? Promise.resolve(json({}, 500)) : fetchW(u, init));
+      const selWork: Facts = { branches: [{ name: "agent/smd-31-x", sha: H }], worktrees: [], openPrs: [], trustedAuthors: [LOGIN], claims: (id) => (id === "SMD-31" ? { claims: [claim({ id: "c-SMD-31", issue: "SMD-31", holder: "agent-runner", label: "agent-runner agent/smd-31-x" })], truncated: false } : { unreadable: "not read" }), prsOfBranch: () => undefined };
+      const split = await readRework(rcfg, { gql: gqlBoth, fetch: brainDown, keys: { brain: SENTINEL_KEY, github: GHT }, state, runnerDir: runner }, { readyLabelId: "L-ready", handedBackLabelId: "L-back", initiativeId: "i", work: selWork, candidates: ["SMD-31"], claimsNote: null });
+      const reasonsOf = (id: string) => split.verdicts.find((v) => v.identifier === id)?.reasons ?? [];
+      await ok(() => !reasonsOf("SMD-31").some((r) => r.startsWith("claims can't be read")) && reasonsOf("SMD-32").some((r) => r.startsWith("claims can't be read") && r.includes("answered 500")), "a failed read of the extra ids' claims holds those alone: a candidate's claims, read fine by the selection, carry no \"claims can't be read\" (review pass 4)");
       rmSync(join(claimsDir(runner), "c-SMD-31.json"));
       const lost = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => lost.rework?.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.join() === "its published run (R1) no longer keeps its claim's token", "the token looked for in the runner's claims directory: gone, the ticket is held");
       writeToken(claimsDir(runner), { id: "c-SMD-31", token: "wc_x", ticket: "SMD-31", piece: null, lease_seconds: 604800 });
-      const dirty: Runner = async (cmd) => (cmd.includes("status") ? { code: 0, stdout: " M x.ts\n", stderr: "" } : gitRun(cmd));
-      const wip = await dryRun(rcfg, { gql, run: dirty, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
-      await ok(() => wip.rework?.taken === null && wip.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.includes("/w/review")) === true, "a worktree on the run's branch with changes of its own holds the ticket: git status there is read");
+      reviewTree = true;
+      const wip = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      reviewTree = false;
+      await ok(() => wip.rework?.taken === null && wip.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.startsWith("worktree /w/review ")) === true && !gitCmds.some((c) => c.includes("status")), "a worktree on the run's branch at the PR's head holds the ticket, its reason naming it, and no git status is run: no worktree is the run's own (review pass 4, the maintainer's rule)");
     } finally {
       rmSync(wroot, { recursive: true, force: true });
     }

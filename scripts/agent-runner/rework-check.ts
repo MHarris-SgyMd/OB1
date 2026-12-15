@@ -213,8 +213,8 @@ export async function selfCheck(): Promise<number> {
   await section("review pass 2", () => {
     const local = facts({ more: { branches: [{ name: "agent/smd-1-x", sha: "a".repeat(40) }, { name: "agent/smd-1-x", sha: "c".repeat(40) }] } });
     ok(has(reasons(ticket("SMD-1"), local), "agent/smd-1-x (a PR open)"), "a copy of the run's branch at another commit (a person's unpushed work) holds it");
-    const treeAtHead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }], worktreeClean: () => true } });
-    ok(reasons(ticket("SMD-1"), treeAtHead).length === 0, "a clean worktree on the run's branch at the PR's head (a checkout to read it) is the run's own");
+    const treeAtHead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }] } });
+    ok(has(reasons(ticket("SMD-1"), treeAtHead), "worktree /w/pr-100"), "a worktree on the run's branch at the PR's head (a checkout to read it) holds it too, named: no worktree is the run's own (PR 2 review pass 4, the maintainer's rule)");
     const treeAhead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "c".repeat(40) }] } });
     ok(has(reasons(ticket("SMD-1"), treeAhead), "worktree /w/pr-100"), "one at another commit holds it");
     const badTime = pr([item(), item({ kind: "review", reviewState: "APPROVED", author: "x", at: "not a time" }), item({ kind: "review", reviewState: "CHANGES_REQUESTED", author: "x", at: "2026-12-14T11:30:00Z" })]);
@@ -257,10 +257,10 @@ export async function selfCheck(): Promise<number> {
     const dismissedLines = pr([item(), item({ kind: "review", reviewState: "DISMISSED", body: "rename X" }), item({ kind: "line", reviewState: "DISMISSED", body: "off by one here", path: "a.ts", line: 3 })]);
     const v = selectRework([ticket("SMD-1")], facts({ feedback: dismissedLines }), RULES)[0];
     ok(v.take && v.feedback?.comments === 1 && v.feedback.lines === 0 && v.feedback.reviews === 0, "a dismissed review's line comments are withdrawn with it");
-    const tree = (clean: boolean | null | undefined): ReworkFacts => facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }], ...(clean === undefined ? {} : { worktreeClean: () => clean }) } });
-    ok(has(reasons(ticket("SMD-1"), tree(false)), "worktree /w/pr-100"), "a worktree at the PR's head with changes of its own (a person fixing by hand) holds it");
-    ok(has(reasons(ticket("SMD-1"), tree(null)), "worktree /w/pr-100") && has(reasons(ticket("SMD-1"), tree(undefined)), "worktree /w/pr-100"), "one whose state couldn't be read, or wasn't read, holds it");
-    ok(reasons(ticket("SMD-1"), tree(true)).length === 0, "a clean one at the PR's head is the run's own");
+    // PR 1's clean-worktree cases went with the clean check (PR 2 review pass 4): any worktree on the branch holds it.
+    const hiddenAsk = pr([item(), item({ kind: "review", reviewState: "CHANGES_REQUESTED", body: "hidden ask", hidden: true, at: "2026-12-14T11:30:00Z" })]);
+    const held = feedbackFor(hiddenAsk, RULES, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"));
+    ok(held.reasons.some((r) => r.includes("requests changes")) && !held.items.some((i) => i.body === "hidden ask") && held.items.length === 1, "a hidden review requesting changes, the reviewer's latest, still holds it (step 0 hands over), and its body is no feedback (PR 2 review pass 4)");
     const during = facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })], feedback: pr([item({ at: "2026-12-14T11:45:00Z" })]) });
     ok(reasons(ticket("SMD-1"), during).length === 0, "feedback written while a round worked (after it read, before its push) is the next round's");
     const cut = { labelIds: ["L-rework", "L-handed"], historyComplete: false, history: [add("2026-12-13T09:00:00Z", ["L-handed"]), add("2026-12-14T12:00:00Z", ["L-rework"])] };
