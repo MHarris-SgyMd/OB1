@@ -147,7 +147,7 @@ function stubFetch(s: RenewScenario, seq: string[] = [], stamp: StampScenario = 
 /** A stubbed Linear client for the PR-link comment (board.comment reads the issue then creates the comment). */
 function stubGql(commentSuccess = true, seq: string[] = []): { gql: Gql; calls: string[] } {
   const calls: string[] = [];
-  const gql: Gql = async <T>(query: string, variables: Record<string, unknown> = {}): Promise<GqlResult<T>> => {
+  const gql: Gql = async <T>(query: string, _variables: Record<string, unknown> = {}): Promise<GqlResult<T>> => {
     calls.push(query.includes("commentCreate") ? "comment" : query.includes("issue(id") ? "issue" : "other");
     if (query.includes("commentCreate")) seq.push("comment");
     const data = (v: unknown): GqlResult<T> => ({ data: v as T, errors: [] });
