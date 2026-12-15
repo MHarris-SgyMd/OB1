@@ -94,7 +94,7 @@ import { actorPayload } from "../server-portable/store.ts";
 import { dueInstant, levelOf, reasonOf, type PriorityLevel, type PriorityScale } from "../server-portable/priority-scale.ts";
 import { priorityWritersProblem } from "./priority-writers.ts";
 import { LINEAR_SYSTEM, linearAdapter, renderIssue, SAMPLE_ISSUE, WATERMARK_KEY } from "./ingest-linear.ts";
-import { markdownAdapter, markdownFiles, MARKDOWN_SYSTEM } from "./ingest-markdown.ts";
+import { markdownAdapter, markdownFiles } from "./ingest-markdown.ts";
 import { ItemsRefusal, parseItems, PIPELINE_META_KEYS, RESERVED_SYSTEMS, SAMPLE_ITEM, SAMPLE_LINE } from "./ingest-items.ts";
 import { IdentityHeld, identityHash, recordStructure, runName as structureRunName, type Structure, type StructureResult } from "./ingest-structure.ts";
 import { commandLine } from "./cli.ts";

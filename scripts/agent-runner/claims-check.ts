@@ -11,7 +11,7 @@
 import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLAIM_BRANCH_MAX, brainBase, brainReady, claimWork, claimsDir, deleteToken, listTokens, readToken, releaseClaim, renewClaim, stampWaiting, writeToken, type ClaimReply } from "./claims.ts";
+import { CLAIM_BRANCH_MAX, brainBase, brainReady, claimWork, claimsDir, deleteToken, listTokens, readToken, releaseClaim, renewClaim, stampWaiting, writeToken } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 
 /** A minimal Config with a REST URL, enough for the claim calls (the rest is unused here). */
@@ -60,7 +60,6 @@ export async function selfCheck(): Promise<number> {
       console.log(`  ✗ ${name}: it threw (${String((e as Error)?.stack ?? (e as Error)?.message ?? e).slice(0, 300)})`);
     }
   };
-  const kind = (r: ClaimReply): string => r.kind;
 
   const fixture = mkdtempSync(join(tmpdir(), "obr-claims-"));
   try {

@@ -23,7 +23,6 @@
     '[data-message-author-role="assistant"]',
     '[data-testid^="conversation-turn-"] [data-message-author-role="assistant"]'
   ].join(', ');
-  const MESSAGE_BODY_SELECTOR = `${USER_SELECTOR}, ${ASSISTANT_SELECTOR}`;
 
   function getElementText(el) {
     return String(el?.innerText || el?.textContent || '').trim();
