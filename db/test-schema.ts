@@ -280,9 +280,15 @@ function definedIn(file: string): string[] {
  * has to run 154 first. A restore that reaches 154 through 151 reaches 165
  * by the closure: 154 defines thought_validity, which 165 last defines. 167 is 152's ob1_work_claim_json with the
  * claim's place (SMD-5193), and carries 152: a restore re-runs 115, 140 and
- * 152 (152 carries the first two), then 167.
+ * 152 (152 carries the first two), then 167. 169 is 134's thought_facets_validate
+ * with the parent_of link (SMD-5218), and carries 134: a restore of the
+ * validator re-runs 134 (and, through it, 120, 102 and 111), then 169, as it
+ * re-ran 134 before; 169's other two bodies, 053's record_source_links and
+ * 079's consolidation_tickets_linked, need no entry: a restore that names
+ * either reaches 169 by its last definer, and re-running 053 or 079 by the
+ * closure would bring back what later files replaced.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
 async function restoreShipped(...fns: string[]): Promise<string[]> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
@@ -7176,7 +7182,7 @@ console.log("\n[48] Migration 053: the source beside the thought — the canonic
   assert(/ob1:link-facet/.test(validatorSrc), `…and of thought_facets_validate, whose later definers carry the link-facet sentinel (its last definer ${lastDefinerOf("thought_facets_validate")})`);
   assert(/CASE WHEN v_structured THEN extraction_key = p_extraction_key ELSE extraction_key NOT LIKE 'source:%' END/.test(rteSrc) && (rteSrc.match(/WHERE (?:thought_entities|ob1_entity_edges)\.extraction_key NOT LIKE 'source:%'/g) ?? []).length === 2,
     "the rule is spelled on the key prefix: a source: pass replaces its own rows, an extraction the rest, and both conflict clauses yield to source:");
-  assert(/link \(migration 053\)/.test(validatorSrc) && /relation \(migration 084\)/.test(validatorSrc) && LINK_RELATIONS.every((r) => validatorSrc.includes(`'${r}'`)) && LINK_RELATIONS.length === 6, `the validator's hint names the new kind, and every relation the contract names it admits (${LINK_RELATIONS.join(", ")})`);
+  assert(/link \(migration 053\)/.test(validatorSrc) && /relation \(migration 084\)/.test(validatorSrc) && LINK_RELATIONS.every((r) => validatorSrc.includes(`'${r}'`)) && LINK_RELATIONS.length === 7, `the validator's hint names the new kind, and every relation the contract names it admits (${LINK_RELATIONS.join(", ")})`);
   const tc = (await one<{ c: string | null }>(TABLE_COMMENT_SQL, ["thought_sources"])).c ?? "";
   assert(/SMD-1867/.test(tc) && /byte for byte/.test(tc) && /derived/.test(tc), "the table's comment states the round-trip rule: the canonical is the truth, the text and links derived");
 
@@ -12240,8 +12246,8 @@ console.log("\n[70] Migration 079: two tickets Linear links are never paired for
   const vol = await q<{ f: string; v: string }>(`SELECT p.oid::regprocedure::text AS f, provolatile AS v FROM pg_proc p WHERE p.oid IN ($1::regprocedure, $2::regprocedure)`, [LEFT, LINKED]);
   assert((await functionsNamed("consolidation_linked_ticket_pairs_left_out")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && vol.every((r) => r.v === "s")
       && /AND consolidation_tickets_linked\(me\.metadata, o\.metadata\)/.test(counter) && !/LIMIT/.test(counter)
-      && /coalesce\(p_a->>'ticket', p_a->>'issue'\)/.test(predicate) && /IN \('child_of', 'blocks', 'blocked_by', 'relates_to'\)/.test(predicate) && /f\.valid_until IS NULL/.test(predicate),
-    `the count holds the condition turned round with no k cut, and the predicate reads node_state's key, four structured relations (not duplicate_of), active links only — both STABLE (${vol.map((r) => `${r.f}:${r.v}`).join(", ")})`);
+      && /coalesce\(p_a->>'ticket', p_a->>'issue'\)/.test(predicate) && /IN \('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to'\)/.test(predicate) && /f\.valid_until IS NULL/.test(predicate),
+    `the count holds the condition turned round with no k cut, and the predicate reads node_state's key, five structured relations (parent_of since 169; not duplicate_of), active links only — both STABLE (${vol.map((r) => `${r.f}:${r.v}`).join(", ")})`);
   const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
   assert(/066/.test(comment) && /079/.test(comment) && /Linear link/.test(comment), "the comment names 066, 079 and the linked-tickets rule");
 
@@ -12365,6 +12371,8 @@ console.log("\n[70] Migration 079: two tickets Linear links are never paired for
   await reapply("079");
   assert((await functionsNamed("consolidation_candidates")) === 1 && (await functionsNamed("consolidation_linked_ticket_pairs_left_out")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && (await cands(N1)).join() === after.join() && (await leftOut(N1)) === 4,
     "a re-apply leaves one body carrying the rule, one count and one predicate");
+  // 169 last defines the predicate, with parent_of (SMD-5218): 079's re-apply put 079's back.
+  await restoreShipped("consolidation_tickets_linked");
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`DELETE FROM derivations`);
@@ -17608,8 +17616,8 @@ console.log("\n[108] Migration 120: a work thread's edges — the thoughts holdi
     assert(/120/.test(c) && /SMD-3306/.test(c), `${sig}'s comment names 120 and the ticket`);
   }
   const validatorComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["thought_facets_validate()"])).c ?? "";
-  assert(/For a relation since 120: one naming a subject key is a thread's edge/.test(validatorComment) && /Migrations 042, 053, 084, 102, 111, 120, 134\.$/.test(validatorComment),
-    `the validator's comment says what a thread's edge is and names its migrations, 120 and 134 the last (${validatorComment.slice(-60)})`);
+  assert(/For a relation since 120: one naming a subject key is a thread's edge/.test(validatorComment) && /Migrations 042, 053, 084, 102, 111, 120, 134, 169\.$/.test(validatorComment),
+    `the validator's comment says what a thread's edge is and names its migrations, 120, 134 and 169 the last (${validatorComment.slice(-60)})`);
   const closeComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["close_thought_subject(uuid, uuid, text)"])).c ?? "";
   const indexComments = await q<{ c: string | null }>(`SELECT obj_description(to_regclass(n), 'pg_class') AS c FROM unnest(ARRAY['thought_facets_relation_active_uniq', 'thought_facets_relation_thread_uniq', 'thought_facets_thread_key_idx']) n`);
   const payloadComment = (await one<{ c: string | null }>(`SELECT col_description('thought_facets'::regclass, attnum) AS c FROM pg_attribute WHERE attrelid = 'thought_facets'::regclass AND attname = 'payload'`)).c ?? "";
@@ -28488,6 +28496,77 @@ console.log("\n[152] Migration 167: a work claim records where its holder works 
   } finally {
     await db.exec(`DELETE FROM work_claims WHERE issue LIKE 'SMD-875%'`).catch(() => {});
     await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[152]%'`).catch(() => {});
+  }
+}
+
+console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) — thought_facets_validate admits a parent_of link and names it when it refuses another word; record_source_links keeps it, where it dropped it; consolidation_tickets_linked joins a parent and the child its row names, either way round, and not once the link closes; each comment names 169; 079 or 134 re-applied by hand puts back a body with no parent_of, and the restore ends with 169");
+{
+  const file = files.find((f) => /^\d{3}_parent_of_link\.sql$/.test(f)) ?? "no NNN_parent_of_link.sql";
+  type R = { ok: boolean; added: number; closed: number; kept: number; dropped: number };
+  const thought = async (content: string, metadata: Record<string, unknown>) =>
+    (await db.query<{ r: { id: string } }>(`SELECT upsert_thought($1, $2::jsonb) AS r`, [content, JSON.stringify({ metadata })])).rows[0].r.id;
+  const record = async (id: string, links: { relation: string; target: string }[]) =>
+    (await db.query<{ r: R }>(`SELECT record_source_links($1::uuid, 'linear', $2::jsonb) AS r`, [id, JSON.stringify(links)])).rows[0].r;
+  const raw = async (id: string, relation: string) => {
+    try {
+      await db.query(`INSERT INTO thought_facets (thought_id, kind, payload) VALUES ($1::uuid, 'link', jsonb_build_object('system', 'jira', 'relation', $2::text, 'target', 'JIRA-1'))`, [id, relation]);
+      await db.query(`DELETE FROM thought_facets WHERE thought_id = $1::uuid AND kind = 'link' AND payload->>'system' = 'jira'`, [id]);
+      return "admitted";
+    } catch (e) { return `refused: ${(e as Error).message.split("\n")[0]}`; }
+  };
+  const linked = async (a: string, b: string) =>
+    (await db.query<{ l: boolean }>(`SELECT consolidation_tickets_linked($1::jsonb, $2::jsonb) AS l`, [JSON.stringify({ ticket: a }), JSON.stringify({ ticket: b })])).rows[0].l;
+  const comment = async (sig: string) => (await db.query<{ c: string | null }>(`SELECT obj_description($1::regprocedure, 'pg_proc') AS c`, [sig])).rows[0].c ?? "";
+  try {
+    const shipped = await restoreShipped("record_source_links", "thought_facets_validate", "consolidation_tickets_linked");
+    const definers = ["record_source_links", "thought_facets_validate", "consolidation_tickets_linked"].map(lastDefinerOf);
+    assert(shipped.at(-1) === file && definers.every((d) => d === file), `each of the three functions' last definer is ${file}, and the restore ends with it (${definers.join(", ")})`);
+    // The parent's row, as board-sync writes one (SMD-5218 PR 2): its children as parent_of, its own parent as child_of.
+    const parent = await thought("[153] SMD-8761 the parent", { source: "linear", issue: "SMD-8761" });
+    const first = await record(parent, [{ relation: "parent_of", target: "SMD-8762" }, { relation: "child_of", target: "SMD-8760" }, { relation: "parent", target: "SMD-8763" }]);
+    const stored = (await db.query<{ r: string }>(`SELECT payload->>'relation' || '=' || (payload->>'target') AS r FROM thought_facets WHERE thought_id = $1::uuid AND kind = 'link' AND valid_until IS NULL ORDER BY 1`, [parent])).rows.map((x) => x.r).join(" ");
+    assert(first.ok && first.added === 2 && first.dropped === 1 && stored === "child_of=SMD-8760 parent_of=SMD-8762",
+      `record_source_links keeps parent_of beside child_of and still drops a word no source states (${JSON.stringify(first)} | ${stored})`);
+    const again = await record(parent, [{ relation: "parent_of", target: "SMD-8762" }, { relation: "child_of", target: "SMD-8760" }]);
+    assert(again.added === 0 && again.kept === 2 && again.closed === 0, `the same set twice writes nothing (${JSON.stringify(again)})`);
+    // The validator: parent_of admitted on any system's link; another word refused, the message naming parent_of.
+    const admitted = await raw(parent, "parent_of"), refused = await raw(parent, "parent");
+    assert(admitted === "admitted" && /a link's relation must be references, child_of, parent_of, blocks, blocked_by, relates_to or duplicate_of, got 'parent'/.test(refused),
+      `the validator admits parent_of and names it when it refuses another word (${admitted} | ${refused})`);
+    // 079's rule: a parent and the child its row names are linked, from either thought's side; a ticket it does not
+    // name is not.
+    const both = [await linked("SMD-8761", "SMD-8762"), await linked("SMD-8762", "SMD-8761"), await linked("SMD-8762", "SMD-8763")];
+    assert(JSON.stringify(both) === "[true,true,false]", `consolidation_tickets_linked joins the parent and the child its parent_of names, either way round, and no other (${JSON.stringify(both)})`);
+    await record(parent, [{ relation: "child_of", target: "SMD-8760" }]);
+    const closed = await linked("SMD-8761", "SMD-8762");
+    assert(closed === false, `once the source stops stating the parent_of link it is closed, and the two are no longer linked (${closed})`);
+    await record(parent, [{ relation: "parent_of", target: "SMD-8762" }, { relation: "child_of", target: "SMD-8760" }]);
+    const comments = [await comment("thought_facets_validate()"), await comment("record_source_links(uuid, text, jsonb)"), await comment("consolidation_tickets_linked(jsonb, jsonb)")];
+    assert(/references \| child_of \| parent_of \(since 169\) \| blocks/.test(comments[0]) && /Migrations 042, 053, 084, 102, 111, 120, 134, 169\./.test(comments[0])
+        && /since 169, parent_of \(SMD-5218\)/.test(comments[1]) && /child_of \| parent_of \(since 169\) \| blocks/.test(comments[2]) && /Migrations 079, 169 \(SMD-2448, SMD-5218\)/.test(comments[2]),
+      "each function's comment names parent_of and 169");
+    // 079 and 134 re-applied by hand each put back a body with no parent_of (preflight's remedies name 169 after them);
+    // the restore ends with 169.
+    await reapply("079");
+    const under079 = await linked("SMD-8761", "SMD-8762");
+    const restored079 = await restoreShipped("consolidation_tickets_linked");
+    const after079 = await linked("SMD-8761", "SMD-8762");
+    await reapply("134");
+    const under134 = await raw(parent, "parent_of");
+    const restored134 = await restoreShipped("thought_facets_validate");
+    const after134 = await raw(parent, "parent_of");
+    assert(under079 === false && restored079.at(-1) === file && after079 === true
+        && under134.startsWith("refused: a link's relation must be references, child_of, blocks") && restored134.at(-1) === file && after134 === "admitted",
+      `079 re-applied reads the parent_of link as no link and 134 re-applied refuses it; each restore ends with ${file} (${under079} ${restored079.at(-1)} ${after079} | ${under134.slice(0, 80)} | ${restored134.at(-1)} ${after134})`);
+    // A re-apply of 169 is a no-op: one body each, the link standing.
+    const reapplied = await reapply(file.slice(0, 4));
+    assert(reapplied === file && (await functionsNamed("record_source_links")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && (await functionsNamed("thought_facets_validate")) === 1
+        && await linked("SMD-8761", "SMD-8762"),
+      "a re-apply of 169 leaves one body of each and the link standing");
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  } finally {
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[153]%'`).catch(() => {});
   }
 }
 
