@@ -166,10 +166,11 @@ export interface ListenPass {
   /**
    * The same of the second question (SMD-5037): the seconds since the pass that first had a request of it with no
    * answer, while a held stream names a grant; 0 once every request of one pass is answered, while no held stream
-   * names a grant, and on a pass with no second question. What the entry's second metric reads. As above, it is
-   * the age of the time with no answer and not one stream's: a stream opened under a grant late in it reads the
-   * whole of it. While no stream names a grant it reads 0 with that time still open, as the first reads 0 with no
-   * stream held: no stream is then kept that the answer could have ended, and keyed /health says since when.
+   * names a grant, and on a pass with no second question. What the entry's metric of this question reads. As
+   * above, it is the age of the time with no answer and not one stream's: a stream opened under a grant late in it
+   * reads the whole of it. While no held stream names a grant it reads 0 with that time still open, as the first
+   * reads 0 with no stream held, and keyed /health says since when. A stream held under a grant already known as
+   * listed names a grant like any other, until the next pass ends it.
    */
   grantsUnansweredS: () => number;
 }
@@ -534,7 +535,7 @@ export function createListenPass(deps: {
       timer = undefined;
     },
     unansweredS: () => (unansweredSince === null || streams.held().length === 0 ? 0 : Math.max(0, (now() - unansweredSince) / 1000)),
-    asksGrants: askGrants !== undefined,
+    asksGrants: Boolean(askGrants),
     grantsUnansweredS: () => (grantsUnansweredSince === null || streams.grants().length === 0 ? 0 : Math.max(0, (now() - grantsUnansweredSince) / 1000)),
   };
 }

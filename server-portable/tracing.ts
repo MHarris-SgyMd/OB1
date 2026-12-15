@@ -85,10 +85,11 @@ export function observeListenPass(read: () => number, provider: otel.MeterProvid
  * How long the same pass's second question, which asks the authorization server which grants have ended, has gone
  * without an answer (SMD-5037): the seconds since the pass that first had a request of it with no answer, read at
  * each export from what the pass keeps; 0 once every request of one pass is answered, and while no held stream names
- * a grant. A gauge with no label, as the one above is, and for the same reason a metric: the pass's line for such a
- * time is written once, as it begins, and goes with a recreated container. Made only by a server whose pass has
- * that question, which is one that trades OAuth tokens. By the unit's rule its series in the profile's Prometheus
- * is `ob1_mcp_listen_pass_grants_unanswered_seconds`, which SMD-5037's second pull request reads on a stack.
+ * a grant. A gauge with no label, as the one above is. Keyed /health says since when, and the pass's line says when
+ * it began, once; this says how long, at each export, which an alert rule can read. Made only by a server whose
+ * pass has that question, which is one that trades OAuth tokens. By the unit's rule its series in the profile's
+ * Prometheus is `ob1_mcp_listen_pass_grants_unanswered_seconds`, which SMD-5037's second pull request reads on a
+ * stack.
  */
 export function observeListenGrants(read: () => number, provider: otel.MeterProvider = otel.metrics.getMeterProvider()): boolean {
   try {

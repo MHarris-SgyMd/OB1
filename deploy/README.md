@@ -2550,17 +2550,24 @@ all the same: its streams are ended at the first pass that is answered, and
 until then `end_listen_streams` ends them, by their caller's name.
 Where the server sends metrics, a gauge of its own says how long
 (SMD-5037): `ob1.mcp.listen_pass.grants_unanswered`, in seconds with no
-label. It is this outage's age, counted from the pass that first had no
-answer, and read while a held stream names a grant. It reads 0 once a pass
-is answered whole, while no held stream names a grant, and from the end of
-the stop's drain. As with the gauge above, it is not one stream's age: a
-stream opened under a grant late in an outage reads the whole of it. A
-server that trades no OAuth token has no such question, and sends no such
-series. `listen`'s `pass` on keyed `/health` says since when, under
-`grants` (below), a stream held or not. The dashboard's panel and the alert
-still read the REST core's question alone: a panel and an alert for this
-one are SMD-5037's second pull request, which also reads the gauge's name
-in the profile's Prometheus. With `auth` stopped for four
+label. By the rule the other series follow it is
+`ob1_mcp_listen_pass_grants_unanswered_seconds` in the profile's
+Prometheus, which is not yet read on a stack. It is this outage's age,
+counted from the pass that first had no answer, and read while a held
+stream names a grant. It reads 0 once a pass is answered whole, while no
+held stream names a grant, and from the end of the stop's drain. In the
+rest it is as the gauge above. It is not one stream's age: a stream opened
+under a grant late in an outage reads the whole of it, and one opened in
+the minute after the authorization server is well again reads it until the
+next pass is answered. A server that ends without a last export leaves its
+last reading for Prometheus's lookback. A pass that throws is said by its
+line and its record, and not by the gauge. A server that trades no OAuth
+token has no such question, and sends no such series. `listen`'s `pass` on
+keyed `/health` says since when, under `grants` (below), a stream held or
+not. No panel shows this gauge and no alert rule reads it yet: the
+dashboard's panel and the alert are of the REST core's question alone, and
+those for this one are SMD-5037's second pull request, which also reads
+the gauge's name on a stack. With `auth` stopped for four
 and a half minutes on a scratch stack, the cause read `no answer within 10
 s`, every stream was kept, and the line that ended it read 300 s (measured
 once, SMD-4493).
@@ -2816,16 +2823,17 @@ counts in name order; `open` is their sum. And `pass`, of the asking above:
 `unanswered_since`, when the pass was made that first had a request with no
 answer, set until a pass is answered whole. `answered` is null until a pass
 has been answered, which a server that has held no stream has never had, and
-`unanswered_since` whenever no outage is open. Where the server trades OAuth
+`unanswered_since` whenever no outage is open.
+It stands through a time with no stream held, the REST core still
+being asked then, of no caller. Where the server trades OAuth
 tokens, `pass` has `grants` too (SMD-5037): the same two, of the pass's
 second question ("The same pass asks a second question", above). There
 `answered` is when the authorization server last answered a request of that
 question, and `unanswered_since` when the pass was made that first had one
 with no answer. A pass with no grant to ask of and no such outage open asks
-nothing, and leaves both as they were. A server that trades none has no
-`grants`.
-It stands through a time with no stream held, the REST core still
-being asked then, of no caller. It rides on the brain's record,
+nothing, and leaves both as they were, so `answered` is null on a server
+none of whose streams has named a grant. A server that trades none has no
+`grants`. `listen` rides on the brain's record,
 so where the route answers `ok` there is no count, and the metric is the only
 reading: with the REST core away (that request's line is `error`, `FAILED`),
 with the key not cleared within the deadline, and for a key that may not read

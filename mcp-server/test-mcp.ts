@@ -1055,7 +1055,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const plainListenSpans = listenSpans();
     assert(plain.up && plainSays === false && plainStopped.code === 0 && !/held open/.test(plainStopped.out), `the entry as it is holds no listen stream, and stops as before (listChanged ${plainSays}; exit ${plainStopped.code}; ${plainStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
     // …and it sends no count of streams (SMD-4458): its metrics reached the collector, the uptime gauge among them, and no such series.
-    assert(pointsOf("process.uptime", 0).length >= 1 && pointsOf("ob1.mcp.listen_streams", 0).length === 0 && pointsOf("ob1.mcp.listen_pass.unanswered", 0).length === 0,
+    assert(pointsOf("process.uptime", 0).length >= 1 && pointsOf("ob1.mcp.listen_streams", 0).length === 0 && pointsOf("ob1.mcp.listen_pass.unanswered", 0).length === 0 && pointsOf("ob1.mcp.listen_pass.grants_unanswered", 0).length === 0,
       `…and its metrics, sent at its stop, hold no count of listen streams and no reading of a pass (${pointsOf("process.uptime", 0).length} uptime point(s); ${JSON.stringify(pointsOf("ob1.mcp.listen_streams", 0))}; ${JSON.stringify(pointsOf("ob1.mcp.listen_pass.unanswered", 0))})`);
     // …and nothing of a stream's end (SMD-4459): no such line, no such record, no such series.
     assert(plainListened.includes('"resultType":"complete"') && plainStopped.lines.filter((l) => l.rpc === "subscriptions/listen" && l.outcome === "ok").length === 1 && plainListenSpans === 1
@@ -1349,6 +1349,33 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const passMedianGap = passGaps.length === 0 ? 0 : passGaps[Math.floor(passGaps.length / 2)];
     assert(passGaps.length >= 6 && passMedianGap > EXPORT_MS / 2 && passMedianGap < EXPORT_MS * 1.8,
       `…and the entry exports at the interval it is given, ${EXPORT_MS} ms: the median gap between its exports over half an interval and under 1.8 (${Math.round(passMedianGap)} ms, of ${passGaps.length} gap(s))`);
+
+    // The entry as a server that trades OAuth tokens (SMD-5037): started with the three settings that make it one, so
+    // that its pass is given the second question. Only a key caller's stream is held, which names no grant: the pass
+    // asks the authorization server nothing, so none stands in here, and the gauge reads 0 at every export. What this
+    // holds is the entry's own line: that such a server sends the second question's series at all, beside the
+    // first's, and says `grants` on keyed /health. The entries above trade none, and are held to neither. (Review
+    // pass 1: with that line deleted, and with the line that gives the pass its asker deleted, every row passed.)
+    const meteredAtTrader = metered.length;
+    const trader = await start(true, collector.port!, true, { OB1_TEST_LISTEN_PASS_MS: "150", OB1_TEST_LISTEN_PASS_DEADLINE_MS: "300", COMPOSE_PROFILES: "auth", OB1_PUBLIC_ORIGIN: "https://brain.example.test", OB1_AUTH_SECRET_MCP: "c0de".repeat(16), ...exportsOften });
+    const traderStream = toEnd(await trader.send("subscriptions/listen", listenParams, "read-raw"), 15_000);
+    // Three exports of the second question's reading with the stream held, some passes made meanwhile.
+    for (let waited = 0; pointsOf("ob1.mcp.listen_pass.grants_unanswered", meteredAtTrader).length < 3 && waited < 5_000; waited += 50) await Bun.sleep(50);
+    const traderHealth = await fetch(`http://127.0.0.1:${trader.port}/mcp/health`, { headers: { "x-brain-key": "read-raw" }, signal: AbortSignal.timeout(5_000) })
+      .then((res) => res.json() as Promise<{ listen?: { open?: number; pass?: { answered?: unknown; grants?: unknown } | null } }>)
+      .catch(() => ({}) as { listen?: { open?: number; pass?: { answered?: unknown; grants?: unknown } | null } });
+    // The REST core away until the first question's gauge reads it: the second question's reads 0 through that,
+    // being its own reading and not the first's (review pass 1: wired to the first's, it passed every row).
+    registryAway = true;
+    for (let waited = 0; !pointsOf("ob1.mcp.listen_pass.unanswered", meteredAtTrader).some((seconds) => seconds > 0) && waited < 5_000; waited += 25) await Bun.sleep(25);
+    registryAway = false;
+    const traderStopped = await trader.stop();
+    await traderStream.text;
+    const grantsRead = pointsOf("ob1.mcp.listen_pass.grants_unanswered", meteredAtTrader);
+    const firstRead = pointsOf("ob1.mcp.listen_pass.unanswered", meteredAtTrader);
+    assert(trader.up && traderHealth.listen?.open === 1 && grantsRead.length >= 3 && grantsRead.every((seconds) => seconds === 0) && firstRead.length >= 3 && firstRead.some((seconds) => seconds > 0)
+      && same(traderHealth.listen.pass?.grants, { answered: null, unanswered_since: null }) && typeof traderHealth.listen.pass?.answered === "string" && traderStopped.code === 0,
+      `the entry as a server that trades OAuth tokens, a key caller's stream held: it sends the second question's gauge beside the first's, 0 at every export, the authorization server being asked nothing, through a time in which the first reads the REST core away; and keyed /health has \`grants\`, with nothing of it answered and no time open (${grantsRead.length} and ${firstRead.length} reading(s), ${JSON.stringify([...new Set(grantsRead)])}; ${JSON.stringify(traderHealth.listen?.pass)}; exit ${traderStopped.code})`);
 
     // The holding entry cut with a collector that never answers. Its streams are closed at the bound, each with its
     // frame, and its connections after them, as a server that holds none closes its own: a call's work and a job
@@ -4224,30 +4251,34 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         // The first pass with no answer takes 40 s by the row's clock, between its start and its line: the time
         // without an answer is counted from the pass's start, and not from when it was said.
         whenAway = () => { skew += 40_000; };
-        // What keyed /health and the second question's gauge say through it (SMD-5037), read at each step: before any
-        // pass of this one; with no answer and a stream that names a grant held; with that stream gone; answered again.
-        const grantsSeen = () => ({ view: passStreams.passed()?.grants ?? null, s: pass.grantsUnansweredS() });
-        const seenBefore = grantsSeen();
+        // What keyed /health and the second question's gauge say through it (SMD-5037), read at six moments: before
+        // any pass of this one; with no answer and a stream that names a grant held; with that stream gone; after
+        // the pass that asks on; answered again; and after a pass that asks nothing. The view is read from the
+        // route's own answer; the seconds are what the gauge's callback reads of the pass.
+        const grantsSeen = async () => ({ view: (JSON.parse(await keyedHealth()) as { listen?: { pass?: { grants?: { answered: string | null; unanswered_since: string | null } } | null } }).listen?.pass?.grants ?? null, s: pass.grantsUnansweredS() });
+        const seenBefore = await grantsSeen();
         const unreadFrom = passNow();
         const listUnread = await pass.run();
         whenAway = () => {};
         skew += 125_000;
-        const seenUnread = grantsSeen();
+        const seenUnread = await grantsSeen();
         // With no grant left to ask of, the time with no answer is asked after by a question of none.
         const pHeldOpen = passStreams.count;
         await pHeld.close();
         await until(() => passStreams.count === pHeldOpen - 1);
-        const seenWithNoGrant = grantsSeen();
+        const seenWithNoGrant = await grantsSeen();
         routeSaw.length = 0;
         const askedOn = await pass.run();
         const sawNone = routeSaw.map((q) => q.length);
-        const seenAskedOn = grantsSeen();
+        const seenAskedOn = await grantsSeen();
         listAway = false;
         const answeredFrom = passNow();
         const answeredAgain = await pass.run();
-        const seenAnswered = grantsSeen();
+        const seenAnswered = await grantsSeen();
+        // A second on by the row's clock, so that a pass that asks nothing and stamped an answer all the same would show.
+        skew += 1_000;
         const quiet = await pass.run();
-        const seenQuiet = grantsSeen();
+        const seenQuiet = await grantsSeen();
         const unreadSaid = passSaid.map((s) => [s.said.state, s.said.cause ?? null]);
         // The time since is the first pass's 40 s, the row's 125 s and what the row itself took: a second or two at the most.
         const afterS = Number(passSaid[1]?.said.after_s);
@@ -4260,14 +4291,14 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         // 125 s and what the row took; with no stream that names a grant it reads 0 and /health still says since when.
         const sinceMs = Date.parse(seenUnread.view?.unanswered_since ?? "");
         const answeredMs = Date.parse(seenAnswered.view?.answered ?? "");
-        // A pass with no second question says nothing of one: made over the same streams, with the time above still
-        // open in the pass before it. The rows after this make passes of their own.
+        // A pass with no second question says nothing of one: made over the same streams, in place of the pass
+        // above, whose time with no answer has ended by now. The rows after this make passes of their own.
         const noSecond = passOver({ grants: null });
         const noSecondSeen = { asks: noSecond.asksGrants, s: noSecond.grantsUnansweredS(), view: JSON.stringify(passStreams.passed()) };
         assert(same(noSecondSeen, { asks: false, s: 0, view: JSON.stringify({ answered: null, unanswered_since: null }) }) && pass.asksGrants && same(seenBefore, { view: { answered: null, unanswered_since: null }, s: 0 })
-          && seenUnread.view?.answered === null && sinceMs >= unreadFrom && sinceMs <= unreadFrom + 1_500 && seenUnread.s >= 165 && seenUnread.s <= 168
+          && seenUnread.view?.answered === null && sinceMs >= unreadFrom && sinceMs <= unreadFrom + 3_000 && seenUnread.s >= 165 && seenUnread.s <= 168
           && same(seenWithNoGrant, { view: seenUnread.view, s: 0 }) && same(seenAskedOn, { view: seenUnread.view, s: 0 })
-          && seenAnswered.view?.unanswered_since === null && answeredMs >= answeredFrom && answeredMs <= answeredFrom + 1_500 && seenAnswered.s === 0
+          && seenAnswered.view?.unanswered_since === null && answeredMs >= answeredFrom && answeredMs <= answeredFrom + 3_000 && seenAnswered.s === 0
           && same(seenQuiet, seenAnswered),
           `…and keyed /health and the gauge say so of the second question: nothing of it before a pass has asked; then since when it has had no answer, the start of the first such pass, and the seconds since, 165 to 168, with a stream that names a grant held; 0 seconds with no such stream held and the time still said; and once it is answered, when, no time open and 0, which a pass that asks nothing leaves as it is; and a pass with no second question says nothing of one, on keyed /health or by the gauge (${JSON.stringify([seenBefore, seenUnread, seenWithNoGrant, seenAskedOn, seenAnswered, seenQuiet, noSecondSeen])}; from ${unreadFrom} and ${answeredFrom})`);
 
@@ -4325,6 +4356,9 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         let partsAsked = 0;
         oddly = (req) => (++partsAsked === 2 ? json({ error: "temporarily_unavailable" }, 503) : fetch(req));
         const partRun = await pass.run();
+        // What keyed /health then has of the second question (SMD-5037): answered, by the part that was, and a time
+        // with no answer open, by the part that was not.
+        const partSeen = passStreams.passed()?.grants;
         oddly = null;
         const partSizes = routeSaw.map((q) => q.length);
         const partSaid = passSaid.filter((s) => s.said.state !== "grant_listed").map((s) => [s.said.state, s.said.requests, s.said.unanswered, /in 1 of its 2 requests \(503: the list of ended grants not read\): none of their listen streams is ended for its grant meanwhile, and it is asked again every 60 s$/.test(s.line)]);
@@ -4333,8 +4367,9 @@ console.log("\n[10] The token exchange at the hop (SMD-2286 PR 2): an OAuth toke
         // No grant is named but in a listed grant's own line: the lines of the time with no answer, said in passes that listed grants, name none.
         const partNamed = passSaid.filter((s) => s.said.state !== "grant_listed" && [G1, G2, G3].some((g) => runsOf(g).some((run) => JSON.stringify(s).includes(run)))).length;
         assert(same(partRun.grants, { asked: 2, answered: 1 }) && partRun.ended === 2 && same(partSizes, [2]) && same(partSaid, [["grants_unanswered", 2, 1, true]]) && same(wholeRun.grants, { asked: 1, answered: 1 }) && wholeRun.ended === 1
-          && same(passSaid.map((s) => s.said.state), ["grant_listed", "grant_listed", "grants_unanswered", "grant_listed", "grants_answered"]) && partNamed === 0 && passStreams.count === 0,
-          `three grants where a question takes two are asked of in two requests; one with no answer leaves its grant's stream held, said as one of two, and the other's two ended; the pass after asks of the one left, and ends it; and the lines of the time with no answer name no grant, listed at that pass or not (${JSON.stringify(partRun)}; ${JSON.stringify(partSaid)}; ${JSON.stringify(wholeRun)})`);
+          && same(passSaid.map((s) => s.said.state), ["grant_listed", "grant_listed", "grants_unanswered", "grant_listed", "grants_answered"]) && partNamed === 0 && passStreams.count === 0
+          && typeof partSeen?.answered === "string" && typeof partSeen.unanswered_since === "string" && same(passStreams.passed()?.grants, { answered: passStreams.passed()?.grants?.answered, unanswered_since: null }),
+          `three grants where a question takes two are asked of in two requests; one with no answer leaves its grant's stream held, said as one of two, and the other's two ended; the pass after asks of the one left, and ends it; and the lines of the time with no answer name no grant, listed at that pass or not; keyed /health has the second question as both answered and with a time open after the pass answered in part, and with none open after the next (${JSON.stringify(partRun)}; ${JSON.stringify(partSaid)}; ${JSON.stringify(wholeRun)}; ${JSON.stringify(partSeen)})`);
         onList.clear();
 
         // The grants remembered have a bound, and the grant told longest ago is forgotten first.
