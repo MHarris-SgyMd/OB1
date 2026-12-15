@@ -1552,9 +1552,14 @@ the same, slower.
     person merged into an entity finds that entity), one a type, in type order, with no
     cursor: a name under two types lists both. `min_mentions` still applies (in either
     order), and `nameMatched` says how many the name stood for before it, so "none by that
-    name" and "none at the minimum" read apart.
+    name" and "none at the minimum" read apart. A merged-in name finds its entity even where
+    only a since-forgotten thought gave it, so a read key can confirm such a guessed name
+    (SMD-5255).
   - **Otherwise** the entities of `type` (all six when omitted) with at least
-    `min_mentions` mentions (1 by default; 0 lists the unmentioned too), in `order`:
+    `min_mentions` mentions (1 by default; 0 lists the unmentioned too, but only one an
+    edge, a merge record or an open priority statement holds: an entity nothing holds, a
+    deleted thought's residue (016's delete prunes nothing), is never listed nor found by
+    name, as forget_thought's rule (139) calls it bare), in `order`:
     `recent`, the most recently seen first (last_seen_at, ties by id), or `mentions`, the
     most mentioned first (ties by id; there a minimum of 0 reads as 1, and the reply's
     `minMentions` says so). `limit` is 1–100 (20 by default); a `cursor` pages on, passed
@@ -1588,7 +1593,9 @@ the same, slower.
   the whole (`total`), all three read in one statement, so one snapshot. Under
   `source:api:gmail` it is a source's authors, recipients and
   copies (SMD-2140's audit). A source's counts can fall short of what it stated where
-  another pass's row stood first (`heldElsewhere`).
+  another structured pass's row (another `source:` key) stood first (`heldElsewhere`,
+  given only to the writer: no read shows the shortfall), and a person stated in two roles
+  of one thought counts once. `entities` counts every row of the type whatever the filters.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
   confidences, counts, times and pass keys; an entity's name and a thought's title are
   the text's alone, quoted, as other reads keep outside text out of the value. REST

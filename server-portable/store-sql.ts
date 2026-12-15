@@ -2469,6 +2469,7 @@ export class SqlStore implements ThoughtStore {
          WHERE n.n IS NOT NULL AND e.merged_from @> ARRAY[n.n] AND e.entity_type = ANY(${this.sql.array(types, "TEXT")}::text[]))
       SELECT DISTINCT ON (e.entity_type) e.id, e.entity_type, e.name, e.first_seen_at, e.last_seen_at
         FROM hit JOIN ob1_entities e ON e.id = hit.id
+       WHERE ${this.held("e.id")}
        ORDER BY e.entity_type, hit.rank, e.id`;
     return rows.map(normaliseEntityRecord);
   }
@@ -2650,6 +2651,28 @@ export class SqlStore implements ThoughtStore {
    * beside it — the plan a prepared statement keeps for any key proves the partial index from the text, never from the
    * parameter's value.
    */
+  /**
+   * Whether something holds an entity (SMD-2993 PR 2 review pass 3): a mention, an edge from or to it, a merge record,
+   * or an open priority statement on it or taking its due time from it — forget_thought's rule for a bare entity
+   * (139), read as 141's spare test reads the statements (false for a role that cannot read them). A bare one is a
+   * deleted thought's residue (016: a delete prunes nothing), its name no thought's any longer: the listing leaves it
+   * out, where before it no read reached it.
+   */
+  private held(id: "win.id" | "e.id") {
+    // Written out per column: the column is SQL text, never a parameter.
+    return id === "win.id"
+      ? this.sql`(EXISTS (SELECT 1 FROM thought_entities h WHERE h.entity_id = win.id)
+      OR EXISTS (SELECT 1 FROM ob1_entity_edges h WHERE h.from_entity_id = win.id)
+      OR EXISTS (SELECT 1 FROM ob1_entity_edges h WHERE h.to_entity_id = win.id)
+      OR EXISTS (SELECT 1 FROM ob1_entities h WHERE h.id = win.id AND cardinality(h.merged_from) > 0)
+      OR ob1_entity_has_open_priority(win.id))`
+      : this.sql`(EXISTS (SELECT 1 FROM thought_entities h WHERE h.entity_id = e.id)
+      OR EXISTS (SELECT 1 FROM ob1_entity_edges h WHERE h.from_entity_id = e.id)
+      OR EXISTS (SELECT 1 FROM ob1_entity_edges h WHERE h.to_entity_id = e.id)
+      OR cardinality(e.merged_from) > 0
+      OR ob1_entity_has_open_priority(e.id))`;
+  }
+
   private mentionFilters(role: string | null, key: string | null) {
     const source = key !== null && key.startsWith("source:");
     return this.sql`${role === null ? this.sql`` : this.sql` AND m.mention_role = ${role}::text`}${key === null ? this.sql`` : this.sql` AND m.extraction_key = ${key}::text`}${source ? this.sql` AND m.extraction_key LIKE 'source:%'` : this.sql``}`;
@@ -2728,7 +2751,7 @@ export class SqlStore implements ThoughtStore {
           WITH win AS MATERIALIZED (SELECT u.id, u.last_seen_at FROM (${branches}) u ORDER BY u.last_seen_at DESC, u.id DESC LIMIT ${size}::int),
           hit AS (
             SELECT win.id, win.last_seen_at FROM win
-             WHERE (SELECT count(*) FROM (SELECT 1 FROM thought_entities m WHERE m.entity_id = win.id${f} LIMIT ${w.minMentions}::int) k) >= ${w.minMentions}::int
+             WHERE (SELECT count(*) FROM (SELECT 1 FROM thought_entities m WHERE m.entity_id = win.id${f} LIMIT ${w.minMentions}::int) k) >= ${w.minMentions}::int${w.minMentions === 0 ? this.sql` AND ${this.held("win.id")}` : this.sql``}
              ORDER BY win.last_seen_at DESC, win.id DESC LIMIT ${need}::int)
           SELECT s.scanned, s.last_id, s.last_at, h.* FROM (
             SELECT (SELECT count(*)::int FROM win) AS scanned,

@@ -4057,8 +4057,9 @@ export interface ThoughtStore {
    * The entities an id names, or a name (normalised by 016's normalize_entity_name, matched to an entity's own
    * normalised name or one a human merged into it) under a type or under any (SMD-2993 PR 1): at most one an id, one
    * per type a name — as the writer resolves it, the entity the name was merged into before one whose own name it is
-   * — in type order. A name that normalises to nothing names none. The entity read asks by id alone since PR 1b; the
-   * listing (PR 2) asks by name.
+   * — in type order. A name that normalises to nothing names none, and by name a bare entity (nothing holds it: no
+   * mention, edge, merge record or open priority statement, PR 2 review pass 3) is none. The entity read asks by id alone
+   * since PR 1b; the listing (PR 2) asks by name.
    */
   findEntities(by: { id: string } | { name: string; type?: string }): Promise<EntityRecord[]>;
 
