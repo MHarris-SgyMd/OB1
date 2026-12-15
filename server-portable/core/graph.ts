@@ -1,5 +1,6 @@
 // The entity graph, read (SMD-2993 PR 1): the `thought_entities` and `entity` operations over migration 016's tables
-// (ob1_entities, thought_entities, ob1_entity_edges), with 162's mention role. `entity` reads by id alone since PR 1b.
+// (ob1_entities, thought_entities, ob1_entity_edges), with 162's mention role. `entity` reads by id alone since PR 1b;
+// the listing (`list_entities`) and the counts (`entity_counts`) are PR 2's, over migration 170's two indexes.
 //
 // A thought's side: the entities it mentions, the most confident mention first. An entity's side: the entity, by its
 // id, the thoughts that mention it, newest first, and its neighbours by relation, the most supported first. Both read
@@ -7,11 +8,12 @@
 // default-read rule (SMD-2011) — and its evidence counts in a neighbour's support. An entity's name, and a thought's
 // title, ride the text alone: render.ts's value carries ids, types, roles, numbers, times and pass keys.
 
-import { ListCursorRefused, UUID_RE, type EntityNeighbour, type EntityRecord } from "../store.ts";
+import { ListCursorRefused, UUID_RE, type EntityCounts, type EntityNeighbour, type EntityRecord } from "../store.ts";
+import { MENTION_TYPES } from "../mentions.ts";
 import type { Principal } from "../auth.ts";
 import type { Ctx } from "./context.ts";
 import { ok, refuse, type Outcome } from "./refusal.ts";
-import { entityCursor, parseEntityCursor, parseThoughtEntitiesCursor, thoughtEntitiesCursor } from "./list-cursor.ts";
+import { entitiesCursor, entityCursor, parseEntitiesCursor, parseEntityCursor, parseThoughtEntitiesCursor, thoughtEntitiesCursor, type EntityListOrder } from "./list-cursor.ts";
 import { otherThought, type RelatedThought } from "./relations.ts";
 import { TRUST, type Trust } from "./filter.ts";
 import type { Input } from "./schemas.ts";
@@ -92,4 +94,65 @@ export async function entity(ctx: Ctx, _principal: Principal, { id, role, extrac
     cursor: more && last ? entityCursor({ entity: found.id, role: roleAsked, extractionKey: keyAsked, ...last.position }) : null,
     neighbours: page.neighbours, neighboursTotal: page.neighboursTotal,
   });
+}
+
+/** An entity as the listing shows it: the entity, and how many mentions it has under the listing's role and pass. */
+export type EntityListed = EntityRecord & { mentions: number };
+/**
+ * The `list_entities` read (SMD-2993 PR 2): the selection read under (the name asked, or null, and how many entities it
+ * stands for before the minimum, `nameMatched`, null without a name; the type, role and pass, each null for none; the
+ * minimum mention count as applied; the order), the page, the cursor past it (null at the end, and always for a name),
+ * and whether the page stopped short of `limit` with more to read (`partial`: the walk of the most recently seen reads
+ * a bounded number of entities a call).
+ */
+export type EntityListResult = {
+  name: string | null; nameMatched: number | null; type: string | null; role: string | null; extractionKey: string | null; minMentions: number; order: EntityListOrder;
+  entities: EntityListed[]; cursor: string | null; partial: boolean;
+};
+/** The `entity_counts` read (SMD-2993 PR 2): the selection read under, and the counts by type, by role and in all. */
+export type EntityCountsResult = { type: string | null; role: string | null; extractionKey: string | null } & EntityCounts;
+
+export async function listEntities(ctx: Ctx, _principal: Principal, { name, type, role, extraction_key, min_mentions, order, after, limit }: Input<"list_entities">): Promise<Outcome<EntityListResult>> {
+  const cur = after === undefined ? undefined : parseEntitiesCursor(after);
+  if (cur === null) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: after ?? "", reason: "shape" });
+  const typeAsked = type ?? null, roleAsked = role ?? null, keyAsked = extraction_key ?? null;
+  // The most mentioned are counted from the mentions, so they are the entities with one: a minimum of 0 is 1 there. A
+  // name's entities are each counted, so its minimum stands as asked, in either order (review pass 1).
+  const minMentions = order === "mentions" && name === undefined ? Math.max(1, min_mentions) : min_mentions;
+  // A name's entities come whole, with no cursor; a cursor read under another selection would page this one from a
+  // place in another order.
+  if (cur && (name !== undefined || cur.order !== order || cur.type !== typeAsked || cur.role !== roleAsked || cur.extractionKey !== keyAsked || cur.minMentions !== minMentions)) {
+    return refuse({ code: "REFUSED_CURSOR", retryable: false, value: after ?? "", reason: "filters" });
+  }
+  const store = await ctx.store();
+  // By name: the entities it stands for as the writer resolves it (record_thought_entities: the entity a human merged
+  // the name into before one whose own name it is), one a type — a name under two types lists both, never a guess.
+  const ids = name === undefined ? undefined : (await store.findEntities({ name, ...(type !== undefined ? { type } : {}) })).map((e) => e.id);
+  let page;
+  try {
+    page = await store.listEntities({
+      types: type === undefined ? null : [type], ...(ids !== undefined ? { ids } : {}),
+      ...(role !== undefined ? { role } : {}), ...(extraction_key !== undefined ? { extractionKey: extraction_key } : {}),
+      minMentions, order, limit: ids !== undefined ? MENTION_TYPES.length : limit + 1, ...(cur ? { after: { at: cur.at, n: cur.n, id: cur.id } } : {}),
+    });
+  } catch (e) {
+    if (e instanceof ListCursorRefused) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: after ?? "", reason: "shape" });
+    throw e;
+  }
+  const rows = ids !== undefined ? page.rows : page.rows.slice(0, limit);
+  const more = ids === undefined && page.rows.length > limit, last = rows[rows.length - 1];
+  const at = more && last ? last.position : ids === undefined ? page.next : null;
+  return ok({
+    name: name ?? null, nameMatched: ids === undefined ? null : ids.length, type: typeAsked, role: roleAsked, extractionKey: keyAsked, minMentions, order,
+    entities: rows.map(({ position: _p, ...e }) => e),
+    cursor: at ? entitiesCursor({ order, type: typeAsked, role: roleAsked, extractionKey: keyAsked, minMentions, ...at }) : null,
+    // Short of the page with a place to go on from: the walk's bound reached, not the listing's end.
+    partial: !more && at !== null && rows.length < limit,
+  });
+}
+
+export async function entityCounts(ctx: Ctx, _principal: Principal, { type, role, extraction_key }: Input<"entity_counts">): Promise<Outcome<EntityCountsResult>> {
+  const store = await ctx.store();
+  const counts = await store.entityCounts({ types: type === undefined ? null : [type], ...(role !== undefined ? { role } : {}), ...(extraction_key !== undefined ? { extractionKey: extraction_key } : {}) });
+  return ok({ type: type ?? null, role: role ?? null, extractionKey: extraction_key ?? null, ...counts });
 }

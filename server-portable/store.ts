@@ -1222,6 +1222,37 @@ export type EntityWindow = { role?: string; extractionKey?: string; limit: numbe
 export type EntityPage = { total: number; thoughts: EntityThoughtRow[]; neighboursTotal: number | null; neighbours: EntityNeighbour[] };
 /** 016's symmetric relations: stored with the lower id first, so a neighbour under one runs both ways. */
 export const SYMMETRIC_ENTITY_RELATIONS = ["related_to", "co_occurs_with"] as const;
+/**
+ * Where a page of the entity listing ends (SMD-2993 PR 2): the last entity walked's last_seen_at as Postgres's text
+ * (`at`, under the most recent first) or its mention count (`n`, under the most mentioned first), and its id.
+ */
+export type EntityListPosition = { at: string | null; n: number | null; id: string };
+/**
+ * Which entities to list (SMD-2993 PR 2): of `types` (null for every type) or the `ids` a name stands for, counting
+ * the mentions of one role and one pass alone (each optional), with at least `minMentions` of them, the most recently
+ * seen first (`recent`: last_seen_at descending, ties by id descending) or the most mentioned (`mentions`: the count
+ * descending, ties by id ascending), `limit` after a position. A name's `ids` (resolved under the type asked) come in
+ * type order, one a type.
+ */
+export type EntityListWindow = {
+  types: readonly string[] | null; ids?: readonly string[]; role?: string; extractionKey?: string; minMentions: number;
+  order: "recent" | "mentions"; limit: number; after?: EntityListPosition;
+};
+/** An entity listed: the entity and how many mentions it has under the window's role and pass. */
+export type EntityListRow = EntityRecord & { mentions: number; position: EntityListPosition };
+/**
+ * A page of the listing, and where its walk stopped when it stopped short of a page (`next`: a walk of the most
+ * recently seen reads a bounded number of entities a call, so a page can be short with more to come; null at the end).
+ */
+export type EntityListPage = { rows: EntityListRow[]; next: EntityListPosition | null };
+/** A line of the counts: the entities, those with a mention under the role and pass, and those mentions. */
+export type EntityCountLine = { entities: number; mentioned: number; mentions: number };
+/** The counts under a role and a pass (each optional): one line per type, one per role, and the whole. */
+export type EntityCounts = {
+  types: (EntityCountLine & { type: string })[];
+  roles: { role: string | null; mentions: number }[];
+  total: EntityCountLine;
+};
 
 const numberOr = (v: unknown, fallback: number): number => {
   const n = Number(v);
@@ -1242,6 +1273,15 @@ export function normaliseEntityRecord(r: Record<string, unknown>): EntityRecord 
   return {
     id: String(r.id), type: String(r.entity_type), name: String(r.name ?? ""),
     firstSeenAt: isoTimestampOrNull(r.first_seen_at ?? null), lastSeenAt: isoTimestampOrNull(r.last_seen_at ?? null),
+  };
+}
+
+/** A listed entity's row → EntityListRow: the record, its count, and its place in the order it was read in. */
+export function normaliseEntityListRow(r: Record<string, unknown>, order: "recent" | "mentions"): EntityListRow {
+  const mentions = numberOr(r.n, 0);
+  return {
+    ...normaliseEntityRecord(r), mentions,
+    position: order === "recent" ? { at: r.at == null ? null : String(r.at), n: null, id: String(r.id) } : { at: null, n: mentions, id: String(r.id) },
   };
 }
 
@@ -4030,8 +4070,9 @@ export interface ThoughtStore {
    * The entities an id names, or a name (normalised by 016's normalize_entity_name, matched to an entity's own
    * normalised name or one a human merged into it) under a type or under any (SMD-2993 PR 1): at most one an id, one
    * per type a name — as the writer resolves it, the entity the name was merged into before one whose own name it is
-   * — in type order. A name that normalises to nothing names none. The entity read asks by id alone since PR 1b; the
-   * name lookup is kept for PR 2's listing, and [36] holds it through the store meanwhile.
+   * — in type order. A name that normalises to nothing names none, and by name a bare entity (nothing holds it: no
+   * mention, edge, merge record or priority statement, open or closed — 139's rule, PR 2 review passes 3 and 4) is
+   * none. The entity read asks by id alone since PR 1b; the listing (PR 2) asks by name.
    */
   findEntities(by: { id: string } | { name: string; type?: string }): Promise<EntityRecord[]>;
 
@@ -4041,6 +4082,22 @@ export interface ThoughtStore {
    * `neighbours` most supported, and how many. Throws ListCursorRefused for a cursor whose time Postgres cannot read.
    */
   entityPage(id: string, window: EntityWindow): Promise<EntityPage>;
+
+  /**
+   * The entity listing (SMD-2993 PR 2): the entities of the window's types, or its ids, each with its mention count
+   * under the window's role and pass, those with at least its minimum, in its order, the first `limit` after a
+   * position. The most recently seen are walked in windows by migration 170's (entity_type, last_seen_at) index, a
+   * bounded number a call, so a page can come back short with `next` set; under a source's key, and in the most
+   * mentioned order, the key's or the brain's mentions are counted first. Throws ListCursorRefused for a cursor whose
+   * time Postgres cannot read.
+   */
+  listEntities(window: EntityListWindow): Promise<EntityListPage>;
+
+  /**
+   * The entity counts (SMD-2993 PR 2) of the given types (null for every type): each type's entities, those with a
+   * mention under the role and pass given (each optional) and those mentions, the same by role, and the whole.
+   */
+  entityCounts(filter: { types: readonly string[] | null; role?: string; extractionKey?: string }): Promise<EntityCounts>;
 
   /**
    * Migration 029's review queue (SMD-1294): the pairs db/consolidate.ts
@@ -4215,7 +4272,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
   resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
-  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
+  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 
