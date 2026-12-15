@@ -5251,10 +5251,23 @@ tier gives each pair's verdict, not the judge:
   underscores at a word's edge and a `#` or `>` run opening a word go (not
   `#433`, whose hashes need a space, nor `>=`), an inline link keeps its text
   and loses its target, and struck text goes with its `~~`, read as withdrawn.
-- **Version 6 is the pass's** (`@p4d6`, SMD-4446 PR 2a): version 5's tier
-  call, floor and link step, and a writer that names the settled parts. The
-  maintainer marked every proposal version 5 had made on the canary: of 41, 2
-  were right as a whole, 32 right about a part and 7 neither
+- **Version 7 is the pass's** (`@p4d7`, SMD-4529): version 6, each quote
+  read back off one fold of the text that keeps where each folded character
+  came from ("How a run is found", below), where version 6 searched
+  candidate runs. The writer is asked the same. The run a part's row holds
+  changes for some quotes, and a part the search lost is recorded, so a
+  judgement records otherwise and the key moves: on a brain that runs decide
+  mode the upgrade starts a fresh pass over every thought. A part judged
+  again to the same run stands. One whose run changed is recorded anew
+  beside the earlier row, which stays pending where its texts have not
+  moved: migration 154 removes an undecided part only where they have, and
+  leaves what a later decide version does with an earlier one's parts
+  undecided. On the canary every pending part, 85 of 85, read back to its
+  stored run, both quotes (2026-12-15).
+- **Version 6** (`@p4d6`, SMD-4446 PR 2a), whose writer version 7 keeps:
+  version 5's tier call, floor and link step, and a writer that names the
+  settled parts. The maintainer marked every proposal version 5 had made on
+  the canary: of 41, 2 were right as a whole, 32 right about a part and 7 neither
   (`docs/subject-anchored-claims.md`, rows 8 to 11).
   - **The question** is SMD-3340's frozen rules, in the pass character for
     character; a test holds their sha256 (`PARTS_RULES_SHA256`). It asks for a
@@ -5302,63 +5315,77 @@ tier gives each pair's verdict, not the judge:
       of its own, which the quote check folds away. The quote as the check
       read it can hold a word the thought never wrote: the check drops every
       asterisk, so `10**6` reads "106".
-    - **How a run is found.** From the quote's first word to its last, each
-      at a word's edge in the text: the shortest run that reads as the whole
-      quote does, its own marks included. "80%" is not the thought's "80"
-      elsewhere, nor "C++" its "C".
-      - The two words are looked for as the check reads them. That search is
-        the same for every typing of a statement, so each finds the same run.
-      - Where it finds none, they are looked for as the quote typed them too.
-        The check reads `10**6` as "106" and a capital dotted I as an i and a
-        mark, words the text does not write: a quote that copies the
-        thought's own word is what finds its place.
-    - **When none is found.** Among the causes:
-      - markup stands inside the quote's first or last word in the text, and
-        the quote does not type that word as the thought does;
-      - between the quote's first word and its last the text holds more than
-        600 characters beyond the quote as the check reads it;
-      - more than three emphasis marks stand between a word and the quote's
-        own mark beside it;
-      - the quote keeps a list item's dash, and a checkbox or struck words
-        stand between the dash and the first word (`- [ ] Write the
-        migration`): the quote's own mark is looked for within a few
-        characters of the word;
-      - the search is given up at its bound: every fold of a run is counted,
-        4,000 a quote at most. In a list whose lines open and close on the
-        same words they are spent on the lines before: of 200 lines of 27
-        characters, the statements from line 184 on get no run;
-      - the run would pass the 2,000 characters the store keeps;
-      - at a link, for a copy of the thought as for a plain typing: the quote
-        opens on a link whose text begins with a mark or markup (`[#857](…)`,
-        a code-span link, `[**bold**](…)`), its own closing mark stands after
-        a link's target (`…[the patch](…)?`), or it ends on an image's text;
-      - a plain typing starts inside a link's text, after the link's first
-        word ("PR 857 is open" of `[OB1 PR 857](…) is open`): no run of the
-        thought reads as that quote alone.
+    - **How a run is found** (SMD-4529). The text is folded once, as the
+      quote check folds it, and each character of the folded text keeps the
+      range of the text it came from. The quote is looked for in the folded
+      text as the check looks for it, as whole words; at each place, the
+      run is the text from the first folded character's start to the last
+      one's end. Every typing the check reads alike finds the same places,
+      so each gets the same run. "80%" is not the thought's "80" elsewhere,
+      nor "C++" its "C", and a place inside a longer word is none:
+      `un**locked** door stays` holds no "locked door stays".
+      - The run must read as the quote when folded alone. Where the place's
+        own extent does not, the maintainer's two rules (2026-12-15):
+        **dropped markup beside it**, the fewest characters before it that
+        the fold dropped, or that the check takes off a quote's start (a
+        dot, a quote mark), four at most, and a link's target after it
+        (`[**Cutover**](…) is planned`, `[.env.example](…) lists`,
+        `gamma ![beta](…)`). After a place only a link's target is ever
+        needed: no step of the fold pairs a mark with a later one that the
+        run would leave out. And **a start inside a link's text** that runs
+        past the link ("PR 857 is open" of `[OB1 PR 857](…) is open`): the
+        run is the text as it stands, `PR 857](…) is open`, which reads as
+        the quote once that link's target is taken off. A start inside a
+        code span that runs past it is read the same way, its closing
+        backtick taken off, and a start inside both, a code span in a
+        link's text, with both taken off (the maintainer's, confirmed
+        2026-12-15).
+      - Then an image's run takes its `!` with its bracket, and emphasis
+        marks the fold dropped are taken in at either edge, three deep from
+        the run's edges, an escaped one (`\*`) not; a run that ends on a
+        link's text takes the link's target, and then the marks that close
+        around the link (`**see [the form](…)**`). A mark the fold kept
+        (the underscore of `x_max`) is never taken in. A place at a link
+        text's first word behind more than four marks is read as a start
+        inside the link's text: rule 1 does not reach the bracket.
+      - Of the places, the shortest run is the answer, the earliest of the
+        shortest. The places are read in order until 256 folds of a run are
+        spent (`OWN_READS`): a text made to cost every place long folds took
+        0.8 s a call without the count, and generated notes never needed
+        more than 26. A place in emphasis marks or a link costs two, so a
+        statement the thought writes in bold at 128 places before its plain
+        one is read back in bold.
+    - **When none is found:** the run would pass the 2,000 characters the
+      store keeps; a place gives no run by these rules; or the 256 folds
+      were spent before a place gave one. On generated texts every typing
+      the check accepts was read back (below), but for a place beside a
+      combining mark, which the check takes for a word's edge: a quote
+      ending "… i" is accepted in a text that says "İpek", whose capital
+      the check lowers to an i and a combining dot, and gets no run. The
+      thought does not say it.
     - **Two typings that differ by a mark at an edge of the quote** (brackets,
       a question mark, a per cent sign) are two statements.
     - **A thought edited so that the statement's own quote marks, dashes or
       markup change** gives another run for the same words. A statement
       decided at the earlier text can then be named again at the later one.
-      So does an edit elsewhere that adds a place the search finds first.
-    - **A run is a place whose own characters read as the quote,** which is
-      not always where the thought says it. The check reads the whole text,
-      and markup inside a word, a link's target or struck words can hold
-      such a place: "locked door stays" is read back as
-      `**locked** door stays`, from `un**locked** door stays`. The row still
-      reads as the quote. A word's edge is read one UTF-16 unit at a time,
-      as a letter or a digit: a combining mark, or a letter or digit outside
-      the basic plane, counts as an edge. So in a script written with vowel
-      signs a run can start or end inside a word, and a long text in one
-      spends the search's bound: of the sentences of a generated Hindi
-      thought of 6,000 characters, each quoted exactly, 8 of 159 got no
-      run, and 37 of 149 where each opens on one word; the same
-      constructions in English lost none.
-    - **The search is to be replaced** by one fold of the text that keeps
-      where each character came from (SMD-4529). A prototype read back every
-      copy the search loses at a link, and has neither the window nor the
-      count of folds. A start inside a link's text is still without a run
-      there.
+      So does an edit elsewhere that adds a shorter place for the quote, or
+      an earlier one as short.
+    - **A word's edge is read one UTF-16 unit at a time,** as a letter or a
+      digit: a combining mark, or a letter or digit outside the basic plane,
+      counts as an edge (SMD-4623). So in a script written with vowel signs
+      a place can start or end inside a word.
+    - **Measured** (SMD-4529), on made-up texts, three seeds of 3,000 each,
+      every span of one to six words typed five ways: as copies of the text
+      and as the check reads it. Of the typings the check accepts, none got
+      a run that reads otherwise than the quote, and none of a statement's
+      typings got two runs. Of 29,296,387 typings of ordinary notes, every
+      one was read back but 75,702 beside a combining mark (above); the
+      search lost 1,578,144 of them (5.4%) and gave 514 another run than a
+      typing the check reads alike. Of 475,708 typings of notes dense in
+      markup, every one was read back; the search lost 66,810 (14%). The
+      costliest text found takes 22 ms a call, and those that cost the search
+      most (up to 149 ms) take 2.3 ms or less. The counts were taken again
+      after the review passes: the same, row for row.
   - **The parts are written first,** before the pair's proposal, its stale
     proposal's settle and its relation. A part's write is the one that reads
     both texts, so it is where the pass learns that a text moved while the
@@ -5970,16 +5997,19 @@ validity read, preflight's census and the two `--status` lines.
   has not it asks where the quote stands (`ob1_part_quote_place`, below).
   - **An end the pass took in is not asked.** A row stores the run the pass
     took from the text (`ownWords`). That run can begin or end on a mark the
-    pass takes in with no test of what stands beside it: an emphasis mark
-    (`*`, `_`, `~`, a backtick) at either end, the bracket that opens a
-    link's text, the parenthesis that closes a link's target. The pass
-    records `_count to 5` from `retry_count to 5`, and the helper said that
-    unmoved text did not hold it (review pass 2). The helper knows such an
+    pass takes in: an emphasis mark (`*`, `_`, `~`, a backtick) at either
+    end, the bracket that opens a link's text, the parenthesis that closes a
+    link's target. Until SMD-4529 it took one in with no test of what stood
+    beside it, and recorded `_count to 5` from `retry_count to 5`, which the
+    helper said that unmoved text did not hold (review pass 2). Since then
+    it takes in only markup its fold dropped, and such a mark never stands
+    against a letter or digit on its outer side, but for one outside the
+    Basic Multilingual Plane (SMD-4623). The helper knows such an
     end by its one character: a quote that begins on `[` or ends on `)` is
     not asked at that end, a link's or not, so a moved text that runs "the
     cost (est.)" on into "(est.)imated" still reads as holding it (review
-    pass 5; SMD-4529). Every other end is still asked: "is 5." is not found
-    in "is 5.2".
+    pass 5). Every other end is still asked: "is 5." is not found in
+    "is 5.2".
   - **Where the rule is not the pass's** (SMD-4623): the classes, above; a
     run that ends where the pass stops reading, at 6,000 characters, inside
     a longer word or number; and one beside a letter outside the Basic
@@ -5989,7 +6019,8 @@ validity read, preflight's census and the two `--status` lines.
     of capitals and white space alone, where the pass reads a quote through
     its own fold of markup and typography: an edit that only re-marks a
     statement, such as a word set in bold, reads as having taken it out
-    (review pass 5; SMD-4529).
+    (review pass 5). The pass's fold is one since SMD-4529; the database's
+    reads do not share it (SMD-5351).
   - **A later place is found by one anchored search.** Unanchored,
     `regexp_instr` finds every match before it gives the first: 6.2 s for a
     2,000-character quote that a 2 MB text says a thousand times, and 10 ms
@@ -6014,7 +6045,8 @@ validity read, preflight's census and the two `--status` lines.
   places as whole words the first is shown (review pass 4: this named the
   second case alone, and the sentences above said the helper is asked
   only of a text that has moved). A row that recorded where its run stood
-  would end it (SMD-4529).
+  would end it: since SMD-4529 the pass has both ends of a run in hand, and
+  records neither (SMD-5351, a migration of its own).
 - **`settled_parts_listing_idx`** on `(status, judged_at, id)`: the listing's
   selection and its order, so a page of the pending queue does not read the
   decided rows. That holds under a plan made for the call's own arguments.
@@ -6137,7 +6169,7 @@ PR 3c): what a read of a thought shows of its accepted parts.
     quote said gone. (But for an end the helper does not ask beside, as the
     listing's paragraph above says of a quote: a statement that begins on an
     emphasis mark or `[`, or ends on an emphasis mark or `)`, still stands
-    when an edit runs on from that end; review pass 5, SMD-4529.) A mark is a
+    when an edit runs on from that end; review pass 5.) A mark is a
     boundary: a number or word an edit continued
     past one ("$5" in "$5.50", "open" in "open-ended") is still said, and the
     part still shown, with `holder_edited` true (SMD-4638 is the rule for
@@ -6152,16 +6184,17 @@ PR 3c): what a read of a thought shows of its accepted parts.
     that several later thoughts each show settled is a row for each, in
     `total` and among the first `per` alike.
   - **What is looked for is the run the pass stored.** The pass takes an
-    emphasis mark or a link's bracket at a run's edge in with the run, so a
-    run can begin or end on a mark that stands against a letter (`_max is 3`
-    from `x_max is 3`). `ob1_quote_place` does not ask what stands beside
-    such an end (PR 3a-1's review pass 2), so the part is found. Two runs the
+    emphasis mark or a link's bracket at a run's edge in with the run. Until
+    SMD-4529 such a mark could stand against a letter (`_max is 3` from
+    `x_max is 3`); now only markup the pass's fold dropped is taken in, and
+    the pass stores `max is 3`. `ob1_quote_place` does not ask what stands
+    beside such an end (PR 3a-1's review pass 2), so either is found. Two runs the
     pass can take were found by no read, though their thought never moved: one
     cut where the pass stops reading, at 6,000 characters, and one beside a
     letter outside the Basic Multilingual Plane (SMD-4623). Both are found on
     an unmoved thought now, which is not judged again (review pass 3). On a
     thought that has moved the database's rule still differs from the pass's
-    there. SMD-4529 replaces that search.
+    there.
   - **Each row** is the part's own words (the statement, the words that show
     it, the writer's word and its group) and the other thought of the pair,
     which holds those words: which of the pair it is, its id, capture time,

@@ -26654,11 +26654,12 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
 
     // Review pass 2. The helper is held to the pass's own code. For a text and a quote as a model types it, the run
     // the pass records (evidenceIn, then ownWords) is found by the helper in the text it was taken from, at the run's
-    // own place. The first case is the review's: the pass takes an identifier's underscore into the run, which then
-    // begins on a mark beside a letter, and the listing said of the unmoved text "no longer in its text". That case
-    // is recorded as a part and listed.
+    // own place. The first case is the review's: the pass took an identifier's underscore into the run, which then
+    // began on a mark beside a letter, and the listing said of the unmoved text "no longer in its text". Since
+    // SMD-4529 the pass takes in only markup its fold dropped, so the run is `count to 5`, after the underscore. That
+    // case is recorded as a part and listed.
     const RUNS: [string, string, string][] = [
-      ["[148] Config: we set retry_count to 5 for the exporter.", "count to 5", "_count to 5"],
+      ["[148] Config: we set retry_count to 5 for the exporter.", "count to 5", "count to 5"],
       ["[148] It is **done** now, and stays so.", "done", "**done**"],
       ["[148] The __bold__ claim stands.", "bold claim", "__bold__ claim"],
       ["[148] Run `make all` first, then test.", "make all", "`make all`"],
@@ -26676,8 +26677,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     const RO = await cap(RUNS[0][0], 110), RN = await cap("[148] the retry count was raised to 8 for the exporter", 111);
     const pRun = await part(RO, RN, "older", RUNS[0][2], "raised to 8", "updates", "[148] reason run");
     const ran = byId(await list("pending", 50, JUDGE)).get(pRun)!;
-    assert(runs.length === 0 && !ran.older_edited && ran.statement_in_text && ran.statement_before === "we set retry" && ran.statement_after === " for the exp",
-      `every run the pass records from these ${RUNS.length} texts is found by the helper where the text holds it, a run that begins or ends on a mark the pass took in among them; and a part recorded with such a run is listed in its unmoved text, with its context (${runs.length ? runs.join("; ") : `${ran.statement_in_text}: ${JSON.stringify(ran.statement_before)}`})`);
+    assert(runs.length === 0 && !ran.older_edited && ran.statement_in_text && ran.statement_before === "e set retry_" && ran.statement_after === " for the exp",
+      `every run the pass records from these ${RUNS.length} texts is found by the helper where the text holds it, a run that begins or ends on a mark the pass took in among them; and a part recorded with the first case's run is listed in its unmoved text, with its context (${runs.length ? runs.join("; ") : `${ran.statement_in_text}: ${JSON.stringify(ran.statement_before)}`})`);
 
     // Review pass 3. A text the part was judged at is not judged again (ob1_part_quote_place). The helper asks the
     // database's classes what stands beside a quote, and the pass asks its own: a vowel sign or a circled letter is a
@@ -26990,7 +26991,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     // stands. In a text that has not moved it is shown where its characters stand, its own spaces among them. Once
     // the text has moved it is asked for whole words as recorded, which a letter beside its space fails; then it is
     // read through the fold, its ends trimmed, and is still in its text, with no context, though the text holds its
-    // characters as they were. Whether a row may carry such a quote, and how one is read, is SMD-4529's.
+    // characters as they were. The pass writes no such run since SMD-4529 (a run never starts or ends on white
+    // space); whether the store refuses a raw caller's is SMD-5350.
     const ENDS_O = await cap("[148] ends: plan the count stands at 40 now, and the rest", 136), ENDS_N = await cap("[148] ends: status the count is 52 by June", 137);
     const pEnds = await part(ENDS_O, ENDS_N, "older", " the count stands at 40 ", " the count is 52 ", "updates", "[148] reason ends");
     const endsUnmoved = await quotesOf(pEnds);
@@ -27050,7 +27052,7 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
       `…and one its text holds from its first character in other capitals is in its text too, with no context (${await kiln(12)})`);
     // Review pass 5. A moved text is read as it is written, through 016's fold of capitals and white space alone, and
     // not through the fold of markup and typography the pass reads a quote by: an edit that only sets one word of the
-    // statement in bold reads as having taken the statement out. Said in the file's header; SMD-4529 has the cure.
+    // statement in bold reads as having taken the statement out. Said in the file's header; SMD-5351 is the cure.
     const VANE_O = await cap("[148] the vane points north today", 134), VANE_N = await cap("[148] the vane was turned south at noon", 135);
     const pVane = await part(VANE_O, VANE_N, "older", "the vane points north", "the vane was turned south", "updates", "[148] reason vane");
     await edit(VANE_O, "[148] the **vane** points north today");
