@@ -738,6 +738,11 @@ export async function selfCheck(): Promise<number> {
       branchOf("agent/smd-9-basehost", { "b.md": "the base copy\n" }, "[core] base words (SMD-9)");
       await ok(() => gate(input({ branch: "agent/smd-9-basehost", hostNames: ["base"] })).pass && !gate(input({ branch: "agent/smd-9-basehost", hostNames: ["copy"] })).pass, "a name the base holds is not looked for; one it doesn't hold is");
       await ok(() => { const i = input({ hostNames: ["Base", "copy", "Example-MacBook-Pro"] }); return JSON.stringify(hostNamesToFind(i)) === JSON.stringify(["copy", "Example-MacBook-Pro"]); }, "hostNamesToFind: the base is searched in any case");
+      // Review pass 2: the computer name a file wraps across two lines, and a name after a JSON escape's \n in a fixture.
+      branchOf("agent/smd-9-wraphost", { "w.md": "this ran on Example’s\nMacBook Pro today\n" }, "[core] a wrapped name (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-wraphost" })); const d = named(r); return !r.pass && /^[0-9a-f]{8}, w\.md \(<host>\)$/.test(d) && !leaks(d); }, "the computer name wrapped across two added lines fails, naming the file and <host>");
+      branchOf("agent/smd-9-jsonhost", { "t.json": `{"out":"Last login\\nExample-MacBook-Pro:~ me$ ls"}\n` }, "[core] a transcript (SMD-9)");
+      await ok(() => { const r = gate(input({ branch: "agent/smd-9-jsonhost" })); return !r.pass && /, t\.json \(<host>\)$/.test(named(r)); }, "a name after a JSON escape's \\n in an added line fails");
       // Review pass 1: a name the base holds only inside longer words (`bas` in `base`) is not public: looked for.
       branchOf("agent/smd-9-wordhost", { "n.md": "uname -n: bas\n" }, "[core] a word (SMD-9)");
       await ok(() => !gate(input({ branch: "agent/smd-9-wordhost", hostNames: ["bas"] })).pass && JSON.stringify(hostNamesToFind(input({ hostNames: ["bas", "Base"] }))) === JSON.stringify(["bas"]), "a name the base holds only inside a longer word is looked for: the base is searched for whole words, as commits are");

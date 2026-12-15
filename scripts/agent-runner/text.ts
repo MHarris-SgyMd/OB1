@@ -156,23 +156,29 @@ const hostNamePattern = (names: readonly string[]): string | null => {
 };
 
 /**
+ * What may stand before a host name: no letter or digit, or a backslash escape's letter (`\n`, `\t`), as JSON writes a
+ * line end or a tab inside a string, so a prompt at a line's start in a JSON-encoded transcript is found (review pass 2).
+ */
+const HOST_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf])`;
+
+/**
  * Text bound for the PR body with this host's names (hostNameSpellings) replaced by `<host>` (SMD-5270), as `uname -a`,
  * `hostname`, a shell prompt or a tool's error prints them, after the host's paths have gone. Used where scrubUser is,
  * and before it (scrubNames), so a host name holding the user name shows as `<host>`, not `<user>-mbp`. Matched in any
- * case, as names are, wherever no letter or digit adjoins them; the runner's placeholders are passed over whole, as
- * scrubUser passes them, so a second pass changes nothing. No names, or none of USER_MIN, replace nothing.
+ * case, as names are, wherever no letter or digit adjoins them (HOST_BEFORE); the runner's placeholders are passed over
+ * whole, as scrubUser passes them, so a second pass changes nothing. No names, or none of USER_MIN, replace nothing.
  */
 export function scrubHostName(text: string, names: readonly string[] | null | undefined): string {
   const alt = hostNamePattern(names ?? []);
   if (alt === null) return text;
   const kept = PLACEHOLDERS.join("|");
-  return text.replace(new RegExp(`${kept}|(?<![A-Za-z0-9])(?:${alt})(?![A-Za-z0-9])`, "gi"), (m) => (m.startsWith("<") ? m : "<host>"));
+  return text.replace(new RegExp(`${kept}|${HOST_BEFORE}(?:${alt})(?![A-Za-z0-9])`, "gi"), (m) => (m.startsWith("<") ? m : "<host>"));
 }
 
 /** Whether a text holds one of this host's names, as scrubHostName would replace it: the gate's test (SMD-5270). */
 export function hostNameIn(text: string, names: readonly string[] | null | undefined): boolean {
   const alt = hostNamePattern(names ?? []);
-  return alt !== null && new RegExp(`(?<![A-Za-z0-9])(?:${alt})(?![A-Za-z0-9])`, "i").test(text);
+  return alt !== null && new RegExp(`${HOST_BEFORE}(?:${alt})(?![A-Za-z0-9])`, "i").test(text);
 }
 
 /** Outside text with this host's names, then the runner's user name, replaced (scrubHostName, scrubUser): the paths must have gone first. */

@@ -604,21 +604,26 @@ export function checkHostPaths(input: GateInput, commits: CommitInfo[], read = r
     const at = t.hash.slice(0, 8);
     const inObject = found(t.object);
     if (inObject.length > 0) places.push(`${at}'s message (${inObject.join(", ")})`);
-    // The commit's lines read whole first: only a commit holding a path or name is read line by line for where.
-    if (found(t.added.join("\n")).length === 0) continue;
+    // The lines as the file holds them, git's `+` taken off, so a name a file wraps across two lines (the computer name's
+    // words) is found in its lines joined (review pass 2). The commit's lines read whole first: only a commit holding a
+    // path or name is read by file for where.
+    const plain = (line: string): string => (line.startsWith("+") ? line.slice(1) : line);
+    if (found(t.added.map(plain).join("\n")).length === 0) continue;
     // The added lines by file: a `diff --git` line starts each file's, and is itself the file's name, as is its `+++`.
     let file = "";
-    const byFile = new Map<string, Set<string>>();
+    const byFile = new Map<string, string[]>();
     for (const line of t.added) {
       // `a/<name> b/<name>` is the one name, shown once; a name git quoted, or two that differ, are shown as git gave them.
       if (line.startsWith("diff --git ")) file = line.slice("diff --git ".length).replace(/^a\/(.*) b\/\1$/, "$1");
-      for (const w of found(line)) {
-        const s = byFile.get(file) ?? new Set<string>();
-        s.add(w);
-        byFile.set(file, s);
-      }
+      const lines = byFile.get(file) ?? [];
+      lines.push(plain(line));
+      byFile.set(file, lines);
     }
-    for (const [f, ws] of byFile) places.push(`${at}, ${shown(scrubHostName(scrubHost(f, input.hostPaths), names), 120)} (${[...ws].join(", ")})`);
+    for (const [f, lines] of byFile) {
+      // A path is looked for line by line, as it can't span one; a name in the file's lines joined.
+      const ws = new Set([...lines.flatMap((l) => hostPathsIn(l, input.hostPaths)), ...(hostNameIn(lines.join("\n"), names) ? ["<host>"] : [])]);
+      if (ws.size > 0) places.push(`${at}, ${shown(scrubHostName(scrubHost(f, input.hostPaths), names), 120)} (${[...ws].join(", ")})`);
+    }
   }
   if (places.length === 0) return ok(HOST_PATH_CHECK);
   const more = places.length - HOST_PATH_PLACES;

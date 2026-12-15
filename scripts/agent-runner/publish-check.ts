@@ -454,6 +454,10 @@ export async function selfCheck(): Promise<number> {
     ok(hostNameSpellings(["localhost", "localhost.localdomain", "LOCALHOST", "192.168.1.5", "::1", "fe80::1", "fe80::1%en0"]).length === 0, "localhost and an address, an IPv6 one with letters among them, name no one: none kept");
     // Review pass 1: the computer name as a JSON encoder escapes its apostrophe, and with other white space between its words.
     const escaped = `{"name":"Example${"\\"}u2019s MacBook Pro"}`;
+    // Review pass 2: a name right after a JSON escape's letter (`\n`, `\t`), as a prompt at a line's start in a
+    // JSON-encoded transcript is; a letter alone before it still makes another word.
+    const bs = "\\";
+    ok(scrubHostName(`{"out":"Last login${bs}nExample-MacBook-Pro:~ me$ ls","h":"host${bs}tExample-MacBook-Pro"}`, HOST_NAMES) === `{"out":"Last login${bs}n<host>:~ me$ ls","h":"host${bs}t<host>"}` && hostNameIn(`x${bs}nExample’s MacBook Pro`, HOST_NAMES) && scrubHostName("nExample-MacBook-Pro", HOST_NAMES) === "nExample-MacBook-Pro", "a name after a JSON escape's \\n or \\t shows <host>, and the gate finds it; after a letter alone it is another word");
     ok(scrubHostName(escaped, HOST_NAMES) === `{"name":"<host>"}` && scrubHostName(`Example’s  MacBook\nPro, Example’s${String.fromCharCode(0xa0)}MacBook Pro`, HOST_NAMES) === "<host>, <host>", "the computer name's apostrophe JSON-escaped, and its spaces as other white space, show <host>");
     ok(scrubHostName("a Example-MacBook-Prox, xExample-MacBook-Pro, Example-MacBook-Pro-2", HOST_NAMES) === "a Example-MacBook-Prox, xExample-MacBook-Pro, <host>-2", "a longer word holding a name is another; past a - the name is replaced");
     ok(scrubHostName("<run> <host> <user> run", ["run"]) === "<run> <host> <user> <host>" && scrubHostName(scrubHostName(`at ${FAKE_HOST}`, HOST_NAMES), HOST_NAMES) === "at <host>", "a placeholder holding the name's word is passed over whole, and a second pass changes nothing");
