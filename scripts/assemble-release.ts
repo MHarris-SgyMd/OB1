@@ -231,18 +231,17 @@ export function outputProblems(
 }
 
 /**
- * What the version commit must do to the migrations, or null when the highest
- * one already writes `version` (SMD-5342). `hi` is the highest migration on
- * disk, `frozenThrough` the highest a release froze, `writes` the
- * schema_version `hi` upserts (null for none), `onMain` whether `hi`'s file
- * is on the project's main as last fetched (null when git cannot say: no
- * remote whose URL is REPO_URL, or no main fetched from it). A migration a brain has
- * applied is never edited (migrate.ts refuses a changed one as drift), and a
- * brain that runs main may have applied any file on it, so the stamp is a new
- * file after `hi`. The one exception is a stamp main does not have: this cut's own,
- * written with the wrong value on its branch, is changed in place. When git
- * cannot say, the stamp is added, and the advice says when to change it
- * instead.
+ * The dry run's advice on the version stamp, or null when the highest
+ * migration already writes `version` (SMD-5342). `hi` is the highest migration
+ * on disk, `frozenThrough` the highest a release froze, `writes` the
+ * schema_version `hi` upserts (null for none), `onMain` whether `hi`'s file is
+ * on the project's main as last fetched (null when git cannot say). A
+ * migration a brain has applied is never edited (migrate.ts refuses a changed
+ * one as drift), and a brain that runs main may have applied any file on it,
+ * so the stamp is a new file after `hi`. The one exception is an unfrozen
+ * stamp main does not have: this cut's own, written with the wrong value on
+ * its branch, is changed in place. When git cannot say, the stamp is added,
+ * and the advice says when to change it instead.
  */
 export function versionMigrationAdvice(hi: number, frozenThrough: number, writes: string | null, version: string, onMain: boolean | null): string | null {
   if (writes === version) return null;
@@ -499,10 +498,14 @@ function isShallow() {
   catch { return false; } // no repository at all (a copied tree): a dry run orders by ticket number, as landedAt says; --write refuses
 }
 
-/** Whether db/migrations/<file> is on origin/main as last fetched; null when git cannot say (no repository, no origin/main). */
+/**
+ * Whether db/migrations/<file> is on the project's main as last fetched: the
+ * main of the remote whose URL is REPO_URL, since `origin` may be another copy
+ * or upstream, whose main says nothing of this one's. Null when git cannot
+ * say: no repository, no such remote, or no main fetched from it.
+ */
 function onMain(file: string): boolean | null {
   const git = (args: string[]) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  // The project's own remote, by its URL: `origin` may be another copy or upstream, whose main says nothing of this one's.
   let remote: string | undefined;
   try { remote = git(["remote"]).split("\n").filter(Boolean).find((r) => isRepoUrl(git(["remote", "get-url", r]), REPO_URL)); } catch { return null; }
   if (!remote) return null;
@@ -596,7 +599,7 @@ function selfCheck() {
   const oldInsert = outBefore.replace(/(## \[Unreleased\]\n)([\s\S]*?)(?=\n## \[|\n\[Unreleased\]:)/, `$1\n${outSection}`);
   const replayed = outOf(outFiles, oldInsert);
   ok(says(replayed, "smd-1.md", "no bullet") && says(replayed, "appears 2 times"), "SMD-5294's replacement string on a `$tag$` entry is refused, naming the fragment and the preamble found twice (SMD-5296)");
-  // SMD-5342: the version commit's advice. v2.3.0's stamp, 168, is frozen; the dry run after it said to add 168.
+  // SMD-5342: the advice on the version stamp. v2.3.0's stamp, 168, is frozen; the dry run after it said to add 168.
   const frozenStamp = versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", true) ?? "";
   ok(frozenStamp.includes("168, writes schema_version '2.3.0', and a release froze it — add db/migrations/169_schema_version.sql upserting '2.4.0'") && frozenStamp.includes("move db/README.md's migration count, its map and its sentence naming what each stamp writes") && frozenStamp.includes("db/version.mjs's \"(168 today)\" to 169"), "a frozen highest stamp: the advice adds the next migration, never the frozen one, and moves README's count, map and stamp sentence (SMD-5342)");
   ok((versionMigrationAdvice(168, 168, "2.3.0", "2.4.0", false) ?? "").includes("and a release froze it — add db/migrations/169_schema_version.sql"), "a frozen highest stamp is followed whatever git says of main (SMD-5342)");
@@ -612,7 +615,7 @@ function selfCheck() {
   ok(unknown.includes("add db/migrations/170_schema_version.sql") && unknown.includes("git cannot say whether it is on main (if it is this cut's own stamp, not yet on main: change its value to '2.4.0', its comment and db/README.md's sentence naming what each stamp writes, and run gen-version.ts, in place of what follows)"), "where git cannot say, an unreleased stamp is followed, and the advice says when to change it instead (SMD-5342)");
   ok(versionMigrationAdvice(169, 168, "2.4.0", "2.4.0", false) === null, "a highest stamp that already writes the version: no advice (SMD-5342)");
   ok([frozenStamp, ownStamp, applied, unknown].every((a) => a.includes("bun scripts/gen-version.ts") && !/FORK_VERSION|check-fork|suites/.test(a)), "the advice names gen-version.ts, and neither the names before SMD-3765 nor the suites' counts (SMD-5342)");
-  // `onMain` reads main from the remote whose URL is REPO_URL: origin may be another copy, or upstream.
+  // `isRepoUrl` is how `onMain` finds the project's remote.
   const repo = "https://github.com/MHarris-SgyMd/OB1";
   ok(["https://github.com/MHarris-SgyMd/OB1.git", "https://github.com/MHarris-SgyMd/OB1/", "git@github.com:MHarris-SgyMd/OB1.git", "ssh://git@github.com/MHarris-SgyMd/OB1.git", "https://GitHub.com/MHarris-SgyMd/OB1"].every((u) => isRepoUrl(u, repo)), "the project's remote is known by its URL, https or ssh, with or without .git (SMD-5342)");
   ok(!["https://github.com/NateBJones-Projects/OB1.git", "https://github.com/MHarris-SgyMd/OB1-copy", "/Users/x/OB1", "https://github.com/MHarris-SgyMd/ob1x"].some((u) => isRepoUrl(u, repo)), "another repository's remote, a local path or a longer name is not the project's (SMD-5342)");
