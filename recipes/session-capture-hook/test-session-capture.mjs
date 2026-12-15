@@ -7259,7 +7259,12 @@ try {
   // ── Whose a claim is ──
   const RWT = join(R15, "calm wt");
   mkdirSync(join(RWT, ".work-claims"), { recursive: true });
-  writeFileSync(join(RWT, ".git"), "gitdir: /elsewhere/.git/worktrees/calm-wt\n");
+  // A linked worktree of a checkout whose origin is GitHub's o/r: its gitdir, the gitdir's commondir, and the config there.
+  const GITCOMMON = join(R15, "main-checkout", ".git");
+  mkdirSync(join(GITCOMMON, "worktrees", "calm-wt"), { recursive: true });
+  writeFileSync(join(GITCOMMON, "worktrees", "calm-wt", "commondir"), "../..\n");
+  writeFileSync(join(GITCOMMON, "config"), '[core]\n\tbare = false\n[remote "upstream"]\n\turl = https://github.com/up/stream.git\n[remote "origin"]\n\turl = git@github.com:O/r.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n');
+  writeFileSync(join(RWT, ".git"), `gitdir: ${join(GITCOMMON, "worktrees", "calm-wt")}\n`);
   const ctx = { root: RWT, session: "sess-1", tokenIds: new Set([uuid(9001)]) };
   const zw = String.fromCharCode(0x200b);
   assert(whoseClaim({ id: uuid(9001), worktree: "elsewhere" }, ctx).kind === "own"
@@ -7309,7 +7314,7 @@ try {
     && foreign.some((l) => l.startsWith("- SMD-30:") && /worktree "eager-otter" \(named by its label/.test(l)) && !text.includes("SMD-50"),
     `the incident's shape: a ticket the window names that another worktree holds is marked another's — by its recorded place, or its label's — and one only a subagent named is not listed (${foreign.join(" | ")})`);
   assert(own.length === 4 && own.some((l) => l.startsWith("- SMD-20:") && /token is in this worktree/.test(l)) && own.some((l) => l.startsWith("- SMD-60:"))
-    && own.some((l) => l.startsWith("- SMD-80 PR 2:") && /the claim was released$/.test(l)) && own.some((l) => l.startsWith("- SMD-82:") && /lapsed 2026-12-14 09:00 UTC and was never released$/.test(l)) && !text.includes("SMD-81") && !own.some((l) => l.startsWith("- SMD-70")),
+    && own.some((l) => l.startsWith('- SMD-80 piece "PR 2":') && /the claim was released$/.test(l)) && own.some((l) => l.startsWith("- SMD-82:") && /lapsed 2026-12-14 09:00 UTC and was never released$/.test(l)) && !text.includes("SMD-81") && !own.some((l) => l.startsWith("- SMD-70")),
     `this worktree's live claims are listed, named or not; a token whose claim is not live is listed released or lapsed, one of another brain's connector is not (${own.join(" | ")})`);
   const ambiguous = group("Live claims recorded for a worktree of this one's name");
   assert(ambiguous.length === 1 && ambiguous[0].startsWith("- SMD-70:") && /recorded for worktree "calm wt", its token not here/.test(ambiguous[0]) && /another session's, or another checkout's/.test(lines.find((l) => l.startsWith("Live claims recorded for")) ?? ""),
@@ -7341,6 +7346,32 @@ try {
     `a ticket whose lapsed claims were not read is listed apart, and a token whose ticket was not read is not called released (review pass 2) (${unprobed.split("\n").slice(1).join(" | ")})`);
   const hashes = namesOf([JSON.stringify(assistant([{ type: "text", text: "see #1200" }, { type: "tool_use", id: "t5", name: "Bash", input: { command: "printf '#333333'; echo #1201" } }]))]);
   assert([...hashes.prs.keys()].join() === "#1200", `a bare #N is a PR in words alone, not in a tool's input, where it is as often a colour (review pass 2) (${[...hashes.prs.keys()].join()})`);
+  // Review pass 3: what the harness hands back as a user entry is output — a `! cmd`'s stdout, a local command's, a
+  // task notification — not the user's words; the command the user typed is theirs, but no prose.
+  const harness = namesOf([
+    JSON.stringify(userText("<bash-input>gh pr view 1301 && echo #1302</bash-input>")),
+    JSON.stringify(userText("<bash-stdout>Merge pull request #1117 from o/smd-98-x\nSMD-98</bash-stdout><bash-stderr></bash-stderr>")),
+    JSON.stringify(userText("<local-command-stdout>PR 1303 and SMD-99</local-command-stdout>")),
+    JSON.stringify(userText("<task-notification>agent done: SMD-100, PR 1304</task-notification>", { origin: { kind: "task-notification" } })),
+    JSON.stringify(userText("a real ask about SMD-101 and #1305")),
+    JSON.stringify(userText("a channel's message naming SMD-102 and PR 1306", { origin: { kind: "channel" } })),
+  ]);
+  assert([...harness.prs.keys()].sort().join() === "#1301,#1305" && harness.tickets.get("SMD-98")?.said === false && harness.tickets.get("SMD-99")?.said === false && harness.tickets.get("SMD-100")?.said === false && harness.tickets.get("SMD-101")?.said === true && harness.tickets.get("SMD-102")?.said === false,
+    `a ! command's output, a local command's and a task notification name tickets unsaid and no PR; the command typed and a real ask are the user's (review pass 3) (${[...harness.prs.keys()].join()}; ${[...harness.tickets].map(([k, v]) => `${k}:${v.said}`).join(",")})`);
+  // Review pass 3: the conversation's own tickets come before those a tool's result alone named, so the caps keep them.
+  const crowd = namesOf([
+    JSON.stringify(userText("work on SMD-500")),
+    JSON.stringify(result(Array.from({ length: 20 }, (_, i) => `SMD-${501 + i}`).join("\n"))),
+  ]);
+  const crowded = renderRestore({ names: crowd, brains: [{ name: "stable", connector: "open-brain", claims: Array.from({ length: 21 }, (_, i) => live(9500 + i, `SMD-${500 + i}`, { worktree: "far" })), complete: true }], prs: [], root: RWT, session: null, tokens: [] });
+  assert(/^- SMD-500: /m.test(crowded) && /^- and 6 more$/m.test(crowded), `a ticket the conversation named stays in a capped group that a tool's result crowds (review pass 3) (${crowded.split("\n").slice(1, 3).join(" | ")})`);
+  // Review pass 3: the whole text holds RESTORE_LIMITS.text, the PRs' lines kept whole and the claims' cut from the end.
+  const longText = (n) => "x".repeat(n);
+  const bulky = Array.from({ length: 30 }, (_, i) => live(9600 + i, `SMD-${600 + i}`, { worktree: longText(80), branch: longText(100) }, { holder: longText(40), piece: longText(40) }));
+  const bulkyNames = namesOf([JSON.stringify(userText(bulky.map((c) => c.issue).join(" ")))]);
+  const bulkyText = renderRestore({ names: bulkyNames, brains: [{ name: "stable", connector: "open-brain", claims: bulky, complete: true }, { name: "canary", connector: "canary", claims: bulky.map((c, i) => ({ ...c, id: uuid(9700 + i) })), complete: true }], prs: [{ ref: { n: 101, repo: null, at: 1 }, got: { pr: { number: 101, state: "OPEN", headRefName: "b", url: "https://github.com/o/r/pull/101" } } }], root: RWT, session: null, tokens: [], several: true });
+  assert(bulkyText.length <= RESTORE_LIMITS.text && /^- … \d+ more line\(s\) cut, to keep this under 9,000 characters$/m.test(bulkyText) && /^- PR 101: open, branch "b"$/m.test(bulkyText.split("\n").at(-1)),
+    `the whole text stays under its budget, the claims' lines cut from their end and counted, the PRs' kept (review pass 3) (${bulkyText.length} characters)`);
   const twoBrains = renderRestore({ names, brains: [{ name: "stable", connector: "open-brain", claims, complete: true }, { name: "canary", connector: "canary", claims: [], complete: true }], prs: [], root: RWT, session: null, tokens, several: true });
   assert(/another worktree or holder has on tickets named before the compaction \(brain stable\):/.test(twoBrains) && /This worktree's claims \(brain canary\):/.test(twoBrains) && /SMD-81: claim/.test(twoBrains),
     "with several brains, each group names its brain, and a token is judged on its own connector's brain alone");
@@ -7435,7 +7466,24 @@ try {
     writeFileSync(join(R15, "gh-calls"), "");
     await restore({ ...hookIn, transcript_path: T4 }, [], { gh: join(GH, "gh") });
     const lookups = readFileSync(join(R15, "gh-calls"), "utf8").trim().split("\n").filter(Boolean);
-    assert(lookups.length === 1 && /-R o\/r/.test(lookups[0]), `a bare number a url also names is looked up once, by the url's repo (review pass 2) (${lookups.join(" | ")})`);
+    assert(lookups.length === 1 && /-R o\/r/.test(lookups[0]), `a bare number a url of the session's own repository also names is looked up once (review passes 2 and 3) (${lookups.join(" | ")})`);
+    // Review pass 3: another repository's PR of the same number is its own lookup, and the bare one stays the session's.
+    const T5 = join(R15, "t5.jsonl");
+    writeFileSync(T5, jl([BOUNDARY, userText("PR 101 here, and https://github.com/cli/cli/pull/101 there", { isCompactSummary: true })]));
+    writeFileSync(join(R15, "gh-calls"), "");
+    await restore({ ...hookIn, transcript_path: T5 }, [], { gh: join(GH, "gh") });
+    const lookups5 = readFileSync(join(R15, "gh-calls"), "utf8").trim().split("\n").filter(Boolean);
+    assert(lookups5.length === 2 && lookups5.some((l) => /-R cli\/cli/.test(l)) && lookups5.some((l) => /^pr view 101 --json \S+$/.test(l)),
+      `another repository's PR of the same number does not swallow the session's own (review pass 3) (${lookups5.join(" | ")})`);
+    const { repoOfCheckout } = await import(SCRIPT);
+    const PLAIN = join(R15, "plain-checkout");
+    mkdirSync(join(PLAIN, ".git"), { recursive: true });
+    writeFileSync(join(PLAIN, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/Own/Repo\n');
+    const ELSE = join(R15, "gitlab-checkout");
+    mkdirSync(join(ELSE, ".git"), { recursive: true });
+    writeFileSync(join(ELSE, ".git", "config"), '[remote "origin"]\n\turl = https://gitlab.com/a/b.git\n');
+    assert(repoOfCheckout(RWT) === "o/r" && repoOfCheckout(PLAIN) === "own/repo" && repoOfCheckout(ELSE) === null && repoOfCheckout(join(R15, "nowhere")) === null,
+      "the session's repository is its checkout's origin, read from a linked worktree's commondir or a checkout's own config; none off GitHub or with no git (review pass 3)");
     const r3 = await runHook({ ...hookIn, source: "startup" }, env, ["--restore"]);
     const r4 = await runHook({ ...hookIn, hook_event_name: "PreCompact" }, env, ["--restore"]);
     const r5 = await runHook(hookIn, { ...env, OB1_SESSION_CAPTURE_CONFIG: join(R15, "no-config.json") }, ["--restore"]);
