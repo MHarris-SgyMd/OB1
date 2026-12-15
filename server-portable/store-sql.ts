@@ -1857,15 +1857,16 @@ export class SqlStore implements ThoughtStore {
     const list = normaliseReviewList(rows[0]?.r, "review_list");
     if (!list.items.length) return list;
     // Each row's place (migration 167, SMD-5193 PR 3): 159 builds its rows by name and carries none, so it is read here,
-    // by the rows' claim ids, as list_claims reads it: through the claim's row as jsonb, so a brain before 167 reads
-    // null, not a missing column. After review_list, whose own check says which claims table a role may not read. The
-    // place is detail beside the list: a read of it that fails leaves each place null and the list stands, as a brain
-    // before 167 reads (review pass 1: the failure failed the list).
+    // by the rows' claim ids, as list_claims reads it: through the claim's row as jsonb, built once a claim (review
+    // pass 2), so a brain before 167 reads null, not a missing column. After review_list, whose own check says which
+    // claims table a role may not read. The place is detail beside the list: a read of it that fails leaves each place
+    // null and the list stands, as a brain before 167 reads (review pass 1: the failure failed the list).
     let places: { id: string; worktree: string | null; branch: string | null; session: string | null }[];
     try {
       places = await this.sql`
-      SELECT w.id::text AS id, to_jsonb(w) ->> 'worktree' AS worktree, to_jsonb(w) ->> 'branch' AS branch, to_jsonb(w) ->> 'session' AS session
-        FROM work_claims w WHERE w.id = ANY (${this.sql.array(list.items.map((i) => i.id), "TEXT")}::uuid[])` as typeof places;
+      SELECT w.id::text AS id, x.j ->> 'worktree' AS worktree, x.j ->> 'branch' AS branch, x.j ->> 'session' AS session
+        FROM work_claims w CROSS JOIN LATERAL (SELECT to_jsonb(w) AS j) x
+       WHERE w.id = ANY (${this.sql.array(list.items.map((i) => i.id), "TEXT")}::uuid[])` as typeof places;
     } catch (e) {
       console.error(`${readFailedLine("review_list: the claims' place could not be read", e)}; each row's place is null`);
       return list;
