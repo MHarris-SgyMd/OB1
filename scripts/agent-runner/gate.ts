@@ -298,13 +298,15 @@ export const HOST_PATH_PLACES = 10;
  * A ticket's change record, as changes/README.md names one (SMD-5295): `changes/smd-<n>.md`, or one pull request's of
  * several, `changes/smd-<n>-<piece>.md`. The number is the ticket's, read as record.ts `branchFor` reads it for the
  * branch's name, and without a leading zero, as a fragment's name writes it. `check` is the gate's check's name, which
- * holds both paths: the run's record keeps a failed check by its name alone, so the name says what was looked for.
+ * holds the record's path: the run's record keeps a failed check by its name alone, so the name says what was looked
+ * for. It holds no `<`, since the ticket's comment shows the names as Markdown, which can drop `<piece>` as a tag, and
+ * fits in 80 characters, where the comment's line for the gate on `main` cuts each name (live.ts; review pass 1).
  */
 export function fragmentFor(identifier: string): { number: number; path: string; piecePath: string; check: string } {
   const number = Number(/(\d+)\s*$/.exec(identifier)?.[1] ?? "0");
   const path = `changes/smd-${number}.md`;
   const piecePath = `changes/smd-${number}-<piece>.md`;
-  return { number, path, piecePath, check: `the branch adds or edits its change record (${path} or a piece's ${piecePath})` };
+  return { number, path, piecePath, check: `the branch adds or edits ${path} or a piece's record` };
 }
 
 /** Whether a path is a change record of the ticket numbered `number`: a name changes-index.ts `FRAGMENT` takes, directly in `changes/`, for that number. */

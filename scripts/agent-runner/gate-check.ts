@@ -177,7 +177,10 @@ export async function selfCheck(): Promise<number> {
 
     await section("the gate's change-record check (SMD-5295)", async () => {
       const want = fragmentFor("SMD-9");
-      await ok(() => want.number === 9 && want.path === "changes/smd-9.md" && want.piecePath === "changes/smd-9-<piece>.md" && want.check === "the branch adds or edits its change record (changes/smd-9.md or a piece's changes/smd-9-<piece>.md)", "the record looked for is changes/smd-<n>.md or a piece's changes/smd-<n>-<piece>.md, both in the check's name, which the run's record keeps");
+      await ok(() => want.number === 9 && want.path === "changes/smd-9.md" && want.piecePath === "changes/smd-9-<piece>.md" && want.check === "the branch adds or edits changes/smd-9.md or a piece's record", "the record looked for is changes/smd-<n>.md or a piece's changes/smd-<n>-<piece>.md, the first in the check's name, which the run's record keeps");
+      // The ticket's comment shows failed names as Markdown, which can drop `<piece>` as a tag, and its line for the gate
+      // on `main` cuts each name at 80 characters (live.ts; review pass 1).
+      await ok(() => ["SMD-9", "SMD-5295", "SMD-999999"].every((t) => !fragmentFor(t).check.includes("<") && fragmentFor(t).check.length <= 80 && fragmentFor(t).check.includes(fragmentFor(t).path)), "the check's name holds the path whole, with no `<`, in 80 characters at most, for a ticket of up to six digits");
       await ok(() => fragmentFor("SMD-0042").path === "changes/smd-42.md" && fragmentFor("smd-5295").path === "changes/smd-5295.md", "the number is written without a leading zero, as a fragment's name writes it, whatever the key's case");
       await ok(() => ["changes/smd-9.md", "changes/smd-9-pr-2.md", "changes/smd-9-pr-3c-2.md"].every((p) => isFragmentOf(p, 9)), "the ticket's own record, and a piece's, are its record");
       await ok(() => ["changes/smd-90.md", "changes/smd-19.md", "changes/smd-1-9.md", "changes/smd-09.md", "changes/SMD-9.md", "changes/smd-9.txt", "changes/smd-9-PR.md", "changes/smd-9-.md", "changes/sub/smd-9.md", "docs/changes/smd-9.md", "smd-9.md", "changes/x-smd-9.md"].every((p) => !isFragmentOf(p, 9)), "another ticket's record, a name no fragment has, and one outside changes/ itself are not");
