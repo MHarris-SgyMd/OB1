@@ -153,8 +153,9 @@ export function insertChangelogSection(clText: string, sectionText: string, core
  * fragment, the change file or the text that does not match; an empty list is a match:
  *   - each fragment's record is exactly one of the change files written, the title's `# N. ` heading aside (a `#`
  *     mark on the fragment's title line is dropped, as the cut drops it), and each file is one fragment's;
- *   - the new version's CHANGELOG section is headed `## [<core>] - <date>`, the plan's date, and holds one bullet per fragment, its `## Changelog` text under its type's
- *     heading, and nothing else but type headings, one blank line before each heading and no other (SMD-5341);
+ *   - the new version's CHANGELOG section is headed `## [<core>] - <date>`, the plan's date, and holds one bullet
+ *     per fragment, its `## Changelog` text under its type's heading, and nothing else but type headings, one blank
+ *     line before each heading and no other (SMD-5341);
  *   - the text before `## [Unreleased]` is as it was, and appears exactly as often as the file before the cut
  *     held it plus the copies the new entries carry;
  *   - the rest of CHANGELOG.md, read by changelogRestProblems: everything but the new section and the links is as it
@@ -248,12 +249,13 @@ export function outputProblems(
 }
 
 /**
- * The CHANGELOG.md outputProblems' other checks do not read, held against the file before the cut (SMD-5341): the
- * older sections, what is left under `## [Unreleased]`, and the links. Read as lines, blank lines included, with no
- * call to insertChangelogSection. The links are the run of `[label]: url` lines, blank lines among them, that ends
- * the file, with any space after the colon or none, as check 17a and insertChangelogSection take; a line of that
- * shape anywhere else is body, and a file whose `[Unreleased]` link is not in that run is refused, not compared. A problem names the first line that differs, with its line number in the file the cut
- * writes; an empty list is a match:
+ * The parts of CHANGELOG.md that outputProblems' other checks do not read, held against the file before the cut
+ * (SMD-5341): the older sections, what is left under `## [Unreleased]`, and the links. Read as lines, blank lines
+ * included, with no call to insertChangelogSection. The links are the run of `[label]: url` lines, blank lines among
+ * them, that ends the file, with any space after the colon or none, as check 17a and insertChangelogSection take; a
+ * line of that shape anywhere else is body, and a file whose `[Unreleased]` link is not in that run is refused, not
+ * compared. A problem names the first line that differs, or where the lines end too soon, or the first not blank of
+ * the lines past the last, with its line number in the file the cut writes; an empty list is a match:
  *   - the body after the cut, its first `## [<core>] - ` section taken out, is the body before it with every line
  *     under `## [Unreleased]` replaced by one blank line — as each of the 14 cuts from 1.0.0 to 2.3.0 left it. The
  *     section runs to the next `## [` heading, a line beginning `[Unreleased]:` (where outputProblems' own read of it
@@ -283,7 +285,7 @@ export function changelogRestProblems(core: string, compareUrl: string, before: 
   };
   const was = split(before);
   const is = split(after);
-  // Two lists of lines, the first that differs named.
+  // Two lists of lines compared: the first line that differs named, or where `got` ends too soon, or its extra lines.
   const differ = (what: string, want: string[], got: { n: number; t: string }[]) => {
     const i = want.findIndex((t, k) => got[k]?.t !== t);
     if (i >= 0 && got[i]) problems.push(`CHANGELOG.md: ${what} differs at line ${got[i].n}: ${clip(got[i].t)}, where the cut should write ${clip(want[i])}`);
@@ -311,7 +313,8 @@ export function changelogRestProblems(core: string, compareUrl: string, before: 
   let e = is.body.findIndex((l, k) => k > s && (heading(l.t) || l.t.startsWith("[Unreleased]:")));
   if (e < 0) e = is.body.length;
   const gotBody = s < 0 ? is.body : [...is.body.slice(0, s), ...is.body.slice(e)];
-  const follows = e < is.body.length ? is.body[e] : is.links[0]; // an older section's heading, or the first link
+  // The line the section stops at: an older section's heading, a stray `[Unreleased]:` line, or the first link.
+  const follows = e < is.body.length ? is.body[e] : is.links[0];
   if (s >= 0 && follows && (e === is.body.length || heading(follows.t)) && is.body[e - 1].t !== "") problems.push(`CHANGELOG.md: the [${core}] section runs into line ${follows.n}, ${clip(follows.t)}, with no blank line before it`);
   if (s >= 0 && !(s >= 2 && is.body[s - 1].t === "" && is.body[s - 2].t === "## [Unreleased]")) problems.push(`CHANGELOG.md: the [${core}] section, at line ${is.body[s].n}, is not under ## [Unreleased] and one blank line`);
   differ(`outside the [${core}] section and the link block, the file`, wantBody, gotBody);
@@ -699,7 +702,8 @@ function selfCheck() {
   const oldInsert = outBefore.replace(/(## \[Unreleased\]\n)([\s\S]*?)(?=\n## \[|\n\[Unreleased\]:)/, `$1\n${outSection}`);
   const replayed = outOf(outFiles, oldInsert);
   ok(says(replayed, "smd-1.md", "no bullet") && says(replayed, "appears 2 times"), "SMD-5294's replacement string on a `$tag$` entry is refused, naming the fragment and the preamble found twice (SMD-5296)");
-  // SMD-5341: the rest of CHANGELOG.md, held against the file before the cut. Each change below passed the checks above.
+  // SMD-5341: the rest of CHANGELOG.md held against the file before the cut, and the new section's heading and blank
+  // lines. Each wrong cut below passed outputProblems before SMD-5341.
   const rest = (after: string) => outOf(outFiles, after);
   const restWrong = (after: string, ...parts: string[]) => { const p = rest(after); return after !== outAfter && says(p, ...parts); };
   const oldSection = "## [1.0.0] - 2026-01-01\n\n### Added\n- the first (SMD-0)\n";
@@ -737,7 +741,8 @@ function selfCheck() {
   ok(oddBefore !== outBefore && outputProblems(outFrags, outFiles, "1.1.0", oddBefore, insertChangelogSection(oddBefore, outSection, "1.1.0", "https://x/compare/v1.0.0...v1.1.0"), "https://x/compare/v1.0.0...v1.1.0", "2026-02-02").length === 0, "a link block with a blank line among its links, and a link with no space after its colon, is read as links (SMD-5341)");
   ok(says(outputProblems(outFrags, outFiles, "1.1.0", outBefore.replace(/\[Unreleased\]: .*\n/, ""), outAfter, "https://x/compare/v1.0.0...v1.1.0", "2026-02-02"), "hold no [Unreleased] line"), "a file before the cut with no [Unreleased] link is refused, not read as a match (SMD-5341)");
   ok(restWrong(outAfter.replace("## [1.1.0] - 2026-02-02", "## [1.1.0] - 2026-02-03"), "heading is", "## [1.1.0] - 2026-02-02") && restWrong(outAfter.replace("## [1.1.0] - 2026-02-02", "## [1.1.0] - 2026-02-02 and more"), "heading is"), "the new section's heading on another day, or with more on its line, is refused (SMD-5341)");
-  // A first cut: its Unreleased body runs to the links, and the cut writes one blank line before them, however many there were.
+  // A first cut: its Unreleased body runs to the links, and the cut writes one blank line before them, however many
+  // there were.
   const firstOf = (before: string) => outputProblems(shortFrag, [renderChangeFile(300, fragmentRecord(shortFrag[0].body)!)], "1.1.0", before, insertChangelogSection(before, renderChangelogSection("1.1.0", "2026-02-02", shortFrag), "1.1.0", "https://x/compare/v1.0.0...v1.1.0"), "https://x/compare/v1.0.0...v1.1.0", "2026-02-02");
   ok([shortBefore.replace("_\n\n[", "_\n["), shortBefore.replace("_\n\n[", "_\n\n\n[")].every((b) => b !== shortBefore && firstOf(b).length === 0), "a first cut with no blank line, or two, before the links is read as the cut writes it (SMD-5341)");
   ok(says(outputProblems(shortFrag, [renderChangeFile(300, fragmentRecord(shortFrag[0].body)!)], "1.1.0", shortBefore, shortAfter.replace(").\n\n[Unreleased]", ").\n[Unreleased]"), "https://x/compare/v1.0.0...v1.1.0", "2026-02-02"), "runs into line", "[Unreleased]: https://x/compare/v1.1.0...HEAD"), "a first cut's section running into the links with no blank line is refused (SMD-5341)");
