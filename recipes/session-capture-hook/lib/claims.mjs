@@ -741,7 +741,7 @@ function noteAgentClaimCall(hook, brains) {
       }
       return;
     }
-    writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: Date.now(), ok: Date.now(), expiresAt: until, last: `the agent renewed ${claimLabel(f.claim)}${until ? ` until ${until}` : ""}` });
+    writeClaimState(f.claim.id, { ...readClaimState(f.claim.id), at: Date.now(), ok: Date.now(), retryAt: undefined, expiresAt: until, last: `the agent renewed ${claimLabel(f.claim)}${until ? ` until ${until}` : ""}` });
     // A renewal that revived a lapsed claim after claims were made or renewed on its work meanwhile, or couldn't read them or the lapse (the server says so since SMD-3654): marked as a covered claim is.
     if (REVIVED_COVERED_RE.test(text) && !existsSync(markerPath(f.path, "blocked"))) {
       const said = markerSaid(`CLAIMED_WHILE_LAPSED: ${scrubTokens(oneLine(text))}`);
@@ -881,7 +881,9 @@ export async function renewClaims(cwd, brains, { force = false, now: atOnce = fa
     const own = held[0];
     useStateRoot(brainForClaim(own.claim, brains).brain.root);
     const st = readClaimState(own.claim.id);
-    if (!("firstBranch" in st)) writeClaimState(own.claim.id, { ...st, firstBranch: place.branch ?? null });
+    // Recorded only once a branch can be read (review pass 11): a first renewal on a detached HEAD, mid-rebase, recorded
+    // "none", and the merged piece's branch, checked out again after, then differed from it and was sent.
+    if (!("firstBranch" in st) || st.firstBranch === null) { if (place.branch) writeClaimState(own.claim.id, { ...st, firstBranch: place.branch }); }
     else sendBranch = branchNamesTicket(place.branch, own.claim.ticket) && place.branch !== st.firstBranch;
   }
   if (!sendBranch) delete place.branch;

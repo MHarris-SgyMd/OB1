@@ -255,7 +255,8 @@ export async function renewClaim(fetchImpl: Fetch, base: string, key: string, in
     // Renewed, then the claim ended before its place was recorded (claim_changed): the reply's claim is the claim as it
     // stands now, and one that reads released is ended, as CLAIM_RELEASED is (review pass 10: a publish went on under it).
     if (r.body.placeUnrecorded === "claim_changed" && (typeof claim.releasedAt === "string" || claim.state === "released")) {
-      return { kind: "ended", ticketClosed: false, detail: "renew_claim renewed the claim, then it was released before its place was recorded (claim_changed): stop work on it" };
+      // A ticket the reply says closed is said, as CLAIM_RELEASED's refusal says it: board-sync may have been what released it.
+      return { kind: "ended", ticketClosed: closedOf(r.body.ticketClosed) !== null, detail: "renew_claim renewed the claim, then it was released before its place was recorded (claim_changed): stop work on it" };
     }
     return { kind: "renewed", claim, revived: revivedOf(r.body.lapsed), ticketClosed: closedOf(r.body.ticketClosed) };
   }

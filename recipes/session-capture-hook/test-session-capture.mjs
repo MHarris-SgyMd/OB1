@@ -4945,11 +4945,18 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
     "the bounds count characters as Postgres does: 200 emoji (400 UTF-16 units) are sent, 201 are not (review pass 9)");
   assert(["a b", "../x", "a/b", tok(9), "", undefined, 7].every((s) => !("session" in placeOf(WTB, s))), "a session id with white space or a path, a claim token, or no text is not sent");
   // Through the hook: a worktree whose branch can be read passes it.
+  // The hook sends a branch checked out since the first it read for the claim (review passes 10 and 11): `main` first
+  // here, as a worktree made from it reads before its branch is created.
   writeFileSync(join(WT, ".git"), `gitdir: ${GITDIR}\n`);
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/main\n");
+  age(1, 61);
+  await claimsHook();
+  const firstRead = renews().at(-1);
   writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-place\n");
   age(1, 61);
   await claimsHook();
-  assert(renews().at(-1)?.args.branch === "me/smd-9001-place" && renews().at(-1)?.args.worktree === "wt", "…and through the hook a renewal passes the worktree's branch with its name");
+  assert(!("branch" in firstRead.args) && renews().at(-1)?.args.branch === "me/smd-9001-place" && renews().at(-1)?.args.worktree === "wt",
+    "…and through the hook a renewal passes a branch checked out since the first the hook read, with the worktree's name");
   // A stack: two claims in the worktree, one branch checked out. The branch is one claim's, so neither renewal sends it;
   // the worktree and session still go (review pass 4: every claim recorded the checked-out branch).
   putClaim(140, { piece: "PR 2" });
@@ -5009,6 +5016,20 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook();
   assert(stillOld?.args.id === C(152) && !("branch" in stillOld.args) && renews().at(-1)?.args.branch === "me/smd-9001-pr3",
     "a renewal still on the branch checked out at the claim's first sends no branch, an hour on or a night; one checked out since is sent (review pass 10)");
+  // A first renewal on a detached HEAD (mid-rebase) records no first branch: the merged piece's, checked out again after,
+  // is the first one read, and is not sent (review pass 11).
+  rmSync(join(CLAIMS, `${C(152)}.json`));
+  putClaim(153, { piece: "PR 4" });
+  writeFileSync(join(GITDIR, "HEAD"), "0123456789abcdef0123456789abcdef01234567\n");
+  await claimsHook();
+  writeFileSync(join(GITDIR, "HEAD"), "ref: refs/heads/me/smd-9001-pr3\n");
+  age(153, 61);
+  await claimsHook();
+  const afterDetached = renews().at(-1);
+  assert(afterDetached?.args.id === C(153) && !("branch" in afterDetached.args) && stateOf(153)?.firstBranch === "me/smd-9001-pr3",
+    "a first renewal on a detached HEAD records no first branch, so the branch read after it is the first, and not sent (review pass 11)");
+  rmSync(join(CLAIMS, `${C(153)}.json`));
+  putClaim(152, { piece: "PR 3" });
   rmSync(join(CLAIMS, `${C(152)}.json`));
   putClaim(151, { piece: "PR 2" });
   rmSync(join(CLAIMS, `${C(151)}.json`));
@@ -5064,6 +5085,10 @@ console.log("\n[13] Work claims: the hook renews each claim whose token the sess
   await claimsHook();
   assert(retrySet && stateOf(146)?.retryAt === undefined && Number.isFinite(stateOf(146)?.ok) && renews().length === afterRetry,
     "a renewal that lands after the retry clears the retry time, so the claim is not due at every event after (mutation pass)");
+  // The agent's own renewal that lands clears a retry of the hook's still to come (review pass 11).
+  writeFileSync(join(STATE, "claims", `${C(146)}.json`), JSON.stringify({ ...stateOf(146), retryAt: Date.now() + 40_000 }));
+  await claimsHook({ tool_name: "mcp__open-brain__renew_claim", tool_input: { id: C(146), token: tok(146) }, tool_response: [{ type: "text", text: `Renewed your claim on SMD-9001 until 2099-01-01T00:00:00.000Z (claim ${C(146)}).` }] });
+  assert(stateOf(146)?.retryAt === undefined, "the agent's own renewal that lands clears a retry of the hook's still to come");
   // Two runs at once once the retry comes due renew the claim once: the stamp before the call takes the retry time
   // with it (review pass 8: a past retry time left beside the stamp made the second run renew too).
   clearClaims();
