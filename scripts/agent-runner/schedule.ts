@@ -19,7 +19,7 @@ import { INSTALL_DIR, stampReport } from "./install.ts";
 import { TICK_LOCK, holderOf, lockTick } from "./gates.ts";
 import { lockFile } from "./lock.ts";
 import { loadRunner } from "./live-run.ts";
-import { START_FLAGS, privateDirProblem } from "./dry-run.ts";
+import { START_FLAGS, privateDirProblem, shown } from "./dry-run.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { sha256Hex } from "./profile.ts";
 
@@ -152,18 +152,23 @@ export function printedArgs(out: string): string[] | null {
   return null;
 }
 
+/** The most of either side of a difference that `jobReport` shows, in code points. */
+export const DIFFERENCE_MAX = 400;
+
 /**
- * The lines of plist `a` that plist `b` lacks, in `a`'s order, each without its indent and its `<string>` tags, and
- * counted: a line twice in `a` and once in `b` is lacking once. Empty when `b` has them all.
+ * The lines of plist `a` that plist `b` lacks, in `a`'s order, each without its indent and, for a `<string>`, without
+ * its tags and with its entities read back; counted, so a line twice in `a` and once in `b` is lacking once. On one
+ * line, for a terminal: white space closed (so blank lines show as nothing), hidden characters named, cut at DIFFERENCE_MAX (the plist is the user's
+ * own file, and a hand edit can hold anything). Empty when `b` has them all.
  */
 function linesLacking(a: string, b: string): string {
-  const bare = (s: string): string[] => s.split("\n").map((l) => l.trim().replace(/^<string>(.*)<\/string>$/, "$1"));
+  const bare = (s: string): string[] => s.split("\n").map((l) => l.trim()).map((l) => { const m = /^<string>(.*)<\/string>$/.exec(l); return m ? unxml(m[1]) : l; });
   const rest = bare(b);
-  return bare(a).filter((l) => {
+  return shown(bare(a).filter((l) => {
     const at = rest.indexOf(l);
     if (at >= 0) rest.splice(at, 1);
     return at < 0;
-  }).join(" ");
+  }).join(" "), DIFFERENCE_MAX);
 }
 
 /**
@@ -465,7 +470,7 @@ export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines
     if (seen.state === "unknown") return no(`${booted}, then ${seen.why}: whether the job is loaded can't be told${oldNote}. The new plist is written: run setup.ts verify in a moment.`);
     if (seen.state === "loaded" && seen.args !== null && JSON.stringify(seen.args) !== JSON.stringify(want)) return no(`${booted}, but launchd has a job loaded with other arguments than ${plist}'s${oldNote}: setup.ts unschedule --now, then ${again}.`);
     if (seen.state === "none") {
-      const why = boot.code === 0 || boot.code === ALREADY_LOADING ? `The job may still be loading: run setup.ts verify in a moment, and if it shows no job, ${again}` : boot.code === GENERIC_REFUSAL ? `A job turned off in launchd (System Settings, General, Login Items, or \`launchctl disable\`) is refused so: turn it on (\`launchctl enable gui/${io.uid}/${JOB_LABEL}\`), then setup.ts schedule again` : "Run setup.ts schedule again";
+      const why = boot.code === 0 || boot.code === ALREADY_LOADING ? `The job may still be loading: run setup.ts verify in a moment, and if it shows no job, ${again}` : boot.code === GENERIC_REFUSAL ? `A job turned off in launchd (System Settings, General, Login Items, or \`launchctl disable\`) is refused so: turn it on (\`launchctl enable gui/${io.uid}/${JOB_LABEL}\`), then ${again}` : `Run ${again}`;
       return no(`${booted}, but no job was loaded after 5 seconds${oldNote}. The new plist is written, so launchd tries it again at the next login. ${why}.`);
     }
     return {
@@ -583,17 +588,20 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
     if (stamp.claude === null) return bad("the probe stamp names no Claude Code: run the probes again");
     const tick = join(installPath(io.state), TICK_SCRIPT);
     // A job that holds --publish anywhere is written again with it: `setup.ts schedule` alone writes one that doesn't
-    // publish. Every line that sends the job to be written again ends with this one command.
+    // publish. Every line below that sends the job to be written again ends with this one command; the two above, which
+    // can't read the job, say "with --publish if its runs were published".
     const publish = job.argv.includes("--publish");
     const again = `setup.ts schedule${publish ? " --publish" : ""} again`;
     const rewrite = (why: string): { ok: boolean; text: string } => bad(`${why}: ${again}`);
     // No cause is read out of the job. The plist is, or is not, what this checkout's `schedule` would write now for the
     // Bun it names; when it is not, the lines each has alone are shown. This checkout may be older or newer than the
-    // install and than the job's writer, so the line says whose writing the job is compared with.
+    // install and than the job's writer, so the line says whose writing the job is compared with, and says what the
+    // command does, not that it is the thing to do (review pass 4: each test offered for "should I?" was wrong in
+    // some pairing of checkouts; the README says what to do when the install moves).
     const want = jobPlist({ bun: job.argv[0], install: installPath(io.state), state: io.state, claude: stamp.claude, publish, log: logPath(io.home) });
     if (text !== want) {
       const [mine, theirs] = [linesLacking(text, want), linesLacking(want, text)];
-      return rewrite(`${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${mine || "nothing"}. Only this checkout's would have: ${theirs || "nothing"}${mine || theirs ? "" : " (the same lines, in another order)"}. If a checkout newer than this one calls this job good with its setup.ts verify, leave the job: the install is to move to that checkout. If none does`);
+      return rewrite(`${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${mine || "nothing"}. Only this checkout's would have: ${theirs || "nothing"}${mine || theirs ? "" : " (the same words: the file differs in spacing, line ends, tags or order)"}. To write the job as this checkout would`);
     }
     if (!existsSync(job.argv[0]) || !statSync(job.argv[0]).isFile()) return rewrite(`the job's Bun is gone (${job.argv[0]}), so launchd can't start a tick`);
     let bunSha: string;

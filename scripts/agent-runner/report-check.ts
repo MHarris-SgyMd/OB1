@@ -428,6 +428,7 @@ export async function selfCheck(): Promise<number> {
       const refused = async (argv: string[], over: Partial<Io> = {}, at = d): Promise<string> => { const r = await drive(at, argv, over); return r.code === 2 && r.out === "" ? r.err : `NOT REFUSED AS IT SHOULD BE: exit ${r.code}, ${r.out.length} character(s) printed`; };
       ok((await refused(["--nope"])).includes("unknown option --nope"), "an option it doesn't know");
       ok((await refused([], { execArgv: ["--no-env-file", "--config=/dev/null"] })).includes(startFlagsProblem(["--no-env-file", "--config=/dev/null"]) ?? "no problem"), "Bun started with the two older flags: refused in the words every command gives (guard.ts startFlagsProblem)");
+      for (const flag of START_FLAGS) ok((await refused([], { execArgv: START_FLAGS.filter((f) => f !== flag) })).includes(`(this start had no ${flag})`), `Bun started with every flag but ${flag}: refused, naming it`);
       ok((await refused([], { env: { NODE_OPTIONS: "--require x" } })).includes("the environment sets NODE_OPTIONS"), "an environment that could load code or reroute a request");
       for (const bad of ["yesterday", "2026-13-01", "2026-02-30", "26-12-14"]) ok((await refused(["--since", bad])).includes("--since takes a day, as YYYY-MM-DD"), `--since ${bad}: not a day`);
       const open = dirs();
@@ -437,7 +438,7 @@ export async function selfCheck(): Promise<number> {
       const badConfig = dirs({ repo: "not a repo" });
       ok((await refused([], {}, badConfig)).includes("repo must be owner/name"), "a config that doesn't parse as the runner's");
       const help = await drive(d, ["--help"]);
-      ok(help.code === 0 && help.out.includes("[--since <YYYY-MM-DD>] [--json] [--no-github]"), "--help says its options");
+      ok(help.code === 0 && help.out.includes("[--since <YYYY-MM-DD>] [--json] [--no-github]") && help.out.includes("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/report.ts "), "--help says its options, and how to start it, with the three flags (its usage is built in code, so no reading of text holds it)");
     });
 
     await section("the command: the records alone (--no-github)", async () => {

@@ -11,7 +11,8 @@
  * flag's work can't be seen.
  *
  * What it measures is an import Bun can't resolve. The runner also fetches by its own asking, which no start flag
- * governs: the gate's commitlint through `bunx` (live-run.ts) and the suites' `bun install` (packages.ts).
+ * governs: the gate's commitlint through `bunx` (live-run.ts), the clone's packages before the worker (packages.ts)
+ * and the suites' install (suites.ts).
  *
  * Before that, the one check every refusing command makes (guard.ts `startFlagsProblem`), its words written out here;
  * and how the flags are written down: no file of the runner's, nor its design page, writes the first two out, one
@@ -49,6 +50,8 @@ function nodeModulesAbove(dir: string): string[] {
 
 /** The runner's README, from this file. */
 const RUNNER_README = join(import.meta.dir, "README.md");
+/** The files whose code writes the flags out in a string (a usage line, a `--help`, a refusal's command): read, or the reading read no code. */
+const WRITTEN_IN_CODE = ["tick.ts", "live-run.ts", "probes.ts"].map((f) => join(import.meta.dir, f));
 /** The runner's design page, from this file: written as one path, so the checker's reading of which code names a document sees it (check 47). */
 const DESIGN_PAGE = join(import.meta.dir, "../../docs/agent-runner.md");
 
@@ -101,7 +104,8 @@ export async function selfCheck(): Promise<number> {
   const problem = (lacking: string): string => `start Bun with --no-env-file --config=/dev/null --no-install (this start had no ${lacking}): ${WHY}`;
   ok(startFlagsProblem([]) === problem("--no-env-file --config=/dev/null --no-install"), "a start with none of the flags: the problem names the three to start Bun with, the three it lacked, and what Bun does without them");
   for (const flag of START_FLAGS) ok(startFlagsProblem(START_FLAGS.filter((f) => f !== flag)) === problem(flag), `a start with every flag but ${flag}: a problem that names it (no one flag stands for the three)`);
-  ok(startFlagsProblem([...START_FLAGS]) === null && startFlagsProblem(["--smol", ...START_FLAGS, "-i"]) === null, "a start with the three, alone or among other flags: no problem");
+  ok(startFlagsProblem([...START_FLAGS]) === null && startFlagsProblem(["--smol", ...START_FLAGS, "-i"]) === null, "a start with the three, alone or among other flags: not refused (a later flag that undoes one of the older two is SMD-5382's)");
+  ok(startFlagsProblem(["--no-env-file", "--config=/dev/null.toml", "--no-install"]) === problem("--config=/dev/null") && startFlagsProblem(["--no-env-files", "--config=/dev/null", "--no-installs"]) === problem("--no-env-file --no-install"), "a flag that only begins as one of the three is not that flag");
 
   // How the flags are written down (review pass 1: a usage line, a shebang and a refusal's command each kept two
   // flags under a mutant, and no row saw it).
@@ -114,7 +118,7 @@ export async function selfCheck(): Promise<number> {
   const files = [...readdirSync(import.meta.dir).filter((f) => f.endsWith(".ts") || f.endsWith(".md")).map((f) => join(import.meta.dir, f)), DESIGN_PAGE]
     .filter((path) => existsSync(path) && statSync(path).isFile())
     .map((path) => ({ name: path, text: readFileSync(path, "utf8") }));
-  const written = writtenProblems(files, START_FLAGS, [RUNNER_README, DESIGN_PAGE]);
+  const written = writtenProblems(files, START_FLAGS, [RUNNER_README, DESIGN_PAGE, ...WRITTEN_IN_CODE]);
   ok(written.unread.length === 0 && written.short.length === 0, written.unread.length
     ? `how the flags are written down could not be read: ${written.unread.join(" and ")} must be here and write the three out, and ${written.unread.length === 1 ? "was" : "were"} not read or ${written.unread.length === 1 ? "doesn't" : "don't"}`
     : `no file of the runner's, nor its design page, writes the two older flags, one after the other, without the rest (${files.length} files read)${written.short.length ? `: ${written.short.slice(0, 5).join(" | ")}` : ""}`);
@@ -166,6 +170,15 @@ export async function selfCheck(): Promise<number> {
     ok(control.asked.includes(`/${MISSING_PACKAGE}`), `the control: started with the two older flags, Bun asks the registry for a package it can't find, so this check can see a fetch (asked ${JSON.stringify(control.asked)}${control.late})${control.asked.length ? "" : ": nothing was asked, so the measure below shows nothing. Can a process here connect to 127.0.0.1?"}`);
     ok(control.cache, "the control's Bun made its cache under the home this check named for it, so the children run on no home but the check's");
     ok(held.asked.length === 0 && held.code === 1 && held.said.includes("Cannot find package") && held.said.includes(MISSING_PACKAGE), `started with the runner's flags, it fails naming the package and the registry is asked nothing (asked ${JSON.stringify(held.asked)}, exit ${held.code}${held.late})`);
+    // The check asks for the flag's presence, so its effect must not depend on its neighbours: on this Bun a flag
+    // that asks for the fetch, before it or after, does not bring it back (review pass 4: measured by three readers,
+    // held by no row).
+    const beside: string[] = [];
+    for (const [name, flags] of [["after-i", [...START_FLAGS, "-i"]], ["after-force", [...START_FLAGS, "--install=force"]], ["before-fallback", ["--install=fallback", ...START_FLAGS]]] as const) {
+      const r = await start(name, flags);
+      if (r.asked.length > 0 || r.code !== 1 || !r.said.includes("Cannot find package")) beside.push(`${flags.join(" ")}: asked ${JSON.stringify(r.asked)}, exit ${r.code}${r.late}`);
+    }
+    ok(beside.length === 0, `-i or --install=force after the runner's flags, or --install=fallback before them, brings no fetch back${beside.length ? ` (${beside.join("; ")})` : ""}`);
     const alike = control.code === held.code && control.said === held.said;
     ok(alike, `the two fail alike, in their exit and in every word they say: without a registry that records, the flag's work can't be seen${alike ? "" : ` (the control: exit ${control.code}, ${JSON.stringify(control.said.slice(0, 200))}; with the runner's flags: exit ${held.code}, ${JSON.stringify(held.said.slice(0, 200))})`}`);
   } finally {

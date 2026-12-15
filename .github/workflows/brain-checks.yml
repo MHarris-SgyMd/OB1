@@ -287,7 +287,8 @@ jobs:
       # are the same both times. Needs a loopback socket, so it is a check of
       # its own. No key, and nothing reaches the real registry. It measures an
       # import Bun can't resolve, not what the runner fetches by asking (the
-      # gate's commitlint through bunx, the suites' bun install).
+      # gate's commitlint through bunx, the clone's packages before the worker,
+      # the suites' install).
       - name: The agent runner's start flags keep Bun from fetching a package it can't find
         run: bun scripts/agent-runner/start-flags-check.ts --self-check
       # SMD-4088 (SMD-4087 cut 2a): the runner sessions' profile on fixtures —

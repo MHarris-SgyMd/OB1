@@ -57,7 +57,7 @@ export const REAL_FS: Fs = {
 
 /**
  * The flags the runner's commands are started with. Seven refuse a start without them: the dry run, the tick, the live
- * run, the report, the probes, the checks' probe and the guard. Each refusal is made in the command's own `main`, after
+ * run, the report, the probes, the checks' probe and the guard. Each refusal is made in the command's entry function, after
  * Bun has resolved the file's static imports, so the flag is what stops a fetch and the refusal only makes a start
  * without it fail aloud. `setup.ts` and `suites.ts --probe` don't check (SMD-5376's second PR). The first two keep Bun from
  * reading a .env and a bunfig.toml where it starts, either of which can load code. The third keeps it from fetching a
@@ -70,7 +70,8 @@ export const START_WHY = "Bun otherwise reads a .env and a bunfig.toml where it 
 /**
  * Why a start with `execArgv` is refused for its flags, or null when it has them all: the flags to start Bun with, the
  * ones this start lacked, and what Bun does without them. The one check and the one wording for every command that
- * refuses (SMD-5376); a flag more than these is no fault.
+ * refuses (SMD-5376). A flag more than these is not refused, though a later `--config=<file>` or `--env-file=<file>`
+ * undoes the first two (measured; SMD-5382).
  */
 export function startFlagsProblem(execArgv: readonly string[]): string | null {
   const lacking = START_FLAGS.filter((f) => !execArgv.includes(f));

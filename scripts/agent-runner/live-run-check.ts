@@ -682,7 +682,11 @@ export async function selfCheck(): Promise<number> {
     const PINNED = ["--claude", join(pubRoot, "claude"), "--sha256", "a".repeat(64), "--version", "2.1.319"];
     writeConfig({});
     const unflagged = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], ["--no-env-file", "--config=/dev/null"]);
-    await ok(() => unflagged.code === 2 && unflagged.err.includes(startFlagsProblem(["--no-env-file", "--config=/dev/null"]) ?? "no problem") && unflagged.fetches === 0 && unflagged.spawns === 0, "started with the two older flags: refused before any request or session, in the words every command gives (guard.ts startFlagsProblem, SMD-5376)");
+    await ok(() => unflagged.code === 2 && unflagged.err.includes(startFlagsProblem(["--no-env-file", "--config=/dev/null"]) ?? "no problem") && !unflagged.err.includes("\n") && unflagged.fetches === 0 && unflagged.spawns === 0, "started with the two older flags: refused before any request or session, in the words every command gives (guard.ts startFlagsProblem, SMD-5376)");
+    for (const flag of START_FLAGS) {
+      const without = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], START_FLAGS.filter((f) => f !== flag));
+      await ok(() => without.code === 2 && without.err.includes(`(this start had no ${flag})`) && without.fetches === 0 && without.spawns === 0, `started with every flag but ${flag}: refused, naming it, before any request or session`);
+    }
     const noPin = await drive(["--ticket", "SMD-9", "--execute", "--publish"]);
     const badSha = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "ABC", "--version", "1"]);
     const noVersion = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "a".repeat(64)]);

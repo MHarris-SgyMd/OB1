@@ -17,7 +17,7 @@ import { INSTALL_DIR, copyClaude } from "./install.ts";
 import { START_FLAGS } from "./guard.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { PROFILE_FILES, sha256Hex } from "./profile.ts";
-import { JOB_LABEL, SETTLE_MS, SETTLE_TRIES, SETUP_LOCK, TICK_MINUTES, TICK_SCRIPT, installPath, jobArgv, jobPlist, jobReport, logPath, plistPath, printedArgs, readJob, schedule, tempPathFor, unschedule, type Job, type Launchctl } from "./schedule.ts";
+import { DIFFERENCE_MAX, JOB_LABEL, SETTLE_MS, SETTLE_TRIES, SETUP_LOCK, TICK_MINUTES, TICK_SCRIPT, installPath, jobArgv, jobPlist, jobReport, logPath, plistPath, printedArgs, readJob, schedule, tempPathFor, unschedule, type Job, type Launchctl } from "./schedule.ts";
 
 const UID = 501;
 const MAINTAINER = "00000000-0000-4000-8000-000000000000";
@@ -458,12 +458,19 @@ export async function selfCheck(): Promise<number> {
       ok((statSync(logPath(p.home)).mode & 0o777) === 0o600 && readFileSync(logPath(p.home), "utf8") === "an earlier tick's line\n", "a log others could read is made 0600, its lines kept");
       // schedule's own failure lines say how to run it again as it was run (review pass 3: each said `setup.ts schedule
       // again` to a `schedule --publish` that failed, and followed, the job came back as one that doesn't publish).
-      const stuck = fakeLaunchctl({ loaded: plc.argv() ?? [], lagging: 99 });
-      const stuckPub = schedule(io(p, stuck.run, []), true);
-      ok(!stuckPub.ok && text(stuckPub).includes("launchd may yet unload it: wait a moment, then setup.ts schedule --publish again.") && !stuck.calls.some((c) => c[0] === "bootstrap"), "a schedule --publish whose bootout never finishes: says to run setup.ts schedule --publish again");
-      const strange = fakeLaunchctl({ args: ["/another/job"] });
-      const strangePub = schedule(io(p, strange.run), true);
-      ok(!strangePub.ok && text(strangePub).includes("setup.ts unschedule --now, then setup.ts schedule --publish again."), "a schedule --publish after which launchd shows other arguments: the same");
+      const oldPub = plc.argv() ?? [];
+      const failsPub = (name: string, lc: Launchctl, says: string): void => {
+        const r = schedule(io(p, lc, []), true);
+        ok(!r.ok && text(r).includes(says) && !text(r).includes("setup.ts schedule again"), `a schedule --publish that fails (${name}) says to run it again with --publish: ${says}`);
+      };
+      failsPub("its bootout never finishes", fakeLaunchctl({ loaded: oldPub, lagging: 99 }).run, "launchd may yet unload it: wait a moment, then setup.ts schedule --publish again.");
+      failsPub("launchd shows other arguments after", fakeLaunchctl({ args: ["/another/job"] }).run, "setup.ts unschedule --now, then setup.ts schedule --publish again.");
+      failsPub("the bootstrap is refused", fakeLaunchctl({ loaded: oldPub, fail: { bootstrap: Infinity } }).run, "then setup.ts schedule --publish again");
+      failsPub("the job doesn't show after a bootstrap answered 0", fakeLaunchctl({ loaded: oldPub, loadsAfter: 99 }).run, "and if it shows no job, setup.ts schedule --publish again");
+      const base1 = fakeLaunchctl({ loaded: oldPub });
+      failsPub("the bootstrap exits 1", (a) => (a[0] === "bootstrap" ? { code: 1, out: "Bootstrap failed: 1: Operation not permitted" } : base1.run(a)), "Run setup.ts schedule --publish again");
+      const thrown = fakeLaunchctl({ loaded: oldPub, onBootout: () => { thrown.later.throws = "print"; } });
+      failsPub("a throw while the bootout is waited on", thrown.run, "wait a moment, then setup.ts schedule --publish again.");
       schedule(io(p, plc.run), true);
       const off = schedule(io(p, plc.run), false);
       ok(off.ok && !plc.argv()?.includes("--publish") && verifyOf(p, plc.run).text.includes("not publishing"), "scheduled again without --publish: launchd runs it without, and verify says so");
@@ -614,7 +621,7 @@ export async function selfCheck(): Promise<number> {
       // Whatever differs from what this checkout's schedule would write is said by one line, which shows the lines each
       // has alone; each row holds the line whole, from its plist's path to its command.
       const tickPath = join(h.install, TICK_SCRIPT);
-      const differs = (job: string, mine: string, publishing = false): string => `schedule: ${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${job}. Only this checkout's would have: ${mine}. If a checkout newer than this one calls this job good with its setup.ts verify, leave the job: the install is to move to that checkout. If none does: setup.ts schedule${publishing ? " --publish" : ""} again`;
+      const differs = (job: string, mine: string, publishing = false): string => `schedule: ${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${job}. Only this checkout's would have: ${mine}. To write the job as this checkout would: setup.ts schedule${publishing ? " --publish" : ""} again`;
       const asPublishing = (s: string): string => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--publish</string>\n");
       edited("another tick", (s) => s.replace(tickPath, join(h.home, "a-worktree", TICK_SCRIPT)), differs(join(h.home, "a-worktree", TICK_SCRIPT), tickPath));
       edited("another Claude Code path", (s) => s.replace(`<string>${h.claude.path}</string>`, "<string>/elsewhere/claude</string>"), differs("/elsewhere/claude", h.claude.path));
@@ -623,8 +630,21 @@ export async function selfCheck(): Promise<number> {
       edited("written before --no-install joined the start flags", (s) => s.replace("    <string>--no-install</string>\n", ""), differs("nothing", "--no-install"));
       // A job that publishes is sent to be written again with --publish, wherever --publish stands in it.
       edited("a publishing job written before --no-install joined", (s) => asPublishing(s).replace("    <string>--no-install</string>\n", ""), differs("nothing", "--no-install", true));
-      edited("a publishing job with --publish moved before --claude", (s) => asPublishing(s).replace("    <string>--publish</string>\n", "").replace("    <string>--claude</string>\n", "    <string>--publish</string>\n    <string>--claude</string>\n"), differs("nothing", "nothing (the same lines, in another order)", true));
+      edited("a publishing job with --publish moved before --claude", (s) => asPublishing(s).replace("    <string>--publish</string>\n", "").replace("    <string>--claude</string>\n", "    <string>--publish</string>\n    <string>--claude</string>\n"), differs("nothing", "nothing (the same words: the file differs in spacing, line ends, tags or order)", true));
       edited("a flag this checkout doesn't write, as a newer checkout's job might hold", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>--fourth-flag</string>\n"), differs("--fourth-flag", "nothing"));
+      // A difference that is no word: said as that, not as an order (review pass 4).
+      edited("a trailing space on one line", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string> \n"), differs("nothing", "nothing (the same words: the file differs in spacing, line ends, tags or order)"));
+      edited("two blank lines added", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n\n\n"), differs("nothing", "nothing (the same words: the file differs in spacing, line ends, tags or order)"));
+      // What a hand edit can hold is shown as text for a terminal, and no more of it than DIFFERENCE_MAX: the command
+      // at the line's end stays in sight (review pass 4: 10,000 added lines made a line of 289,309 characters, raw).
+      edited("an escape sequence and an entity in an argument", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>\u001b[2Ja&amp;b</string>\n"), differs("<U+001B>[2Ja&b", "nothing"));
+      {
+        const many = good0.replace("    <string>--no-install</string>\n", `    <string>--no-install</string>\n${"    <string>--padding</string>\n".repeat(10_000)}`);
+        writeFileSync(plist, many);
+        const r = report(fakeLaunchctl({ loaded: readJob(many)?.argv ?? ["?"] }).run);
+        ok(r.ok === false && r.text.length < 2 * DIFFERENCE_MAX + 600 && r.text.includes("Only the job has: --padding --padding") && r.text.includes("…. Only this checkout's would have: nothing. To write the job as this checkout would: setup.ts schedule again"), "10,000 arguments added: the difference is cut, and the line still ends with the command");
+        writeFileSync(plist, good0);
+      }
       edited("an argument added", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--help</string>\n"), differs("--help", "nothing"));
       edited("an argument written twice", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>2.1.329</string>\n"), differs("2.1.329", "nothing"));
       edited("another working directory", (s) => s.replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), differs("/tmp", h.state));
