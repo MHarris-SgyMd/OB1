@@ -634,16 +634,25 @@ export const DECIDE_PROMPT = [RELATION_QUESTION, ...OFFERED.map((v) => DESCRIPTI
  * threads give evolves (SMD-3306's items 3 and 4), and row 2's cap guarded an evolves the pass no longer stores. On
  * the canary's pairs the cap's precision missed its bar, 0.686 against 0.7 (SMD-3203), and three rounds of asking it
  * otherwise did not qualify (SMD-3299); the threads need no cap, since a pair whose own subjects differ is never one
- * thread. 6, the pass's (key `@p4d6`, SMD-4446 PR 2a): version 5's tier call, floor and link step, and a writer asked
+ * thread. 6 (key `@p4d6`, SMD-4446 PR 2a): version 5's tier call, floor and link step, and a writer asked
  * for the settled parts (partsMessages, SMD-3340's frozen rules) where version 5's wrote a whole-thought proposal.
  * The maintainer marked every proposal version 5 had made on the canary: of 41, 2 were right as a whole, 32 right
  * about a part and 7 neither (docs/subject-anchored-claims.md, rows 8 to 11). Each part whose two quotes pass and
  * are read back in their thoughts' own characters (checkParts, partStands) is recorded as a proposal for review
  * (record_settled_part, migration 151), both thoughts standing; a whole-thought proposal is written only when the
  * writer says a thought falls whole, such a part in it stands and none in the other thought does (partsJudgement,
- * wholeOf). It changes what the writer is asked and what a judgement records, so it moves the key.
+ * wholeOf). It changes what the writer is asked and what a judgement records, so it moves the key. 7, the pass's
+ * (key `@p4d7`, SMD-4529): version 6, each quote read back in its thought's own characters off one fold of the text
+ * that keeps where each folded character came from (ownWords), where version 6 searched candidate runs. The writer is
+ * asked the same. The run a part's row holds changes for some quotes (one opening on a link whose text begins with a
+ * mark, a typing the check reads alike that the search read back elsewhere or not at all), and a part the search
+ * lost is recorded. That changes what a judgement records, so it moves the key. The store keys a part by its pair,
+ * its side and its statement: a part judged again to the same run stands. One whose run changed is recorded anew
+ * beside the earlier row, which stays pending where its texts have not moved: migration 154 removes an undecided part
+ * only where they have, and leaves what a later decide version does with an earlier one's parts undecided. On the
+ * canary every pending part, 85 of 85, read back to its stored run, both quotes (SMD-4529's review, 2026-12-15).
  */
-export const DECIDE_VERSION = 6;
+export const DECIDE_VERSION = 7;
 
 /**
  * Decide mode's pass key: the decider, the writer, and the two versions it reads the pair under, prompt 4's (both

@@ -23,8 +23,8 @@ import { SQL } from "bun";
 import { estimateTokens } from "./chunk.ts";
 import { SqlStore } from "./store-sql.ts";
 import { createEmbedder, resolveEmbedConfig, type EmbedEnv } from "./embed.ts";
-import { createAssert, neverAnswers, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { createAssert, neverAnswers, requireDatabaseUrl } from "../db/test-support.ts";
+import { axisFor, bootBrain, stubProvider } from "./test-support.ts";
 
 const URL_ = requireDatabaseUrl("test-chunking.ts");
 
@@ -34,28 +34,17 @@ const EMB_MODEL = "stub-embed";
 
 const { assert, report } = createAssert();
 
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
-
-/**
- * Sentinels, each owning one axis of the vector. A text containing a sentinel
- * embeds onto its axis, so a query for that sentinel ranks it first — and only if
- * the sentinel was actually inside the text that got embedded.
- */
+/** Sentinels, each owning one axis of the vector: a query for one ranks first the texts embedded with it (axisFor). */
 const SENTINELS = ["zeppelin", "marzipan", "quicksilver", "harpsichord", "gramophone"];
-function axisFor(text: string): number {
-  const i = SENTINELS.findIndex((s) => text.toLowerCase().includes(s));
-  return i >= 0 ? i : SENTINELS.length;
-}
 
 let overBatch = 0;
 let embedCalls = 0;
-const provider = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  async fetch(req) {
-    const url = new URL(req.url);
-    const body = (await req.json()) as Record<string, unknown>;
-    if (url.pathname.endsWith("/embeddings")) {
+const provider = stubProvider({
+  dim: DIM,
+  axis: axisFor(SENTINELS),
+  metadata: { topics: ["long"], type: "reference", people: [] },
+  async answer({ path, body }) {
+    if (path.endsWith("/embeddings")) {
       embedCalls++;
       const input = String(body.input ?? "");
       // A request that never returns, for [1b]: the bare word, or a whole
@@ -89,9 +78,7 @@ const provider = Bun.serve({
         overBatch++;
         return Response.json({ error: { message: `input of ~${estimateTokens(input)} tokens exceeds the ${BATCH}-token batch` } }, { status: 400 });
       }
-      const v = new Array(DIM).fill(0);
-      v[axisFor(input)] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
+      return undefined;
     }
     // The chat endpoint — metadata extraction and, under OB1_CHUNK_CONTEXT=on,
     // the blurbs. Two ways not to answer, keyed on the text being processed.
@@ -102,34 +89,20 @@ const provider = Bun.serve({
     if (asked.includes("blurbtarpit")) {
       await neverAnswers();
     }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["long"], type: "reference", people: [] }) } }],
-    });
+    return undefined;
   },
 });
 
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = `http://127.0.0.1:${provider.port}/v1`;
-// Declared local to the egress gate (SMD-1903): the stub is on this box, and
-// the gate reads the flag, never the address — without it the default, deny,
-// refuses every call to it. test-egress.ts holds that case.
-process.env.OB1_LLM_LOCAL = "1";
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_CHUNK_TOKENS = String(BATCH - 200);   // headroom, as in production
-process.env.OB1_METADATA_MODEL = "stub-meta";
-// One second: [0] captures against a chat body that never ends.
-process.env.OB1_LLM_TIMEOUT = "1";
-process.env.MCP_ACCESS_KEY = "chunk-key";
-delete process.env.OPENROUTER_API_KEY;
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-
-const { call } = mcpClient(BASE, "chunk-key");
+const { server, client } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: EMB_MODEL, provider: provider.base,
+  env: {
+    OB1_CHUNK_TOKENS: String(BATCH - 200),   // headroom, as in production
+    // One second: [0] captures against a chat body that never ends.
+    OB1_LLM_TIMEOUT: "1",
+    MCP_ACCESS_KEY: "chunk-key",
+  },
+});
+const { call } = client("chunk-key");
 
 /** Filler carrying no sentinel, so only the planted phrases can be matched. */
 const FILLER = "We went round the same arguments as last quarter without much new evidence. " +
@@ -405,6 +378,6 @@ console.log("\n[6] Deleting a thought removes its chunks");
 }
 
 // Forced: [1b] left two requests the stub will never answer.
-server.stop(); provider.stop(true);
+server.stop(); provider.server.stop(true);
 console.log(`\n  ${embedCalls} embedding calls`);
 report();

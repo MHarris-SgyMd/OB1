@@ -117,8 +117,8 @@ COPY db/config.mjs db/config.d.mts db/pass-keys.mjs db/pass-keys.d.mts db/plan-c
 # The sensitivity patterns, which plugin-sdk.ts's restrictedIn reads: a plugin
 # refuses before a model call what the core marks restricted (SMD-4721).
 COPY db/sensitivity.ts /app/db/
-COPY db/coordinator.ts db/supervise.ts db/slot-relay.ts db/sleep.ts db/extract-entities.ts db/consolidate.ts db/sync-linear.ts \
-     db/board-findings.ts db/linear-api.ts db/subject-sweep.ts db/retag.ts db/rebuild.ts db/reembed.ts db/env.ts \
+COPY db/coordinator.ts db/supervise.ts db/slot-relay.ts db/sleep.ts db/extract-entities.ts db/extract-status.ts db/consolidate.ts db/sync-linear.ts \
+     db/board-findings.ts db/linear-api.ts db/subject-sweep.ts db/retag.ts db/rebuild.ts db/reembed.ts db/reembed-status.ts db/env.ts \
      db/cli.ts db/connect.ts db/lease.ts db/claim-loop.ts db/pass-stamp.ts db/worker-bootstrap.ts \
      db/ingest-contract.ts db/ingest-linear.ts db/ingest-structure.ts db/priority-writers.ts /app/db/
 COPY releases.json /app/releases.json
