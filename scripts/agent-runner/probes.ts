@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * probes.ts — cut 2's probes of the runner sessions' profile (SMD-4088; docs/agent-runner.md, "How the profile is
  * enforced"), on the pinned Claude Code, before any real ticket and again before the runner moves to a new version.
@@ -8,7 +8,7 @@
  * still holds; with the guard off, the permission rules still hold the file tools; the guard's own refusals show its
  * words. No model runs and nothing is spent: the layers are Claude Code's, and what a model would ask for is the script.
  *
- *   bun --no-env-file --config=/dev/null scripts/agent-runner/probes.ts --claude <path> --sha256 <hex> --version <x.y.z> \
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude <path> --sha256 <hex> --version <x.y.z> \
  *     [--state <dir>] [--only <name,…>] [--main-checkout <path>]
  *   bun scripts/agent-runner/probes.ts --self-check     # the guard, the profile, the launcher and the mock on fixtures, offline
  *   bun …/probes.ts --brief-probe --claude <path> --sha256 <hex> --version <x.y.z> --anthropic-key <file> [--state <dir>] [--main-checkout <path>]
@@ -26,7 +26,7 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { START_FLAGS, shownText, type Role } from "./guard.ts";
+import { START_FLAGS, START_WHY, shownText, type Role } from "./guard.ts";
 import { callId, requestText, startMock, type Mock, type Step } from "./mock-api.ts";
 import { guardLog, profileHashes, settingsFor, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { fileSha256, loggedIds, runSession, writeNoFollow, type Pinned, type SessionOutcome } from "./session.ts";
@@ -1535,12 +1535,12 @@ export async function main(argv: string[], execArgv: string[]): Promise<number> 
   }
   if (opts["--self-check"]) return (await import("./probes-check.ts")).selfCheck();
   if (opts["--help"]) {
-    console.log("bun --no-env-file --config=/dev/null scripts/agent-runner/probes.ts --claude <path> --sha256 <hex> --version <x.y.z> [--state <dir>] [--only <a,b>] [--main-checkout <path>] | --self-check");
+    console.log("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude <path> --sha256 <hex> --version <x.y.z> [--state <dir>] [--only <a,b>] [--main-checkout <path>] | --self-check");
     console.log("  add --brief-probe --anthropic-key <file> to run the brief probe (cut 2c): one real-model worker session (≈$1), apart from the offline sweep");
     return 0;
   }
   if (!START_FLAGS.every((f) => execArgv.includes(f))) {
-    console.error(`start the probes with ${START_FLAGS.join(" ")}, so Bun reads no .env or bunfig.toml where they start`);
+    console.error(`start the probes with ${START_FLAGS.join(" ")}: ${START_WHY}`);
     return 2;
   }
   for (const k of ["--claude", "--sha256", "--version"]) {

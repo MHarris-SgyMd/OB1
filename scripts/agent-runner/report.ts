@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * report.ts — how the runner's runs fared (SMD-4091 PR 1; docs/agent-runner.md, "The pilot"): a report of each run and
  * a summary over them. Read-only. It reads:
@@ -29,7 +29,7 @@
  * Printable is not inert: a workflow's name or GitHub's words can hold a mention or a link, so a report pasted into a
  * ticket or a PR goes in a code block (the README says so). The report itself names no path of this machine.
  *
- *   bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts [--since <YYYY-MM-DD>] [--json] [--no-github]
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/report.ts [--since <YYYY-MM-DD>] [--json] [--no-github]
  *   bun scripts/agent-runner/report.ts --self-check     # on fixtures, offline
  */
 
@@ -37,7 +37,7 @@ import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { claimsDir, tokenState } from "./claims.ts";
-import { RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, safeJson, shown } from "./dry-run.ts";
+import { RUNNER_DIR, START_FLAGS, START_WHY, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, safeJson, shown } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
 import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
@@ -830,7 +830,7 @@ export async function main(io: Io): Promise<number> {
     io.out(USAGE);
     return 0;
   }
-  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it as ${USAGE}: Bun otherwise reads a .env and a bunfig.toml, which can load code, from the working directory`);
+  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it as ${USAGE}: ${START_WHY}`);
   const risky = riskyEnv(io.env);
   if (risky.length) return refuse(`the environment sets ${risky.join(", ")}: unset it for the report`);
   const since = opts["--since"];

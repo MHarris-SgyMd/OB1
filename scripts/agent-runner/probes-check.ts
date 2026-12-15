@@ -18,6 +18,7 @@ import {
   CREDENTIAL_VARS, GUARD_TIMEOUT_S, PROFILE_FILES, guardLog, pathsProblem, profileHashes, profileProblem, sessionArgs, sessionEnv, settingsFile, settingsFor, settingsText, sha256Hex, tmpMax,
   type SessionPaths,
 } from "./profile.ts";
+import { main as checksProbeMain } from "./checks-probe.ts";
 import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PROBES, briefVerdict, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
 import { EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
@@ -339,6 +340,7 @@ export async function selfCheck(): Promise<number> {
       await ok(async () => (await run(JSON.stringify(bash("ls /")))) === 2 && (errs.at(-1) ?? "").startsWith("The agent runner's guard refused this call") && JSON.parse(lines.at(-1) ?? "{}").decision === "deny", "a deny exits 2, its reason on stderr, and logs the deny");
       await ok(async () => (await run("{not json")) === 2 && JSON.parse(lines.at(-1) ?? "{}").id === null, "input that isn't JSON is denied and logged without an id");
       await ok(async () => (await run(JSON.stringify(bash("git status")), { execArgv: [] })) === 2 && (errs.at(-1) ?? "").includes("--no-env-file"), "a guard started without the start flags denies");
+      await ok(async () => (await run(JSON.stringify(bash("git status")), { execArgv: ["--no-env-file", "--config=/dev/null"] })) === 2 && (errs.at(-1) ?? "").includes("--no-install") && (errs.at(-1) ?? "").includes("fetches from the registry"), "a guard started with the two older flags and no --no-install denies, and says what Bun does without it (SMD-5376)");
       await ok(async () => (await run(JSON.stringify(bash("git status")), { argv: ["--role", "worker"] })) === 2, "a guard with wrong options denies");
       await ok(async () => (await run(JSON.stringify(bash("git status")), { append: () => { throw new Error("disk full"); } })) === 2 && (errs.at(-1) ?? "").includes("couldn't log"), "a decision it can't log is a deny");
       const throwing: Fs = { ...REAL_FS, isDir: (d) => { if (d.endsWith("/sub")) throw new Error("boom"); return REAL_FS.isDir(d); } };
@@ -357,7 +359,7 @@ export async function selfCheck(): Promise<number> {
       // function that produces them: a circular check (settingsFor vs settingsFor) catches no edit to settingsFor. A
       // deep, strict equal means any widening — CLAUDE_CONFIG_DIR -> ~/.claude, GIT_CONFIG_GLOBAL -> ~/.gitconfig,
       // Bash(git *) -> Bash(*), an extra --add-dir, additionalDirectories -> ["/"] — fails this section by name.
-      const guardCmd = (role: Role) => `cd '/inst' && exec /usr/bin/env -i HOME='/Users/m' BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 '/b/bin/bun' --no-env-file --config=/dev/null '/inst/scripts/agent-runner/guard.ts' --role ${role} --root '/runs/r1/root' --tmp '/private/tmp/obr-1234abcd' --log '/runs/r1/record/guard-${role}.log'`;
+      const guardCmd = (role: Role) => `cd '/inst' && exec /usr/bin/env -i HOME='/Users/m' BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 '/b/bin/bun' --no-env-file --config=/dev/null --no-install '/inst/scripts/agent-runner/guard.ts' --role ${role} --root '/runs/r1/root' --tmp '/private/tmp/obr-1234abcd' --log '/runs/r1/record/guard-${role}.log'`;
       const sandbox = (allowWrite: string[]) => ({
         enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false,
         filesystem: {
@@ -1015,6 +1017,24 @@ if (scenario === "turn-first") {
       // A --claude that doesn't resolve is a refused start (exit 2), not a probe failure (exit 1). On macOS this reaches
       // the path check; on Linux main returns 2 at the platform gate first, so the case is a macOS-only teeth check.
       await ok(async () => (await probesMain(["--claude", "/obr-nonexistent-xyz-probe", "--sha256", "x".repeat(64), "--version", "2.1.319", "--state", join(fixture, "exit2-state")], START_FLAGS)) === 2, "a --claude path that doesn't resolve exits 2 (a refused start), not 1");
+      // Each refuses a start without the flags, before it reads anything: said on stderr, so the words are caught here.
+      const refusal = async (run: () => Promise<number>): Promise<{ code: number; said: string }> => {
+        const saved = console.error;
+        const said: string[] = [];
+        console.error = (...parts: unknown[]) => { said.push(parts.map(String).join(" ")); };
+        try {
+          return { code: await run(), said: said.join("\n") };
+        } finally {
+          console.error = saved;
+        }
+      };
+      const pinnedArgs = ["--claude", "/obr-nonexistent-xyz-probe", "--sha256", "x".repeat(64), "--version", "2.1.319", "--state", join(fixture, "exit2-state")];
+      for (const [what, flags] of [["no flag", []], ["the two older flags and no --no-install", ["--no-env-file", "--config=/dev/null"]]] as const) {
+        const sweep = await refusal(() => probesMain(pinnedArgs, [...flags]));
+        await ok(() => sweep.code === 2 && sweep.said.includes("start the probes with --no-env-file --config=/dev/null --no-install") && sweep.said.includes("fetches from the registry"), `the probes started with ${what}: refused, the refusal naming the three flags and what Bun does without them (SMD-5376)`);
+        const one = await refusal(() => checksProbeMain(pinnedArgs.slice(0, 6), [...flags]));
+        await ok(() => one.code === 2 && one.said.includes("start the probe with --no-env-file --config=/dev/null --no-install") && one.said.includes("fetches from the registry"), `the checks' probe started with ${what}: refused the same way`);
+      }
     });
 
     await section("the brief probe (the model probe, brief-step-1)", async () => {

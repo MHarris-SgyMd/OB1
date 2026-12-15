@@ -3,7 +3,7 @@
  * `local.ob1.agent-runner`, which starts the tick (tick.ts) every quarter hour, written, loaded and removed by
  * `setup.ts schedule` and `setup.ts unschedule`, and read back by `setup.ts verify`.
  *
- * The job runs Bun with `--no-env-file --config=/dev/null` on the install's tick.ts, from the runner's state
+ * The job runs Bun with `--no-env-file --config=/dev/null --no-install` on the install's tick.ts, from the runner's state
  * directory, a working directory only the runner writes, so no `.env` or `bunfig.toml` can set a proxy, TLS or logging
  * setting, or preload code. Its Claude Code is the one the probe stamp names (path, checksum, version), so a job can't
  * name a binary the probes never ran on. Its output goes to `~/Library/Logs/ob1-agent-runner.log`, made 0600.
@@ -19,7 +19,7 @@ import { INSTALL_DIR, stampReport } from "./install.ts";
 import { TICK_LOCK, holderOf, lockTick } from "./gates.ts";
 import { lockFile } from "./lock.ts";
 import { loadRunner } from "./live-run.ts";
-import { privateDirProblem } from "./dry-run.ts";
+import { START_FLAGS, privateDirProblem } from "./dry-run.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { sha256Hex } from "./profile.ts";
 
@@ -80,7 +80,7 @@ export type Job = { bun: string; install: string; state: string; claude: { path:
 
 /** The job's command line, as launchd starts it. */
 export function jobArgv(job: Job): string[] {
-  return [job.bun, "--no-env-file", "--config=/dev/null", join(job.install, TICK_SCRIPT), "--claude", job.claude.path, "--sha256", job.claude.sha256, "--version", job.claude.version, ...(job.publish ? ["--publish"] : [])];
+  return [job.bun, ...START_FLAGS, join(job.install, TICK_SCRIPT), "--claude", job.claude.path, "--sha256", job.claude.sha256, "--version", job.claude.version, ...(job.publish ? ["--publish"] : [])];
 }
 
 const xml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
@@ -571,7 +571,15 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
     const stamp = stampOf(io.state);
     if (stamp.claude === null) return bad("the probe stamp names no Claude Code: run the probes again");
     const tick = join(installPath(io.state), TICK_SCRIPT);
-    if (job.argv[3] !== tick) return bad(`the job starts ${job.argv[3] ?? "nothing"}, not the install's tick (${tick}): setup.ts schedule again`);
+    // The job's flags are what stands between Bun and its script. A job written before a flag joined the start flags
+    // lacks it, and every tick it starts is refused (tick.ts): said by the flag, not by what stands where the script
+    // used to (SMD-5376).
+    const scriptAt = job.argv.findIndex((a, i) => i > 0 && !a.startsWith("--"));
+    const flags = job.argv.slice(1, scriptAt < 0 ? job.argv.length : scriptAt);
+    const missing = START_FLAGS.filter((f) => !flags.includes(f));
+    if (missing.length > 0) return bad(`the job starts Bun without ${missing.join(" ")}, so every tick would be refused: setup.ts schedule again`);
+    const script = scriptAt < 0 ? undefined : job.argv[scriptAt];
+    if (script !== tick) return bad(`the job starts ${script ?? "nothing"}, not the install's tick (${tick}): setup.ts schedule again`);
     if (after(job.argv, "--claude") !== stamp.claude.path || after(job.argv, "--sha256") !== stamp.claude.sha256 || after(job.argv, "--version") !== stamp.claude.version) return bad(`the job's Claude Code (${after(job.argv, "--claude") ?? "none"}) is not the probe stamp's (${stamp.claude.path}), so every run would be refused: setup.ts schedule again`);
     const publish = job.argv.at(-1) === "--publish";
     const want = jobPlist({ bun: job.argv[0], install: installPath(io.state), state: io.state, claude: stamp.claude, publish, log: logPath(io.home) });

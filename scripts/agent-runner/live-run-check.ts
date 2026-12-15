@@ -665,13 +665,13 @@ export async function selfCheck(): Promise<number> {
     // A process table of the self-check's own, handed to every case through main: step 0 never reads the real one here.
     const NO_PROCS: ProcessDeps = { list: () => [], kill: () => { throw new Error("no signal in the self-check"); }, sleep: async () => {}, self: { pid: 1, pgid: 1 } };
     const writeConfig = (extra: Record<string, string>): void => writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...extra }), { mode: 0o600 });
-    const drive = async (argv: string[]): Promise<{ code: number; err: string; fetches: number; spawns: number }> => {
+    const drive = async (argv: string[], execArgv: string[] = [...START_FLAGS]): Promise<{ code: number; err: string; fetches: number; spawns: number }> => {
       let fetches = 0;
       let spawns = 0;
       const errs: string[] = [];
       const io: Io = {
         // A state directory of the self-check's own: a case that wrongly got past its refusal must not reach the runner's.
-        argv, env: {}, runnerDir, execArgv: [...START_FLAGS], cwd: pubRoot, stateDir: join(pubRoot, "drive-state"), processes: NO_PROCS, suitesPlan: () => "the self-check's stand-in",
+        argv, env: {}, runnerDir, execArgv, cwd: pubRoot, stateDir: join(pubRoot, "drive-state"), processes: NO_PROCS, suitesPlan: () => "the self-check's stand-in",
         fetch: async () => { fetches++; throw new Error("no network in the self-check"); },
         git: () => ({ code: 1, stdout: "", stderr: "no git in the self-check" }),
         spawnImpl: () => { spawns++; throw new Error("no spawn in the self-check"); },
@@ -681,6 +681,10 @@ export async function selfCheck(): Promise<number> {
     };
     const PINNED = ["--claude", join(pubRoot, "claude"), "--sha256", "a".repeat(64), "--version", "2.1.319"];
     writeConfig({});
+    for (const [what, flags] of [["no flag", []], ["the two older flags and no --no-install", ["--no-env-file", "--config=/dev/null"]]] as const) {
+      const unflagged = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], [...flags]);
+      await ok(() => unflagged.code === 2 && unflagged.err.includes("--no-install") && unflagged.err.includes("fetches from the registry") && unflagged.fetches === 0 && unflagged.spawns === 0, `started with ${what}: refused before any request or session, the refusal naming the flags and what Bun does without them (SMD-5376)`);
+    }
     const noPin = await drive(["--ticket", "SMD-9", "--execute", "--publish"]);
     const badSha = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "ABC", "--version", "1"]);
     const noVersion = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "a".repeat(64)]);

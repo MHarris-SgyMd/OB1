@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * tick.ts — the schedule's tick (SMD-4087 cut 3c-2b; docs, "A run, step by step"): what launchd starts (cut 3c-3), one
  * tick end to end, over live-run.ts's shared pieces (cut 3c-2a) and gates.ts (cut 3c-1).
@@ -25,14 +25,14 @@
  * outage, nothing to take, a run that ran), 1 for a failure a person should look at, 2 for a refused start or a run
  * refused on its own checks.
  *
- *   bun --no-env-file --config=/dev/null scripts/agent-runner/tick.ts --claude <path> --sha256 <hex> --version <x.y.z> [--publish]
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/tick.ts --claude <path> --sha256 <hex> --version <x.y.z> [--publish]
  *   bun scripts/agent-runner/tick.ts --self-check     # the tick on stubs, offline
  */
 
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { RUNNER_DIR, START_FLAGS, dryRun, spawner, type DryRun, type SpawnImpl } from "./dry-run.ts";
+import { RUNNER_DIR, START_FLAGS, START_WHY, dryRun, spawner, type DryRun, type SpawnImpl } from "./dry-run.ts";
 import { SAFE_REQUEST, TIME_LIMITS, readBoard, type Config, type Fetch } from "./facts.ts";
 import { isRateLimited, type Gql } from "../../db/linear-api.ts";
 import { takenFirst } from "./select.ts";
@@ -50,7 +50,7 @@ export type TickIo = Io & {
 };
 
 const TICK_OPTIONS: Record<string, "value" | "flag"> = { "--claude": "value", "--sha256": "value", "--version": "value", "--publish": "flag", "--self-check": "flag", "--help": "flag" };
-const USAGE = "bun --no-env-file --config=/dev/null scripts/agent-runner/tick.ts --claude <path> --sha256 <hex> --version <x.y.z> [--publish]";
+const USAGE = "bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/tick.ts --claude <path> --sha256 <hex> --version <x.y.z> [--publish]";
 
 /** The tick's clock: the self-check's when it gives one. */
 const clockOf = (io: TickIo): Date => (io.now ? io.now() : new Date());
@@ -104,7 +104,7 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./tick-check.ts")).selfCheck();
   if (opts["--help"]) { io.out(USAGE); return 0; }
-  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it with ${START_FLAGS.join(" ")}, so Bun reads no .env or bunfig.toml`);
+  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it with ${START_FLAGS.join(" ")}: ${START_WHY}. A launchd job written before a flag joined them starts a tick without it: write the job again (setup.ts schedule)`);
   const claudeOpt = opts["--claude"], sha256 = opts["--sha256"], version = opts["--version"];
   if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse("a tick needs --claude <path> --sha256 <hex> --version <x.y.z> (the pinned Claude Code)");
   if (!/^[0-9a-f]{64}$/.test(sha256)) return refuse("--sha256 must be 64 hex characters");

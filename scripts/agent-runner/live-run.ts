@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * live-run.ts — the real-deps executor (SMD-4087 cut 2c-3): the thing that actually runs `liveRun` (live.ts) on one
  * ticket, with the real clients the earlier cuts built against stubs. It is the capstone of cut 2c — selection and the
@@ -24,7 +24,7 @@
  *              Linear git automation moves a ticket off In Progress when its PR opens, or has a rule for `main` it
  *              can't read. With --plan, it says what those reads found, each refusal a NO line.
  *
- *   bun --no-env-file --config=/dev/null scripts/agent-runner/live-run.ts --ticket SMD-NNNN \
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN \
  *     --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]
  *   bun scripts/agent-runner/live-run.ts --self-check     # the executor's logic on fixtures and stubs, offline
  *
@@ -40,7 +40,7 @@ import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { KEY_FILES, RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, type SpawnImpl } from "./dry-run.ts";
+import { KEY_FILES, RUNNER_DIR, START_FLAGS, START_WHY, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, type SpawnImpl } from "./dry-run.ts";
 import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
 import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
@@ -947,10 +947,10 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./live-run-check.ts")).selfCheck();
   if (opts["--help"]) {
-    io.out("bun --no-env-file --config=/dev/null scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]");
+    io.out("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]");
     return 0;
   }
-  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it with ${START_FLAGS.join(" ")}, so Bun reads no .env or bunfig.toml`);
+  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it with ${START_FLAGS.join(" ")}: ${START_WHY}`);
   if (opts["--plan"] && opts["--execute"]) return refuse("--plan and --execute are exclusive");
   const mode = opts["--execute"] ? "execute" : "plan";
   const publishing = opts["--publish"] === true;
@@ -1288,7 +1288,7 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   const pinned: Pinned = { path: claudePath, sha256, version };
   let stamp: unknown;
   try { stamp = JSON.parse(readFileSync(join(state, STAMP_FILE), "utf8")); }
-  catch { return refuse(`no probe stamp at ${join(state, STAMP_FILE)}: run the mock probes on this Claude Code first (bun --no-env-file --config=/dev/null scripts/agent-runner/probes.ts --claude ${claudePath} --sha256 ${sha256} --version ${version})`); }
+  catch { return refuse(`no probe stamp at ${join(state, STAMP_FILE)}: run the mock probes on this Claude Code first (bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude ${claudePath} --sha256 ${sha256} --version ${version})`); }
   const stampProb = stampProblem(stamp, pinned, await hostStamp(process.execPath, devGit), install, profileHashes(install), PROBES.map((p) => p.name));
   if (stampProb) return refuse(`the probe stamp doesn't cover this run: ${stampProb}`);
 

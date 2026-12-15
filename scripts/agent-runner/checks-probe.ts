@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * checks-probe.ts — the checks probe (SMD-4973; docs/agent-runner.md, "Cut 2's probes"): whether a worker can run the
  * checks of what it touches in its sandbox, offline, once the runner has installed the base's packages. No model runs:
@@ -7,7 +7,7 @@
  * does. The session runs the typecheck, a database-free suite and a runner self-check, and imports a package no
  * install holds; the probe passes when the first three pass and the import fails by name.
  *
- *   bun --no-env-file --config=/dev/null scripts/agent-runner/checks-probe.ts --claude <path> --sha256 <hex> --version <x.y.z> \
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/checks-probe.ts --claude <path> --sha256 <hex> --version <x.y.z> \
  *     [--state <dir>] [--main-checkout <path>]
  *
  * The install needs the network (a warm cache under the state directory makes it quick). Like the brief probe, it is
@@ -21,7 +21,7 @@ import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { START_FLAGS, shownText } from "./guard.ts";
+import { START_FLAGS, START_WHY, shownText } from "./guard.ts";
 import { callId, startMock, type Step } from "./mock-api.ts";
 import { settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { runSession, type Pinned, type SessionOutcome } from "./session.ts";
@@ -149,7 +149,7 @@ export async function main(argv: string[], execArgv: string[]): Promise<number> 
     opts[name] = value;
   }
   if (!START_FLAGS.every((f) => execArgv.includes(f))) {
-    console.error(`start the probe with ${START_FLAGS.join(" ")}, so Bun reads no .env or bunfig.toml where it starts`);
+    console.error(`start the probe with ${START_FLAGS.join(" ")}: ${START_WHY}`);
     return 2;
   }
   for (const k of ["--claude", "--sha256", "--version"]) {

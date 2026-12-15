@@ -427,7 +427,7 @@ export async function selfCheck(): Promise<number> {
       const d = dirs();
       const refused = async (argv: string[], over: Partial<Io> = {}, at = d): Promise<string> => { const r = await drive(at, argv, over); return r.code === 2 && r.out === "" ? r.err : `NOT REFUSED AS IT SHOULD BE: exit ${r.code}, ${r.out.length} character(s) printed`; };
       ok((await refused(["--nope"])).includes("unknown option --nope"), "an option it doesn't know");
-      ok((await refused([], { execArgv: [] })).includes("start it as bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts"), "Bun started without the flags that keep it from reading a .env or a bunfig");
+      ok((await refused([], { execArgv: [] })).includes("start it as bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/report.ts"), "Bun started without the flags that keep it from reading a .env or a bunfig");
       ok((await refused([], { env: { NODE_OPTIONS: "--require x" } })).includes("the environment sets NODE_OPTIONS"), "an environment that could load code or reroute a request");
       for (const bad of ["yesterday", "2026-13-01", "2026-02-30", "26-12-14"]) ok((await refused(["--since", bad])).includes("--since takes a day, as YYYY-MM-DD"), `--since ${bad}: not a day`);
       const open = dirs();

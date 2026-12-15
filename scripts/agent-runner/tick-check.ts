@@ -251,7 +251,9 @@ export async function selfCheck(): Promise<number> {
       const unknown = await drive({ argv: [...PINNED, "--ticket", "SMD-9"] });
       ok(unknown.code === 2 && unknown.err.includes("unknown option --ticket"), "a ticket of its own choosing is no tick option: refused");
       const unflagged = await drive({ execArgv: [] });
-      ok(unflagged.code === 2 && unflagged.err.includes("--no-env-file") && unflagged.sent.length === 0, "started without Bun's --no-env-file --config=/dev/null: refused, nothing asked");
+      ok(unflagged.code === 2 && unflagged.err.includes("--no-env-file") && unflagged.sent.length === 0, "started without Bun's --no-env-file --config=/dev/null --no-install: refused, nothing asked");
+      const older = await drive({ execArgv: ["--no-env-file", "--config=/dev/null"] });
+      ok(older.code === 2 && older.err.includes("--no-install") && older.err.includes("fetches from the registry") && older.err.includes("setup.ts schedule") && older.sent.length === 0 && older.awakeCalls.length === 0, "started as a launchd job written before --no-install joined the flags starts it: refused before any lock or request, the refusal naming the flag, why, and that the job is to be written again (SMD-5376)");
       const noClaude = await drive({ argv: ["--claude", join(root, "no-such-claude"), "--sha256", "a".repeat(64), "--version", "1"] });
       ok(noClaude.code === 2 && noClaude.err.includes("doesn't resolve to a file") && noClaude.sent.length === 0 && noClaude.awakeCalls.length === 0, "a --claude that doesn't resolve: refused before any lock or request");
       const help = await drive({ argv: ["--help"] });

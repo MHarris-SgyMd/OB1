@@ -14,6 +14,7 @@ import { APP_KEY_FILE } from "./github.ts";
 import { TICK_LOCK, lockTick } from "./gates.ts";
 import { lockFile } from "./lock.ts";
 import { INSTALL_DIR, copyClaude } from "./install.ts";
+import { START_FLAGS } from "./guard.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { PROFILE_FILES, sha256Hex } from "./profile.ts";
 import { JOB_LABEL, SETTLE_MS, SETTLE_TRIES, SETUP_LOCK, TICK_MINUTES, TICK_SCRIPT, installPath, jobArgv, jobPlist, jobReport, logPath, plistPath, printedArgs, readJob, schedule, tempPathFor, unschedule, type Job, type Launchctl } from "./schedule.ts";
@@ -179,7 +180,7 @@ export async function selfCheck(): Promise<number> {
     await section("the job's command line and plist (decision 1)", () => {
       const job: Job = { bun: "/u/.bun/bin/bun", install: "/s/install", state: "/s", claude: { path: "/s/claude/2.1.329", sha256: "a".repeat(64), version: "2.1.329" }, publish: false, log: "/u/Library/Logs/ob1-agent-runner.log" };
       const argv = jobArgv(job);
-      ok(JSON.stringify(argv) === JSON.stringify(["/u/.bun/bin/bun", "--no-env-file", "--config=/dev/null", "/s/install/scripts/agent-runner/tick.ts", "--claude", "/s/claude/2.1.329", "--sha256", "a".repeat(64), "--version", "2.1.329"]), "Bun with no env file and no bunfig, on the install's tick, with the stamp's Claude Code");
+      ok(JSON.stringify(argv) === JSON.stringify(["/u/.bun/bin/bun", "--no-env-file", "--config=/dev/null", "--no-install", "/s/install/scripts/agent-runner/tick.ts", "--claude", "/s/claude/2.1.329", "--sha256", "a".repeat(64), "--version", "2.1.329"]), "Bun with no env file and no bunfig, on the install's tick, with the stamp's Claude Code");
       ok(jobArgv({ ...job, publish: true }).at(-1) === "--publish" && !argv.includes("--publish"), "--publish only when asked");
       const plist = jobPlist(job);
       const minutes = [...plist.matchAll(/<dict><key>Minute<\/key><integer>(\d+)<\/integer><\/dict>/g)].map((m) => Number(m[1]));
@@ -192,7 +193,7 @@ export async function selfCheck(): Promise<number> {
       ok(comments.length === 1 && !comments[0].includes("--"), "its one comment holds no double hyphen, which XML refuses there");
       const odd: Job = { ...job, install: `/s/a&b<c>"d'e` };
       const back = readJob(jobPlist(odd));
-      ok(back !== null && back.argv[3] === `/s/a&b<c>"d'e/scripts/agent-runner/tick.ts` && !jobPlist(odd).includes(`a&b<`), "a path with &, <, >, quotes is escaped, and read back as it was");
+      ok(back !== null && back.argv[1 + START_FLAGS.length] === `/s/a&b<c>"d'e/scripts/agent-runner/tick.ts` && !jobPlist(odd).includes(`a&b<`), "a path with &, <, >, quotes is escaped, and read back as it was");
       ok(readJob("<plist/>") === null && readJob("not xml") === null, "a plist not as jobPlist writes it reads as none");
       ok(readJob(jobPlist(job).replace(/<key>StartCalendarInterval<\/key>\s*<array>[\s\S]*?<\/array>/, "")) === null, "so is one with no calendar interval");
       ok(readJob(jobPlist(job).replace(/<key>ProgramArguments<\/key>\s*<array>[\s\S]*?<\/array>/, "")) === null, "and one with no arguments");
@@ -444,7 +445,7 @@ export async function selfCheck(): Promise<number> {
       const viaLink: Home = { ...h, home: linkedHome, state: join(linkedHome, ".local", "share", "open-brain", "agent-runner"), runnerDir: join(linkedHome, ".config", "open-brain", "agent-runner") };
       const lc = fakeLaunchctl();
       const done = schedule(io(viaLink, lc.run), false);
-      ok(done.ok && installPath(viaLink.state) === h.install && lc.argv()?.[3] === join(h.install, TICK_SCRIPT), "a home reached through a link: the install by its real path, as the stamp has it");
+      ok(done.ok && installPath(viaLink.state) === h.install && lc.argv()?.[1 + START_FLAGS.length] === join(h.install, TICK_SCRIPT), "a home reached through a link: the install by its real path, as the stamp has it");
       ok(verifyOf(viaLink, lc.run).ok === true, "and verify, given the same home, reads it as good");
 
       const p = homeWithStamp();
@@ -599,6 +600,7 @@ export async function selfCheck(): Promise<number> {
       edited("another Claude Code path", (s) => s.replace(`<string>${h.claude.path}</string>`, "<string>/elsewhere/claude</string>"), "not the probe stamp's");
       edited("another Claude Code checksum", (s) => s.replace(`<string>${h.claude.sha256}</string>`, `<string>${"f".repeat(64)}</string>`), "not the probe stamp's");
       edited("another Claude Code version", (s) => s.replace("<string>2.1.329</string>", "<string>2.1.330</string>"), "not the probe stamp's");
+      edited("written before --no-install joined the start flags", (s) => s.replace("    <string>--no-install</string>\n", ""), "starts Bun without --no-install, so every tick would be refused: setup.ts schedule again");
       edited("an argument added", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--help</string>\n"), "isn't as setup.ts schedule writes it");
       edited("another working directory", (s) => s.replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), "isn't as setup.ts schedule writes it");
       edited("kept alive", (s) => s.replace("  <key>RunAtLoad</key>", "  <key>KeepAlive</key>\n  <true/>\n  <key>RunAtLoad</key>"), "isn't as setup.ts schedule writes it");

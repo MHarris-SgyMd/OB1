@@ -22,7 +22,7 @@
  *   bun scripts/agent-runner/setup.ts unschedule [--now]        # the job unloaded and its plist deleted
  *   bun scripts/agent-runner/setup.ts --self-check              # offline
  *
- * Run it as the dry run is, reading no ambient config: bun --no-env-file --config=/dev/null scripts/agent-runner/setup.ts …
+ * Run it as the dry run is, reading no ambient config: bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts …
  */
 
 import { spawnSync } from "node:child_process";

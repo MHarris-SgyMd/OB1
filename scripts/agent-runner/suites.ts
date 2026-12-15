@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * suites.ts — the suites the runner runs itself, after the gate, in containers with no network (SMD-4998;
  * docs/agent-runner.md, "A run, step by step" step 7). The worker's sandbox denies loopback, and Claude Code's one switch
@@ -487,6 +487,6 @@ async function probe(): Promise<number> {
 if (import.meta.main) {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--probe") process.exit(await probe());
-  console.error("usage: bun --no-env-file --config=/dev/null scripts/agent-runner/suites.ts --probe");
+  console.error("usage: bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/suites.ts --probe");
   process.exit(2);
 }

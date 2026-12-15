@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * guard.ts — the runner sessions' PreToolUse hook (SMD-4088; docs/agent-runner.md, "How the profile is enforced",
  * layer 3). Claude Code runs it before every tool call of a runner session, with the call on stdin. It answers "deny"
@@ -24,7 +24,7 @@
  * it with `onFailure: "block"` and a timeout, so a guard that can't start, crashes or hangs blocks the call too. It
  * runs from the runner's install after a `cd` there, with the start flags, so no .env or bunfig.toml loads with it:
  *
- *   cd <install> && exec <bun> --no-env-file --config=/dev/null <install>/guard.ts --role worker|review \
+ *   cd <install> && exec <bun> --no-env-file --config=/dev/null --no-install <install>/guard.ts --role worker|review \
  *     --root <real path> --tmp <real path> --log <path>        # as profile.ts writes it into each session's settings
  */
 
@@ -55,8 +55,15 @@ export const REAL_FS: Fs = {
   },
 };
 
-/** The flags the guard must be started with, as the dry run is, so Bun reads no .env and no bunfig.toml where it starts. */
-export const START_FLAGS = ["--no-env-file", "--config=/dev/null"];
+/**
+ * The flags every command of the runner must be started with, the guard among them. The first two keep Bun from
+ * reading a .env and a bunfig.toml where it starts, either of which can load code. The third keeps it from fetching a
+ * package it can't find: with no `node_modules` above the importing file Bun asks the registry at import time, and
+ * runs what it is served (SMD-5376; measured on Bun 1.4.3, where the two flags alone left the registry asked).
+ */
+export const START_FLAGS = ["--no-env-file", "--config=/dev/null", "--no-install"];
+/** What Bun does without them, for a refusal's words. */
+export const START_WHY = "Bun otherwise reads a .env and a bunfig.toml where it starts, which can load code, and fetches from the registry a package it can't find";
 
 /**
  * Each role's tools. The worker has no Grep or Glob (SMD-5114): the guard checks a path once, and a Grep given a name
@@ -636,7 +643,7 @@ export async function main(io: GuardIo): Promise<number> {
     return 2;
   };
   try {
-    if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return deny(`the guard must be started with ${START_FLAGS.join(" ")}`);
+    if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return deny(`the guard must be started with ${START_FLAGS.join(" ")}: ${START_WHY}`);
     const cfg = parseGuardArgs(io.argv, fs);
     if ("error" in cfg) return deny(`its own options are wrong: ${cfg.error}`);
     let raw: unknown;

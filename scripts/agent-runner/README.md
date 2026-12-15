@@ -7,13 +7,17 @@ It is built in cuts. This directory holds cut 1, the selection rule and its dry 
 ## The dry run
 
 ```bash
-bun --no-env-file --config=/dev/null scripts/agent-runner/dry-run.ts                  # reads ~/.config/open-brain/agent-runner/config.json
-bun --no-env-file --config=/dev/null scripts/agent-runner/dry-run.ts --config <path>  # another config, a relative path read from where you run it
-bun --no-env-file --config=/dev/null scripts/agent-runner/dry-run.ts --json           # the verdicts as JSON
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/dry-run.ts                  # reads ~/.config/open-brain/agent-runner/config.json
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/dry-run.ts --config <path>  # another config, a relative path read from where you run it
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/dry-run.ts --json           # the verdicts as JSON
 bun scripts/agent-runner/dry-run.ts --self-check                                      # every rule and reader on fixtures, offline; CI runs it
 ```
 
-Bun otherwise reads two files from the working directory: a `.env`, which can set a proxy, TLS or logging setting that reaches every request, and a `bunfig.toml`, which can preload code before the dry run starts. The two flags keep both out, and the dry run refuses to start without them.
+Bun otherwise reads two files from the working directory: a `.env`, which can set a proxy, TLS or logging setting that reaches every request, and a `bunfig.toml`, which can preload code before the dry run starts. The first two flags keep both out.
+
+The third, `--no-install`, keeps Bun from fetching a package (SMD-5376). When a file imports a package Bun can't find, and no `node_modules` directory is above that file, Bun asks the registry for it at import time and runs what it is served. The runner is unattended and holds keys, and `setup.ts checkout` makes its install as a checkout alone, with no packages installed. Measured on Bun 1.4.3: with the first two flags alone the registry is asked; with the third it is asked nothing, and the import fails naming the package. The child's exit and words are the same either way, so the self-check measures it with a registry of its own that records what it is asked.
+
+These refuse to start without all three: the dry run, the tick, the live run, the report, the probes, the checks' probe and the guard. `setup.ts` and `suites.ts --probe` are given with the flags below and check for none of them.
 
 It also refuses to start when its environment sets anything in these families, which can reroute a request, change what TLS trusts, log a request's headers or load code:
 
@@ -218,7 +222,7 @@ Each runner session, the worker's and the review's, runs inside the five layers 
 * **`probes.ts`:** the probes. **`mock-api.ts`** is their stand-in for the Messages API. **`probes-check.ts`** is the offline self-check. **`checks-probe.ts`** (SMD-4973), outside the stamp, is the checks probe, below.
 * **`packages.ts`** (SMD-4973), outside the stamp: the install of the base's packages before the worker starts. It reads the directories from the base's `brain-checks.yml` (as YAML: each step's own `run` and `working-directory`), checks each, and installs them with the runner's Bun (`--frozen-lockfile --ignore-scripts --backend=clonefile`), with an empty home and a cache under the state directory (`bun-home`, `bun-cache`), within the prepare phase's 5 minutes. The install stays in the runner's process group, and is killed with what it started at the limit. A failed install ends the run as an environment failure, before any session. `run-check.ts` tests it.
 * **`rebase.ts`** (SMD-5306), outside the stamp: once the gate has passed in a run asked to publish, `main` as GitHub has it is fetched by the App into the bare repository's `FETCH_HEAD`, with no ref written (`github.ts` `fetchMain`). Where its `.github/workflows` entry differs from the gated commit's, the commits are put on it: `git merge-tree --write-tree` with each commit's parent as the merge base, and `git commit-tree` with the original message, byte for byte, and the bot as author and committer. Nothing is checked out and no hook runs. `run.ts` `ontoMain` moves the branch there and gates the new commit again before the suites; a conflict, or a gate it fails, keeps the gated commit, whose push GitHub refuses (docs/agent-runner.md, steps 7 and 9). `run-check.ts` and `github-check.ts` test it.
-* **`suites.ts`** (SMD-4998), outside the stamp: the suites the runner runs itself after the gate, those that start a stub server on 127.0.0.1, which the worker's sandbox can't run. A list held to the workflow (`SUITES`), every one run on every branch that passes the gate, a Linux install of every directory they need in a container (the network on, scripts off, a read-only root) on a checkout of its own at the base, so it reads nothing of the branch's, and only each installed `node_modules` moved from it into a fresh clone of the gated commit, so nothing else it wrote reaches the suites, then each suite there in a container with no network, the hardening on (memory and CPU bounded, a read-only root and checkout, a 512 MB `/tmp` in memory), three at a time, each under its own `timeout` ending it inside the step's 5 minutes. The self-check follows each suite's imports to their ends (Bun's scanner) and holds that every directory that imports a package is installed. Their endings, and the tails of those that fail, go into the PR body; none stops the publish. It needs podman (`/opt/podman/bin/podman`, Homebrew's or `/usr/local`'s, its machine up); without it the PR body says the step didn't run. `bun --no-env-file --config=/dev/null scripts/agent-runner/suites.ts --probe` checks, from inside such a container, that the host's 127.0.0.1 and the internet are out of reach. `run-check.ts` tests it.
+* **`suites.ts`** (SMD-4998), outside the stamp: the suites the runner runs itself after the gate, those that start a stub server on 127.0.0.1, which the worker's sandbox can't run. A list held to the workflow (`SUITES`), every one run on every branch that passes the gate, a Linux install of every directory they need in a container (the network on, scripts off, a read-only root) on a checkout of its own at the base, so it reads nothing of the branch's, and only each installed `node_modules` moved from it into a fresh clone of the gated commit, so nothing else it wrote reaches the suites, then each suite there in a container with no network, the hardening on (memory and CPU bounded, a read-only root and checkout, a 512 MB `/tmp` in memory), three at a time, each under its own `timeout` ending it inside the step's 5 minutes. The self-check follows each suite's imports to their ends (Bun's scanner) and holds that every directory that imports a package is installed. Their endings, and the tails of those that fail, go into the PR body; none stops the publish. It needs podman (`/opt/podman/bin/podman`, Homebrew's or `/usr/local`'s, its machine up); without it the PR body says the step didn't run. `bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/suites.ts --probe` checks, from inside such a container, that the host's 127.0.0.1 and the internet are out of reach. `run-check.ts` tests it.
 * **Helpers the whole runner shares (SMD-4325).** Each has one definition, and the rest of the runner imports it.
   * In files hashed into the probe stamp, so an edit to one voids it: **`guard.ts`** has `isObject` (an array is not one, in a claim reply too), `codePointName`, `printable`, `shownText` and `appendLog`, the no-follow append the guard's log and the session's records share; **`session.ts`** has the no-follow file read and write.
   * Outside the stamp: **`text.ts`** has the one-line cut and `maskTokens`, the one mask for a claim token (`wc_…` and the markdown-escaped `wc\_…`); **`facts.ts`** has `jsonOf` and `NOT_JSON`; **`fixture-git.ts`** has the git the self-checks build fixtures with; **`prune.ts`** has `pruneUnreached`, `unreachedObjects` and `pruneDate`, the prune of what no ref reaches that the bare repository's sweep and the install's tidy share (SMD-4513).
@@ -227,8 +231,8 @@ Each runner session, the worker's and the review's, runs inside the five layers 
 bun scripts/agent-runner/setup.ts claude ~/.local/share/claude/versions/2.1.329       # the runner's own copy; prints --claude --sha256 --version
 bun scripts/agent-runner/setup.ts checkout                                            # the runner's own checkout, at the main checkout's origin/main
 cd ~/.local/share/open-brain/agent-runner/install                                     # the probes and a run start from the install
-bun --no-env-file --config=/dev/null scripts/agent-runner/probes.ts --claude <path> --sha256 <hex> --version 2.1.329 --main-checkout ~/Projects/OB1
-bun --no-env-file --config=/dev/null scripts/agent-runner/probes.ts … --state <dir> --only init,keychain --main-checkout ~/Projects/OB1
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude <path> --sha256 <hex> --version 2.1.329 --main-checkout ~/Projects/OB1
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts … --state <dir> --only init,keychain --main-checkout ~/Projects/OB1
 bun scripts/agent-runner/probes.ts --self-check                                       # offline, no Claude Code; CI runs it
 ```
 
@@ -243,7 +247,7 @@ A probe tests one layer alone where it can. With the sandbox alone, the guard on
 **The checks probe** (SMD-4973). Whether a worker can run the checks of what it touches in its sandbox, offline, once the runner has installed the base's packages: a scripted worker session (the stand-in again, no model) under the real profile, in a real clone of the main checkout's `origin/main` with its packages installed as a run installs them. It runs `bunx tsc --noEmit` in `scripts/` (entered by absolute path: Claude Code refuses a relative `cd`), `server-portable/test-jobs.ts` and a runner self-check, and imports a package no install holds, which must fail by name. The install needs the network, so it is not in the sweep or the stamp. A suite that starts a stub server on 127.0.0.1, such as `server-portable/test-thoughts.ts`, can't run in the sandbox whatever is installed: it denies loopback too.
 
 ```bash
-bun --no-env-file --config=/dev/null scripts/agent-runner/checks-probe.ts --claude <path> --sha256 <hex> --version 2.1.329 --main-checkout ~/Projects/OB1 [--state <dir>]
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/checks-probe.ts --claude <path> --sha256 <hex> --version 2.1.329 --main-checkout ~/Projects/OB1 [--state <dir>]
 ```
 
 **What they found on 2.1.319** (2026-11-07). All 35 pass; a first review pass then hardened the self-check and added probes. The design took these from them:
@@ -354,7 +358,7 @@ What a tick checks before it may start a run (cut 3c-1; docs, "A run, step by st
 One tick end to end, what the launchd job starts (cut 3c-3), over `live-run.ts`'s shared pieces and `gates.ts` (cut 3c-2b; docs, "A run, step by step"):
 
 ```bash
-bun --no-env-file --config=/dev/null scripts/agent-runner/tick.ts --claude <path> --sha256 <hex> --version <x.y.z> [--publish]
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/tick.ts --claude <path> --sha256 <hex> --version <x.y.z> [--publish]
 bun scripts/agent-runner/tick.ts --self-check     # the tick on stubs, offline; CI runs it
 ```
 
@@ -383,7 +387,7 @@ bun scripts/agent-runner/setup.ts verify                # its line: as schedule 
 bun scripts/agent-runner/schedule-check.ts --self-check # offline, launchctl stood in for; CI runs it
 ```
 
-* **What it runs:** Bun, by the path `schedule` itself runs on, with `--no-env-file --config=/dev/null`, on the install's `tick.ts`, with the Claude Code the probe stamp names (`--claude`, `--sha256`, `--version`), and `--publish` when asked. Its working directory is the state directory (`~/.local/share/open-brain/agent-runner/`), which only the runner writes, so no `.env` or `bunfig.toml` there can set a proxy, TLS or logging setting, or preload code.
+* **What it runs:** Bun, by the path `schedule` itself runs on, with `--no-env-file --config=/dev/null --no-install`, on the install's `tick.ts`, with the Claude Code the probe stamp names (`--claude`, `--sha256`, `--version`), and `--publish` when asked. Its working directory is the state directory (`~/.local/share/open-brain/agent-runner/`), which only the runner writes, so no `.env` or `bunfig.toml` there can set a proxy, TLS or logging setting, or preload code.
 * **When:** at :00, :15, :30 and :45 each hour (`StartCalendarInterval`; the maintainer's 15 minutes, 2026-12-07), all day. The gates, not launchd, keep runs to weekday hours, so step 0 renews and releases at every tick. launchd never starts a second tick while one runs. Ticks come at the clock's quarter hours while the Mac is awake, and a quarter hour missed while it slept is run once on waking, which a `StartInterval` firing would not be (launchd.plist(5)). It isn't run at load or kept alive. Three ticks in a row with GitHub or Linear not answering turn the kill switch on: the third comes 30 minutes after the first while the Mac stays awake, less across sleeps, since a tick on waking may find the network not yet back (SMD-4931).
 * **Its log:** `~/Library/Logs/ob1-agent-runner.log`, both streams, made 0600 before launchd opens it.
 * **Before it writes anything,** `schedule` checks what a tick would refuse at its start:
@@ -414,6 +418,7 @@ bun scripts/agent-runner/schedule-check.ts --self-check # offline, launchctl sto
 * **`brain.key`:** only while the runner holds no live claims, and a published run's claim lives until its PR merges or closes. Write the kill switch first, so no new run claims; wait for step 0 to settle the open runs, until `list_claims` shows none of the runner's live; then rotate, and delete the kill switch.
 * **The Claude Code pin:** `setup.ts claude <the new binary>`, run the probes from the install on the copy, then `setup.ts schedule` again. The job names the stamp's Claude Code, and `verify` fails while it names another.
 * **The install:** `setup.ts checkout [--commit <sha>]` moves it in place, so the job's path stays right. When the move changes a probed file, run the probes again: until then every tick's run is refused, and the log says why.
+  * **The move that brings `--no-install` (SMD-5376) needs two more things, once.** `guard.ts` is a probed file and holds the start flags, so run the probes again. And the launchd job was written with two flags: a tick it starts is refused until `setup.ts schedule` writes the job again. `setup.ts verify` says both, the job's as "the job starts Bun without --no-install".
 * **Bun:** the job names Bun's path, as Bun reports its own (links resolved), and the probe stamp its checksum. An upgrade in place (`bun upgrade`) keeps the path and changes the checksum: run the probes again. A Bun at another path needs `setup.ts schedule` again. A Homebrew Bun is named by its versioned path (`…/Cellar/bun/<version>/bin/bun`), which `brew upgrade bun` deletes: after one, launchd can't start a tick until the probes and `setup.ts schedule` run again, and only `verify` says so.
 * **The log:** launchd never rotates it. To keep four weeks of it, compressed, give newsyslog a rule, as root, in `/etc/newsyslog.d/ob1-agent-runner.conf` (your login and home directory in place of the placeholders):
 
@@ -428,10 +433,10 @@ bun scripts/agent-runner/schedule-check.ts --self-check # offline, launchctl sto
 How the runs fared (SMD-4091 PR 1; docs, "The pilot"): a row for each run, then a summary over them.
 
 ```bash
-bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts                      # every run on record
-bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --since 2026-12-14   # the runs started on that Central day or later
-bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --no-github          # the records alone
-bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --json               # the report as JSON, for a program
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/report.ts                      # every run on record
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/report.ts --since 2026-12-14   # the runs started on that Central day or later
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/report.ts --no-github          # the records alone
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/report.ts --json               # the report as JSON, for a program
 bun scripts/agent-runner/report-check.ts --self-check                                    # offline, GitHub stood in for; CI runs it
 bun scripts/agent-runner/reading-check.ts --self-check                                   # the report kept beside a record, offline; CI runs it
 ```
@@ -530,7 +535,7 @@ The runner pushes and opens PRs as a GitHub App of its own (decision 13, amended
 3. Put `githubAppId`, `githubAppInstallationId` (the number at the end of the installation's settings URL), `githubAppSlug` and `githubAppBotUserId` (`curl -s https://api.github.com/users/<slug>%5Bbot%5D`, its `id`) in the runner's config. Then place the key from its file, not the clipboard (a key on the clipboard reaches clipboard managers and other devices), and keep the download until `check-github-app` (step 5) has signed with the key in place:
 
    ```bash
-   bun --no-env-file --config=/dev/null scripts/agent-runner/setup.ts install github-app --stdin < ~/Downloads/<app>.<date>.private-key.pem
+   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts install github-app --stdin < ~/Downloads/<app>.<date>.private-key.pem
    ```
 
    `install` takes GitHub's PKCS#1 key or a PKCS#8 one, strips a BOM, CRLF line ends and trailing spaces, and refuses a key that isn't RSA of 2048 bits or more or can't sign, before anything is written. It writes the new key whole to a file beside the old and renames it over, so a write that fails leaves the old key in place. Whether the key is this App's, only GitHub can say: `check-github-app` (step 5) signs with it.
