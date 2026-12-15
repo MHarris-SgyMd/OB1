@@ -5,7 +5,7 @@ import { visibleToolNames, READ_TOOL_NAMES, UNLOCKS, type ToolScope } from "./to
 import { openApiDocument } from "./rest/openapi.ts";
 import { pathFields, readsQuery, ROUTES, type Method } from "./rest/routes.ts";
 import { BRAIN_VERSION } from "../db/version.mjs";
-import { mcpLine, mcpUnderTest, partListingRow, PART_ROW_IDS, quietPort, servedByMcpServer } from "./test-support.ts";
+import { mcpLine, partListingRow, PART_ROW_IDS, quietPort, serveMcp, stubProvider } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 /**
  * test-server.ts
@@ -73,25 +73,18 @@ process.env.MCP_ACCESS_KEYS += `,contract-capture:capture:${createHash("sha256")
 let embedDelayMs = 0;
 /** [13d]'s hold on one embedding, by its input: a tool call kept running past its client and the stop (SMD-3201). */
 let embedHold: ((input: string) => Promise<void>) | undefined;
-const provider = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  async fetch(req) {
-    const url = new URL(req.url);
-    // A server's re-probe (SMD-2890) asks GET /models: an answer, with no body to parse.
-    if (req.method === "GET") return Response.json({ object: "list", data: [] });
-    const body = (await req.json()) as { input?: string };
-    if (embedHold && url.pathname.endsWith("/embeddings")) await embedHold(String(body.input ?? ""));
+const provider = stubProvider({
+  dim: DEFAULT_EMBEDDING_DIM,
+  metadata: { topics: [], type: "idea", people: [] },
+  // A server's re-probe (SMD-2890) asks GET /models: the stub's answer, held by nothing here.
+  answer: async ({ path, body, request }) => {
+    if (request.method === "GET") return undefined;
+    if (embedHold && path.endsWith("/embeddings")) await embedHold(String(body.input ?? ""));
     if (embedDelayMs > 0) await Bun.sleep(embedDelayMs);
-    if (url.pathname.endsWith("/embeddings")) {
-      const v = new Array(DEFAULT_EMBEDDING_DIM).fill(0);
-      v[String(body.input ?? "").length % DEFAULT_EMBEDDING_DIM] = 1;
-      return Response.json({ data: [{ embedding: v }] });
-    }
-    return Response.json({ choices: [{ message: { content: JSON.stringify({ topics: [], type: "idea", people: [] }) } }] });
+    return undefined;
   },
 });
-process.env.OB1_LLM_BASE_URL = `http://127.0.0.1:${provider.port}/v1`;
+process.env.OB1_LLM_BASE_URL = provider.base;
 process.env.OB1_LLM_LOCAL = "1";
 
 // Configured for OAuth at a public origin no request below dials (SMD-2382):
@@ -103,9 +96,9 @@ const JWT = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln";
 process.env.COMPOSE_PROFILES = "local-models, auth";
 process.env.OB1_PUBLIC_ORIGIN = PUBLIC_ORIGIN;
 
-// The server under test: the MCP server over the REST core (SMD-2287).
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
+// The server under test: the MCP server over the REST core (SMD-2287), served with every field the export declares.
+const { worker, server, base: BASE } = await serveMcp(assert);
+const PORT = server.port ?? 0;
 
 // The authorization server's health check, stubbed before any request: up or
 // down as [11b] says, every probe counted, and nothing cached (a TTL of 0), so
@@ -117,13 +110,6 @@ edgeModule.useAuthReachability(new edgeModule.AuthReachability("http://auth.stub
   authProbes++;
   return new Response(authUp ? "ok" : "down", { status: authUp ? 200 : 503 });
 }) as unknown as typeof fetch));
-
-// Served with every field the export declares, so what the export says about
-// the runtime — and what it leaves at the default — is what [17] measures; the
-// hostname is the suite's own, 127.0.0.1 (SMD-3323), not the export's.
-const server = Bun.serve({ ...worker, port: 0, hostname: "127.0.0.1" });
-const PORT = server.port ?? 0;
-const BASE = `http://127.0.0.1:${PORT}`;
 
 /**
  * The last migration defining the brain's built-in priority weights, and the function that holds their literal:
@@ -5793,7 +5779,7 @@ console.log("\n[22] A request's span and each tool call's (SMD-1849 PR 2b): the 
 }
 
 server.stop();
-provider.stop(true);
+provider.server.stop(true);
 
 console.log("\n[23] reset_capture_stamp's reply says the ways on by the trust the row is left at, the notice line only where fetch shows one, and a refusal by what the key is (SMD-2744)");
 {
