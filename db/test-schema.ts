@@ -281,9 +281,15 @@ function definedIn(file: string): string[] {
  * has to run 154 first. A restore that reaches 154 through 151 reaches 165
  * by the closure: 154 defines thought_validity, which 165 last defines. 167 is 152's ob1_work_claim_json with the
  * claim's place (SMD-5193), and carries 152: a restore re-runs 115, 140 and
- * 152 (152 carries the first two), then 167.
+ * 152 (152 carries the first two), then 167. 169 is 134's thought_facets_validate
+ * with the parent_of link (SMD-5218), and carries 134: a restore of the
+ * validator re-runs 134 (and, through it, 120, 102 and 111), then 169, as it
+ * re-ran 134 before; 169's other two bodies, 053's record_source_links and
+ * 079's consolidation_tickets_linked, need no entry: a restore that names
+ * either reaches 169 by its last definer, and re-running 053 or 079 by the
+ * closure would bring back what later files replaced.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
 async function restoreShipped(...fns: string[]): Promise<string[]> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
@@ -7177,7 +7183,7 @@ console.log("\n[48] Migration 053: the source beside the thought — the canonic
   assert(/ob1:link-facet/.test(validatorSrc), `…and of thought_facets_validate, whose later definers carry the link-facet sentinel (its last definer ${lastDefinerOf("thought_facets_validate")})`);
   assert(/CASE WHEN v_structured THEN extraction_key = p_extraction_key ELSE extraction_key NOT LIKE 'source:%' END/.test(rteSrc) && (rteSrc.match(/WHERE (?:thought_entities|ob1_entity_edges)\.extraction_key NOT LIKE 'source:%'/g) ?? []).length === 2,
     "the rule is spelled on the key prefix: a source: pass replaces its own rows, an extraction the rest, and both conflict clauses yield to source:");
-  assert(/link \(migration 053\)/.test(validatorSrc) && /relation \(migration 084\)/.test(validatorSrc) && LINK_RELATIONS.every((r) => validatorSrc.includes(`'${r}'`)) && LINK_RELATIONS.length === 6, `the validator's hint names the new kind, and every relation the contract names it admits (${LINK_RELATIONS.join(", ")})`);
+  assert(/link \(migration 053\)/.test(validatorSrc) && /relation \(migration 084\)/.test(validatorSrc) && LINK_RELATIONS.every((r) => validatorSrc.includes(`'${r}'`)) && LINK_RELATIONS.length === 7, `the validator's hint names the new kind, and every relation the contract names it admits (${LINK_RELATIONS.join(", ")})`);
   const tc = (await one<{ c: string | null }>(TABLE_COMMENT_SQL, ["thought_sources"])).c ?? "";
   assert(/SMD-1867/.test(tc) && /byte for byte/.test(tc) && /derived/.test(tc), "the table's comment states the round-trip rule: the canonical is the truth, the text and links derived");
 
@@ -12241,8 +12247,8 @@ console.log("\n[70] Migration 079: two tickets Linear links are never paired for
   const vol = await q<{ f: string; v: string }>(`SELECT p.oid::regprocedure::text AS f, provolatile AS v FROM pg_proc p WHERE p.oid IN ($1::regprocedure, $2::regprocedure)`, [LEFT, LINKED]);
   assert((await functionsNamed("consolidation_linked_ticket_pairs_left_out")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && vol.every((r) => r.v === "s")
       && /AND consolidation_tickets_linked\(me\.metadata, o\.metadata\)/.test(counter) && !/LIMIT/.test(counter)
-      && /coalesce\(p_a->>'ticket', p_a->>'issue'\)/.test(predicate) && /IN \('child_of', 'blocks', 'blocked_by', 'relates_to'\)/.test(predicate) && /f\.valid_until IS NULL/.test(predicate),
-    `the count holds the condition turned round with no k cut, and the predicate reads node_state's key, four structured relations (not duplicate_of), active links only — both STABLE (${vol.map((r) => `${r.f}:${r.v}`).join(", ")})`);
+      && /coalesce\(p_a->>'ticket', p_a->>'issue'\)/.test(predicate) && /IN \('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to'\)/.test(predicate) && /f\.valid_until IS NULL/.test(predicate),
+    `the count holds the condition turned round with no k cut, and the predicate reads node_state's key, five structured relations (parent_of since 169; not duplicate_of), active links only — both STABLE (${vol.map((r) => `${r.f}:${r.v}`).join(", ")})`);
   const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
   assert(/066/.test(comment) && /079/.test(comment) && /Linear link/.test(comment), "the comment names 066, 079 and the linked-tickets rule");
 
@@ -12366,6 +12372,8 @@ console.log("\n[70] Migration 079: two tickets Linear links are never paired for
   await reapply("079");
   assert((await functionsNamed("consolidation_candidates")) === 1 && (await functionsNamed("consolidation_linked_ticket_pairs_left_out")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && (await cands(N1)).join() === after.join() && (await leftOut(N1)) === 4,
     "a re-apply leaves one body carrying the rule, one count and one predicate");
+  // 169 last defines the predicate, with parent_of (SMD-5218): 079's re-apply put 079's back.
+  await restoreShipped("consolidation_tickets_linked");
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`DELETE FROM derivations`);
@@ -17609,8 +17617,8 @@ console.log("\n[108] Migration 120: a work thread's edges — the thoughts holdi
     assert(/120/.test(c) && /SMD-3306/.test(c), `${sig}'s comment names 120 and the ticket`);
   }
   const validatorComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["thought_facets_validate()"])).c ?? "";
-  assert(/For a relation since 120: one naming a subject key is a thread's edge/.test(validatorComment) && /Migrations 042, 053, 084, 102, 111, 120, 134\.$/.test(validatorComment),
-    `the validator's comment says what a thread's edge is and names its migrations, 120 and 134 the last (${validatorComment.slice(-60)})`);
+  assert(/For a relation since 120: one naming a subject key is a thread's edge/.test(validatorComment) && /Migrations 042, 053, 084, 102, 111, 120, 134, 169\.$/.test(validatorComment),
+    `the validator's comment says what a thread's edge is and names its migrations, 120, 134 and 169 the last (${validatorComment.slice(-60)})`);
   const closeComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["close_thought_subject(uuid, uuid, text)"])).c ?? "";
   const indexComments = await q<{ c: string | null }>(`SELECT obj_description(to_regclass(n), 'pg_class') AS c FROM unnest(ARRAY['thought_facets_relation_active_uniq', 'thought_facets_relation_thread_uniq', 'thought_facets_thread_key_idx']) n`);
   const payloadComment = (await one<{ c: string | null }>(`SELECT col_description('thought_facets'::regclass, attnum) AS c FROM pg_attribute WHERE attrelid = 'thought_facets'::regclass AND attname = 'payload'`)).c ?? "";
@@ -22936,7 +22944,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
   try {
     // The shape: the table with its comment, two indexes beside the key's, three triggers (the reviewer's is 114's function),
     // the four functions and the three carried bodies, the sentinels, the kind in a validated CHECK.
-    const REC = "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)", REV = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";  // the form the decision's later file leaves ([153])
+    const REC = "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)", REV = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";  // the form the decision's later file leaves ([154])
     const WALK = "derivation_descendants(uuid, int, int)";
     const named = new RegExp(`Migration ${NUM} / SMD-4446`);
     const tableComment = (await one<{ c: string | null }>(TABLE_COMMENT_SQL, ["settled_parts"])).c ?? "";
@@ -22950,7 +22958,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     assert(named.test(tableComment) && idx.map((i) => i.n).join() === "settled_parts_accepted_holder_idx,settled_parts_listing_idx,settled_parts_newer_idx,settled_parts_one_statement,settled_parts_pkey"
         && cols === "id,older_id,newer_id,holder,holder_id,statement,shown_by,word,word_group,reason,older_fingerprint,newer_fingerprint,judge_key,judged_at,canonical_agent_id,status,reviewed_at,review_note,reviewed_by,reviewed_by_agent_id,reviewed_by_kind,accepted_forced,accepted_older_fingerprint,accepted_newer_fingerprint"
         && trg === "settled_parts_clear_accept_record=ob1_clear_part_accept_record,settled_parts_drop_derivation=ob1_drop_part_derivation,settled_parts_keep_judgement=ob1_keep_part_judgement,settled_parts_stamp_reviewer=ob1_stamp_proposal_reviewer",
-      `the table, commented, its twenty-one columns, then the three an accept records, which the decision's later file adds ([153]), and no other; its two indexes beside the key's, and the listing's and the read's, which later files add; three triggers, the reviewer's running 114's function, and the one that later file adds to clear an accept's record (${idx.map((i) => i.n).join()}; ${trg}; ${cols.split(",").length} columns)`);
+      `the table, commented, its twenty-one columns, then the three an accept records, which the decision's later file adds ([154]), and no other; its two indexes beside the key's, and the listing's and the read's, which later files add; three triggers, the reviewer's running 114's function, and the one that later file adds to clear an accept's record (${idx.map((i) => i.n).join()}; ${trg}; ${cols.split(",").length} columns)`);
     // Each index by what it is, not by its name: the identity unique over the statement's fingerprint, and the newer side.
     assert(/^CREATE UNIQUE INDEX settled_parts_one_statement ON public\.settled_parts USING btree \(older_id, newer_id, holder, content_fingerprint_of\(statement\)\)$/.test(idxOf("settled_parts_one_statement"))
         && /USING btree \(newer_id\)$/.test(idxOf("settled_parts_newer_idx")),
@@ -23242,7 +23250,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
 
     // Accepted: the reviewer stamped from the envelope, and no thought written — no pointer, no edit, no audit row, nothing superseded.
     type Rev = { ok: boolean; error?: string; id?: string; status?: string; was?: string; older_edited?: boolean; newer_edited?: boolean };
-    // The sixth argument is the status the caller read (p_was), or none. Since the decision's later file ([153]) a
+    // The sixth argument is the status the caller read (p_was), or none. Since the decision's later file ([154]) a
     // decided status comes with the time of the decision read (p_was_at): the row's own as it stands when the case
     // is made, which is a caller that has just read it, or a time long past where the row has no decision.
     const review = async (id: string, decision: string, actor: unknown, force: boolean | null = false, note: string | null = "note", was: string | null = null) => {
@@ -23640,7 +23648,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     assert(grants === "SELECT,UPDATE | SELECT,INSERT,UPDATE,DELETE |  |  | ", `the proposals' grants are carried to the roles that can decide or record one: a deciding role reads and updates parts, the pass's also inserts and deletes, which is how an undecided part is judged again; a reader of the queue gains nothing, and nor does a role holding UPDATE or INSERT there alone (${grants})`);
     const trgAfter = await count(`SELECT count(*)::int AS c FROM pg_trigger WHERE tgrelid = 'settled_parts'::regclass AND NOT tgisinternal`);
     const checkAfter = await count(`SELECT count(*)::int AS c FROM pg_constraint WHERE conrelid = 'derivations'::regclass AND contype = 'c' AND convalidated AND pg_get_constraintdef(oid) LIKE '%''part''%'`);
-    // The decision's later file changed review_settled_part's arguments ([153]), so this file applied again alone
+    // The decision's later file changed review_settled_part's arguments ([154]), so this file applied again alone
     // puts its six-argument form back beside that one, and a call that gives six arguments or fewer is then
     // ambiguous: the later file is applied over it before the rows below decide a part.
     const formsAtReapply = await functionsNamed("review_settled_part");
@@ -28501,7 +28509,81 @@ console.log("\n[152] Migration 167: a work claim records where its holder works 
   }
 }
 
-console.log("\n[153] Migration 171: what a settled part's decision proves and records — review_settled_part under one more argument, the six-argument form gone and its grants carried; a decision with no actor that names a reviewer refused before anything is read, whatever the session holds; p_was the decision read, a decided status with its reviewed_at and an undecided one with none, compared to the millisecond, so a decision made in between is a stale read whatever status it left; two decisions on one row never at one time; an accept recording whether it was forced and each text's fingerprint, a reject clearing them, and the three columns held together and to an accepted row (SMD-4446 PR 3b-1)");
+console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) — thought_facets_validate admits a parent_of link and names it when it refuses another word; record_source_links keeps it, where it dropped it; consolidation_tickets_linked joins a parent and the child its row names, either way round, and not once the link closes; each comment names 169; 079 or 134 re-applied by hand puts back a body with no parent_of, and the restore ends with 169");
+{
+  const file = files.find((f) => /^\d{3}_parent_of_link\.sql$/.test(f)) ?? "no NNN_parent_of_link.sql";
+  type R = { ok: boolean; added: number; closed: number; kept: number; dropped: number };
+  const thought = async (content: string, metadata: Record<string, unknown>) =>
+    (await db.query<{ r: { id: string } }>(`SELECT upsert_thought($1, $2::jsonb) AS r`, [content, JSON.stringify({ metadata })])).rows[0].r.id;
+  const record = async (id: string, links: { relation: string; target: string }[]) =>
+    (await db.query<{ r: R }>(`SELECT record_source_links($1::uuid, 'linear', $2::jsonb) AS r`, [id, JSON.stringify(links)])).rows[0].r;
+  const raw = async (id: string, relation: string) => {
+    try {
+      await db.query(`INSERT INTO thought_facets (thought_id, kind, payload) VALUES ($1::uuid, 'link', jsonb_build_object('system', 'jira', 'relation', $2::text, 'target', 'JIRA-1'))`, [id, relation]);
+      await db.query(`DELETE FROM thought_facets WHERE thought_id = $1::uuid AND kind = 'link' AND payload->>'system' = 'jira'`, [id]);
+      return "admitted";
+    } catch (e) { return `refused: ${(e as Error).message.split("\n")[0]}`; }
+  };
+  const linked = async (a: string, b: string) =>
+    (await db.query<{ l: boolean }>(`SELECT consolidation_tickets_linked($1::jsonb, $2::jsonb) AS l`, [JSON.stringify({ ticket: a }), JSON.stringify({ ticket: b })])).rows[0].l;
+  const comment = async (sig: string) => (await db.query<{ c: string | null }>(`SELECT obj_description($1::regprocedure, 'pg_proc') AS c`, [sig])).rows[0].c ?? "";
+  try {
+    const shipped = await restoreShipped("record_source_links", "thought_facets_validate", "consolidation_tickets_linked");
+    const definers = ["record_source_links", "thought_facets_validate", "consolidation_tickets_linked"].map(lastDefinerOf);
+    // The restore applies the file, among whatever later files its closure reaches: since the part decisions' file
+    // (SMD-4446 PR 3b-1) redefines a function of 151's, which the closure reaches through 111's lineage writer, the
+    // restore no longer ENDS with this file, as these rows said while it was the tree's last.
+    assert(shipped.includes(file) && definers.every((d) => d === file), `each of the three functions' last definer is ${file}, and the restore applies it (${definers.join(", ")})`);
+    // The parent's row, as board-sync writes one (SMD-5218 PR 2): its children as parent_of, its own parent as child_of.
+    const parent = await thought("[153] SMD-8761 the parent", { source: "linear", issue: "SMD-8761" });
+    const first = await record(parent, [{ relation: "parent_of", target: "SMD-8762" }, { relation: "child_of", target: "SMD-8760" }, { relation: "parent", target: "SMD-8763" }]);
+    const stored = (await db.query<{ r: string }>(`SELECT payload->>'relation' || '=' || (payload->>'target') AS r FROM thought_facets WHERE thought_id = $1::uuid AND kind = 'link' AND valid_until IS NULL ORDER BY 1`, [parent])).rows.map((x) => x.r).join(" ");
+    assert(first.ok && first.added === 2 && first.dropped === 1 && stored === "child_of=SMD-8760 parent_of=SMD-8762",
+      `record_source_links keeps parent_of beside child_of and still drops a word no source states (${JSON.stringify(first)} | ${stored})`);
+    const again = await record(parent, [{ relation: "parent_of", target: "SMD-8762" }, { relation: "child_of", target: "SMD-8760" }]);
+    assert(again.added === 0 && again.kept === 2 && again.closed === 0, `the same set twice writes nothing (${JSON.stringify(again)})`);
+    // The validator: parent_of admitted on any system's link; another word refused, the message naming parent_of.
+    const admitted = await raw(parent, "parent_of"), refused = await raw(parent, "parent");
+    assert(admitted === "admitted" && /a link's relation must be references, child_of, parent_of, blocks, blocked_by, relates_to or duplicate_of, got 'parent'/.test(refused),
+      `the validator admits parent_of and names it when it refuses another word (${admitted} | ${refused})`);
+    // 079's rule: a parent and the child its row names are linked, from either thought's side; a ticket it does not
+    // name is not.
+    const both = [await linked("SMD-8761", "SMD-8762"), await linked("SMD-8762", "SMD-8761"), await linked("SMD-8762", "SMD-8763")];
+    assert(JSON.stringify(both) === "[true,true,false]", `consolidation_tickets_linked joins the parent and the child its parent_of names, either way round, and no other (${JSON.stringify(both)})`);
+    await record(parent, [{ relation: "child_of", target: "SMD-8760" }]);
+    const closed = await linked("SMD-8761", "SMD-8762");
+    assert(closed === false, `once the source stops stating the parent_of link it is closed, and the two are no longer linked (${closed})`);
+    await record(parent, [{ relation: "parent_of", target: "SMD-8762" }, { relation: "child_of", target: "SMD-8760" }]);
+    const comments = [await comment("thought_facets_validate()"), await comment("record_source_links(uuid, text, jsonb)"), await comment("consolidation_tickets_linked(jsonb, jsonb)")];
+    assert(/references \| child_of \| parent_of \(since 169\) \| blocks/.test(comments[0]) && /Migrations 042, 053, 084, 102, 111, 120, 134, 169\./.test(comments[0])
+        && /since 169, parent_of \(SMD-5218\)/.test(comments[1]) && /child_of \| parent_of \(since 169\) \| blocks/.test(comments[2]) && /Migrations 079, 169 \(SMD-2448, SMD-5218\)/.test(comments[2]),
+      "each function's comment names parent_of and 169");
+    // 079 and 134 re-applied by hand each put back a body with no parent_of (preflight's remedies name 169 after them);
+    // the restore applies 169 after them.
+    await reapply("079");
+    const under079 = await linked("SMD-8761", "SMD-8762");
+    const restored079 = await restoreShipped("consolidation_tickets_linked");
+    const after079 = await linked("SMD-8761", "SMD-8762");
+    await reapply("134");
+    const under134 = await raw(parent, "parent_of");
+    const restored134 = await restoreShipped("thought_facets_validate");
+    const after134 = await raw(parent, "parent_of");
+    assert(under079 === false && restored079.includes(file) && after079 === true
+        && under134.startsWith("refused: a link's relation must be references, child_of, blocks") && restored134.includes(file) && after134 === "admitted",
+      `079 re-applied reads the parent_of link as no link and 134 re-applied refuses it; each restore applies ${file} (${under079} ${restored079.includes(file)} ${after079} | ${under134.slice(0, 80)} | ${restored134.includes(file)} ${after134})`);
+    // A re-apply of 169 is a no-op: one body each, the link standing.
+    const reapplied = await reapply(file.slice(0, 4));
+    assert(reapplied === file && (await functionsNamed("record_source_links")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && (await functionsNamed("thought_facets_validate")) === 1
+        && await linked("SMD-8761", "SMD-8762"),
+      "a re-apply of 169 leaves one body of each and the link standing");
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  } finally {
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[153]%'`).catch(() => {});
+  }
+}
+
+console.log("\n[154] Migration 171: what a settled part's decision proves and records — review_settled_part under one more argument, the six-argument form gone and its grants carried; a decision with no actor that names a reviewer refused before anything is read, whatever the session holds; p_was the decision read, a decided status with its reviewed_at and an undecided one with none, compared to the millisecond, so a decision made in between is a stale read whatever status it left; two decisions on one row never at one time; an accept recording whether it was forced and each text's fingerprint, a reject clearing them, and the three columns held together and to an accepted row (SMD-4446 PR 3b-1)");
 {
   const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
@@ -28513,7 +28595,7 @@ console.log("\n[153] Migration 171: what a settled part's decision proves and re
   const OLD = "review_settled_part(uuid, text, text, jsonb, boolean, text)", SIG = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
   await restoreShipped("record_settled_part", "review_settled_part", "update_thought");
-  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[153]%'`);
+  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[154]%'`);
 
   try {
     // The shape: one form, the later one, not SECURITY DEFINER; its comment names this file; the three sentinels in
@@ -28548,8 +28630,8 @@ console.log("\n[153] Migration 171: what a settled part's decision proves and re
     type T = { id: string; fingerprint: string };
     const cap = async (content: string, at: number) =>
       (await one<{ r: T }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`, [content, JSON.stringify({ metadata: { source: "mcp" }, embedding_model: EMBEDDING_MODEL }), unit(at)])).r;
-    const O = await cap("[153] the plan: ship the importer by Friday; the count stands at 40; the review is open; the door is red", 60);
-    const N = await cap("[153] the importer shipped on Thursday; the count is 52 now; the review closed; the door is blue now", 61);
+    const O = await cap("[154] the plan: ship the importer by Friday; the count stands at 40; the review is open; the door is red", 60);
+    const N = await cap("[154] the importer shipped on Thursday; the count is 52 now; the review closed; the door is blue now", 61);
     await db.query(`UPDATE thoughts SET created_at = now() - interval '3 days' WHERE id = $1::uuid`, [O.id]);
     const RECIPE = JSON.stringify({ deterministic: false, model: "stub-writer", prompt_version: 6 });
     // A part judged at the texts as they stand when it is made.
@@ -28559,8 +28641,8 @@ console.log("\n[153] Migration 171: what a settled part's decision proves and re
       if (r.action !== "recorded") throw new Error(`not recorded: ${JSON.stringify(r)}`);
       return r.id;
     };
-    const agId = (await one<{ id: string }>(`INSERT INTO ob1_agents (label, kind) VALUES ('[153] agent key', 'agent') RETURNING canonical_agent_id::text AS id`)).id;
-    const WHO = { name: "[153] a reviewer", via: "test" };
+    const agId = (await one<{ id: string }>(`INSERT INTO ob1_agents (label, kind) VALUES ('[154] agent key', 'agent') RETURNING canonical_agent_id::text AS id`)).id;
+    const WHO = { name: "[154] a reviewer", via: "test" };
     type Rev = { ok: boolean; error?: string; id?: string; status?: string; was?: string; was_at?: string | null; reviewed_at?: string | null; forced?: boolean; older_edited?: boolean; newer_edited?: boolean };
     // A decision as SQL sends it: the actor as given (undefined: the argument left out), then p_force, p_was, p_was_at.
     const review = async (id: string, decision: string, actor: unknown, o: { force?: boolean | null; note?: string | null; was?: string | null; wasAt?: string | null } = {}) =>
@@ -28600,7 +28682,7 @@ console.log("\n[153] Migration 171: what a settled part's decision proves and re
       if (r.ok !== false || r.error !== "ACTOR_REQUIRED" || Object.keys(r).sort().join() !== "error,id,ok") actorMisses.push(`${what}: ${JSON.stringify(r)}`);
     }
     const unread = await review(GONE, "reject", undefined);
-    await db.exec(`SELECT set_config('ob1.actor', '{"name": "[153] the session"}', false)`);
+    await db.exec(`SELECT set_config('ob1.actor', '{"name": "[154] the session"}', false)`);
     const sessionAlone = await review(p1, "accept", undefined);
     await db.exec(`SELECT set_config('ob1.actor', '', false)`);
     const afterNone = await row(p1);
@@ -28628,14 +28710,14 @@ console.log("\n[153] Migration 171: what a settled part's decision proves and re
     // Two decisions in one transaction each name their own reviewer: the first's envelope does not stamp the second.
     const p1c = await made("the door is red", "the door is blue now", "revises");
     const inOne = await db.transaction(async (tx) => {
-      const a = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'reject', 'the first', $2::jsonb) AS r`, [p1c, JSON.stringify({ name: "[153] the first" })])).rows[0].r;
+      const a = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'reject', 'the first', $2::jsonb) AS r`, [p1c, JSON.stringify({ name: "[154] the first" })])).rows[0].r;
       const b = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'accept', 'no actor of its own') AS r`, [p1c])).rows[0].r;
-      const c = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'accept', 'the second', $2::jsonb) AS r`, [p1c, JSON.stringify({ name: "[153] the second" })])).rows[0].r;
+      const c = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'accept', 'the second', $2::jsonb) AS r`, [p1c, JSON.stringify({ name: "[154] the second" })])).rows[0].r;
       return { a, b, c };
     });
     const inOneRow = await row(p1c);
     assert(byName.ok === true && named.by === WHO.name && named.agent === null && byAgent.ok === true && byAgentRow.by === null && byAgentRow.agent === agId
-        && inOne.a.ok === true && inOne.b.ok === false && inOne.b.error === "ACTOR_REQUIRED" && inOne.c.ok === true && inOneRow.by === "[153] the second"
+        && inOne.a.ok === true && inOne.b.ok === false && inOne.b.error === "ACTOR_REQUIRED" && inOne.c.ok === true && inOneRow.by === "[154] the second"
         && byAgentUnseenName.ok === true && byOneLetter.ok === true
         && unseenNameRow.by === null && unseenNameRow.agent === agId && byAgentObjectName.ok === true && objectNameRow.by === null && objectNameRow.agent === agId && seenRefused.length === 0
         && UNSEEN.every((cp) => !visibleIn(String.fromCodePoint(cp))) && SEEN.every((cp) => visibleIn(String.fromCodePoint(cp))),
@@ -28686,8 +28768,8 @@ console.log("\n[153] Migration 171: what a settled part's decision proves and re
     const p2 = await made("the count stands at 40", "the count is 52 now", "updates");
     const firstAccept = await review(p2, "accept", WHO, { was: "pending" });
     const readAt = (await row(p2)).at;
-    const between1 = await review(p2, "reject", { name: "[153] another" }, { was: "accepted", wasAt: readAt });
-    const between2 = await review(p2, "accept", { name: "[153] another" }, { was: "rejected", wasAt: (await row(p2)).at });
+    const between1 = await review(p2, "reject", { name: "[154] another" }, { was: "accepted", wasAt: readAt });
+    const between2 = await review(p2, "accept", { name: "[154] another" }, { was: "rejected", wasAt: (await row(p2)).at });
     const nowRow = await row(p2);
     const late = await review(p2, "reject", WHO, { was: "accepted", wasAt: readAt });
     const afterLate = await row(p2);
@@ -28702,7 +28784,7 @@ console.log("\n[153] Migration 171: what a settled part's decision proves and re
     const asPending = await review(p2s, "reject", WHO, { was: "pending" });
     const asStale = await review(p2s, "reject", WHO, { was: "stale" });
     assert(firstAccept.ok === true && between1.ok === true && between2.ok === true && nowRow.status === "accepted" && nowRow.at !== readAt
-        && late.ok === false && late.error === "STALE_READ" && late.status === "accepted" && Object.keys(late).sort().join() === "error,id,ok,reviewed_at,status" && afterLate.at === nowRow.at && afterLate.by === "[153] another"
+        && late.ok === false && late.error === "STALE_READ" && late.status === "accepted" && Object.keys(late).sort().join() === "error,id,ok,reviewed_at,status" && afterLate.at === nowRow.at && afterLate.by === "[154] another"
         && new Date(String(late.reviewed_at)).getTime() === new Date(String(nowRow.at).replace(" ", "T").replace(/\+00$/, "Z")).getTime()
         && onTime.ok === true && onTime.was === "accepted" && wrongStatus.ok === false && wrongStatus.error === "STALE_READ" && wrongStatus.status === "rejected" && unsaid2.ok === true && unsaid2.was === "rejected"
         && asPending.ok === false && asPending.error === "STALE_READ" && asPending.status === "stale" && asPending.reviewed_at === null && asStale.ok === true && asStale.was === "stale" && asStale.was_at === null,
@@ -28761,7 +28843,7 @@ console.log("\n[153] Migration 171: what a settled part's decision proves and re
     const p5 = await made("the door", "is blue now", "revises");
     const beforeEdit = await review(p5, "accept", WHO, { force: true });
     const unforced = await row(p5);
-    const movedText = "[153] the importer shipped on Thursday; the count is 53 now; the review closed; the door is blue now";
+    const movedText = "[154] the importer shipped on Thursday; the count is 53 now; the review closed; the door is blue now";
     await db.query(`SELECT update_thought($1::uuid, $2::text, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`, [N.id, movedText]);
     const nowFp = (await one<{ f: string }>(`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = $1::uuid`, [N.id])).f;
     const refusedEdit = await review(p4, "accept", WHO);
@@ -28844,8 +28926,8 @@ console.log("\n[153] Migration 171: what a settled part's decision proves and re
   } finally {
     await db.exec(`SELECT set_config('ob1.actor', '', false)`).catch(() => {});
     await restoreShipped("record_settled_part", "review_settled_part").catch(() => {});
-    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[153]%'`).catch(() => {});
-    await db.exec(`DELETE FROM ob1_agents WHERE label = '[153] agent key'`).catch(() => {});
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[154]%'`).catch(() => {});
+    await db.exec(`DELETE FROM ob1_agents WHERE label = '[154] agent key'`).catch(() => {});
     await db.exec(`DROP ROLE IF EXISTS ob1_t152_decider`).catch(() => {});
   }
 }
