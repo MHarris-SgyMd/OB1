@@ -2438,7 +2438,7 @@ console.log("\n[20d] The review list through the store (SMD-4596 PR 3, migration
   const actor = { name: "smd-4596-list", via: "test" } as never;
   const MINE = ["SMD-9351", "SMD-9352", "SMD-9353", "SMD-9354"];
   const before = await store.reviewList({ limit: 100 });
-  const stampedC = await store.claimWork({ issue: "SMD-9351", piece: "PR 3", leaseSeconds: 604800, actor });
+  const stampedC = await store.claimWork({ issue: "SMD-9351", piece: "PR 3", leaseSeconds: 604800, actor, place: { worktree: "wt-9351", branch: "me/smd-9351-pr3", session: "s-9351" } });
   const leaseC = await store.claimWork({ issue: "SMD-9352", leaseSeconds: 604800, actor });
   const unknownC = await store.claimWork({ issue: "SMD-9353", actor });
   const workC = await store.claimWork({ issue: "SMD-9354", actor });
@@ -2461,6 +2461,9 @@ console.log("\n[20d] The review list through the store (SMD-4596 PR 3, migration
       `a row is read into the contract's names: the claim, its state with the note as data, its wait in seconds, its ticket's level and the term that gave it (${JSON.stringify(s).slice(0, 220)})`);
     assert(le?.waiting.source === "lease" && le.waiting.since === null && le.waitedSeconds === null && le.risen === false && u?.rank === null && u.waiting.state === null && u.waitedSeconds === null,
       `the claim read from its lease is never a stamp: it carries no wait and is not risen; the one of unknown state has no rank (${JSON.stringify([le?.waiting.source, le?.waitedSeconds, le?.risen, u?.rank])})`);
+    // Each row's place (SMD-5193 PR 3): read beside 159's rows by claim id, null for a claim that recorded none.
+    assert(s?.worktree === "wt-9351" && s?.branch === "me/smd-9351-pr3" && s?.session === "s-9351" && le?.worktree === null && le?.branch === null && le?.session === null && u?.worktree === null,
+      `a row carries its claim's place as the claim recorded it, and null where it recorded none (${JSON.stringify([s?.worktree, s?.branch, s?.session, le?.worktree, u?.worktree])})`);
     // The rise age: 0 reaches the database as 0 and rises the stamped row alone; a clock a day on rises it under the default.
     const zero = await store.reviewList({ limit: 100, riseHours: 0 }), later = await store.reviewList({ limit: 100, now: new Date(Date.now() + 25 * 3_600_000).toISOString() });
     const far = await store.reviewList({ limit: 100, riseHours: 8760, now: new Date(Date.now() + 25 * 3_600_000).toISOString() });

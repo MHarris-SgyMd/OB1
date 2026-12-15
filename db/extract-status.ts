@@ -128,7 +128,7 @@ export const countRows = async ({ sql, job: JOB }: StatusContext, where: ReturnT
  * Return this job's rows a predicate selects to the pool, as if never
  * tried; how many. `behind`: dated now, not where each was first pooled, so
  * a run's own mending waits behind the captures already pending (review
- * pass 2) — reembed.ts's word for it.
+ * pass 2) — the word reembed-status.ts's requeue uses.
  */
 export const returnRows = async ({ job: JOB }: StatusContext, tx: SQL, where: ReturnType<typeof readSince>, behind = false): Promise<number> =>
   Number((await tx`

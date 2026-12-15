@@ -123,15 +123,23 @@ export async function selfCheck(): Promise<number> {
     type ActCtx = { root: string; branch: string; bundlePath: string };
     type Phase = { act?: (ctx: ActCtx) => void; report?: string; cost?: number | null; turns?: number | null; ended?: Ended; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[]; refused?: string[] };
 
+    /** The change's record a worker adds (SMD-5295): the gate fails a branch without one. */
+    const writeRecord = (root: string): void => {
+      mkdirSync(join(root, "changes"), { recursive: true });
+      writeFileSync(join(root, "changes", "smd-9.md"), "---\ntype: fixed\nbump: patch\ntickets: [SMD-9]\nmigrations: []\n---\n\n## Changelog\n\nThe thing changed (SMD-9).\n\n## Record\n\nThe thing changed (SMD-9)\n");
+    };
+
     // Act factories: what a stub worker does to the real clone before it returns.
     const commitAndBundle = (content: string, msg = "[core] work (SMD-9)") => ({ root, branch, bundlePath }: ActCtx): void => {
       writeFileSync(join(root, "f.txt"), content);
-      git(["-C", root, "add", "f.txt"]);
+      writeRecord(root);
+      git(["-C", root, "add", "f.txt", "changes/smd-9.md"]);
       if (git(["-C", root, "commit", "-q", "-m", msg]).code !== 0) throw new Error("commit failed");
       if (git(["-C", root, "bundle", "create", bundlePath, branch]).code !== 0) throw new Error("bundle create failed");
     };
     const commitFileAndBundle = (extra: string, content: string, msg = "[core] work (SMD-9)") => ({ root, branch, bundlePath }: ActCtx): void => {
       writeFileSync(join(root, "f.txt"), "the thing changed\n");
+      writeRecord(root);
       writeFileSync(join(root, extra), content);
       git(["-C", root, "add", "-A"]);
       if (git(["-C", root, "commit", "-q", "-m", msg]).code !== 0) throw new Error("commit failed");
@@ -343,7 +351,7 @@ export async function selfCheck(): Promise<number> {
       const { result, record, dir } = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
       ok(result.gatePassed === true, `the gate passed${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
       ok(result.outcome === null, "the outcome is null — the branch is ready, and publishing it is the caller's (live.ts)");
-      ok(result.publishable?.resume === "none" && result.publishable?.resumeReport === null && /f\.txt \| 1 \+/.test(result.publishable?.diffStat ?? "") && /1 file changed/.test(result.publishable?.diffStat ?? ""), "it hands on no resume, and the diff's stat as the runner took it (cut 3b-2b)");
+      ok(result.publishable?.resume === "none" && result.publishable?.resumeReport === null && /f\.txt +\| +1 \+/.test(result.publishable?.diffStat ?? "") && /changes\/smd-9\.md +\| +14 \+/.test(result.publishable?.diffStat ?? "") && /2 files changed/.test(result.publishable?.diffStat ?? ""), "it hands on no resume, and the diff's stat as the runner took it (cut 3b-2b)");
       ok(record.step === "gate" && record.gate?.pass === true, "the record is at step gate with a passing verdict");
       ok(record.endedAt === null, "endedAt is null: a gate pass leaves the run open for publishing");
       ok(record.sessions.length === 2 && workerSessions(record) === 1, "two sessions recorded: one worker, one review");
@@ -387,7 +395,8 @@ export async function selfCheck(): Promise<number> {
       // The clone carries the tag too, so the stub bundles the branch by its full name.
       const actFull = ({ root, branch: b, bundlePath }: ActCtx): void => {
         writeFileSync(join(root, "f.txt"), "the thing changed\n");
-        git(["-C", root, "add", "f.txt"]);
+        writeRecord(root);
+        git(["-C", root, "add", "f.txt", "changes/smd-9.md"]);
         if (git(["-C", root, "commit", "-q", "-m", "[core] work (SMD-9)"]).code !== 0) throw new Error("commit failed");
         if (git(["-C", root, "bundle", "create", bundlePath, refOf(b)]).code !== 0) throw new Error("bundle create failed");
       };
@@ -1587,6 +1596,7 @@ export async function selfCheck(): Promise<number> {
       const touch = (path: string, content: string) => ({ root, branch, bundlePath }: ActCtx): void => {
         mkdirSync(dirname(join(root, path)), { recursive: true });
         writeFileSync(join(root, path), content);
+        writeRecord(root);
         git(["-C", root, "add", "-A"]);
         git(["-C", root, "commit", "-q", "-m", "[core] work (SMD-9)"]);
         git(["-C", root, "bundle", "create", bundlePath, branch]);

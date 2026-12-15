@@ -3,7 +3,9 @@
  * dry-run.ts — the agent runner's selection, as a dry run (SMD-4087 cut 1): which labelled ticket a run would take
  * now, and why it skips each other one. It reads the board from Linear, branches and worktrees from git, open pull
  * requests from GitHub, and claims from the stable brain's REST core; it claims nothing and writes nothing. The rule
- * is select.ts's; the readers are facts.ts's; the README beside this file has the config and the criteria.
+ * is select.ts's; the readers are facts.ts's; the README beside this file has the config and the criteria. After the
+ * selection it reads for rework too (SMD-5325, rework-reads.ts): the agent-rework board, the runner's run records and
+ * claims' token files, and each reached PR's feedback through GitHub's GraphQL API, and shows those verdicts first.
  *
  *   bun --no-env-file --config=/dev/null scripts/agent-runner/dry-run.ts   # the config in ~/.config/open-brain/agent-runner/
  *     … --config <path> reads another config, and … --json prints the verdicts as JSON
@@ -31,6 +33,7 @@ import {
   GIT_SAFE,
   INITIATIVE_QUERY,
   LABELS_QUERY,
+  REWORK_LABEL_QUERY,
   SAFE_REQUEST,
   TIME_LIMITS,
   gitEnv,
@@ -43,6 +46,7 @@ import {
   readClaims,
   readNeighbours,
   readOpenPrs,
+  readReworkBoard,
   boardSyncStale,
   toTicket,
   type Config,
@@ -52,6 +56,10 @@ import {
 import { printable, shownText } from "./guard.ts";
 import { parseLimits } from "./gates.ts";
 import { readWorkFacts } from "./precheck.ts";
+import { feedbackFor } from "./rework.ts";
+import { DEFAULT_STATE, recordFile, runDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
+import { claimsDir, writeToken } from "./claims.ts";
+import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, readPublished, readRework, reworkRulesOf, runnerHolderOf, type ReworkRead } from "./rework-reads.ts";
 import {
   HIDDEN_TEXT,
   boardReasons,
@@ -336,9 +344,23 @@ export function safeJson(value: unknown): string {
 }
 
 /** What the dry run reads through: Linear, a command runner, fetch, and the keys it already read. */
-export type Deps = { gql: Gql; run: Runner; fetch: Fetch; keys: { brain: string | null; github: string | null } };
-/** The dry run's answer: every verdict, why claims couldn't be read (when they couldn't), the ticket a run would take, and the board its verdicts were read from (the tick takes its tickets from it, cut 3c-2b). */
-export type DryRun = { tickets: number; claimsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Awaited<ReturnType<typeof readBoard>> };
+export type Deps = {
+  gql: Gql;
+  run: Runner;
+  fetch: Fetch;
+  keys: { brain: string | null; github: string | null };
+  /**
+   * Where the runner keeps its run records and its claims' tokens, for the rework reads (SMD-5325): the dry run's main
+   * gives it; the tick doesn't, so it reads nothing of rework (no tick takes a rework ticket until SMD-5327).
+   */
+  rework?: { state: string; runnerDir: string };
+};
+/**
+ * The dry run's answer: every verdict, why claims couldn't be read (when they couldn't), the ticket a run would take, and
+ * the board its verdicts were read from (the tick takes its tickets from it, cut 3c-2b). `rework`, when it was read, is
+ * the rework rule's verdicts (SMD-5325) apart from those: nothing else in the answer reads them.
+ */
+export type DryRun = { tickets: number; claimsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Awaited<ReturnType<typeof readBoard>>; rework?: ReworkRead };
 
 /**
  * Gathers the facts and applies the rule. Reads only: every request is a GET or a GraphQL query, and none follows a
@@ -357,13 +379,39 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   const near = await readNeighbours(deps.fetch, cfg, deps.keys.brain, clear);
   const facts: Facts = { ...work, neighbours: (id) => near.get(id) ?? { notRun: "the neighbours were not read" } };
   const verdicts = select(board.tickets, facts, rules);
-  return { tickets: board.tickets.length, claimsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts, board };
+  const out: DryRun = { tickets: board.tickets.length, claimsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts, board };
+  if (!deps.rework) return out;
+  // After the selection, on its own reads, and apart from its answer. A rework read that fails says so in one note:
+  // the selection's verdicts above still print (SMD-5325).
+  try {
+    out.rework = await readRework(cfg, { ...deps, ...deps.rework }, { readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, initiativeId: board.initiativeId, work, candidates, claimsNote });
+  } catch (e) {
+    out.rework = { tickets: 0, note: `the rework reads failed: ${String((e as Error)?.message ?? e)}`, taken: null, verdicts: [] };
+  }
+  return out;
+}
+
+/** The rework section (SMD-5325), ahead of the agent-ready verdicts: each rework ticket's verdict, its PR and its feedback counted, never quoted. */
+function reworkLines(w: ReworkRead, readyTaken: string | null): string[] {
+  const lines = ["Rework (SMD-5325): the runner's published draft PRs labelled agent-rework. Rounds are not built yet (SMD-5327), so no tick takes one: this says what a round would take."];
+  if (w.note) lines.push(`  ${shown(w.note, 300)}.`);
+  else lines.push(`  ${w.tickets} ticket(s) labelled agent-rework in an open state.`);
+  for (const v of w.verdicts) {
+    lines.push(`  ${shown(v.identifier, 20).padEnd(10)} ${v.take ? "take" : "skip"}  ${shown(v.title, 120)}`);
+    if (v.pr !== null) lines.push(`      PR ${v.pr}${v.feedback ? `; the feedback a round would be handed, counted: ${v.feedback.comments} comment(s), ${v.feedback.reviews} review(s), ${v.feedback.lines} line comment(s)` : ""}`);
+    for (const why of v.reasons) lines.push(`      - ${shown(why, 300)}`);
+    for (const note of v.notes) lines.push(`      note: ${shown(note, 300)}`);
+  }
+  if (w.taken) lines.push(`A rework round would take ${shown(w.taken, 20)}, ahead of ${readyTaken ? `${shown(readyTaken, 20)}, the agent-ready ticket a run would take below` : "any agent-ready ticket"}.`);
+  else if (!w.note) lines.push(`A rework round would take nothing${w.tickets ? ": every rework ticket has a reason above" : ""}.`);
+  return lines;
 }
 
 /** The dry run as text: a line per ticket, its reasons under it, and what a run would take. Untrusted text is shown on one line, made printable. */
 export function render(r: DryRun, cfg: Config): string {
   const lines = [
     "Agent runner, dry run (SMD-4087 cut 1): reads only, claims nothing, writes nothing.",
+    ...(r.rework ? reworkLines(r.rework, r.taken) : []),
     `${r.tickets} open ticket(s) labelled agent-ready in ${shown(cfg.team, 40)}'s projects of the initiative "${shown(cfg.initiative, 120)}".`,
   ];
   if (r.claimsNote) lines.push(`Claims can't be read: ${shown(r.claimsNote, 300)}.`);
@@ -473,7 +521,7 @@ export async function main(io: Io): Promise<number> {
       if (hasAclEntry(ls.stdout)) return refuse("an access control list is on the runner's directory, config or a key, and one can grant what the mode doesn't: remove it (chmod -N)");
     }
     const safeFetch = noRedirect(io.fetch);
-    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github } });
+    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir } });
     // The board the verdicts were read from is for the tick (cut 3c-2b): neither --json nor the text prints it.
     const { board: _board, ...shown } = result;
     const masked = JSON.parse(mask(JSON.stringify(shown))) as Omit<DryRun, "board">;
@@ -518,16 +566,20 @@ const throws = async (f: () => unknown, has: string, hasNot?: string): Promise<b
 };
 const stream = (s: string) => new Response(s).body as ReadableStream<Uint8Array>;
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
-/** The three queries as last reviewed. A stub can't tell a field the query no longer selects, so a change to a query must change its hash here. */
+/** The queries as last reviewed. A stub can't tell a field the query no longer selects, so a change to a query must change its hash here. */
 const QUERY_HASHES = {
   board: "d3e265a89c25922684e69f7d7772d5d12a9856cf6b78a15eb8afe8b4b2ae63f2",
   initiative: "99b069c290b70b50aa83a40d0c104e3e97f5e8579685c8894777e3bc39148901",
   labels: "1ea985ef8b6ff599efda4133e00676ad274582dceaab500c2219dceb821f3460",
+  /** SMD-5325: a PR's feedback from GitHub's GraphQL API. The rework board is BOARD_QUERY with its own label (review pass 5). */
+  feedback: "a95d6f95b6693ea4436e2dcd468e1e29ab889e1736617842b62eee68677cbd16",
+  /** SMD-5325 review pass 2: the agent-rework label by name, the team's or the workspace's. */
+  reworkLabel: "6c9b55d3427343004137445b340dac9c3891067338de8119a8231f2580017141",
 };
 
 async function selfCheck(): Promise<number> {
   /** An empty board, for a DryRun built by hand to render. */
-  const NO_BOARD: DryRun["board"] = { readyLabelId: "", handedBackLabelId: "", tickets: [] };
+  const NO_BOARD: DryRun["board"] = { readyLabelId: "", handedBackLabelId: "", tickets: [], initiativeId: "" };
   let passed = 0;
   let failed = 0;
   /** One case. Its check runs inside, so a throw fails this case by name and the cases after it still run. */
@@ -1216,6 +1268,299 @@ async function selfCheck(): Promise<number> {
     await ok(() => onlyAssigned.taken === null && onlyAssigned.verdicts.length === 1 && !sent.slice(quiet).some((s) => s.url.startsWith("https://api.github.com/")), "with no ticket past the label and board checks, nothing is asked of GitHub");
   });
 
+  await section("rework (SMD-5325 PR 2): the reads that feed the rule, and the dry run's lines", async () => {
+    // ── The board query, and the label not made yet ──
+    const SMD_TEAM = { key: "SMD" };
+    await ok(() => sha256(FEEDBACK_QUERY) === QUERY_HASHES.feedback && sha256(REWORK_LABEL_QUERY) === QUERY_HASHES.reworkLabel, "the rework label's and the feedback query are exactly the ones reviewed (change a query, then its hash here)");
+    type LabelRow = { id: string; name: string; team: { key: string } | null };
+    const reworkGql = (labels: LabelRow[], nodes: unknown[], asked: { query: string; vars: Record<string, unknown> }[], moreLabels = false): Gql => async <T>(query: string, vars?: Record<string, unknown>) => {
+      asked.push({ query, vars: vars ?? {} });
+      const data = query.includes("issueLabels") ? { issueLabels: { pageInfo: { hasNextPage: moreLabels }, nodes: labels } } : query.includes("initiatives(") ? { initiatives: { nodes: [{ id: "i", name: "Initiative" }] } } : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } };
+      return { data: data as T, errors: [] };
+    };
+    const asked: { query: string; vars: Record<string, unknown> }[] = [];
+    const missing = await readReworkBoard(reworkGql([{ id: "L-ready", name: "agent-ready", team: SMD_TEAM }, { id: "x", name: "agent-rework", team: { key: "QA" } }], [issue()], asked), cfg, "i");
+    await ok(() => missing.reworkLabelId === null && missing.tickets.length === 0 && missing.note === "neither team SMD nor the workspace has a label named agent-rework yet (the maintainer makes it), so no rework ticket is read" && asked.length === 1 && asked[0].query === REWORK_LABEL_QUERY && asked[0].vars.name === "agent-rework", "a team without agent-rework, and a workspace without it (another team's is neither), says so in one note, reads no rework ticket, and throws nothing");
+    const twice = await readReworkBoard(reworkGql([{ id: "a", name: "agent-rework", team: SMD_TEAM }, { id: "b", name: "agent-rework", team: null }], [issue()], []), cfg, "i");
+    await ok(() => twice.reworkLabelId === null && twice.tickets.length === 0 && twice.note?.includes("2 labels named agent-rework") === true, "the team's label and the workspace's of the name read no rework ticket, saying how many (review pass 2)");
+    const workspace = await readReworkBoard(reworkGql([{ id: "W-rework", name: "agent-rework", team: null }], [issue({ identifier: "SMD-31", state: { name: "In Progress", type: "started" } })], []), cfg, "i");
+    await ok(() => workspace.reworkLabelId === "W-rework" && workspace.note === null && workspace.tickets.length === 1, "a workspace label of the name is found, as the board's query matches it by name (review pass 2)");
+    const tooMany = await readReworkBoard(reworkGql([{ id: "L-rework", name: "agent-rework", team: SMD_TEAM }], [issue()], [], true), cfg, "i");
+    await ok(() => tooMany.reworkLabelId === null && tooMany.note?.includes("more labels named agent-rework than the dry run reads") === true, "more labels of the name than one read takes is a note, not a guess");
+    const askedOne: { query: string; vars: Record<string, unknown> }[] = [];
+    const one = await readReworkBoard(reworkGql([{ id: "L-rework", name: "agent-rework", team: SMD_TEAM }], [issue({ identifier: "SMD-31", state: { name: "In Progress", type: "started" } })], askedOne), cfg, "i");
+    await ok(() => one.reworkLabelId === "L-rework" && one.note === null && one.tickets.map((t) => t.identifier).join() === "SMD-31" && askedOne.some((a) => a.query === BOARD_QUERY && a.vars.label === "agent-rework" && a.vars.initiative === "i" && a.vars.team === "SMD") && !askedOne.some((a) => a.query === INITIATIVE_QUERY), "with the label, the rework board is the board's own query, every open state (review pass 5), read by its label's name, the team and the initiative readBoard found, never asked again (review pass 1)");
+
+    // ── The records, as published runs ──
+    const root = mkdtempSync(join(tmpdir(), "agent-runner-rework-"));
+    try {
+      const state = join(root, "state");
+      const runner = join(root, "runner");
+      const H = "a".repeat(40);
+      const record = (run: string, ticket: string, over: Partial<RunRecord> = {}): void => {
+        startRecord(state, { run, ticket, base: "b".repeat(40), branch: `agent/${ticket.toLowerCase()}-x` });
+        updateRecord(runDir(state, run), (r) => Object.assign(r, { head: H, claimId: `c-${ticket}`, pr: 300, step: "publish", ...over }));
+      };
+      const token = (ticket: string) => writeToken(claimsDir(runner), { id: `c-${ticket}`, token: "wc_x", ticket, piece: null, lease_seconds: 604800 });
+      await ok(() => { const r = readPublished(state, runner); return !("unreadable" in r) && r.runs.length === 0; }, "no runs directory: no published run, and no failure");
+      record("R1", "SMD-31");
+      token("SMD-31");
+      record("R2", "SMD-32", { ci: { head: H, failed: ["brain-checks"] }, owed: [{ kind: "label", why: "label SMD-32 for a person: CI failed", at: T0 }] });
+      record("R3", "SMD-33");
+      record("R4", "SMD-34", { outcome: "published" });
+      record("R7", "SMD-36", { outcome: "work-failure", pr: null });
+      record("R5", "SMD-35", { ci: { head: H, failed: [] } });
+      record("R8", "SMD-37", { ci: { head: "e".repeat(40), failed: ["brain-checks"] } });
+      // SMD-33's token path is a directory: something there that isn't a token file (review pass 8).
+      mkdirSync(join(claimsDir(runner), "c-SMD-33.json"), { recursive: true });
+      const read = readPublished(state, runner);
+      const runs = "unreadable" in read ? [] : read.runs;
+      const of = (t: string) => runs.find((x) => x.record.ticket === t);
+      const r1 = of("SMD-31");
+      const p1 = r1 ? publishedRun(r1.record, r1.token, true) : null;
+      await ok(() => JSON.stringify(p1) === JSON.stringify({ run: "R1", pr: 300, branch: "agent/smd-31-x", pushedHead: H, claimId: "c-SMD-31", tokenKept: true, rounds: 0, lastReadAt: null, ciFailed: false, relabelOwed: false, prOpen: true }), "a published record maps whole: its PR, branch, head as the commit last pushed, claim and kept token; no rounds and no read until SMD-5327; no CI failure and no relabel owed");
+      await ok(() => { const r = of("SMD-32"); const p = r ? publishedRun(r.record, r.token, null) : null; return p !== null && p.ciFailed && p.relabelOwed && r?.token === "none" && !p.tokenKept && p.tokenOdd === undefined && p.prOpen === null; }, "CI's runs that failed on its head make ciFailed, an owed label step relabelOwed, a token not there tokenKept false, and a PR not read prOpen null");
+      await ok(() => { const r = of("SMD-33"); const p = r ? publishedRun(r.record, r.token, null) : null; return r?.token === "odd" && p !== null && !p.tokenKept && p.tokenOdd === true; }, "a token path that is there but isn't a file is read as odd, not as gone: the run keeps no token it can read (review pass 8)");
+      await ok(() => { const r = of("SMD-35"); return !!r && !publishedRun(r.record, r.token, true).ciFailed; }, "CI read on its head with nothing failed is no CI failure");
+      await ok(() => { const r = of("SMD-37"); return !!r && !publishedRun(r.record, r.token, true).ciFailed; }, "CI that failed on another head than the one the runner pushed is no CI failure of its head (review pass 1)");
+      await ok(() => !!of("SMD-33") && !of("SMD-34") && !of("SMD-36") && runs.length === 5, "a run with an outcome (its PR settled by step 0, or one that never published) is no published run: reconcile.ts classify decides");
+      mkdirSync(runDir(state, "R6"), { recursive: true });
+      writeFileSync(recordFile(runDir(state, "R6")), "{ torn");
+      await ok(() => { const r = readPublished(state, runner); return "unreadable" in r && r.unreadable === "the run record R6 can't be read"; }, "a record that can't be read, its ticket with it, makes every ticket's published runs unreadable: its ticket can't be told");
+      rmSync(runDir(state, "R6"), { recursive: true });
+      mkdirSync(runDir(state, "R6"), { recursive: true });
+      writeFileSync(recordFile(runDir(state, "R6")), JSON.stringify({ ticket: "SMD-39" }));
+      await ok(() => { const r = readPublished(state, runner); return !("unreadable" in r) && r.held.get("SMD-39") === "the run record R6 can't be read" && r.held.size === 1 && r.runs.some((x) => x.record.ticket === "SMD-31"); }, "a record that can't be read but names its ticket holds that ticket alone: the others' runs are read (review pass 5)");
+      rmSync(runDir(state, "R6"), { recursive: true });
+      // An outcome or a head of a shape the runner never writes: the record isn't one of its own (review pass 1).
+      for (const [field, value] of [["outcome", 5], ["head", 7], ["ci", null], ["ci", { head: H }], ["owed", [null]], ["owed", [{ why: "x" }]]] as const) {
+        record("R9", "SMD-38");
+        updateRecord(runDir(state, "R9"), (r) => Object.assign(r, { [field]: value }));
+        await ok(() => { const r = readPublished(state, runner); return !("unreadable" in r) && r.held.get("SMD-38") === "the run record R9 isn't one the runner writes" && r.held.size === 1; }, `a record whose ${field} is ${JSON.stringify(value)}, not of the runner's shape, holds its own ticket, named (review passes 1, 2, 5)`);
+        rmSync(runDir(state, "R9"), { recursive: true });
+      }
+      record("R9", "SMD-38");
+      updateRecord(runDir(state, "R9"), (r) => Object.assign(r, { ticket: 38, owed: [null] }));
+      await ok(() => { const r = readPublished(state, runner); return "unreadable" in r && r.unreadable === "the run record R9 isn't one the runner writes"; }, "one whose ticket isn't text holds every ticket: whose run it is can't be told");
+      rmSync(runDir(state, "R9"), { recursive: true });
+      record("R9", "SMD-38");
+      updateRecord(runDir(state, "R9"), (r) => { delete (r as { head?: string | null }).head; });
+      await ok(() => { const r = readPublished(state, runner); return !("unreadable" in r) && r.runs.some((x) => x.record.ticket === "SMD-38"); }, "a record with no head at all (from before cut 3b-2a, read as null) is still read");
+      rmSync(runDir(state, "R9"), { recursive: true });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+
+    // ── Feedback, from GitHub's GraphQL API ──
+    const conn = (nodes: unknown[], more = false) => ({ pageInfo: { hasNextPage: more }, nodes });
+    const gqlPr = (o: { comments?: unknown; reviews?: unknown; reviewThreads?: unknown; author?: unknown } = {}) => ({
+      data: { repository: { pullRequest: {
+        number: 300, state: "OPEN", createdAt: "2026-12-14T10:00:00Z", headRefName: "agent/smd-31-x", headRefOid: "a".repeat(40), author: "author" in o ? o.author : { __typename: "Bot", login: "ob1-agent-runner" },
+        comments: o.comments ?? conn([{ author: { __typename: "User", login: "MHarris-SgyMd" }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: "2026-12-14T11:30:00Z", isMinimized: false, body: "please rename the flag" }, { author: null, createdAt: "2026-12-14T11:05:00Z", lastEditedAt: null, isMinimized: false, body: "a ghost's" }]),
+        reviewThreads: o.reviewThreads ?? conn([{ isResolved: false, comments: conn([{ id: "L1" }]) }]),
+        reviews: o.reviews ?? conn([
+          { author: { __typename: "User", login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: false, body: "", comments: conn([{ id: "L1", author: { __typename: "User", login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "this line", path: "a.ts", line: 4 }, { id: "L2", author: { __typename: "User", login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "outdated", path: "b.ts", line: null }]) },
+          { author: { __typename: "User", login: "MHarris-SgyMd" }, state: "PENDING", submittedAt: null, lastEditedAt: null, isMinimized: false, body: "draft", comments: conn([{ id: "L3", author: { __typename: "User", login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "drafted", path: "c.ts", line: 1 }]) },
+        ]),
+      } } },
+    });
+    const fb = mapFeedback(gqlPr());
+    const items = "unread" in fb ? [] : fb.items;
+    await ok(() => !("unread" in fb) && fb.number === 300 && fb.author === "ob1-agent-runner[bot]" && fb.head === "agent/smd-31-x" && fb.headSha === "a".repeat(40) && fb.open && fb.createdAt === "2026-12-14T10:00:00Z" && fb.complete && ["MERGED", "CLOSED"].every((st) => { const m = mapFeedback({ data: { repository: { pullRequest: { ...gqlPr().data.repository.pullRequest, state: st } } } }); return !("unread" in m) && !m.open; }), "a PR's number, author, head, head commit, state (OPEN is open; MERGED and CLOSED are not) and opening are read");
+    await ok(() => items[0].kind === "comment" && items[0].at === "2026-12-14T11:00:00Z" && items[0].editedAt === "2026-12-14T11:30:00Z" && items[0].reviewState === null && items[1].author === "", "a comment counts from its creation, carries its last edit and no review state; a deleted account's author is no login");
+    const lines = items.filter((i) => i.kind === "line");
+    await ok(() => lines.length === 3 && lines[0].at === "2026-12-14T11:10:00Z" && lines[0].reviewState === "COMMENTED" && lines[0].path === "a.ts" && lines[0].line === 4 && lines[1].line === null && lines[2].at === null && lines[2].reviewState === "PENDING", "a line comment carries its review's state and its review's submission as its time: a pending review's has none");
+    await ok(() => items.filter((i) => i.kind === "review").map((r) => `${r.reviewState}@${r.at}`).join() === "COMMENTED@2026-12-14T11:10:00Z,PENDING@null", "a review counts from its submission, null while pending");
+    const more = [gqlPr({ comments: conn([], true) }), gqlPr({ reviews: conn([], true) }), gqlPr({ reviews: conn([{ author: { __typename: "User", login: "x" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: false, body: "", comments: conn([], true) }]) }), gqlPr({ reviewThreads: conn([], true) }), gqlPr({ reviewThreads: conn([{ isResolved: false, comments: conn([], true) }]) })];
+    await ok(() => more.every((b) => { const m = mapFeedback(b); return !("unread" in m) && m.complete === false; }), "more comments, more reviews, more line comments on one review, more threads or more comments in one thread than a read takes: the PR is incomplete");
+    const hidden = mapFeedback(gqlPr({ comments: conn([{ author: { __typename: "User", login: "MHarris-SgyMd" }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, isMinimized: true, body: "hidden" }]) }));
+    await ok(() => !("unread" in hidden) && !hidden.items.some((i) => i.body === "hidden") && hidden.items.some((i) => i.body === "this line"), "a comment the maintainer hid is withdrawn (review pass 1)");
+    const hiddenLine = mapFeedback(gqlPr({ reviews: conn([{ author: { __typename: "User", login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: false, body: "", comments: conn([{ id: "L9", author: { __typename: "User", login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: true, body: "hidden line", path: "a.ts", line: 1 }]) }]) }));
+    await ok(() => !("unread" in hiddenLine) && !hiddenLine.items.some((i) => i.kind === "line"), "a hidden line comment is withdrawn too");
+    const hiddenReview = mapFeedback(gqlPr({ reviewThreads: conn([]), reviews: conn([{ author: { __typename: "User", login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: true, body: "hidden review", comments: conn([{ id: "L8", author: { __typename: "User", login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "its line", path: "a.ts", line: 2 }]) }]) }));
+    await ok(() => !("unread" in hiddenReview) && hiddenReview.items.filter((i) => i.kind === "review").every((i) => i.hidden === true && i.body === "hidden review") && hiddenReview.items.some((i) => i.kind === "review") && !hiddenReview.items.some((i) => i.kind === "line") && "unread" in mapFeedback(gqlPr({ reviews: conn([{ author: { __typename: "User", login: "x" }, state: "COMMENTED", submittedAt: null, lastEditedAt: null, body: "", comments: conn([]) }]) })), "a review the maintainer hid is kept marked hidden, its line comments dropped; a review with no hidden flag is unread (review passes 3, 4)");
+    const hiddenAsk = mapFeedback(gqlPr({ reviewThreads: conn([]), reviews: conn([{ author: { __typename: "User", login: "MHarris-SgyMd" }, state: "CHANGES_REQUESTED", submittedAt: "2026-12-14T11:20:00Z", lastEditedAt: null, isMinimized: true, body: "hidden ask", comments: conn([]) }]) }));
+    const askRules = reworkRulesOf({ ...cfg, maintainerGithubLogin: "MHarris-SgyMd" }, { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-back" }, null);
+    const asked2 = "unread" in hiddenAsk ? null : feedbackFor(hiddenAsk, askRules, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"));
+    await ok(() => asked2 !== null && asked2.reasons.some((r) => r.includes("requests changes")) && !asked2.items.some((i) => i.body === "hidden ask"), "a hidden review requesting changes, the reviewer's latest, still holds the ticket as step 0 would hand it over, and its body is no feedback (review pass 4)");
+    // review pass 8: a Bot's login gets its [bot], so a user named like the App's slug is a reviewer, and the App isn't.
+    const asks = (author: unknown) => mapFeedback(gqlPr({ reviewThreads: conn([]), reviews: conn([{ author, state: "CHANGES_REQUESTED", submittedAt: "2026-12-14T11:20:00Z", lastEditedAt: null, isMinimized: false, body: "", comments: conn([]) }]) }));
+    const slugUser = asks({ __typename: "User", login: "ob1-agent-runner" });
+    const appBot = asks({ __typename: "Bot", login: "ob1-agent-runner" });
+    const window = (f: ReturnType<typeof mapFeedback>) => ("unread" in f ? null : feedbackFor(f, askRules, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z")).reasons);
+    await ok(() => window(slugUser)?.some((r) => r.includes("requests changes (ob1-agent-runner)")) === true && window(appBot)?.some((r) => r.includes("requests changes")) === false && "unread" in mapFeedback(gqlPr({ author: { login: "ob1-agent-runner" } })), "a user whose login is the App's slug requesting changes holds the ticket; the App's Bot review doesn't; an author without its type is unread (review pass 8)");
+    const hiddenMore = mapFeedback(gqlPr({ reviewThreads: conn([]), reviews: conn([{ author: { __typename: "User", login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: true, body: "hidden", comments: conn([], true) }]) }));
+    await ok(() => !("unread" in hiddenMore) && hiddenMore.complete, "a hidden review whose line comments page past the read leaves the PR complete: they are none of the feedback (review pass 8)");
+    const settled = mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: true, comments: conn([{ id: "L1" }]) }, { isResolved: false, comments: conn([{ id: "L2" }]) }]) }));
+    await ok(() => !("unread" in settled) && settled.complete && settled.items.filter((i) => i.kind === "line").map((i) => i.body).join() === "outdated,drafted", "a line comment in a resolved thread is withdrawn; one in an open thread, or in none read, stays (review pass 1)");
+    await ok(() => ["unread" in mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: "yes", comments: conn([]) }]) })), "unread" in mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: true, comments: conn([{ id: 5 }]) }]) })), "unread" in mapFeedback(gqlPr({ comments: conn([{ author: null, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, body: "x" }]) }))].every(Boolean), "a thread, a thread's comment id or a comment's hidden flag of another shape is unread");
+    const odd = [null, {}, { data: {} }, { data: { repository: { pullRequest: { number: "300" } } } }, gqlPr({ comments: { nodes: [] } }), gqlPr({ author: { __typename: "User", login: 7 } }), gqlPr({ comments: conn([{ author: { __typename: "User", login: "x" }, createdAt: 5, lastEditedAt: null, body: "" }]) })];
+    await ok(() => odd.every((b) => { const m = mapFeedback(b); return "unread" in m && m.unread.includes("shape"); }) && (mapFeedback({ data: { repository: { pullRequest: null } } }) as { unread: string }).unread.includes("no such PR"), "an answer of any other shape is unread, and a PR GitHub doesn't have says so");
+    const GH = `ghp_${"q".repeat(36)}`;
+    const posted: { url: string; init?: RequestInit }[] = [];
+    const answer = (res: Response | (() => never)): Fetch => async (u, init) => { posted.push({ url: u, init }); return typeof res === "function" ? res() : res; };
+    const noToken = await readFeedback(answer(json(gqlPr())), cfg, null, 300);
+    await ok(() => "unread" in noToken && noToken.unread === "no read token: rework needs github.token" && posted.length === 0, "with no read token: unread, saying rework needs github.token, and nothing is sent");
+    const good = await readFeedback(answer(json(gqlPr())), cfg, GH, 300);
+    const sentInit = posted[0]?.init;
+    const sentBody = JSON.parse(String(sentInit?.body ?? "{}")) as { query?: string; variables?: Record<string, unknown> };
+    await ok(() => !("unread" in good) && posted[0].url === GRAPHQL_URL && sentInit?.method === "POST" && sentInit.redirect === "manual" && (sentInit as { verbose?: boolean }).verbose === false && sentInit.signal instanceof AbortSignal && (sentInit.headers as Record<string, string>).Authorization === `Bearer ${GH}` && sentBody.query === FEEDBACK_QUERY && JSON.stringify(sentBody.variables) === JSON.stringify({ owner: "MHarris-SgyMd", name: "OB1", number: 300 }), "the read is one GraphQL query POSTed to GitHub with the read token, following no redirect, with the repo and the PR as variables");
+    const errs = await readFeedback(answer(json({ data: null, errors: [{ type: "NOT_FOUND", message: `no such thing ${GH}` }] })), cfg, GH, 300);
+    await ok(() => "unread" in errs && errs.unread === "GitHub's GraphQL API answered 1 error(s) (NOT_FOUND)" && !errs.unread.includes(GH), "GraphQL errors are unread, by their count and type, no message quoted");
+    const status = await readFeedback(answer(json({ message: GH }, 502)), cfg, GH, 300);
+    const limited = await readFeedback(answer(json({}, 403, { "x-ratelimit-remaining": "0" })), cfg, GH, 300);
+    const notJson = await readFeedback(answer(new Response(`<html>${GH}</html>`, { status: 200 })), cfg, GH, 300);
+    const threw = await readFeedback(answer(() => { throw new Error(`boom ${GH}`); }), cfg, GH, 300);
+    await ok(() => "unread" in status && status.unread === "GitHub's GraphQL API answered 502" && "unread" in limited && limited.unread.includes("rate limit") && "unread" in notJson && notJson.unread.includes("isn't JSON") && "unread" in threw && threw.unread === "the request failed (Error)" && ![status, limited, notJson, threw].some((r) => JSON.stringify(r).includes(GH)), "a status but 200, a spent rate limit, a body that isn't JSON and a request that throws are unread, each in a few words, never the token");
+
+    // ── The rules ──
+    const rr = reworkRulesOf({ ...cfg, maintainerGithubLogin: "MHarris-SgyMd", limits: { ...cfg.limits, reworkRounds: 5 } }, { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-back" }, "agent-runner");
+    await ok(() => JSON.stringify(rr) === JSON.stringify({ reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-back", maintainerId: MAINTAINER, maintainerLogin: "MHarris-SgyMd", botLogins: ["ob1-agent-runner[bot]"], rounds: 5, runnerHolder: "agent-runner" }) && reworkRulesOf(noUrl, { reworkLabelId: "r", readyLabelId: "a", handedBackLabelId: "b" }, null).botLogins.length === 0, "the rules: the maintainer on both services, the App's login as REST names it (the feedback read gives a Bot's with [bot], review pass 8), the round cap; no App, no logins");
+    const holderClaims = (id: string): ClaimsRead => (id === "SMD-41" ? { unreadable: "x" } : { claims: [claim({ id: "c-other", holder: "codex" }), claim({ id: "c-42", holder: "agent-runner" })], truncated: false });
+    await ok(() => runnerHolderOf([{ ticket: "SMD-41", claimId: "c-41" }, { ticket: "SMD-42", claimId: "c-42" }], holderClaims) === "agent-runner" && runnerHolderOf([{ ticket: "SMD-42", claimId: "c-none" }], holderClaims) === null, "the runner's holder is its published run's own claim's holder; none found is null");
+
+    // ── The whole dry run, with rework: the ticket's Verify item ──
+    const wroot = mkdtempSync(join(tmpdir(), "agent-runner-rework-dry-"));
+    try {
+      const state = join(wroot, "state");
+      const runner = join(wroot, "runner");
+      const H = "c".repeat(40);
+      const pub = (run: string, ticket: string, pr: number): void => {
+        startRecord(state, { run, ticket, base: "b".repeat(40), branch: `agent/${ticket.toLowerCase()}-x` });
+        updateRecord(runDir(state, run), (r) => Object.assign(r, { head: H, claimId: `c-${ticket}`, pr, step: "publish" }));
+        writeToken(claimsDir(runner), { id: `c-${ticket}`, token: "wc_x", ticket, piece: null, lease_seconds: 604800 });
+      };
+      pub("R1", "SMD-31", 300);
+      pub("R2", "SMD-32", 320);
+      const LOGIN = "MHarris-SgyMd";
+      const rcfg: Config = { ...cfg, maintainerGithubLogin: LOGIN };
+      const inProgress = { name: "In Progress", type: "started" };
+      const hist = (adds: [string, string[]][]) => ({ pageInfo: { hasNextPage: false }, nodes: adds.map(([iso, labels]) => ({ createdAt: iso, updatedAt: iso, actorId: MAINTAINER, botActor: null, addedLabelIds: labels, updatedDescription: false, toTitle: null })) });
+      const reworkHist = hist([["2026-12-10T09:00:00Z", ["L-ready"]], ["2026-12-14T12:00:00Z", ["L-rework"]]]);
+      const readyBoard = [issue({ identifier: "SMD-30", priority: 1 })];
+      const reworkBoard = [
+        issue({ identifier: "SMD-31", priority: 4, state: inProgress, labelIds: ["L-ready", "L-rework"], history: reworkHist }),
+        issue({ identifier: "SMD-32", priority: 4, state: inProgress, labelIds: ["L-ready", "L-rework"], history: reworkHist, assignee: { id: "u" } }),
+      ];
+      const queries: string[] = [];
+      /** A board read under the agent-rework label: the rework board (BOARD_QUERY, review pass 5). */
+      const isRework = (query: string, vars?: Record<string, unknown>): boolean => query === BOARD_QUERY && vars?.label === "agent-rework";
+      let reworkReads = 0;
+      const gql: Gql = async <T>(query: string, vars?: Record<string, unknown>) => {
+        queries.push(query);
+        if (isRework(query, vars)) reworkReads++;
+        const data = query.includes("issueLabels") ? { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }, { id: "L-rework", name: "agent-rework", team: { key: "SMD" } }], pageInfo: { hasNextPage: false } } } : query.includes("initiatives(") ? { initiatives: { nodes: [{ id: "i", name: "Initiative" }] } } : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: isRework(query, vars) ? reworkBoard : readyBoard } };
+        return { data: data as T, errors: [] };
+      };
+      const gitCmds: string[][] = [];
+      let reviewTree = false;
+      const gitRun: Runner = async (cmd) => (gitCmds.push(cmd), { code: 0, stderr: "", stdout: cmd.includes("ls-remote") ? `a1a1\trefs/heads/main\n${H}\trefs/heads/agent/smd-31-x\n${H}\trefs/heads/agent/smd-32-x\n` : cmd.includes("worktree") ? `worktree /m\nHEAD a1a1\nbranch refs/heads/main\n\n${reviewTree ? `worktree /w/review\nHEAD ${H}\nbranch refs/heads/agent/smd-31-x\n\n` : ""}worktree /w/review32\nHEAD ${H}\nbranch refs/heads/agent/smd-32-x\n` : "a1a1 main\n" });
+      const sentW: { url: string; init?: RequestInit }[] = [];
+      const REPO = "https://api.github.com/repos/MHarris-SgyMd/OB1";
+      const prRow = (n: number, branch: string) => ({ number: n, html_url: `https://github.com/MHarris-SgyMd/OB1/pull/${n}`, state: "open", merged: false, user: { login: "ob1-agent-runner[bot]" }, head: { ref: branch, sha: H, repo: { full_name: "MHarris-SgyMd/OB1" } }, base: { ref: "main" } });
+      let nearOf: (t: string) => unknown[] = () => [];
+      let pr320 = "open";
+      const fetchW: Fetch = async (u, init) => {
+        sentW.push({ url: u, init });
+        if (u === GRAPHQL_URL) return json({ data: { repository: { pullRequest: { number: 300, state: "OPEN", createdAt: "2026-12-14T10:00:00Z", headRefName: "agent/smd-31-x", headRefOid: H, author: { __typename: "Bot", login: "ob1-agent-runner" }, comments: conn([{ author: { __typename: "User", login: LOGIN }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, isMinimized: false, body: "please rename the flag" }]), reviewThreads: conn([]), reviews: conn([]) } } } });
+        if (u === `${REPO}/pulls/300`) return json(prRow(300, "agent/smd-31-x"));
+        if (u === `${REPO}/pulls/320`) return json({ ...prRow(320, "agent/smd-32-x"), state: pr320 });
+        if (u.startsWith(`${REPO}/pulls?state=open`)) return json([{ number: 300, title: "[agent] t (SMD-31)", body: "Closes SMD-31.", head: { ref: "agent/smd-31-x" }, user: { login: "ob1-agent-runner[bot]" } }, { number: 320, title: "[agent] t (SMD-32)", body: "", head: { ref: "agent/smd-32-x" }, user: { login: "ob1-agent-runner[bot]" } }]);
+        if (u.startsWith(`${REPO}/pulls?state=all`)) return json(u.includes("smd-31") ? [{ state: "open", merged_at: null, head: { sha: H }, base: { ref: "main" } }] : []);
+        if (u === "http://127.0.0.1:8010/api/v1/brain") return json({ tier: "stable", database: { workers: { heartbeats: [{ worker: "board-sync", stale: false, ended: false, outcome: "ok" }] } } });
+        if (u.startsWith("http://127.0.0.1:8010/api/v1/claims/neighbours?ticket=")) return json({ known: true, neighbours: nearOf(decodeURIComponent(u.slice(u.indexOf("=") + 1))) });
+        if (u.startsWith("http://127.0.0.1:8010/api/v1/claims?ticket=SMD-31&")) return json({ claims: [claim({ id: "c-SMD-31", issue: "SMD-31", holder: "agent-runner", label: "agent-runner agent/smd-31-x" })], truncated: false });
+        if (u.startsWith("http://127.0.0.1:8010/api/v1/claims?ticket=")) return json({ claims: [], truncated: false });
+        return json({ message: "the stub doesn't know this URL" }, 404);
+      };
+      const GHT = `ghp_${"w".repeat(36)}`;
+      const SENTINEL_KEY = "sentinel-brain-key";
+      const reworkDeps = { state, runnerDir: runner };
+      const initiativesBefore = queries.filter((q) => q === INITIATIVE_QUERY).length;
+      const withRework = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      await ok(() => queries.filter((q) => q === INITIATIVE_QUERY).length - initiativesBefore === 1 && withRework.board.initiativeId === "i", "the dry run asks for the initiative once: readBoard answers its id, and the rework board reads by it (review pass 1)");
+      await ok(() => !sentW.some((s) => /\/pulls\/\d+$/.test(s.url)), "with no runner's claim next door, no PR is read for whether it is open: only rework.ts runnersOwn reads that (review pass 1)");
+      const w = withRework.rework;
+      const v31 = w?.verdicts.find((v) => v.identifier === "SMD-31");
+      const v32 = w?.verdicts.find((v) => v.identifier === "SMD-32");
+      await ok(() => withRework.taken === "SMD-30" && w?.taken === "SMD-31" && v31?.take === true && v31.pr === 300 && JSON.stringify(v31.feedback) === JSON.stringify({ comments: 1, reviews: 0, lines: 0 }), "Verify: a fixture ticket with the label and the maintainer's feedback is taken by rework, its PR and its one comment counted");
+      const text = render(withRework, rcfg);
+      const at = (s: string) => text.indexOf(s);
+      await ok(() => at("Rework (SMD-5325)") > 0 && at("Rework (SMD-5325)") < at("open ticket(s) labelled agent-ready") && text.includes("Rounds are not built yet (SMD-5327)") && text.includes("A rework round would take SMD-31, ahead of SMD-30, the agent-ready ticket a run would take below.") && text.includes("A run would take SMD-30."), "Verify: the dry run shows it ahead of an agent-ready ticket of higher priority, the rework section first, saying rounds are not built yet");
+      await ok(() => text.includes("  SMD-31     take  t\n      PR 300; the feedback a round would be handed, counted: 1 comment(s), 0 review(s), 0 line comment(s)") && text.includes("  SMD-32     skip  t\n      PR 320") === false && text.includes("  SMD-32     skip  t\n      - assigned to someone"), "each rework ticket is named take or skip with its reasons, its PR and its feedback counted");
+      await ok(() => !text.includes("please rename the flag") && !JSON.stringify(withRework).includes("please rename the flag"), "the feedback is counted, never quoted, in the text or the JSON");
+      const posts = sentW.filter((s) => s.url === GRAPHQL_URL);
+      await ok(() => posts.length === 1 && JSON.parse(String(posts[0].init?.body)).variables.number === 300 && sentW.every((s) => s.url === GRAPHQL_URL ? s.init?.method === "POST" : (s.init?.method ?? "GET") === "GET") && sentW.every((s) => s.init?.redirect === "manual") && queries.every((q) => !/^\s*mutation\b/.test(q)), "GitHub's GraphQL API is asked only for the PR the rule reaches (none for a ticket held before it), every other request is a GET, none follows a redirect: the dry run writes nothing");
+      await ok(() => sentW.filter((s) => s.url.startsWith("https://api.github.com/")).every((s) => (s.init?.headers as Record<string, string>).Authorization === `Bearer ${GHT}`) && sentW.filter((s) => !s.url.startsWith("https://api.github.com/")).every((s) => !JSON.stringify(s.init?.headers ?? {}).includes(GHT)), "the read token goes to GitHub alone");
+      await ok(() => sentW.some((s) => s.url.includes("/v1/claims?ticket=SMD-31&")) && sentW.some((s) => s.url.includes("/v1/claims/neighbours?ticket=SMD-31")) && !sentW.some((s) => s.url.includes("/v1/claims/neighbours?ticket=SMD-32")), "a rework ticket's claims are read, and its neighbours only where the rule reaches them");
+      await ok(() => !sentW.some((s) => s.url.includes("/v1/claims?ticket=SMD-32&") || (s.url.includes("pulls?state=all") && s.url.includes("smd-32"))), "a rework ticket its board state holds (assigned) has no claims or branch PRs read; the one that passes does (review pass 2)");
+      // SMD-31's neighbour SMD-32 holds a live claim of the runner's: its published run's PR is read, and only it.
+      nearOf = (t) => (t === "SMD-31" ? [{ key: "SMD-32", relation: "blocks", via: null, claims: [{ holder: "agent-runner", piece: null, label: "x", state: "live", expiresAt: "2026-12-20T00:00:00.000Z", waiting: null }] }] : []);
+      const nearFrom = sentW.length;
+      const runnerNear = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      await ok(() => runnerNear.rework?.taken === "SMD-31" && sentW.slice(nearFrom).filter((s) => /\/pulls\/\d+$/.test(s.url)).map((s) => s.url).join() === `${REPO}/pulls/320`, "a runner's live claim next door: that neighbour's PR alone is read, found open, and holds nothing (review pass 1)");
+      // Only where rework.ts runnersOwn reads it: a neighbour whose token is gone, or with two published runs, is read for
+      // nothing (review pass 5).
+      rmSync(join(claimsDir(runner), "c-SMD-32.json"));
+      const noToken32From = sentW.length;
+      const noToken32 = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      writeToken(claimsDir(runner), { id: "c-SMD-32", token: "wc_x", ticket: "SMD-32", piece: null, lease_seconds: 604800 });
+      startRecord(state, { run: "R2b", ticket: "SMD-32", base: "b".repeat(40), branch: "agent/smd-32-y" });
+      updateRecord(runDir(state, "R2b"), (r) => Object.assign(r, { head: H, claimId: "c-SMD-32b", pr: 321, step: "publish" }));
+      const twoRunsFrom = sentW.length;
+      const twoRuns32 = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      rmSync(runDir(state, "R2b"), { recursive: true });
+      const prReadsFrom = (n: number) => sentW.slice(n).filter((s) => /\/pulls\/\d+$/.test(s.url));
+      await ok(() => prReadsFrom(noToken32From).length === 0 && prReadsFrom(twoRunsFrom).length === 0 && noToken32.rework?.taken === null && twoRuns32.rework?.taken === null, "a runner's claim next door whose published run lost its token, or whose ticket has two published runs, has no PR state read: the claim holds the ticket (review pass 5)");
+      pr320 = "closed";
+      const closedNear = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      await ok(() => closedNear.rework?.taken === null && closedNear.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.includes("SMD-32")) === true, "the same claim with that PR closed holds the ticket");
+      nearOf = () => [];
+      pr320 = "open";
+      const before = sentW.length;
+      const reworkBoards = reworkReads;
+      const without = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT } });
+      const tickRead = (r: DryRun) => JSON.stringify({ tickets: r.tickets, claimsNote: r.claimsNote, taken: r.taken, verdicts: r.verdicts, board: r.board });
+      await ok(() => without.rework === undefined && tickRead(without) === tickRead(withRework) && !sentW.slice(before).some((s) => s.url === GRAPHQL_URL || s.url.includes("/pulls/300")) && reworkReads === reworkBoards, "a rework take changes nothing the tick reads: with no rework deps (the tick's call) nothing of rework is read, and the selection's answer is the same with or without it");
+      const noToken = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: null }, rework: reworkDeps });
+      await ok(() => noToken.rework?.taken === null && noToken.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.join() === "its PR 300's feedback can't be read: no read token: rework needs github.token", "with no read token, the rework ticket is skipped, saying rework needs github.token");
+      const noLabel = await dryRun(rcfg, { gql: async <T>(q: string) => ({ data: (q.includes("issueLabels") ? { issueLabels: { pageInfo: { hasNextPage: false }, nodes: [{ id: "L-ready", name: "agent-ready", team: { key: "SMD" } }, { id: "L-back", name: "agent-handed-back", team: { key: "SMD" } }] } } : linearData(q, readyBoard)) as T, errors: [] }), run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      await ok(() => noLabel.taken === "SMD-30" && noLabel.rework?.note?.includes("has a label named agent-rework yet") === true && render(noLabel, rcfg).includes("  neither team SMD nor the workspace has a label named agent-rework yet (the maintainer makes it), so no rework ticket is read.\n") && !render(noLabel, rcfg).includes("A rework round would take"), "without the label the dry run says so in one note, reads no rework ticket, and still takes the agent-ready one");
+      const broken = await dryRun(rcfg, { gql: async <T>(q: string, v?: Record<string, unknown>) => { if (isRework(q, v)) throw new Error("Linear answered 503"); return gql<T>(q, v); }, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      await ok(() => broken.taken === "SMD-30" && broken.rework?.note === "the rework reads failed: Linear answered 503" && broken.rework.verdicts.length === 0, "a rework read that fails says so in one note, and the selection's verdicts stand");
+      // The extra claims read failing (the brain's /v1/brain answering 500) is the extra ids' alone: a candidate's claims
+      // are the selection's own read (review pass 4).
+      const unassigned = reworkBoard.map((t) => ({ ...t, assignee: null }));
+      const gqlBoth: Gql = async <T>(q: string, v?: Record<string, unknown>) => (isRework(q, v) ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: unassigned } } as T, errors: [] } : gql<T>(q, v));
+      const brainDown: Fetch = (u, init) => (u === "http://127.0.0.1:8010/api/v1/brain" ? Promise.resolve(json({}, 500)) : fetchW(u, init));
+      const selWork: Facts = { branches: [{ name: "agent/smd-31-x", sha: H }], worktrees: [], openPrs: [], trustedAuthors: [LOGIN], claims: (id) => (id === "SMD-31" ? { claims: [claim({ id: "c-SMD-31", issue: "SMD-31", holder: "agent-runner", label: "agent-runner agent/smd-31-x" })], truncated: false } : { unreadable: "not read" }), prsOfBranch: () => undefined };
+      const split = await readRework(rcfg, { gql: gqlBoth, fetch: brainDown, keys: { brain: SENTINEL_KEY, github: GHT }, state, runnerDir: runner }, { readyLabelId: "L-ready", handedBackLabelId: "L-back", initiativeId: "i", work: selWork, candidates: ["SMD-31"], claimsNote: null });
+      const reasonsOf = (id: string) => split.verdicts.find((v) => v.identifier === id)?.reasons ?? [];
+      await ok(() => !reasonsOf("SMD-31").some((r) => r.startsWith("claims can't be read")) && reasonsOf("SMD-32").some((r) => r.startsWith("claims can't be read") && r.includes("answered 500")), "a failed read of the extra ids' claims holds those alone: a candidate's claims, read fine by the selection, carry no \"claims can't be read\" (review pass 4)");
+      // A labelled ticket in Backlog is read and said with its state's reason; a malformed record of another rework ticket
+      // holds that ticket alone (review pass 5).
+      const wider = [...reworkBoard, issue({ identifier: "SMD-34", priority: 4, labelIds: ["L-ready", "L-rework"], history: reworkHist }), issue({ identifier: "SMD-35", priority: 4, state: inProgress, labelIds: ["L-ready", "L-rework"], history: reworkHist })];
+      const gqlWider: Gql = async <T>(q: string, v?: Record<string, unknown>) => (isRework(q, v) ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: wider } } as T, errors: [] } : gql<T>(q, v));
+      mkdirSync(runDir(state, "R7"), { recursive: true });
+      writeFileSync(recordFile(runDir(state, "R7")), JSON.stringify({ ticket: "SMD-35", owed: [null] }));
+      const widened = await dryRun(rcfg, { gql: gqlWider, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      rmSync(runDir(state, "R7"), { recursive: true });
+      const wv = (id: string) => widened.rework?.verdicts.find((v) => v.identifier === id);
+      await ok(() => wv("SMD-34")?.take === false && wv("SMD-34")?.reasons.includes("in Backlog, not In Progress") === true && render(widened, rcfg).includes("4 ticket(s) labelled agent-rework in an open state."), "a ticket labelled agent-rework in Backlog is read, every open state as the board's query reads them, and skipped for its state (review pass 5)");
+      await ok(() => widened.rework?.taken === "SMD-31" && wv("SMD-35")?.reasons.join() === "the runner's records can't be read: the run record R7 can't be read", "a malformed record of SMD-35 holds SMD-35 alone, and SMD-31 is still taken (review pass 5)");
+      rmSync(join(claimsDir(runner), "c-SMD-31.json"));
+      const lost = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      await ok(() => lost.rework?.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.join() === "its published run (R1) no longer keeps its claim's token", "the token looked for in the runner's claims directory: gone, the ticket is held");
+      writeToken(claimsDir(runner), { id: "c-SMD-31", token: "wc_x", ticket: "SMD-31", piece: null, lease_seconds: 604800 });
+      reviewTree = true;
+      const wip = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      reviewTree = false;
+      await ok(() => wip.rework?.taken === null && wip.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.startsWith("worktree /w/review ")) === true && !gitCmds.some((c) => c.includes("status")), "a worktree on the run's branch at the PR's head holds the ticket, its reason naming it, and no git status is run: no worktree is the run's own (review pass 4, the maintainer's rule)");
+    } finally {
+      rmSync(wroot, { recursive: true, force: true });
+    }
+  });
+
   await section("the whole of main, on a temporary runner directory and stubs", async () => {
     const root = mkdtempSync(join(tmpdir(), "agent-runner-main-"));
     try {
@@ -1307,6 +1652,34 @@ async function selfCheck(): Promise<number> {
           TIME_LIMITS.linear = saved;
         }
       }, "a Linear read that stalls ends at its time limit, and the run exits 1");
+      // main through to a rework verdict (review pass 6): the rework label and board, a published record under the state
+      // DEFAULT_STATE(home) names, its token in the runner's claims directory, its claims and its PR's feedback.
+      {
+        const RH = "d".repeat(40);
+        const reworkState = DEFAULT_STATE(root);
+        startRecord(reworkState, { run: "R1", ticket: "SMD-31", base: "b".repeat(40), branch: "agent/smd-31-x" });
+        updateRecord(runDir(reworkState, "R1"), (r) => Object.assign(r, { head: RH, claimId: "c-SMD-31", pr: 300, step: "publish" }));
+        writeToken(claimsDir(runnerDir), { id: "c-SMD-31", token: "wc_x", ticket: "SMD-31", piece: null, lease_seconds: 604800 });
+        writeFileSync(join(runnerDir, "github.token"), `${ghToken}\n`, { mode: 0o600 });
+        writeFileSync(join(root, "rework.json"), JSON.stringify({ initiative: "Initiative", maintainerLinearId: MAINTAINER, mainCheckout: "/m", restUrl: "http://127.0.0.1:8010/api", maintainerGithubLogin: "MHarris-SgyMd", githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner" }), { mode: 0o600 });
+        const at = (iso: string, labels: string[]) => ({ createdAt: iso, updatedAt: iso, actorId: MAINTAINER, botActor: null, addedLabelIds: labels, updatedDescription: false, toTitle: null });
+        const reworkFetch: Fetch = async (u, init) => {
+          if (u === "https://api.linear.app/graphql") {
+            const body = JSON.parse(String(init?.body)) as { query: string; variables?: { label?: string } };
+            if (body.query === REWORK_LABEL_QUERY) return json({ data: { issueLabels: { pageInfo: { hasNextPage: false }, nodes: [{ id: "L-rework", name: "agent-rework", team: { key: "SMD" } }] } } });
+            if (body.query === BOARD_QUERY && body.variables?.label === "agent-rework") return json({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [issue({ identifier: "SMD-31", title: "rework me", state: { name: "In Progress", type: "started" }, labelIds: ["L-ready", "L-rework"], history: { pageInfo: { hasNextPage: false }, nodes: [at("2026-12-14T12:00:00Z", ["L-rework"]), at("2026-12-10T09:00:00Z", ["L-ready"])] } })] } } });
+          }
+          if (u === GRAPHQL_URL) return json({ data: { repository: { pullRequest: { number: 300, state: "OPEN", createdAt: "2026-12-14T10:00:00Z", headRefName: "agent/smd-31-x", headRefOid: RH, author: { __typename: "Bot", login: "ob1-agent-runner" }, comments: { pageInfo: { hasNextPage: false }, nodes: [{ author: { __typename: "User", login: "MHarris-SgyMd" }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, isMinimized: false, body: "please rename the flag" }] }, reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [] }, reviews: { pageInfo: { hasNextPage: false }, nodes: [] } } } } });
+          if (u === "http://127.0.0.1:8010/api/v1/claims?ticket=SMD-31&include_ended=true&limit=1000") return json({ claims: [claim({ id: "c-SMD-31", issue: "SMD-31", holder: "agent-runner", label: "agent-runner agent/smd-31-x" })], truncated: false });
+          return mainFetch(u, init);
+        };
+        const code = await main(io({ argv: ["--config", "rework.json"], fetch: reworkFetch }));
+        const text = lines.at(-1) ?? "";
+        await ok(() => code === 0 && text.includes("Rework (SMD-5325)") && /^ {2}SMD-31 +take {2}rework me$/m.test(text) && !text.includes("rework reads failed") && text.includes("A rework round would take SMD-31, ahead of SMD-20"), "main runs through to a rework verdict: the rework section names the published ticket taken, from its record under the state directory, its token, its claims and its PR's feedback (review pass 6)");
+        rmSync(join(runnerDir, "github.token"));
+        rmSync(reworkState, { recursive: true, force: true });
+        rmSync(claimsDir(runnerDir), { recursive: true, force: true });
+      }
       rmSync(join(runnerDir, "linear.key"));
       await ok(async () => (await main(io())) === 2 && errs.at(-1)?.includes("no Linear key") === true && readdirSync(tmpRoot).length === 0, "a missing Linear key is refused, before any temporary home is made");
     } finally {
