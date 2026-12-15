@@ -12,7 +12,7 @@
 import { lstatSync } from "node:fs";
 import type { Gql } from "../../db/linear-api.ts";
 import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, readBranchPrs, readClaims, readNeighbours, readOpenPrs, readReworkBoard, type Config, type Fetch } from "./facts.ts";
-import { claimsDir, hasToken } from "./claims.ts";
+import { claimsDir, tokenState } from "./claims.ts";
 import { botLogin, prReads } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { branchLookups } from "./precheck.ts";
@@ -36,7 +36,7 @@ export const isPublished = (r: RunRecord): boolean => r.pr !== null && r.outcome
  * the file; CI failed when step 0 recorded runs that didn't pass on that very head (`ci.failed`, a list of their names); a
  * relabel for a person is owed while the record owes a `label` step. `prOpen` is GitHub's answer, or null.
  */
-export function publishedRun(r: RunRecord, tokenKept: boolean, prOpen: boolean | null): PublishedRun {
+export function publishedRun(r: RunRecord, token: "file" | "none" | "odd", prOpen: boolean | null): PublishedRun {
   return {
     run: r.run,
     pr: r.pr as number,
@@ -44,7 +44,8 @@ export function publishedRun(r: RunRecord, tokenKept: boolean, prOpen: boolean |
     // A published record always has its head; one without can match no PR's head, so the rule holds its ticket.
     pushedHead: typeof r.head === "string" ? r.head : "",
     claimId: r.claimId ?? "",
-    tokenKept,
+    tokenKept: token === "file",
+    ...(token === "odd" ? { tokenOdd: true as const } : {}),
     // No record field holds a round's count, or when a round last read its feedback, until SMD-5327 builds the round:
     // none has run, so none and never (the PR's opening stands in for the latter, rework.ts).
     rounds: 0,
@@ -60,7 +61,7 @@ export function publishedRun(r: RunRecord, tokenKept: boolean, prOpen: boolean |
  * The runner's published records, each with whether its claim's token is kept, and the tickets a record that can't be
  * read holds (`held`, ticket → why); `unreadable` when a record's ticket itself can't be read, so it holds every ticket.
  */
-export type PublishedRecords = { runs: { record: RunRecord; tokenKept: boolean }[]; held: Map<string, string> } | { unreadable: string };
+export type PublishedRecords = { runs: { record: RunRecord; token: "file" | "none" | "odd" }[]; held: Map<string, string> } | { unreadable: string };
 
 /**
  * Every published run in the runner's records (`<state>/runs/`), its token looked for in the runner's claims directory.
@@ -97,7 +98,7 @@ export function readPublished(state: string, runnerDir: string): PublishedRecord
     if (all) return all;
   }
   const dir = claimsDir(runnerDir);
-  const runs: { record: RunRecord; tokenKept: boolean }[] = [];
+  const runs: { record: RunRecord; token: "file" | "none" | "odd" }[] = [];
   for (const name of listed.runs) {
     let r: RunRecord;
     try {
@@ -120,7 +121,8 @@ export function readPublished(state: string, runnerDir: string): PublishedRecord
       continue;
     }
     if (!isPublished(r)) continue;
-    runs.push({ record: r, tokenKept: r.claimId !== null && hasToken(dir, r.claimId) });
+    // The token's path as claims.ts reads it: a file, nothing, or something else there (review pass 8).
+    runs.push({ record: r, token: r.claimId === null ? "none" : tokenState(dir, r.claimId) });
   }
   return { runs, held };
 }
@@ -141,14 +143,14 @@ export const FEEDBACK_QUERY = `query($owner: String!, $name: String!, $number: I
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number state createdAt headRefName headRefOid
-      author { login }
-      comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { author { login } createdAt lastEditedAt isMinimized body } }
+      author { __typename login }
+      comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { author { __typename login } createdAt lastEditedAt isMinimized body } }
       reviewThreads(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { isResolved comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { id } } } }
       reviews(first: ${FEEDBACK_PAGE}) {
         pageInfo { hasNextPage }
         nodes {
-          author { login } state submittedAt lastEditedAt isMinimized body
-          comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { id author { login } lastEditedAt isMinimized body path line } }
+          author { __typename login } state submittedAt lastEditedAt isMinimized body
+          comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { id author { __typename login } lastEditedAt isMinimized body path line } }
         }
       }
     }
@@ -159,8 +161,15 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
 const strOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
-/** An author's login: a deleted account (GitHub's ghost) answers null, which matches no login. */
-const loginOf = (v: unknown): string | null => (v === null ? "" : isObj(v) && str(v.login) ? v.login : null);
+/**
+ * An author's login as REST names it: a Bot's with `[bot]` (GraphQL drops it), so a user whose login is the App's slug
+ * is never taken for the App (review pass 8); a deleted account (GitHub's ghost) answers null, which matches no login.
+ */
+const loginOf = (v: unknown): string | null => {
+  if (v === null) return "";
+  if (!isObj(v) || !str(v.login) || !str(v.__typename)) return null;
+  return v.__typename === "Bot" ? `${v.login}[bot]` : v.login;
+};
 /** A connection's nodes, and whether GitHub has more than it gave; null when it isn't one. */
 const connection = (v: unknown): { nodes: unknown[]; more: boolean } | null => {
   if (!isObj(v) || !isObj(v.pageInfo) || typeof v.pageInfo.hasNextPage !== "boolean" || !Array.isArray(v.nodes)) return null;
@@ -218,7 +227,9 @@ export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
     // `hidden`, for rework.ts feedbackFor's latest-verdict check alone (review pass 4).
     const hidden = r.isMinimized;
     items.push({ kind: "review", author: who, at: r.submittedAt, editedAt: r.lastEditedAt, body: r.body, reviewState: r.state, ...(hidden ? { hidden: true } : {}) });
-    more ||= lines.more;
+    // A hidden review's line comments are none of the feedback, so more of them than the read takes holds nothing (review
+    // pass 8).
+    if (!hidden) more ||= lines.more;
     for (const l of lines.nodes) {
       const by = isObj(l) ? loginOf(l.author) : null;
       if (!isObj(l) || by === null || !str(l.id) || !strOrNull(l.lastEditedAt) || typeof l.isMinimized !== "boolean" || !str(l.body) || !str(l.path) || !(l.line === null || typeof l.line === "number")) return odd;
@@ -268,13 +279,13 @@ export async function readFeedback(fetchImpl: Fetch, cfg: Config, token: string 
 
 // ── The rules, and the whole read ──────────────────────────────────────────────────────────────────────────────
 
-/** The rework rule's rules from the config and the labels: the App's logins are its `<slug>[bot]` and the `<slug>` GraphQL names it by. */
+/** The rework rule's rules from the config and the labels: the App's login is its `<slug>[bot]`, as REST and the feedback read name it. */
 export function reworkRulesOf(cfg: Config, labels: { reworkLabelId: string; readyLabelId: string; handedBackLabelId: string }, runnerHolder: string | null): ReworkRules {
   return {
     ...labels,
     maintainerId: cfg.maintainerLinearId,
     maintainerLogin: cfg.maintainerGithubLogin,
-    botLogins: cfg.githubAppSlug ? [botLogin(cfg.githubAppSlug), cfg.githubAppSlug] : [],
+    botLogins: cfg.githubAppSlug ? [botLogin(cfg.githubAppSlug)] : [],
     rounds: cfg.limits.reworkRounds,
     runnerHolder,
   };
@@ -318,7 +329,7 @@ export async function readRework(cfg: Config, deps: ReworkDeps, sel: SelectionRe
   const records = readPublished(deps.state, deps.runnerDir);
   const byTicket = new Map<string, PublishedRun[]>();
   if (!("unreadable" in records)) {
-    for (const { record, tokenKept } of records.runs) byTicket.set(record.ticket, [...(byTicket.get(record.ticket) ?? []), publishedRun(record, tokenKept, null)]);
+    for (const { record, token } of records.runs) byTicket.set(record.ticket, [...(byTicket.get(record.ticket) ?? []), publishedRun(record, token, null)]);
   }
   const published = (id: string): PublishedRun[] | { unreadable: string } => {
     if ("unreadable" in records) return { unreadable: records.unreadable };
