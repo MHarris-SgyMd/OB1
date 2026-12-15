@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- `ob1_review_memory`'s description says only a person's key, one the brain classifies `operator`, confirms a memory: the plugin refuses any other key's `confirm` with `403 REFUSED_NOT_OPERATOR` (SMD-3982). The provider's write-backs already said `generated`, so they are unchanged.
+
 ## 0.2.0 — 2026-11-08
 
 The provider calls the brain's agent-memory plugin (`plugins/agent-memory`), which replaces the standalone Agent Memory API server after the brain's 2.0.0 (SMD-2690). On a brain still running that server, keep 0.1.0.

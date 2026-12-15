@@ -37,6 +37,7 @@ import * as SI from "../plugins/smart-ingest/index.ts";
 import * as PC from "../plugins/professional-crm/index.ts";
 import * as AC from "../plugins/adaptive-capture/index.ts";
 import { MODEL_LIMITS } from "./core/model.ts";
+import { SqlStore } from "./store-sql.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -3251,7 +3252,8 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   };
 
   // Only an approver, a write key of kind operator, makes a memory instruction-grade (SMD-3982): writer is this section's
-  // approver; second-writer is a runtime's write key, unclassified, then kind agent. The section's end unclassifies both.
+  // approver; second-writer is a runtime's write key, unclassified, then kind agent. The section's end unclassifies
+  // both, and capturer, which a row below classifies for a moment.
   await sql`SELECT set_agent_kind('writer', 'operator')`;
 
   // ── The write-back ──
@@ -3323,16 +3325,37 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
         `${kind ? "a runtime's (kind agent)" : "an unclassified"} write key's ${status} without review: stored generated, waiting, evidence alone, by an agent; its claim kept on the memory and its audit row, the key's kind beside it (${JSON.stringify([m?.review_status, m?.provenance, kept])})`);
     }
   }
-  // The approver is judged by the agent id, as the core's operator-only writes are: a caller the registry gave no id
-  // (a hook's principal, a registry that did not answer) is no approver, whatever kind its name would lend.
+  // The approver is judged by the kind the registry gives the agent id alone (ctx.caller.kind), as the core's
+  // operator-only writes are, never by the kind a name lends (ctx.caller.trust's fallback, SMD-2608): each fake caller's
+  // trust() says operator, as a name could, and only its kind() counts. A capture key is no approver whatever its kind.
   const fakeCaller = (scope: "read" | "capture" | "write", agentId: string | undefined, kind: "operator" | "agent" | null) =>
-    ({ name: "fake", scope, ...(agentId ? { agentId } : {}), trust: async () => kind });
+    ({ name: "fake", scope, ...(agentId ? { agentId } : {}), trust: async () => "operator" as const, kind: async () => kind });
   const judged = await Promise.all([
-    amActorOf(fakeCaller("write", NO_ROW, "operator")), amActorOf(fakeCaller("write", undefined, "operator")),
+    amActorOf(fakeCaller("write", NO_ROW, "operator")), amActorOf(fakeCaller("write", undefined, null)),
     amActorOf(fakeCaller("capture", NO_ROW, "operator")), amActorOf(fakeCaller("write", NO_ROW, "agent")), amActorOf(fakeCaller("write", NO_ROW, null)),
   ]);
-  assert(JSON.stringify(judged.map((a) => a.approver)) === JSON.stringify([true, false, false, false, false]) && judged[1]?.agentId === null && judged[0]?.kind === "operator",
-    `an approver is a write key with an agent id the registry classifies operator: none without the id, a capture key's or an agent's or an unclassified one's (${JSON.stringify(judged)})`);
+  assert(JSON.stringify(judged.map((a) => a.approver)) === JSON.stringify([true, false, false, false, false]) && judged[1]?.agentId === null
+    && JSON.stringify(judged.map((a) => a.kind)) === JSON.stringify(["operator", null, "operator", "agent", null]),
+    `an approver is a write key whose agent id the registry classifies operator: none whose name alone would lend it, nor a capture key's, an agent's or an unclassified one's (${JSON.stringify(judged)})`);
+  // …and the store reads that kind by the id alone: an id whose own row is unclassified has none, though a row of its
+  // key's name is an operator's, which trustCeiling (a capture's trust, the audit trigger's rule) does lend it.
+  {
+    const kindStore = new SqlStore(URL_, { max: 1 });
+    try {
+      await sql`SELECT set_agent_kind('smd3982-id-row', 'agent')`;
+      await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'smd3982-id-row'`;
+      await sql`SELECT set_agent_kind('smd3982-name-row', 'operator')`;
+      const idRow = (await one<{ id: string }>(sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'smd3982-id-row'`)).id;
+      const opRow = (await one<{ id: string }>(sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'smd3982-name-row'`)).id;
+      const [byId, byName, operatorById, notAnId] = [await kindStore.registryKind(idRow), await kindStore.trustCeiling(idRow, "smd3982-name-row", null),
+        await kindStore.registryKind(opRow), await kindStore.registryKind("not an id")];
+      assert(byId === null && byName === "operator" && operatorById === "operator" && notAnId === null,
+        `registryKind: by the agent id alone (an unclassified id none, though its name's row would lend operator; an operator's id operator; no id none) (${JSON.stringify([byId, byName, operatorById, notAnId])})`);
+    } finally {
+      await sql`DELETE FROM ob1_agents WHERE label IN ('smd3982-id-row', 'smd3982-name-row')`;
+      await kindStore.close();
+    }
+  }
 
   // A key that can only capture is no approver, whatever its kind: an operator's capture key's word is a claim too.
   await sql`SELECT set_agent_kind('capturer', 'operator')`;
@@ -3343,6 +3366,14 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   assert(opCapture.status === 200 && claimRow(opStored) && opCaptured?.status === "generated" && JSON.stringify(opCaptured.claimed) === JSON.stringify({ status: "user_confirmed", requires_review: false })
     && opCaptured.kind === "user" && opCaptured.key_kind === "operator",
     `an operator's capture key's user_confirmed: generated, waiting, its claim kept; the audit row's actor an operator's (${JSON.stringify([opStored?.review_status, opCaptured])})`);
+  // An importer's key (kind ingested) is recorded as an import's on the audit row, its claim a claim all the same.
+  await sql`SELECT set_agent_kind('capturer', 'ingested')`;
+  const inCapture = await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "imported", requires_review: false },
+    memory_payload: { decisions: ["am_claim by an importer's capture key."] } }, { as: KEYS.capture });
+  const inCaptured = await claimOf(ids(inCapture)[0]);
+  assert(inCapture.status === 200 && inCaptured?.kind === "import" && inCaptured.key_kind === "ingested" && inCaptured.status === "generated"
+    && JSON.stringify(inCaptured.claimed) === JSON.stringify({ status: "imported", requires_review: false }),
+    `an importer's key's imported: generated, its claim kept, its audit row's actor an import's (${JSON.stringify(inCaptured)})`);
   await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'capturer'`;
   // A capture key writes back too, but never confirms: its user_confirmed is generated, waiting for review, and it is answered ids alone.
   const capWrite = await am("writeback", {
@@ -3500,7 +3531,7 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   const agentTarget = claimedIds[0] ?? NO_ROW;
   const untouched = JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${agentTarget}::uuid`));
   const agentConfirm = await am("review_memory", { memory_id: agentTarget, action: "confirm", actor_label: "Jane (human reviewer)" }, { as: KEYS.writer2 });
-  const agentConfirmMcp = await am("review_memory", { memory_id: agentTarget, action: "confirm" }, { as: KEYS.writer2, door: "mcp" });
+  const agentConfirmMcp = await am("review_memory", { memory_id: agentTarget, action: "confirm", actor_label: "Jane (human reviewer)" }, { as: KEYS.writer2, door: "mcp" });
   assert(agentConfirm.status === 403 && agentConfirm.body.code === "REFUSED_NOT_OPERATOR" && agentConfirm.body.key === "second-writer" && agentConfirm.body.kind === "agent"
     && agentConfirm.body.unidentified === undefined && agentConfirmMcp.viaMcp.result?.isError === true && JSON.stringify(agentConfirmMcp.viaMcp).includes("REFUSED_NOT_OPERATOR")
     && JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${agentTarget}::uuid`)) === untouched
@@ -3640,7 +3671,7 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
       && generated.freshness.last_confirmed_at === null && generated.freshness.stale_after === null,
       `a write-back's columns: the first model, the confidence, the summary's 140 characters, confirmed now when confirmed, stale after its days (${JSON.stringify([col.provenance, col.summary.length, col.freshness])})`);
 
-    // The trust a runtime declares reaches its thought, lowering the key's (the writer classified operator for this).
+    // The trust a runtime declares reaches its thought, lowering the key's (writer is classified operator for this section).
     const kindBefore = await one<{ kind: string | null } | undefined>(sql`SELECT kind FROM ob1_agents WHERE label = 'writer'`);
     await sql`SELECT set_agent_kind('writer', 'operator')`;
     try {
@@ -4034,6 +4065,15 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   {
     const ENDPOINT = `${API}/v1/plugins/agent-memory`;
     const { AgentMemoryClient, AgentMemoryError, FIELDS, corpusDocument, corpusHits } = await import("../integrations/openclaw-agent-memory/plugin/src/client.ts");
+    // OpenClaw's write-back tool offers the model no person's word (SMD-3982): its schema, in the source and in the
+    // bundle OpenClaw loads, holds observed, inferred and generated, and neither user_confirmed nor imported.
+    const OC = join(import.meta.dir, "../integrations/openclaw-agent-memory/plugin");
+    for (const file of ["src/tool-schemas.js", "dist/index.js"]) {
+      const said = readFileSync(join(OC, file), "utf8");
+      const offered = [...said.matchAll(/Type\.Literal\("(observed|inferred|user_confirmed|imported|generated)"\)/g)].map((m) => m[1]);
+      assert(JSON.stringify(offered) === JSON.stringify(["observed", "inferred", "generated"]),
+        `OpenClaw's ${file}: the write-back's default_status offers observed, inferred and generated alone (${JSON.stringify(offered)})`);
+    }
     // The fields the OpenClaw client passes on are each operation's own: the REST input is strict, so the client drops the rest.
     for (const [op, fields] of Object.entries(FIELDS)) {
       const own = Object.keys(opOf("agent-memory", op).input).filter((f) => f !== "memory_id" && f !== "request_id").sort();
@@ -4255,6 +4295,16 @@ print(json.dumps(out))
   // Last, so its 50 thoughts (all one vector under the stub) crowd no recall above.
   const fifty = await am("writeback", { ...base, workspace_id: "ws-fifty", memory_payload: { decisions: Array.from({ length: 30 }, (_, i) => `fifty plain decision ${i}.`), lessons: Array.from({ length: 20 }, (_, i) => `fifty plain lesson ${i}.`) } });
   assert(fifty.status === 200 && mems(fifty).length === 50, `a write-back of exactly 50 memories is taken (${fifty.status}, ${mems(fifty).length})`);
+  // Every audit row the approver's key left in this section, of every kind (a recall's, a usage's, an unsafe write-back's
+  // rejection, a write-back's, a review's), names that key as a person's, with its kind and agent id in the payload.
+  const writerEvents = (await sql`
+    SELECT event_type, actor_kind, payload->>'key' AS key, payload->>'key_kind' AS key_kind, payload->>'agent_id' AS agent, count(*)::int AS n
+      FROM plugin_agent_memory.audit_events WHERE actor_label = 'writer' GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2`) as Body[];
+  const writerAgent = await registryId("writer");
+  const writerTypes = [...new Set(writerEvents.map((e) => e.event_type))].sort();
+  assert(writerEvents.length > 0 && writerEvents.every((e) => e.actor_kind === "user" && e.key === "writer" && e.key_kind === "operator" && e.agent === writerAgent && writerAgent !== null)
+    && ["memory_confirmed", "memory_ignored", "memory_rejected", "memory_used", "memory_written", "recall_requested"].every((t) => writerTypes.includes(t)),
+    `every audit row of the approver's key, of each event, names it a person's, its kind and agent id in the payload (${JSON.stringify(writerEvents)})`);
   await sql`UPDATE ob1_agents SET kind = NULL WHERE label IN ('writer', 'second-writer', 'capturer')`;
 }
 

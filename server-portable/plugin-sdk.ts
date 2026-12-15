@@ -55,9 +55,13 @@ export type Trust = "ingested" | "agent" | "operator";
  * captures, declaring `declared`, is stamped with (SMD-2690 PR 4) — the
  * database's own rule, the declaration capped at the key's kind, the kind
  * when none is declared, null for an unclassified key that declares none.
- * What to weigh before writing over another's thought.
+ * What to weigh before writing over another's thought. And `kind()`, the
+ * kind the registry gives the caller by its agent id alone, as the core's
+ * operator-only writes read it: null with no agent id (a name lends no kind,
+ * SMD-2608) or none classified. What to ask before an act only an operator
+ * may take (SMD-3982: agent-memory's confirm).
  */
-export type Caller = { readonly name: string; readonly scope: PluginScope; readonly agentId?: string; trust(declared?: Trust | null): Promise<Trust | null> };
+export type Caller = { readonly name: string; readonly scope: PluginScope; readonly agentId?: string; trust(declared?: Trust | null): Promise<Trust | null>; kind(): Promise<Trust | null> };
 
 /** A core call's refusal from the gate, before the core: the caller's key may not call that operation. */
 export type CallForbidden = { ok: false; refusal: { code: "FORBIDDEN"; retryable: false; needs: string } };

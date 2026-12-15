@@ -139,6 +139,17 @@ export function createCore(deps: CoreDeps) {
       return store.trustCeiling(who.agentId ?? null, who.name, declared);
     },
     /**
+     * The kind the registry gives this caller by its agent id alone, as the
+     * operator-only writes read it (SMD-3982): null with no agent id (a name
+     * lends no kind, SMD-2608), or none classified. ctx.caller.kind is this.
+     */
+    kindOf: async (who: { agentId?: string }): Promise<string | null> => {
+      if (!who.agentId) return null;
+      const store = await ctx.store();
+      if (!store.registryKind) throw new Error(`a key's kind needs the SQL store; this brain runs the ${store.kind} store`);
+      return store.registryKind(who.agentId);
+    },
+    /**
      * The latest order an operator made to end each of these names' listen streams, for the names that have one
      * (SMD-4493 PR 3a): the store's latestListenOrders, for the route that answers whether callers stand. No
      * operation: no caller's key reaches it, and the route is the forwarder's alone. A throw is orders that could

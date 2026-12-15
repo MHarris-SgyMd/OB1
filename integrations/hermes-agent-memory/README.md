@@ -12,7 +12,7 @@ Plugs Hermes Agent into the brain's [agent-memory plugin](../../plugins/agent-me
 
 1. **Recall** — Before the LLM call, recent and relevant memories are pulled from OB1 (filtered by `use_policy` — `[instruction]` items are treated as binding rules, `[evidence]` as supporting context only).
 2. **Writeback** — After the turn, a structured summary lands in the plugin's memories, its text captured as a thought, tagged with `runtime=hermes`, the actual model + provider that ran the turn, and the `task_id` linkage.
-3. **Govern** — Memories default to review status `pending` with `requires_user_confirmation=true` so nothing is promoted to instruction-grade until a human confirms it. A confirm takes a person's key, one the brain classifies `operator`: under a runtime's key (kind `agent`), the `ob1_review_memory` tool's `confirm` is refused `REFUSED_NOT_OPERATOR` (SMD-3982).
+3. **Govern** — Memories default to review status `pending` with `requires_user_confirmation=true` so nothing is promoted to instruction-grade until a human confirms it. A confirm takes a person's key, one the brain classifies `operator`: under any other key, a runtime's (kind `agent`) or one no one classified, the `ob1_review_memory` tool's `confirm` is refused `REFUSED_NOT_OPERATOR` (SMD-3982).
 
 The same backend serves both runtimes — OpenClaw agents and Hermes agents share **one** governed memory.
 

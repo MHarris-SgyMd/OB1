@@ -178,15 +178,15 @@ const PERSONS_WORD = ["user_confirmed", "imported"];
  * Who called, as the brain knows the key, never as a request body names it (SMD-3982): its name, its
  * registry kind (046's, set with set_agent_kind; null for a key no one classified), its agent id, and
  * whether it is an approver — a write key the registry classifies operator, the one caller that makes
- * a memory instruction-grade. Judged by the agent id, as the core's operator-only writes are: a name
- * lends no kind (SMD-2608), so a caller the registry gave no id is no approver. A runtime handed an
- * operator key is an approver all the same: a runtime's key is given kind agent (README).
+ * a memory instruction-grade. The kind is read by the agent id alone (ctx.caller.kind), as the core's
+ * operator-only writes read it: a name lends no kind (SMD-2608), so a caller the registry gave no id
+ * has none and is no approver. A runtime handed an operator key is an approver all the same: a
+ * runtime's key is given kind agent (README).
  */
 type Actor = { name: string; kind: Trust | null; agentId: string | null; approver: boolean };
 export async function actorOf(caller: Caller): Promise<Actor> {
-  const kind = await caller.trust();
-  const agentId = caller.agentId ?? null;
-  return { name: caller.name, kind, agentId, approver: caller.scope === "write" && agentId !== null && kind === "operator" };
+  const kind = await caller.kind();
+  return { name: caller.name, kind, agentId: caller.agentId ?? null, approver: caller.scope === "write" && kind === "operator" };
 }
 /** The core's refusal of an operator-only act, as its operatorGate answers it: the key, and the kind the registry gives it. */
 const notOperator = (a: Actor) => refuse(403, "REFUSED_NOT_OPERATOR", {
