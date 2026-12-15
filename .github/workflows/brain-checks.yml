@@ -285,8 +285,10 @@ jobs:
       # the runner's three flags the import fails naming the package and the
       # registry is asked nothing. Not by the child's exit and words, which
       # are the same both times. Needs a loopback socket, so it is a check of
-      # its own. No key, and nothing reaches the real registry.
-      - name: The agent runner's Bun fetches no package at run time
+      # its own. No key, and nothing reaches the real registry. It measures an
+      # import Bun can't resolve, not what the runner fetches by asking (the
+      # gate's commitlint through bunx, the suites' bun install).
+      - name: The agent runner's start flags keep Bun from fetching a package it can't find
         run: bun scripts/agent-runner/start-flags-check.ts --self-check
       # SMD-4088 (SMD-4087 cut 2a): the runner sessions' profile on fixtures —
       # the guard's decisions, the settings, environment and command line, the

@@ -1259,6 +1259,7 @@ async function selfCheck(): Promise<number> {
       const nothingSent = () => mainSent.length === 0;
       await ok(async () => (await main(io({ execArgv: ["--no-env-file"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("bun --no-env-file --config=/dev/null --no-install") === true, "a start with --no-env-file alone is refused before anything is read");
       await ok(async () => (await main(io({ execArgv: ["--no-env-file", "--config=/dev/null"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("--no-install") === true && errs.at(-1)?.includes("fetches from the registry a package it can't find") === true, "a start with the two older flags and no --no-install is refused too, and the refusal says what Bun does without it (SMD-5376)");
+      for (const flag of START_FLAGS) await ok(async () => (await main(io({ execArgv: START_FLAGS.filter((f) => f !== flag) }))) === 2 && nothingSent(), `a start with every flag but ${flag} is refused before anything is sent: no one flag stands for the three`);
       await ok(async () => (await main(io({ argv: ["--bogus"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("unknown option") === true, "an unknown option is refused before anything is read");
       await ok(async () => (await main(io({ argv: ["--help"] }))) === 0 && lines.at(-1)?.startsWith("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/dry-run.ts") === true && nothingSent(), "--help prints how to start it, and sends nothing");
       writeFileSync(join(runnerDir, "brain.key"), "not-a-brain-key\n", { mode: 0o600 });
