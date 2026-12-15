@@ -12271,7 +12271,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "db/ingest-records.ts": reads("join(REPO_ROOT, \"changes\") under --source fork or all, the default, so every gated job running it is charged, its --self-check too"),
     "releases.json": names("a release's \"changes\" key, the change numbers it carries"),
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names a change record; it opens no file"),
-    "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does"),
+    "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does; repo-consistency runs only its --self-check, on fixtures, which opens no file (SMD-5296)"),
     "scripts/changes-index.ts": reads("readChanges and readChangeEntries, which release-artifacts and assemble-release call"),
     "scripts/check-landing.ts": names("record names in its own cases and messages; it reads git's list of changed paths, not the records"),
     "scripts/fragments.ts": names("a record's path pattern and a message; it parses the text its callers read and opens no file"),
