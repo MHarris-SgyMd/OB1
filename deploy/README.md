@@ -2562,15 +2562,18 @@ count of the streams that such an answer could end:
 up-down counter with no label, and a part of the count of all the streams
 (below). Two streams of one grant are two. A key caller's stream, and one
 under a token that names no grant, are none. It reads 0 from the end of
-the stop's drain too. So the gauge above 0 says that the authorization
-server is not answering this server, and the count above 0 beside it says
+the stop's drain too. So this gauge, when it is above 0, says that the
+authorization server is not answering this server, and the count above 0
+beside it says
 that streams are kept meanwhile that an answer might end. By the rule the
 other series follow, the two are
 `ob1_mcp_listen_pass_grants_unanswered_seconds` and
 `ob1_mcp_listen_streams_granted` in the profile's Prometheus, and neither
 name is yet read on a stack. A server that ends without a last export
 leaves its last readings for Prometheus's lookback. A pass that throws is
-said by its line and its record, and not by the gauge. A server that
+said by its line and its record, and not by the gauge. With the machine's
+clock set back past the outage's start, this gauge reads 0 until the clock
+passes that start again, as the gauge above does of its own. A server that
 trades no OAuth token has no such question, and sends neither series.
 `listen`'s `pass` on keyed `/health` says since when, under `grants`
 (below). No panel shows either series and no alert rule reads them yet:
@@ -3297,8 +3300,8 @@ What it holds, from the servers (the workers send nothing, SMD-2910):
   `ob1_mcp_listen_pass_grants_unanswered_seconds` and
   `ob1_mcp_listen_streams_granted`, which such a server sends where it
   trades OAuth tokens (SMD-5037), their names by the rule the others
-  follow and not yet read on a stack. Such a
-  server also sends one more histogram (`ob1.mcp.listen_stream.duration`,
+  follow and not yet read on a stack. A
+  server that holds listen streams also sends one more histogram (`ob1.mcp.listen_stream.duration`,
   SMD-4459), the seconds each stream was held, by how it ended. Neither its
   name here nor its label's was measured: by the rule the six above follow,
   and as check 37 reads the name, `ob1_mcp_listen_stream_duration_seconds`

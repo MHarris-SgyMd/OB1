@@ -5,7 +5,8 @@
 // listen-streams.ts says `HOLD_LISTEN_STREAMS = false`, and nothing an operator sets turns it on. test-mcp.ts needs
 // the real entry, in a process of its own with its signals and its stop, holding a stream; so it loads that one
 // module with the one word changed. If the line is not there to change, this throws and the entry does not start:
-// a suite that ran with the streams off would hold nothing.
+// a suite that ran with the streams off would hold nothing. Where the suite names them it changes five lines more,
+// each said below, and throws the same way for one that is not there.
 import { plugin } from "bun";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -18,19 +19,19 @@ const passMs = process.env.OB1_TEST_LISTEN_PASS_MS;
 // …and its deadline, ten seconds as it comes, so that a row can leave the entry's own request unanswered past it.
 const TEN_SECONDS = "export const LISTEN_PASS_DEADLINE_MS = 10_000;";
 const deadlineMs = process.env.OB1_TEST_LISTEN_PASS_DEADLINE_MS;
-// …and the metric reader's shortest interval (otel-setup.ts), a second as it comes, so that a row waiting on the
-// exports waits a few of the suite's intervals and not a few seconds (SMD-4715). The entry's
-// OTEL_METRIC_EXPORT_INTERVAL still names the interval, held to this floor.
 // …and what the pass's second question reads as unanswered (listen-pass.ts, SMD-5037): the seconds a row gives, at
 // every reading, where a key caller's stream would have it read 0. So a row can see the entry's own guard, which
-// has that reading sent as 0 from the end of the stop's drain: seen above 0 only with a stream that names a grant
-// held at a stop, for which the suite has no authorization server to stand in.
+// has that reading sent as 0 from the end of the stop's drain: seen above 0 only once a stream that names a grant
+// has been held, for which the suite has no authorization server to stand in.
 const GRANTS_READ = "    grantsUnansweredS: () => (grantsUnansweredSince === null ? 0 : Math.max(0, (now() - grantsUnansweredSince) / 1000)),";
 const grantsS = process.env.OB1_TEST_GRANTS_UNANSWERED_S;
 // …and how many held streams name a grant (listen-streams.ts, SMD-5037), for the same reason and the same row: the
 // count a row gives, where a key caller's stream would have it 0.
 const GRANTED_READ = "    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,";
 const grantedN = process.env.OB1_TEST_GRANTED_STREAMS;
+// …and the metric reader's shortest interval (otel-setup.ts), a second as it comes, so that a row waiting on the
+// exports waits a few of the suite's intervals and not a few seconds (SMD-4715). The entry's
+// OTEL_METRIC_EXPORT_INTERVAL still names the interval, held to this floor.
 const FLOOR = "export const MIN_METRIC_EXPORT_INTERVAL_MS = 1_000;";
 const floorMs = process.env.OB1_TEST_METRIC_FLOOR_MS;
 /** A suite's time in whole milliseconds that a timer takes, or a throw that names the variable. */

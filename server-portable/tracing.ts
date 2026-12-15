@@ -102,8 +102,8 @@ export function observeListenGrants(read: () => number, provider: otel.MeterProv
 }
 
 /**
- * How many of the listen streams the MCP server holds name a grant (SMD-5037), read at each export from the count
- * the server keeps: the streams that a grant's end can reach, and so the ones kept while the question above has no
+ * How many of the listen streams the MCP server holds name a grant (SMD-5037), read at each export from the streams
+ * the server holds: the streams that a grant's end can reach, and so the ones kept while the question above has no
  * answer. Beside that gauge so that a rule can ask for both, a time with no answer and a stream it keeps. An up-down
  * counter with no label, as the count of all the streams is, of which it is a part. Made only by a server whose
  * pass has the second question. By the rule that count's name follows, its series in the profile's Prometheus is
