@@ -101,9 +101,9 @@ export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>"
  * What may stand before the user name or a host name: no letter or digit, or a backslash escape's letter (`\n`, `\t`),
  * as JSON writes a line end or a tab inside a string, so a prompt at a line's start in a JSON-encoded transcript is
  * found (SMD-5270 review pass 2); or any JSON `\uXXXX` escape, as an encoder writes a curly quote or a dash before a
- * name (review pass 5); or a terminal escape ending in a letter, so a coloured prompt in a report or a recorded session
+ * name (review pass 5); or a terminal escape ending in a letter or digit, so a coloured prompt in a report or a recorded session
  * is found (review passes 3 to 5):
- *   - its ESC raw, as JSON escapes it, or as text writes it (`\033`, `\e`, `\x1b`); or the 8-bit CSI byte;
+ *   - its ESC raw, as JSON escapes it, or as text writes it (`\033`, `\e`, `\x1b`); or the 8-bit CSI, raw only;
  *   - a CSI sequence as ECMA-48 shapes it: parameter bytes (`0`-`?`: a colour's `;` and `:`, bash's bracketed paste
  *     `?2004`, `>4;2`), intermediate bytes (` `-`/`: zsh's cursor shape `ESC[2 q`), a final letter (`ESC[01;32m`,
  *     `grep --color`'s `ESC[K`); each run bounded, as every repeat here is (the regex engine's backtracking limit reads
