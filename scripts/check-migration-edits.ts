@@ -2,24 +2,29 @@
 /**
  * check-migration-edits.ts — a migration main has is never edited (SMD-5347).
  *
- * migrate.ts refuses a recorded migration whose file changed since it was applied ("ALREADY APPLIED BUT FILE
- * CHANGED"), and check 17c holds every migration a release froze to its sha. A migration on main that no release has
- * frozen yet was held by nothing: a pull request could modify, delete or rename one and pass CI, and every brain that
- * runs main (the canary) had applied the old file, so after the merge it reports drift and stops migrating. A release
- * cut's branch is one way in: a version commit that edits main's highest stamp, rather than adding one.
+ * Every brain that runs main (the canary) has applied each migration on it. migrate.ts refuses a recorded migration
+ * whose text changed since it was applied ("ALREADY APPLIED BUT FILE CHANGED"), so an edited one stops those brains
+ * migrating; a deleted one stays applied there while a new brain never applies it, and a renamed one is applied a
+ * second time under its new name. Check 17c holds every migration a release froze to its sha; a migration on main that
+ * no release has frozen yet was held by nothing, and a pull request could modify, delete or rename one and pass CI. A
+ * release cut's branch is one way in: a version commit that edits main's highest stamp, rather than adding one.
  *
  * The rule is editProblems, one pure function over the change list; the git reading is the thin part around it. The
- * change is HEAD against its merge base with origin/main: in CI's pull_request checkout HEAD is GitHub's merge of the
- * pull request into main, so that base is main's head and the list is the pull request's change; on main itself the
- * list is empty. Locally it reads main as last fetched, so db/ci-parity.sh runs the same line CI does (check 35).
+ * change is the working tree's tracked files against HEAD's merge base with origin/main: in CI's pull_request checkout
+ * the tree is HEAD, GitHub's merge of the pull request into main, so that base is main's head and the list is the
+ * pull request's change; on main itself the list is empty. Locally it reads main as last fetched, so db/ci-parity.sh
+ * runs the same line CI does (check 35), and an edit not yet committed is read too; a migration main gained after the
+ * last fetch, merged into the branch, reads as the branch's own, so a local pass says to fetch first.
  * `--name-status -z --no-renames`, as check-landing.ts reads a landing: a renamed migration shows as its deletion, and
- * a migration only the branch has, renumbered before it merged, shows as an addition alone.
+ * a migration only the branch has, renumbered before it merged, shows as an addition alone. A modification that leaves
+ * the text as it was (its mode alone changed) is no edit: migrate.ts hashes the text.
  *
  * Run: bun scripts/check-migration-edits.ts
  * Exit: 0 no migration main has is changed; 1 one is (each named); 2 origin/main or the merge base could not be read,
  * or this script's own probes failed — never the branch's fault.
  */
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseNameStatus, type Change } from "./check-landing.ts";
@@ -33,12 +38,13 @@ export const MIGRATION_FILE = /^db\/migrations\/\d{3,}_[^/]+\.sql$/;
 /**
  * The migrations main has that `changes` alters, each as a sentence naming the file and what was done to it; an empty
  * list is a pass. Only a migration file counts: a modified (M), deleted (D) or type-changed (T) one, since main's
- * side of the diff had it. An added one (A) is new to main, whether or not the branch renumbered it on the way.
+ * side of the diff had it. An added one (A) is new to main, whether or not the branch renumbered it on the way. A
+ * modified one whose text `sameText` says is unchanged (a mode change alone) is no edit.
  */
-export function editProblems(changes: readonly Change[]): string[] {
+export function editProblems(changes: readonly Change[], sameText: (file: string) => boolean = () => false): string[] {
   const did: Record<string, string> = { M: "modifies", D: "deletes (or renames)", T: "changes the type of" };
   return changes
-    .filter(([s, f]) => s in did && MIGRATION_FILE.test(f))
+    .filter(([s, f]) => s in did && MIGRATION_FILE.test(f) && !(s === "M" && sameText(f)))
     .map(([s, f]) => `${f}: main has it, and this change ${did[s]} it`);
 }
 
@@ -54,7 +60,9 @@ export const EDIT_PROBES: [why: string, changes: Change[], names: string[]][] = 
   ["a migration only the branch has, renumbered before it merged: an addition alone", [["A", "db/migrations/171_x.sql"]], []],
   ["a release cut adding its own stamp", [["A", "db/migrations/170_schema_version.sql"], ["M", "db/version.mjs"], ["M", "releases.json"]], []],
   ["files under db/migrations/ that are no migration", [["M", "db/migrations/README.md"], ["M", "db/migrations/169_parent_of_link.sql.bak"], ["D", "db/migrations/x.sql"]], []],
-  ["a migration-shaped name elsewhere", [["M", "plugins/p/migrations/001_a.sql"], ["M", "plugins/p/db/migrations/001_a.sql"], ["M", "db/old/migrations/001_a.sql"], ["M", "db/migrations/sub/001_a.sql"], ["M", "db/migrations/001_old/a.sql"]], []],
+  // A plugin's migrations (plugins/<name>/migrations/, db/migrate-plugins.ts's) are not this rule's: the record's
+  // "Not done" says why.
+  ["a migration-shaped name elsewhere, a plugin's migration among them", [["M", "plugins/p/migrations/001_a.sql"], ["M", "plugins/p/db/migrations/001_a.sql"], ["M", "db/old/migrations/001_a.sql"], ["M", "db/migrations/sub/001_a.sql"], ["M", "db/migrations/001_old/a.sql"]], []],
   ["nothing", [], []],
 ];
 
@@ -65,6 +73,8 @@ export function selfTest(): string[] {
     const got = editProblems(changes);
     if (JSON.stringify(got) !== JSON.stringify(names)) out.push(`editProblems for ${why}: expected ${JSON.stringify(names)}, got ${JSON.stringify(got)}`);
   }
+  const modeOnly = editProblems([["M", "db/migrations/169_parent_of_link.sql"], ["M", "db/migrations/100_a.sql"]], (f) => f.endsWith("169_parent_of_link.sql"));
+  if (JSON.stringify(modeOnly) !== JSON.stringify(["db/migrations/100_a.sql: main has it, and this change modifies it"])) out.push(`a modification whose text is unchanged (a mode change) reads ${JSON.stringify(modeOnly)}`);
   const parsed = editProblems(parseNameStatus("M\0db/migrations/099_a b.sql\0A\0db/migrations/100_c.sql\0"));
   if (JSON.stringify(parsed) !== JSON.stringify(["db/migrations/099_a b.sql: main has it, and this change modifies it"])) out.push(`a parsed -z list reads ${JSON.stringify(parsed)}`);
   return out;
@@ -85,18 +95,24 @@ if (import.meta.main) {
   try {
     main = git(["rev-parse", "--verify", "--quiet", `${BASE_REF}^{commit}`]).trim();
     base = git(["merge-base", main, "HEAD"]).trim();
-    changes = parseNameStatus(git(["diff", "--name-status", "-z", "--no-renames", base, "HEAD"]));
+    // The working tree against the base: HEAD's commits and any edit not yet committed.
+    changes = parseNameStatus(git(["diff", "--name-status", "-z", "--no-renames", base]));
   } catch {
     console.error(`cannot read ${BASE_REF} or its merge base with HEAD — this check needs main's history (CI: fetch-depth 0; locally: git fetch origin)`);
     process.exit(2);
   }
-  const label = `HEAD against its merge base ${base.slice(0, 9)} with ${BASE_REF} (${main.slice(0, 9)}, as last fetched)`;
-  const problems = editProblems(changes);
+  const label = `the working tree against HEAD's merge base ${base.slice(0, 9)} with ${BASE_REF} (${main.slice(0, 9)}, as last fetched)`;
+  // A file whose text at the base is the text on disk was changed in its mode alone.
+  const sameText = (f: string) => { try { return git(["show", `${base}:${f}`]) === readFileSync(join(ROOT, f), "utf8"); } catch { return false; } };
+  const problems = editProblems(changes, sameText);
   if (problems.length) {
     console.error(`FAIL — ${label} changes ${problems.length} migration(s) main already has:\n`);
     for (const p of problems) console.error(`  ${p}`);
-    console.error(`\nA brain that runs main may have applied each, and migrate.ts refuses an applied file that changed ("ALREADY APPLIED BUT FILE CHANGED"): leave main's file as it is and add a new migration that makes the change (SMD-5347).`);
+    console.error(`\nA brain that runs main may have applied each. migrate.ts refuses an applied file whose text changed ("ALREADY APPLIED BUT FILE CHANGED"); a deleted one stays applied on those brains while a new brain never applies it; a renamed one is applied a second time under its new name. Leave main's file as it is and add a new migration that makes the change (SMD-5347).`);
     process.exit(1);
   }
   console.log(`PASS — ${label}: ${changes.length} file(s) changed, no migration main has among them.`);
+  // Off CI, main may have moved since the last fetch: a migration it gained since, merged into this branch, reads here
+  // as the branch's own addition.
+  if (!process.env.GITHUB_ACTIONS) console.log(`(Read against ${BASE_REF} as last fetched: run \`git fetch origin\` first if main may have moved.)`);
 }
