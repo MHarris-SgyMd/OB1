@@ -2552,8 +2552,8 @@ Where the server sends metrics, two series of their own tell of this
 outage (SMD-5037). The first is a gauge of how long:
 `ob1.mcp.listen_pass.grants_unanswered`, in seconds with no label. It is
 this outage's age, counted from the pass that first had no answer. It
-reads 0 once a pass is answered whole, and from the end of the stop's
-drain. Unlike the gauge above, it reads on whether or not a held stream
+reads 0 once this question is answered whole at a pass, and from the end
+of the stop's drain. Unlike the gauge above, it reads on whether or not a held stream
 names a grant (the maintainer's choice of 2026-12-15). Such an outage can
 only begin while one does; once the last has gone the server asks on, of
 no grant, and the gauge reads until that is answered. The second is a
@@ -2570,8 +2570,12 @@ other series follow, the two are
 `ob1_mcp_listen_pass_grants_unanswered_seconds` and
 `ob1_mcp_listen_streams_granted` in the profile's Prometheus, and neither
 name is yet read on a stack. A server that ends without a last export
-leaves its last readings for Prometheus's lookback. A pass that throws is
-said by its line and its record, and not by the gauge. With the machine's
+leaves its last readings for Prometheus's lookback, five minutes. A server
+restarted while the authorization server is away reads 0 until a pass of
+its own has no answer. A pass that throws is said by its line and its
+record, and not by the gauge: one that throws before it has kept its
+answers leaves the gauge as it was, so an open outage can stay open by the
+gauge while passes throw, whatever the authorization server answered. With the machine's
 clock set back past the outage's start, this gauge reads 0 until the clock
 passes that start again, as the gauge above does of its own. A server that
 trades no OAuth token has no such question, and sends neither series.

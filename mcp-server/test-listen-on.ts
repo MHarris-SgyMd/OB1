@@ -21,8 +21,9 @@ const TEN_SECONDS = "export const LISTEN_PASS_DEADLINE_MS = 10_000;";
 const deadlineMs = process.env.OB1_TEST_LISTEN_PASS_DEADLINE_MS;
 // …and what the pass's second question reads as unanswered (listen-pass.ts, SMD-5037): the seconds a row gives, at
 // every reading, where a key caller's stream would have it read 0. So a row can see the entry's own guard, which
-// has that reading sent as 0 from the end of the stop's drain: seen above 0 only once a stream that names a grant
-// has been held, for which the suite has no authorization server to stand in.
+// has that reading sent as 0 from the end of the stop's drain, and another that the entry sends it as read with
+// no stream held: it is above 0 only once a stream that names a grant has been held, for which the suite has no
+// authorization server to stand in.
 const GRANTS_READ = "    grantsUnansweredS: () => (grantsUnansweredSince === null ? 0 : Math.max(0, (now() - grantsUnansweredSince) / 1000)),";
 const grantsS = process.env.OB1_TEST_GRANTS_UNANSWERED_S;
 // …and how many held streams name a grant (listen-streams.ts, SMD-5037), for the same reason and the same row: the
