@@ -3982,16 +3982,18 @@ const standsWords = (rel: NeighbourRelation, b: string): string => {
   }
 };
 /**
- * A claim on a neighbour in words: live until its lease ends, or lapsed and never released; its piece, and its state
- * when it waits on the maintainer or is parked. Its holder and piece are other keys' words, quoted.
- */
-/**
  * Where a claim's holder last said it works (migration 167, SMD-5193 PR 3), its worktree and branch, quoted as the
- * other keys' words they are; "" where neither was recorded or the answer carries none (the agenda's notes). The
- * session is in the value alone: an id says nothing in a line.
+ * other keys' words they are; "" where neither was recorded or the answer carries none (the agenda's notes). Each is
+ * quoted whole: 167 bounds them at 200 and 255 characters, so a name copied from the line is the name (review pass 1).
+ * The session is in the value alone: an id says nothing in a line.
  */
 const claimPlaceWords = (c: { worktree?: string | null; branch?: string | null }): string =>
-  `${c.worktree ? ` in worktree ${quoted(c.worktree, 80)}` : ""}${c.branch ? ` on branch ${quoted(c.branch, 120)}` : ""}`;
+  `${c.worktree ? ` in worktree ${quoted(c.worktree, 200)}` : ""}${c.branch ? ` on branch ${quoted(c.branch, 255)}` : ""}`;
+/**
+ * A claim on a neighbour in words: live until its lease ends, or lapsed and never released; its piece, its place where
+ * the answer carries one, and its state when it waits on the maintainer or is parked. Its holder and piece are other
+ * keys' words, quoted.
+ */
 const neighbourClaimWords = (c: NeighbourClaim): string => {
   // A piece names a PR of a ticket ("PR 2b-1"): 40 characters keep every one seen, and a board line short.
   const piece = `${c.piece ? ` (piece ${quoted(c.piece, 40)})` : ""}${claimPlaceWords(c)}`;

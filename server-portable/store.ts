@@ -1058,10 +1058,8 @@ export type ClaimedNeighbours = {
 /**
  * A claim on a ticket near an agenda row (SMD-4517 PR 2): its holder, piece and label, live or lapsed (unreleased
  * either way), when its lease ends or ended, and 158's waiting state, null where that was not read. Never a token.
- */
-/**
- * A claim on a neighbour as a note carries it. `worktree`, `branch` and `session` (migration 167, SMD-5193 PR 3) are on
- * claimed_neighbours' claims alone, as WorkClaim says them; the agenda's and plan_context's notes leave them out.
+ * Its place, `worktree`, `branch` and `session` (migration 167, SMD-5193 PR 3), is on claimed_neighbours' claims
+ * alone, as WorkClaim says it; the agenda's and plan_context's notes leave it out.
  */
 export type NeighbourClaim = {
   holder: string; piece: string | null; label: string | null; state: "live" | "lapsed"; expiresAt: string; waiting: ClaimWaiting | null;

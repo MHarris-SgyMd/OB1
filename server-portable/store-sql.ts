@@ -35,7 +35,7 @@ import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type Deliverabl
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { visibleIn } from "./one-line.ts";
 import { MENTION_TYPES } from "./mentions.ts";
-import { faultCode, missingFunction, sqlState } from "./sqlstate.ts";
+import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
 import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, normaliseReviewList, type ReviewListResult, normaliseEffectivePriority, normalisePriorityAnswer, normalisePriorityAssertion, PRIORITY_KINDS, type AgendaOrder, type AgendaResult, type EffectivePriority, type PriorityWeights, PriorityRefused, priorityProblemOf, type PriorityAnswer, type PriorityItem, type PriorityRecord, ListCursorRefused, normaliseClaimAnswer, normaliseWorkClaim, timeCastFailed, type ProposalPage, type SupersessionProposal, type ProposalPosition, actorPayload, captureEnvelope, isoTimestamp, isoTimestampOrNull, normaliseActionRows, normaliseAgentResolution, normaliseChange, normaliseDerivative, normaliseHybridRow, normaliseKeywordRow, normaliseListItem, normaliseMatchRow, normaliseMutation, normaliseForget, normaliseProposal, normaliseProvenanceNode, withWriters, WRITERS_MISSING, normaliseRecaptureLabel, normaliseResetStamp, normaliseSetWeights, normaliseSetCap, normaliseSetSubjectRepo, normaliseRecordMentions, type RecordMentionsResult, type StatedMention, normaliseReleaseHolder, normaliseOrderListenEnd, normaliseThoughtMeta, normaliseThoughtRecord, normaliseVectorlessRow, provenanceEnvelope, RECENCY_DEFAULTS, UUID_RE, idList, labelReadFailed, labelReadOk, normaliseTicketStatusInputs, ticketList, TEXT_PAGE, normaliseThreadLink, normaliseThreadMember, normaliseThreadPlace, normaliseClaimedNeighbour, pickClaimedNeighbours, NEIGHBOUR_HUB_LINKS, NEIGHBOUR_TWO_HOP, TICKET_KEY_RE, type ClaimedNeighbour, type ClaimedNeighbours, THREAD_HEAD_CHARS, THREAD_LINKS_SHOWN, type ThreadLink, type ThreadPage, type ThreadPlace, type ThreadWindow, normaliseRelationEdge, type RelationEdge, type RelationsOf, type RelationsWindow, normaliseThoughtEntity, normaliseEntityRecord, normaliseEntityThought, normaliseEntityNeighbour, SYMMETRIC_ENTITY_RELATIONS, type ThoughtEntityPosition, type ThoughtEntitiesPage, type EntityRecord, type EntityWindow, type EntityPage, type EntityNeighbour, type ClaimLease, type ClaimLeaseWork, type ClaimPage, type ClaimPlace, type PlaceFields, type ClaimPosition, type ClosedTicket, normalisePriorityFinding, normaliseReviewFinding, normaliseStaleUnreviewed, type Unreviewed, type FindingPosition, type PriorityFinding, type ReviewFindingResult } from "./store.ts";
 import type {
   Actor,
@@ -1858,10 +1858,18 @@ export class SqlStore implements ThoughtStore {
     if (!list.items.length) return list;
     // Each row's place (migration 167, SMD-5193 PR 3): 159 builds its rows by name and carries none, so it is read here,
     // by the rows' claim ids, as list_claims reads it: through the claim's row as jsonb, so a brain before 167 reads
-    // null, not a missing column. After review_list, whose own check says which claims table a role may not read.
-    const places = await this.sql`
+    // null, not a missing column. After review_list, whose own check says which claims table a role may not read. The
+    // place is detail beside the list: a read of it that fails leaves each place null and the list stands, as a brain
+    // before 167 reads (review pass 1: the failure failed the list).
+    let places: { id: string; worktree: string | null; branch: string | null; session: string | null }[];
+    try {
+      places = await this.sql`
       SELECT w.id::text AS id, to_jsonb(w) ->> 'worktree' AS worktree, to_jsonb(w) ->> 'branch' AS branch, to_jsonb(w) ->> 'session' AS session
-        FROM work_claims w WHERE w.id = ANY (${this.sql.array(list.items.map((i) => i.id), "TEXT")}::uuid[])` as { id: string; worktree: string | null; branch: string | null; session: string | null }[];
+        FROM work_claims w WHERE w.id = ANY (${this.sql.array(list.items.map((i) => i.id), "TEXT")}::uuid[])` as typeof places;
+    } catch (e) {
+      console.error(`${readFailedLine("review_list: the claims' place could not be read", e)}; each row's place is null`);
+      return list;
+    }
     const at = new Map(places.map((p) => [p.id, p]));
     return { ...list, items: list.items.map((i) => ({ ...i, worktree: at.get(i.id)?.worktree ?? null, branch: at.get(i.id)?.branch ?? null, session: at.get(i.id)?.session ?? null })) };
   }
