@@ -1090,7 +1090,7 @@ export async function selfCheck(): Promise<number> {
       const badBin = bin("bad", ghScript(false));
       const emptyBin = join(dir, "none");
       mkdirSync(emptyBin);
-      const cfg = { team: "SMD", initiative: "I", maintainerLinearId: "x", repo: "MHarris-SgyMd/OB1", mainCheckout: "/x", restUrl: null, githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242", limits: { ...DEFAULT_LIMITS } };
+      const cfg = { team: "SMD", initiative: "I", maintainerLinearId: "x", repo: "MHarris-SgyMd/OB1", mainCheckout: "/x", restUrl: null, maintainerGithubLogin: null, githubAppId: "123456", githubAppInstallationId: "7890", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "4242", limits: { ...DEFAULT_LIMITS } };
       const META = TOKEN.replace("123456", "777777");
       const bearer = (init?: RequestInit) => String((init?.headers as Record<string, string> | undefined)?.Authorization ?? "").replace(/^Bearer /, "");
       const github = (over: { app?: Response; installation?: Response; mint?: Response; repos?: Response; bot?: Response; revokeMeta?: number; revokePublish?: number } = {}) => {
