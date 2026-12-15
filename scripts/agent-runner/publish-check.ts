@@ -479,6 +479,9 @@ export async function selfCheck(): Promise<number> {
     ok(scrubUser("a.b+c a_b+c", "a.b+c") === "<user> a_b+c", "a name's own . or + is matched as itself, not as a pattern");
     ok(scrubUser("<main-checkout>/x <run> <user> main", "main") === "<main-checkout>/x <run> <user> <user>" && scrubUser("<main-checkout> checkout", "checkout") === "<main-checkout> <user>", "a placeholder holding the name's word is passed over whole");
     ok(scrubUser(scrubUser("whoami: user", "user"), "user") === "whoami: <user>", "a second pass changes nothing");
+    // SMD-5270 review pass 2: after a JSON escape's letter, as a prompt at a line's start in a JSON-encoded transcript.
+    const bs = "\\";
+    ok(scrubUser(`{"out":"done${bs}n${FAKE_USER}@mbp ~ % ls${bs}t${FAKE_USER}"}`, FAKE_USER) === `{"out":"done${bs}n<user>@mbp ~ % ls${bs}t<user>"}` && scrubUser(`n${FAKE_USER}`, FAKE_USER) === `n${FAKE_USER}`, "the name after a JSON escape's \\n or \\t is <user>; after a letter alone it is another word");
     // Review pass 4: every placeholder the runner's scrubs write is one scrubUser passes over, so a new one can't be
     // garbled by a user named after its word unseen.
     const written = ["suites.ts", "run.ts", "live-run.ts", "live.ts", "text.ts"].flatMap((f) => [...readFileSync(join(import.meta.dir, f), "utf8").matchAll(/"(<[a-z][a-z-]*>)"/g)].map((m) => m[1]!));

@@ -98,6 +98,13 @@ export const USER_MIN = 3;
 export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>", "<install>", "<main-checkout>", "<repository>", "<checkout>", "<cache>", "<user>", "<host>"] as const;
 
 /**
+ * What may stand before the user name or a host name: no letter or digit, or a backslash escape's letter (`\n`, `\t`),
+ * as JSON writes a line end or a tab inside a string, so a prompt at a line's start in a JSON-encoded transcript is
+ * found (SMD-5270 review pass 2).
+ */
+const NAME_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf])`;
+
+/**
  * Text bound for the PR body with the runner's own user name replaced by `<user>` (SMD-5247), as `ls -l`, `whoami`, a
  * process listing or an error prints it bare, after the host's paths have gone (scrubHost, scrubPaths). Used on
  * outside text only (the worker's, a session's, a tool's), never on the runner's own words or the branch's own file
@@ -106,7 +113,8 @@ export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>"
  *     2's choice), and the repository's owner in mixed case is left whole, though its lowercase spelling, as in an
  *     image name, shows as `<user>-` and the rest.
  *   - Wherever no letter or digit adjoins it, so `<user>-mbp.local` and `@<user>` are replaced too (in the body
- *     replacing too much costs nothing, and too little names the maintainer: SMD-5199's rule).
+ *     replacing too much costs nothing, and too little names the maintainer: SMD-5199's rule), and after a JSON
+ *     escape's letter (NAME_BEFORE: `\n<user>`, SMD-5270 review pass 2).
  *   - The runner's own placeholders already in the text (PLACEHOLDERS, `<user>` among them) are passed over whole, so
  *     a name that is one of their words leaves them as they are, and a second pass changes nothing (review pass 1).
  *     Only those: the name in brackets of its own (`<name>`) is replaced (review pass 2).
@@ -118,7 +126,7 @@ export function scrubUser(text: string, user: string | null | undefined): string
   const kept = PLACEHOLDERS.join("|");
   // One pass over the placeholders and the name: a placeholder matched is put back as it was. A user name holds no
   // `<`, so a match that starts with one is a placeholder.
-  return text.replace(new RegExp(`${kept}|(?<![A-Za-z0-9])${name}(?![A-Za-z0-9])`, "g"), (m) => (m.startsWith("<") ? m : "<user>"));
+  return text.replace(new RegExp(`${kept}|${NAME_BEFORE}${name}(?![A-Za-z0-9])`, "g"), (m) => (m.startsWith("<") ? m : "<user>"));
 }
 
 /**
@@ -156,29 +164,23 @@ const hostNamePattern = (names: readonly string[]): string | null => {
 };
 
 /**
- * What may stand before a host name: no letter or digit, or a backslash escape's letter (`\n`, `\t`), as JSON writes a
- * line end or a tab inside a string, so a prompt at a line's start in a JSON-encoded transcript is found (review pass 2).
- */
-const HOST_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf])`;
-
-/**
  * Text bound for the PR body with this host's names (hostNameSpellings) replaced by `<host>` (SMD-5270), as `uname -a`,
  * `hostname`, a shell prompt or a tool's error prints them, after the host's paths have gone. Used where scrubUser is,
  * and before it (scrubNames), so a host name holding the user name shows as `<host>`, not `<user>-mbp`. Matched in any
- * case, as names are, wherever no letter or digit adjoins them (HOST_BEFORE); the runner's placeholders are passed over
+ * case, as names are, wherever no letter or digit adjoins them (NAME_BEFORE); the runner's placeholders are passed over
  * whole, as scrubUser passes them, so a second pass changes nothing. No names, or none of USER_MIN, replace nothing.
  */
 export function scrubHostName(text: string, names: readonly string[] | null | undefined): string {
   const alt = hostNamePattern(names ?? []);
   if (alt === null) return text;
   const kept = PLACEHOLDERS.join("|");
-  return text.replace(new RegExp(`${kept}|${HOST_BEFORE}(?:${alt})(?![A-Za-z0-9])`, "gi"), (m) => (m.startsWith("<") ? m : "<host>"));
+  return text.replace(new RegExp(`${kept}|${NAME_BEFORE}(?:${alt})(?![A-Za-z0-9])`, "gi"), (m) => (m.startsWith("<") ? m : "<host>"));
 }
 
 /** Whether a text holds one of this host's names, as scrubHostName would replace it: the gate's test (SMD-5270). */
 export function hostNameIn(text: string, names: readonly string[] | null | undefined): boolean {
   const alt = hostNamePattern(names ?? []);
-  return alt !== null && new RegExp(`${HOST_BEFORE}(?:${alt})(?![A-Za-z0-9])`, "i").test(text);
+  return alt !== null && new RegExp(`${NAME_BEFORE}(?:${alt})(?![A-Za-z0-9])`, "i").test(text);
 }
 
 /** Outside text with this host's names, then the runner's user name, replaced (scrubHostName, scrubUser): the paths must have gone first. */
