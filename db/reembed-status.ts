@@ -6,17 +6,26 @@
  *
  * It is the engine's status half, moved into a module of its own so that the
  * operator's verbs and the run's loop no longer share one closure. The run
- * calls much of it too: poolRules for its pool, requeue and the predicates
- * for its first pool, counts and printCounts at each pass, and the corpus,
- * the failed rows, the caveats, the duplicate groups and preflight's note in
- * its summary. reembedBacklog, which the sleep scheduler reads, takes its pool
- * rules from poolRules here.
+ * calls much of it too: poolRules for its pool; requeue and the predicates at
+ * each pool (the data rule's return at every one, the start-over's and the
+ * --retry-* flags' at the first alone); counts and printCounts at each pass;
+ * at its start, the corpus by model and the unlabelled rows it pools; and the
+ * corpus, the failed rows, the caveats, the duplicate groups and preflight's
+ * note in its summary, or when it finds nothing to do. reembedBacklog, which
+ * the sleep scheduler reads, takes its pool rules from poolRules here.
  *
  * Each function that reads the run takes its StatusContext, which reembedWith
  * builds once the key's target and the record are read, and takes anything
- * else it reads as arguments: what a verb was asked, and retryFailed, which
- * the run settles again at its first pool. No function keeps state between
- * calls, and importing the module does nothing.
+ * else it reads as arguments: what a verb was asked and what the start read
+ * for it (the column's width, the refusals, the run's check of the caller's
+ * signal), and retryFailed and retryFallbacks, the first of which the run
+ * settles again at its first pool. poolRules and stoppedBefore take no
+ * context. No function keeps state between calls, and importing the module
+ * does nothing.
+ *
+ * Where a comment here says "see the header", or names a section ("Changing
+ * model", "The head window, recorded", "Saying I know" and the others), it
+ * means reembed.ts's header, which explains the pass this module reports on.
  *
  * The server image (server-portable/Dockerfile) and the import runner's image
  * (deploy/orchestration/runner.Dockerfile) copy it beside reembed.ts;
@@ -141,8 +150,8 @@ export type PoolRules = ReturnType<typeof poolRules>;
  * the key's target and whether it is a backfill key, whether the schema
  * labels rows (021) and preflight sees the key, the pool's rules, what
  * ob1_config records, and the start's own verdicts — a model change, whether
- * the run records the model, and the refusal a --job naming another model
- * gets.
+ * the run records the model, and the refusal a --job naming another model or
+ * another width gets.
  */
 export type StatusContext = {
   sql: SQL;
@@ -313,6 +322,9 @@ export async function unlabelledPooled(ctx: StatusContext, pooled: boolean, { re
   return Number(n);
 }
 
+/** Whether the rows here are judged against the model preflight judges by — the record, as it stands (after this run recorded it, or as found). */
+export const judgedAsPreflight = ({ target: TARGET, embedConfig, recorded }: StatusContext, afterRecord: boolean) => TARGET === (afterRecord ? embedConfig.embeddingModel : recorded.embedding_model);
+
 /**
  * What preflight will say until the pass finishes — the same rule and the
  * same phrase (pass-keys.mjs) for the claim counts, so an operator reading
@@ -329,8 +341,6 @@ export async function unlabelledPooled(ctx: StatusContext, pooled: boolean, { re
  * already says so. Printed under --status and at the end of a run; a
  * --dry-run describes a run, not the state, and says nothing here.
  */
-/** Whether the rows here are judged against the model preflight judges by — the record, as it stands (after this run recorded it, or as found). */
-export const judgedAsPreflight = ({ target: TARGET, embedConfig, recorded }: StatusContext, afterRecord: boolean) => TARGET === (afterRecord ? embedConfig.embeddingModel : recorded.embedding_model);
 export function printPreflightNote({ job: JOB, err, target: TARGET, preflightSees: PREFLIGHT_SEES }: StatusContext, c: PassCounts, corpus: { unaccepted: number; noneAt: boolean }, recordAgrees: boolean): void {
   if (passUnfinished(c)) {
     if (PREFLIGHT_SEES) err(`  preflight will warn until this finishes: ${JOB} — ${formatPassCounts(c)}`);
@@ -430,7 +440,6 @@ export async function failuresAndHint({ sql, job: JOB, err, refusalJob, modelCha
   }
 }
 
-
 /** What --retire reads beyond the context: the key it was given, the embedding column's width, --dry-run, and the run's check of the caller's signal. */
 export type RetireRun = { key: string | undefined; col: { width: unknown }; dryRun: boolean; stoppedEarly: (line?: string) => boolean };
 
@@ -514,7 +523,6 @@ export async function retire(ctx: StatusContext, run: RetireRun): Promise<number
   }
   return 0;
 }
-
 
 /** What --accept-failed reads beyond the context: the ids it was given, --all, the schema's refusal, --dry-run, and the run's check of the caller's signal. */
 export type AcceptRun = { ids: readonly string[]; all: boolean; refusalSchema: string | null; dryRun: boolean; stoppedEarly: (line?: string) => boolean };
@@ -660,7 +668,6 @@ export async function acceptFailed(ctx: StatusContext, run: AcceptRun): Promise<
   printPreflightNote(ctx, c, corpus, judgedAsPreflight(ctx, false));
   return 0;
 }
-
 
 /**
  * What --status and --dry-run read beyond the context: which was asked, what
