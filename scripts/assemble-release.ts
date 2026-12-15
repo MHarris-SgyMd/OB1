@@ -229,6 +229,24 @@ export function outputProblems(
   return problems;
 }
 
+/**
+ * What the version commit must do to the migrations, or null when the highest
+ * one already writes `version` (SMD-5342). `hi` is the highest migration on
+ * disk, `frozenThrough` the highest a release froze, `writes` the
+ * schema_version `hi` upserts (null for none). A frozen migration is never
+ * edited, so the stamp is a new file after it, as it is when `hi` writes no
+ * version; only an unreleased stamp with the wrong value is changed in place.
+ */
+export function versionMigrationAdvice(hi: number, frozenThrough: number, writes: string | null, version: string): string | null {
+  if (writes === version) return null;
+  const moved = "with db/README.md's map and the suites' migration counts moved (check-consistency holds them), and `bun scripts/gen-version.ts` run to regenerate server-portable/version.ts (check 17e)";
+  if (writes !== null && hi > frozenThrough) {
+    return `the highest migration, ${pad3(hi)}, writes schema_version '${writes}', and no release has frozen it — change its value to '${version}', and its comment with it, ${moved}`;
+  }
+  const has = writes === null ? "writes no schema_version" : `writes schema_version '${writes}'${hi <= frozenThrough ? ", and a release froze it" : ""}`;
+  return `the highest migration, ${pad3(hi)}, ${has} — add db/migrations/${pad3(hi + 1)}_schema_version.sql upserting '${version}' (044's shape, its comment naming db/version.mjs's BRAIN_VERSION and check-consistency), ${moved}; the range below then ends on it`;
+}
+
 /** The frozen shas for a migration range, computed from the templates on disk. */
 export function frozenShasForRange(lo: number, hi: number, readMig: (n: number) => string | null): Record<string, string> {
   const shas: Record<string, string> = {};
@@ -348,7 +366,8 @@ function buildPlan() {
   const before: string[] = [];
   if (BRAIN_VERSION !== version) before.push(`db/version.mjs's BRAIN_VERSION is '${BRAIN_VERSION}'; this cut is ${version} — bump it`);
   const writes = readMig(hi) === null ? null : schemaVersionValue(readMig(hi)!); // hi is a key of migrationFiles()
-  if (writes !== version) before.push(`the highest migration, ${pad3(hi)}, ${writes === null ? "writes no schema_version" : `writes schema_version '${writes}'`} — add db/migrations/${pad3(hi + (writes === null ? 1 : 0))}_schema_version.sql upserting '${version}' (044's shape, its comment naming db/version.mjs's BRAIN_VERSION and check-consistency, FORK_VERSION and check-fork-consistency until SMD-3765), with db/README.md's map and the suites' migration counts moved (check-consistency holds them); the range below then ends on it`);
+  const stamp = versionMigrationAdvice(hi, lo - 1, writes, version);
+  if (stamp) before.push(stamp);
   // Every migration a fragment says it ships lies in the range this cut freezes:
   // one already frozen by an earlier release, or one with no file, is a fragment
   // that lies about its migration and a changelog that would say so.
@@ -543,6 +562,14 @@ function selfCheck() {
   const oldInsert = outBefore.replace(/(## \[Unreleased\]\n)([\s\S]*?)(?=\n## \[|\n\[Unreleased\]:)/, `$1\n${outSection}`);
   const replayed = outOf(outFiles, oldInsert);
   ok(says(replayed, "smd-1.md", "no bullet") && says(replayed, "appears 2 times"), "SMD-5294's replacement string on a `$tag$` entry is refused, naming the fragment and the preamble found twice (SMD-5296)");
+  // SMD-5342: the version commit's advice. v2.3.0's stamp, 168, is frozen; the dry run after it said to add 168.
+  const frozenStamp = versionMigrationAdvice(168, 168, "2.3.0", "2.4.0") ?? "";
+  ok(frozenStamp.includes("add db/migrations/169_schema_version.sql upserting '2.4.0'") && frozenStamp.includes("a release froze it"), "a frozen highest stamp: the advice adds the next migration, never the frozen one (SMD-5342)");
+  ok((versionMigrationAdvice(170, 168, null, "2.4.0") ?? "").includes("add db/migrations/171_schema_version.sql"), "a highest migration that writes no version: the advice adds the next one (SMD-5342)");
+  const unreleased = versionMigrationAdvice(169, 168, "2.3.1", "2.4.0") ?? "";
+  ok(unreleased.includes("169, writes schema_version '2.3.1'") && unreleased.includes("change its value to '2.4.0'") && !/\badd db\/migrations\//.test(unreleased), "an unreleased stamp with the wrong value: the advice changes it in place and adds no file (SMD-5342)");
+  ok(versionMigrationAdvice(169, 168, "2.4.0", "2.4.0") === null, "a highest stamp that already writes the version: no advice (SMD-5342)");
+  ok([frozenStamp, unreleased].every((a) => a.includes("bun scripts/gen-version.ts") && !/FORK_VERSION|check-fork/.test(a)), "the advice names gen-version.ts and none of the names before SMD-3765 (SMD-5342)");
   // SMD-4630: the cut's order, run without git. The comparator's own cases are check 15's.
   const named = (...names: string[]) => classifyChanges(names.map((name) => ({ name, text: "---\n" }))).fragments;
   const arrived: Record<string, number | null> = { "smd-9.md": 300, "smd-9-pr-3.md": 200, "smd-9-pr-2.md": 200, "smd-7.md": 200, "smd-8.md": null, "smd-9-pr-10.md": 200, "smd-5.md": 100, "smd-6-pr-1.md": 200, "smd-6.md": 200 };
