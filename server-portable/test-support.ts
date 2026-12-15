@@ -40,53 +40,95 @@ export async function mcpUnderTest(): Promise<ServerUnderTest> {
   return (await import(stack)).default as ServerUnderTest;
 }
 
+/**
+ * The JSON-RPC message of an MCP answer's text, unparsed: the body itself when it is JSON, else its first SSE
+ * `data:` line without the prefix, or "" when it has neither. StreamableHTTP may answer either way, and a suite must
+ * not care which the transport chose.
+ */
+export function mcpLine(text: string): string {
+  return text.startsWith("{") ? text : (text.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
+}
+
+/** A JSON-RPC answer as the suites read it: an error, or a result carrying a tool call's reply or a tool list. */
+export type McpEnvelope = {
+  error?: { code?: number; message?: string; data?: unknown };
+  result?: {
+    content?: { text?: string }[];
+    isError?: boolean;
+    structuredContent?: Record<string, any>;
+    tools?: ({ name: string } & Record<string, any>)[];
+    [field: string]: unknown;
+  };
+  [field: string]: unknown;
+};
+
+/** The message mcpLine() finds, parsed. Throws where there is none, as a JSON.parse of "" does. */
+export const mcpMessage = (text: string): McpEnvelope => JSON.parse(mcpLine(text)) as McpEnvelope;
+
+/** A tool call's reply: its text content joined by newlines, whether it is a tool error, and its structured content. */
+export type McpReply = { text: string; isError: boolean; sc: Record<string, any> | undefined };
+
+/** An envelope's tool reply. A JSON-RPC error carries none: its text is empty and it is no tool error. */
+export const replyOf = (body: McpEnvelope): McpReply => ({
+  text: (body.result?.content ?? []).map((c) => c.text ?? "").join("\n"),
+  isError: body.result?.isError === true,
+  sc: body.result?.structuredContent,
+});
+
+/**
+ * How one request differs from the client's own: another key, or none (`""`); the key carried in the `x-brain-key`
+ * header (the default), as `?key=` on the URL or as a Bearer token; a path after the base; and headers added
+ * before the key's.
+ */
+export type McpSend = { key?: string; via?: "header" | "query" | "bearer"; path?: string; headers?: Record<string, string> };
+
 export type McpClient = {
-  /** Call a tool and return its joined text content. Throws on a tool error. */
-  call: (name: string, args?: Record<string, unknown>) => Promise<string>;
-  /** Issue a raw JSON-RPC method, for `tools/list` and the handshake. */
-  rpc: (method: string, params?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  /** Call a tool and return its joined text content. Throws on a JSON-RPC error or a tool error. */
+  call: (name: string, args?: Record<string, unknown>, send?: McpSend) => Promise<string>;
+  /** Call a tool and return its whole reply, a tool error included. Throws on a JSON-RPC error only. */
+  result: (name: string, args?: Record<string, unknown>, send?: McpSend) => Promise<McpReply>;
+  /** Issue a raw JSON-RPC method, for `tools/list`, the handshake, and an answer read whatever it is. */
+  rpc: (method: string, params?: Record<string, unknown>, send?: McpSend) => Promise<McpEnvelope>;
   readonly base: string;
 };
 
 /**
- * `key` goes in the `x-brain-key` header rather than the query string. Both work,
- * but a header keeps the credential out of anything that logs a URL — which is the
- * habit the suites should demonstrate.
+ * `key` goes in the `x-brain-key` header rather than the query string unless a request says otherwise. Both work,
+ * but a header keeps the credential out of anything that logs a URL — which is the habit the suites should
+ * demonstrate.
  */
 export function mcpClient(base: string, key: string): McpClient {
   let id = 1;
 
-  async function rpc(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
-    const r = await fetch(base, {
+  async function rpc(method: string, params: Record<string, unknown> = {}, send: McpSend = {}): Promise<McpEnvelope> {
+    const as = send.key ?? key;
+    const via = send.via ?? "header";
+    const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...send.headers };
+    if (as && via === "header") headers["x-brain-key"] = as;
+    if (as && via === "bearer") headers.authorization = `Bearer ${as}`;
+    const path = send.path ?? "";
+    const query = as && via === "query" ? `${path.includes("?") ? "&" : "?"}key=${as}` : "";
+    const r = await fetch(base + path + query, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json, text/event-stream",
-        "x-brain-key": key,
-      },
+      headers,
       body: JSON.stringify({ jsonrpc: "2.0", id: id++, method, params }),
     });
-    const text = await r.text();
-    // StreamableHTTP may answer as JSON or as a single SSE frame; both are valid
-    // and the suites must not care which the transport chose.
-    const line = text.startsWith("{")
-      ? text
-      : (text.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-    return JSON.parse(line) as Record<string, unknown>;
+    return mcpMessage(await r.text());
   }
 
-  async function call(name: string, args: Record<string, unknown> = {}): Promise<string> {
-    const body = (await rpc("tools/call", { name, arguments: args })) as {
-      error?: unknown;
-      result?: { content?: { text?: string }[]; isError?: boolean };
-    };
+  async function result(name: string, args: Record<string, unknown> = {}, send: McpSend = {}): Promise<McpReply> {
+    const body = await rpc("tools/call", { name, arguments: args }, send);
     if (body.error) throw new Error(`JSON-RPC error: ${JSON.stringify(body.error)}`);
-    const joined = (body.result?.content ?? []).map((c) => c.text ?? "").join("\n");
-    if (body.result?.isError) throw new Error(`tool error: ${joined}`);
-    return joined;
+    return replyOf(body);
   }
 
-  return { call, rpc, base };
+  async function call(name: string, args: Record<string, unknown> = {}, send: McpSend = {}): Promise<string> {
+    const reply = await result(name, args, send);
+    if (reply.isError) throw new Error(`tool error: ${reply.text}`);
+    return reply.text;
+  }
+
+  return { call, result, rpc, base };
 }
 
 /**
