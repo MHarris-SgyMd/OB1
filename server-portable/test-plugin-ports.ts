@@ -23,7 +23,7 @@
  */
 
 import { SQL } from "bun";
-import { createAssert, dropSchema, pollUntil } from "../db/test-support.ts";
+import { createAssert, dropSchema, pollUntil, requireDatabaseUrl } from "../db/test-support.ts";
 import { hashKey } from "./auth.ts";
 import { EMBEDDING_DIM, EMBEDDING_MODEL, pluginIdents } from "../db/config.mjs";
 import { PLUGINS as REGISTRY } from "../plugins/registry.ts";
@@ -40,11 +40,7 @@ import { MODEL_LIMITS } from "./core/model.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-plugin-ports.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-plugin-ports.ts");
 process.env.OB1_EMBEDDING_DIM = String(EMBEDDING_DIM);
 process.env.OB1_EMBEDDING_MODEL = EMBEDDING_MODEL;
 

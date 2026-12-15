@@ -7,14 +7,15 @@
  *   bun scripts/agent-runner/report-check.ts --self-check
  */
 
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
 import { START_FLAGS } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
-import { FATES, GITHUB_FAILS, NOT_READ, REST_MIN, RUN_MAX_MIN, besideOf, changesAfter, githubFacts, main, readRun, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
-import { SESSION_UNENDED, clonePath, recordFile, reviewCheckout, runDir, runsDir, startRecord, suitesCheckout, suitesInstallCheckout, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
+import { USAGE_NOTE } from "./reading.ts";
+import { FATES, GITHUB_FAILS, NOT_READ, REST_MIN, RUN_MAX_MIN, besideOf, changesAfter, githubFacts, keepReading, main, readRun, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
+import { SESSION_UNENDED, clonePath, recordFile, reportFile, reviewCheckout, runDir, runsDir, startRecord, streamFile, suitesCheckout, suitesInstallCheckout, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
 
 const HEAD = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -727,12 +728,12 @@ export async function selfCheck(): Promise<number> {
       }
       addRun(b.state, "2026-12-14T19-00-00-000Z", (r) => { r.startedAt = "then"; r.outcome = "no-op"; });
       const j = JSON.parse((await drive(b, ["--no-github", "--json", "--since", "2026-12-13"])).out) as { notes?: string[] };
-      ok(Array.isArray(j.notes) && j.notes.length === 4 && j.notes[0] === "GitHub was not read (--no-github): a PR's state and CI are the record's last word, and its changes are unread." && j.notes[1] === "Only the runs started on 2026-12-13 (Central) or later; a run's name is its start in UTC." && j.notes[2] === "1 record(s) have no start time that reads as one, so --since leaves them out: 2026-12-14T19-00-00-000Z" && j.notes[3] === "2 record(s) couldn't be read, and are in no number below: 2026-12-14T16-00-00-000Z, 2026-12-14T17-00-00-000Z", `--json carries the notes; unreadable records are named oldest first; an undated record is named once, not as unreadable too (${JSON.stringify(j.notes)})`);
+      ok(Array.isArray(j.notes) && j.notes.length === 4 && j.notes[0] === "GitHub was not read (--no-github): a PR's state and CI are the record's last word, and its changes are unread, but for a PR whose record kept what GitHub said when it merged or closed." && j.notes[1] === "Only the runs started on 2026-12-13 (Central) or later; a run's name is its start in UTC." && j.notes[2] === "1 record(s) have no start time that reads as one, so --since leaves them out: 2026-12-14T19-00-00-000Z" && j.notes[3] === "2 record(s) couldn't be read, and are in no number below: 2026-12-14T16-00-00-000Z, 2026-12-14T17-00-00-000Z", `--json carries the notes; unreadable records are named oldest first; an undated record is named once, not as unreadable too (${JSON.stringify(j.notes)})`);
 
       const notesOf = async (at: { state: string; runner: string }, over: Partial<Io> = {}): Promise<string[]> => (JSON.parse((await drive(at, ["--json"], over)).out) as { notes: string[] }).notes;
       const down = dirs();
       for (let i = 1; i <= 3; i++) addRun(down.state, `2026-12-14T1${i}-00-00-000Z`, (r) => { r.pr = 20 + i; r.head = HEAD; });
-      ok((await notesOf(down, { fetch: stubGitHub(() => json({ message: "Server Error" }, 502)).fetch })).join("|") === "GitHub was read no further once 3 runs with a PR, one after another, had a read of it fail (the last, 2026-12-14T13-00-00-000Z): the runs after it have the record's last word.", "the note that GitHub was read no further, whole");
+      ok((await notesOf(down, { fetch: stubGitHub(() => json({ message: "Server Error" }, 502)).fetch })).join("|") === "GitHub was read no further once 3 runs with a PR, one after another, had a read of it fail (the last, 2026-12-14T13-00-00-000Z): the runs after it have the record's last word, or what it kept of GitHub's.", "the note that GitHub was read no further, whole");
       const noApp = dirs({ githubAppId: null, githubAppInstallationId: null, githubAppSlug: null });
       addRun(noApp.state, "2026-12-14T15-00-00-000Z", () => {});
       ok((await notesOf(noApp)).join("|") === "The config names no GitHub App, so no PR is the runner's to read: a PR's state and CI are the record's last word.", "the note that the config names no App, whole");
@@ -759,6 +760,34 @@ export async function selfCheck(): Promise<number> {
       const dated = dirs();
       addRun(dated.state, "2026-12-14T15-00-00-000Z", () => {});
       ok(JSON.parse((await drive(dated, ["--json", "--no-github"])).out).madeAt === LATER.toISOString(), "--json says when the report was made");
+      // The report the runner kept beside a record (SMD-4091 PR 2): given by --json alone, and never written by the command.
+      const keptDirs = dirs();
+      const endedAt = "2026-12-15T10:00:00.000Z";
+      const keptRun = addRun(keptDirs.state, "2026-12-14T15-00-00-000Z", (r) => { r.pr = 12; r.head = HEAD; r.outcome = "published"; r.endedAt = endedAt; r.prEnd = { state: "merged", at: endedAt }; });
+      const bare = addRun(keptDirs.state, "2026-12-14T16-00-00-000Z", () => {});
+      mkdirSync(join(keptRun, "record"), { recursive: true });
+      writeFileSync(streamFile(keptRun, "worker"), `${JSON.stringify({ type: "result", total_cost_usd: 1.25, num_turns: 7, usage: { input_tokens: 100 }, modelUsage: { "claude-test-1": { outputTokens: 22 } } })}\n`);
+      const settledGh: ReportGitHub = { pr: async () => ({ ok: true, state: "merged", head: HEAD }), commits: async () => ({ ok: true, commits: [commit(HEAD)], more: false }), ciFirst: async () => ({ ok: true, runs: 1, first: [{ name: "Brain Checks", result: "passed", rerun: false }], passingNow: true }) };
+      await keepReading({ state: keptDirs.state, runnerDir: keptDirs.runner, dir: keptRun, at: "step 0", gh: settledGh, now: new Date(endedAt) });
+      const keptText = readFileSync(reportFile(keptRun), "utf8");
+      const kj = JSON.parse((await drive(keptDirs, ["--json", "--no-github"])).out);
+      const reading = kj.keptReports?.readings?.[0];
+      ok(kj.keptReports?.note === USAGE_NOTE && kj.keptReports.readings.length === 1 && reading.run === "2026-12-14T15-00-00-000Z" && reading.madeAt === endedAt && reading.at === "step 0" && reading.github === true && reading.findingsText === null && !("report" in reading), "--json gives each run's kept report beside the reports: when and how it was made, and where the findings' text is, for the run that has one alone");
+      ok(reading.usage.length === 1 && reading.usage[0].role === "worker" && reading.usage[0].costUsd === 1.25 && reading.usage[0].turns === 7 && reading.usage[0].usage.inputTokens === 100 && reading.usage[0].usage.outputTokens === null && reading.usage[0].models[0].outputTokens === 22 && kj.keptReports.note.includes("Nothing is added up"), "with the usage of each result event as kept, and the note that nothing is added up");
+      const keptReport = kj.reports.find((r: Report) => r.run === "2026-12-14T15-00-00-000Z");
+      ok(keptReport.fate === "merged unchanged" && keptReport.pr.from === "github" && keptReport.ci.result === "passed" && kj.summary.ci.passed === 1, "--no-github: a PR whose record kept what GitHub said when it merged reads as merged unchanged, its CI passed, by GitHub's word");
+      const keptAsText = await drive(keptDirs, ["--no-github"]);
+      ok(keptAsText.code === 0 && !/cacheReadTokens|findingsText|Nothing is added up/.test(keptAsText.out), "the text gives nothing of a kept report");
+      ok(readFileSync(reportFile(keptRun), "utf8") === keptText && readdirSync(bare).join() === "record.json", "the command writes no kept report, and leaves the kept one as it was");
+      writeFileSync(reportFile(bare), JSON.stringify({ v: 1, madeAt: `${String.fromCharCode(27)}[2J`, at: "end", github: false, report: {}, usage: [{ role: "worker", nth: 1, models: [{ model: `m${String.fromCharCode(27)}` }] }], usageUnread: [`u${String.fromCharCode(7)}`], usageNote: "x", findingsText: "/etc/passwd" }));
+      const oddKept = await drive(keptDirs, ["--json", "--no-github"]);
+      ok(oddKept.code === 0 && !/[\x00-\x09\x0b-\x1f\x7f]/.test(oddKept.out) && JSON.parse(oddKept.out).keptReports.readings.length === 2 && JSON.parse(oddKept.out).keptReports.readings[1].findingsText === null && JSON.parse(oddKept.out).keptReports.readings[1].madeAt === "", "a kept report is JSON from disk: its words are given printable, and a date or a file name that is none the runner writes is blank or null");
+      // A record that can't be read gives no reading, whatever is kept beside it.
+      const garbled = addRun(keptDirs.state, "2026-12-14T17-00-00-000Z", () => {});
+      writeFileSync(reportFile(garbled), keptText);
+      writeFileSync(recordFile(garbled), "{ not json");
+      const withGarbled = JSON.parse((await drive(keptDirs, ["--json", "--no-github"])).out);
+      ok(withGarbled.reports.length === 2 && withGarbled.keptReports.readings.length === 2 && withGarbled.notes.some((x: string) => x.startsWith("1 record(s) couldn't be read")), "a run whose record can't be read has no report and no kept reading given, though a kept report lies beside it");
       // A run is its directory, whatever its record calls itself.
       const renamed = dirs();
       addRun(renamed.state, "2026-12-14T15-00-00-000Z", (r) => { r.run = "2026-12-14T16-00-00-000Z"; });

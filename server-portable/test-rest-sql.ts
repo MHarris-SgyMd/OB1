@@ -21,8 +21,8 @@
  */
 
 import { SQL } from "bun";
-import { childPort, createAssert, guarded, resetSchema } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, replyOf, servedByMcpServer } from "./test-support.ts";
+import { childPort, createAssert, guarded, requireDatabaseUrl } from "../db/test-support.ts";
+import { axisFor, bootBrain, replyOf, stubFetch } from "./test-support.ts";
 import { authenticate, CLIENT_SCOPES, hashKey } from "./auth.ts";
 import { z } from "zod";
 import { META_SCALAR_KEYS, ok } from "./core/refusal.ts";
@@ -41,11 +41,7 @@ import { checkerOver, subjectHash, tokenSettings } from "./oauth-token.ts";
 const CLAIM_RULES = (section: string) => ` (claim rules: docs/work-claims.md, "${section}")`;
 const unruled = (t: string, section: string) => (t.endsWith(CLAIM_RULES(section)) ? t.slice(0, -CLAIM_RULES(section).length) : `${t} [no pointer to ${section}]`);
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-rest-sql.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-rest-sql.ts");
 
 const EMBEDDING_DIM = 1536;
 const EMBEDDING_MODEL = "openai/text-embedding-3-small";
@@ -53,23 +49,15 @@ process.env.OB1_EMBEDDING_DIM = String(EMBEDDING_DIM);
 process.env.OB1_EMBEDDING_MODEL = EMBEDDING_MODEL;
 
 const { assert, report } = createAssert();
-await resetSchema(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL });
 
-// ── Stub only the model provider (test-e2e-sql.ts's stub) ────────────────────
+// ── Stub only the model provider (stubFetch, as test-e2e-sql.ts's) ───────────
 const STUB_BASE = "https://stub.invalid/v1";
-const KNOWN: Record<string, number> = { alpha: 0, beta: 1, gamma: 2 };
-const axisFor = (text: string) => KNOWN[Object.keys(KNOWN).find((k) => text.toLowerCase().includes(k)) ?? ""] ?? 3;
-const realFetch = globalThis.fetch;
 let inferCalls = 0;
-globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const url = String(input instanceof Request ? input.url : input);
-  if (url.startsWith(STUB_BASE)) {
-    const body = JSON.parse(String(init?.body ?? "{}"));
-    if (url.endsWith("/embeddings")) {
-      const v = new Array(EMBEDDING_DIM).fill(0);
-      v[axisFor(String(body.input))] = 1;
-      return new Response(JSON.stringify({ data: [{ embedding: v }] }), { headers: { "Content-Type": "application/json" } });
-    }
+const realFetch = stubFetch(STUB_BASE, {
+  dim: EMBEDDING_DIM,
+  axis: axisFor(["alpha", "beta", "gamma"]),
+  answer: ({ path, body }) => {
+    if (path.endsWith("/embeddings")) return undefined;
     // The priority inference's call (SMD-3670's [20]): a capture marked "[20]" whose text says "Urgent" reads High on it,
     // due "by Friday"; any other text reads nothing. Counted, so a capture with the knob off is seen to make none.
     if (body.messages?.[0]?.content === INFER_PROMPT) {
@@ -80,48 +68,46 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const answer = said.includes("[20f]") ? { level: "urgent", level_phrase: "Urgent", due_phrase: "before Friday", due_date: null }
         : said.includes("[20c]") ? { level: "medium", level_phrase: "Medium", due_phrase: null }
         : said.includes("[20]") && said.includes("Urgent") ? { level: "urgent", level_phrase: "Urgent", due_phrase: "by Friday", due_date: null } : { level: null };
-      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }), { headers: { "Content-Type": "application/json" } });
+      return Response.json({ choices: [{ message: { content: JSON.stringify(answer) } }] });
     }
     // A capture marked "rho: remind me" reads action items (SMD-3665 PR 3a's [15]): a repeat in another case, a blank and a number among them;
     // one marked "rho: a long list" reads 25 texts, each twice in two cases, so the 20 proposed are 20 distinct.
     const actionItems = JSON.stringify(body).includes("rho: remind me") ? ["call the dentist", "Call the dentist", "  ", 7, "book the vet"]
       : JSON.stringify(body).includes("rho: a long list") ? Array.from({ length: 25 }, (_, i) => [`task ${i}`, `TASK ${i}`]).flat() : undefined;
-    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ topics: ["stubbed"], type: "idea", ...(actionItems ? { action_items: actionItems } : {}) }) } }] }), { headers: { "Content-Type": "application/json" } });
-  }
-  return realFetch(input as RequestInfo, init);
-}) as typeof fetch;
+    return actionItems ? Response.json({ choices: [{ message: { content: JSON.stringify({ topics: ["stubbed"], type: "idea", action_items: actionItems }) } }] }) : undefined;
+  },
+});
 
-process.env.OB1_LLM_BASE_URL = STUB_BASE;
-process.env.OB1_LLM_LOCAL = "1";
-process.env.OPENROUTER_API_KEY = "stub";
-delete process.env.OB1_STORE;
-delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-process.env.MCP_ACCESS_KEY = "legacy-raw"; // the legacy single key: full write, named MCP_ACCESS_KEY
-delete process.env.OB1_QUERY_LOG; // off: a read through one door must leave nothing the other door's read would see
-process.env.DATABASE_URL = URL_;
-process.env.OB1_AGENT_CACHE_TTL_MS = "0"; // a revocation reaches the next request
-process.env.OB1_INFER_PRIORITY = "on"; // [20]: every capture asks; only a "[20]" text's answer states anything (the env is frozen at the first request)
 const KEYS = { writer: "writer-raw", reader: "reader-raw", hook: "hook-raw", gone: "gone-raw", forwarder: "forwarder-raw", forwarderGone: "forwarder-gone-raw", fresh: "fresh-raw", rival: "rival-raw" } as const;
-process.env.MCP_ACCESS_KEYS = [
-  `writer:write:${hashKey(KEYS.writer)}`, `reader:read:${hashKey(KEYS.reader)}`,
-  `hook:capture:${hashKey(KEYS.hook)}`, `gone:write:${hashKey(KEYS.gone)}`,
-  // Forwarders (SMD-2284): no caller's keys; read in the REST core's forwarder slot alone.
-  `mcp-forwarder:forward:${hashKey(KEYS.forwarder)}`, `old-forwarder:forward:${hashKey(KEYS.forwarderGone)}`,
-  `fresh:write:${hashKey(KEYS.fresh)}`, // never used but by [6b]'s refused forwarded request
-  `rival:write:${hashKey(KEYS.rival)}`, // [10]'s second agent, beside the writer
-].join(",");
 
 // Both doors in one process, over the one process root (root.ts): one store. The MCP server is the REST core's
 // client (SMD-2287), so its reply is render.ts over the REST answer by construction; [2] holds both to a core of this
 // suite's own besides (`directly`).
-const mcpServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (await mcpUnderTest()).fetch });
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
+const { server: mcpServer, client: clientOf } = await bootBrain(assert, {
+  url: URL_, dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, provider: STUB_BASE,
+  env: {
+    OB1_STORE: undefined,
+    OB1_METADATA_MODEL: undefined, // the server's default is sent, and the stub answers any
+    OPENROUTER_API_KEY: "stub",
+    MCP_ACCESS_KEY: "legacy-raw", // the legacy single key: full write, named MCP_ACCESS_KEY
+    OB1_QUERY_LOG: undefined, // off: a read through one door must leave nothing the other door's read would see
+    OB1_AGENT_CACHE_TTL_MS: "0", // a revocation reaches the next request
+    OB1_INFER_PRIORITY: "on", // [20]: every capture asks; only a "[20]" text's answer states anything (the env is frozen at the first request)
+    MCP_ACCESS_KEYS: [
+      `writer:write:${hashKey(KEYS.writer)}`, `reader:read:${hashKey(KEYS.reader)}`,
+      `hook:capture:${hashKey(KEYS.hook)}`, `gone:write:${hashKey(KEYS.gone)}`,
+      // Forwarders (SMD-2284): no caller's keys; read in the REST core's forwarder slot alone.
+      `mcp-forwarder:forward:${hashKey(KEYS.forwarder)}`, `old-forwarder:forward:${hashKey(KEYS.forwarderGone)}`,
+      `fresh:write:${hashKey(KEYS.fresh)}`, // never used but by [6b]'s refused forwarded request
+      `rival:write:${hashKey(KEYS.rival)}`, // [10]'s second agent, beside the writer
+    ].join(","),
+  },
+});
 const apiServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (await import("./api.ts")).default.fetch });
-const MCP = `http://127.0.0.1:${mcpServer.port}`;
 const API = `http://127.0.0.1:${apiServer.port}`;
 
 type Reply = { text: string; sc: Record<string, unknown>; isError: boolean };
-const client = mcpClient(MCP, KEYS.writer);
+const client = clientOf(KEYS.writer);
 async function mcp(name: string, args: Record<string, unknown>, key: string = KEYS.writer): Promise<Reply> {
   const body = await client.rpc("tools/call", { name, arguments: args }, { key });
   if (body.error) throw new Error(`JSON-RPC error on ${name}: ${JSON.stringify(body.error)}`);
