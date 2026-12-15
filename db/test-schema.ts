@@ -28586,9 +28586,9 @@ console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_ent
     const notes = await Promise.all(NAMES.map(async (n) => (await db.query<{ c: string | null }>(`SELECT obj_description(to_regclass($1), 'pg_class') AS c`, [n])).rows[0].c ?? ""));
     assert(NAMES.every((n) => SHAPES[n].test(d[n])) && notes.every((c) => /Migration 170 \/ SMD-2993/.test(c)),
       `both indexes in their shapes, each commented naming the migration (${JSON.stringify(d)})`);
-    // The plans they are for, the planner kept off a sequential or bitmap scan of the suite's few rows: a type's newest page read
-    // from the index with no sort; a count under a source's key from the partial index in a generic plan where the
-    // statement states the predicate, and not where it leaves it to the parameter.
+    // The plans they are for, the planner kept off a sequential or bitmap scan of the suite's few rows: a type's
+    // newest page read from the index with no sort; a count under a source's key from the partial index in a generic
+    // plan where the statement states the predicate, and not where it leaves it to the parameter.
     const plan = async (sql: string) => (await db.query<{ "QUERY PLAN": string }>(`EXPLAIN (COSTS OFF) ${sql}`)).rows.map((r) => r["QUERY PLAN"]).join(" | ");
     await db.exec(`SET enable_seqscan = off; SET enable_bitmapscan = off; SET plan_cache_mode = force_generic_plan;
       PREPARE s154(text) AS SELECT count(*) FROM thought_entities m WHERE m.extraction_key = $1 AND m.extraction_key LIKE 'source:%';

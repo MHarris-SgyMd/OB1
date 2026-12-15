@@ -1552,20 +1552,19 @@ the same, slower.
     person merged into an entity finds that entity), one a type, in type order, with no
     cursor: a name under two types lists both. `min_mentions` still applies (in either
     order), and `nameMatched` says how many the name stood for before it, so "none by that
-    name" and "none at the minimum" read apart. A merged-in name finds its entity even where
-    only a since-forgotten thought gave it, so a read key can confirm such a guessed name
-    (SMD-5255).
+    name" and "none at the minimum" read apart. A merged-in name finds its entity even
+    where only a since-forgotten thought gave it, so a read key can confirm such a guessed
+    name (SMD-5255).
   - **Otherwise** the entities of `type` (all six when omitted) with at least
     `min_mentions` mentions (1 by default; 0 lists the unmentioned too, but only one an
     edge, a merge record or a priority statement, open or closed, holds: an entity nothing
     holds, a deleted thought's residue (016's delete prunes nothing), is never listed nor
     found by name, as forget_thought's rule (139) calls it bare; SMD-5348 prunes it at the
-    delete), in `order`:
-    `recent`, the most recently seen first (last_seen_at, ties by id), or `mentions`, the
-    most mentioned first (ties by id; there a minimum of 0 reads as 1, and the reply's
-    `minMentions` says so). `limit` is 1–100 (20 by default); a `cursor` pages on, passed
-    back as `after` with the same selection, and one made under another, or given with a
-    name, is refused `REFUSED_CURSOR` (`filters`).
+    delete), in `order`: `recent`, the most recently seen first (last_seen_at, ties by
+    id), or `mentions`, the most mentioned first (ties by id; there a minimum of 0 reads
+    as 1, and the reply's `minMentions` says so). `limit` is 1–100 (20 by default); a
+    `cursor` pages on, passed back as `after` with the same selection, and one made under
+    another, or given with a name, is refused `REFUSED_CURSOR` (`filters`).
   - **The most recently seen are walked** by migration 170's `(entity_type, last_seen_at
     DESC, id DESC)` index, each type's run merged, a window at a time (`ENTITY_LIST` in
     `store-sql.ts`: four pages or 100 entities first, each window four times the last up
@@ -1586,17 +1585,17 @@ the same, slower.
     a prepared statement reuses for any key still reads it. The most mentioned are counted
     first too, under any filters: every mention under them is read, and an entity whose
     count moves during a walk may be listed twice or missed.
-- **`entity_counts(type?, role?, extraction_key?)`** (REST `GET /v1/entity-counts`, a path of
-  its own so no entity id is taken for it) counts, for each type (all six, or `type`
-  alone), its entities (every one, mentioned or not), those with a mention under the role
-  and pass (`mentioned`), and the mentions (`mentions`); the mentions by role (`roles`:
-  author, recipient, cc, participant, and null for a plain mention, those present); and
-  the whole (`total`), all three read in one statement, so one snapshot. Under
-  `source:api:gmail` it is a source's authors, recipients and
-  copies (SMD-2140's audit). A source's counts can fall short of what it stated where
-  another structured pass's row (another `source:` key) stood first (`heldElsewhere`,
-  given only to the writer: no read shows the shortfall), and a person stated in two roles
-  of one thought counts once. `entities` counts every row of the type whatever the filters.
+- **`entity_counts(type?, role?, extraction_key?)`** (REST `GET /v1/entity-counts`, a
+  path of its own so no entity id is taken for it) counts, for each type (all six, or
+  `type` alone), its entities (every one, mentioned or not), those with a mention under
+  the role and pass (`mentioned`), and the mentions (`mentions`); the mentions by role
+  (`roles`: author, recipient, cc, participant, and null for a plain mention, those
+  present); and the whole (`total`), all three read in one statement, so one snapshot.
+  Under `source:api:gmail` it is a source's authors, recipients and copies (SMD-2140's
+  audit). A source's counts can fall short of what it stated where another structured
+  pass's row (another `source:` key) stood first (`heldElsewhere`, given only to the
+  writer: no read shows the shortfall), and a person stated in two roles of one thought
+  counts once. `entities` counts every row of the type whatever the filters.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
   confidences, counts, times and pass keys; an entity's name and a thought's title are
   the text's alone, quoted, as other reads keep outside text out of the value. REST
@@ -1608,16 +1607,15 @@ the same, slower.
 - **The listing's cost** (PR 2, `changes/smd-2993-pr-2.md`), at a million thoughts
   (4.95 million entities, 15.7 million mentions) with migration 170's indexes: a page of
   the most recently seen, 1 ms; at a minimum of 50, 26 ms; under a source's key, 0.05 to
-  0.15 s most recently seen, and most mentioned 7 ms with a role or tens of milliseconds
-  without; the most mentioned under no key, 1.1
-  to 1.4 s. A walk under sparse filters costs 0.1 to 2 s a call (a role under no key 0.2
-  to 0.5 s, an extraction's key with a role it never carries up to 2 s) and can take many
-  calls to its end; its short page says so and names the reads that answer in one call.
-  At a minimum of 0, a walk past many entities nothing holds asks each what holds it:
-  0.15 to 0.6 s a call past 100,000 of them, all the newest (SMD-5348 prunes them).
-  The counts: 0.2 to 0.6 s under a source's key, 4 to 17 s under none or an extraction's. At
-  stable's size every read is tens of milliseconds at most. No read has a time bound
-  yet (SMD-5256).
+  0.17 s most recently seen, and most mentioned 7 ms with a role or tens of milliseconds
+  without; the most mentioned under no key, 1.1 to 1.4 s. A walk under sparse filters
+  costs 0.1 to 2 s a call (a role under no key 0.2 to 0.5 s, an extraction's key with a
+  role it never carries up to 2 s) and can take many calls to its end; its short page
+  says so and names the reads that answer in one call. At a minimum of 0, a walk past
+  many entities nothing holds asks each what holds it: 0.15 to 0.6 s a call past 100,000
+  of them, all the newest (SMD-5348 prunes them). The counts: 0.2 to 0.6 s under a
+  source's key, 4 to 17 s under none or an extraction's. At stable's size every read is
+  tens of milliseconds at most. No read has a time bound yet (SMD-5256).
 - **Cost** at stable's size and at a million thoughts is in `changes/smd-2993-pr-1.md`.
   Every read is a few milliseconds at stable's size, and at most a few tens of
   milliseconds at a million thoughts, but two, for an entity on a large share of the

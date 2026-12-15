@@ -2720,8 +2720,8 @@ export class SqlStore implements ThoughtStore {
       // takes a minimum of 0 as 1.
       const min = Math.max(1, w.minMentions);
       if (w.order === "mentions") {
-        // The page of counts first, then its entities: joined before the page, every entity counted read its row (15 s
-        // at a million thoughts, 1.8 s counted first). A type is joined while counting, so only its mentions are
+        // The page of counts first, then its entities: joined before the page, every entity counted read its row (6.3 s
+        // at a million thoughts, 1.1 to 1.4 s counted first). A type is joined while counting, so only its mentions are
         // grouped; without one, no entity is read but the page's.
         ENTITY_LIST.lastPlan = "counted, most mentioned";
         const typed = w.types === null ? this.sql`` : this.sql` JOIN ob1_entities x ON x.id = m.entity_id AND x.entity_type = ANY(${types}::text[])`;
@@ -2744,19 +2744,17 @@ export class SqlStore implements ThoughtStore {
            LIMIT ${w.limit}::int`);
       }
       // The walk: the entities newest last_seen_at first by migration 170's (entity_type, last_seen_at DESC, id DESC)
-      // index, each type's read from its place and the types merged, a window at a time. An entity is kept when its
-      // mentions under the filters reach the minimum, counted no further than the minimum; the page's own are then
-      // counted whole. A window is four pages or ENTITY_LIST.firstWindow, whichever is more, each next four times the
-      // last up to ENTITY_LIST.maxWindow, and a call reads ENTITY_LIST.windows of them at most: a page still short then
-      // comes back with where the walk stopped (sparse filters, or a high minimum, over many entities), so no call
-      // reads every entity.
+      // index, each type's read from its place and the types merged, a window at a time, sized and bounded a call by
+      // ENTITY_LIST, so no call reads every entity. An entity is kept when its mentions under the filters reach the
+      // minimum, counted no further than the minimum; the page's own are then counted whole.
       ENTITY_LIST.lastPlan = "walk";
       // A minimum of 0 asks held(), whose statements are read only where the role may: one check for the call.
       const priority = w.minMentions === 0 ? await this.canReadPriorities() : false;
       const window = async (from: EntityListPosition | null, size: number, need: number) => {
-        // The place as one row comparison, which the index (both its columns descending) reads as its condition: an OR on
-        // the id was filtered row by row, so a cursor deep in a group of entities sharing one sighting (a writer stamps
-        // all its entities with one time) read the group up to it (review pass 1, run: 22 ms a page 240,000 deep, 0.1 ms).
+        // The place as one row comparison, which the index (both its columns descending) reads as its condition: an OR
+        // on the id was filtered row by row, so a cursor deep in a group of entities sharing one sighting (a writer
+        // stamps all its entities with one time) read the group up to it (review pass 1, run: 22 ms a page 240,000
+        // deep, 0.1 ms).
         const cut = from === null ? this.sql`TRUE` : this.sql`(x.last_seen_at, x.id) < (${from.at}::timestamptz, ${from.id}::uuid)`;
         // Each type read from its own run of the index, then merged: the index leads with the type, so a read of
         // several types by `= ANY` would sort every entity of them.
@@ -2816,7 +2814,7 @@ export class SqlStore implements ThoughtStore {
     //   to the whole, the types asked read from them. One pass grouping by entity, role and type with distinct counts
     //   took 15 s at a million thoughts.
     // - `r`: by role, the mentions alone where every type is asked (no entity read), joined to the type where one is;
-    //   no count of the entities in each role, which sorted every mention (6 s at a million thoughts).
+    //   no count of the entities in each role, which sorted every mention (8.5 s of 13.8 at a million thoughts).
     const rows = await this.sql`
       SELECT 'e' AS k, entity_type AS type, NULL::text AS role, count(*)::bigint AS n, NULL::bigint AS mentions
         FROM ob1_entities WHERE entity_type = ANY(${types}::text[]) GROUP BY entity_type

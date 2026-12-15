@@ -5676,7 +5676,7 @@ console.log("\n[35] record_thought_mentions through both doors (SMD-3339 PR 2, m
   }
 }
 
-console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a thought's entities — GET /v1/thoughts/{id}/entities and MCP thought_entities, one reply — the most confident first, paged, a superseded thought's labelled; an entity by its id (PR 1b: GET /v1/entities/{id}, a name being the listing's) and MCP entity, one reply — its thoughts newest first, the undated first, a superseded one labelled and listed, each mention's role, confidence and pass, filtered by role and by extraction key; its neighbours by relation, direction and support, from either end; the store's name resolution, as the writer resolves names (any case, a merged name, both types of a name under two); a walk of its thoughts by cursor reads each once while a mention of it is captured; each cursor refused under other filters; the old route gone and a name refused by the schema, no entity 404; a read key reads both, a capture key is refused");
+console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a thought's entities — GET /v1/thoughts/{id}/entities and MCP thought_entities, one reply — the most confident first, paged, a superseded thought's labelled; an entity by its id (PR 1b: GET /v1/entities/{id}, a name being the listing's) and MCP entity, one reply — its thoughts newest first, the undated first, a superseded one labelled and listed, each mention's role, confidence and pass, filtered by role and by extraction key; its neighbours by relation, direction and support, from either end; a name through the listing, as the writer resolves names (any case, a merged name, both types of a name under two); a walk of its thoughts by cursor reads each once while a mention of it is captured; each cursor refused under other filters; the old route gone and a name refused by the schema, no entity 404; a read key reads both, a capture key is refused");
 {
   const own = async (content: string) => String((await rest("POST", "/v1/thoughts", { content })).body.id);
   const at = (id: string, ts: string) => sql`UPDATE thoughts SET created_at = ${ts}::timestamptz WHERE id = ${id}::uuid`;
@@ -6053,14 +6053,14 @@ console.log("\n[36] The entity graph read through both doors (SMD-2993 PR 1): a 
   }
 }
 
-console.log("\n[37] The entity listing and counts through both doors (SMD-2993 PR 2, migration 170): GET /v1/entities and MCP list_entities, one reply — the most recently seen first, each entity's mentions under a role and a pass, the count its read gives under the same; of a type, at a minimum, the most mentioned first; paged by cursor, each once, while an entity seen again moves to the front and is not listed twice; a short page with a cursor where the walk's bound is reached; by name, every entity it stands for, one a type, a merged name too, with no cursor; under a source's key by migration 170's partial index; each cursor refused under another selection or with a name, a foreign or unreadable one by shape; GET /v1/entity-counts and MCP entity_counts, one reply — entities, mentioned and mentions by type, mentions by role, the whole, matching the database; the schema's bounds 400; a read key reads both, a capture key is refused");
+console.log("\n[37] The entity listing and counts through both doors (SMD-2993 PR 2, migration 170): GET /v1/entities and MCP list_entities, one reply — the most recently seen first, each entity's mentions under a role and a pass, the count its read gives under the same; of a type, at a minimum, the most mentioned first; paged by cursor, each once, while an entity seen again moves to the front and is not listed twice; a short page with a cursor where the walk's bound is reached; by name, every entity it stands for, one a type, a merged name too, with no cursor; under a source's key by migration 170's partial index; each cursor refused under another selection or with a name, a foreign or unreadable one by shape; GET /v1/entity-counts and MCP entity_counts, one reply — entities, mentioned and mentions by type, mentions by role, the whole, matching the database; a count whose connection is lost rejecting alone; an entity nothing holds never listed, one an edge, a merge record or a priority statement alone holds listed with 0; the schema's bounds 400; a read key reads both, a capture key is refused");
 {
   const { ENTITY_LIST } = await import("./store-sql.ts");
   const q = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
   const list = (o: Record<string, string | number> = {}, key: string = KEYS.writer) => rest("GET", `/v1/entities${Object.keys(o).length ? `?${q(o)}` : ""}`, undefined, key);
   const counts = (o: Record<string, string | number> = {}, key: string = KEYS.writer) => rest("GET", `/v1/entity-counts${Object.keys(o).length ? `?${q(o)}` : ""}`, undefined, key);
   type Listed = { id: string; type: string; name?: string; firstSeenAt: string | null; lastSeenAt: string | null; mentions: number };
-  type LPage = { name: string | null; type: string | null; role: string | null; extractionKey: string | null; minMentions: number; order: string; entities: Listed[]; cursor: string | null; partial: boolean };
+  type LPage = { name: string | null; nameMatched: number | null; type: string | null; role: string | null; extractionKey: string | null; minMentions: number; order: string; entities: Listed[]; cursor: string | null; partial: boolean };
   type CPage = { type: string | null; role: string | null; extractionKey: string | null; types: { type: string; entities: number; mentioned: number; mentions: number }[]; roles: { role: string | null; mentions: number }[]; total: { entities: number; mentioned: number; mentions: number } };
   const page = (r: { body: unknown }) => r.body as LPage;
   const own = async (content: string) => String((await rest("POST", "/v1/thoughts", { content })).body.id);
@@ -6106,7 +6106,7 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
              (SELECT id::text FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'mary jackson') AS mj`;
     const name = (id: string) => Object.entries(ids).find(([, v]) => v === id)?.[0] ?? id.slice(0, 8);
     assert(s4.status === 200 && s5.status === 200 && s6.status === 200 && Object.values(ids).every((v) => typeof v === "string"),
-      `the case stands: six notes, five entities the extraction recorded and a source's statements with roles, a merged name, each one's last sighting set apart (${s4.status} ${s6.status} ${JSON.stringify(ids)})`);
+      `the case stands: six notes, five entities the extraction recorded and a source's statements with roles, a merged name, each one's last sighting set apart (${s4.status} ${s5.status} ${s6.status} ${JSON.stringify(ids)})`);
 
     // Through both doors, one reply: under the extraction's key, the most recently seen first, each with its count.
     const [l1, l1Mcp] = await Promise.all([list({ extraction_key: KEY }), mcp("list_entities", { extraction_key: KEY })]);
@@ -6203,7 +6203,7 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
 
     // The walk's bound: windows of two, one a call: a page stops short with a cursor, and the cursor goes on from there.
     const saved = { ...ENTITY_LIST };
-    let bounded: LPage[] = [];
+    const bounded: LPage[] = [];
     try {
       Object.assign(ENTITY_LIST, { firstWindow: 2, maxWindow: 2, windows: 1 });
       let after: string | null = null;
@@ -6216,11 +6216,11 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
     } finally {
       Object.assign(ENTITY_LIST, saved);
     }
-    const rest3 = bounded.at(-1)?.cursor ? await walk({ extraction_key: KEY, min_mentions: 2, limit: 2, after: String(bounded.at(-1)?.cursor) }) : [];
-    const boundedIds = [...bounded, ...rest3].flatMap((p) => p.entities.map((e) => e.id));
+    const onward = bounded.at(-1)?.cursor ? await walk({ extraction_key: KEY, min_mentions: 2, limit: 2, after: String(bounded.at(-1)?.cursor) }) : [];
+    const boundedIds = [...bounded, ...onward].flatMap((p) => p.entities.map((e) => e.id));
     const boundedText = rendered((v) => say.renderListEntities(ok(v)), bounded[1]).content[0].text;
     assert(same(bounded.map((p) => p.entities.length), [2, 1, 0]) && same(bounded.map((p) => p.partial), [false, true, true]) && bounded.every((p) => p.cursor !== null)
-        && same(boundedIds, [ids.kj, ids.dv, ids.ibm]) && rest3.at(-1)?.cursor === null
+        && same(boundedIds, [ids.kj, ids.dv, ids.ibm]) && onward.at(-1)?.cursor === null
         && boundedText.includes("This page stopped short: a call walks a bounded number of entities") && boundedText.includes("pass it as `after` with extraction_key"),
       `a walk bounded to one window of two a call: the first page full, the next short with a cursor (one of two qualifying), the next empty with a cursor, and the cursor goes on to the end; each entity once (${JSON.stringify(bounded.map((p) => [p.entities.length, p.partial]))} ${JSON.stringify(boundedIds.map(name))})`);
 
@@ -6228,7 +6228,7 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
     // at a minimum of 0, in either order, with 0 (review pass 1: alike to a name of nothing, and 0 read as 1 under mentions).
     const [orphanName, orphanMcp, orphanZero] = await Promise.all([list({ name: "Orphan Ledger 37" }), mcp("list_entities", { name: "Orphan Ledger 37" }),
       list({ name: "orphan ledger 37", min_mentions: 0, order: "mentions" })]);
-    assert(page(orphanName).entities.length === 0 && (page(orphanName) as LPage & { nameMatched?: number }).nameMatched === 1 && (page(nobody) as LPage & { nameMatched?: number }).nameMatched === 0
+    assert(page(orphanName).entities.length === 0 && page(orphanName).nameMatched === 1 && page(nobody).nameMatched === 0
         && orphanMcp.text === "The name \"Orphan Ledger 37\" stands for 1 entity, none with 1 mention or more. min_mentions: 0 lists them with their counts." && orphanMcp.sc.nameMatched === 1
         && page(orphanZero).entities.length === 1 && page(orphanZero).entities[0].mentions === 0 && page(orphanZero).minMentions === 0 && page(orphanZero).order === "mentions",
       `a name for an entity none mentions: none at the minimum, said apart from a name of nothing, with min_mentions 0 named; at 0, listed with its 0, in the most mentioned order too (${orphanMcp.text} | ${JSON.stringify(page(orphanZero).entities)})`);
@@ -6307,7 +6307,7 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
     let stray = 0;
     const onStray = () => { stray++; };
     process.on("unhandledRejection", onStray);
-    let lost = "", after = "";
+    let lost = "", recovered = "";
     try {
       await lone.entityCounts({ types: null });
       const [{ pid }] = await (lone as unknown as { sql: SQL }).sql`SELECT pg_backend_pid() AS pid`;
@@ -6324,15 +6324,15 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
       await holding;
       await locker.close();
       await Bun.sleep(300);
-      after = await lone.entityCounts({ types: ["person"] }).then((v) => `answered ${v.types.length}`, (e: Error) => `rejected: ${e.message}`);
+      recovered = await lone.entityCounts({ types: ["person"] }).then((v) => `answered ${v.types.length}`, (e: Error) => `rejected: ${e.message}`);
     } finally {
       process.off("unhandledRejection", onStray);
       await lone.close();
     }
-    assert(lost.startsWith("rejected") && stray === 0 && after === "answered 1",
-      `a count whose connection is lost mid-read rejects alone, no promise left rejected, and the next count answers (${lost} | ${stray} stray | ${after})`);
+    assert(lost.startsWith("rejected") && stray === 0 && recovered === "answered 1",
+      `a count whose connection is lost mid-read rejects alone, no promise left rejected, and the next count answers (${lost} | ${stray} stray | ${recovered})`);
 
-    // An entity nothing holds — no mention, edge, merge record or open priority statement: a deleted thought's residue —
+    // An entity nothing holds — no mention, edge, merge record or priority statement: a deleted thought's residue —
     // is never listed, at a minimum of 0 or by name; one an edge alone holds is (review pass 3: the listing reached
     // residue no read had reached, its name no thought's any longer).
     await sql`INSERT INTO ob1_entities (entity_type, name, normalized_name, last_seen_at) VALUES ('tool', 'Bare Ledger 37', 'bare ledger 37', '2030-02-01'), ('tool', 'Edge Ledger 37', 'edge ledger 37', '2030-01-31')`;
@@ -6347,10 +6347,10 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
       await sql`DELETE FROM ob1_entity_edges WHERE from_entity_id = ${edged}::uuid`;
       await sql`DELETE FROM ob1_entities WHERE id IN (${bare}::uuid, ${edged}::uuid)`;
     }
-    const firstTwo = (p: LPage | null) => p?.entities.map((e) => e.id) ?? [];
+    const listedIds = (p: LPage | null) => p?.entities.map((e) => e.id) ?? [];
     assert(bareNamed?.entities.length === 0 && (bareNamed as LPage & { nameMatched?: number }).nameMatched === 0 && bareMcp === "The name \"Bare Ledger 37\" stands for no entity: none has that name, nor one a person merged into it."
-        && same(edgeNamed?.entities.map((e) => [e.id, e.mentions]), [[edged, 0]]) && same(firstTwo(bareTop), [edged, ids.kj]) && same(firstTwo(bareTool), [edged, ids.ibm, (await sql`SELECT id::text AS id FROM ob1_entities WHERE normalized_name = 'orphan ledger 37'`)[0].id]),
-      `an entity nothing holds, the newest of all: never listed at a minimum of 0, of all types or its own, nor found by name (said as a name of nothing); one an edge alone holds, and one a merge record alone holds, listed with 0 (${JSON.stringify(firstTwo(bareTop).map(name))} ${JSON.stringify(firstTwo(bareTool).map(name))} | ${bareMcp})`);
+        && same(edgeNamed?.entities.map((e) => [e.id, e.mentions]), [[edged, 0]]) && same(listedIds(bareTop), [edged, ids.kj]) && same(listedIds(bareTool), [edged, ids.ibm, (await sql`SELECT id::text AS id FROM ob1_entities WHERE normalized_name = 'orphan ledger 37'`)[0].id]),
+      `an entity nothing holds, the newest of all: never listed at a minimum of 0, of all types or its own, nor found by name (said as a name of nothing); one an edge alone holds, and one a merge record alone holds, listed with 0 (${JSON.stringify(listedIds(bareTop).map(name))} ${JSON.stringify(listedIds(bareTool).map(name))} | ${bareMcp})`);
 
     // Every other way an entity is held, each its only one: an edge to it, a priority statement on it (open, and still
     // once cleared: 139 keeps an entity any statement names), and a statement taking its due time from it — each listed
@@ -6373,9 +6373,9 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
       await sql`DELETE FROM ob1_entities WHERE id IN (${edgeTo}::uuid, ${pri}::uuid, ${due}::uuid)`;
     }
     const heldIds = [edgeTo, pri, due, ids.ibm];
-    assert(stated.every((st) => st === 200) && same(firstTwo(heldOpen), heldIds) && same(firstTwo(heldClosed), heldIds)
+    assert(stated.every((st) => st === 200) && same(listedIds(heldOpen), heldIds) && same(listedIds(heldClosed), heldIds)
         && same(heldNames.map((p) => p.entities.map((e) => e.id)), [[edgeTo], [pri], [due]]),
-      `an entity held by an edge to it alone, by a priority statement alone (open, and still once cleared), and by a statement taking its due time from it alone: each listed at a minimum of 0 and found by name (${JSON.stringify(stated)} ${JSON.stringify(firstTwo(heldClosed).map(name))})`);
+      `an entity held by an edge to it alone, by a priority statement alone (open, and still once cleared), and by a statement taking its due time from it alone: each listed at a minimum of 0 and found by name (${JSON.stringify(stated)} ${JSON.stringify(listedIds(heldClosed).map(name))})`);
 
     // The schema's bounds, before the brain is asked; scope.
     // A NUL in a name (review pass 1, run: a 500 from Postgres's text).
@@ -6386,7 +6386,7 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
       `a minimum below 0, an order, name, type, limit or key out of shape, a role or a type no one has: 400; a read key reads both, a capture key is refused both 403 (${JSON.stringify(shaped.map((r) => r.status))} ${rL.status} ${rC.status} ${hL.status} ${hC.status})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE '[37] listing:%'`;
-    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('katherine johnson', 'dorothy vaughan', 'fortran manual', 'ibm 7090', 'mary jackson', 'annie easley', 'christine darden', 'mary winston', 'orphan ledger 37', 'bare ledger 37', 'edge ledger 37', 'edgeto ledger 37', 'pri ledger 37', 'due ledger 37') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('katherine johnson', 'dorothy vaughan', 'fortran manual', 'ibm 7090', 'mary jackson', 'annie easley', 'christine darden', 'mary winston', 'orphan ledger 37', 'order probe 37', 'bare ledger 37', 'edge ledger 37', 'edgeto ledger 37', 'pri ledger 37', 'due ledger 37') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
   }
 }
 

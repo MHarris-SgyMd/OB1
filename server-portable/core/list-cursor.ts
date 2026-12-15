@@ -152,6 +152,8 @@ export function parseEntityCursor(raw: string): EntityCursorAt | null {
 /** list_entities' orders (SMD-2993 PR 2): the most recently seen first, or the most mentioned. */
 export const ENTITY_LIST_ORDERS = ["recent", "mentions"] as const;
 export type EntityListOrder = (typeof ENTITY_LIST_ORDERS)[number];
+/** The largest minimum mention count list_entities takes: past a brain's mentions it names nothing, and the bound keeps a cursor's number a number. */
+export const ENTITY_MIN_MENTIONS_MAX = 1_000_000_000;
 
 /**
  * What a list_entities cursor was made under and where its page ended (SMD-2993 PR 2): the order, the type (null for
@@ -179,15 +181,11 @@ export function parseEntitiesCursor(raw: string): EntitiesCursorAt | null {
   if (role !== null && !(MENTION_ROLES as readonly unknown[]).includes(role)) return null;
   if (extractionKey !== null && (typeof extractionKey !== "string" || !PASS_KEY_CHARS.test(extractionKey))) return null;
   if (typeof minMentions !== "number" || !Number.isSafeInteger(minMentions) || minMentions < 0 || minMentions > ENTITY_MIN_MENTIONS_MAX) return null;
-  // The place its order reads: a time under `recent`, a count under `mentions` — never both.
-  // A count is Postgres's int, as the listing counts: one past it is no cursor of the listing's (review pass 1, run: a
-  // 500 on the cast).
+  // The place its order reads: a time under `recent`, a count under `mentions` — never both. A count is Postgres's int,
+  // as the listing counts: one past it is no cursor of the listing's (review pass 1, run: a 500 on the cast).
   if (order === "recent" ? !(n === null && pgStamp(at)) : !(at === null && typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 2_147_483_647)) return null;
   return { order: order as EntityListOrder, type: type as string | null, role: role as string | null, extractionKey: extractionKey as string | null, minMentions, at: at as string | null, n: n as number | null, id: id.toLowerCase() };
 }
-
-/** The largest minimum mention count list_entities takes: past a brain's mentions it names nothing, and the bound keeps a cursor's number a number. */
-export const ENTITY_MIN_MENTIONS_MAX = 1_000_000_000;
 
 /**
  * Whether `at` is timestamptz's text as Postgres writes it — a date, a clock to

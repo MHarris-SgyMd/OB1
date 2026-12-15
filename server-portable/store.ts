@@ -1240,8 +1240,9 @@ export type EntityListRow = EntityRecord & { mentions: number; position: EntityL
  * recently seen reads a bounded number of entities a call, so a page can be short with more to come; null at the end).
  */
 export type EntityListPage = { rows: EntityListRow[]; next: EntityListPosition | null };
-/** The counts under a role and a pass (each optional): one line per type, one per role, and the whole. */
+/** A line of the counts: the entities, those with a mention under the role and pass, and those mentions. */
 export type EntityCountLine = { entities: number; mentioned: number; mentions: number };
+/** The counts under a role and a pass (each optional): one line per type, one per role, and the whole. */
 export type EntityCounts = {
   types: (EntityCountLine & { type: string })[];
   roles: { role: string | null; mentions: number }[];
@@ -4058,8 +4059,8 @@ export interface ThoughtStore {
    * normalised name or one a human merged into it) under a type or under any (SMD-2993 PR 1): at most one an id, one
    * per type a name — as the writer resolves it, the entity the name was merged into before one whose own name it is
    * — in type order. A name that normalises to nothing names none, and by name a bare entity (nothing holds it: no
-   * mention, edge, merge record or open priority statement, PR 2 review pass 3) is none. The entity read asks by id alone
-   * since PR 1b; the listing (PR 2) asks by name.
+   * mention, edge, merge record or priority statement, open or closed — 139's rule, PR 2 review passes 3 and 4) is
+   * none. The entity read asks by id alone since PR 1b; the listing (PR 2) asks by name.
    */
   findEntities(by: { id: string } | { name: string; type?: string }): Promise<EntityRecord[]>;
 

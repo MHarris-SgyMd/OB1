@@ -100,10 +100,10 @@ export async function entity(ctx: Ctx, _principal: Principal, { id, role, extrac
 export type EntityListed = EntityRecord & { mentions: number };
 /**
  * The `list_entities` read (SMD-2993 PR 2): the selection read under (the name asked, or null, and how many entities it
- * stands for before the minimum, `nameMatched`, null without a name; the type, role and pass,
- * each null for none; the minimum mention count as applied; the order), the page, the cursor past it (null at the end,
- * and always for a name), and whether the page stopped short of `limit` with more to read (`partial`: the walk of the
- * most recently seen reads a bounded number of entities a call).
+ * stands for before the minimum, `nameMatched`, null without a name; the type, role and pass, each null for none; the
+ * minimum mention count as applied; the order), the page, the cursor past it (null at the end, and always for a name),
+ * and whether the page stopped short of `limit` with more to read (`partial`: the walk of the most recently seen reads
+ * a bounded number of entities a call).
  */
 export type EntityListResult = {
   name: string | null; nameMatched: number | null; type: string | null; role: string | null; extractionKey: string | null; minMentions: number; order: EntityListOrder;
