@@ -21,18 +21,14 @@ import { SQL } from "bun";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAssert, dropSchema, runScript } from "../db/test-support.ts";
+import { createAssert, dropSchema, requireDatabaseUrl, runScript } from "../db/test-support.ts";
 import { hashKey } from "./auth.ts";
 import type { PluginSql } from "./plugin-sdk.ts";
 import { migrationSha } from "../db/version.mjs";
 import { EMBEDDING_DIM, EMBEDDING_MODEL, MIGRATE_LOCK, pluginForeignOwned, pluginLoginUrl } from "../db/config.mjs";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 
-const URL_ = process.env.DATABASE_URL;
-if (!URL_) {
-  console.error("DATABASE_URL is not set. Try: ../db/with-postgres.sh bun test-plugins-sql.ts");
-  process.exit(2);
-}
+const URL_ = requireDatabaseUrl("test-plugins-sql.ts");
 
 // The width and model db/config.mjs read when the static imports above loaded
 // it — the migrator's and, pinned here, the servers' — so the schema and the
