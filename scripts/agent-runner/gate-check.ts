@@ -750,8 +750,8 @@ export async function selfCheck(): Promise<number> {
       branchOf("agent/smd-9-colouronly", { "c.cast": `[0.1, "o", "${esc}[1mExample-MacBook-Pros"]\n` }, "[core] a longer word (SMD-9)");
       await ok(() => hostCheck(gate(input({ branch: "agent/smd-9-colouronly" })))?.pass === true, "after a colour code, a longer word holding the name still passes");
       // Review pass 4: a file padding a long run of white space after the computer name's first word met the regex
-      // engine's backtracking limit, so no name in the commit was found and the gate passed.
-      // The name is in a file git lists after the padding, so the commit's lines read whole meet the run first.
+      // engine's backtracking limit, so no name in the commit was found and the gate passed. The name is in a file git
+      // lists after the padding, so the commit's lines read whole meet the run first.
       // 950,000 line ends, the file under the gate's 1,000,000-byte cap: the commit's lines read whole meet the limit
       // from about 700,000 (Bun 1.4), so there is room for an engine with a higher one (review pass 6).
       branchOf("agent/smd-9-padhost", { "pad.txt": `Example’s${"\n".repeat(950_000)}`, "z-notes.md": "uname: Example-MacBook-Pro\n" }, "[core] padding (SMD-9)");

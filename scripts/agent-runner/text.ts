@@ -101,8 +101,8 @@ export const PLACEHOLDERS = ["<run>", "<tmp>", "<tmpdir>", "<state>", "<config>"
  * What may stand before the user name or a host name: no letter or digit, or a backslash escape's letter (`\n`, `\t`),
  * as JSON writes a line end or a tab inside a string, so a prompt at a line's start in a JSON-encoded transcript is
  * found (SMD-5270 review pass 2); or any JSON `\uXXXX` escape, as an encoder writes a curly quote or a dash before a
- * name (review pass 5); or a terminal escape ending in a letter or digit, so a coloured prompt in a report or a recorded session
- * is found (review passes 3 to 5):
+ * name (review pass 5); or a terminal escape ending in a letter or digit, so a coloured prompt in a report or a
+ * recorded session is found (review passes 3 to 5):
  *   - its ESC raw, as JSON escapes it, or as text writes it (`\033`, `\e`, `\x1b`); or the 8-bit CSI, raw only;
  *   - a CSI sequence as ECMA-48 shapes it: parameter bytes (`0`-`?`: a colour's `;` and `:`, bash's bracketed paste
  *     `?2004`, `>4;2`), intermediate bytes (` `-`/`: zsh's cursor shape `ESC[2 q`), a final letter (`ESC[01;32m`,
@@ -122,7 +122,7 @@ const NAME_BEFORE = String.raw`(?<=^|[^A-Za-z0-9]|\\[nrtbf]|\\[uU][0-9A-Fa-f]{4}
  *     image name, shows as `<user>-` and the rest.
  *   - Wherever no letter or digit adjoins it, so `<user>-mbp.local` and `@<user>` are replaced too (in the body
  *     replacing too much costs nothing, and too little names the maintainer: SMD-5199's rule), and after a JSON
- *     escape's letter (NAME_BEFORE: `\n<user>`, SMD-5270 review pass 2).
+ *     or terminal escape (NAME_BEFORE: `\n<user>`, SMD-5270 review passes 2 to 5).
  *   - The runner's own placeholders already in the text (PLACEHOLDERS, `<user>` among them) are passed over whole, so
  *     a name that is one of their words leaves them as they are, and a second pass changes nothing (review pass 1).
  *     Only those: the name in brackets of its own (`<name>`) is replaced (review pass 2).

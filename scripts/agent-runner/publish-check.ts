@@ -452,8 +452,6 @@ export async function selfCheck(): Promise<number> {
     ok(JSON.stringify(names) === JSON.stringify([FAKE_HOST, FAKE_COMPUTER, "Example-MacBook-Pro"]), "the host name, the computer name and the host name's first label, each once and trimmed, the longest first; none shorter than USER_MIN");
     ok(JSON.stringify(hostNameSpellings(["Example-Mini.lan", "example-mini"])) === JSON.stringify(["Example-Mini.lan", "Example-Mini"]), "a name in another case is the same name: kept once");
     ok(hostNameSpellings(["localhost", "localhost.localdomain", "LOCALHOST", "192.168.1.5", "::1", "fe80::1", "fe80::1%en0"]).length === 0, "localhost and an address, an IPv6 one with letters among them, name no one: none kept");
-    // Review pass 1: the computer name as a JSON encoder escapes its apostrophe, and with other white space between its words.
-    const escaped = `{"name":"Example${"\\"}u2019s MacBook Pro"}`;
     // Review pass 2: a name right after a JSON escape's letter (`\n`, `\t`), as a prompt at a line's start in a
     // JSON-encoded transcript is; a letter alone before it still makes another word.
     const bs = "\\";
@@ -480,6 +478,8 @@ export async function selfCheck(): Promise<number> {
     const more = [`${bs}u201c`, `${bs}u2014`, `${esc}[2 q`, `${esc}[>4;2m`, `${esc}7`, `${esc}#8`, `${String.fromCharCode(0x9b)}1m`, `${bs}033[1m`, `${bs}e[1m`, `${bs}x1b[1m`];
     ok(more.every((sh) => hostNameIn(`${sh}Example-MacBook-Pro`, HOST_NAMES) && scrubNames(`${sh}${FAKE_USER}`, FAKE_USER, HOST_NAMES).endsWith("<user>")), "a name after a JSON \\uXXXX escape, ESC[2 q, ESC[>4;2m, ESC7, ESC#8, the 8-bit CSI, or \\033[1m, \\e[1m and \\x1b[1m as text, is found");
     ok(scrubUser(`x(B${FAKE_USER} seven7${FAKE_USER} in#8${FAKE_USER}`, FAKE_USER) === `x(B${FAKE_USER} seven7${FAKE_USER} in#8${FAKE_USER}`, "without an ESC before them, the same letters are a longer word: left whole");
+    // Review pass 1: the computer name as a JSON encoder escapes its apostrophe, and with other white space between its words.
+    const escaped = `{"name":"Example${bs}u2019s MacBook Pro"}`;
     ok(scrubHostName(escaped, HOST_NAMES) === `{"name":"<host>"}` && scrubHostName(`Example’s  MacBook\nPro, Example’s${String.fromCharCode(0xa0)}MacBook Pro`, HOST_NAMES) === "<host>, <host>", "the computer name's apostrophe JSON-escaped, and its spaces as other white space, show <host>");
     ok(scrubHostName("a Example-MacBook-Prox, xExample-MacBook-Pro, Example-MacBook-Pro-2", HOST_NAMES) === "a Example-MacBook-Prox, xExample-MacBook-Pro, <host>-2", "a longer word holding a name is another; past a - the name is replaced");
     ok(scrubHostName("<run> <host> <user> run", ["run"]) === "<run> <host> <user> <host>" && scrubHostName(scrubHostName(`at ${FAKE_HOST}`, HOST_NAMES), HOST_NAMES) === "at <host>", "a placeholder holding the name's word is passed over whole, and a second pass changes nothing");
