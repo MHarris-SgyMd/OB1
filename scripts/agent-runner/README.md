@@ -50,6 +50,12 @@ It reads:
 
 No request it makes follows a redirect, logs its headers or relaxes TLS. A redirect would carry the key to wherever it points. Each request has a time limit: 20 seconds for GitHub and the brain, 30 for Linear. It exits 0 once it has printed, 1 when a read fails, and 2 for a refused option, start, environment, runner directory, config, key or access list.
 
+The rework rule (SMD-5325, `rework.ts`; `docs/agent-runner.md`, "Responding to review") is offline so far: which published ticket labelled `agent-rework` a round would take, and the feedback it would be handed. PR 2 gives it the reads and the dry run's lines; no tick takes a rework verdict until SMD-5327.
+
+```bash
+bun scripts/agent-runner/rework-check.ts --self-check                                    # offline, on fixtures; CI runs it
+```
+
 ## The runner's files
 
 Everything the runner reads of its own sits in `~/.config/open-brain/agent-runner/`. That directory must be a real directory, not a link, and yours alone (`chmod 700`). On macOS, any access control list on the directory, the config or a key is refused too, since one can grant what the mode doesn't. `chmod -N` removes it.
@@ -427,12 +433,6 @@ bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --since 2026
 bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --no-github          # the records alone
 bun --no-env-file --config=/dev/null scripts/agent-runner/report.ts --json               # the report as JSON, for a program
 bun scripts/agent-runner/report-check.ts --self-check                                    # offline, GitHub stood in for; CI runs it
-```
-
-The rework rule (SMD-5325, `rework.ts`; `docs/agent-runner.md`, "Responding to review") is offline so far: which published ticket labelled `agent-rework` a round would take, and the feedback it would be handed. PR 2 gives it the reads and the dry run's lines; no tick takes a rework verdict until SMD-5327.
-
-```bash
-bun scripts/agent-runner/rework-check.ts --self-check                                    # offline, on fixtures; CI runs it
 ```
 
 It is read-only: it writes nothing and takes no lock, so it can run while a tick does, from any checkout that holds it. It exits 0 once it has printed, 1 when there is no runs directory it can read, and 2 for anything it refuses (a bad option, a `--since` that is no day, a runner directory others can read). A record it can't read is named in a note, and counted nowhere.

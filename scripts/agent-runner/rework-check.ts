@@ -58,6 +58,12 @@ const facts = (o: { runs?: PublishedRun[] | { unreadable: string }; feedback?: P
   ...o.more,
 });
 
+/** Facts for SMD-1 and SMD-2, each with its own run, live claim and PR (100 and 200) from its own branch, and no other work. */
+const twoRuns = (): ReworkFacts => {
+  const f = facts({ more: { claims: (id) => ({ claims: [{ id: "c-run", issue: id, piece: null, holder: "agent-runner", label: null, state: "live", expiresAt: "x" }], truncated: false }), branches: [], openPrs: [] } });
+  return { ...f, published: (id) => [run({ pr: id === "SMD-1" ? 100 : 200, branch: `agent/${id.toLowerCase()}-x` })], feedback: (n) => pr([item()], { number: n, head: n === 100 ? "agent/smd-1-x" : "agent/smd-2-x" }) };
+};
+
 export async function selfCheck(): Promise<number> {
   let passed = 0;
   let failed = 0;
@@ -208,7 +214,7 @@ export async function selfCheck(): Promise<number> {
     const local = facts({ more: { branches: [{ name: "agent/smd-1-x", sha: "a".repeat(40) }, { name: "agent/smd-1-x", sha: "c".repeat(40) }] } });
     ok(has(reasons(ticket("SMD-1"), local), "agent/smd-1-x (a PR open)"), "a copy of the run's branch at another commit (a person's unpushed work) holds it");
     const treeAtHead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }], worktreeClean: () => true } });
-    ok(reasons(ticket("SMD-1"), treeAtHead).length === 0, "a worktree on the run's branch at the PR's head (a checkout to read it) is the run's own");
+    ok(reasons(ticket("SMD-1"), treeAtHead).length === 0, "a clean worktree on the run's branch at the PR's head (a checkout to read it) is the run's own");
     const treeAhead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "c".repeat(40) }] } });
     ok(has(reasons(ticket("SMD-1"), treeAhead), "worktree /w/pr-100"), "one at another commit holds it");
     const badTime = pr([item(), item({ kind: "review", reviewState: "APPROVED", author: "x", at: "not a time" }), item({ kind: "review", reviewState: "CHANGES_REQUESTED", author: "x", at: "2026-12-14T11:30:00Z" })]);
@@ -241,7 +247,7 @@ export async function selfCheck(): Promise<number> {
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ kind: "review", reviewState: "DISMISSED" })]) })), "no feedback from the maintainer"), "a review the maintainer dismissed is no feedback");
     const voided = selectRework([ticket("SMD-1")], facts({ feedback: pr([item(), item({ editedAt: "2026-12-14T12:30:00Z" })]) }), RULES)[0];
     ok(!voided.take && voided.feedback === null, "a held verdict shows no feedback counts: no round would be handed it");
-    const second = selectRework([ticket("SMD-1", { priority: 3 }), ticket("SMD-2", { priority: 2 })], (() => { const f = facts({ more: { claims: (id) => ({ claims: [{ id: "c-run", issue: id, piece: null, holder: "agent-runner", label: null, state: "live", expiresAt: "x" }], truncated: false }), branches: [], openPrs: [] } }); return { ...f, published: (id: string) => [run({ pr: id === "SMD-1" ? 100 : 200, branch: `agent/${id.toLowerCase()}-x` })], feedback: (n: number) => pr([item()], { number: n, head: n === 100 ? "agent/smd-1-x" : "agent/smd-2-x" }) }; })(), RULES);
+    const second = selectRework([ticket("SMD-1", { priority: 3 }), ticket("SMD-2", { priority: 2 })], twoRuns(), RULES);
     ok(second[1].feedback?.comments === 1, "one held by the ticket taken first alone still shows what it would be handed");
     const emoji = String.fromCodePoint(0x1f600);
     ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ body: emoji.repeat(FEEDBACK_BOUNDS.itemChars) })]) })).length === 0, "the length bounds count characters: an emoji is one, not two UTF-16 units");
@@ -282,11 +288,7 @@ export async function selfCheck(): Promise<number> {
   });
 
   await section("the order", () => {
-    const one = facts({ more: { claims: (id) => ({ claims: [{ id: "c-run", issue: id, piece: null, holder: "agent-runner", label: null, state: "live", expiresAt: "x" }], truncated: false }), branches: [], openPrs: [] } });
-    const both: ReworkFacts = { ...one, published: (id) => [run({ branch: `agent/${id.toLowerCase()}-x` })], feedback: () => pr([item()]) };
-    // Each ticket's PR must be from its own run's branch: answer by the PR the run names.
-    const byPr: ReworkFacts = { ...both, published: (id) => [run({ pr: id === "SMD-1" ? 100 : 200, branch: `agent/${id.toLowerCase()}-x` })], feedback: (n) => pr([item()], { number: n, head: n === 100 ? "agent/smd-1-x" : "agent/smd-2-x" }) };
-    const v = selectRework([ticket("SMD-1", { priority: 3 }), ticket("SMD-2", { priority: 2 })], byPr, RULES);
+    const v = selectRework([ticket("SMD-1", { priority: 3 }), ticket("SMD-2", { priority: 2 })], twoRuns(), RULES);
     ok(v[0].identifier === "SMD-2" && v[0].take && v[1].identifier === "SMD-1" && !v[1].take && v[1].reasons.length === 1 && v[1].reasons[0].includes("SMD-2 comes first"), "by priority: the higher is taken, the other skipped for that alone");
   });
 

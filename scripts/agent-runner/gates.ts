@@ -202,15 +202,13 @@ export function inHours(now: Date): { ok: true } | { ok: false; why: string } {
 /**
  * The runner's spending limits (decisions 6 and 7; docs, "Limits"): a run's two ceilings, the worker's and the
  * review's `--max-budget-usd` over both their sessions, and the day's caps, the runs started and the dollars spent on
- * one Central day. DEFAULT_LIMITS are the values; config.json's optional `limits` sets any of them (SMD-4963,
- * `parseLimits`), read at each tick and each run, so a change needs no move of the install.
+ * one Central day. Beside them, `reworkRounds`: the rework rounds one draft PR may have (SMD-5324, the maintainer's
+ * decision 4; docs, "Responding to review"), a whole number, 0 turning rework off. It is no money limit: `moneyText`
+ * leaves it out, and `limitsText` says it only where it differs from the default. DEFAULT_LIMITS are the values;
+ * config.json's optional `limits` sets any of them (SMD-4963, `parseLimits`), read at each tick and each run, so a
+ * change needs no move of the install.
  */
 export type Limits = { workerUsd: number; reviewUsd: number; runsPerDay: number; usdPerDay: number; reworkRounds: number };
-/**
- * `reworkRounds` is the rework rounds one draft PR may have (SMD-5324, the maintainer's decision 4; docs, "Responding to
- * review"): a whole number, 0 turning rework off. It is no money limit: `moneyText` leaves it out, and `limitsText` says
- * it only where it differs from the default.
- */
 export const DEFAULT_LIMITS: Readonly<Limits> = Object.freeze({ workerUsd: 10, reviewUsd: 3, runsPerDay: 3, usdPerDay: 40, reworkRounds: 2 });
 /**
  * The least a run's ceiling may be: the $1 the worker's resume and the review's second read each need left (live-run.ts
@@ -234,8 +232,8 @@ const LIMIT_KEYS = Object.keys(DEFAULT_LIMITS) as (keyof Limits)[];
  * config.json's `limits`, today's value for each left out (absent, the defaults whole). Refused, naming the setting at
  * fault: anything but an object of the five keys; an amount that isn't a finite number of whole cents (`toCents`), of
  * at least SESSION_MIN_USD for a ceiling (above 0 for the day's dollars); `runsPerDay` not a whole number from 1;
- * `reworkRounds` not a whole number from 0; or a run's two ceilings together over `usdPerDay`, in cents, when no run could ever start. A value at or past LIMITS_HIGH
- * is taken, and warned of (`limitsWarnings`).
+ * `reworkRounds` not a whole number from 0; or a run's two ceilings together over `usdPerDay`, in cents, when no run
+ * could ever start. A value at or past LIMITS_HIGH is taken, and warned of (`limitsWarnings`).
  */
 export function parseLimits(given: unknown): { limits: Limits } | { error: string } {
   if (given === undefined) return { limits: { ...DEFAULT_LIMITS } };
