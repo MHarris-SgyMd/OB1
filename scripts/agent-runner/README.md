@@ -48,7 +48,7 @@ It reads:
 
   Until stable runs v2.0.0 with its proxy's `/api` route, every ticket's claims can't be read, and the dry run takes nothing. The route comes from `compose.api-public.yaml` (deploy/README.md, "The REST core and its opt-in `/api`"); stable's server must also set `OB1_TIER=stable`.
 
-No request it makes follows a redirect, logs its headers or relaxes TLS. A redirect would carry the key to wherever it points. Each request has a time limit: 20 seconds for GitHub and the brain, 30 for Linear. It exits 0 once it has printed, 1 when a read fails, and 2 for a refused option, start, environment, runner directory, config, key or access list.
+No request it makes follows a redirect, logs its headers or relaxes TLS. A redirect would carry the key to wherever it points. Each request has a time limit: 20 seconds for GitHub and the brain, 30 for Linear. It exits 0 once it has printed, 1 when a read fails, and 2 for a refused option, start, environment, runner directory, config, key or access list. A rework read that fails is a note in the output, and the exit stays 0.
 
 **Rework** (SMD-5325; `docs/agent-runner.md`, "Responding to review"). Ahead of the `agent-ready` verdicts, the dry run prints a rework section. It names each published ticket labelled `agent-rework` as `take` or `skip`, with its reasons, its PR, and the feedback a round would be handed, counted and never quoted. When one would be taken, it says that it comes ahead of the `agent-ready` ticket. Rounds are not built yet (SMD-5327), so no tick takes a rework ticket, and the tick reads none of this. `--json` gives it as `rework`. The rule is `rework.ts`; the reads are `rework-reads.ts`:
 

@@ -243,7 +243,7 @@ export async function selfCheck(): Promise<number> {
   await section("review pass 4", () => {
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item()], { headSha: "d".repeat(40) }) })), "not the commit the runner last pushed"), "a PR whose head someone else pushed is held, not built over");
     const pushedOver = facts({ feedback: pr([item()], { headSha: "d".repeat(40) }), more: { branches: [{ name: "agent/smd-1-x", sha: "d".repeat(40) }] } });
-    ok(has(reasons(ticket("SMD-1"), pushedOver), "not the commit the runner last pushed"), "even when the branch on GitHub is at that head");
+    ok(has(reasons(ticket("SMD-1"), pushedOver), "branch agent/smd-1-x"), "even when the branch on GitHub is at that head: the branch at another commit than the runner's push holds it before any read (PR 2 review pass 7)");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ kind: "review", reviewState: "DISMISSED" })]) })), "no feedback from the maintainer"), "a review the maintainer dismissed is no feedback");
     const voided = selectRework([ticket("SMD-1")], facts({ feedback: pr([item(), item({ editedAt: "2026-12-14T12:30:00Z" })]) }), RULES)[0];
     ok(!voided.take && voided.feedback === null, "a held verdict shows no feedback counts: no round would be handed it");
@@ -263,6 +263,13 @@ export async function selfCheck(): Promise<number> {
     ok(held.reasons.some((r) => r.includes("requests changes")) && !held.items.some((i) => i.body === "hidden ask") && held.items.length === 1, "a hidden review requesting changes, the reviewer's latest, still holds it (step 0 hands over), and its body is no feedback (PR 2 review pass 4)");
     const ghost = feedbackFor(pr([item(), item({ kind: "review", reviewState: "CHANGES_REQUESTED", author: "", body: "", at: "2026-12-14T11:30:00Z" })]), RULES, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"));
     ok(ghost.reasons.length === 0 && ghost.items.length === 1, "a review requesting changes by a deleted account (no login) holds nothing, as step 0 skips one with no user (PR 2 review pass 6)");
+    // PR 2 review pass 7: what needs no read of GitHub holds a ticket before its feedback is read.
+    let feedbackReads = 0;
+    const counted = (more: Partial<ReworkFacts>, runs?: PublishedRun[]): ReworkFacts => facts({ runs, more: { feedback: () => (feedbackReads++, pr([item()])), ...more } });
+    const byTree = reasons(ticket("SMD-1"), counted({ worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }] }));
+    ok(has(byTree, "worktree /w/pr-100") && feedbackReads === 0, "a ticket a worktree on its branch holds makes no feedback read (PR 2 review pass 7)");
+    const noHead = reasons(ticket("SMD-1"), counted({}, [run({ pushedHead: "" })]));
+    ok(noHead.join() === "its published run's record (r1) names no pushed head, so whose push its PR's head is can't be told" && feedbackReads === 0, "a published record with no head is held for that, before any read (PR 2 review pass 7)");
     const during = facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })], feedback: pr([item({ at: "2026-12-14T11:45:00Z" })]) });
     ok(reasons(ticket("SMD-1"), during).length === 0, "feedback written while a round worked (after it read, before its push) is the next round's");
     const cut = { labelIds: ["L-rework", "L-handed"], historyComplete: false, history: [add("2026-12-13T09:00:00Z", ["L-handed"]), add("2026-12-14T12:00:00Z", ["L-rework"])] };

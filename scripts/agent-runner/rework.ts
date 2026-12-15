@@ -252,6 +252,8 @@ export function reworkFirstReasons(t: Ticket, runs: PublishedRun[] | { unreadabl
   if (first.length || run === null || labels.lastAdd === null) return { reasons: first, run: null, lastAdd: null };
   const reasons: string[] = [];
   if (!run.tokenKept) reasons.push(`its published run (${run.run}) no longer keeps its claim's token`);
+  // A record with no head can't tell the runner's push from anyone's (PR 2 review pass 7).
+  if (run.pushedHead === "") reasons.push(`its published run's record (${run.run}) names no pushed head, so whose push its PR's head is can't be told`);
   // Step 0 relabels for a person on a CI failure; while that write is owed the ticket still reads agent-ready, and the
   // relabel could land under a round (review pass 2).
   if (run.relabelOwed) reasons.push(`its published run (${run.run}) still owes a relabel for a person, which step 0 retries: no round until it lands`);
@@ -275,20 +277,13 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   const reasons: string[] = [];
   // Held already: no read of GitHub (PR 2's is a GraphQL call on the read token's rate limit; review pass 1).
   if (head.reasons.length) return { ...none, pr: run.pr, reasons: head.reasons };
-  const pr = facts.feedback(run.pr);
-  if ("unread" in pr) return { ...none, pr: run.pr, reasons: [`its PR ${run.pr}'s feedback can't be read: ${pr.unread}`] };
-  if (pr.number !== run.pr) reasons.push(`the read answered PR ${pr.number} for PR ${run.pr}`);
-  if (!pr.open) reasons.push(`its PR ${run.pr} is not open`);
-  if (!rules.botLogins.some((b) => same(b, pr.author))) reasons.push(`its PR ${run.pr} was opened by ${pr.author}, not the runner's App`);
-  if (pr.head !== run.branch) reasons.push(`its PR ${run.pr} is from ${pr.head}, not the run's branch ${run.branch}`);
-  // Someone else's push to the branch makes its head no longer the runner's: a round would build over their commits,
-  // and the branch at that head would pass as the run's own below (review pass 4).
-  if (pr.headSha !== run.pushedHead) reasons.push(`its PR ${run.pr}'s head is not the commit the runner last pushed (${run.pushedHead.slice(0, 9)}): someone pushed to its branch since`);
-  // The run's own branch counts as the run's only while it is at the PR's head: a copy at another commit may hold a
-  // person's unpushed work (review pass 2). Any worktree on it holds the ticket, whatever commit it is at and whatever
-  // it holds: a checkout to read the PR blocks rework until it is removed (the maintainer's rule, SMD-5325 PR 2 review
-  // pass 4, over PR 1's review pass 5 clean check).
-  const ownAt = (name: string | null, sha: string | null): boolean => name === run.branch && sha === pr.headSha;
+  // The checks that need no read of GitHub come before the feedback read, so a ticket they hold costs no GraphQL call
+  // (PR 2 review pass 7). The run's own branch counts as the run's only while it is at the commit the runner last
+  // pushed: a copy at another commit may hold a person's unpushed work (review pass 2). The PR's head is checked
+  // against that commit after the read, so where they differ the head check holds the ticket. Any worktree on the
+  // branch holds the ticket, whatever commit it is at and whatever it holds: a checkout to read the PR blocks rework
+  // until it is removed (the maintainer's rule, SMD-5325 PR 2 review pass 4, over PR 1's review pass 5 clean check).
+  const ownAt = (name: string | null, sha: string | null): boolean => name === run.branch && sha === run.pushedHead;
   // The ticket's claims, read once, so the own-claim check and the work checks read one answer (review pass 5).
   const claims = facts.claims(t.identifier);
   const own: Facts = {
@@ -302,12 +297,23 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   };
   // The run's own claim is left out of the work checks, so its state is read here: a round renews it, and one that
   // lapsed, ended or is gone from the brain would fail there (review pass 2).
+  const unread: string[] = [];
   if (!("unreadable" in claims)) {
     const runClaim = claims.claims.find((c) => c.id === run.claimId);
-    if (!runClaim) reasons.push(`its published run's claim (${run.claimId}) is not among the ticket's claims`);
-    else if (runClaim.state !== "live") reasons.push(`its published run's claim (${run.claimId}) is ${runClaim.state}, not live`);
+    if (!runClaim) unread.push(`its published run's claim (${run.claimId}) is not among the ticket's claims`);
+    else if (runClaim.state !== "live") unread.push(`its published run's claim (${run.claimId}) is ${runClaim.state}, not live`);
   }
-  reasons.push(...workReasons(t.identifier, own));
+  unread.push(...workReasons(t.identifier, own));
+  if (unread.length) return { ...none, pr: run.pr, reasons: unread };
+  const pr = facts.feedback(run.pr);
+  if ("unread" in pr) return { ...none, pr: run.pr, reasons: [`its PR ${run.pr}'s feedback can't be read: ${pr.unread}`] };
+  if (pr.number !== run.pr) reasons.push(`the read answered PR ${pr.number} for PR ${run.pr}`);
+  if (!pr.open) reasons.push(`its PR ${run.pr} is not open`);
+  if (!rules.botLogins.some((b) => same(b, pr.author))) reasons.push(`its PR ${run.pr} was opened by ${pr.author}, not the runner's App`);
+  if (pr.head !== run.branch) reasons.push(`its PR ${run.pr} is from ${pr.head}, not the run's branch ${run.branch}`);
+  // Someone else's push to the branch makes its head no longer the runner's: a round would build over their commits,
+  // and the branch at that head would pass as the run's own below (review pass 4).
+  if (pr.headSha !== run.pushedHead) reasons.push(`its PR ${run.pr}'s head is not the commit the runner last pushed (${run.pushedHead.slice(0, 9)}): someone pushed to its branch since`);
   const since = time(run.lastReadAt ?? pr.createdAt);
   if (!Number.isFinite(since)) reasons.push("when the last round read its feedback, or the PR opened, can't be read");
   const fb = Number.isFinite(since) ? feedbackFor(pr, rules, since, labels.lastAdd) : { items: [], reasons: [] };
