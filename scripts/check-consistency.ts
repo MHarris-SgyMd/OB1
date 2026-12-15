@@ -798,6 +798,20 @@
  *      aclitem, a helper's signature passed to to_regprocedure), a call by
  *      named argument, and, as the last rule reads by name, DDL of another
  *      overload of the name before the capture
+ *  65. db/test-schema.ts compares no last definer, and no restore's
+ *      file list, with a file (SMD-5232): read line by line with string
+ *      text, `${…}` and a trailing comment cut, it names lastDefinerOf
+ *      only on the lines DEFINER_USES lists (each applies or reads the
+ *      file it names, or compares the answer with another reader of the
+ *      files), and names a variable bound to restoreShipped's answer
+ *      again only in a message. Each reads the files, not the database,
+ *      so a row comparing it with a file fails when a later migration
+ *      redefines the function, whatever the body: SMD-5022 took 139 such
+ *      terms out, and five sections brought sixteen back within four
+ *      days. Not held: a pin inside a `${…}`, a line inside a template
+ *      begun on an earlier line (read as code), a regex holding a quote,
+ *      a renamed copy of either function, and a restore's answer passed
+ *      on before it is compared
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -16071,6 +16085,129 @@ function checkHandAcl() {
   }
 }
 checkHandAcl();
+
+// ── 65: test-schema compares no last definer, and no restore's file list, with a file (SMD-5232) ──
+//
+// lastDefinerOf(fn) in db/test-schema.ts reads the migration files, not the
+// database, and so does the list of files restoreShipped re-applied. A row
+// that compares either with a file name fails whenever a later migration
+// redefines the function, whatever the new body does, and says nothing of
+// the body meanwhile. SMD-5022 took 139 such terms out of the suite. Five
+// sections brought sixteen back within four days: three written before that
+// change and merged after it, two written after it (SMD-5232). So, read line
+// by line with string text, every `${…}` and a trailing `//` comment cut:
+//   1. the suite names lastDefinerOf only on the lines DEFINER_USES lists.
+//      Each applies or reads the file it names, or compares the answer with
+//      another reader of the files, never with a file name;
+//   2. a name bound to restoreShipped's answer is named again only in a
+//      message's `${…}`. A restore is held by what it puts back, read from
+//      the database.
+// A new use goes into the row's message, or, for the first rule, onto the
+// list with its reason. Not held: a pin inside a `${…}`; a line inside a
+// template literal that began on an earlier line, read as code (prose there
+// that names lastDefinerOf, or a restore's name, is reported); a regex
+// literal holding a quote, which hides the rest of its line; a call to a
+// renamed or wrapped copy of either function; and a restore's answer passed
+// on before it is compared.
+const DEFINER_SUITE = "db/test-schema.ts";
+/** The suite's lines, trimmed, that may name lastDefinerOf as code, each with why. */
+const DEFINER_USES: Record<string, string> = {
+  "function lastDefinerOf(fn: string): string {": "its definition",
+  "const latest = new Set(fns.map(lastDefinerOf));": "restoreShipped re-applies the last definer of each function it is asked for",
+  "for (const g of definedIn(f)) { const d = lastDefinerOf(g); if (!latest.has(d)) { latest.add(d); grew = true; } }": "…and of each function a file it re-applies also defines",
+  'const definer = lastDefinerOf("match_thoughts");': "[8e] applies the file with a schema option set, then reads the installed body",
+  'const definer = readFileSync(join(MIGRATIONS, lastDefinerOf("match_thoughts")), "utf8");': "[20] reads the file's `requires:` header, which migrate.ts reads",
+  "const remedyOff = REMEDIED.filter((f) => owned.get(f) !== lastDefinerOf(f) || !preflightSrc.includes(lastDefinerOf(f)));": "[31] compares it with the migrator's reader and with preflight's source",
+  'await db.exec(substituteMigration(readFileSync(join(MIGRATIONS, lastDefinerOf("match_thoughts")), "utf8"), migrationValues({ dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, trgm: DEFAULT_TRGM_INDEX, backfillLimit: null, routeEstimateMinPages: 0 })));': "[67] applies the file with a schema option set, then reads the installed body",
+};
+/** One line's code: its string and template text cut, each `${…}` cut whole, and a `//` comment after it cut. */
+function definerLineCode(line: string): string {
+  let out = "";
+  for (let i = 0; i < line.length;) {
+    const c = line[i];
+    if (c === "/" && line[i + 1] === "/") break;
+    if (c === '"' || c === "'" || c === "`") {
+      let j = i + 1;
+      for (let depth = 0; j < line.length; j++) {
+        if (line[j] === "\\") { j++; continue; }
+        if (c === "`" && depth === 0 && line[j] === "$" && line[j + 1] === "{") { depth = 1; j++; continue; }
+        if (depth > 0) { if (line[j] === "{") depth++; else if (line[j] === "}") depth--; continue; }
+        if (line[j] === c) break;
+      }
+      out += " ";
+      i = j + 1;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+/** Each line of `text` that breaks either rule: [line number, the line trimmed, which rule]. */
+function definerPinProblems(text: string, allowed: Record<string, string> = DEFINER_USES): [number, string, "definer" | "restore"][] {
+  const out: [number, string, "definer" | "restore"][] = [];
+  const restores = new Set<string>();
+  text.split("\n").forEach((line, i) => {
+    const t = line.trim();
+    if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) return;
+    const code = definerLineCode(t);
+    const bound = /\b(?:const|let)\s+(\w+)\s*=\s*(?:await\s+)?restoreShipped\s*\(/.exec(code);
+    if (/\blastDefinerOf\b/.test(code) && !Object.hasOwn(allowed, t)) out.push([i + 1, t, "definer"]);
+    // A name bound on this line is not read by it; bound to anything but a restore, it is no longer a restore's answer.
+    const boundHere = new Set([...code.matchAll(/\b(?:const|let)\s+(\w+)\s*=/g)].map((m) => m[1]));
+    if ([...restores].some((n) => !boundHere.has(n) && new RegExp(`\\b${n}\\b`).test(code))) out.push([i + 1, t, "restore"]);
+    for (const n of boundHere) restores.delete(n);
+    if (bound) restores.add(bound[1]);
+  });
+  return out;
+}
+function checkDefinerPins() {
+  // [why, a suite's text, the lines reported, each as `line rule`]
+  const probes: [string, string, string[]][] = [
+    ["a pin compared with the section's file", 'assert(lastDefinerOf("f") === file, "x");', ["1 definer"]],
+    ["a pin on the right of the comparison", 'assert(file === lastDefinerOf("f"), "x");', ["1 definer"]],
+    ["a pin by its number", 'assert(lastDefinerOf("f").startsWith("016_"), "x");', ["1 definer"]],
+    ["a pin through a variable", 'const d = lastDefinerOf("f");\nassert(d === file, "x");', ["1 definer"]],
+    ["a pin through a list", 'const ds = ["f", "g"].map(lastDefinerOf);\nassert(ds.every((d) => d === file), "x");', ["1 definer"]],
+    ["a pin through a regex", 'assert(/^163_/.test(lastDefinerOf("f")), "x");', ["1 definer"]],
+    ["a pin beside a message that prints it", 'assert(lastDefinerOf("f") === file, `one f (${lastDefinerOf("f")})`);', ["1 definer"]],
+    ["the answer printed in a message", 'assert(n === 1, `one f (its last definer ${lastDefinerOf("f")})`);', []],
+    ["the answer asked something of in a message", 'assert(ok, `(${f}: ${lastDefinerOf(f)}${src.includes(lastDefinerOf(f)) ? "" : ", named nowhere"})`);', []],
+    ["the answer in a template nested in a message's `${…}`", "assert(ok, `(${xs.map((f) => `${f}: ${lastDefinerOf(f)}`).join()})`);", []],
+    ["the word in a message's prose", "assert(ok, `as the reader and lastDefinerOf both read them`);", []],
+    ["the word in a string", 'assert(ok, "lastDefinerOf(f) === file once");', []],
+    ["a line comment", '// lastDefinerOf("f") === file once pinned this', []],
+    ["a docblock's line", ' * lastDefinerOf("f") reads the files', []],
+    ["a comment after code", 'run(); // lastDefinerOf("f") === file', []],
+    ["a listed line", "const latest = new Set(fns.map(lastDefinerOf));", []],
+    ["a listed line with a pin added", 'const latest = new Set(fns.map(lastDefinerOf)); assert(lastDefinerOf("f") === file, "x");', ["1 definer"]],
+    ["the call split over two lines", 'assert(lastDefinerOf(\n  "f") === file, "x");', ["1 definer"]],
+    ["each of two pins, on lines 2 and 4", 'ok();\nassert(lastDefinerOf("f") === file, "x");\nok();\nassert(lastDefinerOf("g") === file, "y");', ["2 definer", "4 definer"]],
+    ["a restore's list compared with the file", 'const restored = await restoreShipped("f");\nassert(restored.at(-1) === file && back, "x");', ["2 restore"]],
+    ["a restore's list joined", 'const r = await restoreShipped("f", "g");\nassert(r.join() === file, "x");', ["2 restore"]],
+    ["a restore's list printed in a message", 'const restored = await restoreShipped("f");\nassert(back === shipped, `the shipped body back (restored ${restored.join()})`);', []],
+    ["a restore's name in a message's prose", 'const restored = await restoreShipped("f");\nassert(back === shipped, "f restored after it");', []],
+    ["a restore with its answer dropped", 'await restoreShipped("f");\nassert(restored === 1, "x");', []],
+    ["a name a restore bound, bound again to another value", 'const restored = await restoreShipped("f");\nconst restored = rows();\nassert(restored.length === 2, "x");', []],
+    ["a restore's list compared a section later", 'const restored = await restoreShipped("f");\nok();\nok();\nassert(restored.length === 2, "x");', ["4 restore"]],
+  ];
+  const wrong = probes.filter(([, text, want]) => JSON.stringify(definerPinProblems(text).map(([l, , r]) => `${l} ${r}`)) !== JSON.stringify(want)).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 65 no longer reads these probes as written: ${wrong.join("; ")} (SMD-5232)`);
+  const text = readFileSync(join(ROOT, DEFINER_SUITE), "utf8");
+  // Read with no list, the suite's own listed lines must each be found: were one missing, the reading is broken, or the list holds a line the suite no longer has.
+  const found = new Set(definerPinProblems(text, {}).filter(([, , r]) => r === "definer").map(([, t]) => t));
+  for (const t of Object.keys(DEFINER_USES)) {
+    if (!found.has(t)) fail(SELF, `check 65 lists a use of lastDefinerOf that ${DEFINER_SUITE} no longer holds as written, or no longer reads as one: ${t.slice(0, 120)}; drop it from DEFINER_USES, or fix the reading (SMD-5232)`);
+  }
+  // The suite binds restores' answers and prints them in messages: were none bound, the second rule reads nothing.
+  if (!/\bconst\s+\w+\s*=\s*await\s+restoreShipped\s*\(/.test(text)) fail(SELF, `check 65 finds no restore's answer bound in ${DEFINER_SUITE}, so its second rule reads nothing; fix the reading, or drop the rule (SMD-5232)`);
+  for (const [line, t, rule] of definerPinProblems(text)) {
+    fail(`${DEFINER_SUITE}:${line}`, rule === "definer"
+      ? `names lastDefinerOf as code (${t.slice(0, 100)}). Its answer is the migration files', not the database's, so a row that compares it with a file fails when a later migration redefines the function, whatever the body (SMD-5022). Print it in the row's message; or, if the line applies or reads the file it names, add the line to DEFINER_USES with why (check 65, SMD-5232)`
+      : `reads a restore's file list as code (${t.slice(0, 100)}). The list is the migration files restoreShipped re-applied, not what they put back, so a row that compares it with a file fails when a later migration redefines a function (SMD-5022). Read what the restore puts back from the database, and print the list in the message only (check 65, SMD-5232)`);
+  }
+}
+checkDefinerPins();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so
