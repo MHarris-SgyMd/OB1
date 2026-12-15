@@ -95,6 +95,20 @@ export type ReviewCounts = {
 export const SESSION_UNENDED = "unknown";
 
 /**
+ * One rework round of a published run, as the published run's record keeps it (`RunRecord.rounds`, SMD-5327):
+ *   - `n`, the round's number, from 1;
+ *   - `run`, the round's own run id, whose record says the rest;
+ *   - `readAt`, when the round read its feedback from the PR: feedback made after it is the next round's;
+ *   - `sessionStarted`, whether its worker session started. Only such a round counts toward `limits.reworkRounds`, and
+ *     only its `readAt` moves the feedback's window: a round that ended before its session (a conflict at the merge, a
+ *     service not answering) counts neither, and its feedback is still unread;
+ *   - `pushedHead`, the head the round pushed to the PR, written before the push (as a run's `pushed` is), or null while
+ *     it has pushed none. The head the runner last pushed is the latest round's that has one, else the record's `head`;
+ *   - `endedAt` and `ended`, when the round ended and how, in the runner's words; absent while it runs.
+ */
+export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; endedAt?: string; ended?: string };
+
+/**
  * A run's facts, the whole of `record.json`. The runner writes it; the agent can't. Every field a later cut needs is
  * here from the start, so the shape doesn't change under a running record: unset fields are null or empty until their
  * step sets them.
@@ -176,6 +190,12 @@ export type RunRecord = {
   branchEnd?: "deleted" | "left";
   /** CI's result on the head the runner pushed, once it finished and was said on the ticket (cut 3b-3b): the head, and the names of its runs that didn't pass. Said once per head. */
   ci?: { head: string; failed: string[] };
+  /**
+   * A published run's rework rounds, oldest first (SMD-5327; docs/agent-runner.md, "Responding to review"), each also a
+   * run with a record of its own, which is pruned after 90 days where this one is kept while its PR is open. The rework
+   * rule reads them (rework-reads.ts `publishedRun`). A record without the field has had no round.
+   */
+  rounds?: ReworkRound[];
   /**
    * When a published run's claim's lease ends, as the brain last said at a renewal step 0's reconcile read (cut 3b-3b
    * review pass 1). Past it, the claim may have lapsed, and a renewal that doesn't say it revived the claim (its reply

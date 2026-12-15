@@ -55,9 +55,9 @@ function lastAddOf(t: Ticket, labelId: string): number | null {
 /**
  * The runner's own published run of a ticket, as its record says (record.ts RunRecord): the run, its PR and branch, the
  * commit the runner last pushed to it (the publish's, or the last round's), its claim, whether the claim's token is
- * still kept beside the runner's secrets, the rounds it has had (SMD-5327 writes them; none before), when the last
- * round read its feedback (null when none has: the PR's opening stands in; review pass 5, so feedback written while a
- * round works is the next round's), whether step 0 found CI failing on the head the runner pushed (`ci.failed`), which
+ * still kept beside the runner's secrets, the rounds that counted (record.ts `rounds`, those whose worker session
+ * started; SMD-5327), when the last of them read its feedback (null when none has: the PR's opening stands in; review
+ * pass 5, so feedback written while a round works is the next round's), whether step 0 found CI failing on the head the runner pushed (`ci.failed`), which
  * relabels the ticket for a person, whether a relabel for a person is still owed in the record (an owed `label` step,
  * step 0 retrying it), and whether its PR is open as GitHub last answered (null when not read). `tokenOdd` when the
  * token's path is there but isn't a file, or can't be looked at (claims.ts `tokenState` `odd`; PR 2 review pass 8).

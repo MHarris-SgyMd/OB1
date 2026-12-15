@@ -1,0 +1,252 @@
+/**
+ * round-check.ts — the offline self-check of SMD-5327's rework round machinery: a round's base (round.ts `mergeMain`),
+ * the check that a merge commit is the runner's (`checkRunnerMerge`), and the published run's rounds as the rework
+ * rule reads them (rework-reads.ts `publishedRun`). Every git case runs on a temporary bare repository, its commits made
+ * by plumbing, with the runner's real git spawner (github.ts `realGitSpawn`). No key, no network. CI runs it
+ * (`bun scripts/agent-runner/round-check.ts --self-check`).
+ *
+ *   bun scripts/agent-runner/round-check.ts --self-check
+ */
+
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import commitlint from "../commitlint.config.ts";
+import { fixtureGit } from "./fixture-git.ts";
+import { botIdentity, realGitSpawn, type GitSpawn } from "./github.ts";
+import { LOCAL_GIT } from "./live-run.ts";
+import type { ReworkRound, RunRecord } from "./record.ts";
+import { publishedRun } from "./rework-reads.ts";
+import { ROUND_GIT, checkRunnerMerge, mergeMain, mergeMessage, type Bot } from "./round.ts";
+
+const BOT: Bot = botIdentity("ob1-agent-runner", "123456");
+const TICKET = "SMD-9";
+
+export async function selfCheck(): Promise<number> {
+  let passed = 0;
+  let failed = 0;
+  const ok = (cond: unknown, what: string): void => {
+    if (cond) passed++;
+    else failed++;
+    console.log(`  ${cond ? "✓" : "✗"} ${what}`);
+  };
+  const section = async (name: string, body: () => void | Promise<void>): Promise<void> => {
+    console.log(name);
+    try {
+      await body();
+    } catch (e) {
+      failed++;
+      console.log(`  ✗ ${name}: it threw (${String((e as Error)?.stack ?? (e as Error)?.message ?? e).slice(0, 300)})`);
+    }
+  };
+
+  const root = mkdtempSync(join(tmpdir(), "round-check-"));
+  const home = join(root, "home");
+  mkdirSync(home);
+  const GIT = fixtureGit();
+  /** The fixtures' git: no config of the maintainer's, a fixed identity and date unless `env` says another. */
+  const fx = (repo: string, args: string[], o: { stdin?: string; env?: Record<string, string> } = {}): string => {
+    const r = Bun.spawnSync([GIT, "-C", repo, ...args], {
+      env: { PATH: "/usr/bin:/bin", HOME: home, LANG: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.com", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.com", GIT_AUTHOR_DATE: "1700000000 +0000", GIT_COMMITTER_DATE: "1700000000 +0000", ...o.env },
+      stdin: o.stdin === undefined ? "ignore" : Buffer.from(o.stdin),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr.toString()}`);
+    return r.stdout.toString();
+  };
+  const asBot = { GIT_AUTHOR_NAME: BOT.name, GIT_AUTHOR_EMAIL: BOT.email, GIT_COMMITTER_NAME: BOT.name, GIT_COMMITTER_EMAIL: BOT.email };
+
+  /** A bare repository, with a base commit holding `f.txt` and `g.txt`, and the helpers that make objects in it. */
+  const freshRepo = () => {
+    const bare = mkdtempSync(join(root, "bare-"));
+    fx(bare, ["init", "-q", "--bare"]);
+    const blob = (text: string): string => fx(bare, ["hash-object", "-w", "--stdin"], { stdin: text }).trim();
+    /** A flat tree of `files`. */
+    const tree = (files: Record<string, string>): string => fx(bare, ["mktree"], { stdin: Object.entries(files).map(([n, t]) => `100644 blob ${blob(t)}\t${n}\n`).join("") }).trim();
+    const commit = (t: string, parents: string[], message: string, env: Record<string, string> = {}): string => fx(bare, ["commit-tree", t, ...parents.flatMap((p) => ["-p", p]), "-m", message], { env }).trim();
+    const base = commit(tree({ "f.txt": "base\n", "g.txt": "g\n" }), [], "[core] base (SMD-9)");
+    return { bare, blob, tree, commit, base };
+  };
+  const commits = (bare: string): number => fx(bare, ["cat-file", "--batch-all-objects", "--batch-check=%(objecttype)"]).split("\n").filter((l) => l === "commit").length;
+  const refs = (bare: string): string => fx(bare, ["for-each-ref"]);
+  const objectOf = (bare: string, c: string): string => fx(bare, ["cat-file", "commit", c]);
+
+  // The PR's head (the first run's work on f.txt), main moved on (m.txt), and main that changed f.txt too (a conflict).
+  const repo = freshRepo();
+  const head = repo.commit(repo.tree({ "f.txt": "the work\n", "g.txt": "g\n" }), [repo.base], "[core] the work (SMD-9)", asBot);
+  const main = repo.commit(repo.tree({ "f.txt": "base\n", "g.txt": "g\n", "m.txt": "main's\n" }), [repo.base], "[core] main moved (SMD-8)");
+  const clash = repo.commit(repo.tree({ "f.txt": "main's own\n", "g.txt": "main's g\n" }), [repo.base], "[core] main changed f and g (SMD-8)");
+  const message = mergeMessage(head, main, TICKET, 1);
+  const git: GitSpawn = realGitSpawn;
+
+  let made = "";
+  await section("mergeMain: main moved, so main is merged into the head, by plumbing", async () => {
+    const before = refs(repo.bare);
+    const r = await mergeMain(git, repo.bare, home, { head, main, bot: BOT, ticket: TICKET, round: 1 });
+    ok("base" in r && r.merged && r.base !== head, `a merge is made, and it is the round's base (${JSON.stringify(r)})`);
+    if (!("base" in r)) return;
+    made = r.base;
+    const object = objectOf(repo.bare, made);
+    const header = object.slice(0, object.indexOf("\n\n")).split("\n");
+    ok(header[1] === `parent ${head}` && header[2] === `parent ${main}` && header.filter((l) => l.startsWith("parent ")).length === 2, "its parents are the head, then main");
+    const want = fx(repo.bare, ["merge-tree", "--write-tree", head, main]).trim();
+    ok(header[0] === `tree ${want}`, "its tree is merge-tree's of the head and main");
+    ok(fx(repo.bare, ["ls-tree", "--name-only", made]).trim().split("\n").join() === "f.txt,g.txt,m.txt" && fx(repo.bare, ["cat-file", "blob", `${made}:f.txt`]) === "the work\n", "it holds the work and main's file");
+    ok(header[3]?.startsWith(`author ${BOT.name} <${BOT.email}> `) && header[4]?.startsWith(`committer ${BOT.name} <${BOT.email}> `) && header.length === 5, "the bot is its author and committer, and its header holds nothing else (no signature, no encoding)");
+    ok(object.slice(object.indexOf("\n\n") + 2) === message && message === `[core] Merge main ${main.slice(0, 9)} into the PR's head ${head.slice(0, 9)} for rework round 1 (${TICKET})\n`, "its message is the runner's, byte for byte, one line");
+    const opts = commitlint.parserPreset.parserOpts;
+    const subject = message.trimEnd();
+    const typed = opts.headerPattern.exec(subject);
+    const ref = commitlint.plugins[0]!.rules["ticket-ref"]({ type: typed?.[1] ?? null, header: subject });
+    ok(typed?.[1] === "core" && ref[0] === true, "the message passes commitlint's grammar: a [core] subject ending in its ticket");
+    ok(refs(repo.bare) === before, "no ref moved");
+    const again = await mergeMain(git, repo.bare, home, { head, main, bot: BOT, ticket: TICKET, round: 1 });
+    const kept = (o: string) => [...o.split("\n").slice(0, 3), o.slice(o.indexOf("\n\n"))].join("\n");
+    ok("base" in again && again.merged && kept(objectOf(repo.bare, again.base)) === kept(object) && mergeMessage(head, main, TICKET, 2) !== message, "made again, the merge has the same tree, parents and message; another round's message differs");
+  });
+
+  await section("mergeMain: main already in the head, so no merge and the head is the base", async () => {
+    const n = commits(repo.bare);
+    const r = await mergeMain(git, repo.bare, home, { head, main: repo.base, bot: BOT, ticket: TICKET, round: 1 });
+    ok("base" in r && r.base === head && r.merged === false, `the base is the head, no merge (${JSON.stringify(r)})`);
+    const same = await mergeMain(git, repo.bare, home, { head, main: head, bot: BOT, ticket: TICKET, round: 1 });
+    ok("base" in same && same.base === head && !same.merged && commits(repo.bare) === n, "main at the head itself is in it too, and no commit is made");
+  });
+
+  await section("mergeMain: a conflict names its paths, and nothing is committed", async () => {
+    const n = commits(repo.bare);
+    const before = refs(repo.bare);
+    const r = await mergeMain(git, repo.bare, home, { head, main: clash, bot: BOT, ticket: TICKET, round: 1 });
+    ok("conflict" in r && r.conflict.join() === "f.txt", `the conflicted path is named, the cleanly merged one isn't (${JSON.stringify(r)})`);
+    ok(commits(repo.bare) === n && refs(repo.bare) === before, "no commit is made and no ref moved");
+  });
+
+  await section("mergeMain: what can't be merged is an error, never a base", async () => {
+    const gone = await mergeMain(git, repo.bare, home, { head, main: "f".repeat(40), bot: BOT, ticket: TICKET, round: 1 });
+    ok("error" in gone && gone.error.includes("not a commit"), `a main the repository doesn't hold (${JSON.stringify(gone)})`);
+    const tree = await mergeMain(git, repo.bare, home, { head, main: repo.tree({ "x.txt": "x\n" }), bot: BOT, ticket: TICKET, round: 1 });
+    ok("error" in tree, "a tree's id for main");
+    const short = await mergeMain(git, repo.bare, home, { head: head.slice(0, 12), main, bot: BOT, ticket: TICKET, round: 1 });
+    ok("error" in short && short.error.includes("full commit id"), "an abbreviated head");
+    ok("error" in (await mergeMain(git, repo.bare, home, { head, main, bot: BOT, ticket: "SMD 9", round: 1 })) && "error" in (await mergeMain(git, repo.bare, home, { head, main, bot: BOT, ticket: TICKET, round: 0 })), "a ticket that isn't a ticket id, a round of 0");
+    // Another repository's root: its own tree and message, so not the fixture base (whose id every fresh repository shares).
+    const other = freshRepo();
+    const elsewhere = other.commit(other.tree({ "u.txt": "u\n" }), [], "[core] another root (SMD-7)");
+    const unrelated = await mergeMain(git, repo.bare, home, { head, main: elsewhere, bot: BOT, ticket: TICKET, round: 1 });
+    ok("error" in unrelated, "a main from another repository is not a commit this one holds");
+    // A root of its own in this repository: no history shared with the head.
+    const root2 = repo.commit(repo.tree({ "u.txt": "u\n" }), [], "[core] another root (SMD-7)");
+    const histories = await mergeMain(git, repo.bare, home, { head, main: root2, bot: BOT, ticket: TICKET, round: 1 });
+    ok("error" in histories && !("conflict" in histories), `unrelated histories are an error, not a conflict (${JSON.stringify(histories).slice(0, 200)})`);
+  });
+
+  await section("mergeMain: no hook of the repository's runs, and every call carries the runner's flags", async () => {
+    const hooked = freshRepo();
+    const hHead = hooked.commit(hooked.tree({ "f.txt": "work\n", "g.txt": "g\n" }), [hooked.base], "[core] work (SMD-9)", asBot);
+    const hMain = hooked.commit(hooked.tree({ "f.txt": "base\n", "g.txt": "g\n", "m.txt": "m\n" }), [hooked.base], "[core] main (SMD-8)");
+    const marker = join(root, "hook-ran");
+    const plant = (dir: string) => {
+      mkdirSync(dir, { recursive: true });
+      for (const name of ["reference-transaction", "pre-commit", "commit-msg", "post-commit", "pre-merge-commit", "post-merge", "post-rewrite"]) {
+        writeFileSync(join(dir, name), `#!/bin/sh\ntouch '${marker}'\n`);
+        chmodSync(join(dir, name), 0o755);
+      }
+    };
+    plant(join(hooked.bare, "hooks"));
+    plant(join(root, "planted-hooks"));
+    fx(hooked.bare, ["config", "core.hooksPath", join(root, "planted-hooks")]);
+    // The positive control: the planted hooks run for a plain git that moves a ref.
+    fx(hooked.bare, ["update-ref", "refs/heads/probe", hHead]);
+    ok(existsSync(marker), "the planted hook runs for a plain git moving a ref (the control)");
+    rmSync(marker, { force: true });
+    fx(hooked.bare, ["-c", "core.hooksPath=/dev/null", "update-ref", "-d", "refs/heads/probe"]);
+    const seen: string[][] = [];
+    const recording: GitSpawn = async (argv, env) => {
+      seen.push(argv);
+      return realGitSpawn(argv, env);
+    };
+    const r = await mergeMain(recording, hooked.bare, home, { head: hHead, main: hMain, bot: BOT, ticket: TICKET, round: 1 });
+    ok("base" in r && r.merged, "the merge is made");
+    ok(!existsSync(marker), "and no hook ran");
+    ok(seen.length > 0 && seen.every((a) => a.slice(0, ROUND_GIT.length).join(" ") === ROUND_GIT.join(" ")), "every git call starts with the runner's flags");
+    ok(ROUND_GIT.join(" ") === LOCAL_GIT.join(" ") && ROUND_GIT.includes("core.hooksPath=/dev/null") && ROUND_GIT.includes("core.fsmonitor=false"), "which are live-run.ts LOCAL_GIT's: hooks and fsmonitor off");
+    const asked: Record<string, string>[] = [];
+    await checkRunnerMerge(async (argv, env) => (asked.push(env), realGitSpawn(argv, env)), hooked.bare, home, "a".repeat(40), { head: hHead, main: hMain, bot: BOT, message });
+    ok(asked.length > 0 && asked.every((e) => e.GIT_CONFIG_GLOBAL === "/dev/null" && e.GIT_CONFIG_NOSYSTEM === "1" && e.HOME === home), "git runs with the runner's environment: no global or system config, git's own HOME");
+    fx(hooked.bare, ["config", "i18n.commitEncoding", "ISO-8859-1"]);
+    const enc = await mergeMain(git, hooked.bare, home, { head: hHead, main: hMain, bot: BOT, ticket: TICKET, round: 2 });
+    ok("base" in enc && enc.merged && !/^encoding /m.test(objectOf(hooked.bare, enc.base).split("\n\n")[0]!), "a repository's commit encoding puts no encoding header on the merge");
+  });
+
+  await section("checkRunnerMerge: the merge mergeMain made passes; any other commit doesn't", async () => {
+    const check = (c: string, more: Partial<{ head: string; main: string; bot: Bot; message: string }> = {}) => checkRunnerMerge(git, repo.bare, home, c, { head, main, bot: BOT, message, ...more });
+    ok(made !== "" && (await check(made)).length === 0, "the merge mergeMain made passes");
+    const tree = objectOf(repo.bare, made).split("\n")[0]!.slice(5);
+    /** The problems of a commit made by `commit-tree`, as the bot unless `env` says otherwise. */
+    const refused = async (what: string, c: string, words: string, more?: Parameters<typeof check>[1]) => {
+      const p = await check(c, more);
+      ok(p.length > 0 && p.some((x) => x.includes(words)), `${what} is refused (${JSON.stringify(p)})`);
+    };
+    await refused("parents swapped", repo.commit(tree, [main, head], message.slice(0, -1), asBot), "its parents are not");
+    await refused("a third parent", repo.commit(tree, [head, main, clash], message.slice(0, -1), asBot), "its parents are not");
+    await refused("one parent", repo.commit(tree, [head], message.slice(0, -1), asBot), "its parents are not");
+    const ls = fx(repo.bare, ["ls-tree", tree]);
+    const extra = fx(repo.bare, ["mktree"], { stdin: `${ls}100644 blob ${repo.blob("not main's\n")}\textra.txt\n` }).trim();
+    await refused("a tree with a file the merge doesn't hold", repo.commit(extra, [head, main], message.slice(0, -1), asBot), "its tree");
+    await refused("another author", repo.commit(tree, [head, main], message.slice(0, -1), { ...asBot, GIT_AUTHOR_NAME: "Someone" }), "its author is not the bot");
+    await refused("another author's email", repo.commit(tree, [head, main], message.slice(0, -1), { ...asBot, GIT_AUTHOR_EMAIL: "someone@example.com" }), "its author is not the bot");
+    await refused("another committer", repo.commit(tree, [head, main], message.slice(0, -1), { ...asBot, GIT_COMMITTER_NAME: "Someone" }), "its committer is not the bot");
+    await refused("a changed message", repo.commit(tree, [head, main], `${message.slice(0, -1)} and more`, asBot), "its message");
+    const object = objectOf(repo.bare, made);
+    const at = object.indexOf("\n\n");
+    const raw = (extraHeader: string, body = object.slice(at + 2)): string => fx(repo.bare, ["hash-object", "-t", "commit", "-w", "--stdin"], { stdin: `${object.slice(0, at)}\n${extraHeader}\n${body}` }).trim();
+    await refused("a signature header", raw("gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEz\n -----END PGP SIGNATURE-----\n"), "gpgsig");
+    await refused("a SHA-256 signature header", raw("gpgsig-sha256 -----BEGIN SSH SIGNATURE-----\n -----END SSH SIGNATURE-----\n"), "gpgsig-sha256");
+    await refused("a mergetag header", raw("mergetag object " + main + "\n type commit\n"), "mergetag");
+    await refused("an encoding header", raw("encoding ISO-8859-1\n"), "encoding");
+    await refused("the message with no line end", raw("", message.slice(0, -1)), "its message");
+    // A merge where none was due: main already in the head, so its tree is the head's and it brings nothing, but it is
+    // still not what the runner makes.
+    const headTree = objectOf(repo.bare, head).split("\n")[0]!.slice(5);
+    await refused("a merge of a main already in the head", repo.commit(headTree, [head, repo.base], mergeMessage(head, repo.base, TICKET, 1).slice(0, -1), asBot), "no merge was due", { main: repo.base, message: mergeMessage(head, repo.base, TICKET, 1) });
+    await refused("a merge with a main that conflicts", repo.commit(tree, [head, clash], mergeMessage(head, clash, TICKET, 1).slice(0, -1), asBot), "conflict", { main: clash, message: mergeMessage(head, clash, TICKET, 1) });
+    const notCommit = await check(tree);
+    ok(notCommit.length > 0, "a tree's id is no merge");
+  });
+
+  await section("publishedRun: the rounds a published run's record keeps", () => {
+    const H = "a".repeat(40);
+    const P1 = "b".repeat(40);
+    const P2 = "c".repeat(40);
+    const rec = (more: Partial<RunRecord> = {}): RunRecord => ({ run: "r1", ticket: TICKET, base: "0".repeat(40), branch: "agent/smd-9-x", head: H, claimId: "c1", pr: 100, pgid: null, step: "end", outcome: null, owed: [], startedAt: "2026-12-14T09:00:00Z", endedAt: null, sessions: [], gate: null, notes: [], ...more });
+    const round = (n: number, readAt: string, sessionStarted: boolean, pushedHead: string | null): ReworkRound => ({ n, run: `round-${n}`, readAt, sessionStarted, pushedHead });
+    const old = publishedRun(rec(), "file", true);
+    ok(JSON.stringify(old) === JSON.stringify({ run: "r1", pr: 100, branch: "agent/smd-9-x", pushedHead: H, claimId: "c1", tokenKept: true, rounds: 0, lastReadAt: null, ciFailed: false, relabelOwed: false, prOpen: true }), `a record with no rounds reads as before: none, never read, the record's head (${JSON.stringify(old)})`);
+    ok(publishedRun(rec({ ci: { head: H, failed: ["checks"] } }), "file", null).ciFailed && JSON.stringify(publishedRun(rec({ rounds: [] }), "file", true)) === JSON.stringify(old), "its CI failure on its head still counts, and an empty rounds list reads as none");
+    const one = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1)] }), "file", true);
+    ok(one.rounds === 1 && one.lastReadAt === "2026-12-15T10:00:00Z" && one.pushedHead === P1, `a round that pushed: one round, its read time, its head the one last pushed (${JSON.stringify(one)})`);
+    const two = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", true, P2)] }), "file", true);
+    ok(two.rounds === 2 && two.lastReadAt === "2026-12-16T10:00:00Z" && two.pushedHead === P2, "two that pushed: two rounds, the last's read time and head");
+    const short = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", true, null)] }), "file", true);
+    ok(short.rounds === 2 && short.lastReadAt === "2026-12-16T10:00:00Z" && short.pushedHead === P1, "a second that ended short after its session: it counts and read, but the head last pushed is the first's");
+    const before = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", false, null)] }), "file", true);
+    ok(before.rounds === 1 && before.lastReadAt === "2026-12-15T10:00:00Z" && before.pushedHead === P1, "a second that ended before its session counts for nothing: neither a round nor a read");
+    const none = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, null)] }), "file", true);
+    ok(none.pushedHead === H && none.rounds === 1, "a round that pushed nothing leaves the record's head as the one last pushed");
+    ok(publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1)], ci: { head: P1, failed: ["checks"] } }), "file", true).ciFailed && !publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1)], ci: { head: H, failed: ["checks"] } }), "file", true).ciFailed, "CI failed on the round's head is a failure of the head last pushed; on the publish's head, no longer");
+  });
+
+  rmSync(root, { recursive: true, force: true });
+  console.log(`${passed} passed, ${failed} failed`);
+  console.log(failed ? `${failed} failed` : "all passed");
+  return failed ? 1 : 0;
+}
+
+if (import.meta.main) {
+  if (!process.argv.slice(2).includes("--self-check")) {
+    console.error("usage: bun scripts/agent-runner/round-check.ts --self-check");
+    process.exit(2);
+  }
+  process.exit(await selfCheck());
+}
