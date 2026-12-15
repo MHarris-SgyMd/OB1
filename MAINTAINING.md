@@ -341,6 +341,20 @@ locally (`bun scripts/install-hooks.ts` for the commit hook), and both are
 *required* on `main` (SMD-1856), through "Brain Checks passed" since SMD-3168
 (below).
 
+**Unused code fails the build (SMD-5379).** `repo-consistency` runs
+`bun scripts/check-unused.ts`: oxlint, pinned in `scripts/package.json`, with
+every rule off but `no-unused-vars` (`scripts/oxlintrc.json`), over every TS and
+JS file git tracks, the vendored ones too. A leading `_` marks a variable, a
+parameter or a caught error as meant, and a rest sibling may drop a key
+(`({ d, ...pub }) => pub`). The script first runs a probe that must make each
+finding at its line, so a config or a pin that stops reading fails there,
+not by passing the tree. `.svelte` components are not read: oxlint 1.98.0 reads
+no component's script for this rule. Only that one rule runs. Measured on
+2026-12-15, oxlint's other defaults and Biome's recommended set found 4,456
+findings between them (1,186 and 3,270), and none of the bug-shaped ones read was a bug.
+Dependabot does not move the pin: bump it in `scripts/package.json`, run
+`bun install` there, and run the check.
+
 **The runner image and every action are pinned (SMD-2093).** Every job runs on
 `ubuntu-24.04`, not `ubuntu-latest`, which GitHub moves to Ubuntu 26 from
 2026-10-19. Moving to the next image is a PR of its own, with the stack job's
