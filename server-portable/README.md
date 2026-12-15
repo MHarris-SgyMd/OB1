@@ -895,7 +895,13 @@ words is said gone (a text that has not moved is not judged again), and the
 whole-thought proposal on the same pair is named, one the pass itself settled
 as the pass's, with the settle's note. REST's answer carries each quote with its context
 and whether the text goes on beyond it; the tool's value
-carries ids, words and flags, and its text the rest. Oldest judged first, by
+carries ids, words and flags, and its text the rest. Of a decided part the
+value also says who decided it and with what note (the maintainer's word of
+2026-12-15: it gave the decision's time, which a later decision passes back,
+and neither of those): `reviewer.name`, the key's name where it is one with no
+space, and `reviewNote`, on one line and cut as the text's `note:` line cuts
+it. The note is the one sentence the value of a tool that answers in prose
+carries beside the reply's text. Oldest judged first, by
 `status` and `judge_key` (the GUI's page filters by status alone), with a cursor
 of its own. `review_settled_part` decides one ("Deciding a settled part", below).
 An accepted part shows on its thought when it is fetched, and the search and list pages mark it ("Settled parts on a thought", below).

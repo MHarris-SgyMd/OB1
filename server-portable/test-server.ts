@@ -12376,7 +12376,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
 
   // The reply (PR 3a-2): the page under a line that says what was selected and what a part is, the line that lists
   // the next page, each kind of empty page in its own words, and a value that carries no word of a thought.
-  const { renderSettledParts, partsHint, PARTS_ARE, PARTS_DECIDED_BY } = await import("./render.ts");
+  const { renderSettledParts, partsHint, PARTS_ARE, PARTS_DECIDED_BY, PROPOSAL_TEXT_MAX } = await import("./render.ts");
   // A row whose reads throw fails, and the suite goes on (review pass 3: rows of this block read parts[0] and
   // parts[1] of a value outside any guard, for the third pass running, so a value of another shape ended the suite
   // at a TypeError with no tally and no later row). A row here whose read could throw goes through it, the
@@ -12459,7 +12459,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     // alone was tested as a key of an object, where each other word goes through the value's picker).
     normalisePart(row({ id: O, word_group: "constructor" })), { ...normalisePart(row({ id: N })), group: ["done_or_settled"] }], cursor: cur, remaining: 1, pastCursor: false } } as never)
     .structuredContent as { parts: Record<string, any>[]; cursor: unknown };
-  reads(() => JSON.stringify({ ...sc.parts?.[0], older: undefined, newer: undefined }) === JSON.stringify({ id: P, status: "pending", holder: "older", word: "implements", group: "done_or_settled", judgeKey: "consolidate:h2o+writer@p4d6", judgedAt: "2026-11-27T07:30:00.000Z", reviewedAt: null, whole: null, reviewer: null })
+  reads(() => JSON.stringify({ ...sc.parts?.[0], older: undefined, newer: undefined }) === JSON.stringify({ id: P, status: "pending", holder: "older", word: "implements", group: "done_or_settled", judgeKey: "consolidate:h2o+writer@p4d6", judgedAt: "2026-11-27T07:30:00.000Z", reviewedAt: null, reviewNote: null, whole: null, reviewer: null })
       && JSON.stringify(part0.older) === JSON.stringify({ id: O, created_at: "2026-11-20T10:00:00.000Z", edited: false, quoteInText: true, trust: null, supersededBy: null })
       && JSON.stringify(part0.newer) === JSON.stringify({ id: N, created_at: "2026-11-24T10:00:00.000Z", edited: false, quoteInText: true, trust: "operator", supersededBy: null })
       && sc.cursor === null && !/exporter|Friday|carried|Plan for/.test(JSON.stringify({ ...sc, text: "" }))
@@ -12469,8 +12469,23 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && odd.parts[1].id === W && odd.parts[1].word === null && odd.parts[1].group === null
       && odd.parts[2].id === O && odd.parts[2].group === null && odd.parts[3].id === N && odd.parts[3].group === null && odd.parts[3].word === "implements"
       && odd.parts[0].older.edited === true && odd.parts[0].older.quoteInText === false && odd.parts[0].newer.quoteInText === true
-      && JSON.stringify(odd.parts[0].whole) === JSON.stringify({ id: W, status: "accepted", verdict: "newer_supersedes_older", supersedingId: N, byPass: false }) && JSON.stringify(odd.parts[0].reviewer) === JSON.stringify({ agentRecorded: true, kind: "operator", kindNow: null }),
-    "the value carries a part's ids, status, holder, word, group, pass and times, each side's id, time, edit, trust, superseder and whether its text holds the quote the part takes from it, the whole-thought proposal and the reviewer's kinds, and its own cursor; no quote, reason or head, and no word or group this server does not know, a sentence or a single word");
+      && JSON.stringify(odd.parts[0].whole) === JSON.stringify({ id: W, status: "accepted", verdict: "newer_supersedes_older", supersedingId: N, byPass: false }) && JSON.stringify(odd.parts[0].reviewer) === JSON.stringify({ name: "op-key", agentRecorded: true, kind: "operator", kindNow: null }),
+    "the value carries a part's ids, status, holder, word, group, pass and times, each side's id, time, edit, trust, superseder and whether its text holds the quote the part takes from it, the whole-thought proposal, who decided it by the key's name and kinds, and its own cursor; no quote, reason or head, and no word or group this server does not know, a sentence or a single word");
+  // The maintainer's word of 2026-12-15: the value gave the time of a part's decision, which a later decision passes
+  // back, without who made it or with what note. It carries both: the name as a key's name is held anywhere (no space,
+  // printable; another is not given, the text having it whole), and the note as the text's `note:` line prints it, on
+  // one line and cut at the listing's bound, whatever the row holds.
+  const decidedValue = (over: Record<string, unknown>) => (renderSettledParts({ ok: true, value: { status: "all", parts: [normalisePart(row({ status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", reviewed_by: "claude-code@laptop", reviewed_by_agent: false, ...over }))], cursor: null, remaining: 0, pastCursor: false } } as never)
+    .structuredContent as { parts: { reviewNote: unknown; reviewer: { name?: unknown } | null }[] }).parts[0];
+  const longNote = `first line\nsecond ${"n".repeat(3000)}`;
+  const cutNote = String(decidedValue({ review_note: longNote }).reviewNote ?? "");
+  assert(JSON.stringify(decidedValue({ review_note: "not so: the door was never red" })) .includes('"reviewNote":"not so: the door was never red"')
+      && JSON.stringify(decidedValue({}).reviewer) === JSON.stringify({ name: "claude-code@laptop", agentRecorded: false, kind: null, kindNow: null }) && decidedValue({}).reviewNote === null
+      && decidedValue({ reviewed_by: "two words" }).reviewer?.name === null && decidedValue({ reviewed_by: `k${String.fromCharCode(0x200b)}` }).reviewer?.name === null
+      && decidedValue({ reviewed_by: null, reviewed_by_agent: true }).reviewer?.name === null
+      && !cutNote.includes("\n") && cutNote.startsWith("first line second nnn") && cutNote.length <= PROPOSAL_TEXT_MAX + 1 && cutNote.length < longNote.length
+      && sc.parts?.[0]?.reviewNote === null,
+    `the value says who decided a part and with what note: the key's name where it is one with no space and no character outside printable ASCII, else none; the note on one line, cut at the listing's bound (${cutNote.length} of ${longNote.length} characters); null where the part has none`);
   // PR 3a-2 review pass 1: each word of the value is one of its list or is not given, a single word included, which
   // the reply's guard alone would pass: a part's status, a whole's status and verdict, the reviewer's two kinds. And
   // the value says its own selection: the status asked, and the judge key where one was.
@@ -12509,7 +12524,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && !described.includes("nothing decides") && !said.content[0].text.includes("Nothing decides") && "review_settled_part" in specs,
     `the tool's description words what WAITS means as the reply's key does, and names the tool that decides a part, a tool of this server, as the reply does (${described.length} characters)`);
   reads(() => words.parts[0]?.status === null && words.parts[0]?.whole?.status === null && words.parts[0]?.whole?.verdict === null && words.parts[0]?.whole?.id === W
-      && JSON.stringify(words.parts[0].reviewer) === JSON.stringify({ agentRecorded: true, kind: null, kindNow: null })
+      && JSON.stringify(words.parts[0].reviewer) === JSON.stringify({ name: "op-key", agentRecorded: true, kind: null, kindNow: null })
       && words.status === "accepted" && words.judgeKey === "consolidate:h2o+writer@p4d6" && (sc as { status?: unknown; judgeKey?: unknown }).status === "pending" && !("judgeKey" in sc)
       && (next.structuredContent as { status?: unknown; judgeKey?: unknown }).status === "all" && (next.structuredContent as { judgeKey?: unknown }).judgeKey === "consolidate:h2o+writer@p4d6",
     "a status of a part or of a whole, a verdict and a reviewer's kind outside their lists are not given, though each is a single word; the value says the status it was asked for, and the judge key where one was asked and not otherwise");
