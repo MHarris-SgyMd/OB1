@@ -573,7 +573,7 @@ const QUERY_HASHES = {
   labels: "1ea985ef8b6ff599efda4133e00676ad274582dceaab500c2219dceb821f3460",
   /** SMD-5325: the rework board, and a PR's feedback from GitHub's GraphQL API. */
   reworkBoard: "513b683dd4b332175a6d97491bf242786f4dc61c947c6509310fe686bed7c943",
-  feedback: "1accf29afda6b9da858e27a79e3a0f4e7ca81a4912cf616d3dce67575c9efa7b",
+  feedback: "09ce1757c12bdd77a8709c6d7c71bab7298af852c686d5c0213a79f13d7f75d9",
   /** SMD-5325 review pass 2: the agent-rework label by name, the team's or the workspace's. */
   reworkLabel: "6c9b55d3427343004137445b340dac9c3891067338de8119a8231f2580017141",
 };
@@ -1349,8 +1349,8 @@ async function selfCheck(): Promise<number> {
         comments: o.comments ?? conn([{ author: { login: "MHarris-SgyMd" }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: "2026-12-14T11:30:00Z", isMinimized: false, body: "please rename the flag" }, { author: null, createdAt: "2026-12-14T11:05:00Z", lastEditedAt: null, isMinimized: false, body: "a ghost's" }]),
         reviewThreads: o.reviewThreads ?? conn([{ isResolved: false, comments: conn([{ id: "L1" }]) }]),
         reviews: o.reviews ?? conn([
-          { author: { login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, body: "", comments: conn([{ id: "L1", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "this line", path: "a.ts", line: 4 }, { id: "L2", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "outdated", path: "b.ts", line: null }]) },
-          { author: { login: "MHarris-SgyMd" }, state: "PENDING", submittedAt: null, lastEditedAt: null, body: "draft", comments: conn([{ id: "L3", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "drafted", path: "c.ts", line: 1 }]) },
+          { author: { login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: false, body: "", comments: conn([{ id: "L1", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "this line", path: "a.ts", line: 4 }, { id: "L2", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "outdated", path: "b.ts", line: null }]) },
+          { author: { login: "MHarris-SgyMd" }, state: "PENDING", submittedAt: null, lastEditedAt: null, isMinimized: false, body: "draft", comments: conn([{ id: "L3", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "drafted", path: "c.ts", line: 1 }]) },
         ]),
       } } },
     });
@@ -1361,12 +1361,14 @@ async function selfCheck(): Promise<number> {
     const lines = items.filter((i) => i.kind === "line");
     await ok(() => lines.length === 3 && lines[0].at === "2026-12-14T11:10:00Z" && lines[0].reviewState === "COMMENTED" && lines[0].path === "a.ts" && lines[0].line === 4 && lines[1].line === null && lines[2].at === null && lines[2].reviewState === "PENDING", "a line comment carries its review's state and its review's submission as its time: a pending review's has none");
     await ok(() => items.filter((i) => i.kind === "review").map((r) => `${r.reviewState}@${r.at}`).join() === "COMMENTED@2026-12-14T11:10:00Z,PENDING@null", "a review counts from its submission, null while pending");
-    const more = [gqlPr({ comments: conn([], true) }), gqlPr({ reviews: conn([], true) }), gqlPr({ reviews: conn([{ author: { login: "x" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, body: "", comments: conn([], true) }]) }), gqlPr({ reviewThreads: conn([], true) }), gqlPr({ reviewThreads: conn([{ isResolved: false, comments: conn([], true) }]) })];
+    const more = [gqlPr({ comments: conn([], true) }), gqlPr({ reviews: conn([], true) }), gqlPr({ reviews: conn([{ author: { login: "x" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: false, body: "", comments: conn([], true) }]) }), gqlPr({ reviewThreads: conn([], true) }), gqlPr({ reviewThreads: conn([{ isResolved: false, comments: conn([], true) }]) })];
     await ok(() => more.every((b) => { const m = mapFeedback(b); return !("unread" in m) && m.complete === false; }), "more comments, more reviews, more line comments on one review, more threads or more comments in one thread than a read takes: the PR is incomplete");
     const hidden = mapFeedback(gqlPr({ comments: conn([{ author: { login: "MHarris-SgyMd" }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, isMinimized: true, body: "hidden" }]) }));
     await ok(() => !("unread" in hidden) && !hidden.items.some((i) => i.body === "hidden") && hidden.items.some((i) => i.body === "this line"), "a comment the maintainer hid is withdrawn (review pass 1)");
-    const hiddenLine = mapFeedback(gqlPr({ reviews: conn([{ author: { login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, body: "", comments: conn([{ id: "L9", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: true, body: "hidden line", path: "a.ts", line: 1 }]) }]) }));
+    const hiddenLine = mapFeedback(gqlPr({ reviews: conn([{ author: { login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: false, body: "", comments: conn([{ id: "L9", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: true, body: "hidden line", path: "a.ts", line: 1 }]) }]) }));
     await ok(() => !("unread" in hiddenLine) && !hiddenLine.items.some((i) => i.kind === "line"), "a hidden line comment is withdrawn too");
+    const hiddenReview = mapFeedback(gqlPr({ reviewThreads: conn([]), reviews: conn([{ author: { login: "MHarris-SgyMd" }, state: "COMMENTED", submittedAt: "2026-12-14T11:10:00Z", lastEditedAt: null, isMinimized: true, body: "hidden review", comments: conn([{ id: "L8", author: { login: "MHarris-SgyMd" }, lastEditedAt: null, isMinimized: false, body: "its line", path: "a.ts", line: 2 }]) }]) }));
+    await ok(() => !("unread" in hiddenReview) && !hiddenReview.items.some((i) => i.kind === "review" || i.kind === "line") && "unread" in mapFeedback(gqlPr({ reviews: conn([{ author: { login: "x" }, state: "COMMENTED", submittedAt: null, lastEditedAt: null, body: "", comments: conn([]) }]) })), "a review the maintainer hid is withdrawn whole, its line comments with it; a review with no hidden flag is unread (review pass 3)");
     const settled = mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: true, comments: conn([{ id: "L1" }]) }, { isResolved: false, comments: conn([{ id: "L2" }]) }]) }));
     await ok(() => !("unread" in settled) && settled.complete && settled.items.filter((i) => i.kind === "line").map((i) => i.body).join() === "outdated,drafted", "a line comment in a resolved thread is withdrawn; one in an open thread, or in none read, stays (review pass 1)");
     await ok(() => ["unread" in mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: "yes", comments: conn([]) }]) })), "unread" in mapFeedback(gqlPr({ reviewThreads: conn([{ isResolved: true, comments: conn([{ id: 5 }]) }]) })), "unread" in mapFeedback(gqlPr({ comments: conn([{ author: null, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, body: "x" }]) }))].every(Boolean), "a thread, a thread's comment id or a comment's hidden flag of another shape is unread");
@@ -1402,7 +1404,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => wt.get("/a") === true && wt.get("/b") === false && wt.get("/c") === null && wt.get("/d") === null, "git status empty is clean, any output is not, and a git that fails or can't run is null");
     const statusOf = (p: string) => gitCalls.filter((c) => c.includes("status") && c[c.indexOf("-C") + 1] === p);
     await ok(() => wt.get("/f") === null && statusOf("/f").length === 0 && wt.get("/g") === null && statusOf("/g").length === 0, "a worktree whose config names a filter, or whose config can't be read, is null, and no status runs there: a clean filter could run (review pass 1)");
-    await ok(() => gitCalls.filter((c) => c.includes("config")).every((c) => c.slice(1 + GIT_SAFE.length).join(" ") === `--no-optional-locks -C ${c[c.indexOf("-C") + 1]} config --get-regexp ^filter\\.`) && gitCalls.filter((c) => c.includes("status")).every((c) => c[0] === "git" && c.slice(1, 1 + GIT_SAFE.length).join(" ") === GIT_SAFE.join(" ") && c.slice(1 + GIT_SAFE.length).join(" ") === `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.untrackedCache=false --no-optional-locks -C ${c[c.indexOf("-C") + 1]} status --porcelain --ignore-submodules=all`), "its config's filter keys are read first, then git status --porcelain runs with the safe arguments, no fsmonitor, hooks or untracked cache, no optional lock and no submodule entered (review pass 1)");
+    await ok(() => gitCalls.filter((c) => c.includes("config")).every((c) => c.slice(1 + GIT_SAFE.length).join(" ") === `--no-optional-locks -C ${c[c.indexOf("-C") + 1]} config --get-regexp ^filter\\.`) && gitCalls.filter((c) => c.includes("status")).every((c) => c[0] === "git" && c.slice(1, 1 + GIT_SAFE.length).join(" ") === GIT_SAFE.join(" ") && c.slice(1 + GIT_SAFE.length).join(" ") === `-c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.untrackedCache=false -c core.excludesFile= --no-optional-locks -C ${c[c.indexOf("-C") + 1]} status --porcelain --untracked-files=normal --ignore-submodules=all`), "its config's filter keys are read first, then git status --porcelain runs with the safe arguments, no fsmonitor, hooks or untracked cache, no optional lock and no submodule entered (review pass 1)");
     // A real repository holding this repo's .gitignore, read by the runner's own git environment (no global ignore): a
     // worktree whose only untracked files are Claude Code's session files reads clean, and any other file still counts
     // (review pass 2).
@@ -1418,6 +1420,13 @@ async function selfCheck(): Promise<number> {
       const sessionOnly = (await readWorktreeClean(realRun, [repoDir])).get(repoDir);
       writeFileSync(join(repoDir, "notes.txt"), "x");
       const withNotes = (await readWorktreeClean(realRun, [repoDir])).get(repoDir);
+      // The repo's own config hiding untracked files, and naming an excludes file that ignores a new one (review pass 3).
+      rmSync(join(repoDir, "notes.txt"));
+      writeFileSync(join(gitHome, "excludes"), "new.ts\n");
+      const hide = [await realRun(["git", "-C", repoDir, "config", "status.showUntrackedFiles", "no"]), await realRun(["git", "-C", repoDir, "config", "core.excludesFile", join(gitHome, "excludes")])];
+      writeFileSync(join(repoDir, "new.ts"), "x");
+      const hiddenNew = (await readWorktreeClean(realRun, [repoDir])).get(repoDir);
+      await ok(() => hide.every((r) => r.code === 0) && hiddenNew === false, "a new file the repo's config would hide (status.showUntrackedFiles=no, an excludes file naming it) still reads as a change (review pass 3)");
       await ok(() => setup.every((r) => r.code === 0) && sessionOnly === true && withNotes === false, "a real worktree with this repo's .gitignore, read with the runner's git (no global ignore): Claude Code's session files alone read clean, and any other untracked file is a change (review pass 2)");
     } finally {
       rmSync(repoDir, { recursive: true, force: true });

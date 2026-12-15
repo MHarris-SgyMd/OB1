@@ -111,7 +111,7 @@ export const FEEDBACK_QUERY = `query($owner: String!, $name: String!, $number: I
       reviews(first: ${FEEDBACK_PAGE}) {
         pageInfo { hasNextPage }
         nodes {
-          author { login } state submittedAt lastEditedAt body
+          author { login } state submittedAt lastEditedAt isMinimized body
           comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { id author { login } lastEditedAt isMinimized body path line } }
         }
       }
@@ -135,7 +135,7 @@ const connection = (v: unknown): { nodes: unknown[]; more: boolean } | null => {
  * FEEDBACK_QUERY's answer as rework.ts reads it, or why it can't be. A comment counts from its creation; a review from
  * its submission (null while pending); a line comment carries its review's state and submission, so a dismissed or
  * pending review takes its line comments with it. A comment the maintainer hid (`isMinimized`), and a line comment in a
- * resolved thread, are withdrawn (review pass 1). Any kind, or any thread, past what one read takes makes the PR
+ * resolved thread, are withdrawn (review pass 1); so is a hidden review, with its line comments (review pass 3). Any kind, or any thread, past what one read takes makes the PR
  * `complete: false`.
  * An answer of any other shape is unread, and nothing of it is quoted.
  */
@@ -175,13 +175,15 @@ export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
   for (const r of reviews.nodes) {
     const who = isObj(r) ? loginOf(r.author) : null;
     const lines = isObj(r) ? connection(r.comments) : null;
-    if (!isObj(r) || who === null || !lines || !str(r.state) || !strOrNull(r.submittedAt) || !strOrNull(r.lastEditedAt) || !str(r.body)) return odd;
-    items.push({ kind: "review", author: who, at: r.submittedAt, editedAt: r.lastEditedAt, body: r.body, reviewState: r.state });
+    if (!isObj(r) || who === null || !lines || !str(r.state) || !strOrNull(r.submittedAt) || !strOrNull(r.lastEditedAt) || typeof r.isMinimized !== "boolean" || !str(r.body)) return odd;
+    // A review the maintainer hid is withdrawn whole, its line comments with it, as a dismissed one is (review pass 3).
+    const hidden = r.isMinimized;
+    if (!hidden) items.push({ kind: "review", author: who, at: r.submittedAt, editedAt: r.lastEditedAt, body: r.body, reviewState: r.state });
     more ||= lines.more;
     for (const l of lines.nodes) {
       const by = isObj(l) ? loginOf(l.author) : null;
       if (!isObj(l) || by === null || !str(l.id) || !strOrNull(l.lastEditedAt) || typeof l.isMinimized !== "boolean" || !str(l.body) || !str(l.path) || !(l.line === null || typeof l.line === "number")) return odd;
-      if (l.isMinimized || resolved.has(l.id)) continue;
+      if (hidden || l.isMinimized || resolved.has(l.id)) continue;
       // Timed by its review's submission, and withdrawn with it (rework.ts FeedbackItem).
       items.push({ kind: "line", author: by, at: r.submittedAt, editedAt: l.lastEditedAt, body: l.body, reviewState: r.state, path: l.path, line: l.line });
     }
@@ -231,8 +233,11 @@ export async function readFeedback(fetchImpl: Fetch, cfg: Config, token: string 
  * `git status`'s arguments that keep it from running what a worktree's config names: `status` honours an fsmonitor hook
  * and a clean filter (and its untracked cache writes), where the plumbing the runner reads elsewhere runs none. The
  * hooks path goes nowhere, submodules are not entered, and no optional lock is taken, so the index is never written.
+ * And so a repo's config can't hide a new file (review pass 3): no excludes file but the repo's own .gitignore (which
+ * still ignores Claude Code's session files), and untracked files listed whatever `status.showUntrackedFiles` says
+ * (`--untracked-files=normal`, on the call).
  */
-export const STATUS_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false", "--no-optional-locks"];
+export const STATUS_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false", "-c", "core.excludesFile=", "--no-optional-locks"];
 
 /**
  * Whether each worktree holds no change of its own, with the runner's git environment (the Runner's). Its config is read
@@ -249,7 +254,7 @@ export async function readWorktreeClean(run: Runner, paths: string[]): Promise<M
         out.set(path, null);
         continue;
       }
-      const r = await run(["git", ...GIT_SAFE, ...STATUS_SAFE, "-C", path, "status", "--porcelain", "--ignore-submodules=all"]);
+      const r = await run(["git", ...GIT_SAFE, ...STATUS_SAFE, "-C", path, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all"]);
       out.set(path, r.code === 0 ? r.stdout.trim() === "" : null);
     } catch {
       out.set(path, null);
