@@ -18551,7 +18551,8 @@ if (want("16")) {
       `--status and --dry-run count the one judge call the k cut no longer spends on another ticket's rows (${line(statusT.out, /tickets:/)})`);
     await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("066_") });
     const undone = await consolidate("--status");
-    await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079_") });
+    // 079 back over 066, then 169 over 079: 169 last defines consolidation_tickets_linked, with parent_of (SMD-5218).
+    await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079_") || /^\d{3}_parent_of_link\.sql$/.test(f) });
     assert(/tickets: pairs of two tickets Linear links are still judged — consolidation_candidates is from before migration 079/.test(undone.out),
       `with 066 re-applied by hand over 079 the count still stands but the rule is gone, and --status says such pairs are still judged (${line(undone.out, /tickets:/)})`);
     // One thought claimed and judged: the other four are pending now, and the
@@ -19768,8 +19769,9 @@ if (want("16")) {
     // carries 120's with the deliverable kind (SMD-1715), and the settled parts' file, whose lineage writer carries
     // 111's with the part kind (SMD-4446: [31], after this section in the rest shard, was refused its part's lineage row),
     // and the subject-repo file, whose key rule replaces 111's with a key scoped to its repository, and the subject-key
-    // links file, whose door carries the subject-repo file's with a link's repository first (SMD-3887).
-    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) });
+    // links file, whose door carries the subject-repo file's with a link's repository first (SMD-3887), and the
+    // parent_of file, whose validator carries 134's with the parent's side of child_of (SMD-5218).
+    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) || /^\d{3}_parent_of_link\.sql$/.test(f) });
 
     // Review pass 4 (walkthrough): a thought this key judged before 084 was
     // applied is counted, with the statement that re-pools exactly those; an

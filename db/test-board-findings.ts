@@ -253,6 +253,10 @@ const f = (o: Partial<Finding> & Pick<Finding, "id" | "older" | "newer">): Findi
   const readText = String((await FINDING_OUTCOMES_SQL(((parts: TemplateStringsArray) => Promise.resolve([parts.join("?")])) as never))[0]);
   const marked = readText.split(`'${PASS_SETTLED_PREFIX}%'`);
   ok(marked.length === 2 && !/settled by/.test(marked.join("")), "the read's settle marker is PASS_SETTLED_PREFIX, once, and no other spelling of it");
+  // SMD-5218: a link the board made since is an answer whichever row holds it, the parent's parent_of (169) as the
+  // child's child_of.
+  ok(/f\.payload->>'relation' IN \('child_of', 'parent_of', 'blocks', 'blocked_by', 'relates_to', 'duplicate_of'\)/.test(readText),
+    "the read counts a link made since in 079's set, parent_of among it since 169, or duplicate_of");
   // --report's line: the pair, the word, where and when, and what became of it.
   const lines = [
     reportLine(row({ linkedS: 3 * D, ageS: 12 * D, a: "SMD-12", b: "SMD-40", postedOn: "SMD-40" })),
