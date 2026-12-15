@@ -34,6 +34,9 @@ import { refuseEgress, refuseRedirect, type EmbedConfig } from "./embed.ts";
 import { mayLeaveBox } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
 import { cleanForDisplay, cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN } from "./one-line.ts";
+import { foldForQuote, foldQuote, holdsWords, plainText, withoutMarkdown, wordPlaces, type Folded } from "./quote-fold.ts";
+
+export { withoutMarkdown } from "./quote-fold.ts";
 import { CONSOLIDATE_KEY_PREFIX, DECIDE_KEY_TAIL_SQL } from "../db/pass-keys.mjs";
 
 /**
@@ -382,71 +385,6 @@ export function parseJudgement(raw: string): Judgement {
 }
 
 /**
- * Text as evidenceIn compares it: lower case, every run of whitespace one
- * space, curly quotes and long dashes as their ASCII forms (a model often
- * types the plain one).
- */
-const plainText = (t: string) => oneLine(t).toLowerCase()
-  .replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...");
-/** What forQuote takes off a quote's start, and off its end: each one character's class. */
-const QUOTE_OPENS = /[\s"'`.]/, QUOTE_CLOSES = /[\s"'`.,;:]/;
-/**
- * A quote as evidenceIn looks for it: plain, its wrapping — quote marks, an
- * ellipsis either end, closing punctuation — taken off. Single character
- * classes, not alternatives: an alternation that can match a dot two ways
- * backtracks exponentially on a run of dots (review pass 2 measured 0.3 s a
- * call at 45). Taken off by two scans from the ends, not by a pattern anchored
- * at the end: that pattern is tried from each character of a run of dots or
- * commas inside the text, and each try reads the run to its end, so a run of
- * 5,100 dots cost 12.8 ms a call, and ownWords makes thousands (SMD-4446 PR 2a,
- * review pass 2: one call took 50 s, and one part held the pass 108 s, a stop
- * signal waiting 102 of them).
- */
-const forQuote = (t: string) => {
-  const p = plainText(t);
-  let a = 0, b = p.length;
-  while (a < b && QUOTE_OPENS.test(p[a])) a++;
-  while (b > a && QUOTE_CLOSES.test(p[b - 1])) b--;
-  return p.slice(a, b);
-};
-
-/**
- * Text as a reader sees it, its markdown folded away (SMD-3151). A model quoting a thought copies the words it reads,
- * not the markup around them, so a quote across `**bold**`, a code span or a link must still be found. Applied to the
- * quote and to the text alike, before plainText. The quote arrives on one line (oneLine), so a link's text, a strike
- * and a code span may cross one line break, never a blank line, and a marker that opened a line may sit mid-quote. An
- * inline link or image, `[text](target)`, keeps its text and loses its target; a bare URL or an autolink stays. Struck
- * text goes with its `~~`, read as withdrawn, by GFM's rule: the markers flank the words and never sit in a code span,
- * so a stray `~~` opens nothing. A heading's `#`s and a `>` run that opens a word go, a comparison's `>` among them
- * (`p95 > 200` reads `p95 200`), but not `>=`. An escape loses its backslash. An opening bracket after a letter or
- * digit reads as a space (`argv[2]`, a footnote's `[1]`), so the words either side stay apart. Asterisks, backticks,
- * any bracket or `~~` left over and an underscore run at a word's edge go; one inside a word (`snake_case`, `a__b`)
- * stays. Every run a rule may take is bounded (a link's text 200 characters, its target 1,000 and the space around it
- * 16; a strike or a code span 1,000) or, a single character repeated, tried from its start alone, so each costs a
- * linear scan: a run of spaces three parts of a link could each take (review pass 1) and an underscore run tried from
- * each of its characters (pass 2) were quadratic.
- */
-export function withoutMarkdown(t: string): string {
-  return t
-    .replace(/!?\[((?:[^[\]\n]|\n(?![ \t]*\n)){0,200})\]\(\s{0,16}<?[^\s()<>]{0,1000}>?(?:\s{1,16}"[^"\n]{0,200}")?\s{0,16}\)/g, "$1")
-    .replace(/`(?:[^`\n]|\n(?![ \t]*\n)){0,1000}`|~~(?=[^\s~])(?:[^~\n]|\n(?![ \t]*\n)){0,1000}(?<=[^\s~])~~/g, (m) => (m[0] === "~" ? "" : m))
-    .replace(/(^|\s)(?:#{1,6}(?=\s|$)|>+(?![=>]))/g, "$1")
-    .replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, "$1")
-    .replace(/(?<=[\p{L}\p{N}])\[/gu, " ")
-    .replace(/`+|\*+|~~|[[\]]/g, "")
-    .replace(/(?<![\p{L}\p{N}_])_+|(?<!_)_+(?![\p{L}\p{N}_])/gu, "");
-}
-
-/** Whether `q` occurs in `text` as whole words: no letter or digit on either side of it. */
-function holdsWords(text: string, q: string): boolean {
-  const word = /[\p{L}\p{N}]/u;
-  for (let i = text.indexOf(q); i >= 0; i = text.indexOf(q, i + 1)) {
-    if (!word.test(text[i - 1] ?? "") && !word.test(text[i + q.length] ?? "")) return true;
-  }
-  return false;
-}
-
-/**
  * Whether the judge's evidence shows the side it names is current (SMD-1873):
  * found in that side's text as the judge was sent it, and NOT in the other
  * side's — words both thoughts hold say nothing about which is later.
@@ -458,204 +396,180 @@ function holdsWords(text: string, q: string): boolean {
  * text is cut to what the model was sent before it is folded.
  */
 export function evidenceIn(evidence: string, content: string, other?: string): boolean {
-  const q = forQuote(withoutMarkdown(evidence));
+  const q = foldQuote(evidence);
   const read = (t: string) => plainText(withoutMarkdown(t.slice(0, CONTENT_LIMIT_CHARS)));
   if (q.length < 3 || !holdsWords(read(content), q)) return false;
   return other === undefined || !holdsWords(read(other), q);
 }
 
-/** How far past a quote's own length ownWords looks for its last word: the markup a text may hold inside the span, a link's target among it. */
-const OWN_MARKUP = 600;
-/** How many times ownWords folds a run for one quote before it gives up, every fold counted: a text of one short word repeated offers thousands of runs, and a quote that is mostly marks many widenings of each. */
-const OWN_FOLDS = 4000;
-/** The emphasis marks ownWords takes in at either edge of a span, so `**done**` is kept whole. */
+/** The emphasis marks a run takes in at either edge, where the whole text's fold dropped them, so `**done**` is kept whole. */
 const EMPHASIS = /[*_~`]/;
 /** How many of them deep, at either edge: around the run, and between a word and the quote's own mark beside it (`(***measured***)`). */
 const OWN_EMPHASIS = 3;
+/**
+ * How many characters of dropped markup a place may take in before it so that it reads as the quote alone (the
+ * maintainer's rule 1, SMD-4529): a link's bracket, an image's `![`, a code span's backtick, an emphasis run. After
+ * it, a link's tail is all a run ever needs: no step of the fold pairs a mark with one after it that the run would
+ * leave out (a run read alone that opened a code span the text closes later is rule 2's), and a walk over the dropped
+ * characters after a place changed no run of the suite's or of 9 seeds of generated texts (SMD-4529).
+ */
+const OWN_MARKUP_EDGE = 4;
+/**
+ * The raw characters forQuote takes off a quote's start once folded (QUOTE_OPENS, the curly forms and the ellipsis
+ * among them, white space not): rule 1 takes them in before a place as it takes dropped markup, since the check does
+ * not read them there (`[.env.example](…)`, `[“Settled parts”](…)`).
+ */
+const OWN_OPENS = /["'`.‘’“”…]/;
 /**
  * The longest run ownWords returns, in UTF-16 units: the store keeps a statement, and the words that show it, to 2,000
  * characters each (migration 151) and refuses a longer one, which failed the part's thought for good (review pass 2:
  * a quote mostly of ellipses, each read as three dots, came back as a run of 2,354). A longer run is not taken.
  */
 const OWN_MAX = 2000;
-/** What follows a link's text, as withoutMarkdown reads a link: the bracket and the target, with its optional title. */
-const LINK_TAIL = /^\]\(\s{0,16}<?[^\s()<>]{0,1000}>?(?:\s{1,16}"[^"\n]{0,200}")?\s{0,16}\)/;
+/**
+ * How many runs ownWords folds for one quote, at most: past them the shortest run found so far is the answer, or none.
+ * Each fold reads a run of the text, so a text that holds the quote at a thousand places, each needing its own reads
+ * of a long run, cost 0.8 s a call (SMD-4529, a periodic text made for it). Generated notes never needed more than 26
+ * (9.8 million typings the check accepts, made-up ordinary notes); the costliest made text then takes what
+ * OWN_READS folds of the longest run cost.
+ */
+const OWN_READS = 256;
+
+/** A text's fold with its map, and which of its characters the fold kept: the last two texts read, a pair's two. */
+type OwnRead = { text: string; folded: Folded; kept: Uint8Array };
+const ownReads: OwnRead[] = [];
+function ownRead(text: string): OwnRead | null {
+  const hit = ownReads.find((r) => r.text === text);
+  if (hit) return hit;
+  const folded = foldForQuote(text);
+  if (!folded.from || !folded.to) return null;
+  const kept = new Uint8Array(text.length);
+  for (let k = 0; k < folded.s.length; k++) for (let x = folded.from[k]; x < folded.to[k]; x++) kept[x] = 1;
+  const read = { text, folded, kept };
+  ownReads.unshift(read);
+  ownReads.length = Math.min(ownReads.length, 2);
+  return read;
+}
 
 /**
- * The thought's own characters for a quote evidenceIn finds in it (SMD-4446): the shortest run of `content`, from
- * the start of a word to the end of one as the text's own characters show them, that reads as the quote does once
- * both are folded as evidenceIn folds them. A model quoting a
- * thought retypes it: straight quotes for curly ones, a hyphen for a dash, no markdown, its own capitals and line
- * breaks. A settled part's statement is kept as its thought wrote it, so the same statement named again in another
- * typing is the same row: migration 151 reads a statement's characters, folding case and white space and no more.
+ * The thought's own characters for a quote evidenceIn finds in it (SMD-4446, SMD-4529): a run of `content` that reads
+ * as the quote does once both are folded as evidenceIn folds them. A model quoting a thought retypes it: straight
+ * quotes for curly ones, a hyphen for a dash, no markdown, its own capitals and line breaks. A settled part's
+ * statement is kept as its thought wrote it, so the same statement named again in another typing is the same row:
+ * migration 151 reads a statement's characters, folding case and white space and no more.
  *
- * The run goes from the quote's first word to its last, each found in the text at a word boundary, and is checked by
- * folding it alone: it must read as the WHOLE quote does. Marks the quote holds outside those two words (an opening
- * bracket, a closing per cent sign, the pluses of "C++") must be found beside the run, leftwards and then rightwards:
- * a place that holds the quote's words without its marks is another statement, and is passed over (review pass 1:
- * "coverage is 80%" came back as a shorter "Coverage is 80" elsewhere in the thought). Emphasis marks at either edge
- * are taken in with the run (OWN_EMPHASIS), paired or not. A link is taken with its bracket where the quote's first
- * letter or digit stands directly after it, and with its target where the quote ends on the link's text.
+ * The text is folded once, as evidenceIn folds it, and each character of the folded text keeps the range of the raw
+ * text it came from (quote-fold.ts). The quote is looked for in the folded text as evidenceIn looks for it, as whole
+ * words, and at each place the run's two ends are read off the map: the raw text from the first folded character's
+ * start to the last one's end. Every typing the check reads alike is the same folded quote, so it finds the same
+ * places and gets the same run. A place where the text does not say the quote is not one (`un**locked** door stays`
+ * holds no "locked door stays": the fold reads "unlocked").
  *
- * The two words are looked for as the fold reads them, and that search is the same for every typing of a statement,
- * so each finds the same run. Where it finds none, they are looked for as the quote typed them as well. The fold
- * reads a text with every asterisk, backtick and bracket dropped and in small letters, so `10**6` reads "106" and a
- * capital dotted I reads an i and a mark: the text writes no such word, and only a quote that copies the thought's
- * own word gives a place to look at (review pass 2: with no place found, a row held "grew to 106"). A place is a
- * candidate and no more: the run is still the shortest that reads as the whole quote. (A search for the whole quote
- * as typed, tried in review pass 2, gave another run for one statement where the typing closed on a full stop or the
- * thought wrote the statement twice: 25 of 26,828 spans of generated texts.)
+ * The run must read as the quote when folded alone, as the whole text read it, or by one of two rules the maintainer
+ * decided (SMD-4529):
+ *   1. Dropped markup beside a place. Where the place's own extent does not read as the quote alone (a link's text
+ *      read without its bracket, `[**Cutover**](…)` without its opening marks, an image's text without its `![`),
+ *      the fewest characters before it that the whole text's fold dropped, or that forQuote takes off a quote's start
+ *      (`[.env.example](…)`'s dot), OWN_MARKUP_EDGE at most, and the link's tail after it where it ends on a link's
+ *      text, with which it does. (The maintainer's rule names either side: after a place only a link's tail is ever
+ *      needed, OWN_MARKUP_EDGE says why.)
+ *   2. A quote that starts inside a link's text, after its first word, and runs past the link: "PR 857 is open" of
+ *      `[OB1 PR 857](…) is open`. No run of the text reads as that quote alone, since the link's tail stays once its
+ *      bracket is cut off. The run is the raw extent, the link's tail inside it: `PR 857](…) is open`, which reads as
+ *      the quote once that link's tail is taken off. Tried only where rule 1 gives none, rule 1's characters before
+ *      it the same way. A start inside a code span that runs past it is read so too, its closing backtick taken off,
+ *      which read alone would pair with a later backtick (`` `Omega gamma` ~~beta~~ x9, `Omega` ``, "gamma x9,
+ *      omega"); and so is every span a place starts inside, a code span inside a link's text with the link.
+ * Then emphasis marks at either edge are taken in, OWN_EMPHASIS deep, where the fold dropped them and the run still
+ * reads as the quote, and a run that ends on a link's text takes the link's tail. A mark the fold kept (the underscore
+ * of `x_max`, a word's own character) is never taken in.
  *
- * Null when no run is found. Among the causes: markup inside the quote's first or last word in the text, where the
- * quote does not type that word as the thought does; more markup inside the run than OWN_MARKUP; more than
- * OWN_EMPHASIS emphasis marks between a word and the quote's own mark; the search given up at its bound; a run
- * longer than OWN_MAX. And at a link (review pass 3). Three for a copy of the thought as for a plain typing: the
- * quote opens on a link whose text begins with a mark or markup (`[#857](…)`, a code-span link, `[**bold**](…)`);
- * its own closing mark stands after a link's target (`…[the patch](…)?`); or it ends on an image's text. And one for
- * a plain typing: it starts inside a link's text after the link's first word, where no run of the text reads as the
- * quote alone. The part is then not recorded. No other form of the quote stands in for the thought's characters: the
- * typing can hold a link's target or struck words of the writer's own, which the check folds away (review pass 1: a
- * row held one), and the quote as the check read it can hold a word the thought never wrote.
+ * Of the places read (OWN_READS), the shortest run is the answer, the earliest of the shortest. Null when the check
+ * would not find the quote (shorter than three characters, or no place), when no place read gives a run by these
+ * rules, or when every run is longer than OWN_MAX, which the store would refuse. No other form of the quote stands in
+ * for the thought's characters: the typing can hold a link's target or struck words of the writer's own, which the
+ * check folds away.
  *
- * Where it is not the place the thought says the quote (review pass 3). A run is the shortest place whose own
- * characters read as the quote, and the check reads the whole text: markup inside a word, a link's target or struck
- * words can hold such a place ("locked door stays" came back as `**locked** door stays`, from
- * `un**locked** door stays`, a run that stands against a letter). The row still reads as the quote. And in a list
- * whose lines open and close on the same words the folds are spent on the lines before: of 200 lines of 27
- * characters, the statements from line 184 on get no run. SMD-4529 replaces the search with one fold of the text that
- * keeps where each character came from: a prototype of it read back every copy this search loses at a link, with no
- * window and no count of folds, and still gave no run for a start inside a link's text.
+ * What it does not make one row (review pass 1 of SMD-4446 PR 2a). Two typings that differ by a mark the fold keeps
+ * at an edge of the quote (brackets, a question mark, a per cent sign) are two runs, since the run is the quote's own
+ * extent. A thought edited so that the statement's own quote marks, dashes or markup change gives another run for the
+ * same words. And an edit that adds a shorter place for the quote, or an earlier one as short, gives that place's run.
  *
- * Bounded three ways. A candidate run, from the quote's first word to its last, is at most the quote's length and
- * OWN_MARKUP characters; its marks, emphasis and a link's target (OWN_MARKUP more at most) are added to that. Every
- * fold is counted, a candidate's and each widening's alike: OWN_FOLDS of them at most, the shortest run found by then
- * being the answer (review pass 1: only the candidates were counted, and one call on a text made for it took 480 s).
- * And a run longer than OWN_MAX, which the store would refuse, is not taken. A fold is linear in what it reads
- * (forQuote).
- *
- * What it does not make one row (review pass 1 measured both). Two typings that differ by a mark the fold keeps at
- * an edge of the quote (brackets, a question mark, a per cent sign) are two runs, since the run is the quote's own
- * extent. And a thought edited so that the statement's own quote marks, dashes or markup change gives another run
- * for the same words, so a statement decided at the earlier text can be named again at the later one. So does an
- * edit elsewhere that adds a place the search finds first: a copy of a place only its own typing finds is then given
- * the other place's run (review pass 3).
+ * Bounded: the text is folded once (each step linear, quote-fold.ts) and kept for the next quote of the same text. A
+ * place is read only when its extent is shorter than the shortest run found so far, and the places are read in order
+ * until OWN_READS folds of a run are spent, the shortest run found by then being the answer. A place in emphasis
+ * marks or a link costs two (its run, then its marks or its link's tail at once).
  */
 export function ownWords(quote: string, content: string): string | null {
-  const fold = (t: string) => forQuote(withoutMarkdown(t));
-  const q = fold(quote);
+  const q = foldQuote(quote);
   const words = q.match(/[\p{L}\p{N}]+/gu);
   if (q.length < 3 || !words) return null;
   const text = content.slice(0, CONTENT_LIMIT_CHARS);
-  const first = words[0], last = words[words.length - 1];
-  const lead = q.indexOf(first), tail = q.length - q.lastIndexOf(last) - last.length;
-  const core = q.slice(lead, q.length - tail);
-  const letters = words.reduce((n, w) => n + w.length, 0);
-  const word = /[\p{L}\p{N}]/u;
-  const free = (i: number) => !word.test(text[i] ?? "");
-  // The two words as the quote typed them: of its pieces between white space, each from its first letter or digit to
-  // its last, the first that reads as the quote's first word and the last that reads as its last word.
-  const typed = quote.trim().split(/\s+/).map((t) => /[\p{L}\p{N}](?:.*[\p{L}\p{N}])?/su.exec(t)?.[0] ?? "").filter((t) => t !== "");
-  const wordsOf = (t: string) => fold(t).match(/[\p{L}\p{N}]+/gu) ?? [];
-  const typedFirst = typed.find((t) => wordsOf(t)[0] === first);
-  const typedLast = [...typed].reverse().find((t) => wordsOf(t).pop() === last);
-  const literal = (t: string | undefined) => t?.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  /** Where the pattern is found in the text, in any case: one edge of each place, those `at` admits, in order. */
-  const places = (pattern: string | undefined, edge: (m: RegExpMatchArray) => number, at: (i: number) => boolean) =>
-    (pattern ? [...text.matchAll(new RegExp(pattern, "giu"))].map(edge).filter(at) : []);
-  const startOf = (m: RegExpMatchArray) => m.index as number, endOf = (m: RegExpMatchArray) => (m.index as number) + m[0].length;
-  const readStarts = places(first, startOf, (i) => free(i - 1)), readEnds = places(last, endOf, free);
-  const typedStarts = places(literal(typedFirst), startOf, (i) => free(i - 1)), typedEnds = places(literal(typedLast), endOf, free);
+  const read = ownRead(text);
+  if (!read) return null;
+  const { folded, kept } = read;
+  const from = folded.from as number[], to = folded.to as number[];
+  const lead = q.indexOf(words[0]), last = words[words.length - 1];
+  const tail = q.length - q.lastIndexOf(last) - last.length;
+  /** A character of markup the fold dropped: nothing of the folded text came from it, and it is not white space. */
+  const dropped = (x: number) => x >= 0 && x < text.length && kept[x] === 0 && !/\s/.test(text[x]);
+  /** A character rule 1 may take in at a run's start: dropped markup, or a mark forQuote takes off a quote's start (`.env`'s dot, an opening quote mark). */
+  const leftEdge = (x: number) => dropped(x) || (x >= 0 && OWN_OPENS.test(text[x]));
+  const linkEndingAt = (y: number) => folded.spans.find((l) => l.kind === "link" && l.textEnd === y);
+  let readsLeft = OWN_READS;
+  /** A run folded, counted against OWN_READS. */
+  const fold = (t: string) => { readsLeft--; return foldQuote(t); };
+  /** Whether the run from x to y, folded alone, reads as the quote. */
+  const alone = (x: number, y: number) => fold(text.slice(x, y)) === q;
   let found: string | null = null;
-  let folds = 0;
-  /** Whether `t` reads as `as`, the fold counted: null once OWN_FOLDS are spent. */
-  const reads = (t: string, as: string): boolean | null => (++folds > OWN_FOLDS ? null : fold(t) === as);
-  /**
-   * The search over the places from `starts` to `ends`, those `skip` names passed over: the shortest run is kept in
-   * `found`. False once the folds are spent, wherever that is: the search is over, with the shortest run found by
-   * then.
-   */
-  const search = (starts: number[], ends: number[], skip: (a0: number, b0: number) => boolean): boolean => {
-    for (const a0 of starts) {
-      candidate: for (const b0 of ends) {
-        if (b0 - a0 < letters || b0 - a0 > core.length + OWN_MARKUP || skip(a0, b0)) continue;
-        let a = a0, b = b0;
-        let is = reads(text.slice(a0, b0), core);
-        if (is === null) return false;
-        if (!is) {
-          // A run that opens on a link's text reads as the quote does only with the link's bracket before it:
-          // `[the form](https://…) is closed`, quoted as "the form is closed" (review pass 1).
-          if (text[a0 - 1] !== "[") continue;
-          is = reads(text.slice(a0 - 1, b0), core);
-          if (is === null) return false;
-          if (!is) continue;
-          a = a0 - 1;
-        }
-        // The quote's own marks before its first word: the fewest characters leftwards with which the run reads as
-        // the quote's start. None found: this place is not the quote's.
-        if (lead > 0) {
-          const start = q.slice(0, q.length - tail);
-          let x = a - 1;
-          for (; x >= Math.max(0, a - lead - OWN_EMPHASIS); x--) {
-            if (!free(x - 1)) continue;
-            is = reads(text.slice(x, b0), start);
-            if (is === null) return false;
-            if (is) break;
-          }
-          if (x < Math.max(0, a - lead - OWN_EMPHASIS)) continue candidate;
-          a = x;
-        }
-        // …and those after its last word, rightwards, with which it reads as the whole quote.
-        if (tail > 0) {
-          let y = b0 + 1;
-          for (; y <= Math.min(text.length, b0 + tail + OWN_EMPHASIS); y++) {
-            if (!free(y)) continue;
-            is = reads(text.slice(a, y), q);
-            if (is === null) return false;
-            if (is) break;
-          }
-          if (y > Math.min(text.length, b0 + tail + OWN_EMPHASIS)) continue candidate;
-          b = y;
-        }
-        // Emphasis marks at either edge, while the run still reads as the whole quote.
-        while (a > 0 && a0 - a < OWN_EMPHASIS + lead && EMPHASIS.test(text[a - 1])) {
-          is = reads(text.slice(a - 1, b), q);
-          if (is === null) return false;
-          if (!is) break;
-          a--;
-        }
-        while (b < text.length && b - b0 < OWN_EMPHASIS + tail && EMPHASIS.test(text[b])) {
-          is = reads(text.slice(a, b + 1), q);
-          if (is === null) return false;
-          if (!is) break;
-          b++;
-        }
-        // A run that ends on a link's text takes the link's target with it, so its bracket is not left open. The
-        // target is looked for within OWN_MARKUP characters: a longer one is not taken, and the run ends at the
-        // link's text.
-        const target = LINK_TAIL.exec(text.slice(b, b + OWN_MARKUP));
-        if (target) {
-          is = reads(text.slice(a, b + target[0].length), q);
-          if (is === null) return false;
-          if (is) b += target[0].length;
-        }
-        const run = text.slice(a, b);
-        // A run the store would refuse is no run (OWN_MAX).
-        if (run.length > OWN_MAX) continue;
-        if (found === null || run.length < found.length) found = run;
+  for (const i of wordPlaces(folded.s, q)) {
+    if (readsLeft <= 0) break;
+    const a0 = from[i], b0 = to[i + q.length - 1];
+    if (found !== null && b0 - a0 >= found.length) continue;
+    let a = a0, b = b0;
+    let reads = alone;
+    if (!alone(a, b)) {
+      // Rule 1: the fewest characters before the place, OWN_MARKUP_EDGE at most, and a link's tail after it, with
+      // which it reads as the quote alone.
+      const lefts = [a0];
+      for (let x = a0 - 1; x >= a0 - OWN_MARKUP_EDGE && leftEdge(x); x--) lefts.push(x);
+      const endLink = linkEndingAt(b0);
+      const ends = endLink ? [b0, endLink.tailEnd] : [b0];
+      const tries = lefts.flatMap((x) => ends.map((y) => [x, y] as const)).sort((u, v) => (u[1] - u[0]) - (v[1] - v[0]));
+      let fit = tries.find(([x, y]) => (x !== a0 || y !== b0) && alone(x, y));
+      // Rule 2: a place that starts inside a link's text and runs past the link reads as the quote once that link's
+      // tail is taken off, rule 1's characters tried beside it the same way; a code span's closing backtick likewise,
+      // and every span the place starts inside and runs past, a code span inside a link's text with the link.
+      const inside = fit ? [] : folded.spans.filter((l) => l.textStart < a0 && a0 < l.textEnd && b0 > l.textEnd).sort((u, v) => u.textEnd - v.textEnd);
+      if (inside.length > 0) {
+        reads = (x, y) => {
+          let joined = "", at = x;
+          for (const l of inside) { joined += text.slice(at, l.textEnd); at = l.tailEnd; }
+          return fold(joined + text.slice(at, y)) === q;
+        };
+        fit = tries.find(([x, y]) => reads(x, y));
       }
+      if (!fit) continue;
+      [a, b] = fit;
     }
-    return true;
-  };
-  // The words as the fold reads them first. Every typing of a statement makes that search, so each finds the same
-  // run. The words as typed are looked for only where it finds none and was not given up: at those places and the
-  // first search's, the pairs it tried passed over. So a copy finds its place where the fold reads a word the text
-  // does not write, and where the fold's words do find a run a copy is given that run and no other (the two places
-  // of a statement the thought writes twice were otherwise a run each).
-  if (search(readStarts, readEnds, () => false) && found === null) {
-    const union = (x: number[], y: number[]) => [...new Set([...x, ...y])].sort((i, j) => i - j);
-    const starts = union(readStarts, typedStarts), ends = union(readEnds, typedEnds);
-    const wasStart = new Set(readStarts), wasEnd = new Set(readEnds);
-    if (starts.length > readStarts.length || ends.length > readEnds.length) search(starts, ends, (a0, b0) => wasStart.has(a0) && wasEnd.has(b0));
+    // Emphasis marks at either edge, where the fold dropped them, while the run still reads as the quote: all of them
+    // at once where that reads (one fold for `***a b***`, where one at a time cost six), else one at a time.
+    const markLeft = (x: number) => x > 0 && a0 - x < OWN_EMPHASIS + lead && EMPHASIS.test(text[x - 1]) && dropped(x - 1);
+    const markRight = (y: number) => y < text.length && y - b0 < OWN_EMPHASIS + tail && EMPHASIS.test(text[y]) && dropped(y);
+    let wideA = a, wideB = b;
+    while (markLeft(wideA)) wideA--;
+    while (markRight(wideB)) wideB++;
+    if ((wideA < a || wideB > b) && reads(wideA, wideB)) [a, b] = [wideA, wideB];
+    else {
+      while (markLeft(a) && reads(a - 1, b)) a--;
+      while (markRight(b) && reads(a, b + 1)) b++;
+    }
+    // A run that ends on a link's text takes the link's tail with it, so its bracket is not left open.
+    const link = linkEndingAt(b);
+    if (link && reads(a, link.tailEnd)) b = link.tailEnd;
+    const run = text.slice(a, b);
+    if (run.length > OWN_MAX) continue;
+    if (found === null || run.length < found.length) found = run;
   }
   return found;
 }

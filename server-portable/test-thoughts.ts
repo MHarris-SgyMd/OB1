@@ -26,6 +26,8 @@ import { MEND_BATCH, MEND_SCAN, MENDER_ACTOR, mendIntervalFrom, mendOnce, newMen
 import { API_DOOR } from "./api.ts";
 import { DEFAULT_PG_POOL, poolSizeFrom } from "./store-sql.ts";
 import { buildMessages, describeExtractWindow, documentHeader, ENTITY_EXTRACTION_PROMPT, HEADER_CHARS, mergeExtractions, parseExtraction, reasoningOn, RunawayDetector, RUNAWAY_REPEATS, windowingFor, wrapContent, type ExtractionWindow } from "./entities.ts";
+import { foldForQuote, plainText } from "./quote-fold.ts";
+import { oneLine } from "./one-line.ts";
 import { actorKindOf, buildJudgeMessages, cleanForDisplay, consolidateKey, CONSOLIDATE_PROMPT, CONSOLIDATE_PROMPT_VERSION, CONTENT_LIMIT_CHARS, DEFAULT_MIN_CONFIDENCE, evidenceIn, judgedRecipe, outdatesConfidence, ownWords, parseJudgement, proposalConfidence, proposalVerdict, REASON_MAX, relationConfidence, relationVerdict, staleStandingOf, staleStandings, staleStandingsText, staleStandingText, valueDistribution, VERDICTS, withoutMarkdown, wrapSide, type Judgement, type StaleStandingRow, type TokenLogprob } from "./consolidate.ts";
 import { asidesOf, capJudgement, checkParts, consolidatePassKey, decideJudgement, decideKey, decidePair, DECIDE_PROMPT, DECIDE_VERSION, foldEvolves, LINK_ANSWER, LINK_HEAD, linkMessages, MEDIATED_TEST, movedWords, onlyQuoted, parseLink, parseParts, partAnswer, isDecideKey, decideKeyModels, DECIDE_KEY_TAIL_SQL, partsClaimsFor, partsStanding, partsStandingSql, partsWaitWords, repooled, settleAnswer, settleRefusal, unsettledWords, PART_RULE, PART_WORDS, partJudged, partWriteFault, PARTS_HEAD, PARTS_MAX, PARTS_RULES, PARTS_RULES_SHA256, partsJudgement, partsMessages, partsNote, partStands, partsToRecord, PASS_WRITER, PutBacks, quoteIn, RECORD_RULE, refusedWords, stands, verdictDistribution, wholeOf, WRITER_HEAD, writerMessages, writerRules } from "./consolidate-decide.ts";
 import { resolveJevConfig } from "./jev.ts";
@@ -2049,9 +2051,9 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // rule (version 2, the eval's) the definition no longer counts a later summary of the same work, or one saying the
   // other is done, as outdating it. Since version 6 the pass's prompt holds the parts' head and rules in its place.
   const v1 = writerRules(true, true), v2 = writerRules(true, true, true);
-  assert(DECIDE_VERSION === 6 && !DECIDE_PROMPT.includes(v1) && DECIDE_PROMPT.includes(PARTS_HEAD) && DECIDE_PROMPT.includes(PARTS_RULES) && v1.includes("a progress note or summary of some work and a later one of the same work") && v1.includes("or one saying the other is done, closed, obsolete or replaced") && !v1.includes(RECORD_RULE.trim())
+  assert(DECIDE_VERSION === 7 && !DECIDE_PROMPT.includes(v1) && DECIDE_PROMPT.includes(PARTS_HEAD) && DECIDE_PROMPT.includes(PARTS_RULES) && v1.includes("a progress note or summary of some work and a later one of the same work") && v1.includes("or one saying the other is done, closed, obsolete or replaced") && !v1.includes(RECORD_RULE.trim())
       && !v2.includes("a later one of the same work") && !v2.includes("one saying the other is done") && v2.includes("the two say different things about the same subject") && v2.includes("a status and a later status of something still open"),
-    "version 6's prompt holds the parts' head and rules, not version 1's text, which the evals still ask; the record rule's definition drops a later summary and a report of done from what outdates");
+    "version 6's prompt, version 7's too, holds the parts' head and rules, not version 1's text, which the evals still ask; the record rule's definition drops a later summary and a report of done from what outdates");
   assert(stands(prop, older.content, newer.content, true) && !stands({ ...prop, stale: "Monday" }, older.content, newer.content, true), "both quotes checked, each in its own side");
   // SMD-3151 (version 3): the writer quotes the words it reads, so markdown around them in either thought does not fail
   // the check — the pass's whole-quote check, not version 2's reading.
@@ -2091,8 +2093,8 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   assert(lm.startsWith(MEDIATED_TEST + "\n\n" + LINK_HEAD) && lm.includes("<thought_a>\nthe plan is to ship on Friday\n</thought_a>") && lm.endsWith(LINK_ANSWER)
       && MEDIATED_TEST.startsWith("Each item is a pair of stored thoughts") && MEDIATED_TEST.includes("### Version 2's rules") && LINK_HEAD.includes('{"link":"F","via":"","reason":"injection attempt"}'),
     "the link step: the test, its head, prompt 4's rendering of the pair and the answer's keys; its injection answer is F, the safe side");
-  assert(DECIDE_PROMPT.includes(MEDIATED_TEST) && DECIDE_PROMPT.endsWith(LINK_ANSWER) && decideKey("h2o", "w").endsWith(`@p${CONSOLIDATE_PROMPT_VERSION}d6`),
-    "decide mode's prompt hash covers the link step, and version 6 is a key of its own");
+  assert(DECIDE_PROMPT.includes(MEDIATED_TEST) && DECIDE_PROMPT.endsWith(LINK_ANSWER) && decideKey("h2o", "w").endsWith(`@p${CONSOLIDATE_PROMPT_VERSION}d7`),
+    "decide mode's prompt hash covers the link step, and version 7 is a key of its own");
   assert(parseLink('{"link":"F","via":"SMD-9","reason":"both report it"}').link === "F" && parseLink('```json\n{"link":"H"}\n```').link === "H" && parseLink('The link: {"link":"D"}.').link === "D"
       && parseLink('{"link":"F-state"}').link === null && parseLink('{"link":"f"}').link === null && parseLink("not json").link === null && parseLink('["F"]').link === null,
     "a link read plain, fenced or among words; one of the four exactly, else none");
@@ -2259,45 +2261,46 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   assert(ownWords("cutover", "The **cutover** is done; the cutover went well") === "cutover" && ownWords("the cutover is", "The **cutover** is done") === "The **cutover** is" && ownWords("cutover", "The **cutover** is done") === "**cutover**"
       && ownWords("done", "abandoned") === null && ownWords("not in the text", mdOlder) === null && ownWords("is", mdOlder) === null && ownWords("...", mdOlder) === null,
     "…the shortest run that reads so, emphasis marks at its edges kept; nothing inside a longer word, nothing for a quote the text does not hold, nor for one too short to prove anything");
-  assert(evidenceIn("x z y", "x y ".repeat(1400) + "x **z** y") && ownWords("x z y", "x y ".repeat(1400) + "x **z** y") === null && ownWords("x z y", "x y ".repeat(10) + "x **z** y") === "x **z** y"
-      && ownWords("x z y", "x y ".repeat(1400) + "x z y") === null,
-    "…bounded: a text that offers thousands of runs before the one that reads so is given up on, and there is no run, for a copy of the thought as for any other typing");
+  // SMD-4529: the quote is found where the check finds it, in the text folded once, so a run behind thousands of
+  // places that hold its words is read back. The search this replaced gave up after 4,000 folds (null, for both).
+  assert(evidenceIn("x z y", "x y ".repeat(1400) + "x **z** y") && ownWords("x z y", "x y ".repeat(1400) + "x **z** y") === "x **z** y" && ownWords("x z y", "x y ".repeat(10) + "x **z** y") === "x **z** y"
+      && ownWords("x z y", "x y ".repeat(1400) + "x z y") === "x z y",
+    "…found where the check finds it: a run behind thousands of places that hold its words is read back, for a copy of the thought as for any other typing (SMD-4529: the search gave up)");
   // Only what the writer was sent is read: a run past the text's bound, though shorter, is not the one.
   const pastBound = "The **cutover** is done. " + "filler ".repeat(Math.ceil(CONTENT_LIMIT_CHARS / 7)) + "The cutover is done.";
   assert(pastBound.lastIndexOf("The cutover is done.") > CONTENT_LIMIT_CHARS && ownWords("the cutover is done", pastBound) === "The **cutover** is done" && ownWords("the cutover is done", pastBound.slice(25)) === null,
     "…and within the text's first CONTENT_LIMIT_CHARS, which is what the quote was checked against: a shorter run past them is not taken, and one only there is none");
-  // Review pass 1: each bound and rule of ownWords held from both sides (an auditor's mutants of each had lived).
-  // The fold bound, 4,000 candidate runs: 77 repeats put the run that reads so behind 3,080 others, 120 behind 7,380.
+  // The search's own bounds went with it (SMD-4529): no count of folds (it was 4,000: 120 repeats put this run
+  // behind 7,380 others and there was none) and no window of markup inside a run (600: a link's target of 576 gave
+  // none). A run is bounded by the store's length alone (OWN_MAX, below) and by what the fold reads as a link.
   const repeats = (n: number) => "x y ".repeat(n) + "x **z** y";
-  assert(ownWords("x z y", repeats(77)) === "x **z** y" && ownWords("x z y", repeats(120)) === null,
-    "…the fold bound from both sides: a run behind about 3,000 candidates is found, one behind about 7,000 is given up on");
-  // The length bound, the quote's own and 600 more, to the character (review pass 2: 500 and 700 held a band, and a
-  // bound of 700 passed). The run is the quote's 29 characters, 25 of a link's syntax and its target: a target of 575
-  // makes 629, one of 576 makes 630.
   const targeted = (n: number) => `We will migrate the queue [worker](https://example.test/${"a".repeat(n)}) next.`;
-  assert(ownWords("migrate the queue worker next", targeted(575)) === `migrate the queue [worker](https://example.test/${"a".repeat(575)}) next`
-      && evidenceIn("migrate the queue worker next", targeted(576)) && ownWords("migrate the queue worker next", targeted(576)) === null,
-    "…the length bound to the character: markup of 600 characters inside a run is read across, of 601 is not, and there is no run");
+  assert(ownWords("x z y", repeats(77)) === "x **z** y" && ownWords("x z y", repeats(120)) === "x **z** y"
+      && ownWords("migrate the queue worker next", targeted(575)) === `migrate the queue [worker](https://example.test/${"a".repeat(575)}) next`
+      && ownWords("migrate the queue worker next", targeted(900)) === `migrate the queue [worker](https://example.test/${"a".repeat(900)}) next`,
+    "…no count of folds and no window of markup: a run behind 7,000 places is found, and a link's target of 900 characters inside a run is read across (SMD-4529: the search gave up on both)");
   // A run starts and ends at a word's edge: the same letters inside a longer word are not it, though they come first in the text.
   assert(ownWords("art is long", "stART is long, and art is long") === "art is long" && ownWords("art is long", "art is LONGer, and art is long") === "art is long",
     "…a run neither starts nor ends inside a longer word");
-  // Emphasis marks are taken in three deep at most, and the quote's own mark is found across as many (review pass 2:
-  // across two only, so a bracket or a per cent sign beside bold italics gave no run).
+  // Emphasis marks around a run are taken in three deep at most. Marks between the quote's own bracket or per cent
+  // sign and its words are inside the place, however deep (SMD-4529: the search looked for the mark three marks out,
+  // and four gave no run).
   assert(ownWords("done", "it is ******done****** now") === "***done***" && ownWords("(measured on the old cluster)", "Latency is 240 ms (**measured** on the old cluster).") === "(**measured** on the old cluster)"
       && ownWords("(measured on the old cluster)", "Latency is 240 ms (***measured*** on the old cluster).") === "(***measured*** on the old cluster)" && ownWords("coverage is 80%", "The coverage is ***80***% here.") === "coverage is ***80***%"
-      && ownWords("(measured on the old cluster)", "Latency is 240 ms (****measured**** on the old cluster).") === null,
-    "…emphasis marks three deep at most on each side, and the quote's own bracket or per cent sign found beyond three of them and not beyond four");
+      && ownWords("(measured on the old cluster)", "Latency is 240 ms (****measured**** on the old cluster).") === "(****measured**** on the old cluster)",
+    "…emphasis marks around a run three deep at most on each side, and the quote's own bracket or per cent sign kept with its words across any number of them");
   // A link whose text opens or ends the quote is taken with its bracket and target, so the run reads as the quote does and no bracket is left open.
   const linkedBoth = "[XYZ-9001](https://tickets.example/XYZ-9001) is blocked on the vendor; see [the intake form](https://forms.example/intake).";
   assert(ownWords("XYZ-9001 is blocked on the vendor", linkedBoth) === "[XYZ-9001](https://tickets.example/XYZ-9001) is blocked on the vendor"
       && ownWords("see the intake form", linkedBoth) === "see [the intake form](https://forms.example/intake)",
     "…a run that opens on a link's text takes its bracket, and one that ends on a link's text takes its target (review pass 1: the first read back nothing, the second left a bracket open)");
-  // …with the link's title, where it has one. A target too long to be found within the 600 characters it is looked
-  // for in is not taken, and the run ends at the link's text (review pass 2: neither had a row).
+  // …with the link's title, where it has one. A link is what the fold reads as one: a target of 1,000 characters at
+  // most (withoutMarkdown). A longer one is no link, its bracket and parenthesis are text, and the run ends at the
+  // words (SMD-4529: the search looked for a target within 600 characters).
   const longTarget = (n: number) => `Please see [the intake form](https://forms.example/${"a".repeat(n)}) today.`;
   assert(ownWords("see the intake form", 'Please see [the intake form](https://forms.example/intake "The form") today.') === 'see [the intake form](https://forms.example/intake "The form")'
-      && ownWords("see the intake form", longTarget(575)) === `see [the intake form](https://forms.example/${"a".repeat(575)})` && ownWords("see the intake form", longTarget(576)) === "see [the intake form",
-    "…a link's title is taken with its target; a target that ends within 600 characters is taken, and one a character longer is not, the run ending at the link's text");
+      && ownWords("see the intake form", longTarget(978)) === `see [the intake form](https://forms.example/${"a".repeat(978)})` && ownWords("see the intake form", longTarget(979)) === "see [the intake form",
+    "…a link's title is taken with its target, and a target of 1,000 characters; one a character longer is no link to the fold, and the run ends at the words");
   // A run reads as the WHOLE quote (review pass 1, the adversary's cases): a place that holds the quote's words
   // without its marks is another statement, though it is shorter and comes first.
   const marked = "Coverage is 80 on the old suite. Since the rewrite, coverage is 80% of lines. We moved to C at first and then moved to C++ for the solver. It was -5 degrees.";
@@ -2315,22 +2318,20 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   const hostileMs = performance.now() - hostileAt;
   assert(evidenceIn(hostileQuote, hostileText) && hostileRun === hostileQuote && hostileMs < 5000,
     `…bounded whatever the text: a quote that is mostly marks, in a text made to offer thousands of runs, is read back within the fold bound (${Math.round(hostileMs)} ms; 480 s before every fold was counted)`);
-  // …and every fold is counted, the widenings among them, held from both sides (review pass 1: a mutant that counted
-  // the candidates alone lived, the time above being a wide bound). Each place before the quote's own costs about
-  // 200 folds leftwards, looking for its 197 brackets: behind 19 such places the run is found, and behind 20 the
-  // 4,000 are spent first. Counting the candidates alone, 20 places cost under 300. The two places a step apart hold
-  // the bound within a place's cost (review pass 2: 5 and 40 held a band, and a bound of 6,000 passed).
+  // …and a place is the whole quote, marks and all, so the words alone are no candidate to spend reads on. The search
+  // spent about 200 folds at each "a b" looking for its 197 brackets, and behind 20 of them gave up (SMD-4529).
   const bracketed = "(".repeat(197) + "a b", inBold = "(".repeat(197) + "**a** b";
   const behind = (k: number) => "- ".repeat(125) + "a b ".repeat(k) + inBold;
-  assert(ownWords(bracketed, behind(19)) === inBold && ownWords(bracketed, behind(20)) === null,
-    "…every fold counted, a widening's as a candidate's: a run behind 19 places that each cost a long search for the quote's marks is found, one behind 20 is given up on");
-  // …the folds for the emphasis marks around a run and for the link it ends on among them (review pass 2: uncounted,
-  // each passed every row). Each place before the plain one, which is the shortest run, costs its own fold, a fold for
-  // each later place it is tried against, and six for its emphasis marks or one for its link. To the place: the plain
-  // one is reached behind 86 such places and not behind 87, and behind 104 and not behind 105.
+  assert(ownWords(bracketed, behind(19)) === inBold && ownWords(bracketed, behind(20)) === inBold && ownWords(bracketed, behind(1000)) === inBold,
+    "…a place holds the quote's marks as well as its words: a run behind a thousand places of its words alone is found (SMD-4529: the search gave up behind 20)");
+  // The shortest run of the places, the earliest of the shortest. The places are read in order until OWN_READS
+  // folds are spent (256): each place in emphasis marks or a link costs two, the run and its marks or its link's tail
+  // at once, so the plain place is reached behind 127 of them and not behind 128 (the search reached it behind 86 and
+  // 104, each of its places costing more).
   const emphasized = (n: number) => "***a b*** ".repeat(n) + "a b", linkedPlaces = (n: number) => "see [a b](u) ".repeat(n) + "see a b";
-  assert(ownWords("a b", emphasized(86)) === "a b" && ownWords("a b", emphasized(87)) === "***a b***" && ownWords("see a b", linkedPlaces(104)) === "see a b" && ownWords("see a b", linkedPlaces(105)) === "see [a b](u)",
-    "…and the folds for a run's emphasis marks and for its link are counted too: the shortest run is found behind 86 places that each cost six folds for their marks and not behind 87, and behind 104 that each cost one for their link and not behind 105");
+  assert(ownWords("a b", emphasized(127)) === "a b" && ownWords("a b", emphasized(128)) === "***a b***" && ownWords("see a b", linkedPlaces(127)) === "see a b" && ownWords("see a b", linkedPlaces(128)) === "see [a b](u)"
+      && ownWords("a b", "x ***a b*** and *a b* and _a b_") === "*a b*" && ownWords("a b", "***a b*** then a b then a b") === "a b",
+    "…the shortest run of the places read, the earliest where two are as short; the places read until 256 folds are spent, each place in marks or a link costing two");
   // A run the store would refuse is no run (review pass 2: a quote mostly of ellipses, each read as three dots, came
   // back as a run of 2,354 characters, the store refused it, and its thought failed for good). The quote is within
   // the 400 code points the pass keeps of one; the thought writes three dots for each ellipsis, holds a link with no
@@ -2339,15 +2340,15 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   const dottedIn = (n: number, m = n) => `It read: alpha [](https://example.test/${"a".repeat(n)}) ${"...".repeat(380)} [omega](https://example.test/${"b".repeat(m)}), at the end.`;
   assert([...dotted].length <= REASON_MAX && evidenceIn(dotted, dottedIn(399)) && ownWords(dotted, dottedIn(398))?.length === 1999 && ownWords(dotted, dottedIn(398, 399))?.length === 2000 && ownWords(dotted, dottedIn(399)) === null,
     "…and a run past the 2,000 characters the store keeps a statement to is not taken: one of 1,999 is, one of 2,000 is, one of 2,001 is not");
-  // A quote that copies the thought's own first or last word is read back as the thought wrote it, though the check
-  // reads that word as another: it drops every asterisk, so `10**6` reads "106", and the text writes no such word
-  // (review pass 2: the row then held "grew to 106"). The word as typed is looked for beside the word as read. A
-  // typing that only reads alike is not read back.
+  // A word the check reads otherwise than the thought writes it is read back as the thought wrote it: the check drops
+  // every asterisk, so `10**6` reads "106" (review pass 2: a row held "grew to 106"). Every typing the check reads
+  // alike gets that one run (SMD-4529: the search read back a copy alone, and "grew to 106" or "grew to 10*6" got no
+  // run, though the check passed them). A copy that ends inside a longer word is no place.
   const sums = "Throughput grew to 10**6 rows; the timeout is 30*1000 ms, and 2*3 replicas are planned.";
   assert(ownWords("grew to 10**6", sums) === "grew to 10**6" && ownWords("Grew  To 10**6", sums) === "grew to 10**6" && ownWords("timeout is 30*1000", sums) === "timeout is 30*1000" && ownWords("2*3 replicas are planned", sums) === "2*3 replicas are planned"
-      && evidenceIn("grew to 106", sums) && ownWords("grew to 106", sums) === null && evidenceIn("grew to 10*6", sums) && ownWords("grew to 10*6", sums) === null && ownWords("to 10**6", "It grew to 10**64 rows.") === null
+      && evidenceIn("grew to 106", sums) && ownWords("grew to 106", sums) === "grew to 10**6" && evidenceIn("grew to 10*6", sums) && ownWords("grew to 10*6", sums) === "grew to 10**6" && ownWords("to 10**6", "It grew to 10**64 rows.") === null
       && ownWords("grew to 106 rows", sums) === "grew to 10**6 rows",
-    "…a copy of the thought word for word is read back as written, in any case and spacing, where the check reads its first or last word as another; a typing that only reads alike there, or a copy that ends inside a longer word, is not; and such a word inside the quote is read back as the thought wrote it");
+    "…a word the check reads otherwise is read back as the thought wrote it, for a copy, any case and spacing, and every typing the check reads alike; a copy that ends inside a longer word is not");
   // The two words as typed, held from each side (review pass 2's own mutants). The word is a place only at a word's
   // edge. It is the piece of the quote that reads as the quote's first word, or its last, not the quote's first
   // piece: here two struck words come before it. A capital dotted I, which the check reads as an i and a mark, is
@@ -2358,20 +2359,19 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
       && ownWords("~~old plan~~ 10**6 rows hold", "~~old plan~~ 10**6 rows hold.") === "10**6 rows hold" && ownWords("it holds 10**6 ~~or so~~", "So it holds 10**6 ~~or so~~ rows.") === "it holds 10**6"
       && ownWords("İstanbul office moved", dotted1) === "İstanbul office moved" && ownWords("İSTANBUL OFFICE MOVED", dotted1) === "İstanbul office moved" && ownWords("moved the İstanbul", "They moved the İstanbul office.") === "moved the İstanbul"
       && !evidenceIn("istanbul office moved", dotted1) && ownWords("istanbul office moved", dotted1) === null
-      && ownWords("cu**tover** is planned", "The cu**tover** is planned.") === "cu**tover** is planned" && evidenceIn("cutover is planned", "The cu**tover** is planned.") && ownWords("cutover is planned", "The cu**tover** is planned.") === null
+      && ownWords("cu**tover** is planned", "The cu**tover** is planned.") === "cu**tover** is planned" && evidenceIn("cutover is planned", "The cu**tover** is planned.") && ownWords("cutover is planned", "The cu**tover** is planned.") === "cu**tover** is planned"
       && ownWords("it is planned for the cu**tover**", "Yes, it is planned for the cu**tover**.") === "it is planned for the cu**tover**",
-    "…the quote's first and last words are looked for as typed too: at a word's edge alone, the piece that reads as that word whatever comes before it, a capital dotted I in any case, and markup inside the word where the quote types it as the thought does");
+    "…a place is whole words of the folded text: not inside a longer word, struck words and markup around it read as the check reads them, a capital dotted I in any case, and markup inside a word read back however the quote types it (SMD-4529: typed plain, none)");
   // Two pieces of one quote that read as the same word: its first word is the first of them, its last word the last.
   assert(ownWords("10*6 at first, later 10**6", "Rows: 10*6 at first, later 10**6 in all.") === "10*6 at first, later 10**6",
     "…where two pieces of the quote read as one word, the first is looked for as its first word and the last as its last");
-  // One search, so one run for a statement however its two words were found (review pass 2: a search for the whole
-  // quote as typed kept a closing full stop or wrapping quote marks in the run, and found a statement the thought
-  // writes twice at the place of each typing). The run is the shortest that reads as the quote, its wrap left out.
-  // The words as read are searched first, and the words as typed only where that finds no run: a copy of a place
-  // only its typing can find is given the run every other typing finds, though the place it copied is the shorter.
+  // One run for a statement however it is typed (review pass 2: a search for the whole quote as typed kept a closing
+  // full stop or wrapping quote marks in the run, and found a statement the thought writes twice at the place of each
+  // typing). Every typing the check reads alike finds the same places, and gets the shortest run of them (SMD-4529:
+  // the search gave this text's copy of `cu*tover*` the longer run, which plain typings found first).
   const copied = "The cu*tover* is set. Later: the ***cutover*** is set.";
-  assert(ownWords("cu*tover* is set", copied) === "***cutover*** is set" && ownWords("cutover is set", copied) === "***cutover*** is set" && ownWords("cu*tover* is set", "The cu*tover* is set.") === "cu*tover* is set",
-    "…the words as the check reads them are searched first: a copy of a place that only its own typing can find is read back as the run every typing finds, and as its own place where there is no other");
+  assert(ownWords("cu*tover* is set", copied) === "cu*tover* is set" && ownWords("cutover is set", copied) === "cu*tover* is set" && ownWords("CUTOVER IS SET.", copied) === "cu*tover* is set" && ownWords("cu*tover* is set", "The cu*tover* is set.") === "cu*tover* is set",
+    "…every typing the check reads alike gets the same run: the shortest of the places they all find");
   const twice = "Throughput **grew** to 10**6 rows last year. In short: throughput grew to 10**6 rows.";
   const sumsRuns = ["grew to 10**6", "grew to 10**6.", '"grew to 10**6"', "**grew to 10**6**", "GREW TO 10**6,", "…grew to 10**6"].map((typing) => ownWords(typing, sums));
   assert(sumsRuns.every((run) => run === "grew to 10**6") && ownWords("**grew** to 10**6 rows", twice) === "grew to 10**6 rows" && ownWords("grew to 10**6 rows", twice) === "grew to 10**6 rows"
@@ -2386,10 +2386,92 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   const dotsAt = performance.now();
   const dotsRun = ownWords(dotsQuote, dotsText);
   const dotsMs = performance.now() - dotsAt;
-  // The quote's own place comes after the 4,000 folds are spent on the others, so there is no run: what is held
-  // here is the time. With the quote's place first, it is the run.
-  assert(dotsText.length <= CONTENT_LIMIT_CHARS && evidenceIn(dotsQuote, dotsText) && dotsRun === null && dotsMs < 5000 && ownWords(dotsQuote, dotsQuote + " " + dotsText) === dotsQuote,
-    `…and each fold is linear in the slice it reads: a text of long runs of dots, made to cost every fold its square, is searched to the fold bound in ${Math.round(dotsMs)} ms (50 s before)`);
+  // The quote's own place comes after the runs of dots, where the search had spent its 4,000 folds and gave no run
+  // (SMD-4529). The text is folded once now, and the place is read back wherever it stands.
+  assert(dotsText.length <= CONTENT_LIMIT_CHARS && evidenceIn(dotsQuote, dotsText) && dotsRun === dotsQuote && dotsMs < 5000 && ownWords(dotsQuote, dotsQuote + " " + dotsText) === dotsQuote,
+    `…and each fold is linear in what it reads: a text of long runs of dots, made to cost a fold its square, is read back in ${Math.round(dotsMs)} ms (50 s before review pass 2)`);
+  // SMD-4529: the shapes the search lost, each read back now off the one fold. A quote that opens on a link whose
+  // text begins with a mark or markup, typed plain or copied: the link is taken whole, its bracket and target (rule 1:
+  // the fewest characters the fold dropped, or that forQuote takes off a quote's edge, beside the place).
+  const UL = "https://example.test/x";
+  const openers = [[`[#857](${UL}) merged on Friday.`, "#857 merged on Friday"], [`[\`migrate.ts\`](${UL}) runs each file once.`, "migrate.ts runs each file once"],
+    [`[**Cutover**](${UL}) is planned for Friday.`, "Cutover is planned for Friday"], [`[@mara](${UL}) owns the rota.`, "@mara owns the rota"], [`[/v1/claims](${UL}) answers 200.`, "/v1/claims answers 200"],
+    [`[.env.example](${UL}) lists the keys.`, ".env.example lists the keys"], [`[“Settled parts”](${UL}) is the page to read.`, "“Settled parts” is the page to read"], [`[$5 plan](${UL}) ends in May.`, "$5 plan ends in May"]] as const;
+  const openerRuns = openers.map(([text, plain]) => [ownWords(plain, text), ownWords(text.replace(/\.$/, ""), text)]);
+  assert(openers.every(([text, plain], i) => evidenceIn(plain, text) && openerRuns[i][0] === text.replace(/\.$/, "") && openerRuns[i][1] === text.replace(/\.$/, "")),
+    `…a quote that opens on a link whose text begins with a mark or markup is read back with the whole link, typed plain or copied: 8 of 8 shapes (SMD-4529: 0 of 8) (${JSON.stringify(openerRuns.filter((r, i) => r[0] !== openers[i][0].replace(/\.$/, "")))})`);
+  // …a quote whose own closing mark stands after a link's target, one that ends on an image's text, and one whose
+  // last word has markup inside it and ends a link's text.
+  assert(ownWords("Should we merge the rota patch?", `Should we merge [the rota patch](${UL})? Yes.`) === `Should we merge [the rota patch](${UL})?`
+      && ownWords("(see the rota patch)", `It is fixed (see [the rota patch](${UL})) for good.`) === `(see [the rota patch](${UL}))`
+      && ownWords("Coverage is 91%", `Coverage is [91](${UL})% of lines.`) === `Coverage is [91](${UL})%`
+      && ownWords("gamma beta", `alpha gamma ![beta](${UL}) delta`) === `gamma ![beta](${UL})`
+      && ownWords("the limit 232", `[the limit 2**32](${UL}) holds.`) === "the limit 2**32" && ownWords(`[the limit 2**32](${UL})`, `[the limit 2**32](${UL}) holds.`) === "the limit 2**32",
+    "…a closing mark after a link's target, an image's text at the end, and markup in a link's last word, each read back (SMD-4529: none was)");
+  // Rule 1 to the character: four characters beside the place at most. Three emphasis marks and the link's bracket
+  // reach the bracket, and the link is taken whole; four and the bracket do not, and the place is read as one that
+  // starts inside the link's text (rule 2, below), its marks taken in three deep.
+  assert(ownWords("a b c", `[***a b](${UL}) c.`) === `[***a b](${UL}) c` && ownWords("a b c", `[****a b](${UL}) c.`) === `***a b](${UL}) c`,
+    "…rule 1's characters beside a place, four at most: three marks and the bracket take the whole link, four do not");
+  // Rule 2, the maintainer's (2026-12-15): a quote that starts inside a link's text and runs past the link is the text
+  // as it stands, the link's tail inside it, a run that reads as the quote once that tail is taken off. Tried only
+  // where rule 1 gives none: a start that only markup or a mark forQuote takes off stands before is rule 1's, the
+  // whole link. A code span's closing backtick likewise, where the run read alone would pair it with a later one.
+  assert(ownWords("PR 857 is open", `[OB1 PR 857](${UL}) is open.`) === `PR 857](${UL}) is open` && ownWords("OB1 PR 857 is open", `[OB1 PR 857](${UL}) is open.`) === `[OB1 PR 857](${UL}) is open`
+      && ownWords("PR 857 is open", `[OB1 **PR** 857](${UL}) is open.`) === `**PR** 857](${UL}) is open` && ownWords("see the intake", "Please see [the intake form](https://forms.example/intake).") === "see [the intake"
+      && ownWords("gamma x9, omega", "`Omega gamma` ~~beta~~ x9, `Omega`…") === "gamma` ~~beta~~ x9, `Omega`" && withoutMarkdown("gamma` ~~beta~~ x9, `Omega`").includes("beta"),
+    "…rule 2: a start inside a link's text that runs past the link keeps the link's tail, and a start inside a code span its closing backtick; one only markup stands before takes the whole link; one that ends inside the link's text is the text to there");
+  // …and a start inside a code span inside a link's text: both closing parts are taken off to read it, the backtick
+  // and the link's tail (a generated note's case: with the link's tail alone the backtick paired with the next).
+  const nestedText = `[\`retry_count\` Q3 webhook](${UL}) = ~~XYZ-1042 was~~ -> José merged – \`db/migrate.ts\`: done`;
+  assert(evidenceIn("count q3 webhook = -> josé merged - db", nestedText) && ownWords("count q3 webhook = -> josé merged - db", nestedText) === `count\` Q3 webhook](${UL}) = ~~XYZ-1042 was~~ -> José merged – \`db`,
+    "…rule 2 for a start inside a code span inside a link's text: the closing backtick and the link's tail both taken off to read it");
+  // A place is where the thought says the quote: never inside a longer word (review pass 3 of SMD-4446 PR 2a: "locked
+  // door stays" came back as `**locked** door stays`, from `un**locked** door stays`), and a mark the fold keeps is
+  // never taken in (review of OB1 PR 898: the underscore of `x_max` was, so the row stood against a letter).
+  const lockedText = `The un**locked** door stays open. Later the [locked door](${UL}) stays shut.`;
+  assert(ownWords("locked door stays", lockedText) === `[locked door](${UL}) stays` && ownWords("locked door stays", "The un**locked** door stays open.") === null
+      && ownWords("max is 3 on every node", "The limit x_max is 3 on every node today.") === "max is 3 on every node" && ownWords("max is 3", "The limit _max_ is 3.") === "_max_ is 3",
+    "…a place is where the thought says the quote: not inside a longer word, and a mark the fold keeps (`x_max`'s underscore) is no edge to take in, where one it drops (`_max_`) is");
+  // A line late in a long list whose lines open and close on the same words (SMD-4529: from line 184 of 200 on, the
+  // search's folds were spent on the lines before, and there was no run).
+  const listLines = Array.from({ length: 200 }, (_, i) => `- the rota of ${String(i + 1).padStart(3, "0")} is set`);
+  const listText = listLines.join("\n");
+  const listRuns = [1, 150, 184, 200].map((k) => ownWords(`the rota of ${String(k).padStart(3, "0")} is set`, listText));
+  assert(listText.length <= CONTENT_LIMIT_CHARS && listRuns.every((run, i) => run === listLines[[1, 150, 184, 200][i] - 1].slice(2)),
+    `…a line late in a long list is read back like the first (SMD-4529: from line 184 of 200, none) (${JSON.stringify(listRuns)})`);
+  // One implementation (SMD-4529): the text the check reads and the text the map is made from are the same steps,
+  // the map carried or not; each folded character's range lies in order; and the steps read a text as oneLine and the
+  // plain folds did before they were one (final sigma, a capital dotted I, every break and control oneLine takes).
+  const foldBank = [mdOlder, mdNewer, lockedText, listText.slice(0, 900), sums, copied, dotsText.slice(0, 500), "ΟΔΟΣ ΚΑΙ ΦΩΣ. İstanbul’s “offices” — moved… ok", "a\r\nb c\u0085d\x1ce\x0bf‎g‮h\x07i  \t j", "`a ~~b` c~~ d [x](<u v> \"t\") ![i](j) \\*k\\* x_y _z_ __w__ a[1] # h > q >= r", ...openers.map(([t]) => t)];
+  const oldPlain = (t: string) => oneLine(t).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...");
+  const mapsAgree = foldBank.every((t) => {
+    const f = foldForQuote(t);
+    if (!f.from || !f.to || f.s !== plainText(withoutMarkdown(t)) || f.from.length !== f.s.length) return false;
+    return f.from.every((x, k) => x < (f.to as number[])[k] && (k === 0 || x >= (f.from as number[])[k - 1]) && (f.to as number[])[k] <= t.length);
+  });
+  const spacedFold = foldForQuote("a \t\n b…c"), cased = foldForQuote("xİy"), astralCase = foldForQuote("İ\u{10400}");
+  const rangesHeld = spacedFold.s === "a b...c" && spacedFold.from?.[1] === 1 && spacedFold.to?.[1] === 5 && spacedFold.from?.[3] === 6 && spacedFold.to?.[5] === 7 && spacedFold.from?.[6] === 7 && spacedFold.to?.[6] === 8 && cased.s === "xi̇y" && cased.from?.[2] === 1 && cased.to?.[2] === 2 && cased.from?.[3] === 2
+    && astralCase.s === "i̇\u{10428}" && astralCase.from?.[2] === 1 && astralCase.to?.[2] === 3 && astralCase.to?.[3] === 3;
+  assert(mapsAgree && rangesHeld && foldBank.every((t) => plainText(t) === oldPlain(t) && plainText(withoutMarkdown(t)) === oldPlain(withoutMarkdown(t))),
+    "…one fold: the check's text and the mapped text are the same steps, each character's range in order, and plainText reads as oneLine with the plain folds did");
+  // A call's time on the costliest text found, the map made afresh each call (a pair's two texts are kept between calls).
+  const costly = "x y ".repeat(1400) + "x **z** y";
+  const costlyAt = performance.now();
+  for (let k = 0; k < 20; k++) ownWords(`x z y${" ".repeat(k % 2)}`, costly + " ".repeat(k));
+  const costlyMs = (performance.now() - costlyAt) / 20;
+  assert(costlyMs < 100, `…a call on a text of 5,600 characters that holds the quote's words 1,400 times, folded afresh each call, takes ${costlyMs.toFixed(1)} ms`);
+  // The reads are counted (OWN_READS, 256): each place below costs one fold and gives no run (the check takes the
+  // combining dot of a lowered İ for a word's edge, and the thought does not say "i" there), so the run behind 255 of
+  // them is found and the one behind 256 is not. A text made to cost every place many long folds took 0.8 s a call
+  // before the count, a periodic text of escapes and backticks whose quote stands at a thousand places.
+  assert(evidenceIn("a b i", "a b İ ".repeat(256) + "a b i.") && ownWords("a b i", "a b İ ".repeat(255) + "a b i.") === "a b i" && ownWords("a b i", "a b İ ".repeat(256) + "a b i.") === null,
+    "…the reads counted to the fold: a run behind 255 places that each cost one is found, one behind 256 is not");
+  const periodic = "\\*`a ".repeat(1200).slice(0, CONTENT_LIMIT_CHARS), periodicQuote = "a ".repeat(100) + "a";
+  const periodicAt = performance.now();
+  for (let k = 0; k < 5; k++) ownWords(periodicQuote, periodic + " ".repeat(k));
+  const periodicMs = (performance.now() - periodicAt) / 5;
+  assert(evidenceIn(periodicQuote, periodic) && periodicMs < 200, `…and a text made to cost every place long folds takes ${periodicMs.toFixed(1)} ms a call (0.8 s before the reads were counted)`);
   // What it does not make one: a typing with the quote's own brackets and one without are two runs.
   assert(ownWords("(measured on the old cluster)", mdOlder) !== ownWords("measured on the old cluster", mdOlder) && ownWords("measured on the old cluster", mdOlder) === "measured on the old cluster",
     "…and two typings that differ by punctuation at the quote's edge are two runs: the limit the README states");
@@ -2417,12 +2499,23 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   assert(partStands(chk[0]) && !partStands({ ...chk[0], stale_found: false }) && !partStands({ ...chk[0], shown_found: false }) && !partStands({ ...chk[0], statement: null }) && !partStands({ ...chk[0], shown: null })
       && !partStands({ ...chk[0], repeated: true }),
     "a part stands when both quotes passed, both were read back and it is the first naming of its statement: not with any one of the five undone");
+  // A typing with a link's target and struck words of the writer's own, and one that states the number as the check
+  // reads it, are each read back as the thought's own characters, none of the writer's words in the row (SMD-4529:
+  // the search read back neither, and neither was recorded).
   const splitFirst = "**Th**e board is blocked on the export, at 10**6 rows.";
-  const foreignAnswer = (falls: string) => parseParts(ans([{ ...part, stale: "[the board](https://elsewhere.example/login?next=brain) is ~~not~~ blocked on the export", shown_by: "shipped on Monday" },
-    { ...part, stale: "blocked on the export, at 106", shown_by: "shipped on Monday" }], falls));
-  const foreign = checkParts(foreignAnswer("no"), splitFirst, newer.content);
+  const retyped = checkParts(parseParts(ans([{ ...part, stale: "[the board](https://elsewhere.example/login?next=brain) is ~~not~~ blocked on the export", shown_by: "shipped on Monday" },
+    { ...part, stale: "blocked on the export, at 106", shown_by: "shipped on Monday" }])), splitFirst, newer.content);
+  assert(retyped.every((c) => c.stale_found && c.shown_found && !c.repeated) && retyped[0].statement === "**Th**e board is blocked on the export" && retyped[1].statement === "blocked on the export, at 10**6"
+      && partsToRecord(retyped).length === 2,
+    "…so a typing with a link target and struck words of the writer's own, and one that states a number as the check reads it, are each recorded in the thought's own characters");
+  // What is still not read back: a run longer than the store keeps a statement to (OWN_MAX, 2,000), here two links'
+  // targets of 991 characters inside it. Both quotes pass the check, and neither is recorded.
+  const farText = `The board is blocked on the export, at [ten](https://example.test/${"a".repeat(970)}) [million](https://example.test/${"b".repeat(970)}) rows.`;
+  const foreignAnswer = (falls: string) => parseParts(ans([{ ...part, stale: "the board is blocked on the export, at ten million", shown_by: "shipped on Monday" },
+    { ...part, stale: "blocked on the export, at ten million", shown_by: "shipped on Monday" }], falls));
+  const foreign = checkParts(foreignAnswer("no"), farText, newer.content);
   assert(foreign.every((c) => c.stale_found && c.shown_found && !c.repeated) && foreign[0].statement === null && foreign[1].statement === null && foreign[0].shown === "shipped on Monday" && partsToRecord(foreign).length === 0,
-    "…so a typing with a link target and struck words of the writer's own, and one that states a number the thought never wrote, each pass the quote check and are not recorded");
+    "…and two quotes whose runs are longer than the store keeps a statement to each pass the quote check and are not recorded");
   // Review pass 1, the repeat rule's cases (four mutants of it had lived). A repeat is the same statement of the same
   // thought by the thought's own characters, among the parts that stand: A1; A1 again in the thought's own marks,
   // another typing and the same run; A2 with showing words that fail, which does not make its statement seen; A2,
@@ -2431,7 +2524,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   assert(rep.map((c) => `${c.stale_found && c.shown_found}/${c.repeated}`).join() === "true/false,true/true,false/false,true/false,false/false" && partsToRecord(rep).map((r) => r.index).join() === "0,3",
     `a repeat is told by the thought's own run, not the typing; a naming that fails neither marks its statement seen nor is marked (${rep.map((c) => `${c.stale_found && c.shown_found}/${c.repeated}`).join()})`);
   // …and a part that was not read back names no statement: two such are neither a repeat nor recorded.
-  const typedTwice = checkParts(parseParts(ans([{ ...part, stale: "x z y", shown_by: "moved to April" }, { ...part, stale: "X  Z Y", shown_by: "moved to April" }])), repeats(120), "The rota moved to April.");
+  const typedTwice = checkParts(parseParts(ans([{ ...part, stale: "blocked on the export, at ten million", shown_by: "moved to April" }, { ...part, stale: "Blocked  on the export, at TEN million", shown_by: "moved to April" }])), farText, "The rota moved to April.");
   assert(typedTwice.every((c) => c.stale_found && c.shown_found && c.statement === null && c.shown === "moved to April" && !c.repeated) && partsToRecord(typedTwice).length === 0,
     "…two namings whose statement was not read back are no repeat of each other, and neither is recorded");
   // A part held by the newer thought: its statement is read in the newer text, and recorded so.
@@ -2516,11 +2609,11 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
       && JSON.stringify(inBoth5) === JSON.stringify({ aside: [{ holder: "older", statement: ownWords("Latency p95 is", mdOlder) }], unread: [], more: 0 }),
     `a statement quoted in an item that makes no row is read back as a recorded part's is: a closing full stop, other capitals, the thought's own curly quotes and its markdown each give the one run; given as the other thought's it names none; and one that fails the check for being in both thoughts is still read back in its own (${typed5.map((a) => a.aside.map((x) => x.statement).join("|")).join(" ; ")})`);
   // …and one that is in its thought and cannot be read back: the pass cannot say which statement it names, so the
-  // thought is given as unread (`foreign`, above: a link's target and struck words of the writer's own, and a
-  // number the thought never wrote). Read whole or dropped for its word, the same.
-  const notBack = asidesOf(foreignAnswer("no"), foreign, splitFirst, newer.content);
-  const notBackDropped = asidesOf(parseParts(ans([{ ...part, stale: "blocked on the export, at 106", shown_by: "shipped on Monday", word: "fixes" }])), [], splitFirst, newer.content);
-  const unreadJ = partsJudgement(pp, foreignAnswer("no"), foreign, splitFirst, newer.content);
+  // thought is given as unread (`foreign`, above: runs longer than the store keeps). Read whole or dropped for its
+  // word, the same.
+  const notBack = asidesOf(foreignAnswer("no"), foreign, farText, newer.content);
+  const notBackDropped = asidesOf(parseParts(ans([{ ...part, stale: "blocked on the export, at ten million", shown_by: "shipped on Monday", word: "fixes" }])), [], farText, newer.content);
+  const unreadJ = partsJudgement(pp, foreignAnswer("no"), foreign, farText, newer.content);
   assert(JSON.stringify(notBack) === '{"aside":[],"unread":["older"],"more":0}' && JSON.stringify(notBackDropped) === '{"aside":[],"unread":["older"],"more":0}'
       && JSON.stringify(unreadJ.asideUnread) === '["older"]' && unreadJ.aside === undefined,
     `a statement that is in its thought and is not read back names none the pass can tell: its thought is given as unread, for a read item and a dropped one, and the judgement carries it (${JSON.stringify(notBack)})`);
@@ -2528,8 +2621,8 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // with the whole's return left without them every row passed, and a part named again beside a whole was removed).
   const wholeAside = parseParts(ans([A1typed, { ...A2, word: "fixes" }, { ...part, stale: "blocked on the export, at 106", in: "A", word: "fixes" }], "yes"));
   const wholeJ = partsJudgement(pp, wholeAside, checkParts(wholeAside, mdOlder, mdNewer), mdOlder, mdNewer);
-  const wholeUnreadAnswer = parseParts(ans([{ ...part, stale: "blocked on the export", shown_by: "shipped on Monday" }, { ...part, stale: "blocked on the export, at 106", shown_by: "shipped on Monday", word: "fixes" }], "yes"));
-  const wholeUnreadJ = partsJudgement(pp, wholeUnreadAnswer, checkParts(wholeUnreadAnswer, splitFirst, newer.content), splitFirst, newer.content);
+  const wholeUnreadAnswer = parseParts(ans([{ ...part, stale: "blocked on the export", shown_by: "shipped on Monday" }, { ...part, stale: "blocked on the export, at ten million", shown_by: "shipped on Monday", word: "fixes" }], "yes"));
+  const wholeUnreadJ = partsJudgement(pp, wholeUnreadAnswer, checkParts(wholeUnreadAnswer, farText, newer.content), farText, newer.content);
   assert(wholeJ.verdict === "outdates" && JSON.stringify(wholeJ.aside) === JSON.stringify([{ holder: "older", statement: A2own }]) && wholeJ.asideUnread === undefined
       && wholeUnreadJ.verdict === "outdates" && JSON.stringify(wholeUnreadJ.asideUnread) === '["older"]',
     `…and a judgement that proposes a whole carries them as one that proposes none does (${wholeJ.verdict}; ${JSON.stringify(wholeJ.aside)}; ${wholeUnreadJ.verdict}, unread ${JSON.stringify(wholeUnreadJ.asideUnread)})`);
@@ -2538,7 +2631,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
       && garbled.verdict === "related" && !garbled.malformed && garbled.reason === "the writer's answer was not JSON of the expected shape",
     "no part named, no quote that checks, or an answer not read: nothing to record, said, and H2O's verdict stands");
   // A part that passes its quotes and is not read back stands for nothing: it is not recorded, and it shows no whole.
-  const unreadBack = partsJudgement(pp, foreignAnswer("no"), foreign, splitFirst, newer.content), unreadWhole = partsJudgement(pp, foreignAnswer("yes"), checkParts(foreignAnswer("yes"), splitFirst, newer.content), splitFirst, newer.content);
+  const unreadBack = partsJudgement(pp, foreignAnswer("no"), foreign, farText, newer.content), unreadWhole = partsJudgement(pp, foreignAnswer("yes"), checkParts(foreignAnswer("yes"), farText, newer.content), farText, newer.content);
   assert(unreadBack.verdict === "related" && unreadBack.parts === undefined && unreadBack.reason === "no part the writer named was read back in its thought's own characters"
       && unreadWhole.verdict === "related" && proposalVerdict(unreadWhole) === null && unreadWhole.parts === undefined && unreadWhole.reason === "the writer said the older thought falls whole, and no part in it stands",
     "…parts that pass their quotes and are not read back in their thoughts' own characters: nothing to record, said so, and no whole is shown by one");
@@ -2969,7 +3062,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
     tierP = { unrelated: 0.05, related: 0.2, evolves: 0.6, duplicate: 0.05, outdates: 0.1 };
     const evolvesTop = await decidePair(older, newer, cfg, jev, FLOOR);
     assert(evolvesTop.verdict === "related" && evolvesTop.confidence === 0.8 && relationConfidence(evolvesTop).mass === 0.85 && evolvesTop.decide.top === "evolves" && evolvesTop.decide.link === undefined
-        && evolvesTop.decide.threaded === true && evolvesTop.decide.floor === undefined && evolvesTop.decide.version === 6 && linkCalls === n0.link && writerCalls === n0.writer,
+        && evolvesTop.decide.threaded === true && evolvesTop.decide.floor === undefined && evolvesTop.decide.version === 7 && linkCalls === n0.link && writerCalls === n0.writer,
       "H2O's evolves at the floor: related at P(related) + P(evolves), its mass still the relation words', the note marked, no link step asked");
     tierP = { unrelated: 0.3, related: 0.05, evolves: 0.35, duplicate: 0, outdates: 0.3 };
     const lowEvolves = await decidePair(older, newer, cfg, jev, FLOOR);
