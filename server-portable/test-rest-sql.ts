@@ -1095,7 +1095,7 @@ console.log("\n[3c] review_settled_part (SMD-4446 PR 3b-2, migration 171): a par
     const r1 = await row(p1);
     const said1 = acc.body as { id: string; decision: string; status: string; previousStatus: string; previousReviewedAt: string | null; reviewedAt: string; forced: boolean; reviewer: { agentId: string | null; kind: string | null; kindNow: string | null } | null };
     assert(read1?.status === "pending" && read1.reviewedAt === null && acc.status === 200
-        && Object.keys(acc.body).sort().join() === "caller,decision,forced,id,previousReviewedAt,previousStatus,reviewedAt,reviewer,status" && acc.body.caller === "writer"
+        && Object.keys(acc.body).sort().join() === "caller,decision,forced,id,previousReviewedAt,previousStatus,reviewedAt,reviewer,status,writerForced" && acc.body.writerForced === null && acc.body.caller === "writer"
         && (said1.reviewer as { kind?: string; kindNow?: string } | null)?.kind === "operator" && (said1.reviewer as { kindNow?: string } | null)?.kindNow === "operator"
         && said1.id === p1 && said1.decision === "accept" && said1.status === "accepted" && said1.previousStatus === "pending" && said1.previousReviewedAt === null && said1.forced === false
         && r1.status === "accepted" && r1.by === "writer" && r1.agent !== null && said1.reviewer?.agentId === r1.agent && r1.note === "the newer count stands" && r1.forced === false && r1.ofp === true && r1.nfp === true
@@ -1219,6 +1219,52 @@ console.log("\n[3c] review_settled_part (SMD-4446 PR 3b-2, migration 171): a par
     assert(shortMcp.isError === true && shortMcp.text.startsWith("review_settled_part failed: ") && shortMcp.text.includes(`this brain is short of migration ${decisionsFile.slice(0, 3)} (db/migrations/${decisionsFile})`)
         && shortRest.status === 500 && shortRest.body.code === "FAILED" && !JSON.stringify(shortRest.body).includes("db/migrations") && (await row(p2)).status === "accepted",
       `on a brain short of the part decisions' file the tool's fault names the file, and REST answers the fault as Postgres worded it, with no hint, as for every operation; nothing is decided (${shortMcp.text.slice(0, 140)}; REST ${shortRest.status} ${shortRest.body.code})`);
+
+    // SMD-4446 PR 3b-5: who wrote the thought that shows a part settled, the proposals' WRITER rule read for a part.
+    // A pair of its own: the statement's thought is the writer's, and the thought whose words show it settled is a
+    // capture-only key's, the hook's. An accept would settle the writer's statement on that key's word.
+    const WO = await capture("lambda writers: the gate code is 1415; the rota is Ana's; the lamp is lit");
+    const WN = String((await rest("POST", "/v1/thoughts", { content: "lambda writers: the gate code is 2718 now; the rota went to Cy; the lamp went out", source: "rest-suite" }, KEYS.hook)).body.id);
+    let WN2 = WN;
+    try {
+      const wpart = async (statement: string, shown: string, newer: string = WN) => {
+        const [{ r }] = await sql`SELECT record_settled_part(${WO}::uuid, ${newer}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for [3c]', ${KEY3C},
+            (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${WO}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${newer}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+        return String((r as { id?: string }).id);
+      };
+      const w1 = await wpart("the gate code is 1415", "the gate code is 2718 now"), w2 = await wpart("the rota is Ana's", "the rota went to Cy");
+      const wRest = await review(w1, { decision: "accept", was: "pending" });
+      const wMcp = await mcp("review_settled_part", { id: w1, decision: "accept", was: "pending" });
+      // A read that is no longer the part's is answered first: the caller is not told to force what its read would refuse.
+      const wStaleRead = await review(w1, { decision: "accept", was: "stale" });
+      const w1Refused = await row(w1);
+      const wForced = await review(w1, { decision: "accept", was: "pending", force: true });
+      const w1Made = await row(w1);
+      // A reject believes no thought, and asks no writer.
+      const wReject = await review(w2, { decision: "reject", was: "pending" });
+      // A lower trust beside it: the statement's thought is an operator's (the writer's kind in this section), and a
+      // third thought is outside text, captured by the hook once the registry calls it an importer's key. The stamp
+      // writes a thought's trust from its capturer's kind, so the kind is set and the thought captured: a trust set
+      // on the row by hand is put back as it was.
+      await sql`SELECT set_agent_kind('hook', 'ingested')`;
+      WN2 = String((await rest("POST", "/v1/thoughts", { content: "lambda writers, an import: the lamp went out", source: "rest-suite" }, KEYS.hook)).body.id);
+      const w3 = await wpart("the lamp is lit", "the lamp went out", WN2);
+      const trusts = (await sql`SELECT (SELECT metadata->>'trust' FROM thoughts WHERE id = ${WO}::uuid) AS held, (SELECT metadata->>'trust' FROM thoughts WHERE id = ${WN2}::uuid) AS shown`)[0] as { held: string | null; shown: string | null };
+      const wBoth = await review(w3, { decision: "accept", was: "pending" });
+      assert(wRest.status === 409 && wRest.body.code === "REFUSED_PART_WRITER" && wRest.body.shownBy === "newer" && wRest.body.captureOnly === true && wRest.body.edited === false && wRest.body.status === "pending"
+          && Object.keys(wRest.body).sort().join() === "captureOnly,code,edited,id,lowerTrust,retryable,shownBy,status"
+          && wMcp.isError === true && facts(wMcp.sc) === facts(wRest.body) && wMcp.text.startsWith("Refused: an accept would settle this statement on the word of the newer thought, and its text is a capture-only key's")
+          && wStaleRead.status === 409 && wStaleRead.body.code === "REFUSED_PART_STALE_READ" && w1Refused.status === "pending" && w1Refused.by === null
+          && wForced.status === 200 && wForced.body.forced === false && JSON.stringify(wForced.body.writerForced) === JSON.stringify({ shownBy: "newer", captureOnly: true, lowerTrust: wRest.body.lowerTrust })
+          && w1Made.status === "accepted" && w1Made.forced === false && w1Made.by === "writer"
+          && wReject.status === 200 && wReject.body.status === "rejected"
+          && trusts.held === "operator" && trusts.shown === "ingested"
+          && wBoth.status === 409 && wBoth.body.code === "REFUSED_PART_WRITER" && wBoth.body.captureOnly === true && wBoth.body.lowerTrust === true,
+        `an accept whose showing thought is a capture-only key's text, beside a statement another captured, is refused 409 through REST and as the same value through MCP, in the part's words, and the part is left as it was; a read that is no longer the part's is answered first; with force it is made, the reply naming the flag the force waived, the row's forced false since no text moved; a reject asks no writer; and an ingested thought showing an operator's statement settled is flagged for its trust too (${JSON.stringify(wRest.body)}; MCP ${wMcp.isError} ${facts(wMcp.sc) === facts(wRest.body)}; stale read ${wStaleRead.body.code}, ${w1Refused.status}; forced ${wForced.status} ${JSON.stringify(wForced.body.writerForced)} ${wForced.body.forced}, row ${w1Made.status} ${w1Made.forced} ${w1Made.by}; reject ${wReject.status}; both ${wBoth.status} ${wBoth.body.captureOnly} ${wBoth.body.lowerTrust}, trusts ${trusts.held} over ${trusts.shown})`);
+    } finally {
+      await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'hook'`.catch(() => {});
+      await sql`DELETE FROM settled_parts WHERE older_id = ${WO}::uuid AND newer_id IN (${WN}::uuid, ${WN2}::uuid)`.catch(() => {});
+    }
   } finally {
     await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'writer'`.catch(() => {});
     // The section's parts go, each with its lineage row (151's trigger); its two thoughts stay, as [3a]'s do.

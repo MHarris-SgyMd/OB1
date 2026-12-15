@@ -14466,9 +14466,9 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
 console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
 {
   const { createCore } = await import("./core/index.ts");
-  const { renderReviewPart, partReviewHint, PARTS_DECIDED_BY, partBlock } = await import("./render.ts");
+  const { renderReviewPart, partReviewHint, PARTS_DECIDED_BY, partBlock, partWriterWhy } = await import("./render.ts");
   const { normalisePart } = await import("./part-listing.ts");
-  const { PART_REVIEW_MISSING } = await import("./part-review.ts");
+  const { PART_REVIEW_MISSING, partWriterFlag } = await import("./part-review.ts");
   const { ROUTES, REFUSAL_STATUS } = await import("./rest/routes.ts");
   const { SPECS } = await import("./core/schemas.ts");
   const { scopeOf, TOOL_NAMES } = await import("./tools.ts");
@@ -14510,7 +14510,7 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
     `the store is asked for the part and the decision with the read as given, its time in the form a time is passed in, the note and the force, under the key's envelope through this door; a pending read carries no time (${JSON.stringify(a0)})`);
   // The value: what the function said, under the names the reply gives, and the caller's name beside the reviewer.
   const v = okAccept.ok ? okAccept.value : null;
-  assert(v !== null && JSON.stringify(v) === JSON.stringify({ id: P, decision: "accept", status: "accepted", previousStatus: "pending", previousReviewedAt: null, reviewedAt: AT, forced: false,
+  assert(v !== null && JSON.stringify(v) === JSON.stringify({ id: P, decision: "accept", status: "accepted", previousStatus: "pending", previousReviewedAt: null, reviewedAt: AT, forced: false, writerForced: null,
       reviewer: { name: "writer", agentId: AG, kind: "agent", kindNow: "agent" }, caller: "writer" }),
     `a decision made is the function's answer by the reply's names: the status it left and the one it replaced, each decision's time, whether it was forced, the reviewer, and the caller (${JSON.stringify(v)})`);
 
@@ -14551,6 +14551,34 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
       JSON.stringify({ code: "REFUSED", retryable: false, error: "ACTOR_REQUIRED" }),
     ]) && !named.some((n) => n.includes(AT)),
     `each refusal of the function's is named: a part that is gone; one no longer as read, with its status now, whether that is the status read, and never the time of its decision, which the function gives and the core does not pass on; one another reviewer already decided as the caller would, since its read of another status; one that repeats the status read with another time, a repeat as the function's own; a decision that repeats the status; a text moved; one this server does not know is REFUSED with the function's word (${named.map((n) => (JSON.parse(n) as { code: string }).code).join(" ")})`);
+  // SMD-4446 PR 3b-5: who wrote the thought that shows a part settled. The rule, the proposals' WRITER rule read for
+  // a part: the side an accept believes is the showing thought, the one that does not hold the statement.
+  const side = (trust: string | null, captureOnly = false) => ({ trust, captureOnly });
+  const flag = (holder: string, older: ReturnType<typeof side>, newer: ReturnType<typeof side>, sameCapturer = false) => JSON.stringify(partWriterFlag({ holder, sameCapturer, older, newer }));
+  assert(flag("older", side("operator"), side("ingested")) === JSON.stringify({ shownBy: "newer", captureOnly: false, lowerTrust: true })
+      && flag("newer", side("ingested"), side("operator")) === JSON.stringify({ shownBy: "older", captureOnly: false, lowerTrust: true })
+      && flag("older", side("operator"), side("agent")) === JSON.stringify({ shownBy: "newer", captureOnly: false, lowerTrust: true })
+      // The holder's trust below the showing thought's is no flag: the accept believes the higher one.
+      && flag("older", side("ingested"), side("operator")) === "null" && flag("older", side("agent"), side("agent")) === "null"
+      // A side with no trust recorded is not flagged for it, either side, as a proposal's is not.
+      && flag("older", side(null), side("ingested")) === "null" && flag("older", side("operator"), side(null)) === "null" && flag("older", side("operator"), side("a word off the ladder")) === "null"
+      // A capture-only key's text shows it, beside a statement another captured; the holder's being capture-only is no flag.
+      && flag("older", side(null), side(null, true)) === JSON.stringify({ shownBy: "newer", captureOnly: true, lowerTrust: false })
+      && flag("older", side(null, true), side(null)) === "null" && flag("newer", side(null, true), side(null)) === JSON.stringify({ shownBy: "older", captureOnly: true, lowerTrust: false })
+      // One capturer's two thoughts pass nobody's standing; a lower trust is still one.
+      && flag("older", side(null), side(null, true), true) === "null"
+      && flag("older", side("operator"), side("ingested", true), true) === JSON.stringify({ shownBy: "newer", captureOnly: false, lowerTrust: true })
+      && flag("older", side("operator"), side("ingested", true)) === JSON.stringify({ shownBy: "newer", captureOnly: true, lowerTrust: true }),
+    "a part is flagged for its writer where the thought whose words show it settled is of lower trust than the thought that holds the statement, both recorded, or is a capture-only key's text beside a statement another captured; the showing thought is the one that does not hold the statement, and the holder's own standing flags nothing");
+  // The core names the store's refusal with the flag and whether a text moved too; a refusal with no flag is the
+  // server's to show. And a forced accept's value carries the flag the force waived.
+  const writerRefused = await coreOver({ ok: false, id: P, error: "WRITER", status: "stale", writer: { shownBy: "newer", captureOnly: true, lowerTrust: false }, edited: true }).core.reviewSettledPart(writer, { id: P, decision: "accept", was: "stale" });
+  const writerBare = await coreOver({ ok: false, id: P, error: "WRITER" }).core.reviewSettledPart(writer, { id: P, decision: "accept", was: "pending" });
+  const waived = await coreOver({ ...made, writerForced: { shownBy: "older", captureOnly: false, lowerTrust: true } }).core.reviewSettledPart(writer, { id: P, decision: "accept", was: "pending", force: true });
+  assert(!writerRefused.ok && JSON.stringify(writerRefused.refusal) === JSON.stringify({ code: "REFUSED_PART_WRITER", retryable: false, id: P, status: "stale", shownBy: "newer", captureOnly: true, lowerTrust: false, edited: true })
+      && !writerBare.ok && JSON.stringify(writerBare.refusal) === JSON.stringify({ code: "REFUSED", retryable: false, error: "WRITER" })
+      && waived.ok && JSON.stringify(waived.value.writerForced) === JSON.stringify({ shownBy: "older", captureOnly: false, lowerTrust: true }) && REFUSAL_STATUS.REFUSED_PART_WRITER === 409,
+    "the store's refusal for the showing thought's writer is REFUSED_PART_WRITER (409 over REST) with the part's status, which thought shows it, the two reasons and whether a text moved too; one with no flag is REFUSED with the word; a forced accept's value carries the flag the force waived");
   assert(REFUSAL_STATUS.REFUSED_PART_STALE_READ === 409 && REFUSAL_STATUS.REFUSED_PART_ALREADY_DECIDED === 409 && REFUSAL_STATUS.REFUSED_EDITED_SINCE === 409 && REFUSAL_STATUS.REFUSED_REVIEW_ARGUMENT === 400 && REFUSAL_STATUS.NOT_FOUND === 404,
     "over REST a part no longer as read, a decision that repeats and a moved text are each 409, an argument the decision does not take 400, and no such part 404");
 
@@ -14578,7 +14606,15 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
   // The value beside the text: the names, a status this server knows, no reviewer's name.
   const sc = say({ ...acc, previousStatus: "rejected", previousReviewedAt: THEN, forced: true }).structuredContent as Record<string, unknown>;
   const odd = say({ previousStatus: "retired" }).structuredContent as Record<string, unknown>;  // one word, which the value's guard would keep: the status's own rule drops it
-  assert(JSON.stringify(Object.keys(sc)) === JSON.stringify(["id", "decision", "status", "previousStatus", "previousReviewedAt", "reviewedAt", "forced", "reviewer", "text"])
+  // PR 3b-5: an accept forced over the writer says so, which thought and why, and that the row does not record it;
+  // the value carries the flag, and null where no flag was waived.
+  const overWriter = say({ ...acc, writerForced: { shownBy: "newer", captureOnly: true, lowerTrust: true } });
+  assert(overWriter.content[0].text.split("\n")[0] === `Accepted part ${P}: ${SHOWN} The accept was forced over who wrote the newer thought, whose words show the part settled (its text is a capture-only key's and its trust is below that of the thought that holds the statement); the part's row does not record that.`
+      && JSON.stringify((overWriter.structuredContent as { writerForced?: unknown }).writerForced) === JSON.stringify({ shownBy: "newer", captureOnly: true, lowerTrust: true })
+      && !head(acc).includes("who wrote") && (say(acc).structuredContent as { writerForced?: unknown }).writerForced === null
+      && partWriterWhy({ captureOnly: true, lowerTrust: false }) === "its text is a capture-only key's" && partWriterWhy({ captureOnly: false, lowerTrust: true }) === "its trust is below that of the thought that holds the statement",
+    `an accept forced over the writer says which thought, why, and that the part's row does not record it, said only then; the value carries the flag (${overWriter.content[0].text.split("\n")[0].slice(-150)})`);
+  assert(JSON.stringify(Object.keys(sc)) === JSON.stringify(["id", "decision", "status", "previousStatus", "previousReviewedAt", "reviewedAt", "forced", "writerForced", "reviewer", "text"])
       && sc.previousStatus === "rejected" && sc.previousReviewedAt === THEN && sc.reviewedAt === AT && sc.forced === true && JSON.stringify(sc.reviewer) === JSON.stringify({ agentId: AG, kind: "operator", kindNow: "operator" })
       && odd.previousStatus === null && say({}).isError === undefined,
     `the value carries the decision, both statuses and both times, whether it was forced and the reviewer by its agent id and kinds, with no name; a status this server does not know is null there (${JSON.stringify(Object.keys(sc))})`);
@@ -14610,6 +14646,15 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
       && !edited(true, false).includes("judges its pair again")
       && !edited(true, false).includes("proposal") && !edited(true, false).includes("verdict") && !edited(true, false).includes("text that is gone"),
     `a moved text names which thought moved, in the part's words and not a proposal's, without saying the quotes are gone, names the listing with the status read and says it is paged, and gives the three choices: force, a reject of a part not rejected already, or leave an undecided part to the pass, which is promised no run (${edited(true, true).slice(0, 100)})`);
+  // PR 3b-5: the writer's refusal, in the part's words: which thought an accept would believe and why, where to read
+  // both and who wrote each, what force waives, and the other choice a status leaves.
+  const writerWords = (o: Record<string, unknown>) => words({ code: "REFUSED_PART_WRITER", status: "pending", shownBy: "newer", captureOnly: false, lowerTrust: true, edited: false, ...o });
+  assert(writerWords({}) === `Refused: an accept would settle this statement on the word of the newer thought, and its trust is below that of the thought that holds the statement. Read both thoughts (list_settled_parts with status pending shows them, outside text under its notice; fetch names who wrote each on its \`By:\` line), then accept it with force: true if the part still holds, or reject it.${PAGED}`
+      && writerWords({ shownBy: "older", captureOnly: true, lowerTrust: false, edited: true, status: "stale" }).includes("on the word of the older thought, and its text is a capture-only key's. Read both thoughts (list_settled_parts with status stale shows them")
+      && writerWords({ edited: true }).includes("if the part still holds (force also accepts over a text edited since the part was judged), or reject it.")
+      && writerWords({ status: "rejected" }).includes("if the part still holds; left as it is, it stays rejected.") && !writerWords({ status: "rejected" }).includes("or reject it")
+      && !writerWords({}).includes("text edited") && refused({ code: "REFUSED_PART_WRITER", status: "pending", shownBy: "newer", captureOnly: false, lowerTrust: true, edited: false }).isError === true,
+    `the writer's refusal names the thought an accept would believe and why, the listing and fetch for reading both and who wrote each, force, a moved text where there is one, and reject, which a rejected part is not offered (${writerWords({}).slice(0, 120)})`);
   const noPartText = words({ code: "NOT_FOUND" });
   assert(words({ code: "REFUSED_REVIEW_ARGUMENT", problem: "force_on_reject" }).startsWith("Refused: force goes with an accept")
       && words({ code: "REFUSED_REVIEW_ARGUMENT", problem: "was_at_missing" }).startsWith("Refused: a `was` of accepted or rejected comes with `was_at`, the time on the part's `decided at:` line in list_settled_parts (`reviewedAt` in its value)")

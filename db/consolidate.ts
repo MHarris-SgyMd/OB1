@@ -45,7 +45,8 @@
  *   bun db/consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163, SMD-4446)
  *   bun db/consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
  *   bun db/consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (171, SMD-4446): --was its status as --parts showed it; --was-at, for an accepted or rejected part, its `decided at:` time
- *                                                                                                                  # --force: accept though a thought was edited since the part was judged
+ *                                                                                                                  # --force: accept though a thought was edited since the part was judged, or though the
+ *                                                                                                                  # thought that shows it settled is a capture-only key's text or of lower trust
  *   bun db/consolidate.ts --url … --reject-part <part-id> --was <status> [--was-at <time>] [--note "…"]
  *   bun db/consolidate.ts --url … --stale [DAYS]          # entities nothing has mentioned within DAYS (90; at most 2000000, inside Postgres's timestamp range)
  *   await run({ url, dryRun: true })                      # a dry run, in-process: import { run } from "./consolidate.ts" (SMD-2304)
@@ -276,7 +277,7 @@ import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
 import { isPartSelectionWord, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS, parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, samePartSelection, sameSelection, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
 import { listParts, PART_STATUSES, PARTS_LISTING_MISSING, type PartStatus } from "../server-portable/part-listing.ts";
 import { isoTime } from "../server-portable/core/since.ts";
-import { ingestedNotice, lapsesLine, nameShown, partBlock, reviewerText as partReviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { ingestedNotice, lapsesLine, nameShown, partBlock, partWriterWhy, reviewerText as partReviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, describeHolder, heartbeatFor, reportLost, leaseHolders, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
@@ -311,7 +312,7 @@ const HINTS = { url: "<postgres://…>", follow: "[SECONDS]", stale: "[DAYS]", d
   "accept-part": "<part id>", "reject-part": "<part id>", was: `<${PART_STATUSES.join("|")}> (with --accept-part or --reject-part: the part's status as --parts showed it)`, "was-at": "<time> (with --was accepted or rejected: the part's `decided at:` time)" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** What a --parts page says under its parts: the flags that decide one, and where the page gives what they take. */
-export const PARTS_DECIDE_LINE = "  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged";
+export const PARTS_DECIDE_LINE = "  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged, or one refused for who wrote the thought that shows it";
 /**
  * A --parts page's selection: its status word (`all` for --parts all) and its --key. What --parts lists is one status
  * of 151's four, or all: list-cursor.ts's PART_SELECTION_WORDS, the one list (review pass 3).
@@ -642,8 +643,8 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   }
   if (direction !== undefined && (!accept || !["newer", "older"].includes(direction))) return "--direction takes newer or older, and only with --accept.";
   // A part's case first where the decision is a part's (review pass 1: --force beside --reject-part read four of a proposal's cases before the one sentence that was its own).
-  if (opts.force === true && rejectPart !== undefined) return "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged; a reject has no check to waive.";
-  if (opts.force === true && !accept && !acceptPart) return "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged.";
+  if (opts.force === true && rejectPart !== undefined) return "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive.";
+  if (opts.force === true && !accept && !acceptPart) return "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust).";
   // The pass's thought cap: beside --list it would be dropped without a word (SMD-2015's kind) — the
   // listing prints up to 50 of a status and --status counts each status (adversarial re-run, third review pass), and,
   // since SMD-3248, the pending by pass.
@@ -1348,7 +1349,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         code = 1;
       } else if (res.ok) {
         out(decision === "accept"
-          ? `  accepted part ${id}${res.was === "rejected" ? ", which was rejected" : res.was === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written${res.forced ? " (forced over a text edited since the part was judged, which the part records)" : ""}`
+          ? `  accepted part ${id}${res.was === "rejected" ? ", which was rejected" : res.was === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written${res.forced ? " (forced over a text edited since the part was judged, which the part records)" : ""}${res.writerForced ? ` (forced over who wrote the ${res.writerForced.shownBy} thought, whose words show the part settled: ${partWriterWhy(res.writerForced)}; the part's row does not record that)` : ""}`
           : `  rejected part ${id}${res.was === "accepted" ? ", which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared" : res.was === "stale" ? ", which was stale" : ""}`);
         // Who the row records, in the listing's words, and for a name with no agent this door's cause, as a
         // proposal's decision says it here (reviewerText above). Review pass 1: the line gave none.
@@ -1384,6 +1385,11 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         const why: Record<string, string> = {
           NOT_FOUND: "no such part. A part's id is on its block's `part <id> — judged by …` line under --parts: the two `ID:` lines there are its thoughts', and a `proposal <id>` is --accept's or --reject's. If this was a part's id, a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id",
           STALE_READ: staleRead,
+          // SMD-4446 PR 3b-5: the proposals' WRITER rule read for a part (part-review.ts's guard). The thought an
+          // accept believes is the one whose words show the part settled.
+          WRITER: res.writer
+            ? `an accept would settle this statement on the word of the ${res.writer.shownBy} thought, and ${partWriterWhy(res.writer)}; read both with --parts ${WAS}, then pass --force if the part still holds${res.edited ? " (--force also accepts over a text edited since the part was judged)" : ""}${WAS === "rejected" ? "" : ", or --reject-part it"}${PAGED}`
+            : "WRITER",
           ALREADY_ACCEPTED: repeat.accepted,
           ALREADY_REJECTED: repeat.rejected,
           // The listing that shows this part, by the status given; no reject offered for a part that is rejected; and

@@ -1656,6 +1656,24 @@ same decision at a terminal (`db/README.md`).
   rejected already; or, for an undecided part, leaving it, since a decide-mode
   run of the pass takes a waiting part up where it can (the listing marks it
   `WAITS`). A decided part stands whatever its texts do afterwards.
+- **An accept checks who wrote the thought that shows the part settled**
+  (SMD-4446 PR 3b-5, the maintainer's word of 2026-12-15): the proposals'
+  WRITER rule (SMD-2707) read for a part. A proposal's accept makes one side
+  stand, and is refused without force where that side's text is a capture-only
+  key's or of lower trust. A part's accept makes nothing stand: it settles a
+  statement of one thought on the word of the other, so the other, the showing
+  thought, is the one read. The accept is refused, `REFUSED_PART_WRITER` (409),
+  where that thought's text is still a capture-only key's alone and another
+  captured the statement's thought, or where both thoughts have a trust recorded
+  and its ranks below the holder's (ingested below agent below operator). The
+  refusal carries `shownBy` (older or newer), `captureOnly`, `lowerTrust`, the
+  part's `status` and `edited`, whether a text has moved too. `force: true`
+  waives it, with a moved text where there is one. A part no longer as read is
+  answered first, so no caller is told to force what its read would refuse. The
+  check is the store's (`part-review.ts`), so the CLI makes it too. An accept
+  forced over the writer says so in its reply (`writerForced` in the value);
+  the part's row does not record it: `accepted_forced` is migration 171's, true
+  for a moved text alone.
 - **A reject** records that the statement stands, and the pass does not propose
   that statement for the pair again. Of an accepted part, it takes the part off
   its thought and clears what the accept recorded. Either decision can be
@@ -2601,6 +2619,7 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `REFUSED_ALREADY_SUPERSEDES`, `REFUSED_PROPOSAL_WOULD_CYCLE`, `REFUSED_SUPERSEDED_GONE`
   (with the thoughts' ids; SMD-3338). A settled part's decision's (SMD-4446): `NOT_FOUND`, `REFUSED_PART_STALE_READ`
   (with the part's `status` now and `sameStatus`), `REFUSED_PART_ALREADY_DECIDED` (with its `status` and `sinceRead`),
+  `REFUSED_PART_WRITER` (with `shownBy`, `captureOnly`, `lowerTrust`, the `status` and `edited`),
   `REFUSED_EDITED_SINCE` and `REFUSED_REVIEW_ARGUMENT`. The worker actions': `REFUSED_EMPTY_WORK_TYPE`, `REFUSED_LIVE_LEASE_NEEDS_WORKER`,
   `RUN_WORKER_DRAIN_NOT_AVAILABLE` — the codes their REST POSTs answer as a 400. Which
   facts a refusal carries is declared beside its code (`core/refusal.ts`'s `FACTS`),

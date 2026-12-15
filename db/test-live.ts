@@ -21626,7 +21626,7 @@ if (want("16")) {
                 && cliAccept.out.includes(`  to decide it again: --was accepted --was-at ${c1At}`) && /\n  decided by: \S/.test(cliAccept.out) && !cliAccept.out.includes("no agent id recorded")
                 && c1a.status === "accepted" && c1a.by !== null && c1a.note === "[16d] cli agreed" && c1a.forced === false && (await cliThoughts()) === cliBefore
                 && cliListed.code === 0 && cliListed.out.includes(`   decided at: ${c1At}`) && cliListed.out.includes(`part ${c1} `)
-                && cliListed.out.includes("\n  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged\n")
+                && cliListed.out.includes("\n  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged, or one refused for who wrote the thought that shows it\n")
                 && !(await decide(denv, "--parts", "stale", "--key", CKEY)).out.includes("to decide one")
                 && cliStale.code === 1 && cliStale.out.includes("  reject refused: the part is accepted, as --was says, but its decision is not the one --was-at gives: it was decided again since, or --was-at is not its `decided at:` time to the millisecond. Read it again with --parts accepted: its block says who decided it, when and with what note, and a decision made on that read passes that `decided at:` time as --was-at" + PAGED + "\n")
                 && cliAlready.code === 1 && cliAlready.out.includes("  accept refused: the part is already accepted: a reviewer made that decision since --parts showed it, so there is nothing to do (--parts accepted shows who decided it and with what note)" + PAGED + "\n")
@@ -21676,12 +21676,42 @@ if (want("16")) {
                 && c1AfterEdited.status === "rejected" && c1AfterEdited.at?.getTime() === c1r.at?.getTime()
                 && cliForced.code === 0 && cliForced.out.includes(`  accepted part ${c2}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written (forced over a text edited since the part was judged, which the part records)`)
                 && c2f.status === "accepted" && c2f.forced === true
-                && cliForceOnReject.code === 2 && cliForceOnReject.out.includes("--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged; a reject has no check to waive.")
+                && cliForceOnReject.code === 2 && cliForceOnReject.out.includes("--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive.")
                 && cliBeside.code === 0 && c3r.status === "rejected" && cliBeside.out.indexOf(`  rejected part ${c3}`) >= 0 && cliBeside.out.indexOf(`  rejected part ${c3}`) < cliBeside.out.indexOf("rejected settled part(s)")
                 && cliBeside.out.includes(`part ${c3} `) && c4Still.status === "pending"
                 && c3r.by === "consolidate" && cliBeside.out.includes("\n  decided by: consolidate, no agent id recorded (run with no key, or a key that did not resolve)\n"),
               `over a text that moved, --accept-part is refused, exit 1, naming the side and the listing that shows the part, the part left pending, and for a rejected part offering no reject; with --force it is made and the part records that it was forced; --force on a part's reject is a usage refusal; and a part's decision beside --parts, run with no key, says that cause on its line and is written before the page is listed, which shows it (exit ${cliEdited.code}, ${cliForced.code}, ${cliForceOnReject.code}, ${cliBeside.code}; forced ${c2f.forced})`);
             // (end of SMD-4446 PR 3b-3's rows)
+            // SMD-4446 PR 3b-5: an accept checks who wrote the thought that shows the part settled, the proposals' WRITER
+            // rule read for a part. A pair of its own, each thought captured under a key's envelope, as [16w]'s are: the
+            // statement's thought an operator's, the thought whose words show it settled a capture-only key's, an
+            // agent's. The accept is refused, naming that thought and both reasons; with --force it is made, and the
+            // line says what the force waived and that the part's row does not record it.
+            const wAgent = async (seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
+            const W_HOOK = { name: "hook-16cli", agent_id: await wAgent("7", "hook-16cli", "capture"), via: "test-door", scope: "capture" };
+            const W_OPER = { name: "oper-16cli", agent_id: await wAgent("8", "oper-16cli", "write"), via: "test-door" };
+            await sql`SELECT set_agent_kind('hook-16cli', 'agent'), set_agent_kind('oper-16cli', 'operator')`;
+            const wCap = async (content: string, actor: Record<string, unknown>) =>
+              ((await sql`SELECT upsert_thought(${content}, ${{ metadata: { source: "test" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}) }}::jsonb, ${unit(44)}::vector) AS r`)[0].r as { id: string }).id;
+            const wOld = await wCap("[16d] cli writer: the bell is rung at noon; the gate is shut", W_OPER), wNew = await wCap("[16d] cli writer: the bell was taken down; the gate was left open", W_HOOK);
+            const wPart = async (statement: string, shown: string) => String(((await sql`SELECT record_settled_part(${wOld}::uuid, ${wNew}::uuid, 'older', ${statement}, ${shown}, 'updates', '[16d] cli writer', ${CKEY},
+                (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${wOld}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${wNew}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id?: string }).id);
+            const wp1 = await wPart("the bell is rung at noon", "the bell was taken down"), wp2 = await wPart("the gate is shut", "the gate was left open");
+            const wTrusts = (await sql`SELECT (SELECT metadata->>'trust' FROM thoughts WHERE id = ${wOld}::uuid) AS held, (SELECT metadata->>'trust' FROM thoughts WHERE id = ${wNew}::uuid) AS shown`)[0] as { held: string | null; shown: string | null };
+            const cliWriter = await decide(denv, "--accept-part", wp1, "--was", "pending");
+            const wp1Refused = await cliRow(wp1);
+            const cliWriterForced = await decide(denv, "--accept-part", wp1, "--was", "pending", "--force");
+            const wp1Made = await cliRow(wp1);
+            const cliWriterReject = await decide(denv, "--reject-part", wp2, "--was", "pending");
+            await sql`DELETE FROM thoughts WHERE id IN (${wOld}::uuid, ${wNew}::uuid)`;
+            assert(wTrusts.held === "operator" && wTrusts.shown === "agent"
+                && cliWriter.code === 1 && cliWriter.out.includes("  accept refused: an accept would settle this statement on the word of the newer thought, and its text is a capture-only key's and its trust is below that of the thought that holds the statement; read both with --parts pending, then pass --force if the part still holds, or --reject-part it" + PAGED + "\n")
+                && wp1Refused.status === "pending" && wp1Refused.by === null
+                && cliWriterForced.code === 0 && cliWriterForced.out.includes(`  accepted part ${wp1}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written (forced over who wrote the newer thought, whose words show the part settled: its text is a capture-only key's and its trust is below that of the thought that holds the statement; the part's row does not record that)\n`)
+                && wp1Made.status === "accepted" && wp1Made.forced === false
+                && cliWriterReject.code === 0 && cliWriterReject.out.includes(`  rejected part ${wp2}`),
+              `consolidate.ts --accept-part is refused, exit 1, where the thought whose words show the part settled is a capture-only key's text and of lower trust than the thought that holds the statement, naming that thought, the listing and --force, the part left pending; with --force it is made, the line saying what the force waived and that the row does not record it (forced ${wp1Made.forced}); a reject asks no writer (exit ${cliWriter.code}, ${cliWriterForced.code}, ${cliWriterReject.code}; trusts ${wTrusts.held} over ${wTrusts.shown}; ${cliWriter.out.trim().split("\n").pop()?.slice(0, 140)})`);
+            // (end of SMD-4446 PR 3b-5's row)
             assert(tiedStored.length === 7 && new Set(tiedStored.map((r) => r.at)).size === 2 && tiedStored.every((r) => /\.654321[+-]\d\d/.test(r.at))
                 && tiedWalk.join() === tiedStored.map((r) => r.id).join() && tiedPages.join() === "2+5,2+3,2+1,1+0",
               `the place the read goes on from carries a row's time to the microsecond and its id: seven parts in two instants, each at a fraction of a second, are walked two a page through it, each once and in the listing's order, every page's edge inside a tie (${tiedPages.join()}; ${tiedWalk.length} listed, ${new Set(tiedWalk).size} of them distinct)`);

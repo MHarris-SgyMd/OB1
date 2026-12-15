@@ -3264,10 +3264,14 @@ const partRead = (status: string, at: string | null): string => `was: "${snipTex
  * check and what the caller does next. One for a part that is no longer as read gives its status and not the
  * time of its decision: the caller reads the part again before deciding over another reviewer.
  */
+/** Why a part is flagged WRITER, in words: one wording for the refusal, the reply of a forced accept and the CLI's lines (PR 3b-5). */
+export const partWriterWhy = (w: { captureOnly: boolean; lowerTrust: boolean }): string =>
+  [w.captureOnly && "its text is a capture-only key's", w.lowerTrust && "its trust is below that of the thought that holds the statement"].filter(Boolean).join(" and ");
+
 export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply {
   return render(o, (v) => {
     const head = v.decision === "accept"
-      ? `Accepted part ${v.id}${v.previousStatus === "rejected" ? ", which was rejected" : v.previousStatus === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it, and the search and list pages mark that thought. No thought was written: no supersedes pointer is set and nothing is demoted.${v.forced ? " The accept was forced over a text edited since the part was judged, and the part records that, with each text's fingerprint as accepted." : ""}`
+      ? `Accepted part ${v.id}${v.previousStatus === "rejected" ? ", which was rejected" : v.previousStatus === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it, and the search and list pages mark that thought. No thought was written: no supersedes pointer is set and nothing is demoted.${v.forced ? " The accept was forced over a text edited since the part was judged, and the part records that, with each text's fingerprint as accepted." : ""}${v.decision === "accept" && v.writerForced ? ` The accept was forced over who wrote the ${v.writerForced.shownBy} thought, whose words show the part settled (${partWriterWhy(v.writerForced)}); the part's row does not record that.` : ""}`
       : v.previousStatus === "accepted"
         ? `Rejected part ${v.id}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared. No thought was written.`
         : `Rejected part ${v.id}${v.previousStatus === "stale" ? ", which was stale" : ""}: the statement stands, and the pass does not propose it for this pair again.`;
@@ -3315,6 +3319,11 @@ export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply 
       // moved, which is not to say they are gone from it.
       case "REFUSED_EDITED_SINCE":
         return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed. list_settled_parts, with the status you read, shows each quote in its thought's text as the text stands, and says where one is no longer there (fetch takes the thoughts' ids). Then: accept it with force: true if the part still holds; reject it if it does not and it is not rejected already; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass takes a waiting part up where it can.${PAGED}`;
+      // SMD-4446 PR 3b-5: the proposals' WRITER rule read for a part. The thought an accept believes is the one whose
+      // words show the part settled; the listing shows both thoughts, an outside one under its notice, and fetch
+      // names who wrote each. Force waives it, and a moved text with it where there is one.
+      case "REFUSED_PART_WRITER":
+        return `Refused: an accept would settle this statement on the word of the ${r.shownBy} thought, and ${partWriterWhy(r)}. Read both thoughts (${listing(r.status)} shows them, outside text under its notice; fetch names who wrote each on its \`By:\` line), then accept it with force: true if the part still holds${r.edited ? " (force also accepts over a text edited since the part was judged)" : ""}${r.status === "rejected" ? "; left as it is, it stays rejected" : ", or reject it"}.${PAGED}`;
       case "REFUSED_REVIEW_ARGUMENT":
         return r.problem === "force_on_reject" ? "Refused: force goes with an accept — it waives an accept's check; a reject has none to waive."
           : r.problem === "was_at_missing" ? "Refused: a `was` of accepted or rejected comes with `was_at`, the time on the part's `decided at:` line in list_settled_parts (`reviewedAt` in its value) — the time of the decision you are deciding over."
@@ -3324,6 +3333,8 @@ export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply 
     }
   }, (v) => ({
     id: v.id, decision: v.decision, status: v.status, previousStatus: oneOf(PART_STATUSES, v.previousStatus), previousReviewedAt: v.previousReviewedAt, reviewedAt: v.reviewedAt, forced: v.forced,
+    // PR 3b-5: the WRITER flag force waived, or null: two words and two booleans.
+    writerForced: v.writerForced ? { shownBy: v.writerForced.shownBy, captureOnly: v.writerForced.captureOnly, lowerTrust: v.writerForced.lowerTrust } : null,
     reviewer: v.reviewer ? { agentId: v.reviewer.agentId, kind: oneOf(SAID_BY, v.reviewer.kind), kindNow: oneOf(SAID_BY, v.reviewer.kindNow) } : null,
   }));
 }

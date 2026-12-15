@@ -6163,6 +6163,13 @@ validity read, preflight's census and the two `--status` lines.
   - **`--force` goes with `--accept-part`,** for a thought edited since the
     part was judged; the part then records that its accept was forced.
     `--note` is recorded with either decision.
+  - **An accept checks who wrote the thought that shows the part settled**
+    (SMD-4446 PR 3b-5), as `--accept` checks the side that stands: refused,
+    exit 1, where that thought is a capture-only key's text beside a statement
+    another captured, or of lower trust than the thought that holds the
+    statement. The line names the thought and the reason. `--force` accepts
+    it, and the line then says what the force waived; the part's row does not
+    record that, since its `accepted_forced` is for a moved text alone.
   - **The part records who decided:** the worker key's name and agent where
     `OB1_WORKER_KEY` resolves, else `consolidate` with no agent.
   - **One decision a run,** a proposal's or a part's. `--parts` or `--list`
