@@ -5,7 +5,7 @@ import { visibleToolNames, READ_TOOL_NAMES, UNLOCKS, type ToolScope } from "./to
 import { openApiDocument } from "./rest/openapi.ts";
 import { pathFields, readsQuery, ROUTES, type Method } from "./rest/routes.ts";
 import { BRAIN_VERSION } from "../db/version.mjs";
-import { mcpUnderTest, partListingRow, PART_ROW_IDS, quietPort, servedByMcpServer } from "./test-support.ts";
+import { mcpLine, mcpUnderTest, partListingRow, PART_ROW_IDS, quietPort, servedByMcpServer } from "./test-support.ts";
 import { hashKey } from "./auth.ts";
 /**
  * test-server.ts
@@ -142,12 +142,12 @@ const builtinLiteral = (text: string, fn: string): string | undefined =>
 /** Every response the server sends, success or refusal, carries the permissive CORS header. */
 const corsOk =(r: Response) => r.headers.get("access-control-allow-origin") === "*";
 
-/** WebStandardStreamableHTTPServerTransport answers with raw JSON or an SSE frame. */
+/** WebStandardStreamableHTTPServerTransport answers with raw JSON (a batch's array among them) or an SSE frame. */
 async function mcpBody(r: Response): Promise<Record<string, unknown> | null> {
   const text = await r.text();
-  if (text.startsWith("{") || text.startsWith("[")) return JSON.parse(text);
-  const line = text.split("\n").find((l) => l.startsWith("data: "));
-  return line ? JSON.parse(line.slice(6)) : null;
+  if (text.startsWith("[")) return JSON.parse(text);
+  const line = mcpLine(text);
+  return line ? JSON.parse(line) : null;
 }
 
 /**
