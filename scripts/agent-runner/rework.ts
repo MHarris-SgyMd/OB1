@@ -2,8 +2,8 @@
  * rework.ts — the rework rule (SMD-5325; docs/agent-runner.md, "Responding to review"), pure: over facts a dry run
  * gathers, which published ticket a rework round would take, why each other one is skipped, and the maintainer's
  * feedback a round would be handed. Nothing here reads the network or the disk, and nothing here runs a round: SMD-5327
- * builds the round, and until it lands no tick takes a rework verdict. Nothing but rework-check.ts calls it yet: the
- * reads that feed it are PR 2's.
+ * builds the round, and until it lands no tick takes a rework verdict. rework-reads.ts (PR 2) gathers its facts for the
+ * dry run, which alone shows its verdicts.
  *
  * It lives apart from select.ts, which the probe stamp hashes (the maintainer's choice, 2026-12-14): `labelProof` here
  * is select.ts `labelReasons`'s rule for any label, and select.ts can fold onto it the next time it changes for its own

@@ -50,10 +50,20 @@ It reads:
 
 No request it makes follows a redirect, logs its headers or relaxes TLS. A redirect would carry the key to wherever it points. Each request has a time limit: 20 seconds for GitHub and the brain, 30 for Linear. It exits 0 once it has printed, 1 when a read fails, and 2 for a refused option, start, environment, runner directory, config, key or access list.
 
-The rework rule (SMD-5325, `rework.ts`; `docs/agent-runner.md`, "Responding to review") is offline so far: which published ticket labelled `agent-rework` a round would take, and the feedback it would be handed. PR 2 gives it the reads and the dry run's lines; no tick takes a rework verdict until SMD-5327.
+**Rework** (SMD-5325; `docs/agent-runner.md`, "Responding to review"). Ahead of the `agent-ready` verdicts, the dry run prints a rework section. It names each published ticket labelled `agent-rework` as `take` or `skip`, with its reasons, its PR, and the feedback a round would be handed, counted and never quoted. When one would be taken, it says that it comes ahead of the `agent-ready` ticket. Rounds are not built yet (SMD-5327), so no tick takes a rework ticket, and the tick reads none of this. `--json` gives it as `rework`. The rule is `rework.ts`; the reads are `rework-reads.ts`:
+
+* **Linear:** the `agent-rework` label's id, by name on the team. Until the maintainer makes the label, one note says so and no rework ticket is read. Then the tickets carrying it in a started state, in the initiative's projects, with the board's history and relations.
+* **The runner's records** (`~/.local/share/open-brain/agent-runner/runs/`): each run that reconcile reads as published (a PR, no outcome), with its claim's token looked for in `claims/`. A record that can't be read holds every rework ticket.
+* **GitHub, with the read token:**
+  * each published run's PR, to tell whether it is open;
+  * for a ticket the rule reaches, its PR's comments, reviews and line comments, from the GraphQL API. Only GraphQL gives a review's edit time (`lastEditedAt`), and GraphQL needs a token. So rework needs `github.token`: without it, a rework ticket is skipped, saying so.
+* **The claims, branches and neighbours** of rework tickets, as for the `agent-ready` ones, reusing what the selection already read.
+* **git:** `git status --porcelain`, with no optional lock, in a main-checkout worktree on a published run's branch. A worktree with changes of its own is a person's work.
+
+A rework read that fails says so in one note; the `agent-ready` verdicts still print.
 
 ```bash
-bun scripts/agent-runner/rework-check.ts --self-check                                    # offline, on fixtures; CI runs it
+bun scripts/agent-runner/rework-check.ts --self-check                                    # the rule, offline, on fixtures; CI runs it
 ```
 
 ## The runner's files
@@ -72,7 +82,7 @@ The parentheses keep `umask 077` to those commands alone. Or use `setup.ts` ("Pr
 * **The keys** are at fixed paths, so no config can send a read elsewhere:
   * `linear.key`, the runner's own Linear key: required;
   * `brain.key`, its agent-kind brain key, 64 hex characters. A read-scope key is enough for the dry run; cut 2's claims need write;
-  * `github.token`, a GitHub token: optional.
+  * `github.token`, a GitHub token: optional, though the dry run's rework lines need it (SMD-5325).
 
   Each must be a regular file of yours, with one link and readable by you alone (`chmod 600`), and hold a key of the right shape. The dry run refuses a link, a pipe, an open mode or a wrong shape, without printing the value. It reads these files alone, never the maintainer's own keys, and reads all of them before it sends anything.
 * **`config.json`** must be a regular file of yours, not a link, and writable by you alone. For example:

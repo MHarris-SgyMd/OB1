@@ -155,6 +155,34 @@ export const BOARD_QUERY = `query($team: String!, $label: String!, $initiative: 
   }
 }`;
 
+/**
+ * The rework board (SMD-5325): every ticket of the team labelled agent-rework in a started state, in a project of the
+ * initiative, with BOARD_QUERY's fields (its history and relations), so rework.ts reads a rework ticket as select.ts
+ * reads a ready one.
+ */
+export const REWORK_BOARD_QUERY = `query($team: String!, $label: String!, $initiative: ID!, $after: String) {
+  issues(first: ${BOARD_PAGE}, after: $after, filter: {
+    team: { key: { eq: $team } },
+    labels: { some: { name: { eq: $label } } },
+    project: { initiatives: { some: { id: { eq: $initiative } } } },
+    state: { type: { eq: "started" } }
+  }) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      identifier title priority createdAt
+      state { name type }
+      assignee { id }
+      delegate { id }
+      labelIds
+      inverseRelations(first: ${RELATIONS_PAGE}) { pageInfo { hasNextPage } nodes { type issue { identifier state { type } } } }
+      history(first: ${HISTORY_PAGE}) {
+        pageInfo { hasNextPage }
+        nodes { createdAt updatedAt actorId botActor { name type } addedLabelIds updatedDescription toTitle }
+      }
+    }
+  }
+}`;
+
 /** One Linear issue as the selection rule reads it. Its blockers are the issues whose relation to it is "blocks". */
 export function toTicket(i: LinearIssue): Ticket {
   const history: HistoryEntry[] = i.history.nodes.map((h) => ({
@@ -206,6 +234,33 @@ export async function readBoard(gql: Gql, cfg: Config): Promise<{ readyLabelId: 
     after = data.issues.pageInfo.endCursor;
   }
   throw new Error(`more than ${50 * BOARD_PAGE} labelled tickets: the dry run reads no further`);
+}
+
+/**
+ * The agent-rework label's id and every ticket the rework board holds (REWORK_BOARD_QUERY), SMD-5325. The label is the
+ * maintainer's to make, so a team without it, or with two of the name, is no failure: `note` says so, and no ticket is
+ * read. Any other read that fails throws, as readBoard's do.
+ */
+export async function readReworkBoard(gql: Gql, cfg: Config): Promise<{ reworkLabelId: string | null; note: string | null; tickets: Ticket[] }> {
+  const labels = await strict<{ issueLabels: { nodes: { id: string; name: string }[] } }>(gql, LABELS_QUERY, { team: cfg.team, names: [REWORK_LABEL] });
+  const hits = labels.issueLabels.nodes.filter((l) => l.name === REWORK_LABEL);
+  if (hits.length !== 1) {
+    const why = hits.length === 0 ? `team ${cfg.team} has no label named ${REWORK_LABEL} yet (the maintainer makes it)` : `team ${cfg.team} has ${hits.length} labels named ${REWORK_LABEL}, not one`;
+    return { reworkLabelId: null, note: `${why}, so no rework ticket is read`, tickets: [] };
+  }
+  const initiatives = await strict<{ initiatives: { nodes: { id: string }[] } }>(gql, INITIATIVE_QUERY, { name: cfg.initiative });
+  if (initiatives.initiatives.nodes.length !== 1) throw new Error(`Linear has ${initiatives.initiatives.nodes.length} initiatives of the configured name, not one`);
+  const initiative = initiatives.initiatives.nodes[0].id;
+  const tickets: Ticket[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < 50; page++) {
+    type Page = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: LinearIssue[] } };
+    const data: Page = await strict<Page>(gql, REWORK_BOARD_QUERY, { team: cfg.team, label: REWORK_LABEL, initiative, after });
+    tickets.push(...data.issues.nodes.map(toTicket));
+    if (!data.issues.pageInfo.hasNextPage) return { reworkLabelId: hits[0].id, note: null, tickets };
+    after = data.issues.pageInfo.endCursor;
+  }
+  throw new Error(`more than ${50 * BOARD_PAGE} tickets labelled ${REWORK_LABEL}: the dry run reads no further`);
 }
 
 /** Each non-empty line of `out` as `shape` reads it; a line it can't read is an error, never a branch dropped (a dropped branch would hold nothing). */

@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { START_FLAGS } from "./dry-run.ts";
+import { REWORK_BOARD_QUERY } from "./facts.ts";
 import { KILL_SWITCH, OUTAGES_FILE, OUTAGE_TICKS, lockTick, readOutages } from "./gates.ts";
 import { lockBareRepo, type ExecEnv, type Taken, type runTaken } from "./live-run.ts";
 import type { LiveResult } from "./live.ts";
@@ -107,6 +108,8 @@ export async function selfCheck(): Promise<number> {
     // The brain: its tier, and its claims route missing (a 404).
     brain?: string;
     claimsMissing?: boolean;
+    // The team holding the agent-rework label too (SMD-5325), with an In Progress ticket under it on any rework board read.
+    reworkLabel?: boolean;
     // Linear's board: its labelled tickets, or each read's, the last repeated (the tick's before step 0, then the
     // selection's). Every board read failing (a 503), rate-limited (a 429), or answered though not as asked (a 401, a
     // GraphQL error, no initiative of the configured name).
@@ -157,6 +160,7 @@ export async function selfCheck(): Promise<number> {
     const out: string[] = [];
     const err: string[] = [];
     const sent: string[] = [];
+    const queries: string[] = [];
     const spawned: { cmd: string[]; home: string }[] = [];
     const awakeCalls: string[][] = [];
     let awakeKills = 0;
@@ -196,6 +200,7 @@ export async function selfCheck(): Promise<number> {
         if (u !== "https://api.linear.app/graphql") return json({ message: "unrouted" }, 404);
         const body = JSON.parse(String(init?.body)) as { query: string; variables?: { id?: string } };
         const q = body.query;
+        queries.push(q);
         if (q.includes("initiatives(") && o.linearLimited) return new Response("{}", { status: 429, headers: { "retry-after": "60" } });
         if (q.includes("initiatives(")) {
           if (o.linearDown) return new Response(`Service Unavailable, key lin_api_${"k".repeat(40)}`, { status: 503, statusText: "Service Unavailable" });
@@ -205,7 +210,8 @@ export async function selfCheck(): Promise<number> {
           if (o.linearAnswers === "odd") return json({ data: { initiatives: null } });
           return json({ data: { initiatives: { nodes: [{ id: "i", name: "I" }] } } });
         }
-        if (q.includes("issueLabels")) return json({ data: { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }] } } });
+        if (q.includes("issueLabels")) return json({ data: { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }, ...(o.reworkLabel ? [{ id: "L-rework", name: "agent-rework" }] : [])] } } });
+        if (q === REWORK_BOARD_QUERY) return json({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ ...issue("SMD-50"), state: { name: "In Progress", type: "started" }, labelIds: ["L-ready", "L-rework"] }] } } });
         if (q.includes("gitAutomationStates") && o.rulesLimited) return new Response("{}", { status: 429 });
         if (q.includes("gitAutomationStates") && o.rulesRefused) return new Response("Unauthorized", { status: 401, statusText: "Unauthorized" });
         if (q.includes("gitAutomationStates")) return json({ data: { teams: { nodes: [{ key: "SMD", gitAutomationStates: { nodes: o.moveRule ? [{ event: "draft", state: { name: "In Review", type: "started" }, targetBranch: null }] : [], pageInfo: { hasNextPage: false } } }] } } });
@@ -233,7 +239,7 @@ export async function selfCheck(): Promise<number> {
       out: (m) => out.push(m), err: (m) => err.push(m),
     };
     const code = await tick(io);
-    return { code, out: out.join("\n"), err: err.join("\n"), sent, spawned, ran, awakeCalls, awakeKills, ...d };
+    return { code, out: out.join("\n"), err: err.join("\n"), sent, queries, spawned, ran, awakeCalls, awakeKills, ...d };
   };
 
   try {
@@ -241,6 +247,9 @@ export async function selfCheck(): Promise<number> {
       const v = (identifier: string, take: boolean, reasons: string[]) => ({ identifier, title: "", take, reasons });
       ok(JSON.stringify(candidatesOf({ taken: "SMD-1", verdicts: [v("SMD-1", true, []), v("SMD-2", false, ["a run takes one ticket, and SMD-1 comes first"]), v("SMD-3", false, ["blocked by SMD-4", "a run takes one ticket, and SMD-1 comes first"]), v("SMD-5", false, ["not labelled"]), v("SMD-6", false, ["a run takes one ticket, and SMD-1 comes first"])] })) === JSON.stringify(["SMD-1", "SMD-2", "SMD-6"]), "the taken one, then those whose one reason is that it comes first, in order; one with another reason too, or another alone, is no candidate");
       ok(candidatesOf({ taken: null, verdicts: [v("SMD-2", false, ["a run takes one ticket, and SMD-1 comes first"])] }).length === 0, "nothing taken: no candidate");
+      // SMD-5325: a rework verdict sits apart, in `rework`, which candidatesOf never reads (no tick takes one until SMD-5327).
+      const withRework = { taken: null, verdicts: [v("SMD-2", false, ["blocked by SMD-4"])], rework: { tickets: 1, note: null, taken: "SMD-7", verdicts: [{ identifier: "SMD-7", title: "", take: true, reasons: [], notes: [], pr: 70, feedback: { comments: 1, reviews: 0, lines: 0 } }] } };
+      ok(candidatesOf(withRework).length === 0 && JSON.stringify(candidatesOf({ ...withRework, taken: "SMD-1", verdicts: [v("SMD-1", true, [])] })) === JSON.stringify(["SMD-1"]), "a rework take is no candidate, and adds none: candidatesOf reads the agent-ready verdicts alone (SMD-5325)");
     });
 
     await section("a start refused before anything is held", async () => {
@@ -461,6 +470,9 @@ export async function selfCheck(): Promise<number> {
       ok(blind.code === 0 && blind.out.includes("no run: claims can't be read") && blind.ran.length === 0, "claims that can't be read: no run, said (the selection takes nothing)");
       const two = await drive();
       ok(two.out.includes("candidates: SMD-9, SMD-10"), "the candidates said, in the selection's order");
+      // SMD-5325: no tick takes a rework ticket until SMD-5327, so a tick reads nothing of rework.
+      const rework = await drive({ reworkLabel: true });
+      ok(rework.out.includes("candidates: SMD-9, SMD-10") && JSON.stringify(rework.ran.map((r) => r.id)) === JSON.stringify(two.ran.map((r) => r.id)) && rework.code === two.code && !rework.out.includes("SMD-50") && !rework.queries.includes(REWORK_BOARD_QUERY) && !rework.sent.includes("https://api.github.com/graphql") && !rework.sent.some((u) => u.includes("SMD-50")), "a rework ticket on the board changes nothing the tick reads or runs: it reads no rework board and no PR's feedback (SMD-5325)");
       ok(two.out.includes("note on SMD-9, the neighbour check did not run: the brain's answer carries no worker heartbeats") && two.out.includes("note on SMD-10, the neighbour check did not run:"), "a candidate's note is said in the log: a neighbour check that couldn't run is never silent in an unattended run (SMD-5137 review pass 1)");
     });
 
