@@ -66,10 +66,18 @@ export interface HeldAlone {
 }
 
 /**
- * What keyed /health says of the pass (listen-pass.ts). `answered` and `unanswered_since` are of its first
- * question, to the REST core. `grants` is of its second, to the authorization server (SMD-5037): when a request of
- * that question was last answered, and since when one has had no answer. It is there only where the pass has that
- * question to ask, which is where this server trades OAuth tokens.
+ * What keyed /health says of the pass (listen-pass.ts), typed here because `ListenView`, `setPass` and `passed`
+ * carry it and this module imports nothing of the pass. `answered` is when the REST core last answered a request
+ * of one; `unanswered_since` is when the pass was made that first had a request with no answer, until a pass is
+ * answered whole. Through a time with no stream held the pass goes on asking, of no caller, so it stands only while
+ * the REST core does not answer.
+ *
+ * `grants` says the same of the second question, to the authorization server, and is there only where the pass
+ * has that question to ask, which is where this server trades OAuth tokens (SMD-5037): `answered`, when a request
+ * of it was last answered; and `unanswered_since`, when the pass was made that first had such a request with no
+ * answer, until every request of one pass is answered. Through a time with no stream that names a grant the pass
+ * goes on asking, a question of no grant, so that too stands only while the authorization server does not answer.
+ * A pass with no grant to ask of and no such time open asks nothing, and leaves both as they were.
  */
 export type PassSeen = { answered: string | null; unanswered_since: string | null; grants?: { answered: string | null; unanswered_since: string | null } };
 

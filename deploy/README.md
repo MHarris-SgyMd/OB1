@@ -2573,9 +2573,10 @@ name is yet read on a stack. A server that ends without a last export
 leaves its last readings for Prometheus's lookback, five minutes. A server
 restarted while the authorization server is away reads 0 until a pass of
 its own has no answer. A pass that throws is said by its line and its
-record, and not by the gauge: one that throws before it has kept its
-answers leaves the gauge as it was, so an open outage can stay open by the
-gauge while passes throw, whatever the authorization server answered. With the machine's
+record, and not by the gauge: one that throws before it has kept all of
+its answers, or as it writes the line that says an outage is over, can
+leave an open outage open by the gauge while passes throw, whatever the
+authorization server answered. With the machine's
 clock set back past the outage's start, this gauge reads 0 until the clock
 passes that start again, as the gauge above does of its own. A server that
 trades no OAuth token has no such question, and sends neither series.

@@ -58,7 +58,7 @@
 // no longer stands; its grant is listed; an operator's order reaches it; its token named no grant.
 import type { ListenPassSaid } from "../server-portable/telemetry.ts";
 import { ENDED_GRANTS_MAX, listedOf, noGrantsAnswerOf, type GrantsAsker } from "./ended-grants.ts";
-import type { ListenStreams, PassSeen } from "./listen-streams.ts";
+import type { ListenStreams } from "./listen-streams.ts";
 
 /** How often a pass is made. */
 export const LISTEN_PASS_INTERVAL_MS = 60_000;
@@ -123,21 +123,6 @@ const NO_CALLER: Pair = { name: "listen-pass", digest: "0".repeat(64) };
 
 /** What the pass asks with: the REST client, as much of it as the pass uses. Given whole, so the entry has nothing to pass on by hand. */
 export type PassRest = { call: (name: "callers_standing", input: { callers: Pair[] }, init: { signal: AbortSignal }) => Promise<{ status: number; body: unknown }> };
-
-/**
- * What keyed /health says of the pass: `answered`, when the REST core last answered a request of one; and
- * `unanswered_since`, when the pass was made that first had a request with no answer, until a pass is answered
- * whole. Through a time with no stream held the pass goes on asking, of no caller, so it stands only while the
- * REST core does not answer.
- *
- * `grants` says the same of the second question, where the pass has it to ask (SMD-5037): `answered`, when the
- * authorization server last answered a request of it; and `unanswered_since`, when the pass was made that first
- * had such a request with no answer, until every request of one pass is answered. Through a time with no stream
- * that names a grant the pass goes on asking, a question of no grant, so that too stands only while the
- * authorization server does not answer. A pass with no grant to ask of and no such time open asks nothing, and
- * leaves both as they were.
- */
-export type PassView = PassSeen;
 
 /**
  * What one pass did, for its caller and a suite: the requests it made of the REST core, how many were answered, and
