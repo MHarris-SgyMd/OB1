@@ -882,3 +882,55 @@ The same stack, its MCP server started as main has it, so that it declares `tool
 - **Turns: twelve sessions, 41 turns, two tools.** On `haiku`, which the client took as `claude-haiku-5-5`, at a cost of 9.9 cents in all, as it gives it. Each turn asked for one call of `brain_info` or of the plugin's `example_recent`. The maintainer's word for turns, of 2026-12-03, was for SMD-4493's runs: the author took it to reach these, and told them so after the runs, with the cost. They have not spoken to it.
 - **Not measured:** when a keyed request is first served after each command; when the REST core stopped and answered again at each, and so how long a call fails; a write by an old server on a migrated schema; a session holding a call in flight at the stop; more than one session, or more than one end of a stream in a session, and so the five reopens an hour; a stack with no collector; a release install's `pull` in place of `build`; a tunnel; any other client.
 - The scripts that ran the scenes are not in the repository. To repeat a row: a session started with `--strict-mcp-config` and one HTTP server by key, on a stack whose MCP server holds streams, and the row's commands.
+
+## The real client against the server as it ships, measured 2026-12-16 (SMD-4347)
+
+A dated addition, SMD-4347's PR 2b-2, which has the MCP server hold listen streams. The section of 2026-12-14 ran these changes on a stack whose MCP server was made to hold streams by the suite's switch, and by commands that no document gave. Here three of them are run again on the server as that pull request builds it, which holds streams by its own constant, with no override; and by the documents as that pull request leaves them. A session of Claude Code 2.1.349 on macOS, headless, was connected by the stack's scratch key, in a header, through the stack's published port on loopback, and so through its forwarder and proxy. Its turns were on the model `haiku`, each asking for one call of one tool, as on 2026-12-14. "Holds" is the count of the brain's tools the session's output gives as each turn begins. The stack ran a collector, and each end of a stream is by the collector's record of it. "After the end" is from the client's own line for its stream's end to its own line for the attempt. Each row was run once.
+
+### The three changes of the ticket, by the documents
+
+| The change | The stream | `subscriptions/listen` after the end | The session's tools |
+| --- | --- | --- | --- |
+| A plugin enabled as `plugins/example/README.md` says: its two lines in the env file, `up -d migrate api mcp`, then `up -d --force-recreate --no-deps app` | Ended `stop`, with its closing frame, 20.4 s held | 6.02 s: opened | Listed at once. Holds 64 before and 67 after. Asked for the plugin's `example_recent` before, it answered that it had no such tool. Asked after, it called the tool and was answered |
+| A key's scope edited in the env file, write to read: `up -d`, which recreated the REST core and the coordinator | Not ended. Held 108.2 s in all, the last 90 of them after the server first listed 35 tools for that key | None: no end | Holds 67 at its next turn, whose call came 85 s after the server first listed 35 |
+| The same session, and then `up -d --force-recreate --no-deps mcp`, which `deploy/README.md` now gives for a scope edit | Ended `stop`, with its closing frame | 6.02 s: opened | Listed at once. Holds 35 |
+| An upgrade with a migration that takes 20 s, by the four commands `deploy/README.md` now gives: `build` with the commit named on it, `stop api coordinator`, `run --rm --no-deps migrate`, then `up -d --wait` | Held through the build, the stop of the REST core and the migrator's 21 s. Ended `stop`, with its closing frame, as the `up` began, 41.2 s held | 6.05 s: opened | Listed at once. Holds 67, as before; its next call was answered by the new build |
+
+"With its closing frame" is by the client's own line, "closed gracefully (server shutdown)". Each list is the client's own doing, by its line "Synthesized tools refetch (no notification received)".
+
+### Streams asked by curl, and two stops
+
+No client here: each stream was a `subscriptions/listen` on the 2026-07-28 revision, asked by `curl` under the scratch key through the published port, as CI's dashboard step now asks its own.
+
+| The stop | What each of three clients read | The MCP server's own lines |
+| --- | --- | --- |
+| The MCP server by itself: `stop mcp` | Its closing frame, and a clean end, 22.3 s after it asked | "3 streams held open, not waited on"; three `listen_end` lines, each `stop`, 22.2 s held; "stopped in 0.0 s; no database pool was opened; telemetry sent; 3 held streams closed; exit 0". One request's line for each stream, `ok`, written as it opened |
+| The whole stack: `stop` | No closing frame: the transfer was closed under it (`curl`'s exit 18), 20.2 s after it asked, within a second of the command's start | Three `listen_end` lines, each `client`, 20.2 s held. Then its own stop, with no stream left: "stopped in 5.0 s; no database pool was opened; telemetry not all sent within 5000 ms; exit 0" |
+
+The whole stack's `stop` took 11 s. Compose reported the forwarder stopped before the proxy and both before the MCP server, and the collector before the MCP server too. So at a whole stack's stop a stream is dropped by what stands in front of the MCP server, with no frame, and the server records the client as gone. The MCP server's flush then waits out its 5 s on a collector that is no longer there.
+
+### An upgrade that changes the dashboard
+
+By the same four commands, to a copy of the tree with one word added to one panel's description, which changes `lgtm`'s label. Two streams were held by `curl`, and no client was run. The `up -d --wait` took 38 s. Compose reported the collector and the MCP server recreated 6 ms apart, and started them 1.1 s apart.
+
+- **The old MCP server's stop took 5.0 s, by its own line.** It was signalled as the `up` began, with "2 streams held open, not waited on", and its last line was "stopped in 5.0 s; no database pool was opened; telemetry not all sent within 5000 ms; 2 held streams closed; exit 0". Its flush had no collector to send to. Each client read its closing frame at that stop's end, 34.1 s after it asked.
+- **Its count of streams stood for five minutes after it.** Read at the collector by server instance every 20 s: the old server's series read 2, and the new server's 1 once one new stream was asked of it. The old series was last read 296 s after the `up` began, and was gone at 317 s. So a sum over the servers read 3 where one stream was open. The old server's last export, the 0 it sends at its stop, did not arrive.
+- **The collector has no record of those two ends.** The old server wrote a `listen_end` line for each as its drain ended, `stop`, 29.0 s held, 5.0 s before the frames went. Their log records were in the export that was lost, and the container's own log went with the container. A script of the scenes that follows the `mcp` container's log across its replacements kept the lines.
+
+### What these show
+
+- **Each of the three changes was listed with no reconnect, on the server as it ships.** The client's first attempt, 6.02 to 6.05 s after the end, was served each time. The plugin's tool was called in the same session, and the narrower scope's 35 tools replaced the 67. This is the ticket's second Verify line, on a server that holds streams with no switch of the suite's.
+- **The four commands held the stream through the migration.** The stream ended only as the last command began. The new MCP process wrote its start line 1.05 s after the client's line for the end. The commit was named on the `build` alone, and the `up` after it, naming none, recreated the servers on the new image: the session's next call gave the build's name.
+- **While the REST core was stopped, a call was answered 500.** The session's call 7 s into the migrator's run failed with "Error POSTing to endpoint: Internal Server Error". The MCP server's line for it has status 500 and no caller, and its log says "the caller could not be found", with `getaddrinfo ENOTFOUND`: a stopped container's name does not resolve. The client wrote "HTTP connection dropped after 27s uptime" and kept its stream, which the server ended 14 s later, at its stop. Its two calls after the upgrade were served. The old MCP server's pass fell in that time, 0.1 s before its stop, and wrote its line that the REST core was not reached.
+- **A scope edit by itself ends no stream,** as on 2026-12-14.
+- **A stop of the MCP server sends every stream its frame; a stop of the whole stack does not.**
+
+### How, and what is thin
+
+- **Once each, one version, one kind of caller.** Four rows in three sessions, each headless, on macOS, at 2.1.349, connected by a key. A token caller and an interactive session were not run.
+- **One scratch stack,** built from the pull request's tree as it was staged before these runs, a copy made outside any checkout: git's tree `5d172a531a01`, over main `0d2a4e89b`. Its MCP server's command was the image's own, `../mcp-server/index.ts`, with no preload. No file a server runs was changed after the copy was made. Podman and Docker Compose on macOS, the stack's `lgtm` container its collector, metrics exported every 5 seconds, its model endpoint a local stub, the brain empty. The example plugin stayed enabled after the first row.
+- **Three things were scratch,** each in a copy of the tree and never in the repository: a migration that runs `pg_sleep(20)` and changes nothing but the ledger; a made-up name given as `OB1_GIT_SHA` on each upgrade's `build`, which makes the server image a new one; and, for the upgrade that changes the dashboard, one word added to a panel's description.
+- **Not run again: the three changes on a server that holds none.** The section of 2026-12-14 has them, at 2.1.347: the session sent no listen and no list. The suite holds that an entry made to hold none declares `tools.listChanged: false`.
+- **Turns: three sessions, eleven turns,** on `haiku`, at a cost of 3.4 cents in all, as the client gives it. The maintainer was told before the runs that about that many would be sent, and had not spoken to it when they were made.
+- **Not measured:** an upgrade by the four commands on a brain with rows, or with a pass of the coordinator running at its stop; a release install's `pull` in place of `build`; a migrator that fails, with the REST core stopped; the one-command upgrade again; a session holding a call in flight at the stop; more than one session; a tunnel; any other client.
+- The scripts that ran the scenes are not in the repository. The pull request's record says where they and the kept logs are.

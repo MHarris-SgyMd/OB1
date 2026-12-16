@@ -217,9 +217,11 @@ The stages above moved the servers onto the v2 packages while still serving the
 - The handler builds each request's server through `authInfo`, which reaches its
   factory as the same object, so the server is the caller's, built by the same
   `buildServer`.
-- The 2026-07-28 server declares `tools.listChanged: false` and holds no connection
-  open. Claude Code 2.1.325 then opens no `subscriptions/listen` stream
-  (`docs/mcp-client-refresh.md` has what it does otherwise).
+- The 2026-07-28 server declared `tools.listChanged: false` and held no connection
+  open, as this was built. Claude Code 2.1.325 then opened no `subscriptions/listen`
+  stream (`docs/mcp-client-refresh.md` has what it did otherwise). Since SMD-4347's
+  last pull request it declares `true` and holds each client's listen stream open
+  (`docs/mcp-listen-streams.md`).
 - The SDK was moved to 2.4.0 first (SMD-4342).
 
 What a client must do differently: nothing. A client that offers 2026-07-28 probes

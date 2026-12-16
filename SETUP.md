@@ -610,6 +610,21 @@ needs a TLS proxy or a tunnel in front. One on this host (caddy, cloudflared,
 `deploy/.env` — it opens the stack's one published port, in front of the proxy, to the
 network, with the key in clear on every request until the proxy.
 
+Whatever stands in front must carry an event stream without buffering it or
+cutting it. The MCP server answers in event streams, and holds one open for
+each connected client, with a comment written on it every 15 seconds
+(SMD-4347): the stream's end, at a restart of the MCP server, is what has a
+client list its tools again. Cloudflare's documentation says its quick tunnel
+does not carry event streams. What was measured through one, with a probe
+client and not a real one: four streams carried and read for under a minute
+each (SMD-4493); and one held 50 minutes and then ended, not by the server and
+for a cause not shown, where two beside it, straight through the published
+port, lasted the hour (SMD-5202, once). A named tunnel, Tailscale Funnel and a
+TLS proxy were not measured. A client whose stream is cut opens it again and
+lists again, and Claude Code's documentation has a client that reopens five
+times in an hour wait about six hours for a new list, its calls going on
+meanwhile (`deploy/README.md`, "What the servers log").
+
 A write key sees every tool; a read key sees all but the ones that write. `capture_thought`,
 `update_thought` and `delete_thought` are never registered for a read key, so
 they do not appear in `tools/list` at all rather than failing when called.

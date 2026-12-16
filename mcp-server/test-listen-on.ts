@@ -1,17 +1,22 @@
-// The suite's own, a preload: starts the entry as it will be once it holds listen streams (SMD-4347).
+// The suite's own, a preload: starts the entry with the suite's times, and, at the suite's word, holding no listen
+// stream (SMD-4347).
 //
 //   bun --preload ./test-listen-on.ts index.ts
 //
-// listen-streams.ts says `HOLD_LISTEN_STREAMS = false`, and nothing an operator sets turns it on. test-mcp.ts needs
-// the real entry, in a process of its own with its signals and its stop, holding a stream; so it loads that one
-// module with the one word changed. If the line is not there to change, this throws and the entry does not start:
-// a suite that ran with the streams off would hold nothing. Where the suite names them it changes five lines more,
-// each said below, and throws the same way for one that is not there.
+// listen-streams.ts says `HOLD_LISTEN_STREAMS = true` since SMD-4347's last pull request, and nothing an operator
+// sets turns it off. Until then it said `false`, and this preload turned it on, which is where its name is from.
+// test-mcp.ts still needs the real entry, in a process of its own with its signals and its stop, holding none: the
+// stop of a server that holds none is the REST core's too, and the word set back is how this would be rolled back.
+// So, where OB1_TEST_LISTEN_OFF is 1, it loads that one module with the one word changed. If the line that says
+// `true` is not there, this throws and the entry does not start, whether or not the word is to be changed: a suite
+// that ran with the streams off would hold nothing. Where the suite names them it changes five lines more, each
+// said below, and throws the same way for one that is not there.
 import { plugin } from "bun";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const OFF = "export const HOLD_LISTEN_STREAMS = false;";
+const ON = "export const HOLD_LISTEN_STREAMS = true;";
+const off = process.env.OB1_TEST_LISTEN_OFF;
 // …and, where the suite names one, the pass's interval (listen-pass.ts, SMD-4493): a minute as it comes, which no row
 // can wait. The suite's own word, read by this preload and by nothing in the server.
 const MINUTE = "export const LISTEN_PASS_INTERVAL_MS = 60_000;";
@@ -47,11 +52,13 @@ plugin({
   setup(build) {
     build.onLoad({ filter: /[\\/]mcp-server[\\/]listen-streams\.ts$/ }, async (args) => {
       const source = await Bun.file(args.path).text();
-      if (!source.includes(OFF)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${OFF}\` to turn on`);
-      if (grantedN === undefined) return { contents: source.replace(OFF, "export const HOLD_LISTEN_STREAMS = true;"), loader: "ts" };
+      if (!source.includes(ON)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${ON}\`, the entry's own word that it holds listen streams`);
+      if (off !== undefined && off !== "1") throw new Error(`test-listen-on.ts: OB1_TEST_LISTEN_OFF is ${JSON.stringify(off)}, not 1`);
+      const held = off === undefined ? source : source.replace(ON, "export const HOLD_LISTEN_STREAMS = false;");
+      if (grantedN === undefined) return { contents: held, loader: "ts" };
       if (!/^[1-9]\d{0,2}$/.test(grantedN)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTED_STREAMS is ${JSON.stringify(grantedN)}, not a whole number from 1 to 999`);
       if (!source.includes(GRANTED_READ)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${GRANTED_READ.trim()}\` to give a count`);
-      return { contents: source.replace(OFF, "export const HOLD_LISTEN_STREAMS = true;").replace(GRANTED_READ, `    granted: () => ${grantedN},`), loader: "ts" };
+      return { contents: held.replace(GRANTED_READ, `    granted: () => ${grantedN},`), loader: "ts" };
     });
     if (grantsS !== undefined && !/^[1-9]\d{0,5}$/.test(grantsS)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTS_UNANSWERED_S is ${JSON.stringify(grantsS)}, not a whole number of seconds from 1 to 999999`);
     if (passMs !== undefined || deadlineMs !== undefined || grantsS !== undefined) {

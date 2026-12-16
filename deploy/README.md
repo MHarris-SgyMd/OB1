@@ -1214,6 +1214,72 @@ an `up` after a route changed recreates it: compose does not recreate a
 container for a changed inline config alone (docker/compose#11900, measured on
 5.5).
 
+**Upgrading a stack, and what a connected client sees of it** (SMD-4347). The
+MCP server holds each connected client's listen stream, and a stream's end is
+what has a client list its tools again. Claude Code asks for its stream again
+6, 8 and 12 seconds after the end and then stops asking (measured): an MCP
+server that is back inside those seconds is listed again with no reconnect,
+and one that is not leaves the session with the list it had, its calls still
+served, until the session is started again. So the schema is migrated first,
+and the servers are replaced once it is ready. From the new checkout, in
+`deploy/`, each command with the `-f` files, the profiles, the env file and
+the `-p` the stack was started with:
+
+```bash
+OB1_GIT_SHA=$(git describe --always --dirty --abbrev=8) docker compose build
+docker compose stop api coordinator
+docker compose run --rm --no-deps migrate
+docker compose up -d --wait
+```
+
+1. `build` makes the new images, and replaces no container.
+2. `stop api coordinator` stops what reads and writes the database: the REST
+   core, which is the servers' one door to it, and the coordinator, which runs
+   the passes. So no server of the old release meets the new schema. Compose
+   gives the coordinator 120 seconds to end a pass. The MCP server stays up
+   and keeps its streams. A request made of it from here until the last
+   command is answered 500: it cannot ask the REST core who the caller is, and
+   its log says so (`the caller could not be found`). Claude Code gave such a
+   call as failed, "Error POSTing to endpoint: Internal Server Error", and its
+   calls after the upgrade were served (measured). Where the MCP server's
+   once-a-minute pass falls in that time, it writes its line that the REST
+   core was not reached, and ends no stream for it. Calls fail through an
+   upgrade made in one command too, the MCP server being away with the REST
+   core.
+3. `run --rm --no-deps migrate` applies the new migrations with the new
+   migrator, which the `build` before it made: with no image built, `run`
+   uses the old one. A migrator that fails leaves the REST core and the
+   coordinator stopped: mend what its output names, and run it again.
+4. `up -d --wait` recreates what the new images and the env file change: the
+   migrator, which runs again and finds nothing to apply, then the REST core,
+   the MCP server, the GUI and the coordinator. The MCP server's stop sends
+   each stream its closing frame, and the server is away for a few seconds.
+   No commit is named on this command: the image the `build` made carries it.
+   Where the upgrade also replaces the observability profile's collector, as
+   one that changes the dashboard or a rule does, compose replaces it with
+   the MCP server: that server's stop then waits out its flush, 5 seconds,
+   before it closes the streams, and its count of streams stands for five
+   minutes beside the new server's (measured; "As a metric", under "What the
+   servers log").
+
+Measured once, with a migration that takes 20 seconds, on a scratch stack
+(SMD-4347, `docs/mcp-client-refresh.md`): the session's stream was held
+through the build and the migrator's 21 seconds, and ended with its closing
+frame as the `up` began; the new MCP process started 1.1 seconds after that
+end; and Claude Code opened its stream again 6.05 seconds after it, and
+listed.
+
+One command, `up -d --build`, upgrades the stack too, and takes the MCP
+server away for the whole of the migration: with a migration of 20 seconds it
+was away 23, Claude Code's three attempts were each answered 502, and the
+session kept the list it had (measured, SMD-4347:
+`docs/mcp-client-refresh.md`). On a release install, `pull` stands where
+`build` does. Each upgrade is one of a client's reopens in the hour ("A
+listen refused at a bound", under "What the servers log", has what five of
+them cost). The paragraphs below are each for one past change, and say
+`compose up -d --build` where that upgrade needs no step of its own: these
+four commands are that step.
+
 **Upgrading a stack from before SMD-2287 PR 5b**, where `/mcp` moves to the
 `mcp` service: first mint the MCP server's forward key and give it to the
 stack's env file — its hash line added to `MCP_ACCESS_KEYS` and the raw key as
@@ -1981,7 +2047,9 @@ Each server writes one JSON line to stdout per request — the MCP server at `/m
 server's keyed `/health`, worker mirrors and `/jobs/`, its 405s, CORS
 preflights and `/.well-known/` answers, and every REST route — when the
 request ends: as its answer goes, or for a stream (an MCP answer, a job
-stream) at the stream's end. A request in flight when the stop cuts it is
+stream) at the stream's end. A listen stream the MCP server holds open is the
+one exception: its line is written as the stream opens, and its end has a
+line of its own (`listen_end`, below). A request in flight when the stop cuts it is
 written then, as `cut` (or `abandoned`, its client already gone), before the
 process exits. A request Bun's own HTTP parser refuses — a path past its
 limit (431), `OPTIONS *`, a method it does not know — never reaches a route
@@ -2008,8 +2076,8 @@ value that fails its rule is `?`, and a key with nothing to say is left out:
 | `tool` | the tool an MCP tool call names, a REST route runs or a mirror mirrors (the job routes' is `job_status`), from the manifest (`tools.ts`); a batch names none |
 | `agent` | the configured name of the key that authenticated — never the key; the single legacy `MCP_ACCESS_KEY` is named `MCP_ACCESS_KEY` |
 | `status` | the HTTP status (an MCP tool call is a 200 whatever the tool said). At the MCP endpoint, 0 when the client left before there was an answer — during the key check, the registry's answer, the body read or the transport's parse — and 408 when it was gone before the route ran; on an `abandoned` line from anywhere else, the status of the answer no one received (a REST body read the client cut off is the 500 it became), or 0 when the stop came before any answer |
-| `outcome` | on every request's line. A request the MCP server refuses at its key is `refused`, whatever its method and status — at its MCP endpoint with the refusal's code, at a keyed mirror (a 200 that shows the caller nothing — the keyless probe at `/health` aside, which is not logged) with `REVOKED` or `BUSY` where the registry said which, and none for a key missing, wrong or out of scope. An MCP tool call says the tool's: `ok`; `refused` (a refusal as a value); `error` (the tool threw, or the route did — a 500 — or its refusal is the brain's own embedding provider failing, `EMBEDDING_PROVIDER_ERROR`, SMD-2892); `unrun` (a call that never ran to an end — the transport refused the request, the SDK its input, the key's scope does not hold the tool, or it was sent as a notification, with no `id`); a batch its worst call's (error, refused, unrun, ok). Any other request, and every REST request, says its answer's: `error` for a fault (a 5xx `FAILED`, `STORE_UNAVAILABLE` or `EMBEDDING_PROVIDER_ERROR`, or one with no code), `refused` for any other 4xx or 5xx (a 503 `BUSY` is a refusal for now, on both doors), else `ok` — so a JSON-RPC error inside a 200, an unknown method, is `ok` (but a listen refused at a bound or for its grant, on a server that holds listen streams, is `refused` with its code, though it too is a 200, or the 202 of a notification). A key whose scope lacks the tool, or an input the schema refuses, is `unrun` with no code on the MCP server, where the tool is not registered or the SDK refuses it, and `refused` with `FORBIDDEN` or `REFUSED_INPUT` on the REST core. `abandoned` is a client gone before a stream ended (an MCP answer, either job stream) — by its abort, or by letting go of the body — or before any other answer was handed over (one that leaves after keeps that answer's outcome); `cut` is a request the stop closed while its client was still there, on either server (status 0 where no answer had begun, 200 for a stream the server had begun — Bun sends its status line with the stream's first bytes, so a client cut before them received nothing), and one whose client had already left is `abandoned`; `stalled` a stream still running at the keepalive's ten minutes — written then, and its own end writes no second line. An abandoned or stalled call runs on to its end; whether a capture landed is `thought_audit`'s to say |
-| `code` | a refusal's or a fault's code (`NOT_FOUND`, `FAILED`) — the MCP server's from the tool's reply, from a worker action's refusal (`RUN_WORKER_DRAIN_NOT_AVAILABLE`, `REFUSED_EMPTY_WORK_TYPE`), from a mirror's store fault (`FAILED`), or at the key, `UNAUTHORIZED`, `REVOKED`, `BUSY` or `AUTH_UNREACHABLE` (at a keyed mirror, `REVOKED` or `BUSY` where the registry said which), or at a bound on listen streams, `LISTEN_SERVER_FULL` or `LISTEN_CALLER_FULL`, or for a listen under a grant that has ended, `LISTEN_GRANT_ENDED` (each on a server that holds them: none yet, SMD-4347); the REST core's from its 4xx or 5xx answer |
+| `outcome` | on every request's line. A request the MCP server refuses at its key is `refused`, whatever its method and status — at its MCP endpoint with the refusal's code, at a keyed mirror (a 200 that shows the caller nothing — the keyless probe at `/health` aside, which is not logged) with `REVOKED` or `BUSY` where the registry said which, and none for a key missing, wrong or out of scope. An MCP tool call says the tool's: `ok`; `refused` (a refusal as a value); `error` (the tool threw, or the route did — a 500 — or its refusal is the brain's own embedding provider failing, `EMBEDDING_PROVIDER_ERROR`, SMD-2892); `unrun` (a call that never ran to an end — the transport refused the request, the SDK its input, the key's scope does not hold the tool, or it was sent as a notification, with no `id`); a batch its worst call's (error, refused, unrun, ok). Any other request, and every REST request, says its answer's: `error` for a fault (a 5xx `FAILED`, `STORE_UNAVAILABLE` or `EMBEDDING_PROVIDER_ERROR`, or one with no code), `refused` for any other 4xx or 5xx (a 503 `BUSY` is a refusal for now, on both doors), else `ok` — so a JSON-RPC error inside a 200, an unknown method, is `ok` (but a listen refused at a bound or for its grant, on a server that holds listen streams, is `refused` with its code, though it too is a 200, or the 202 of a notification). A key whose scope lacks the tool, or an input the schema refuses, is `unrun` with no code on the MCP server, where the tool is not registered or the SDK refuses it, and `refused` with `FORBIDDEN` or `REFUSED_INPUT` on the REST core. `abandoned` is a client gone before a stream ended (an MCP answer, either job stream) — by its abort, or by letting go of the body — or before any other answer was handed over (one that leaves after keeps that answer's outcome); `cut` is a request the stop closed while its client was still there, on either server (status 0 where no answer had begun, 200 for a stream the server had begun — Bun sends its status line with the stream's first bytes, so a client cut before them received nothing), and one whose client had already left is `abandoned`; on the MCP server `cut` is also a request that arrived once the stop's drain had ended and was never served, with no `agent`, its key never checked; `stalled` a stream still running at the keepalive's ten minutes — written then, and its own end writes no second line. A listen stream the MCP server holds open is none of the three: its line was written `ok` as it opened, and how it ended is its end's own line (`listen_end`, below). An abandoned or stalled call runs on to its end; whether a capture landed is `thought_audit`'s to say |
+| `code` | a refusal's or a fault's code (`NOT_FOUND`, `FAILED`) — the MCP server's from the tool's reply, from a worker action's refusal (`RUN_WORKER_DRAIN_NOT_AVAILABLE`, `REFUSED_EMPTY_WORK_TYPE`), from a mirror's store fault (`FAILED`), or at the key, `UNAUTHORIZED`, `REVOKED`, `BUSY` or `AUTH_UNREACHABLE` (at a keyed mirror, `REVOKED` or `BUSY` where the registry said which), or at a bound on listen streams, `LISTEN_SERVER_FULL` or `LISTEN_CALLER_FULL`, or for a listen under a grant that has ended, `LISTEN_GRANT_ENDED` (each the MCP server's, which holds them: SMD-4347); the REST core's from its 4xx or 5xx answer |
 | `ms` | milliseconds from arrival to the line: a stream (an MCP answer, either server's job stream) to its end, including the time a slow reader takes to drain it; any other answer to its handing over, before its body is sent. A listen stream a server holds open is written at its opening: its `ms` is the time to open it, it has no `bytes`, and its end's line has `held_ms` (below) |
 | `bytes` | the bytes of a stream that ran to its end — an MCP answer's, either server's job stream's — the server's own keepalive frames apart (the MCP SDK transport's, every 15 s of a long call, are in the stream it writes, and counted) |
 | `trace` | the W3C trace id of the request's span (below): its own, or with `OB1_OTEL_TRUST_TRACEPARENT=1` — or at the REST core, for a request its forwarder carried — an incoming `traceparent`'s, continued — and with no collector set, a trusted incoming `traceparent`'s alone, so a line can still be found beside a trusted proxy's; absent otherwise. 32 hex digits, checked like any value |
@@ -2197,7 +2265,10 @@ that answers in a second or two gets the stop's telemetry when the drain has
 left the time (a drain cut at its bound leaves about a second; an export
 already on its way can need its answer time twice: the log batch and the
 metric reader wait for it first); one that is down adds at most 5 s to the
-stop, which then says what it did not send. Nothing orders
+stop, which then says what it did not send. Where the MCP server has a
+listen stream open as its drain finishes, 0.2 s of what the grace leaves the
+flush is kept back, for closing the streams after it (SMD-4347): at an
+`OB1_STOP_GRACE` of 3 the flush has 1.8 s where it would have 2. Nothing orders
 the observability profile's collector after the servers, so a `compose down`
 or an upgrade can stop it first.
 
@@ -2345,9 +2416,10 @@ passes (entity extraction, the consolidation judge, the re-embeds) make the
 heaviest provider and database calls, and install no OpenTelemetry, so a
 provider-latency panel shows the servers' calls alone (SMD-2910).
 
-A server that holds listen streams (the MCP server, once SMD-4347's last PR
-turns them on; none does yet) says how many are open, in two places (SMD-4458).
-A server that holds none sends no such series and has no such field. A stream
+A server that holds listen streams (the MCP server, since SMD-4347's last PR
+turned them on) says how many are open, in two places (SMD-4458).
+A server that holds none, as the REST core, sends no such series and has no
+such field. A stream
 is open from the answer that holds it until its connection ends, the server
 stops, or the server ends it: because its caller no longer stands, because an
 operator orders its caller's streams ended, because the grant its caller's
@@ -2372,7 +2444,14 @@ A token caller's streams are ended when the registry revokes it, or when the
 grant its token was issued under ends (the pass's second question, below),
 and not when its token lapses, but for a stream whose token named no grant
 (below). A caller renamed, or one whose scope changed, keeps its
-streams. A caller whose streams were ended and that asks again is refused,
+streams, and so its client keeps the list of tools it had (measured with
+Claude Code, SMD-4347: a session held 67 tools where its key's new scope
+listed 35). Its calls are held to the new scope all the same: the MCP server
+reads a key's scope from the REST core at each request, by the code.
+Recreating `mcp` after such an edit (`up -d --force-recreate --no-deps mcp`,
+with the stack's `-f` files) ends every stream with its closing frame, and
+each connected session lists again about 6 seconds on, one of its reopens in
+the hour (below). A caller whose streams were ended and that asks again is refused,
 but for two cases in which it is admitted once more and ended at the pass
 after: a lookup of its key already in flight, and a registry that cannot be
 reached at that request. A key's line dropped by mistake and put back ends
@@ -2473,8 +2552,8 @@ are.
 
 The same pass asks a second question, of the authorization server: which of
 the grants its listen streams were opened under have ended (SMD-4493). It is
-asked where the stack runs that server (`--profile auth`) and the MCP server
-holds streams, which none does yet. A stream opened under an OAuth token
+asked where the stack runs that server (`--profile auth`). A stream opened
+under an OAuth token
 keeps the grant that token names ("Authorization server", below). The MCP
 server asks the authorization server's admin listener, `POST /ended-grants`
 on port 3001 of the mesh, as the `mcp` client (`OB1_AUTH_SECRET_MCP`). It asks
@@ -2709,8 +2788,8 @@ then opens names its grant.
 
 A key caller's stream is under no token, and is none of these.
 
-An operator can order one caller's streams ended (SMD-4493), on a server
-that holds streams, which none does yet: the lever short of restarting `mcp`,
+An operator can order one caller's streams ended (SMD-4493): the lever short
+of restarting `mcp`,
 for streams whose clients are gone. It is the REST core's
 `end_listen_streams`, a tool and `POST /v1/listen-streams/orders`, for a key
 classified `operator` alone, with the caller's whole name as `listen` shows it
@@ -2839,7 +2918,10 @@ runs out; a kill) leaves the count before it as its series' last. Prometheus
 goes on reading that for its lookback, five minutes unless set otherwise, and a
 sum over servers is too high for as long (measured on the image: three streams
 open at a kill were still counted beside the next server's one 286 s on, and no
-longer at 302 s). The observability profile's dashboard shows that sum, as
+longer at 302 s; and at an upgrade that changed the dashboard, where compose
+replaced the collector with the MCP server, two streams the old server had
+closed were still counted beside the new server's one 296 s on, and no longer
+at 317 s, SMD-4347). The observability profile's dashboard shows that sum, as
 **Listen streams open** in its Requests row (below), and the panel's
 description says the same.
 
@@ -2910,8 +2992,7 @@ from its pass, and only of a grant a held stream names (the pass's second
 question, above): a listen under a grant that ended while no stream named it
 is admitted, and its stream ended at the first pass that finds it held. A
 holder that closes its streams before each pass is not learned of ("For a
-leaked token", under "Authorization server", below). No listen is refused so
-yet: no server holds a stream.
+leaked token", under "Authorization server", below).
 
 On a server that holds listen streams, a stream's end writes a line of its own
 (SMD-4459), where the request lines go:
@@ -2939,10 +3020,10 @@ from the stream's opening to its end. `end` says how it ended.
 | `client` | Its client's side went: its client closed it, or its connection dropped. The server is told the same of both (measured on Bun 1.4.3 on macOS and in a Linux container, on loopback: a request aborted, its reader's cancel, the client's exit, its kill, and a socket half-closed, destroyed or reset each reach the server as "The connection was closed"), so they are one kind here. That was measured with the client at the server. Through the stack's published port from the machine it runs on (the engine's own port relay, a podman machine's, then the forwarder and the proxy), a client's close and a killed client's leaving each reached the server within 0.2 s; from a container on the forwarder's own network, 7 ms and within 0.2 s; through a quick tunnel, 40 ms and within 0.2 s (measured, each once, SMD-4493). That tunnel ran as a container on the forwarder's network; on the host, as `docs/01-getting-started.md` runs it, it dials the published port, and that path whole was not run. The proxy's access log, which writes a line for a request at `/mcp`, was not measured: what that line holds for a stream held open, and of how it ended |
 | `stop` | The server's stop closed it, or was about to: a stream still open as the stop's drain ends is the stop's, though its client may leave in the moment before it is closed. The line is written as the stop's drain ends, before its flush, so that a collector has it; the stream itself is closed after that flush where the drain finished. So `held_ms` is short of the real close by the flush: milliseconds as a rule, and up to 5 s where a collector is slow to answer |
 | `server` | The server ended it itself: a listen that asks for nothing this server sends is acknowledged and closed at once |
-| `revoked` | The server ended it because its caller no longer stands (SMD-4493): its key revoked in the registry, its line gone from the key list, or the key rotated, as the once-a-minute asking found. It is sent a closing frame, as at a stop, and ended. What its client does next is its own: refused when it asks again, Claude Code stops asking. No stream is ended so yet: no server holds one |
-| `ordered` | The server ended it because an operator ordered its caller's streams ended (`end_listen_streams`, SMD-4493), and it was opened before that order, as the once-a-minute asking read it. It is sent a closing frame and ended, as a `revoked` one is. Its caller may stand, and its client then opens a stream again at once, one of its reopens in the hour. This end is the one record that an order was applied. No stream is ended so yet: no server holds one |
-| `grant_ended` | The server ended it because the grant its caller's token was issued under has ended at the authorization server (SMD-4493): a stream opened under an OAuth token keeps the grant that token names, for as long as it is held. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands: its calls are served until its token lapses, where its client still sends the token, and a sign-in again is a new grant. A listen it asks for under a token of the ended grant is refused, `LISTEN_GRANT_ENDED`. No stream is ended so yet: no server holds one |
-| `ungranted` | The server ended it because it was opened under an OAuth token that named no grant, that token has lapsed, and the server has since traded a token that names one (SMD-4493): an authorization server built before the claim issued its token, and has been rebuilt since. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands, and its client's next stream names its grant, where `auth` is still the rebuilt one. No stream is ended so yet: no server holds one |
+| `revoked` | The server ended it because its caller no longer stands (SMD-4493): its key revoked in the registry, its line gone from the key list, or the key rotated, as the once-a-minute asking found. It is sent a closing frame, as at a stop, and ended. What its client does next is its own: refused when it asks again, Claude Code stops asking. |
+| `ordered` | The server ended it because an operator ordered its caller's streams ended (`end_listen_streams`, SMD-4493), and it was opened before that order, as the once-a-minute asking read it. It is sent a closing frame and ended, as a `revoked` one is. Its caller may stand, and its client then opens a stream again at once, one of its reopens in the hour. This end is the one record that an order was applied. |
+| `grant_ended` | The server ended it because the grant its caller's token was issued under has ended at the authorization server (SMD-4493): a stream opened under an OAuth token keeps the grant that token names, for as long as it is held. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands: its calls are served until its token lapses, where its client still sends the token, and a sign-in again is a new grant. A listen it asks for under a token of the ended grant is refused, `LISTEN_GRANT_ENDED`. |
+| `ungranted` | The server ended it because it was opened under an OAuth token that named no grant, that token has lapsed, and the server has since traded a token that names one (SMD-4493): an authorization server built before the claim issued its token, and has been rebuilt since. It is sent a closing frame and ended, as a `revoked` one is. Its caller stands, and its client's next stream names its grant, where `auth` is still the rebuilt one. |
 
 None of the seven says a failure by itself, and none is in the alert for
 failed requests ("Alerts" below): a `client` end is a client done and a
@@ -3093,9 +3174,9 @@ ended `ungranted` leaves that end. Its token has lapsed by then, so a
 request under it is refused as a lapsed token's is (a probe's listen so
 refused, a 401, was seen once on a scratch stack). Claude Code left no
 refused line in two runs, holding a refreshed token each time: the stream
-it opened, 6 seconds after the end, is an `ok` line. None of that is met
-yet outside a scratch
-stack: no server holds a stream.
+it opened, 6 seconds after the end, is an `ok` line. All of that was
+measured on scratch stacks, before SMD-4347's last pull request had any
+server hold a stream.
 
 A stop writes a `stop` line for each stream that was open, in the log of the
 container that stopped; its own two lines count them too, as it began ("N
@@ -3114,7 +3195,8 @@ before it (the last filter above). The streams it dropped are that life's
 a 200 for its filter reads the same and never has an end. Other `ok` listens
 open nothing and are told apart: one sent as a notification is a 202; one on
 an older revision, or naming none, has its `rev`, and `bytes`; and on a server
-that holds no streams, as every server is today, every listen has `bytes` and
+that holds no streams, as every MCP server was before SMD-4347's last pull
+request, every listen has `bytes` and
 none has an end. The last life in the log is the running one, with no stop
 yet. A log that has lost its beginning to its bound shows ends with no
 opening, and hides what a kill before that dropped.
@@ -3310,8 +3392,8 @@ What it holds, from the servers (the workers send nothing, SMD-2910):
   a pipeline tier's `deployment_environment_name` its tier. Five more are
   single series with no label of their own: `process_uptime_seconds`, which
   every server sends from its start; `ob1_mcp_listen_streams`, which a
-  server sends only where it holds listen streams (none does yet;
-  SMD-4458); `ob1_mcp_listen_pass_unanswered_seconds`, which such a
+  server sends only where it holds listen streams, as the MCP server does
+  (SMD-4458, SMD-4347); `ob1_mcp_listen_pass_unanswered_seconds`, which such a
   server sends too (SMD-4493), its name measured on a scratch stack; and
   `ob1_mcp_listen_pass_grants_unanswered_seconds` and
   `ob1_mcp_listen_streams_granted`, which such a server sends where it
@@ -3401,20 +3483,22 @@ panel saying what it counts:
   server failed (`error`, `stalled`, `cut`; a refusal is the caller's),
   those failures by fault code or outcome, and the listen streams the MCP
   server holds open (`ob1_mcp_listen_streams`, summed over the servers picked;
-  SMD-4458). That last panel reads 0 where no server picked sends the count
-  (none does until SMD-4347's last PR, and the REST core never will) and no
-  data where none sends metrics at all. What the count is, and when a sum of
+  SMD-4458). That last panel reads no data where no server picked sends the
+  count: the REST core never does, and an MCP server always does (SMD-4347),
+  so its 0 is a server's own word that it holds none, and an MCP server that
+  shows nothing has not reported. What the count is, and when a sum of
   it is too high or too low, is under "Traces, metrics and log records" above.
   Beside it, how long that server's pass has had no answer
   (`ob1_mcp_listen_pass_unanswered_seconds`, the most over the servers
-  picked; SMD-4493), which reads 0 and no data in the same cases. And, since
+  picked; SMD-4493), which reads no data in the same case, and 0 while the
+  pass is answered. And, since
   SMD-5037, a line of two more under those, for the pass's second question:
   how many of the open streams name a grant
   (`ob1_mcp_listen_streams_granted`), and how long the authorization server
   has left that question without an answer
   (`ob1_mcp_listen_pass_grants_unanswered_seconds`, the most over the
-  servers picked). Each reads 0 where no server picked sends it, which one
-  does only where it trades OAuth tokens and holds streams.
+  servers picked). Each reads 0 where no server picked sends it, which an MCP
+  server does only where it trades OAuth tokens.
 - **Model provider**: calls per second by model, latency p50 and p99 by
   operation, and failures by status or kind.
 - **Store**: operations per second and p99 by the store's method, and its
@@ -3532,14 +3616,13 @@ folder, each evaluated every 30 s:
   140 s after it was opened, twice, and each time it was normal again within
   about 30 s of the stream's end; streams held 105 and 108 s left it
   pending, and one held 128 s fired it. At a minute's export each can come a
-  minute later. No server holds a stream yet, and with none sending the gauge
-  the rule reads normal. A rollback to the release before this rule leaves it
+  minute later. Where no server sends the gauge, as with the MCP server
+  stopped, the rule reads normal. A rollback to the release before this rule leaves it
   in Grafana, as any rule taken out of the file is left (below).
 - **The listen pass's question of ended grants is not answered**
   (SMD-5037): a server's pass has had no answer from the authorization
   server for more than 3 minutes while it holds a stream that names a grant,
-  at each reading for 2 minutes. No server holds a stream yet (SMD-4347's
-  last pull request turns them on), so until then it reads normal.
+  at each reading for 2 minutes.
   - **What it means.** Until the question is answered, no listen stream is
     ended because its grant ended. Revoked callers' streams, and those under an
     operator's order, are ended as ever: they are the first question's. What a
@@ -6292,7 +6375,7 @@ with its registration token, and the fresh volume alone does not.
 
 **Upgrades.** The service is built from the checkout, so after pulling a new
 one rebuild it: `compose up -d --build --wait auth`. A plain `up` keeps the
-old image. On a server that holds listen streams (none does yet), rebuild
+old image. The MCP server holds listen streams (SMD-4347), so rebuild
 `auth` no later than `mcp` is upgraded to a release with SMD-4493's second
 question. With that rebuild first, only tokens the old build issued in its
 last ten minutes name no grant. With `mcp` upgraded first, every token
