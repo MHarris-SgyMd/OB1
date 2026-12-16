@@ -2741,16 +2741,16 @@ level, by any amount, is an override finding naming the agents' statements and t
 source's. An inferred statement raises none, and nor does an item the operator has
 stated on, whose winner is then the operator's. Both paths open it, through one copy of
 the rule (`ob1_priority_override_found`) and one write (`ob1_priority_finding_put`):
-sleep's scan finds, refreshes and moots it as it does the other four, and a decision
-holds it back while the source's level and each agent's level are those decided
-on (a level said again, with a new reason or due time, raises nothing); a condition
-that holds again reopens the item's moot override from within the window, and
+sleep's scan finds, refreshes and moots it as it does the other four, and
 `assert_priority` (after a statement asserted or unchanged) and `clear_priority` (after
 a clear that closed something) run `ob1_priority_override_step` for the item at once,
 their answers gaining `override_finding` (`{id, status, step}`, shown to a write key
-alone). The step takes the scan's advisory lock shared with a try and never waits:
+alone). A decision holds it back while the source's level and each agent's level are
+those decided on (a level said again, with a new reason or due time, raises nothing),
+and a condition that holds again reopens the item's moot override from within the
+window. The step takes the scan's advisory lock shared with a try and never waits:
 while a scan runs it is skipped and the scan's next run finds the finding, and a scan
-starting meanwhile waits for the writer's commit. A role without SELECT, INSERT and
+starting meanwhile waits for the writer's commit. A role lacking any of SELECT, INSERT and
 UPDATE on `priority_findings` still sets its priority; the step is skipped.
 `review_priority_finding` is unchanged in its rules, and clears the moot its writer's
 step may set on the finding it decides. `priority_findings.kind`'s CHECK admits the

@@ -20,9 +20,11 @@ export const isFindingStatus = (v: unknown): v is FindingStatus => (FINDING_STAT
 export const FINDING_INPUT_ERRORS = ["BAD_DECISION", "BAD_NOTE", "ACCEPT_NEEDS_OUTCOME", "BAD_OUTCOME"] as const;
 export type FindingInputError = (typeof FINDING_INPUT_ERRORS)[number];
 /**
- * What the priority writers' override step did (172's ob1_priority_override_step, SMD-5390): opened a finding, refreshed
- * or left the pending one, reopened the item's newest moot one within the window (review pass 3), found it held back
- * by a decision on the same statements, or made it moot.
+ * What the priority writers' override step did (172's ob1_priority_override_step, SMD-5390): opened a finding,
+ * refreshed or left the pending one, reopened the item's newest moot one within the window (review pass 3), found it
+ * held back by a decision at the same levels (review pass 2), or made it moot.
  */
 export const OVERRIDE_STEPS = ["found", "reopened", "refreshed", "unchanged", "suppressed", "moot"] as const;
 export type OverrideStep = (typeof OVERRIDE_STEPS)[number];
+/** Whether a value is one of 172's override steps, as isFindingStatus is for a status. */
+export const isOverrideStep = (v: unknown): v is OverrideStep => (OVERRIDE_STEPS as readonly unknown[]).includes(v);

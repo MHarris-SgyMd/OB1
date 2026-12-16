@@ -2003,14 +2003,15 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   `overrideFinding` (SMD-5390, migration 172) is what the write's override step did:
   where the winner is a declared source's statement and an agent-tier key's newest
   there states another level, the brain opens an override finding at once for an
-  operator to decide. `{id, status, step}`, step `found` (opened), `reopened` (the item's newest
-  moot override from within its window open again, one row while a level flaps), `refreshed` or
-  `unchanged` (pending already), `suppressed` (an operator decided it at these same
-  levels — the source's level and each agent's level as they were — so a
-  level said again raises nothing: `id` and `status` that decision's) or `moot` (this statement ended it);
-  null when there is nothing to say, the step was skipped (the scan running, or a
-  role without the findings' grants), or the key is capture-only, which is never
-  shown it, as the winner. The text says it, naming `review_priority_finding`.
+  operator to decide. `{id, status, step}`, step `found` (opened), `reopened` (the
+  item's newest moot override from within its window open again, one row while a
+  level flaps), `refreshed` or `unchanged` (pending already), `suppressed` (an
+  operator decided it at these same levels — the source's level and each agent's
+  level as they were — so a level said again raises nothing: `id` and `status` that
+  decision's) or `moot` (this write ended it); null when there is nothing to say, the
+  step was skipped (the scan running, or a role without the findings' grants), or
+  the key is capture-only, which is never shown it, as the winner. The text says it,
+  naming `review_priority_finding`.
 - **`clear_priority`** (`DELETE /v1/priorities/{kind}/{key}`, capture scope): closes
   the caller's own statement, never another key's, and names the winner after. On a
   ticket or one of its rows it closes the caller's statements on both, and the reply

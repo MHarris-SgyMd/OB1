@@ -8444,7 +8444,7 @@ console.log("\n[20dc] Migration 172: onto a populated brain at the file before i
     let inFlight = "" as Ans | string;
     // Review pass 1: a scan meanwhile reads the held finding unlocked, as 142's did, and touches it only had its
     // statements moved: it finishes without waiting on the decision.
-    let scanHeld = "" as string;
+    let scanHeld = "";
     await sqlA.begin(async (tx) => {
       await tx`SELECT id FROM priority_findings WHERE id = ${heldId}::uuid FOR UPDATE`;
       try { scanHeld = JSON.stringify((await sql`SELECT ob1_priority_review() AS r`)[0].r); } catch (e) { scanHeld = `raised: ${(e as Error).message}`; }

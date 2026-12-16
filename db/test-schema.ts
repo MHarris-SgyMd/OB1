@@ -28512,7 +28512,7 @@ console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_ent
   }
 }
 
-console.log("\n[155] Migration 172: priority override findings — on an unsettled item whose winner is a source's statement, an agent-tier maker's newest at another level (one apart is enough) is an override finding, naming the agents' statements and the source's; equal levels, an inferred statement, an operator's statement and a settled item raise none; the scan finds it, and set_priority by an agent key opens it at once, its reply naming it, the same call again none new; a statement at the source's level, or the agent's clear, moots it inline, and an operator's clear opens one; an operator accepting with a level makes its statement the winner (the decided finding accepted, not moot) and a later disagree is raised; a reject holds it back while the statements stand and a new statement raises it again; a role without the findings' grants still sets a priority, opening nothing; a capture key's reply names none; the scan and the step write alike; the shape; a re-apply a no-op (SMD-5390)");
+console.log("\n[155] Migration 172: priority override findings — on an unsettled item whose winner is a source's statement, an agent-tier maker's newest at another level (one apart is enough) is an override finding, naming the agents' statements and the source's; equal levels, an inferred statement, an operator's statement and a settled item raise none; the scan finds it, and set_priority by an agent key opens it at once, its reply naming it, the same call again none new; a statement at the source's level, or the agent's clear, moots it inline, and an operator's clear reopens it, as an agent's level crossing back within the window does; an operator accepting with a level makes its statement the winner (the decided finding accepted, not moot) and a later disagree is raised; a reject holds it back while its levels stand and a new level raises it again; a role without the findings' grants still sets a priority, opening nothing; a capture key's reply names none; the scan and the step write alike; the shape; a re-apply a no-op (SMD-5390)");
 {
   type J = Record<string, unknown>;
   type Over = { id: string; status: string; step: string } | null;
@@ -28570,7 +28570,7 @@ console.log("\n[155] Migration 172: priority override findings — on an unsettl
       `the kind's one CHECK admits override beside 142's four; three new functions and four replaced name 172; the table's comment says the kind (${checks.map((c) => c.d).join(" | ")}; ${named.join(", ")})`);
 
     // The scan alone (statements written raw, no step): a source's 3 against an agent's 2 is an override; an agent at the
-    // source's level, an inferred statement one apart, and an operator's word beside a differing agent raise none.
+    // source's level, an inferred statement two below, and an operator's word beside a differing agent raise none.
     const oneT = await thought("[155] a note an agent puts one below its source");
     const srcOne = await raw("thought", oneT, 3, "source");
     const botOne = await raw("thought", oneT, 2, "agent");
@@ -28666,7 +28666,8 @@ console.log("\n[155] Migration 172: priority override findings — on an unsettl
     assert((scanFlap.found as number) === 0 && pastWindow.override_finding?.step === "found" && pastWindow.override_finding.id !== opened.override_finding!.id
         && (await findings(mootT)).length === 2,
       `a moot finding past the window is not reopened: a new row is written (${JSON.stringify(pastWindow.override_finding)})`);
-    // An operator's clear that leaves the source the winner over a differing agent opens one; the operator's word back closes it.
+    // The operator's word moots the agent's override (its word the winner); its clear, leaving the source the
+    // winner over the differing agent again, reopens the same finding.
     const opClearT = await thought("[155] a note the operator steps back from");
     await say(opClearT, 3, SRC);
     const quiet = await say(opClearT, 1, BOT);
@@ -28702,7 +28703,7 @@ console.log("\n[155] Migration 172: priority override findings — on an unsettl
         && accNew.override_finding?.step === "found",
       `an accepted override: the operator's clear, and the agent's same level with a new reason, raise nothing; the agent's new level does (${JSON.stringify(accBack.override_finding)}, ${JSON.stringify(accSame.override_finding)}, ${JSON.stringify(accNew.override_finding)})`);
 
-    // A reject holds it back while the statements stand: the scan and the same call raise none; a new statement raises it.
+    // A reject holds it back while its levels stand: the scan and the same call raise none; a new level raises it.
     const rejT = await thought("[155] a note the operator leaves to its source");
     await say(rejT, 3, SRC);
     const rejOpen = await say(rejT, 2, BOT);
@@ -28778,7 +28779,7 @@ console.log("\n[155] Migration 172: priority override findings — on an unsettl
     const noneCleared = await clear(roT, BOT2);
     assert(refused.outcome === "refused" && "override_finding" in refused && refused.override_finding === null && inferred.outcome === "asserted" && inferred.override_finding === null
         && plain.override_finding === null && "override_finding" in plain && noneCleared.outcome === "nothing_to_clear" && noneCleared.override_finding === null && (await findings(infT)).length === 0,
-      `override_finding is on every answer, null for a refusal, an inferred statement one apart, a write with no source and a clear that closed nothing`);
+      `override_finding is on every answer, null for a refusal, an inferred statement two below, a write with no source and a clear that closed nothing`);
 
     // A capture key's own thought: the finding opens (the operator's business), the reply names none, as the winner.
     const capT = await thought("[155] a note a capture key captured", "[155] cap", CAP.agent_id);

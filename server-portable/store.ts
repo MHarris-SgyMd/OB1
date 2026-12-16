@@ -25,7 +25,7 @@ import type { Change, Status } from "./stated-status.ts";
 import { PLUGIN_NAME_RE } from "../db/config.mjs";
 import { isRecord } from "./is-record.ts";
 import { sqlState } from "./sqlstate.ts";
-import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, OVERRIDE_STEPS, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type OverrideStep, type PriorityKind } from "./priority-kinds.ts";
+import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, isOverrideStep, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type OverrideStep, type PriorityKind } from "./priority-kinds.ts";
 import type { ItemAnswer, ItemListRow, ItemRecord, ItemStatus } from "./open-items.ts";
 import type { DeliverableAnswer, DeliverableRecord, VerifyStatus } from "./deliverables.ts";
 import type { ValidityAnswer } from "./validity.ts";
@@ -1941,9 +1941,10 @@ export type PriorityAnswer = {
   /** Every statement the call closed, newest first (migration 138); null from a brain before 138, which named the newest alone. */
   closed: PriorityAssertion[] | null;
   /**
-   * What the call's override step did (migration 172, SMD-5390): the override finding it opened, refreshed or left
-   * pending, the decided one holding it back (`suppressed`), or the one it made moot; null when there was nothing to say,
-   * the step was skipped, the key is capture-only (never shown it, as the winner), or the brain is before 172.
+   * What the call's override step did (migration 172, SMD-5390): the override finding it opened, reopened (the item's
+   * moot one, within the window), refreshed or left pending, the decided one holding it back (`suppressed`), or the one
+   * it made moot; null when there was nothing to say, the step was skipped, the key is capture-only (never shown it, as
+   * the winner), or the brain is before 172.
    */
   overrideFinding: OverrideFinding | null;
 };
@@ -2231,8 +2232,8 @@ export type FindingPosition = { grp: 0 | 1; sk: string; id: string };
 export type FindingItem = { kind: PriorityKind | (string & {}); key: string };
 /**
  * A statement a priority finding is about (migration 142, SMD-3671), from its evidence: a stale or settled finding's
- * `statements`, or a disagreement's operator and source (`role`). An overdue finding's evidence names a due time, not
- * statements, so it lists none. A field the evidence lacks is null.
+ * `statements`, a disagreement's operator and source, or an override's agents and source (172, SMD-5390) (`role`). An
+ * overdue finding's evidence names a due time, not statements, so it lists none. A field the evidence lacks is null.
  */
 export type FindingStatement = { id: string; level: number | null; maker: string | null; assertedAt: string | null; role: "operator" | "source" | "agent" | null };
 /**
@@ -2270,7 +2271,8 @@ export function readAnswerLeniently(raw: unknown, what: string): { answer: Prior
 
 /**
  * A finding's statements from its evidence (see FindingStatement), and the evidence keys read into them: `statements`
- * when every entry was read, `operator` and `source` each when it was. A key not read stays in the evidence, as written.
+ * or an override's `agents` when every entry was read, `operator` and `source` each when it was. A key not read stays
+ * in the evidence, as written.
  */
 function findingStatements(evidence: Record<string, unknown>): { statements: FindingStatement[]; read: string[] } {
   const one = (s: unknown, role: FindingStatement["role"]): FindingStatement | null => {
@@ -2938,7 +2940,7 @@ export function normalisePriorityAnswer(r: unknown, what: string): PriorityAnswe
   // 172's key: absent from a brain before it, null for nothing to say; any other shape a fault.
   const over = o.override_finding;
   if (over != null && !(isRecord(over) && typeof over.id === "string" && UUID_RE.test(over.id) && isFindingStatus(over.status)
-      && (OVERRIDE_STEPS as readonly unknown[]).includes(over.step))) {
+      && isOverrideStep(over.step))) {
     throw new Error(`${what} answered an override finding this server cannot read`);
   }
   return {

@@ -37,7 +37,7 @@
 --     (within its window, or for a settled finding at all; an override, when
 --     the decision was on the source's level and every differing agent's
 --     level, so a level re-stated with a new reason or due time raises
---     nothing, the maintainer's choice in review pass 1); else, for an
+--     nothing, the maintainer's choice in review passes 1 and 2); else, for an
 --     override, reopen the item's newest moot override from within the window
 --     (review pass 3: one row and one id while an agent's level flaps across
 --     the source's, its found_at kept); else write it, ON CONFLICT on 142's
@@ -49,8 +49,8 @@
 --     SELECT, INSERT or UPDATE on priority_findings, or where the scan holds
 --     its lock; else, on an unsettled item where the condition holds, the
 --     finding put (the pending one's window, else 60 days, the scan's
---     default), and otherwise a pending
---     override on the item made moot ({id, status: moot, step: moot}).
+--     default), and otherwise a pending override on the item made moot
+--     ({id, status: moot, step: moot}).
 --   * ob1_priority_review (142's, carried) finds override beside the other
 --     four for each unsettled item it reads (its items already include every
 --     pool holding an open statement by the brain's own keys, an agent's among
@@ -222,9 +222,10 @@ COMMENT ON FUNCTION ob1_priority_override_found(text, text) IS
 -- 3. ob1_priority_finding_put — one finding written, refreshed or held back
 -- ---------------------------------------------------------------------------
 -- 142's write loop for one finding, so the scan and the writers' step share
--- it. The scan waits on a pending finding's row as its UPDATE did; the step
--- (nowait) leaves one another transaction holds to it — a decision in flight,
--- whose writer may be waiting on the pool's lock the step's caller holds.
+-- it. The scan reads a pending finding unlocked and its refresh waits on the
+-- row, both as 142's did; the step (nowait) leaves one another transaction
+-- holds to it — a decision in flight, whose writer may be waiting on the
+-- pool's lock the step's caller holds.
 CREATE OR REPLACE FUNCTION ob1_priority_finding_put(
   p_kind        text,
   p_item_kind   text,
@@ -535,8 +536,9 @@ BEGIN
   GET DIAGNOSTICS v_moot = ROW_COUNT;
 
   -- Each written as the writers' step writes one (172's ob1_priority_finding_put:
-  -- refreshed when moved, held back by a decision on the same statements, or
-  -- found), counted as 142 counted it: a pending one standing is refreshed.
+  -- refreshed when moved, held back by a decision on the same statements,
+  -- reopened (an override) or found), counted as 142 counted it: a reopened
+  -- one is found, a pending one standing refreshed.
   FOR c IN SELECT * FROM _opr_found ORDER BY kind, item_kind, item_key LOOP
     v_put := ob1_priority_finding_put(c.kind, c.item_kind, c.item_key, c.ids, c.evidence, p_window_days, p_now);
     IF v_put->>'step' IN ('found', 'reopened') THEN
@@ -553,7 +555,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_priority_review(int, timestamptz) IS
-  'The priority review''s scan (SMD-3671): under one advisory lock, reads every pool holding an open statement by the brain''s own keys, an operator''s, or one with a due time, and finds stale, overdue, disagree, settled and override conditions (priority_findings'' comment says each; override by ob1_priority_override_found, migration 172); writes a pending finding for each newly found, refreshes a pending one whose statements or evidence moved, marks moot a pending one whose condition no longer holds, prunes moot ones past the window, and raises none a decision holds back (while its statements are those decided on: within the window, or for a settled finding at all). Each maker''s newest open statement in a pool is its stance. Each finding is written through ob1_priority_finding_put, as the writers'' override step writes one; the advisory lock is held exclusively, the step taking it shared with a try (migration 172). Returns {ok, found, refreshed, moot, suppressed, pending, window_days, at}. Idempotent; changes no priority. Run by sleep, or by hand. Migration 142 / SMD-3671; override, migration 172 / SMD-5390.';
+  'The priority review''s scan (SMD-3671): under one advisory lock, reads every pool holding an open statement by the brain''s own keys, an operator''s, or one with a due time, and finds stale, overdue, disagree, settled and override conditions (priority_findings'' comment says each; override by ob1_priority_override_found, migration 172); writes a pending finding for each newly found, refreshes a pending one whose statements, evidence or window moved, reopens an override made moot within the window, marks moot a pending one whose condition no longer holds, prunes moot ones past the window, and raises none a decision holds back (while its statements are those decided on, an override''s levels: within the window, or for a settled finding at all). Each maker''s newest open statement in a pool is its stance. Each finding is written through ob1_priority_finding_put, as the writers'' override step writes one; the advisory lock is held exclusively, the step taking it shared with a try (migration 172). Returns {ok, found, refreshed, moot, suppressed, pending, window_days, at}. Idempotent; changes no priority. Run by sleep, or by hand. Migration 142 / SMD-3671; override, migration 172 / SMD-5390.';
 
 -- ---------------------------------------------------------------------------
 -- 6. review_priority_finding — 142's, clearing moot_at as it decides
@@ -820,7 +822,7 @@ BEGIN
       RETURN jsonb_build_object('outcome', 'refused', 'code', 'ITEM_NOT_YOURS',
         'message', format('%s is a capture-only key: it may state a priority only on a thought it captured or an open item it opened (or its plugin''s row stands for), and take a due time only from another', v_who.name),
         'assertion', NULL, 'replaced', NULL, 'winner', NULL, 'item', v_named, 'closed', '[]'::jsonb,
-      'override_finding', NULL);
+        'override_finding', NULL);
     END IF;
   END IF;
   v_now := clock_timestamp();
@@ -906,8 +908,8 @@ BEGIN
      FROM (SELECT a.item_kind, a.item_key FROM priority_assertions a WHERE a.id = ANY(v_closed)
            UNION SELECT v_item.kind, v_item.key) t
     ORDER BY t.item_kind, t.item_key;
-  -- The override step for the item (172): opens, refreshes or moots its
-  -- finding at once, under the pool's lock this call holds. Shown, as the
+  -- The override step for the item (172): opens, reopens, refreshes or moots
+  -- its finding at once, under the pool's lock this call holds. Shown, as the
   -- winner is, to a write key alone: it names another key's disagreement.
   v_over := ob1_priority_override_step(v_item.kind, v_item.key, v_now);
   v_win := ob1_priority_winner(v_item.kind, v_item.key);

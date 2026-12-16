@@ -4406,8 +4406,9 @@ console.log("\n[26b] Override findings through both doors (SMD-5390 PR 1, migrat
 
     const opened = await mcp("set_priority", { kind: "thought", key: other, level: 1 }, KEYS.rival);
     const rounded = await mcp("set_priority", { kind: "thought", key: other, level: 3 }, KEYS.rival);
+    const openedOver = opened.sc.overrideFinding as Over;
     const roundedOver = rounded.sc.overrideFinding as Over;
-    assert((opened.sc.overrideFinding as Over)?.step === "found" && roundedOver?.step === "moot" && roundedOver.id === (opened.sc.overrideFinding as Over)?.id
+    assert(openedOver?.step === "found" && roundedOver?.step === "moot" && roundedOver.id === openedOver?.id
         && rounded.text.includes(`Override finding ${roundedOver.id} no longer holds`),
       `the agent coming to the source's level moots its finding at once, said over MCP (${rounded.text.slice(-140)})`);
   } finally {
