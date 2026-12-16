@@ -59,8 +59,7 @@ import { shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
 import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
-import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
-import { packagesProblem, packagesReport } from "./install-packages.ts";
+import { CLAUDE_DIR, hostNow, packagesLine, runPackagesProblem, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
 import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
@@ -1061,7 +1060,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         runnerLine,
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
-        ((held) => `  packages: ${held.ok ? "" : "NO — "}${held.text}`)(packagesReport(state, installDir())),
+        ((held) => `  packages: ${held.ok ? "" : "NO — "}${held.text}`)(packagesLine(state, installDir())),
         // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
         `  suites:   ${suitesLine}`,
         ...publishLines,
@@ -1229,6 +1228,8 @@ export type ExecEnv = {
    * and the push are one git.
    */
   gitRun: Runner | null;
+  /** The checkout the run starts from: installDir(), unless a self-check gives a fixture's. */
+  install?: string;
 };
 
 /**
@@ -1311,11 +1312,12 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   let keyMode: number;
   try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
   if ((keyMode & 0o077) !== 0) return refuse(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
-  // The install's run-time packages, against the record of what `setup.ts checkout` put (SMD-5376): a run starts
-  // only on the packages its install pins, as they were put. Read from files alone, and before the checks below that
-  // are macOS's, so the self-check reaches it on Linux too.
-  const install = installDir();
-  const packagesProb = packagesProblem(state, install);
+  // The install's run-time packages, against the record of what `setup.ts checkout` put (SMD-5376): a run from the
+  // install starts only on the packages it pins, as they were put. From another checkout no record covers what it
+  // holds, and the stamp below says whether a run may start there at all (install.ts runPackagesProblem). Read from
+  // files alone, and before the checks below that are macOS's, so the self-check reaches it on Linux too.
+  const install = env.install ?? installDir();
+  const packagesProb = runPackagesProblem(state, install);
   if (packagesProb) return refuse(`the install's packages don't hold: ${packagesProb}`);
   const devGit = developerGit();
   if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");

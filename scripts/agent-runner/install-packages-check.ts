@@ -15,7 +15,9 @@
  *     a variable of Bun's that makes an install put nothing, and its HOME a `.bunfig.toml` that lays node_modules out
  *     another way: neither reaches them, and a control shows each does what is said when it does.
  *   - A tarball with one bit changed is refused by Bun's check of the lockfile's integrity, and nothing is staged.
- *   - A second stage on the same state directory asks the registry nothing: the cache is the state directory's own.
+ *   - So is one served to a second stage on a state directory that fetched the true tarball a moment before: each
+ *     stage's cache is its own, since Bun copies a cached package with no check against the lockfile.
+ *   - An install that outlasts its time limit and ignores a polite stop is killed.
  *   - Put in an install, the package loads in a child started with the runner's flags, from a file where the runner's
  *     are, and the registry is asked nothing: `--no-install` keeps Bun from fetching, not from reading node_modules.
  *
@@ -27,11 +29,11 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { START_FLAGS } from "./guard.ts";
-import { PACKAGES_CACHE, PACKAGES_DIR, PACKAGES_HOME, PACKAGES_INSTALL_ARGS, PACKAGES_MAKING, bunPackagesInstall, packagesInstallEnv, packagesProblem, putPackages, stagePackages, treeDigest } from "./install-packages.ts";
+import { PACKAGES_DIR, PACKAGES_INSTALL_ARGS, PACKAGES_MAKING, PACKAGES_RECORD, PACKAGES_RUNNER_DIR, STAGE_CACHE, STAGE_HOME, STAGE_WORK, bunPackagesInstall, packagesInstallEnv, packagesProblem, pinsOf, putPackages, stagePackages, treeDigest } from "./install-packages.ts";
 
 /** The package and the development tool the registry serves: made-up names that no registry has a reason to hold. */
 const PACKAGE = "a-package-the-check-serves";
@@ -110,10 +112,18 @@ export async function selfCheck(): Promise<number> {
     let port = 0;
     try {
       registry = Bun.spawn([process.execPath, ...START_FLAGS, join(served, "registry.ts"), served], { env: { PATH: process.env.PATH ?? "" }, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      // Its one line, read to the line's end: a read may bring a part of it.
       const reader = (registry.stdout as ReadableStream<Uint8Array>).getReader();
-      const first = await Promise.race([reader.read(), new Promise<null>((r) => setTimeout(() => r(null), 30_000))]);
+      const decoder = new TextDecoder();
+      const until = Date.now() + 30_000;
+      let line = "";
+      while (!line.includes("\n") && Date.now() < until) {
+        const part = await Promise.race([reader.read(), new Promise<null>((r) => setTimeout(() => r(null), Math.max(1, until - Date.now())))]);
+        if (part === null || part.done) break;
+        line += decoder.decode(part.value, { stream: true });
+      }
       reader.releaseLock();
-      port = first?.value ? Number(new TextDecoder().decode(first.value).trim()) : 0;
+      port = line.includes("\n") && /^\d+$/.test(line.trim()) ? Number(line.trim()) : 0;
     } catch {
       port = 0;
     }
@@ -149,6 +159,11 @@ export async function selfCheck(): Promise<number> {
     const ran = { pre: join(root, "PREINSTALL-RAN"), post: join(root, "POSTINSTALL-RAN") };
     const manifest = JSON.stringify({ name: "t", scripts: { preinstall: `touch ${ran.pre}`, postinstall: `touch ${ran.post}` }, dependencies: { [PACKAGE]: VERSION }, devDependencies: { [TOOL]: VERSION } });
     const pins = { [PACKAGE]: VERSION };
+    // The same without its scripts, as an install's own package.json may be: the runner refuses one with a key beside
+    // its six before any install runs, and the flag measured below is the second hold.
+    const plainManifest = JSON.stringify({ name: "t", dependencies: { [PACKAGE]: VERSION }, devDependencies: { [TOOL]: VERSION } });
+    const refusedScripts = pinsOf(manifest);
+    ok(!refusedScripts.ok && refusedScripts.problem.includes("has scripts beside") && pinsOf(plainManifest).ok, "a package.json that pins a package and has scripts is refused by the runner's reading before any install; the one measured here has them, to show what the install's own flag stops");
     const author = join(root, "author");
     mkdirSync(author);
     writeFileSync(join(author, "package.json"), manifest);
@@ -176,16 +191,16 @@ export async function selfCheck(): Promise<number> {
     process.env[SKIP] = "1";
     const state = join(root, "state");
     mkdirSync(state);
-    const staged = stagePackages(state, manifest, lock, pins, bunPackagesInstall(process.execPath, state), at);
+    const staged = stagePackages(state, manifest, lock, pins, bunPackagesInstall(process.execPath), at);
     const stagedAsked = asked();
-    ok(JSON.stringify(packagesInstallEnv("/a/bin/bun", "/s")) === JSON.stringify({ PATH: "/a/bin:/usr/bin:/bin", HOME: `/s/${PACKAGES_HOME}`, BUN_INSTALL_CACHE_DIR: `/s/${PACKAGES_CACHE}`, NO_COLOR: "1" }), "the install's environment is four names, built from nothing: its path, a home and a cache under the state directory, and no colour");
+    ok(JSON.stringify(packagesInstallEnv("/a/bin/bun", "/s/staging/work")) === JSON.stringify({ PATH: "/a/bin:/usr/bin:/bin", HOME: `/s/staging/${STAGE_HOME}`, BUN_INSTALL_CACHE_DIR: `/s/staging/${STAGE_CACHE}`, NO_COLOR: "1" }), "the install's environment is four names, built from nothing: its path, the home and the cache beside its working directory in the staging directory, and no colour");
     ok(staged.ok, `the real install stages the package, from a caller whose environment and home would each spoil an install they reached${staged.ok ? "" : `: ${staged.problem.slice(0, 400)}`}`);
     if (!staged.ok) return done();
     const source = treeDigest(packedOf(PACKAGE).source);
     ok(source.ok && staged.staged.record.packages[PACKAGE]?.version === VERSION && staged.staged.record.packages[PACKAGE]?.digest === source.digest && staged.staged.record.packages[PACKAGE]?.files === 2, "at its pin, its files the tarball's own, byte for byte, and no file more");
     ok(JSON.stringify(stagedAsked) === JSON.stringify([tarball(PACKAGE)]), `the registry was asked for that one tarball and nothing else: not for the development tool, and not to resolve a name (asked ${JSON.stringify(stagedAsked)})`);
     ok(!existsSync(ran.pre) && !existsSync(ran.post), "neither the package.json's preinstall nor its postinstall ran");
-    ok(readdirSync(join(state, PACKAGES_CACHE)).length > 0 && existsSync(join(state, PACKAGES_HOME)), "the install ran on the state directory's own cache and home");
+    ok(staged.staged.nodeModules === join(state, PACKAGES_MAKING, STAGE_WORK, "node_modules") && readdirSync(join(state, PACKAGES_MAKING, STAGE_CACHE)).length > 0 && existsSync(join(state, PACKAGES_MAKING, STAGE_HOME)), "the install ran on the cache and the home of its own staging directory, and its cache holds what it fetched");
     const links = ["package.json", "dist/index.js"].map((f) => lstatSync(join(staged.staged.nodeModules, PACKAGE, f)).nlink);
     ok(links.every((n) => n === 1), `each file staged is a file of its own, with one name: no link into the cache, which a write to either would change in both (link counts ${links.join(", ")})`);
 
@@ -213,35 +228,56 @@ export async function selfCheck(): Promise<number> {
     route(true);
     const state2 = join(root, "state-tampered");
     mkdirSync(state2);
-    const tampered = stagePackages(state2, manifest, lock, pins, bunPackagesInstall(process.execPath, state2), at);
+    const tampered = stagePackages(state2, manifest, lock, pins, bunPackagesInstall(process.execPath), at);
     const tamperedAsked = asked();
     ok(!tampered.ok && tampered.problem.includes("Integrity check failed") && tamperedAsked.includes(tarball(PACKAGE)) && !existsSync(join(state2, PACKAGES_MAKING)), `a tarball with one bit changed is refused by Bun's check against the lockfile, in Bun's words, and nothing is left staged${tampered.ok ? " (IT WAS STAGED)" : ` (${tampered.problem.slice(0, 160)})`}`);
-    // The first state directory again, the registry still serving the tampered tarball: the cache answers.
-    const again = stagePackages(state, manifest, lock, pins, bunPackagesInstall(process.execPath, state), at);
+    // The first state directory again, where the true tarball was fetched and staged a moment ago, the registry now
+    // serving the tampered one. A cache that outlived the first stage would answer this one, and Bun copies a cached
+    // package with no check against the lockfile (review pass 1, measured): the stage's cache is its own, so the
+    // registry is asked again and the tarball refused.
+    const second = stagePackages(state, manifest, lock, pins, bunPackagesInstall(process.execPath), at);
+    const secondAsked = asked();
+    ok(!second.ok && second.problem.includes("Integrity check failed") && secondAsked.includes(tarball(PACKAGE)), `a second stage on a state directory that staged the package before asks the registry again, and the tampered tarball is refused there too: nothing an earlier stage fetched answers a later one (asked ${JSON.stringify(secondAsked)}${second.ok ? "; IT WAS STAGED" : ""})`);
+    route(false);
+    const again = stagePackages(state, manifest, lock, pins, bunPackagesInstall(process.execPath), at);
     const againAsked = asked();
     // The caller's environment is put back: every real install is above.
     for (const [name, value] of Object.entries(callers)) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
-    ok(again.ok && againAsked.length === 0 && again.staged.record.packages[PACKAGE]?.digest === staged.staged.record.packages[PACKAGE]?.digest, `a second stage on the first state directory asks the registry nothing and stages the same files: the cache is the state directory's own (asked ${JSON.stringify(againAsked)})`);
-    route(false);
+    ok(again.ok && JSON.stringify(againAsked) === JSON.stringify([tarball(PACKAGE)]) && again.staged.record.packages[PACKAGE]?.digest === staged.staged.record.packages[PACKAGE]?.digest, `and with the true tarball served again, a third stage fetches it and stages the same files (asked ${JSON.stringify(againAsked)})`);
     if (!again.ok) return done();
+
+    // The time limit: a stand-in for Bun that ignores the signal a polite stop sends is killed at the limit all the
+    // same, and the install is a failed one.
+    const slow = join(root, "slow");
+    mkdirSync(join(slow, "bin"), { recursive: true });
+    mkdirSync(join(slow, "staging", "work"), { recursive: true });
+    writeFileSync(join(slow, "bin", "bun"), "#!/bin/sh\ntrap '' TERM\nexec sleep 60\n");
+    chmodSync(join(slow, "bin", "bun"), 0o755);
+    const t0 = performance.now();
+    const limited = bunPackagesInstall(join(slow, "bin", "bun"), 700)(join(slow, "staging", "work"));
+    const took = Math.round(performance.now() - t0);
+    ok(!limited.ok && limited.problem.includes("was killed at its limit of 0.7 seconds") && took < 10_000, `an install that outlasts its limit and ignores a polite stop is killed at the limit, and said as one that was (${took} ms${limited.ok ? "" : `: ${limited.problem.slice(0, 140)}`})`);
 
     // Put in an install, and loaded by a child started as the runner starts: from a file where the runner's are.
     const install = join(state, "install");
-    mkdirSync(join(install, PACKAGES_DIR, "agent-runner"), { recursive: true });
-    writeFileSync(join(install, PACKAGES_DIR, "package.json"), manifest);
+    mkdirSync(join(install, PACKAGES_RUNNER_DIR), { recursive: true });
+    writeFileSync(join(install, PACKAGES_DIR, "package.json"), plainManifest);
+    writeFileSync(join(install, PACKAGES_DIR, "bun.lock"), lock);
     const put = putPackages(state, install, again.staged);
-    ok(put === null && packagesProblem(state, install) === null, `put in an install, the packages hold, as a run reads them${put === null ? "" : ` (${put})`}`);
-    const probe = join(install, PACKAGES_DIR, "agent-runner", "probe.ts");
+    const held = packagesProblem(state, install);
+    ok(put === null && held === null, `put in an install, the packages hold, as a run reads them${put === null && held === null ? "" : ` (${put ?? held})`}`);
+    ok(readdirSync(state).sort().join(" ") === `install ${PACKAGES_RECORD}`, `and the put leaves the install and the record alone in the state directory: no cache and no home outlives it (${readdirSync(state).sort().join(" ")})`);
+    const probe = join(install, PACKAGES_RUNNER_DIR, "probe.ts");
     writeFileSync(probe, `import { version } from ${JSON.stringify(PACKAGE)};\nconsole.log(\`loaded \${version}\`);\n`);
-    const loaded = bun("load", [...START_FLAGS, probe], join(install, PACKAGES_DIR, "agent-runner"), true);
+    const loaded = bun("load", [...START_FLAGS, probe], join(install, PACKAGES_RUNNER_DIR), true);
     const loadAsked = asked();
     ok(loaded.code === 0 && loaded.said === `loaded ${VERSION}` && loadAsked.length === 0, `a child started with the runner's flags loads it from the install's node_modules, and the registry is asked nothing (exit ${loaded.code}, ${JSON.stringify(loaded.said.slice(0, 120))}, asked ${JSON.stringify(loadAsked)})`);
     // And with the package gone, the same child fails and still asks nothing: nothing is fetched in its place.
     rmSync(join(install, PACKAGES_DIR, "node_modules"), { recursive: true });
-    const gone = bun("gone", [...START_FLAGS, probe], join(install, PACKAGES_DIR, "agent-runner"), true);
+    const gone = bun("gone", [...START_FLAGS, probe], join(install, PACKAGES_RUNNER_DIR), true);
     const goneAsked = asked();
     ok(gone.code === 1 && gone.said.includes("Cannot find package") && goneAsked.length === 0 && (packagesProblem(state, install) ?? "").includes("is not in"), `with the package gone from the install, the child fails naming it, the registry is asked nothing, and a run is refused before it (exit ${gone.code}, asked ${JSON.stringify(goneAsked)})`);
   } catch (e) {
