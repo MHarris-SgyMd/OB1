@@ -499,7 +499,7 @@ import { heartbeatKeyCarried, shellWord } from "../server-portable/brain-info.ts
 import { actorPayload } from "../server-portable/store.ts";
 import { chunkRecipe } from "../server-portable/lineage.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
-import { DEFAULT_TTL_S, heartbeatFor, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, admitted, AbortedInHand, inHandCalls, callWaitsFor, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { DEFAULT_TTL_S, heartbeatFor, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, admitted, inHandCalls, callWaitsFor, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { commandLine, numberIn, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, setBackAborted, type ReleaseHost } from "./claim-loop.ts";
 import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";

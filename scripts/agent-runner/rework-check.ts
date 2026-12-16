@@ -1,5 +1,5 @@
 /**
- * rework-check.ts — the offline self-check of SMD-5325 PR 1: the rework rule (rework.ts) on fixtures. No key, no
+ * rework-check.ts — the offline self-check of SMD-5325's rework rule (rework.ts) on fixtures. No key, no
  * network, no disk. CI runs it (`bun scripts/agent-runner/rework-check.ts --self-check`).
  *
  *   bun scripts/agent-runner/rework-check.ts --self-check
@@ -12,7 +12,7 @@ const MAINTAINER = "11111111-2222-3333-4444-555555555555";
 const OTHER = "99999999-8888-7777-6666-555555555555";
 const LOGIN = "MHarris-SgyMd";
 const BOT = "ob1-agent-runner[bot]";
-const RULES: ReworkRules = { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-handed", maintainerId: MAINTAINER, maintainerLogin: LOGIN, botLogins: [BOT, "ob1-agent-runner"], rounds: 2, runnerHolder: "agent-runner" };
+const RULES: ReworkRules = { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-handed", maintainerId: MAINTAINER, maintainerLogin: LOGIN, botLogins: [BOT], rounds: 2, runnerHolder: "agent-runner" };
 
 /** A history entry at `iso` by `actor` adding `labels`. */
 const add = (iso: string, labels: string[], actor: string | null = MAINTAINER, more: Partial<HistoryEntry> = {}): HistoryEntry => ({ createdAt: iso, updatedAt: iso, actorId: actor, botActor: null, addedLabelIds: labels, updatedDescription: false, titleChanged: false, ...more });
@@ -137,7 +137,7 @@ export async function selfCheck(): Promise<number> {
 
   await section("the PR", () => {
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item()], { author: "someone" }) })), "not the runner's App"), "a PR the App didn't open is skipped");
-    ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item()], { author: "ob1-agent-runner" }) })).length === 0, "GraphQL's login for the App, without [bot], is the App's");
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item()], { author: "ob1-agent-runner" }) })), "not the runner's App"), "a user whose login is the App's slug is not the App: the feedback read names the App's Bot <slug>[bot] (PR 2 review pass 8)");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item()], { open: false }) })), "is not open"), "a closed PR is skipped");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item()], { head: "agent/smd-1-y" }) })), "not the run's branch"), "a PR from another branch is skipped");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: { unread: "no read token" } })), "no read token"), "feedback that can't be read (no read token) holds it, saying why");
@@ -212,9 +212,10 @@ export async function selfCheck(): Promise<number> {
 
   await section("review pass 2", () => {
     const local = facts({ more: { branches: [{ name: "agent/smd-1-x", sha: "a".repeat(40) }, { name: "agent/smd-1-x", sha: "c".repeat(40) }] } });
-    ok(has(reasons(ticket("SMD-1"), local), "agent/smd-1-x (a PR open)"), "a copy of the run's branch at another commit (a person's unpushed work) holds it");
-    const treeAtHead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }], worktreeClean: () => true } });
-    ok(reasons(ticket("SMD-1"), treeAtHead).length === 0, "a clean worktree on the run's branch at the PR's head (a checkout to read it) is the run's own");
+    const localReasons = reasons(ticket("SMD-1"), local);
+    ok(has(localReasons, "someone pushed to its branch since") && !has(localReasons, "branch agent/smd-1-x"), "a copy of the run's branch at another commit (a person's unpushed work) holds it, said as a push, not as a branch with a PR open (PR 2 review pass 8)");
+    const treeAtHead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }] } });
+    ok(has(reasons(ticket("SMD-1"), treeAtHead), "worktree /w/pr-100"), "a worktree on the run's branch at the PR's head (a checkout to read it) holds it too, named: no worktree is the run's own (PR 2 review pass 4, the maintainer's rule)");
     const treeAhead = facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "c".repeat(40) }] } });
     ok(has(reasons(ticket("SMD-1"), treeAhead), "worktree /w/pr-100"), "one at another commit holds it");
     const badTime = pr([item(), item({ kind: "review", reviewState: "APPROVED", author: "x", at: "not a time" }), item({ kind: "review", reviewState: "CHANGES_REQUESTED", author: "x", at: "2026-12-14T11:30:00Z" })]);
@@ -227,7 +228,7 @@ export async function selfCheck(): Promise<number> {
   });
 
   await section("review pass 3", () => {
-    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ author: "ob1-agent-runner" })]) }), { ...RULES, maintainerLogin: "ob1-agent-runner" }), "no feedback from the maintainer"), "the App's own comments never count, even under a login configured as the maintainer's by mistake");
+    ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ author: BOT })]) }), { ...RULES, maintainerLogin: BOT }), "no feedback from the maintainer"), "the App's own comments never count, even under a login configured as the maintainer's by mistake");
     const handedOnly = reasons(ticket("SMD-1", { labelIds: ["L-handed"], history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-13T09:00:00Z", ["L-handed"])] }), facts({ runs: [run({ ciFailed: true })] }));
     ok(has(handedOnly, "not labelled agent-rework") && !has(handedOnly, "can't be read") && !has(handedOnly, "agent-handed-back"), "a ticket handed back for a CI failure, without agent-rework, is told only that it lacks agent-rework");
     const nextDoor = (holder: string, published: boolean): ReworkFacts => {
@@ -243,7 +244,10 @@ export async function selfCheck(): Promise<number> {
   await section("review pass 4", () => {
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item()], { headSha: "d".repeat(40) }) })), "not the commit the runner last pushed"), "a PR whose head someone else pushed is held, not built over");
     const pushedOver = facts({ feedback: pr([item()], { headSha: "d".repeat(40) }), more: { branches: [{ name: "agent/smd-1-x", sha: "d".repeat(40) }] } });
-    ok(has(reasons(ticket("SMD-1"), pushedOver), "not the commit the runner last pushed"), "even when the branch on GitHub is at that head");
+    ok(has(reasons(ticket("SMD-1"), pushedOver), "someone pushed to its branch since (its tip is not the commit the runner last pushed, aaaaaaaaa)"), "even when the branch on GitHub is at that head: the branch at another commit than the runner's push holds it before any read, said as a push (PR 2 review passes 7, 8)");
+    const alsoOther = facts({ more: { branches: [{ name: "agent/smd-1-x", sha: "d".repeat(40) }, { name: "michaelharris/smd-1-fix", sha: "e".repeat(40) }] } });
+    const otherReasons = reasons(ticket("SMD-1"), alsoOther);
+    ok(has(otherReasons, "someone pushed") && has(otherReasons, "branch michaelharris/smd-1-fix") && !has(otherReasons, "branch agent/smd-1-x"), "another branch naming the ticket still counts as work; only the run's own is said as a push (PR 2 review pass 8)");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ kind: "review", reviewState: "DISMISSED" })]) })), "no feedback from the maintainer"), "a review the maintainer dismissed is no feedback");
     const voided = selectRework([ticket("SMD-1")], facts({ feedback: pr([item(), item({ editedAt: "2026-12-14T12:30:00Z" })]) }), RULES)[0];
     ok(!voided.take && voided.feedback === null, "a held verdict shows no feedback counts: no round would be handed it");
@@ -257,10 +261,20 @@ export async function selfCheck(): Promise<number> {
     const dismissedLines = pr([item(), item({ kind: "review", reviewState: "DISMISSED", body: "rename X" }), item({ kind: "line", reviewState: "DISMISSED", body: "off by one here", path: "a.ts", line: 3 })]);
     const v = selectRework([ticket("SMD-1")], facts({ feedback: dismissedLines }), RULES)[0];
     ok(v.take && v.feedback?.comments === 1 && v.feedback.lines === 0 && v.feedback.reviews === 0, "a dismissed review's line comments are withdrawn with it");
-    const tree = (clean: boolean | null | undefined): ReworkFacts => facts({ more: { worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }], ...(clean === undefined ? {} : { worktreeClean: () => clean }) } });
-    ok(has(reasons(ticket("SMD-1"), tree(false)), "worktree /w/pr-100"), "a worktree at the PR's head with changes of its own (a person fixing by hand) holds it");
-    ok(has(reasons(ticket("SMD-1"), tree(null)), "worktree /w/pr-100") && has(reasons(ticket("SMD-1"), tree(undefined)), "worktree /w/pr-100"), "one whose state couldn't be read, or wasn't read, holds it");
-    ok(reasons(ticket("SMD-1"), tree(true)).length === 0, "a clean one at the PR's head is the run's own");
+    const hiddenAsk = pr([item(), item({ kind: "review", reviewState: "CHANGES_REQUESTED", body: "hidden ask", hidden: true, at: "2026-12-14T11:30:00Z" })]);
+    const held = feedbackFor(hiddenAsk, RULES, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"));
+    ok(held.reasons.some((r) => r.includes("requests changes")) && !held.items.some((i) => i.body === "hidden ask") && held.items.length === 1, "a hidden review requesting changes, the reviewer's latest, still holds it (step 0 hands over), and its body is no feedback (PR 2 review pass 4)");
+    const ghost = feedbackFor(pr([item(), item({ kind: "review", reviewState: "CHANGES_REQUESTED", author: "", body: "", at: "2026-12-14T11:30:00Z" })]), RULES, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"));
+    ok(ghost.reasons.length === 0 && ghost.items.length === 1, "a review requesting changes by a deleted account (no login) holds nothing, as step 0 skips one with no user (PR 2 review pass 6)");
+    // PR 2 review pass 7: what needs no read of GitHub holds a ticket before its feedback is read.
+    let feedbackReads = 0;
+    const counted = (more: Partial<ReworkFacts>, runs?: PublishedRun[]): ReworkFacts => facts({ runs, more: { feedback: () => (feedbackReads++, pr([item()])), ...more } });
+    const byTree = reasons(ticket("SMD-1"), counted({ worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }] }));
+    ok(has(byTree, "worktree /w/pr-100") && feedbackReads === 0, "a ticket a worktree on its branch holds makes no feedback read (PR 2 review pass 7)");
+    const noHead = reasons(ticket("SMD-1"), counted({}, [run({ pushedHead: "" })]));
+    ok(noHead.join() === "its published run's record (r1) names no pushed head, so whose push its PR's head is can't be told" && feedbackReads === 0, "a published record with no head is held for that, before any read (PR 2 review pass 7)");
+    const odd = reasons(ticket("SMD-1"), facts({ runs: [run({ tokenKept: false, tokenOdd: true })] }));
+    ok(odd.join() === "its published run's (r1) claim's token can't be read: its path is there but isn't a file" && has(reasons(ticket("SMD-1"), facts({ runs: [run({ tokenKept: false })] })), "no longer keeps its claim's token"), "a token path that is there but isn't a file is said as unreadable, a gone one as gone (PR 2 review pass 8)");
     const during = facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })], feedback: pr([item({ at: "2026-12-14T11:45:00Z" })]) });
     ok(reasons(ticket("SMD-1"), during).length === 0, "feedback written while a round worked (after it read, before its push) is the next round's");
     const cut = { labelIds: ["L-rework", "L-handed"], historyComplete: false, history: [add("2026-12-13T09:00:00Z", ["L-handed"]), add("2026-12-14T12:00:00Z", ["L-rework"])] };

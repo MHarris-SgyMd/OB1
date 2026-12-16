@@ -12,7 +12,7 @@ Plugs Hermes Agent into the brain's [agent-memory plugin](../../plugins/agent-me
 
 1. **Recall** — Before the LLM call, recent and relevant memories are pulled from OB1 (filtered by `use_policy` — `[instruction]` items are treated as binding rules, `[evidence]` as supporting context only).
 2. **Writeback** — After the turn, a structured summary lands in the plugin's memories, its text captured as a thought, tagged with `runtime=hermes`, the actual model + provider that ran the turn, and the `task_id` linkage.
-3. **Govern** — Memories default to review status `pending` with `requires_user_confirmation=true` so nothing is promoted to instruction-grade until a human (or the `ob1_review_memory` tool) confirms it.
+3. **Govern** — Memories default to review status `pending` with `requires_user_confirmation=true` so nothing is promoted to instruction-grade until a human confirms it. A confirm takes a person's key, one the brain classifies `operator`: under any other key, a runtime's (kind `agent`) or one no one classified, the `ob1_review_memory` tool's `confirm` is refused `REFUSED_NOT_OPERATOR` (SMD-3982).
 
 The same backend serves both runtimes — OpenClaw agents and Hermes agents share **one** governed memory.
 
@@ -46,7 +46,7 @@ HERMES
 
 ![Step 1](https://img.shields.io/badge/Step_1-Prepare_OB1_Agent_Memory-1E88E5?style=for-the-badge)
 
-Turn the brain's agent-memory plugin on and publish `/api`, as [its README](../../plugins/agent-memory/README.md) says ("Turn it on"), and make Hermes a key with write scope.
+Turn the brain's agent-memory plugin on and publish `/api`, as [its README](../../plugins/agent-memory/README.md) says ("Turn it on"), and make Hermes a key with write scope, classified `agent` as its Prerequisites say: never your reviewer's operator key, with which Hermes would confirm its own memories.
 
 > [!IMPORTANT]
 > The plugin's routes must be reachable on the URL you'll configure below: `https://<host>/api/v1/plugins/agent-memory` through your TLS proxy or tunnel, or `http://127.0.0.1:8000/api/v1/plugins/agent-memory` on the brain's own machine. The provider asks nothing when it starts; a recall or write-back that fails is logged as it fails.
@@ -142,7 +142,7 @@ Once installed and configured:
   - `ob1_search` — alias for recall
   - `ob1_report_usage` — close the loop on which recalled memories were useful
   - `ob1_list_review_queue` — what's pending review
-  - `ob1_review_memory` — confirm / reject / edit / evidence-only
+  - `ob1_review_memory` — confirm (a person's key alone) / reject / edit / evidence-only
   - `ob1_get_recall_trace` — debug what came back
 
 ## Troubleshooting

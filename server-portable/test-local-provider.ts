@@ -36,10 +36,6 @@ const DIM = 768;                        // nomic-embed-text
 const EMB_MODEL = "nomic-embed-text";
 const META_MODEL = "llama3.2";
 
-function subst(sql: string): string {
-  return sql.replace(/\{\{EMBEDDING_DIM\}\}/g, String(DIM)).replace(/\{\{EMBEDDING_MODEL\}\}/g, EMB_MODEL);
-}
-
 // ── A stand-in for Ollama's /v1 surface ─────────────────────────────────────
 type Seen = { path: string; auth: string | null; model: string; jsonMode: boolean };
 const seen: Seen[] = [];
