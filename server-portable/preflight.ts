@@ -345,6 +345,13 @@ const APPLY_014 = "Apply the migrations through db/migrations/014_filtered_match
  */
 type LeaseRow = { live: number; expired: number; live_until: string | null };
 type Leases = { live: number; expired: number; liveUntil: string | null };
+/** One overload of a core function as pg_proc gives it: its argument count, its signature and its body (SMD-5391). */
+type ProcRow = { nargs: number; sig: string; src: string };
+/**
+ * A grant group's row, as each group's grants query reads it: whether its table stands, the group's functions that
+ * are absent, and the table privileges the role lacks (null when the table is absent) (SMD-5391).
+ */
+type GrantsRow = { has_table: boolean; missing: string[]; ungranted: string[] | null };
 const NO_LEASES: Leases = { live: 0, expired: 0, liveUntil: null };
 function leasesByKey(rows: ({ work_type: string } & LeaseRow)[]): Map<string, Leases> {
   const out = new Map<string, Leases>();
@@ -3739,7 +3746,7 @@ if (configFailed) {
                                     -- later migration adds, absent, is no grant missing: 117's open_items on a brain at 116
                                     -- (SMD-3665 review pass 3); 116's own, absent, still are (pass 5).
                                     WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN g.since <= '116' ELSE NOT has_table_privilege('public.' || g.t, g.p) END) END AS ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const pr = Array.isArray(prRows) ? prRows[0] : null;
           if (!pr) {
             add("priority", "warn", `could not verify: ${(prRows as Error).message}`, "The check reads priority_assertions and 116's functions in public; the message says why it failed.");
@@ -3773,7 +3780,7 @@ if (configFailed) {
                         ELSE ARRAY(SELECT g.t || ' ' || g.p FROM (VALUES ${ITEM_GRANTS.map(([t, p]) => `('${t}', '${p}')`).join(", ")}) g(t, p)
                                     -- CASE, not OR, as the priority row's: the text form raises for a table not there.
                                     WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.t, g.p) END) END AS ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const it = Array.isArray(itRows) ? itRows[0] : null;
           if (!it) {
             add("open items", "warn", `could not verify: ${(itRows as Error).message}`, "The check reads open_items and 117's functions in public; the message says why it failed.");
@@ -3818,7 +3825,7 @@ if (configFailed) {
                                     WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true
                                                WHEN g.k = 's' THEN NOT has_sequence_privilege('public.' || g.o, g.p)
                                                ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const dl = Array.isArray(dRows) ? dRows[0] : null;
           if (!dl) {
             add("deliverables", "warn", `could not verify: ${(dRows as Error).message}`, "The check reads deliverable_events and 134's functions in public; the message says why it failed.");
@@ -4223,7 +4230,7 @@ if (configFailed) {
           : ledgerRead ? { state: "pending" }
           : !ledgerPresent ? { state: "none" }
           : { state: ledgerUnread?.reason === "timeout" ? "locked" : "unread", why: whyUnread };
-        let catalog: { mt: Overload[]; hy: { nargs: number; sig: string; src: string }[]; kwRows: number | null; kwSig: string | null; ledger: Set<string> } | Error;
+        let catalog: { mt: Overload[]; hy: ProcRow[]; kwRows: number | null; kwSig: string | null; ledger: Set<string> } | Error;
         try {
           const { parseSetConfig } = await import("../db/plan-config.mjs");
           const mtRows = await sql`
@@ -4242,7 +4249,7 @@ if (configFailed) {
                                                       to_regprocedure('public.search_thoughts_keyword(text, integer, integer, jsonb)'))`;
           catalog = {
             mt: mtRows.map((r: { cfg: string[] | null; src: string; rows: number; nargs: number; sig: string }) => ({ cfg: (r.cfg ?? []).join(","), settings: parseSetConfig(r.cfg) as Record<string, string>, src: String(r.src ?? ""), rows: Number(r.rows ?? 0), nargs: Number(r.nargs), sig: String(r.sig) })),
-            hy: hyRows.map((r: { nargs: number; sig: string; src: string }) => ({ nargs: Number(r.nargs), sig: String(r.sig), src: String(r.src ?? "") })),
+            hy: hyRows.map((r: ProcRow) => ({ nargs: Number(r.nargs), sig: String(r.sig), src: String(r.src ?? "") })),
             kwRows: kw.length ? Number(kw[0].rows) : null,
             kwSig: kw.length ? String(kw[0].sig) : null,
             ledger,
@@ -4363,7 +4370,7 @@ if (configFailed) {
             SELECT p.pronargs AS nargs, p.oid::regprocedure::text AS sig, p.prosrc AS src
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE p.proname = 'update_thought' AND n.nspname = 'public'
-            ORDER BY (p.pronargs = ${ARITY}) DESC, p.oid`) as { nargs: number; sig: string; src: string }[];
+            ORDER BY (p.pronargs = ${ARITY}) DESC, p.oid`) as ProcRow[];
           // 046 (SMD-1730) gave update_thought a tenth argument, the write
           // event, by dropping the 9-argument form — 032's mechanism, one form
           // later; what a 9-argument form alone means under THIS server is
@@ -4446,7 +4453,7 @@ if (configFailed) {
             SELECT p.pronargs AS nargs, p.oid::regprocedure::text AS sig, p.prosrc AS src
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE p.proname = 'delete_thought' AND n.nspname = 'public'
-            ORDER BY (p.pronargs = 3) DESC, p.oid`) as { nargs: number; sig: string; src: string }[];
+            ORDER BY (p.pronargs = 3) DESC, p.oid`) as ProcRow[];
           const current = dt.filter((r) => Number(r.nargs) === 3);
           const extra = dt.filter((r) => Number(r.nargs) !== 3).map((r) => r.sig);
           // 042's file alone puts 042's body back over 060's (SMD-2116): the
