@@ -15,6 +15,7 @@ import type { PartReviewResult } from "./part-review.ts";
 import type { PartsRead } from "./parts-on.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
 import type { EgressRecord } from "./egress.ts";
+import type { EmbeddedChunk } from "./embed.ts";
 import type { DatabaseFacts, ReadOptions, ReadProgress, readHeartbeats } from "./brain-info.ts";
 
 /** The parsed heartbeat rows (brain-info.ts's readHeartbeats). */
@@ -1438,6 +1439,18 @@ export type MutationResult =
   | { ok: true; id: string }
   | { ok: false; error: MutationError; currentUpdatedAt?: string };
 /**
+ * What deleteThought and forgetThought take: the thought, who removes it, and
+ * whether to go past the citations that lean on it. One shape because
+ * forget_thought (139) takes delete_thought's (042) three arguments; `detach`
+ * does not mean the same for each — see each method (SMD-5391).
+ */
+export type RemoveThoughtOptions = {
+  id: string;
+  actor?: Actor;
+  /** Go past active citations: delete keeps each citing row, detached from the source; forget deletes them with the rest. */
+  detach?: boolean;
+};
+/**
  * What delete_thought answers (migration 042). Success: `detached`, the active
  * citations the delete detached from the removed source — non-zero only when
  * `detach` was asked — and `inactive`, when present, the expired or superseded
@@ -1964,11 +1977,14 @@ export type PriorityWeights = {
 };
 /** One term of an effective priority, named, with what it read (`detail`: the window and due time, the count, the item inherited from, the open item a thought read its level or due time from: `item`, migration 125). */
 export type PriorityTerm = { term: "level" | "from_items" | "inherited" | "unknown" | "urgency" | "overdue" | "unblocks"; value: number; detail: Record<string, unknown> };
+/** The open item a level is read from: its key, the level counted on it, and its unreviewed mark (SMD-5391). */
+export type FromItem = { key: string; level: number; unreviewed: UnreviewedMark };
+
 /**
  * The open item a level is read from (125's `from_items` term): its id and the level counted on it, its unreviewed mark
  * not yet read (null); else null. A search result's priority and an agenda item read it alike (SMD-3671 PR 3).
  */
-export const fromItemTerm = (terms: readonly PriorityTerm[]): { key: string; level: number; unreviewed: UnreviewedMark } | null => {
+export const fromItemTerm = (terms: readonly PriorityTerm[]): FromItem | null => {
   const t = terms.find((x) => x.term === "from_items");
   return t && typeof t.detail.item === "string" ? { key: t.detail.item, level: t.value, unreviewed: null } : null;
 };
@@ -1998,6 +2014,15 @@ export type EffectivePriority = {
 };
 
 /**
+ * An operator-only write's refusal of a key the registry does not classify
+ * operator by its agent id: `kind` what the registry calls the key, `message`
+ * the database's words. The shape of the six results below, each of whose
+ * core readers passes its `kind` to core/caller.ts's notOperator;
+ * reset_capture_stamp and set_claim_waiting refuse in shapes of their own (SMD-5391).
+ */
+export type NotOperator = { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string };
+
+/**
  * set_priority_weights' answer (132). `changed` false: the weights given were those standing, and nothing was written.
  * `weights` is the setting now (null: none, the built-in weights stand), `previous` the one it replaced. Refused:
  * NOT_OPERATOR (not a key the registry classifies operator by its agent id; `kind` what it is), BAD_WEIGHTS (`message`
@@ -2005,7 +2030,7 @@ export type EffectivePriority = {
  */
 export type SetWeightsResult =
   | { ok: true; changed: boolean; weights: Partial<PriorityWeights> | null; previous: Partial<PriorityWeights> | null; setAt: string | null; setBy: string | null }
-  | { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string }
+  | NotOperator
   | { ok: false; error: "BAD_WEIGHTS"; message: string };
 
 const weightsOrNull = (v: unknown): Partial<PriorityWeights> | null =>
@@ -2030,7 +2055,7 @@ export function normaliseSetWeights(r: unknown): SetWeightsResult {
  */
 export type SetCapResult =
   | { ok: true; changed: boolean; cap: number | null; previous: number | null; setAt: string | null; setBy: string | null }
-  | { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string }
+  | NotOperator
   | { ok: false; error: "BAD_CAP"; message: string };
 
 /** set_work_claim_cap's jsonb (140) as the store's union. An error it does not name, or no envelope, throws: a refusal this server cannot word is a fault. */
@@ -2061,7 +2086,7 @@ export type SetSubjectRepoResult =
       ok: true; changed: boolean; repo: string | null; previous: string | null; setAt: string | null; setBy: string | null;
       mapped: number; closedAlone: number; unscopable: number; remapped: number; keys: number; thoughts: number;
     }
-  | { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string }
+  | NotOperator
   | { ok: false; error: "BAD_REPO" | "REMAP_NEEDS_REPO"; message: string }
   | { ok: false; error: "TOO_MANY_KEYS"; keys: number; targets: number | null; max: number; message: string };
 
@@ -2142,7 +2167,7 @@ export type ReleasedClaim = { id: string; issue: string; piece: string | null };
  */
 export type ReleaseHolderResult =
   | { ok: true; holder: string; released: number; claims: ReleasedClaim[] }
-  | { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string }
+  | NotOperator
   | { ok: false; error: "NO_HOLDER" | "NO_REASON"; message: string };
 
 /** release_holder_claims' jsonb (145) as the store's union. An error it does not name, or no envelope, throws: a refusal this server cannot word is a fault. */
@@ -2181,7 +2206,7 @@ export type LatestListenOrder = { name: string; id: string; orderedAt: string; a
  */
 export type OrderListenEndResult =
   | { ok: true; order: ListenOrder; leastSeconds: number; againAt: string }
-  | { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string }
+  | NotOperator
   | { ok: false; error: "TOO_SOON"; name: string; leastSeconds: number; last: { id: string; orderedBy: string; orderedAt: string }; againAt: string; message: string }
   | { ok: false; error: "NO_NAME" | "BAD_NAME" | "NO_REASON"; message: string };
 
@@ -2364,7 +2389,7 @@ export function normaliseStaleUnreviewed(r: Record<string, unknown>): { item: { 
  */
 export type ReviewFindingResult =
   | { ok: true; id: string; kind: FindingKind | (string & {}); kindUnread?: true; item: FindingItem | null; itemUnread?: true; status: "accepted" | "rejected"; answer: PriorityAnswer | null; answerUnread?: true; suppressedUntil: string | null }
-  | { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string }
+  | NotOperator
   | { ok: false; error: "NOT_PENDING"; status: FindingStatus | (string & {}); statusUnread?: true; message: string }
   | { ok: false; error: "NOTHING_TO_CLEAR" | "WRITER_REFUSED"; writerCode: string | null; message: string }
   | { ok: false; error: "NOT_WRITE_SCOPE" | "NOT_FOUND" | FindingInputError; message: string };
@@ -2574,7 +2599,7 @@ export type AgendaItem = {
   /** The item it inherits its level from, and (SMD-3671 PR 3 review pass 2) that source's unreviewed mark. */
   inheritedFrom: (PriorityItem & { level: number; hops: number; unreviewed: UnreviewedMark }) | null;
   /** The open item its level is read from (125's `from_items` term), and that source's unreviewed mark; else null. */
-  fromItem: { key: string; level: number; unreviewed: UnreviewedMark } | null;
+  fromItem: FromItem | null;
   dueAt: string | null;
   dueFrom: "stated" | "due_ref" | "item" | "from_items" | null;
   urgency: number;
@@ -3498,7 +3523,7 @@ export interface ThoughtStore {
      * Empty or absent for ordinary short thoughts, which stay exactly as they
      * were: one row, one vector, no chunk rows. See chunk.ts and migration 007.
      */
-    chunks?: { content: string; embedding: number[]; context?: string }[];
+    chunks?: EmbeddedChunk[];
     /**
      * The model that produced `embedding` (and the chunks'), as
      * OB1_EMBEDDING_MODEL names it — recorded on the row since migration 021 so
@@ -3551,7 +3576,7 @@ export interface ThoughtStore {
     content?: string;
     metadataPatch?: Record<string, unknown>;
     embedding?: number[];
-    chunks?: { content: string; embedding: number[]; context?: string }[];
+    chunks?: EmbeddedChunk[];
     ifUnchangedSince?: string;
     actor?: Actor;
     /** As on captureThought; read only when `content` is given, since the label follows the vector (021). */
@@ -3578,11 +3603,7 @@ export interface ThoughtStore {
    * loses its source and records the deleted id and time, and the result
    * says how many.
    */
-  deleteThought(opts: {
-    id: string;
-    actor?: Actor;
-    detach?: boolean;
-  }): Promise<DeleteResult>;
+  deleteThought(opts: RemoveThoughtOptions): Promise<DeleteResult>;
 
   /**
    * Forget a thought (migrations 139 and 144, SMD-1723): forget_thought, which
@@ -3593,11 +3614,7 @@ export interface ThoughtStore {
    * connecting role needs EXECUTE on it alone, and a role without it throws
    * (42501).
    */
-  forgetThought(opts: {
-    id: string;
-    actor?: Actor;
-    detach?: boolean;
-  }): Promise<ForgetResult>;
+  forgetThought(opts: RemoveThoughtOptions): Promise<ForgetResult>;
 
   /**
    * When the brain forgot this text, or null (migration 144's

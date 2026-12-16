@@ -21,7 +21,7 @@ const LIM: Limits = { ...DEFAULT_LIMITS };
 const GATES_TS = join(import.meta.dir, "gates.ts");
 
 /** The command line of a Bun child that runs `script`, reading no env file and no bunfig. */
-const bunEval = (script: string): string[] => [process.execPath, "--no-env-file", "--config=/dev/null", "-e", script];
+const bunEval = (script: string): string[] => [process.execPath, "--no-env-file", "--config=/dev/null", "--no-install", "-e", script];
 
 /** A run record in `state`, started at `startedAt`, at `step`, with `sessions`. */
 function addRun(state: string, run: string, startedAt: string, step: RunRecord["step"], sessions: SessionCost[]): void {

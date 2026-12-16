@@ -26,6 +26,7 @@ import { PLUGIN_NAME_RE, pluginIdents, pluginLoginUrl } from "../db/config.mjs";
 import { quoteIdent } from "../db/plan-config.mjs";
 import { HUNG_MARK, SUBJECT_POOL_PREFIX } from "../db/pass-keys.mjs";
 import type { Lineage } from "./lineage.ts";
+import type { EmbeddedChunk } from "./embed.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
 import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
 import { listParts, type PartPage, type PartsQuery, type PartStatus } from "./part-listing.ts";
@@ -54,6 +55,7 @@ import type {
   ThoughtListPage,
   DeleteResult,
   ForgetResult,
+  RemoveThoughtOptions,
   ResetStampResult,
   SetWeightsResult,
   SetCapResult,
@@ -1015,7 +1017,7 @@ export class SqlStore implements ThoughtStore {
     content: string;
     payload: { metadata: Record<string, unknown> };
     embedding: number[] | null;
-    chunks?: { content: string; embedding: number[]; context?: string }[];
+    chunks?: EmbeddedChunk[];
     actor?: Actor;
     embeddingModel?: string;
     derivedFrom?: string[];
@@ -1124,7 +1126,7 @@ export class SqlStore implements ThoughtStore {
     content?: string;
     metadataPatch?: Record<string, unknown>;
     embedding?: number[];
-    chunks?: { content: string; embedding: number[]; context?: string }[];
+    chunks?: EmbeddedChunk[];
     ifUnchangedSince?: string;
     actor?: Actor;
     embeddingModel?: string;
@@ -1158,11 +1160,7 @@ export class SqlStore implements ThoughtStore {
     return normaliseMutation(rows[0]?.r as Record<string, unknown>);
   }
 
-  async deleteThought(opts: {
-    id: string;
-    actor?: Actor;
-    detach?: boolean;
-  }): Promise<DeleteResult> {
+  async deleteThought(opts: RemoveThoughtOptions): Promise<DeleteResult> {
     // 042's third argument, always sent: the function's default is false, and
     // spelling it keeps the call to one signature.
     const rows = await this.sql`
@@ -1170,7 +1168,7 @@ export class SqlStore implements ThoughtStore {
     return normaliseMutation(rows[0]?.r as Record<string, unknown>);
   }
 
-  async forgetThought(opts: { id: string; actor?: Actor; detach?: boolean }): Promise<ForgetResult> {
+  async forgetThought(opts: RemoveThoughtOptions): Promise<ForgetResult> {
     // 139's three arguments, always sent, as delete_thought's are. One
     // statement: the function is one transaction, and READ COMMITTED alone
     // (ob1_priority_isolation refuses any other).
