@@ -3634,6 +3634,13 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   const approverEdit = (await am("review_memory", { memory_id: byApprover.memory_id, action: "edit", content: "am_reset by the approver, reworded." })).body.memory as Mem | undefined;
   const observed = mems(await am("writeback", { ...base, workspace_id: "ws-reset", provenance: { default_status: "observed" }, memory_payload: { decisions: ["am_reset observed."] } }, { as: KEYS.writer2 }))[0];
   const observedEdit = (await am("review_memory", { memory_id: observed?.memory_id ?? NO_ROW, action: "edit", content: "am_reset observed, reworded." }, { as: KEYS.writer2 })).body.memory as Mem | undefined;
+  // The edit's new thought is labelled with the provenance the edit leaves (SMD-5384 review pass 1): the runtime's
+  // generated, never the person's word a search reader would take it for; the approver's the person's still.
+  const thoughtProvenance = async (memory_id: string) => (await one<{ p: string | null } | undefined>(sql`
+    SELECT t.metadata->>'agent_memory_provenance' AS p FROM plugin_agent_memory.memories m JOIN thoughts t ON t.id = m.thought_id WHERE m.id = ${memory_id}::uuid`))?.p ?? null;
+  const labelled = { runtime: await thoughtProvenance(byContent.memory_id), approver: await thoughtProvenance(byApprover.memory_id), observed: await thoughtProvenance(observed?.memory_id ?? NO_ROW) };
+  assert(JSON.stringify(labelled) === JSON.stringify({ runtime: "generated", approver: "user_confirmed", observed: "observed" }),
+    `an edit's new thought says the provenance the edit leaves: generated for a runtime's edit of a person's word, the person's for the approver's, a provenance on no person's word as it was (${JSON.stringify(labelled)})`);
   assert(graded(sameEdit) && graded(approverEdit) && approverEdit?.content === "am_reset by the approver, reworded." && (await droppedAudit(byApprover.memory_id)) === null
     && observedEdit?.review_status === "pending" && observedEdit.provenance.status === "observed" && observedEdit.content === "am_reset observed, reworded." && (await droppedAudit(observed?.memory_id ?? NO_ROW)) === null,
     `an edit that changes nothing a reader is told, and the approver's edit, keep the person's word; a runtime's edit of a memory on none changes no grade (${JSON.stringify([sameEdit?.review_status, approverEdit?.review_status, observedEdit?.review_status, observedEdit?.provenance])})`);

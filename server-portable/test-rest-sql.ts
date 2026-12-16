@@ -2250,6 +2250,12 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
   const patchKey = await mcp("update_thought", { id: nearId, metadata_patch: { agent_memory_type: "decision" } });
   const patchClear = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { readwise_book_id: null } });
   const patchOdd = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { "agent_memory_Odd Key": 1 } });
+  // Review pass 1: a patch's keys and source are held to no shape, so a look-alike is folded before it is compared.
+  const zw = String.fromCharCode(0x200b);
+  const lookKeys = await Promise.all(["Agent-Memory-Provenance", ` agent_memory${zw}_provenance`, `agent${String.fromCharCode(0x2011)}memory_type`].map((k) =>
+    rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { [k]: "user_confirmed" } })));
+  const lookSource = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source: "agent_memory" } });
+  const lookSourceZw = await mcp("update_thought", { id: nearId, metadata_patch: { source: `agent${zw}-memory` } });
   const [nearRow] = await sql`SELECT metadata->>'source' AS source, metadata ? 'agent_memory_type' AS typed FROM thoughts WHERE id = ${nearId}::uuid`;
   assert(patchSrc.isError && patchSrc.sc.code === "REFUSED_SOURCE_RESERVED" && patchSrc.sc.plugin === "agent-memory"
       && patchSrc.text === "Refused: `metadata_patch.source: \"agent-memory\"` is the agent-memory plugin's own label, which only that plugin writes. Patch without it."
@@ -2258,8 +2264,11 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && patchKey.text === "Refused: `metadata_patch.agent_memory_type` is one of the keys the agent-memory plugin stamps on its own thoughts, which only that plugin writes — drop it."
       && patchClear.status === 400 && patchClear.body.problem === "plugin_key" && patchClear.body.plugin === "readwise"
       && patchOdd.status === 400 && patchOdd.body.problem === "plugin_key" && patchOdd.body.plugin === "agent-memory" && !("key" in patchOdd.body)
+      && lookKeys.every((l) => l.status === 400 && l.body.problem === "plugin_key" && l.body.plugin === "agent-memory")
+      && lookSource.status === 400 && lookSource.body.code === "REFUSED_SOURCE_RESERVED" && lookSource.body.plugin === "agent-memory"
+      && lookSourceZw.isError && lookSourceZw.sc.code === "REFUSED_SOURCE_RESERVED" && lookSourceZw.sc.plugin === "agent-memory"
       && nearRow?.source === "agent-memory-notes" && nearRow.typed === false,
-    `update_thought setting a plugin's source, or setting or clearing a key under its prefix, is refused through both doors, the row unmoved; a key with no key's shape is not named back (${JSON.stringify(patchSrc.sc)} | ${patchSrcRest.status} | ${JSON.stringify(patchKey.sc)} | ${JSON.stringify(patchClear.body)} | ${JSON.stringify(patchOdd.body)} | ${JSON.stringify(nearRow)})`);
+    `update_thought setting a plugin's source, or setting or clearing a key under its prefix, is refused through both doors, the row unmoved; a key with no key's shape is not named back; a look-alike (case, a hyphen for an underscore, a zero-width space, a non-breaking hyphen) is refused as the label it looks like (${JSON.stringify(patchSrc.sc)} | ${patchSrcRest.status} | ${JSON.stringify(patchKey.sc)} | ${JSON.stringify(patchClear.body)} | ${JSON.stringify(patchOdd.body)} | ${JSON.stringify(lookKeys.map((l) => [l.status, l.body.problem]))} | ${lookSource.status} | ${JSON.stringify(lookSourceZw.sc)} | ${JSON.stringify(nearRow)})`);
 
   // Through a plugin's own ctx.call its labels are its own, and only its own: another plugin's call is refused them.
   const { contextFor: ctxOf, hookPrincipal: hookOf } = await import("./core/plugins.ts");
@@ -2275,6 +2284,15 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && !crossKey.ok && crossKey.refusal?.code === "REFUSED_METADATA_SHAPE" && crossKey.refusal.problem === "plugin_key" && crossKey.refusal.key === "agent_memory_provenance"
       && (await plugCount()) === 0,
     `a plugin's own ctx.call captures under its name and its keys; another plugin's call is refused them, nothing written (${JSON.stringify(ownCapture)} | ${JSON.stringify(ownLabels)} | ${JSON.stringify(crossSource.refusal)} | ${JSON.stringify(crossKey.refusal)})`);
+  // …and patches them, under a write key (review pass 1: no row held the update's exemption).
+  const writePrincipal = { name: "writer", scope: "write", keyHash: "" } as unknown as Parameters<typeof direct.updateThought>[0];
+  const asPluginWriting = (name: string) => ctxOf(name, { core: direct, principal: writePrincipal });
+  const ownPatch = await asPluginWriting("agent-memory").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_type: "decision" } }) as PlugOut;
+  const crossPatch = await asPluginWriting("readwise").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_provenance: "user_confirmed" } }) as PlugOut;
+  const [patchedLabels] = await sql`SELECT metadata->>'agent_memory_type' AS type, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
+  assert(ownPatch.ok && !crossPatch.ok && crossPatch.refusal?.code === "REFUSED_METADATA_SHAPE" && crossPatch.refusal.problem === "plugin_key" && crossPatch.refusal.plugin === "agent-memory"
+      && patchedLabels?.type === "decision" && patchedLabels.provenance === "generated",
+    `a plugin's own ctx.call patches its keys on its thought; another plugin's patch of them is refused, the thought unmoved (${JSON.stringify(ownPatch)} | ${JSON.stringify(crossPatch.refusal)} | ${JSON.stringify(patchedLabels)})`);
 }
 
 console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2): an item opened over MCP from a thought is the one REST's history names, noted at the thought's capture time; a close another key proposes with the later thought as evidence is refused its proposer's accept and closes on the writer's; the same record through both doors; a read key may not open but lists, a capture-only key opens its own and is refused another's alike for one that is not there, never confirms its own proposed item and reads nothing; update, reopen and overdue; what 117 refuses answers by its rule and status; a plugin's hook through ctx.call keeps its row's item and states a priority on it, another plugin's refused; the registry's absence said after 117 answers, a plugin's call it grants going through");

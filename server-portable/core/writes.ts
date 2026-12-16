@@ -63,16 +63,28 @@ const IMPORTER_SOURCES: ReadonlySet<string> = new Set<string>(["linear"]);
  * registry's, whether or not this brain runs it) owns its name as a capture's `source`, and its name with hyphens made
  * underscores, then `_`, as a metadata key's prefix (`agent_memory_provenance`): a reader takes either as that
  * plugin's word, so no other caller writes one. The longest prefix wins, so one plugin's name starting another's
- * takes nothing of it.
+ * takes nothing of it. Each side is compared folded (`labelFold`): a patch's `source` and keys are held to no shape
+ * (review pass 1), and a reader takes `Agent-Memory-Provenance`, or one with a zero-width space in it, as the plugin's.
  */
 function sourceOwner(plugins: readonly string[], source: string, caller: string | undefined): string | undefined {
-  const owner = plugins.find((name) => name === source);
+  const folded = labelFold(source);
+  const owner = plugins.find((name) => labelFold(name) === folded);
   return owner === caller ? undefined : owner;
 }
 function keyOwner(plugins: readonly string[], key: string, caller: string | undefined): string | undefined {
+  const folded = labelFold(key);
   let owner: string | undefined;
-  for (const name of plugins) if (key.startsWith(`${name.replaceAll("-", "_")}_`) && name.length > (owner?.length ?? 0)) owner = name;
+  for (const name of plugins) if (folded.startsWith(`${labelFold(name)}_`) && name.length > (owner?.length ?? 0)) owner = name;
   return owner === caller ? undefined : owner;
+}
+/**
+ * A label as a reader takes it (SMD-5384 review pass 1): compatibility forms made one (NFKC), invisible format
+ * characters (a zero-width space, a soft hyphen) dropped, case and the white space around it ignored, and every run of
+ * dashes, white space and underscores one `_`. A capture's source and keys already have this shape; a patch's need not.
+ * A letter from another script that looks like a Latin one is not folded: no list of those is complete.
+ */
+function labelFold(label: string): string {
+  return label.normalize("NFKC").replace(/\p{Cf}/gu, "").trim().toLowerCase().replace(/[\p{Pd}\s_]+/gu, "_");
 }
 // `evidence` is append_thought_evidence's list (SMD-2690): with nested values a capture could otherwise plant entries
 // fetch shows as evidence, or fill the list so every append is refused (SMD-4769).
@@ -887,8 +899,9 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source.trim().toLowerCase() : undefined;
   if (patchSource !== undefined && IMPORTER_SOURCES.has(patchSource)) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource });
   // A plugin's labels are its own by a patch too (SMD-5384): its name as the source, and every key under its prefix,
-  // set or cleared, since clearing one strips the plugin's word from its own thought. A patch's keys are held to no
-  // shape, so one is named back only when it has a metadata key's (as patchTextProblem's are).
+  // whatever the value, null included, as a capture's keys are refused whatever theirs. A patch may still set another
+  // source on a plugin's thought, which makes it claim less, not more. A patch's keys are held to no shape, so one is
+  // named back only when it has a metadata key's (as patchTextProblem's are).
   const patchPlugin = patchSource !== undefined ? sourceOwner(ctx.pluginNames, patchSource, opts.plugin) : undefined;
   if (patchSource !== undefined && patchPlugin !== undefined) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource, plugin: patchPlugin });
   for (const key of metadata_patch !== undefined ? Object.keys(metadata_patch) : []) {
