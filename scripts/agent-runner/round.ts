@@ -10,6 +10,9 @@
  *     the tree, and `git commit-tree` makes the commit, the head its first parent and `main` its second, the bot its
  *     author and committer, its message fixed (`mergeMessage`). Nothing is checked out, no ref moves and no hook runs, so
  *     the bare repository is as it was but for the new objects. A merge that conflicts names its paths and makes nothing.
+ *     The merge commit is one of those objects, and no ref names it: the runner's sweep (live-run.ts sweepBareRepo,
+ *     through prune.ts pruneUnreached) removes the objects no kept ref reaches, so the round (SMD-5327 PR 2) must use
+ *     it, or hold it under a ref the sweep keeps (live-run.ts BARE_REFS_KEPT), before any sweep runs.
  *   - `checkRunnerMerge` holds a commit to that merge: two parents, the head then `main`; the tree `merge-tree` makes from
  *     them again; the message byte for byte; the bot as author and committer; and a header of nothing else (no
  *     signature, `mergetag` or `encoding`). A commit that passes brings in nothing but `main`, so the gate need not read
@@ -28,10 +31,13 @@ import { oneLine } from "./text.ts";
 /**
  * The flags every git call of a round's base starts with: live-run.ts LOCAL_GIT's (no credential helper, no auto gc or
  * maintenance, no hook, no fsmonitor), written here since live-run.ts imports dry-run.ts; round-check.ts holds the two
- * equal. Then UTF-8 as the commit encoding, so a repository's `i18n.commitEncoding` can't put an `encoding` header on the
- * merge.
+ * equal.
  */
 export const ROUND_GIT = ["-c", "credential.helper=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] as const;
+/**
+ * commit-tree's flags besides: UTF-8 as the commit encoding, so a repository's `i18n.commitEncoding` can't put an
+ * `encoding` header on the merge.
+ */
 const UTF8 = ["-c", "i18n.commitEncoding=UTF-8"] as const;
 
 /** The tickets a merge's message may name: commitlint's ticket-ref asks a `[core]` subject to end in `(SMD-<n>)`. */
@@ -77,7 +83,7 @@ async function mergedTree(g: (args: string[]) => Promise<GitOut>, head: string, 
   if ((r.code !== 0 && r.code !== 1) || !OBJECT_ID.test(tree)) return { error: `merging main ${main.slice(0, 12)} into ${head.slice(0, 12)} failed: ${oneLine(r.stderr, 160) || `exit ${r.code}`}` };
   if (r.code === 0) return { tree };
   const paths = [...new Set(rest.filter((p) => p !== ""))];
-  // Both are known commits (resolved first), so exit 1 is a conflict; one naming no path is git failing all the same.
+  // mergeMain resolves both as commits first, so exit 1 is a conflict; one naming no path is git failing all the same.
   return paths.length > 0 ? { conflict: paths } : { error: `merging main ${main.slice(0, 12)} into ${head.slice(0, 12)} conflicted, naming no path` };
 }
 
@@ -91,7 +97,9 @@ async function commitProblem(g: (args: string[]) => Promise<GitOut>, id: string,
 /**
  * The round's base: `head` when `main` is already in it (`merged: false`), else a merge of `main` into it made in `repo`
  * (`merged: true`), held to `checkRunnerMerge` before it is answered. A conflict names its paths, and nothing is made.
- * `home` is git's HOME, an empty directory.
+ * The paths are read from git's output decoded as UTF-8 (github.ts realGitSpawn), so a path whose bytes aren't valid
+ * UTF-8 is named with U+FFFD in their place, and two such names can collapse into one (`mergedTree` names each path
+ * once). `home` is git's HOME, an empty directory.
  */
 export async function mergeMain(git: GitSpawn, repo: string, home: string, o: { head: string; main: string; bot: Bot; ticket: string; round: number }): Promise<MergeResult> {
   const bad = inputProblem(o);

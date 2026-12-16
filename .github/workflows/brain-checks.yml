@@ -446,13 +446,15 @@ jobs:
         run: bun scripts/agent-runner/rework-check.ts --self-check
       # SMD-5327 PR 1: a rework round's base (round.ts) on temporary bare
       # repositories, commits made by plumbing — main merged into the PR's
-      # head by merge-tree and commit-tree (head then main, the bot, a fixed
-      # message), no merge when main is in the head, a conflict's paths with
-      # nothing committed, no hook run; the check that a merge is the
+      # head by merge-tree and commit-tree (head then main, the bot whatever
+      # the repository's author or committer config, a fixed message), no
+      # merge when main is in the head, a conflict's paths with nothing
+      # committed, every git call with live-run.ts LOCAL_GIT's flags (hooks
+      # off) and the runner's environment; the check that a merge is the
       # runner's, refusing swapped or extra parents, another tree, author or
-      # committer, a signature and another message; and the rounds a
-      # published run's record keeps, as the rework rule reads them. No key,
-      # no network.
+      # committer, a signature or other extra header, and another message;
+      # and the rounds a published run's record keeps, as the rework rule
+      # reads them. No key, no network.
       - name: The agent runner's rework round base
         run: bun scripts/agent-runner/round-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on

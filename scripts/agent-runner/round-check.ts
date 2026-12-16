@@ -176,10 +176,9 @@ export async function selfCheck(): Promise<number> {
       // the bot's identity variables too, and no other call any (review pass 3).
       const want = gitEnv(home);
       const hasEnv = (e: Record<string, string>) => Object.entries(want).every(([k, v]) => e[k] === v);
-      const ident = { GIT_AUTHOR_NAME: BOT.name, GIT_AUTHOR_EMAIL: BOT.email, GIT_COMMITTER_NAME: BOT.name, GIT_COMMITTER_EMAIL: BOT.email };
       const at = seen.findIndex((a) => a.includes("commit-tree"));
       ok(at !== -1 && envs.length === seen.length && envs.every(hasEnv), `git runs with the runner's environment on every call (${envs.length}), commit-tree's included: no global or system config, git's own HOME`);
-      ok(Object.entries(ident).every(([k, v]) => envs[at]?.[k] === v) && envs.every((e, i) => i === at || !("GIT_AUTHOR_NAME" in e)), "commit-tree's carries the bot as author and committer, and no other call does");
+      ok(Object.entries(asBot).every(([k, v]) => envs[at]?.[k] === v) && envs.every((e, i) => i === at || !("GIT_AUTHOR_NAME" in e)), "commit-tree's carries the bot as author and committer, and no other call does");
       fx(flagged.bare, ["config", "i18n.commitEncoding", "ISO-8859-1"]);
       const enc = await mergeMain(git, flagged.bare, home, { head: fHead, main: fMain, bot: BOT, ticket: TICKET, round: 2 });
       ok("base" in enc && enc.merged && !/^encoding /m.test(objectOf(flagged.bare, enc.base).split("\n\n")[0]!), "a repository's commit encoding puts no encoding header on the merge");
@@ -206,7 +205,7 @@ export async function selfCheck(): Promise<number> {
       const check = (c: string, more: Partial<{ head: string; main: string; bot: Bot; message: string }> = {}) => checkRunnerMerge(git, repo.bare, home, c, { head, main, bot: BOT, message, ...more });
       ok(made !== "" && (await check(made)).length === 0, "the merge mergeMain made passes");
       const tree = objectOf(repo.bare, made).split("\n")[0]!.slice(5);
-      /** The problems of a commit made by `commit-tree`, as the bot unless `env` says otherwise. */
+      /** That `c` is refused, with a problem naming `words`; `more` changes what it is held to. */
       const refused = async (what: string, c: string, words: string, more?: Parameters<typeof check>[1]) => {
         const p = await check(c, more);
         ok(p.length > 0 && p.some((x) => x.includes(words)), `${what} is refused (${JSON.stringify(p)})`);
@@ -270,8 +269,7 @@ export async function selfCheck(): Promise<number> {
       ok(held.length === 1 && held[0]!.includes("round 1 may or may not have pushed"), `and the rework rule holds the ticket for that alone (${JSON.stringify(held)})`);
       const settledAfter = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1, "maybe"), round(2, "2026-12-16T10:00:00Z", true, P2, "yes")] }), "file", true);
       ok(settledAfter.pushUnsettled === undefined && settledAfter.pushedHead === P2, "a later round that pushed decides over an earlier maybe");
-      const noAfterYes = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1, "yes"), round(2, "2026-12-16T10:00:00Z", true, P2, "no")] }), "file", true);
-      ok(noAfterYes.pushedHead === P1, "a later refused push leaves the earlier taken push's head");
+      ok(refusedAfter.pushedHead === P1, "a later refused push leaves the earlier taken push's head");
       const unordered = publishedRun(rec({ rounds: [round(2, "2026-12-16T10:00:00Z", true, P2), round(1, "2026-12-15T10:00:00Z", true, P1)] }), "file", true);
       ok(unordered.lastReadAt === "2026-12-16T10:00:00Z" && unordered.pushedHead === P2 && unordered.rounds === 2, "rounds out of order in the list are read by their number");
       // Review pass 3: the latest landed round's read time decides; one that doesn't parse holds the ticket, never an

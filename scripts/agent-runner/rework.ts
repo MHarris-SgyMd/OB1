@@ -59,13 +59,13 @@ function lastAddOf(t: Ticket, labelId: string): number | null {
  * started; SMD-5327), when the last round whose push landed read its feedback (null when none has: the PR's opening
  * stands in; review pass 5, so feedback written while a round works is the next round's; SMD-5327 PR 1 review pass 2,
  * so feedback a round that pushed nothing read is the next round's too), whether step 0 found CI failing on the head
- * the runner pushed (`ci.failed`), which relabels the ticket for a person, whether a relabel for a person is still
- * owed in the record (an owed `label` step, step 0 retrying it), and whether its PR is open as GitHub last answered
- * (null when not read). `tokenOdd` when the token's path is there but isn't a file, or can't be looked at (claims.ts
- * `tokenState` `odd`; PR 2 review pass 8).
- * `pushUnsettled`, the round whose push may have landed or not (record.ts `ReworkRound.pushed` `maybe`), when it is
- * the latest round's push: its `pushedHead` is then empty, and the ticket held (SMD-5327 PR 1 review pass 1); a round
- * whose head was written with no outcome and no end (killed mid-push) is read so too (review pass 3).
+ * the runner last pushed (`ci.failed`), which relabels the ticket for a person, whether a relabel for a person is
+ * still owed in the record (an owed `label` step, step 0 retrying it), and whether its PR is open as GitHub last
+ * answered (null when not read). `tokenOdd` when the token's path is there but isn't a file, or can't be looked at
+ * (claims.ts `tokenState` `odd`; PR 2 review pass 8).
+ * `pushUnsettled`, the round whose push may have landed or not (record.ts `ReworkRound.pushed` `maybe`), when no
+ * later round's push landed or may have: its `pushedHead` is then empty, and the ticket held (SMD-5327 PR 1 review
+ * pass 1); a round whose head was written with no outcome and no end (killed mid-push) is read so too (review pass 3).
  * `readUnreadable`, the latest round whose push landed, when its read time doesn't parse: which feedback that push
  * answered can't be told, so the ticket is held (review pass 3).
  */
@@ -250,9 +250,9 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
 /**
  * The reasons a rework ticket gives before any read of its work (SMD-5325 review pass 2: the dry run reads claims and
  * branches' PRs only for a ticket that passes them): the labels and the board, the published runs (exactly one, its
- * claim's token kept, its pushed head recorded, no relabel owed, under the round cap) and the maintainer's login. `run`
- * is that one published run and `lastAdd` the label's last add; both null when a check before the run's own held the
- * ticket.
+ * claim's token kept, its pushed head recorded and settled, its last landed round's read time readable, no relabel
+ * owed, under the round cap) and the maintainer's login. `run` is that one published run and `lastAdd` the label's last
+ * add; both null when a check before the run's own held the ticket.
  */
 export function reworkFirstReasons(t: Ticket, runs: PublishedRun[] | { unreadable: string }, rules: ReworkRules): { reasons: string[]; run: PublishedRun | null; lastAdd: number | null } {
   if ("unreadable" in runs) return { reasons: [`the runner's records can't be read: ${runs.unreadable}`], run: null, lastAdd: null };
@@ -263,9 +263,10 @@ export function reworkFirstReasons(t: Ticket, runs: PublishedRun[] | { unreadabl
   if (first.length || run === null || labels.lastAdd === null) return { reasons: first, run: null, lastAdd: null };
   const reasons: string[] = [];
   if (!run.tokenKept) reasons.push(run.tokenOdd ? `its published run's (${run.run}) claim's token can't be read: its path is there but isn't a file` : `its published run (${run.run}) no longer keeps its claim's token`);
-  // A record with no head can't tell the runner's push from anyone's (PR 2 review pass 7).
   if (run.pushUnsettled !== undefined) reasons.push(`its published run's round ${run.pushUnsettled} may or may not have pushed, so whose push its PR's head is can't be told until a read of GitHub settles it`);
   if (run.readUnreadable !== undefined) reasons.push(`its published run's round ${run.readUnreadable} pushed, but when it read its feedback can't be read, so which feedback its push answered can't be told`);
+  // A record with no head can't tell the runner's push from anyone's (PR 2 review pass 7); an unsettled push's empty
+  // head is said above.
   if (run.pushUnsettled === undefined && run.pushedHead === "") reasons.push(`its published run's record (${run.run}) names no pushed head, so whose push its PR's head is can't be told`);
   // Step 0 relabels for a person on a CI failure; while that write is owed the ticket still reads agent-ready, and the
   // relabel could land under a round (review pass 2).
