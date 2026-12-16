@@ -83,6 +83,7 @@ import { refsOf, transitiveDemotion } from "../evals/transitive-freshness.ts";
 import { evidenceIn, ownWords, PASS_SETTLED_PREFIX } from "../server-portable/consolidate.ts";
 import { subjectKeyValid, unscopedKey } from "../server-portable/subject.ts";
 import { subjectRepoValid } from "../server-portable/subject-repo.ts";
+import { visibleIn } from "../server-portable/one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "../server-portable/mentions.ts";
 import { ENTITY_TYPES, NUMERIC_NAME_RE } from "../server-portable/entities.ts";
 import {
@@ -17103,7 +17104,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
   try {
     // The shape: the table with its comment, two indexes beside the key's, three triggers (the reviewer's is 114's function),
     // the four functions and the three carried bodies, the sentinels, the kind in a validated CHECK.
-    const REC = "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)", REV = "review_settled_part(uuid, text, text, jsonb, boolean, text)";
+    const REC = "record_settled_part(uuid, uuid, text, text, text, text, text, text, text, text, jsonb, uuid)", REV = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";  // the form the decision's later file leaves ([155])
     const WALK = "derivation_descendants(uuid, int, int)";
     const named = new RegExp(`Migration ${NUM} / SMD-4446`);
     const tableComment = (await one<{ c: string | null }>(TABLE_COMMENT_SQL, ["settled_parts"])).c ?? "";
@@ -17115,9 +17116,9 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     // The listing's index is the parts' listing file's, a later one ([148]), and the accepted parts' by holder the
     // read's ([149]); this file's two stand beside the key's.
     assert(named.test(tableComment) && idx.map((i) => i.n).join() === "settled_parts_accepted_holder_idx,settled_parts_listing_idx,settled_parts_newer_idx,settled_parts_one_statement,settled_parts_pkey"
-        && cols === "id,older_id,newer_id,holder,holder_id,statement,shown_by,word,word_group,reason,older_fingerprint,newer_fingerprint,judge_key,judged_at,canonical_agent_id,status,reviewed_at,review_note,reviewed_by,reviewed_by_agent_id,reviewed_by_kind"
-        && trg === "settled_parts_drop_derivation=ob1_drop_part_derivation,settled_parts_keep_judgement=ob1_keep_part_judgement,settled_parts_stamp_reviewer=ob1_stamp_proposal_reviewer",
-      `the table, commented, its twenty-one columns and no other; its two indexes beside the key's, and the listing's and the read's, which later files add; three triggers, the reviewer's running 114's function (${idx.map((i) => i.n).join()}; ${trg}; ${cols.split(",").length} columns)`);
+        && cols === "id,older_id,newer_id,holder,holder_id,statement,shown_by,word,word_group,reason,older_fingerprint,newer_fingerprint,judge_key,judged_at,canonical_agent_id,status,reviewed_at,review_note,reviewed_by,reviewed_by_agent_id,reviewed_by_kind,accepted_forced,accepted_older_fingerprint,accepted_newer_fingerprint"
+        && trg === "settled_parts_clear_accept_record=ob1_clear_part_accept_record,settled_parts_drop_derivation=ob1_drop_part_derivation,settled_parts_keep_judgement=ob1_keep_part_judgement,settled_parts_stamp_reviewer=ob1_stamp_proposal_reviewer",
+      `the table, commented, its twenty-one columns, then the three an accept records, which the decision's later file adds ([155]), and no other; its two indexes beside the key's, and the listing's and the read's, which later files add; three triggers, the reviewer's running 114's function, and the one that later file adds to clear an accept's record (${idx.map((i) => i.n).join()}; ${trg}; ${cols.split(",").length} columns)`);
     // Each index by what it is, not by its name: the identity unique over the statement's fingerprint, and the newer side.
     assert(/^CREATE UNIQUE INDEX settled_parts_one_statement ON public\.settled_parts USING btree \(older_id, newer_id, holder, content_fingerprint_of\(statement\)\)$/.test(idxOf("settled_parts_one_statement"))
         && /USING btree \(newer_id\)$/.test(idxOf("settled_parts_newer_idx")),
@@ -17409,13 +17410,17 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
 
     // Accepted: the reviewer stamped from the envelope, and no thought written — no pointer, no edit, no audit row, nothing superseded.
     type Rev = { ok: boolean; error?: string; id?: string; status?: string; was?: string; older_edited?: boolean; newer_edited?: boolean };
-    // The sixth argument is the status the caller read (p_was), or none.
-    const review = async (id: string, decision: string, actor: unknown, force: boolean | null = false, note: string | null = "note", was: string | null = null) =>
-      (await one<{ r: Rev }>(`SELECT review_settled_part($1::uuid, $2, $3, $4::jsonb, $5, $6) AS r`, [id, decision, note, actor === null ? null : JSON.stringify(actor), force, was])).r;
+    // The sixth argument is the status the caller read (p_was), or none. Since the decision's later file ([155]) a
+    // decided status comes with the time of the decision read (p_was_at): the row's own as it stands when the case
+    // is made, which is a caller that has just read it, or a time long past where the row has no decision.
+    const review = async (id: string, decision: string, actor: unknown, force: boolean | null = false, note: string | null = "note", was: string | null = null) => {
+      const wasAt = was === "accepted" || was === "rejected" ? ((await part(id)).reviewed_at ?? "2000-01-01 00:00:00+00") : null;
+      return (await one<{ r: Rev }>(`SELECT review_settled_part($1::uuid, $2, $3, $4::jsonb, $5, $6, $7::timestamptz) AS r`, [id, decision, note, actor === null ? null : JSON.stringify(actor), force, was, wasAt])).r;
+    };
     const before = await untouched();
     const a1 = await review(p1, "accept", OP);
     const ra = await part(p1);
-    assert(a1.ok === true && a1.status === "accepted" && a1.was === "pending" && Object.keys(a1).sort().join() === "id,ok,status,was"
+    assert(a1.ok === true && a1.status === "accepted" && a1.was === "pending" && Object.keys(a1).sort().join() === "forced,id,ok,reviewed_at,status,was,was_at"
         && ra.status === "accepted" && ra.reviewed_at !== null && ra.note === "note" && ra.by === OP.name && ra.agent === opId && ra.kind === "operator",
       `an accept decides the part and records who decided: the key's name, agent and the registry's kind (${JSON.stringify({ status: ra.status, by: ra.by, kind: ra.kind })}; ${Object.keys(a1).sort().join()})`);
     assert((await untouched()) === before, `…and writes no thought: neither thought's supersedes, updated_at nor audit rows moved, and nothing is superseded (${(await untouched()) === before})`);
@@ -17495,7 +17500,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     const badWas = await refused(`SELECT review_settled_part($1::uuid, 'accept', NULL, NULL, false, $2)`, [px, `${MARK} decided`]);
     const afterBadWas = (await part(px)).status;
     await db.query(`DELETE FROM settled_parts WHERE id = $1::uuid`, [px]);
-    assert(misread.ok === false && misread.error === "STALE_READ" && misread.status === "pending" && Object.keys(misread).sort().join() === "error,id,ok,status" && pendingStill === "pending"
+    assert(misread.ok === false && misread.error === "STALE_READ" && misread.status === "pending" && Object.keys(misread).sort().join() === "error,id,ok,reviewed_at,status" && pendingStill === "pending"
         && misreadReject.ok === false && misreadReject.error === "STALE_READ" && misreadReject.status === "pending"
         && first.ok === true && first.was === "pending" && second.ok === false && second.error === "STALE_READ" && second.status === "rejected"
         && secondSame.ok === false && secondSame.error === "STALE_READ" && secondSame.status === "rejected"
@@ -17803,8 +17808,13 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
     assert(grants === "SELECT,UPDATE | SELECT,INSERT,UPDATE,DELETE |  |  | ", `the proposals' grants are carried to the roles that can decide or record one: a deciding role reads and updates parts, the pass's also inserts and deletes, which is how an undecided part is judged again; a reader of the queue gains nothing, and nor does a role holding UPDATE or INSERT there alone (${grants})`);
     const trgAfter = await count(`SELECT count(*)::int AS c FROM pg_trigger WHERE tgrelid = 'settled_parts'::regclass AND NOT tgisinternal`);
     const checkAfter = await count(`SELECT count(*)::int AS c FROM pg_constraint WHERE conrelid = 'derivations'::regclass AND contype = 'c' AND convalidated AND pg_get_constraintdef(oid) LIKE '%''part''%'`);
-    assert(reapplied === file && (await snap()) === beforeReapply && trgAfter === 3 && checkAfter === 1 && (await functionsNamed("record_settled_part")) === 1 && (await functionsNamed("review_settled_part")) === 1,
-      `a re-apply with parts standing is a no-op: every row as it was, three triggers, the kind's CHECK validated over the parts' lineage rows, one of each function (${reapplied.slice(0, 60)}, ${trgAfter}, ${checkAfter})`);
+    // The decision's later file changed review_settled_part's arguments ([155]), so this file applied again alone
+    // puts its six-argument form back beside that one, and a call that gives six arguments or fewer is then
+    // ambiguous: the later file is applied over it before the rows below decide a part.
+    const formsAtReapply = await functionsNamed("review_settled_part");
+    await restoreShipped("review_settled_part");
+    assert(reapplied === file && (await snap()) === beforeReapply && trgAfter === 4 && checkAfter === 1 && (await functionsNamed("record_settled_part")) === 1 && formsAtReapply === 2 && (await functionsNamed("review_settled_part")) === 1,
+      `a re-apply with parts standing is a no-op: every row as it was, its three triggers and the later file's one, the kind's CHECK validated over the parts' lineage rows, one record_settled_part; its six-argument review_settled_part stands beside the later file's until that file is applied over it (${reapplied.slice(0, 60)}, ${trgAfter}, ${checkAfter}; ${formsAtReapply} forms, then ${await functionsNamed("review_settled_part")})`);
     await db.exec(`DO $$ DECLARE r text; BEGIN FOR r IN SELECT unnest(ARRAY['ob1_t136_reviewer', 'ob1_t136_pass', 'ob1_t136_reader', 'ob1_t136_updonly', 'ob1_t136_insonly']) LOOP EXECUTE format('DROP OWNED BY %I', r); EXECUTE format('DROP ROLE %I', r); END LOOP; END $$`);
 
     // The grant groups as `migrate.ts --grant` gives them (db/config.mjs's rows): a role holding capture and worker
@@ -18434,7 +18444,7 @@ console.log("\n[139] Migration 154: a settled part that is no longer a judgement
     const settle = async (id: string, ofp: string, nfp: string) => (await one<{ r: Settle }>(SETTLE_SQL, [id, ofp, nfp])).r;
     const statusOf = async (id: string) => (await one<{ s: string }>(`SELECT status AS s FROM settled_parts WHERE id = $1::uuid`, [id]))?.s ?? "gone";
     const lineageOf = async (id: string) => count(`SELECT count(*)::int AS c FROM derivations WHERE artifact_kind = 'part' AND artifact_id = $1::uuid`, [id]);
-    const review = async (id: string, decision: string) => (await one<{ r: { ok: boolean; status?: string } }>(`SELECT review_settled_part($1::uuid, $2, 'decided in [139]') AS r`, [id, decision])).r;
+    const review = async (id: string, decision: string) => (await one<{ r: { ok: boolean; status?: string } }>(`SELECT review_settled_part($1::uuid, $2, 'decided in [139]', '{"name": "[139] a reviewer"}'::jsonb) AS r`, [id, decision])).r;
     const rebuild = async (id: string) => (await one<{ r: { ok: boolean; stale_parts?: number } }>(`SELECT rebuild_derived($1::uuid, 'test: moved', false, NULL::text[], $2::boolean, false) AS r`, [id, false])).r;
     // What a settle must not move: each thought's pointer, its updated_at and its audit rows.
     const untouched = async (ids: string[]) => JSON.stringify(await q(`SELECT t.id::text AS id, t.supersedes::text AS s, t.updated_at::text AS u,
@@ -22779,6 +22789,352 @@ console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_ent
       `an INVALID index in the shape: refused, naming it (${invalid.slice(0, 120)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  }
+}
+
+console.log("\n[155] Migration 171: what a settled part's decision proves and records — review_settled_part under one more argument, the six-argument form gone and its grants carried; a decision with no actor that names a reviewer refused before anything is read, whatever the session holds; p_was the decision read, a decided status with its reviewed_at and an undecided one with none, compared to the millisecond, so a decision made in between is a stale read whatever status it left; two decisions on one row never at one time; an accept recording whether it was forced and each text's fingerprint, a reject clearing them, and the three columns held together and to an accepted row (SMD-4446 PR 3b-1)");
+{
+  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return `${String((e as { code?: string }).code ?? "?")}: ${(e as Error).message}`; } };
+  const file = files.find((f) => f.endsWith("_part_decisions.sql")) ?? "no _part_decisions.sql";  // by name: renumbered when main takes its number
+  const NUM = file.slice(0, 3);
+  const partsFile = files.find((f) => f.endsWith("_settled_parts.sql")) ?? "no _settled_parts.sql";
+  const OLD = "review_settled_part(uuid, text, text, jsonb, boolean, text)", SIG = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";
+  await db.exec(`SELECT set_config('ob1.actor', '', false)`);
+  await restoreShipped("record_settled_part", "review_settled_part", "update_thought");
+  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[155]%'`);
+
+  try {
+    // The shape: one form, the later one, not SECURITY DEFINER; its comment names this file; the three sentinels in
+    // the body that stands; the three columns, each commented, after the reviewer's; the CHECK, once and validated.
+    const forms = (await q<{ a: string; d: boolean }>(`SELECT pg_get_function_identity_arguments(oid) AS a, prosecdef AS d FROM pg_proc WHERE proname = 'review_settled_part'`));
+    const body = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).s);
+    const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
+    const cols = (await q<{ a: string }>(`SELECT attname AS a FROM pg_attribute WHERE attrelid = 'settled_parts'::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum`)).map((r) => r.a);
+    const colComments = await Promise.all(["accepted_forced", "accepted_older_fingerprint", "accepted_newer_fingerprint"].map(async (c) => (await one<{ c: string | null }>(COLUMN_COMMENT_SQL, ["settled_parts", c])).c ?? ""));
+    const check = await q<{ d: string; v: boolean }>(`SELECT pg_get_constraintdef(oid) AS d, convalidated AS v FROM pg_constraint WHERE conrelid = 'settled_parts'::regclass AND conname = 'settled_parts_accept_record'`);
+    assert(forms.length === 1 && /p_was text, p_was_at timestamp with time zone$/.test(forms[0].a) && forms[0].d === false && new RegExp(`Migration ${NUM} / SMD-4446`).test(comment)
+        && /ob1:a-decision-names-its-reviewer/.test(body) && /ob1:a-decision-is-on-the-row-as-read/.test(body) && /ob1:a-part-never-writes-supersedes/.test(body)
+        && cols.slice(-3).join() === "accepted_forced,accepted_older_fingerprint,accepted_newer_fingerprint" && colComments.every((c) => new RegExp(`Migration ${NUM} / SMD-4446`).test(c))
+        && check.length === 1 && check[0].v === true,
+      `one review_settled_part, under the seventh argument, not SECURITY DEFINER, its comment naming ${NUM}; the body keeps the parts' file's two sentinels and holds its own; the three columns an accept records, commented, after the reviewer's; one CHECK on them, validated (${forms.map((f) => f.a.split(", ").length).join()} argument(s); ${cols.slice(-3).join()}; ${check.length} check)`);
+    // The body is the parts' file's but for what this file says it changes: every line of that file's function that
+    // this one drops is one of the seven it rewrites, so nothing else of the decision moved unsaid.
+    const fnIn = (f: string) => { const x = readFileSync(join(MIGRATIONS, f), "utf8"); const i = x.indexOf("CREATE OR REPLACE FUNCTION review_settled_part("); return i < 0 ? [] : x.slice(i, x.indexOf("\n$$;\n", i)).split("\n"); };
+    const mine = new Set(fnIn(file));
+    const dropped = fnIn(partsFile).filter((l) => !mine.has(l));
+    const REWRITTEN = [/^  -- The row's status as the caller read it\./, /^  -- another status is refused\.$/, /^  p_was {16}text {8}DEFAULT NULL$/, /^  IF p_actor IS NOT NULL THEN$/, /^    PERFORM set_config\('ob1\.actor', p_actor::text, true\);$/, /^  END IF;$/,
+      /^  -- can have changed under a reader is the status:/, /^  -- have decided, a rebuild may have set the row stale\. A caller that gives$/, /^  -- the status it read is refused when the row's is another, and told the$/, /^  -- row's\. The status is all it compares:/, /^  -- leave the row in the status the caller read are not seen/,
+      /^  -- read, then an accept and a second rejection by others, and the first$/, /^  -- caller's accept landed on the second, 10 of 10: review pass 4\)\.$/, /^  IF p_was IS NOT NULL AND r\.status <> p_was THEN$/, /^    RETURN jsonb_build_object\('ok', false, 'error', 'STALE_READ', 'id', p_id, 'status', r\.status\);$/,
+      /^    UPDATE settled_parts SET status = 'rejected', reviewed_at = now\(\), review_note = p_note WHERE id = p_id;$/, /^    RETURN jsonb_build_object\('ok', true, 'id', p_id, 'status', 'rejected', 'was', r\.status\);$/,
+      /^  SELECT r\.(older|newer)_fingerprint IS DISTINCT FROM content_fingerprint_of\(content\)$/, /^    INTO v_(old|new)_edited FROM thoughts WHERE id = r\.(older|newer)_id;$/,
+      /^  UPDATE settled_parts SET status = 'accepted', reviewed_at = now\(\), review_note = p_note WHERE id = p_id;$/, /^  RETURN jsonb_build_object\('ok', true, 'id', p_id, 'status', 'accepted', 'was', r\.status\);$/];
+    const unsaid = dropped.filter((l) => !REWRITTEN.some((re) => re.test(l)));
+    assert(fnIn(partsFile).length > 100 && dropped.length > 0 && unsaid.length === 0,
+      `the body is the parts' file's but for the lines this file rewrites: of that function's ${fnIn(partsFile).length} lines ${dropped.length} are not here, each one of those (${unsaid.map((l) => l.trim().slice(0, 50)).join(" | ") || "none unsaid"})`);
+
+    // A pair, and the parts the rows below decide.
+    type T = { id: string; fingerprint: string };
+    const cap = async (content: string, at: number) =>
+      (await one<{ r: T }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`, [content, JSON.stringify({ metadata: { source: "mcp" }, embedding_model: EMBEDDING_MODEL }), unit(at)])).r;
+    const O = await cap("[155] the plan: ship the importer by Friday; the count stands at 40; the review is open; the door is red", 60);
+    const N = await cap("[155] the importer shipped on Thursday; the count is 52 now; the review closed; the door is blue now", 61);
+    await db.query(`UPDATE thoughts SET created_at = now() - interval '3 days' WHERE id = $1::uuid`, [O.id]);
+    const RECIPE = JSON.stringify({ deterministic: false, model: "stub-writer", prompt_version: 6 });
+    // A part judged at the texts as they stand when it is made.
+    const made = async (statement: string, shown: string, word = "implements") => {
+      const r = (await one<{ r: { action: string; id: string } }>(`SELECT record_settled_part($1::uuid, $2::uuid, 'older', $3, $4, $5, 'a reason', 'consolidate:stub+writer@p4d6',
+          (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = $1::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = $2::uuid), $6::jsonb) AS r`, [O.id, N.id, statement, shown, word, RECIPE])).r;
+      if (r.action !== "recorded") throw new Error(`not recorded: ${JSON.stringify(r)}`);
+      return r.id;
+    };
+    const agId = (await one<{ id: string }>(`INSERT INTO ob1_agents (label, kind) VALUES ('[155] agent key', 'agent') RETURNING canonical_agent_id::text AS id`)).id;
+    const WHO = { name: "[155] a reviewer", via: "test" };
+    type Rev = { ok: boolean; error?: string; id?: string; status?: string; was?: string; was_at?: string | null; reviewed_at?: string | null; forced?: boolean; older_edited?: boolean; newer_edited?: boolean };
+    // A decision as SQL sends it: the actor as given (undefined: the argument left out), then p_force, p_was, p_was_at.
+    const review = async (id: string, decision: string, actor: unknown, o: { force?: boolean | null; note?: string | null; was?: string | null; wasAt?: string | null } = {}) =>
+      (await one<{ r: Rev }>(`SELECT review_settled_part($1::uuid, $2, $3, $4::jsonb, $5, $6, $7::timestamptz) AS r`, [id, decision, o.note ?? "a note", actor === undefined || actor === null ? null : JSON.stringify(actor), o.force ?? false, o.was ?? null, o.wasAt ?? null])).r;
+    type Row = { status: string; at: string | null; by: string | null; agent: string | null; forced: boolean | null; ofp: string | null; nfp: string | null; jofp: string; jnfp: string };
+    const row = async (id: string) => one<Row>(`SELECT status, reviewed_at::text AS at, reviewed_by AS by, reviewed_by_agent_id::text AS agent, accepted_forced AS forced, accepted_older_fingerprint AS ofp, accepted_newer_fingerprint AS nfp,
+        older_fingerprint AS jofp, newer_fingerprint AS jnfp FROM settled_parts WHERE id = $1::uuid`, [id]);
+    const p1 = await made("ship the importer by Friday", "the importer shipped on Thursday");
+
+    // An actor is required: none, one that is no object, one that names nobody. Refused as a value before anything is
+    // read, so the id of no part answers it too, and the session's envelope does not stand in.
+    const GONE = "00000000-0000-4000-8000-000000000152";
+    // Review pass 2: the extent of the name rule's class. One code point of each run it holds, which the listing's
+    // rule (one-line.ts's visibleIn: no separator and none of Unicode's "other" classes) reads as nothing; and the
+    // character after each run, with a variation selector, a filler and a blank pattern, which it reads as a name.
+    const UNSEEN = [0x1, 0x1f, 0x7f, 0x85, 0x9f, 0x600, 0x605, 0x61c, 0x6dd, 0x70f, 0x890, 0x891, 0x8e2, 0x1680, 0x180e, 0x2000, 0x200f, 0x2028, 0x202f, 0x205f, 0x206f, 0x3000, 0xe000, 0xf8ff, 0xfff9, 0xfffb,
+      0x110bd, 0x110cd, 0x13430, 0x1343f, 0x1bca0, 0x1bca3, 0x1d173, 0x1d17a, 0xe0001, 0xe0020, 0xe007f, 0xf0000, 0xffffd, 0x100000, 0x10fffd];
+    const SEEN = [0x606, 0x61d, 0x6de, 0x710, 0x898, 0x8e3, 0x1681, 0x180f, 0x2010, 0x2030, 0x2070, 0x3001, 0xf900, 0xfffc, 0xfffd, 0x110be, 0x13440, 0x1bc9f, 0x1d17b, 0xe0100, 0x3164, 0x2800];
+    const noActor: [string, unknown][] = [["none", undefined], ["a JSON null", "null-literal"], ["a string", "a reviewer"], ["an array", ["a reviewer"]], ["a number", 7], ["an empty object", {}], ["a blank name", { name: "  " }],
+      ["an agent id that is none", { agent_id: "not-a-uuid" }], ["a blank name and an agent id that is none", { name: "", agent_id: "152" }],
+      // Review pass 1: a name is one a reader will see. Each of these passed the check, which trimmed spaces alone and
+      // read any JSON value as its text, and was stamped as the reviewer; the listing reads each as nobody.
+      ["a tab for a name", { name: "\t" }], ["a line break for a name", { name: "\r\n" }], ["a zero-width space for a name", { name: String.fromCharCode(0x200b) }],
+      ["a no-break space for a name", { name: String.fromCharCode(0xa0) }], ["a byte-order mark for a name", { name: String.fromCharCode(0xfeff) }], ["an escape for a name", { name: String.fromCharCode(0x1b) }],
+      ["a soft hyphen and a word joiner for a name", { name: String.fromCharCode(0xad, 0x2060) }],
+      ["an object for a name", { name: {} }], ["an array for a name", { name: [] }], ["false for a name", { name: false }], ["a number for a name", { name: 0 }],
+      // Review pass 2: the private-use characters and the format characters outside the zero-width runs were in no run of the class, U+1680 was a space
+      // only by the database's ctype, and with the class cut to five characters every row of this section passed.
+      ...UNSEEN.map((cp): [string, unknown] => [`U+${cp.toString(16).toUpperCase()} for a name`, { name: String.fromCodePoint(cp) }]),
+      // …and an agent id is the whole value (review pass 1: with the pattern's anchors dropped every row passed, and such a decision named nobody).
+      ["an agent id inside other text", { agent_id: `x${agId}y` }], ["an agent id and more", { agent_id: `${agId} ` }]];
+    const actorMisses: string[] = [];
+    for (const [what, actor] of noActor) {
+      const r = actor === "null-literal"
+        ? (await one<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'accept', 'a note', 'null'::jsonb) AS r`, [p1])).r
+        : await review(p1, "accept", actor);
+      if (r.ok !== false || r.error !== "ACTOR_REQUIRED" || Object.keys(r).sort().join() !== "error,id,ok") actorMisses.push(`${what}: ${JSON.stringify(r)}`);
+    }
+    const unread = await review(GONE, "reject", undefined);
+    await db.exec(`SELECT set_config('ob1.actor', '{"name": "[155] the session"}', false)`);
+    const sessionAlone = await review(p1, "accept", undefined);
+    await db.exec(`SELECT set_config('ob1.actor', '', false)`);
+    const afterNone = await row(p1);
+    assert(actorMisses.length === 0 && unread.ok === false && unread.error === "ACTOR_REQUIRED" && sessionAlone.ok === false && sessionAlone.error === "ACTOR_REQUIRED" && afterNone.status === "pending" && afterNone.by === null,
+      `a decision with no actor that names a reviewer is refused ACTOR_REQUIRED, ${noActor.length} shapes, before anything is read (the id of no part answers it too), and the session's envelope does not stand in; the part is left pending (${actorMisses.join(" | ") || "all refused"}; no part: ${unread.error}; the session's: ${sessionAlone.error})`);
+    // A name alone names a reviewer, and so does an agent id alone: the stamp reads either.
+    const byName = await review(p1, "accept", WHO, { was: "pending" });
+    const named = await row(p1);
+    const p1b = await made("the review is open", "the review closed", "resolves");
+    const byAgent = await review(p1b, "reject", { agent_id: agId });
+    const byAgentRow = await row(p1b);
+    const p1d = await made("the count stands at 40; the review is open", "the count is 52 now; the review closed", "updates");
+    const byAgentUnseenName = await review(p1d, "reject", { name: "\t", agent_id: agId });
+    // Review pass 2: such a name is not handed to the stamp, which writes a name as its text ({} as "{}", 0 as "0").
+    const unseenNameRow = await row(p1d);
+    const byAgentObjectName = await review(p1b, "accept", { name: {}, agent_id: agId });
+    const objectNameRow = await row(p1b);
+    // …and the class refuses no name a reader sees: each gets past it, to the answer for the id of no part.
+    const seenRefused: string[] = [];
+    for (const cp of SEEN) {
+      const r = await review(GONE, "reject", { name: String.fromCodePoint(cp) });
+      if (r.error !== "NOT_FOUND") seenRefused.push(`U+${cp.toString(16).toUpperCase()}: ${r.error}`);
+    }
+    const byOneLetter = await review(p1d, "accept", { name: `${String.fromCharCode(0x200b)}a${String.fromCharCode(0x200b)}` });
+    // Two decisions in one transaction each name their own reviewer: the first's envelope does not stamp the second.
+    const p1c = await made("the door is red", "the door is blue now", "revises");
+    const inOne = await db.transaction(async (tx) => {
+      const a = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'reject', 'the first', $2::jsonb) AS r`, [p1c, JSON.stringify({ name: "[155] the first" })])).rows[0].r;
+      const b = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'accept', 'no actor of its own') AS r`, [p1c])).rows[0].r;
+      const c = (await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'accept', 'the second', $2::jsonb) AS r`, [p1c, JSON.stringify({ name: "[155] the second" })])).rows[0].r;
+      return { a, b, c };
+    });
+    const inOneRow = await row(p1c);
+    assert(byName.ok === true && named.by === WHO.name && named.agent === null && byAgent.ok === true && byAgentRow.by === null && byAgentRow.agent === agId
+        && inOne.a.ok === true && inOne.b.ok === false && inOne.b.error === "ACTOR_REQUIRED" && inOne.c.ok === true && inOneRow.by === "[155] the second"
+        && byAgentUnseenName.ok === true && byOneLetter.ok === true
+        && unseenNameRow.by === null && unseenNameRow.agent === agId && byAgentObjectName.ok === true && objectNameRow.by === null && objectNameRow.agent === agId && seenRefused.length === 0
+        && UNSEEN.every((cp) => !visibleIn(String.fromCodePoint(cp))) && SEEN.every((cp) => visibleIn(String.fromCodePoint(cp))),
+      `a name alone names a reviewer and an agent id alone does: the row holds what the envelope gave, a name that shows nothing or is no string passing beside an agent id and stamped as no name, and one visible letter being a name, as is each of ${SEEN.length} characters beside the ${UNSEEN.length} the rule reads as nothing, the listing's own rule reading both lists the same way (${seenRefused.join(", ") || "none refused"}); in one transaction a second decision that gives no actor is refused, not stamped with the first's, and one that gives its own is that reviewer's (${named.by}; agent ${byAgentRow.agent === agId}; ${inOne.b.error}; ${inOneRow.by})`);
+    // Review pass 3: the class's whole extent. The two lists above ask 63 code points, and a class that also took
+    // the Latin-1 and the Cyrillic letters passed every row here and on Postgres, refusing a name anyone can read.
+    // The class is read from the function's source and asked of every code point in one statement: what it strips
+    // is these runs and no other, and the listing's rule sees none of them. (Not asked: that it holds every code
+    // point the listing reads as nothing. It holds each one assigned, as counted against Unicode 17, and of the
+    // unassigned U+2065 alone; a row for that would fail on the runtime's next Unicode.)
+    const NAME_RUNS = "1-20 7f-a0 ad 600-605 61c 6dd 70f 890-891 8e2 1680 180e 2000-200f 2028-202f 205f-206f 3000 e000-f8ff feff fff9-fffb 110bd 110cd 13430-1343f 1bca0-1bca3 1d173-1d17a e0001 e0020-e007f f0000-ffffd 100000-10fffd";
+    const nameClass = /regexp_replace\(p_actor->>'name', '(\[[^']+\])', '', 'g'\)/.exec((await one<{ src: string }>(`SELECT prosrc AS src FROM pg_proc WHERE proname = 'review_settled_part' AND pronargs = 7`)).src)?.[1] ?? "";
+    const strippedRuns = await q<{ lo: number; hi: number }>(`WITH hit AS (SELECT cp FROM generate_series(1, 1114111) cp WHERE cp NOT BETWEEN 55296 AND 57343 AND regexp_replace(chr(cp), $1, '', 'g') = ''),
+           grp AS (SELECT cp, cp - row_number() OVER (ORDER BY cp) AS g FROM hit)
+      SELECT min(cp)::int AS lo, max(cp)::int AS hi FROM grp GROUP BY g ORDER BY 1`, [nameClass]);
+    let strippedCount = 0, strippedSeen = 0;
+    for (const r of strippedRuns) for (let cp = r.lo; cp <= r.hi; cp++) { strippedCount++; if (visibleIn(String.fromCodePoint(cp))) strippedSeen++; }
+    const runsText = strippedRuns.map((r) => (r.lo === r.hi ? r.lo.toString(16) : `${r.lo.toString(16)}-${r.hi.toString(16)}`)).join(" ");
+    assert(nameClass.startsWith("[") && runsText === NAME_RUNS && strippedCount === 137722 && strippedSeen === 0,
+      `the name rule's class, read from the function and asked of every code point, strips ${strippedRuns.length} runs and no other, ${strippedCount} code points, and none of them is a character the listing's rule sees (${strippedSeen} seen; ${runsText === NAME_RUNS ? "the runs as written" : runsText.slice(0, 200)})`);
+
+    // What an accept records: unmoved texts, not forced, each fingerprint the judged one. The reply says so, and when.
+    assert(byName.status === "accepted" && byName.was === "pending" && byName.was_at === null && byName.forced === false && typeof byName.reviewed_at === "string"
+        && Object.keys(byName).sort().join() === "forced,id,ok,reviewed_at,status,was,was_at" && named.forced === false && named.ofp === named.jofp && named.nfp === named.jnfp && named.ofp === O.fingerprint,
+      `an accept of texts that have not moved records that it was not forced and each text's fingerprint, the judged ones; the reply gives the status and time it replaced and its own (${Object.keys(byName).sort().join()}; forced ${named.forced})`);
+    // A reject clears the three, and its reply carries no forced; an accept again records them again.
+    const undone = await review(p1, "reject", WHO, { was: "accepted", wasAt: named.at });
+    const cleared = await row(p1);
+    const redone = await review(p1, "accept", WHO, { was: "rejected", wasAt: cleared.at });
+    const again = await row(p1);
+    assert(undone.ok === true && undone.was === "accepted" && Object.keys(undone).sort().join() === "id,ok,reviewed_at,status,was,was_at" && cleared.status === "rejected" && cleared.forced === null && cleared.ofp === null && cleared.nfp === null
+        && redone.ok === true && again.forced === false && again.ofp === O.fingerprint && again.nfp === N.fingerprint,
+      `a reject of an accepted part clears what the accept recorded, and its reply names no forced; accepted again, the three are recorded again (${cleared.forced}/${cleared.ofp}/${cleared.nfp}; then ${again.forced})`);
+
+    // p_was is the decision read. A decided status needs its time, an undecided one takes none, a time alone is no
+    // read: each refused by the function's own message, which echoes neither.
+    const noTime = await refused(`SELECT review_settled_part($1::uuid, 'reject', NULL, $2::jsonb, false, 'accepted')`, [p1, JSON.stringify(WHO)]);
+    const noTimeRej = await refused(`SELECT review_settled_part($1::uuid, 'accept', NULL, $2::jsonb, false, 'rejected')`, [p1, JSON.stringify(WHO)]);
+    const timeOnPending = await refused(`SELECT review_settled_part($1::uuid, 'reject', NULL, $2::jsonb, false, 'pending', '2026-01-02 03:04:05.678+00')`, [p1, JSON.stringify(WHO)]);
+    const timeOnStale = await refused(`SELECT review_settled_part($1::uuid, 'reject', NULL, $2::jsonb, false, 'stale', '2026-01-02 03:04:05.678+00')`, [p1, JSON.stringify(WHO)]);
+    const timeAlone = await refused(`SELECT review_settled_part($1::uuid, 'reject', NULL, $2::jsonb, false, NULL, '2026-01-02 03:04:05.678+00')`, [p1, JSON.stringify(WHO)]);
+    const NEEDS = /^22023: review_settled_part: a p_was of accepted or rejected needs p_was_at, the reviewed_at of the decision the caller read$/, GOES = /^22023: review_settled_part: p_was_at goes with a p_was of accepted or rejected: it is the reviewed_at of the decision the caller read$/;
+    assert(NEEDS.test(noTime) && NEEDS.test(noTimeRej) && GOES.test(timeOnPending) && GOES.test(timeOnStale) && GOES.test(timeAlone) && ![timeOnPending, timeOnStale, timeAlone].some((m) => m.includes("03:04")) && (await row(p1)).at === again.at,
+      `a decided p_was with no time, and a time with an undecided p_was or with none, are each refused in the function's own words, the time not echoed, and decide nothing (${noTime.slice(7, 60)}… ; ${timeAlone.slice(7, 60)}…)`);
+
+    // A decision made in between is a stale read whatever status it left: the first reader's accepted, then a reject
+    // and an accept by others, and the first reader's reject, on a row accepted again, is refused and told the row's.
+    const p2 = await made("the count stands at 40", "the count is 52 now", "updates");
+    const firstAccept = await review(p2, "accept", WHO, { was: "pending" });
+    const readAt = (await row(p2)).at;
+    const between1 = await review(p2, "reject", { name: "[155] another" }, { was: "accepted", wasAt: readAt });
+    const between2 = await review(p2, "accept", { name: "[155] another" }, { was: "rejected", wasAt: (await row(p2)).at });
+    const nowRow = await row(p2);
+    const late = await review(p2, "reject", WHO, { was: "accepted", wasAt: readAt });
+    const afterLate = await row(p2);
+    const onTime = await review(p2, "reject", WHO, { was: "accepted", wasAt: nowRow.at });
+    // The status still decides alone where it differs, and a caller that says nothing decides the row as it stands.
+    const wrongStatus = await review(p2, "accept", WHO, { was: "pending" });
+    const unsaid2 = await review(p2, "accept", WHO);
+    // …and where the times agree, neither row having one: a part a rebuild set stale is not decided as the pending
+    // part its reader saw, and is decided as stale.
+    const p2s = await made("the plan: ship the importer", "the importer shipped", "implements");
+    await db.query(`UPDATE settled_parts SET status = 'stale' WHERE id = $1::uuid`, [p2s]);
+    const asPending = await review(p2s, "reject", WHO, { was: "pending" });
+    const asStale = await review(p2s, "reject", WHO, { was: "stale" });
+    assert(firstAccept.ok === true && between1.ok === true && between2.ok === true && nowRow.status === "accepted" && nowRow.at !== readAt
+        && late.ok === false && late.error === "STALE_READ" && late.status === "accepted" && Object.keys(late).sort().join() === "error,id,ok,reviewed_at,status" && afterLate.at === nowRow.at && afterLate.by === "[155] another"
+        && new Date(String(late.reviewed_at)).getTime() === new Date(String(nowRow.at).replace(" ", "T").replace(/\+00$/, "Z")).getTime()
+        && onTime.ok === true && onTime.was === "accepted" && wrongStatus.ok === false && wrongStatus.error === "STALE_READ" && wrongStatus.status === "rejected" && unsaid2.ok === true && unsaid2.was === "rejected"
+        && asPending.ok === false && asPending.error === "STALE_READ" && asPending.status === "stale" && asPending.reviewed_at === null && asStale.ok === true && asStale.was === "stale" && asStale.was_at === null,
+      `a decision made in between is seen though it left the status as read: the first reader's reject of a part accepted, rejected and accepted again is STALE_READ with the row's status and time, the row as the last reviewer left it; the reader of that decision is taken; another status is refused as before, a part set stale, which like a pending one has no time, among them, and no p_was decides the row as it stands (${late.error} at ${late.reviewed_at}; ${wrongStatus.error} ${wrongStatus.status}; stale read as pending: ${asPending.error} ${asPending.status}; ${unsaid2.was})`);
+
+    // The time is compared to the millisecond: a row decided under the parts' file keeps its microseconds, and a
+    // reader that had it in a client's Date, which holds milliseconds, is on the row as read; a millisecond off is not.
+    await db.query(`UPDATE settled_parts SET reviewed_at = '2026-11-20 10:11:12.345678+00' WHERE id = $1::uuid`, [p2]);
+    const offByOne = await review(p2, "reject", WHO, { was: "accepted", wasAt: "2026-11-20 10:11:12.346+00" });
+    const toTheMs = await review(p2, "reject", WHO, { was: "accepted", wasAt: new Date("2026-11-20T10:11:12.345Z").toISOString() });
+    const msRow = await row(p2);
+    // Review pass 1: the caller's time is cut to the millisecond as the row's is. A caller that gives the row's time
+    // whole, as SQL's text or the function's own refusal has it, is on the row as read, and so is one whose time
+    // holds other microseconds of that millisecond. (Every row gave a time already in milliseconds, and the cut of
+    // the caller's side could be dropped with no row failing.)
+    await db.query(`UPDATE settled_parts SET reviewed_at = '2026-11-20 10:11:12.345678+00' WHERE id = $1::uuid`, [p2]);
+    const givenWhole = await review(p2, "accept", WHO, { was: "rejected", wasAt: "2026-11-20 10:11:12.345678+00" });
+    await db.query(`UPDATE settled_parts SET reviewed_at = '2026-11-20 10:11:12.345678+00' WHERE id = $1::uuid`, [p2]);
+    const otherMicros = await review(p2, "reject", WHO, { was: "accepted", wasAt: "2026-11-20 10:11:12.345999+00" });
+    assert(givenWhole.ok === true && otherMicros.ok === true && offByOne.ok === false && offByOne.error === "STALE_READ" && toTheMs.ok === true && toTheMs.was_at === "2026-11-20T10:11:12.345678+00:00" && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d{1,3})?\+00$/.test(String(msRow.at)),
+      `a reviewed_at with microseconds is matched by its milliseconds, as a client's Date holds it, as the same time given whole and as another microsecond of that millisecond, and not by the next millisecond; the decision made on it is stamped to the millisecond (${offByOne.error}; ${toTheMs.ok}; ${msRow.at})`);
+
+    // Two decisions on one row never share a time: in one transaction, where now() does not move, each is a
+    // millisecond after the last; and a row whose last decision is ahead of the clock is decided a millisecond on.
+    const p3 = await made("the plan", "shipped on Thursday");
+    const trio = await db.transaction(async (tx) => {
+      const out: Rev[] = [];
+      for (const d of ["accept", "reject", "accept"]) out.push((await tx.query<{ r: Rev }>(`SELECT review_settled_part($1::uuid, $2, 'in one transaction', $3::jsonb) AS r`, [p3, d, JSON.stringify(WHO)])).rows[0].r);
+      return out;
+    });
+    const ms = trio.map((r) => new Date(String(r.reviewed_at)).getTime());
+    const rowMs = async (id: string) => Number((await one<{ ms: string }>(`SELECT (extract(epoch FROM reviewed_at) * 1000)::bigint::text AS ms FROM settled_parts WHERE id = $1::uuid`, [id])).ms);
+    const trioRowMs = await rowMs(p3);
+    await db.query(`UPDATE settled_parts SET reviewed_at = now() + interval '1 hour' WHERE id = $1::uuid`, [p3]);
+    const ahead = (await row(p3)).at;
+    const afterAhead = await review(p3, "reject", WHO);
+    const aheadMs = new Date(String(afterAhead.was_at)).getTime();
+    assert(trio.every((r) => r.ok === true) && ms[1] === ms[0] + 1 && ms[2] === ms[1] + 1 && trio[1].was_at === trio[0].reviewed_at && trio[2].was_at === trio[1].reviewed_at
+        && afterAhead.ok === true && new Date(String(afterAhead.reviewed_at)).getTime() === Math.floor(aheadMs) + 1 && ahead !== null
+        && trioRowMs === ms[2] && (await rowMs(p3)) === Math.floor(aheadMs) + 1,
+      `three decisions on one part in one transaction are a millisecond apart, each reply's was_at the one before's reviewed_at; a part whose last decision is ahead of the clock is decided one millisecond after it; and the row holds the time each reply gave, an accept's and a reject's (${ms[1] - ms[0]}, ${ms[2] - ms[1]}; ${new Date(String(afterAhead.reviewed_at)).getTime() - aheadMs} ms on; row ${trioRowMs - ms[2]} and ${(await rowMs(p3)) - aheadMs} from the replies)`);
+
+    // Review pass 1: a last time that is not finite, written by hand, is stepped over. The next decision takes the
+    // clock's, and the one after it a later time: after `infinity` every decision was at `infinity`, and a reader of
+    // the first was let through on the third.
+    await db.query(`UPDATE settled_parts SET reviewed_at = 'infinity' WHERE id = $1::uuid`, [p3]);
+    const afterInfinity = await review(p3, "accept", WHO);
+    const afterThat = await review(p3, "reject", WHO);
+    const [infMs, thenMs] = [new Date(String(afterInfinity.reviewed_at)).getTime(), new Date(String(afterThat.reviewed_at)).getTime()];
+    assert(afterInfinity.ok === true && afterInfinity.was_at === "infinity" && Number.isFinite(infMs) && Math.abs(infMs - Date.now()) < 60_000 && afterThat.ok === true && thenMs > infMs,
+      `a part whose last decision's time is infinity, written by hand, is decided at the clock's time, and again at a later one (${afterInfinity.was_at} then ${afterInfinity.reviewed_at} then ${afterThat.reviewed_at})`);
+
+    // A forced accept: a text moved, the accept refused, then forced; the row says it was forced and holds the moved
+    // text's fingerprint as it now is beside the judged one. p_force of texts that have not moved forces nothing.
+    const p4 = await made("the review is open; the door is red", "the review closed; the door is blue now", "resolves");
+    const p5 = await made("the door", "is blue now", "revises");
+    const beforeEdit = await review(p5, "accept", WHO, { force: true });
+    const unforced = await row(p5);
+    const movedText = "[155] the importer shipped on Thursday; the count is 53 now; the review closed; the door is blue now";
+    await db.query(`SELECT update_thought($1::uuid, $2::text, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`, [N.id, movedText]);
+    const nowFp = (await one<{ f: string }>(`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = $1::uuid`, [N.id])).f;
+    const refusedEdit = await review(p4, "accept", WHO);
+    const forcedAccept = await review(p4, "accept", WHO, { force: true });
+    const forcedRow = await row(p4);
+    assert(beforeEdit.ok === true && beforeEdit.forced === false && unforced.forced === false && refusedEdit.ok === false && refusedEdit.error === "EDITED_SINCE" && refusedEdit.newer_edited === true
+        && forcedAccept.ok === true && forcedAccept.forced === true && forcedRow.forced === true && forcedRow.ofp === forcedRow.jofp && forcedRow.nfp === nowFp && forcedRow.nfp !== forcedRow.jnfp,
+      `p_force of texts that have not moved forces nothing, and the row says not forced; over a moved text an accept is refused, and forced it is recorded forced, with the moved text's fingerprint as it stands beside the judged one (${beforeEdit.forced}; ${refusedEdit.error}; forced ${forcedRow.forced}, newer moved ${forcedRow.nfp !== forcedRow.jnfp})`);
+
+    // The CHECK: the three together or none, and only on an accepted row. A row accepted by hand, as one accepted
+    // before this file was, holds none and stands.
+    const p6 = await made("by Friday", "on Thursday");
+    const oneAlone = await refused(`UPDATE settled_parts SET accepted_forced = false WHERE id = $1::uuid`, [p6]);
+    const onPending = await refused(`UPDATE settled_parts SET accepted_forced = false, accepted_older_fingerprint = 'a', accepted_newer_fingerprint = 'b' WHERE id = $1::uuid`, [p6]);
+    const blankFp = await refused(`UPDATE settled_parts SET accepted_older_fingerprint = '' WHERE id = $1::uuid`, [p4]);
+    const byHand = await refused(`UPDATE settled_parts SET status = 'accepted', reviewed_at = now() WHERE id = $1::uuid`, [p6]);
+    const byHandRow = await row(p6);
+    // …and on that accepted row, each fingerprint alone, and the flag with one fingerprint, are refused as the flag alone is.
+    const olderAlone = await refused(`UPDATE settled_parts SET accepted_older_fingerprint = 'a' WHERE id = $1::uuid`, [p6]);
+    const newerAlone = await refused(`UPDATE settled_parts SET accepted_newer_fingerprint = 'b' WHERE id = $1::uuid`, [p6]);
+    const noOlder = await refused(`UPDATE settled_parts SET accepted_forced = false, accepted_newer_fingerprint = 'b' WHERE id = $1::uuid`, [p6]);
+    const noNewer = await refused(`UPDATE settled_parts SET accepted_forced = false, accepted_older_fingerprint = 'a' WHERE id = $1::uuid`, [p6]);
+    const CHECKED = /^23514: .*settled_parts_accept_record/;
+    assert(CHECKED.test(oneAlone) && CHECKED.test(onPending) && CHECKED.test(blankFp) && byHand === "" && byHandRow.status === "accepted" && byHandRow.forced === null
+        && CHECKED.test(olderAlone) && CHECKED.test(newerAlone) && CHECKED.test(noOlder) && CHECKED.test(noNewer) && (await row(p6)).ofp === null,
+      `one of the three alone, on a pending part and on an accepted one, two without the third, the three on a part that is not accepted, and a blank fingerprint are each refused by the CHECK; a part accepted with none recorded, as one accepted before this file, stands (${oneAlone.slice(0, 40)}; by hand: ${byHandRow.status}, forced ${byHandRow.forced})`);
+
+    // Review pass 1: a status moved off accepted by hand takes the accept's record with it, as 151's stamp clears the
+    // reviewer's columns. 151 lets a role holding UPDATE move a part's status, and the CHECK alone refused that move
+    // on a row this file's accept wrote. A write that leaves the status accepted, or does not name it, keeps the record.
+    const clearTrigger = await q<{ def: string; c: string | null }>(`SELECT pg_get_triggerdef(t.oid) AS def, obj_description(t.tgfoid, 'pg_proc') AS c FROM pg_trigger t WHERE t.tgrelid = 'settled_parts'::regclass AND t.tgname = 'settled_parts_clear_accept_record'`);
+    const p5Before = await row(p5), p4Before = await row(p4), p1Before = await row(p1);
+    const handBack = await refused(`UPDATE settled_parts SET status = 'pending', reviewed_at = NULL WHERE id = $1::uuid`, [p5]);
+    const handReject = await refused(`UPDATE settled_parts SET status = 'rejected', reviewed_at = now() WHERE id = $1::uuid`, [p4]);
+    const handNote = await refused(`UPDATE settled_parts SET review_note = 'a note by hand' WHERE id = $1::uuid`, [p1]);
+    const handSame = await refused(`UPDATE settled_parts SET status = 'accepted' WHERE id = $1::uuid`, [p1]);
+    const [p5Back, p4Rejected, p1Kept] = [await row(p5), await row(p4), await row(p1)];
+    assert(clearTrigger.length === 1 && /BEFORE UPDATE OF status ON .*settled_parts FOR EACH ROW EXECUTE FUNCTION ob1_clear_part_accept_record\(\)/.test(clearTrigger[0].def) && new RegExp(`Migration ${NUM} / SMD-4446`).test(clearTrigger[0].c ?? "")
+        && p5Before.forced === false && p4Before.forced === true && p1Before.forced === false
+        && handBack === "" && p5Back.status === "pending" && p5Back.at === null && p5Back.forced === null && p5Back.ofp === null && p5Back.nfp === null
+        && handReject === "" && p4Rejected.status === "rejected" && p4Rejected.forced === null && p4Rejected.ofp === null && p4Rejected.nfp === null
+        && handNote === "" && handSame === "" && p1Kept.status === "accepted" && p1Kept.forced === false && p1Kept.ofp === p1Before.ofp && p1Kept.nfp === p1Before.nfp,
+      `a status moved off accepted by hand, back to pending or to rejected, is taken and clears what the accept recorded, by one trigger on the status; a write by hand that leaves the part accepted keeps it (${handBack || "taken"}: ${p5Back.status}, forced ${p5Back.forced}; ${handReject || "taken"}: ${p4Rejected.status}, forced ${p4Rejected.forced}; kept: forced ${p1Kept.forced})`);
+
+    // The grants are carried across the change of arguments (166's helpers): a role granted the six-argument form,
+    // which the parts' file applied again puts back, holds the new one once this file is applied over it, and PUBLIC,
+    // revoked there, gains nothing; the form is recorded as this file's.
+    await db.exec(`DROP ROLE IF EXISTS ob1_t152_decider; CREATE ROLE ob1_t152_decider NOLOGIN`);
+    await db.exec(`DROP FUNCTION ${SIG}`);
+    await reapply(partsFile.slice(0, 4));
+    await db.exec(`REVOKE ALL ON FUNCTION ${OLD} FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${OLD} TO ob1_t152_decider`);
+    const snap = async () => JSON.stringify(await q(`SELECT id::text AS id, status, reviewed_at::text AS at, reviewed_by, accepted_forced, accepted_older_fingerprint, accepted_newer_fingerprint FROM settled_parts ORDER BY id`));
+    const beforeApply = await snap();
+    const applied = await reapply(NUM);
+    const can = async (role: string) => (await one<{ y: boolean }>(`SELECT has_function_privilege($1, $2, 'EXECUTE') AS y`, [role, SIG])).y;
+    const recorded = await q<{ m: number }>(`SELECT migration AS m FROM ob1_function_forms WHERE function_name = 'review_settled_part'`);
+    assert(applied === file && (await functionsNamed("review_settled_part")) === 1 && (await can("ob1_t152_decider")) === true && (await can("public")) === false && recorded.length === 1 && recorded[0].m === Number(NUM) && (await snap()) === beforeApply,
+      `over the six-argument form, this file leaves one function, the new form, with that form's grants: a role granted there holds it and PUBLIC, revoked there, does not; the form is recorded as ${NUM}'s, and no part moved (${await functionsNamed("review_settled_part")} form; decider ${await can("ob1_t152_decider")}, PUBLIC ${await can("public")}; ${recorded.map((r) => r.m).join()})`);
+    // Applied again, it is a no-op: the columns, the CHECK and every part as they were, the grants kept.
+    const again2 = await reapply(NUM);
+    const checks = (await q(`SELECT 1 FROM pg_constraint WHERE conrelid = 'settled_parts'::regclass AND conname = 'settled_parts_accept_record'`)).length;
+    const clearTriggers = (await q(`SELECT 1 FROM pg_trigger WHERE tgrelid = 'settled_parts'::regclass AND tgname = 'settled_parts_clear_accept_record'`)).length;
+    assert(again2 === file && (await snap()) === beforeApply && checks === 1 && clearTriggers === 1 && (await functionsNamed("review_settled_part")) === 1 && (await can("ob1_t152_decider")) === true && (await can("public")) === false,
+      `${NUM} applied again is a no-op: every part as it was, one CHECK, one function, its grants kept (${checks} check; decider ${await can("ob1_t152_decider")})`);
+    await db.exec(`GRANT EXECUTE ON FUNCTION ${SIG} TO PUBLIC; REVOKE ALL ON FUNCTION ${SIG} FROM ob1_t152_decider; DROP ROLE ob1_t152_decider`);
+    // The parts' file applied again alone leaves two forms, and a call of six arguments or fewer is then ambiguous,
+    // as this file's header says; this file over it leaves one.
+    await reapply(partsFile.slice(0, 4));
+    const twoForms = await functionsNamed("review_settled_part");
+    const ambiguous = await refused(`SELECT review_settled_part($1::uuid, 'reject', 'a note', $2::jsonb)`, [p6, JSON.stringify(WHO)]);
+    const ambiguousSix = await refused(`SELECT review_settled_part($1::uuid, 'reject'::text, 'a note'::text, NULL::jsonb, false, 'accepted'::text)`, [p6]);
+    const sevenSaid = (await one<{ r: Rev }>(`SELECT review_settled_part($1::uuid, 'reject', 'a note', NULL, false, 'pending', NULL) AS r`, [p6])).r;
+    const stillAccepted = (await row(p6)).status;
+    await restoreShipped("review_settled_part");
+    const NOT_UNIQUE = /^42725: function review_settled_part\(.*\) is not unique/;
+    assert(twoForms === 2 && NOT_UNIQUE.test(ambiguous) && NOT_UNIQUE.test(ambiguousSix) && sevenSaid.ok === false && sevenSaid.error === "ACTOR_REQUIRED" && stillAccepted === "accepted" && (await functionsNamed("review_settled_part")) === 1,
+      `the parts' file applied again alone puts its six-argument form back beside this one: a call of four arguments, and one of six with each typed, is refused as not unique, so that file's body, which asks no actor, decides nothing, and a call of seven reaches this file's; this file over it leaves one form (${twoForms} forms; ${ambiguousSix.slice(0, 90)}; seven: ${sevenSaid.error})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message})`);
+  } finally {
+    await db.exec(`SELECT set_config('ob1.actor', '', false)`).catch(() => {});
+    await restoreShipped("record_settled_part", "review_settled_part").catch(() => {});
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[155]%'`).catch(() => {});
+    await db.exec(`DELETE FROM ob1_agents WHERE label = '[155] agent key'`).catch(() => {});
+    await db.exec(`DROP ROLE IF EXISTS ob1_t152_decider`).catch(() => {});
   }
 }
 

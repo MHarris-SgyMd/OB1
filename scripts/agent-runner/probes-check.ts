@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
+  startFlagsProblem,
   GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, main as guardMain, parseGuardArgs, linkWalk, MAX_LINKS, pathProblem, plainPath, realOf, refusedPart, shapeVerdict, shownText, underAutomount, within, words,
   type Fs, type GuardConfig, type Role,
 } from "./guard.ts";
@@ -18,6 +19,7 @@ import {
   CREDENTIAL_VARS, GUARD_TIMEOUT_S, PROFILE_FILES, guardLog, pathsProblem, profileHashes, profileProblem, sessionArgs, sessionEnv, settingsFile, settingsFor, settingsText, sha256Hex, tmpMax,
   type SessionPaths,
 } from "./profile.ts";
+import { main as checksProbeMain } from "./checks-probe.ts";
 import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PROBES, briefVerdict, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
 import { EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
@@ -338,7 +340,8 @@ export async function selfCheck(): Promise<number> {
       await ok(async () => (await run(JSON.stringify(bash("git status")))) === 0 && JSON.parse(lines.at(-1) ?? "{}").decision === "pass" && JSON.parse(lines.at(-1) ?? "{}").id === "toolu_1", "a pass exits 0, says nothing and logs the pass by id");
       await ok(async () => (await run(JSON.stringify(bash("ls /")))) === 2 && (errs.at(-1) ?? "").startsWith("The agent runner's guard refused this call") && JSON.parse(lines.at(-1) ?? "{}").decision === "deny", "a deny exits 2, its reason on stderr, and logs the deny");
       await ok(async () => (await run("{not json")) === 2 && JSON.parse(lines.at(-1) ?? "{}").id === null, "input that isn't JSON is denied and logged without an id");
-      await ok(async () => (await run(JSON.stringify(bash("git status")), { execArgv: [] })) === 2 && (errs.at(-1) ?? "").includes("--no-env-file"), "a guard started without the start flags denies");
+      await ok(async () => (await run(JSON.stringify(bash("git status")), { execArgv: ["--no-env-file", "--config=/dev/null"] })) === 2 && (errs.at(-1) ?? "").includes(`the guard's own start is wrong: ${startFlagsProblem(["--no-env-file", "--config=/dev/null"])}`), "a guard started with the two older flags and no --no-install denies, in the words every command gives (guard.ts startFlagsProblem, SMD-5376)");
+      for (const flag of START_FLAGS) await ok(async () => (await run(JSON.stringify(bash("git status")), { execArgv: START_FLAGS.filter((f) => f !== flag) })) === 2 && (errs.at(-1) ?? "").includes(`(this start had no ${flag})`), `a guard started with every flag but ${flag} denies, naming it`);
       await ok(async () => (await run(JSON.stringify(bash("git status")), { argv: ["--role", "worker"] })) === 2, "a guard with wrong options denies");
       await ok(async () => (await run(JSON.stringify(bash("git status")), { append: () => { throw new Error("disk full"); } })) === 2 && (errs.at(-1) ?? "").includes("couldn't log"), "a decision it can't log is a deny");
       const throwing: Fs = { ...REAL_FS, isDir: (d) => { if (d.endsWith("/sub")) throw new Error("boom"); return REAL_FS.isDir(d); } };
@@ -357,7 +360,7 @@ export async function selfCheck(): Promise<number> {
       // function that produces them: a circular check (settingsFor vs settingsFor) catches no edit to settingsFor. A
       // deep, strict equal means any widening — CLAUDE_CONFIG_DIR -> ~/.claude, GIT_CONFIG_GLOBAL -> ~/.gitconfig,
       // Bash(git *) -> Bash(*), an extra --add-dir, additionalDirectories -> ["/"] — fails this section by name.
-      const guardCmd = (role: Role) => `cd '/inst' && exec /usr/bin/env -i HOME='/Users/m' BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 '/b/bin/bun' --no-env-file --config=/dev/null '/inst/scripts/agent-runner/guard.ts' --role ${role} --root '/runs/r1/root' --tmp '/private/tmp/obr-1234abcd' --log '/runs/r1/record/guard-${role}.log'`;
+      const guardCmd = (role: Role) => `cd '/inst' && exec /usr/bin/env -i HOME='/Users/m' BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 '/b/bin/bun' --no-env-file --config=/dev/null --no-install '/inst/scripts/agent-runner/guard.ts' --role ${role} --root '/runs/r1/root' --tmp '/private/tmp/obr-1234abcd' --log '/runs/r1/record/guard-${role}.log'`;
       const sandbox = (allowWrite: string[]) => ({
         enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, autoAllowBashIfSandboxed: false,
         filesystem: {
@@ -1015,6 +1018,38 @@ if (scenario === "turn-first") {
       // A --claude that doesn't resolve is a refused start (exit 2), not a probe failure (exit 1). On macOS this reaches
       // the path check; on Linux main returns 2 at the platform gate first, so the case is a macOS-only teeth check.
       await ok(async () => (await probesMain(["--claude", "/obr-nonexistent-xyz-probe", "--sha256", "x".repeat(64), "--version", "2.1.319", "--state", join(fixture, "exit2-state")], START_FLAGS)) === 2, "a --claude path that doesn't resolve exits 2 (a refused start), not 1");
+      // The probes and the checks' probe each refuse a start without the flags: said on stderr, so the words are
+      // caught here.
+      const refusal = async (run: () => Promise<number>): Promise<{ code: number; said: string }> => {
+        const saved = console.error;
+        const said: string[] = [];
+        console.error = (...parts: unknown[]) => { said.push(parts.map(String).join(" ")); };
+        try {
+          return { code: await run(), said: said.join("\n") };
+        } finally {
+          console.error = saved;
+        }
+      };
+      const pinnedArgs = ["--claude", "/obr-nonexistent-xyz-probe", "--sha256", "x".repeat(64), "--version", "2.1.319", "--state", join(fixture, "exit2-state")];
+      // --help says how to start the probes, with the three flags: said on stdout, so caught here.
+      {
+        const saved = console.log;
+        const said: string[] = [];
+        console.log = (...parts: unknown[]) => { said.push(parts.map(String).join(" ")); };
+        let code: number;
+        try { code = await probesMain(["--help"], START_FLAGS); } finally { console.log = saved; }
+        await ok(() => code === 0 && said.join("\n").includes("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude"), "the probes' --help says how to start them, with the three flags");
+      }
+      const sweep = await refusal(() => probesMain(pinnedArgs, ["--no-env-file", "--config=/dev/null"]));
+      await ok(() => sweep.code === 2 && sweep.said === startFlagsProblem(["--no-env-file", "--config=/dev/null"]), "the probes started with the two older flags: refused, in the words every command gives (SMD-5376)");
+      const one = await refusal(() => checksProbeMain(pinnedArgs.slice(0, 6), ["--no-env-file", "--config=/dev/null"]));
+      await ok(() => one.code === 2 && one.said === startFlagsProblem(["--no-env-file", "--config=/dev/null"]), "the checks' probe started with the two older flags: refused the same way");
+      for (const flag of START_FLAGS) {
+        const short = START_FLAGS.filter((f) => f !== flag);
+        const p = await refusal(() => probesMain(pinnedArgs, short));
+        const c = await refusal(() => checksProbeMain(pinnedArgs.slice(0, 6), short));
+        await ok(() => p.code === 2 && p.said.includes(`(this start had no ${flag})`) && c.code === 2 && c.said.includes(`(this start had no ${flag})`), `the probes and the checks' probe started with every flag but ${flag}: each refused, naming it`);
+      }
     });
 
     await section("the brief probe (the model probe, brief-step-1)", async () => {

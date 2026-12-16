@@ -645,7 +645,7 @@ import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { DEFAULT_MAX_WAIT_S, installBackgroundSlots, MAX_MAX_WAIT_S, shareOf, slotsSettingFrom } from "../server-portable/slots.ts";
 import { watchPassCalls } from "../server-portable/model-call.ts";
 import { extractionKey, windowingFor } from "../server-portable/entities.ts";
-import { consolidatePassKey, isDecideKey, PARTS_STORE_SQL, partsToPoolSql } from "../server-portable/consolidate-decide.ts";
+import { consolidatePassKey, isDecideKey, PARTS_STORE_SQL, type PartsStoreRow, partsToPoolSql } from "../server-portable/consolidate-decide.ts";
 import { budgetWords, heldWords, NAME_CHARS, REEMBED_DOWN, reembedKeyUnfit, retagKeyUnfit, shellWord, SLEEP_HELD_NAMED, SLEEP_HOLD_WHY, SLEEP_STALLED_JOIN, STALE_AFTER_INTERVALS, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepAside, type SleepHeld, type SleepHold, type SleepHoldWhy } from "../server-portable/brain-info.ts";
 import { run as runExtract, STALL_FLOOR_MS } from "./extract-entities.ts";
 import { JUDGE_TIMEOUT_S, run as runConsolidate } from "./consolidate.ts";
@@ -1240,7 +1240,7 @@ async function poolOf(sql: SQL, pass: PassName, job: string, stalledUnder?: stri
   // pools nothing for a part, so its key reads none; nor does a claims-only read.
   let forParts = 0;
   if (pass === "consolidate" && !claimsOnly && isDecideKey(job)) {
-    const [store] = (await sql.unsafe(PARTS_STORE_SQL)) as { has: boolean; reads: boolean }[];
+    const [store] = (await sql.unsafe(PARTS_STORE_SQL)) as PartsStoreRow[];
     if (store.has && store.reads) forParts = Number(((await sql.unsafe(`SELECT count(*)::int AS n FROM (${partsToPoolSql()}) w`, [job])) as { n: number }[])[0].n);
   }
   // One statement, so one snapshot: read apart, a claim made between the two
