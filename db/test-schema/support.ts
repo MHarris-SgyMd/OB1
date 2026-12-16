@@ -79,8 +79,9 @@ export function newBrain(): PGlite {
 }
 /**
  * A database as [1] leaves one: every migration applied once, in order (SMD-4732). The parts after the first each take
- * one, so no part reads what another part's sections left in theirs. A file that fails to apply throws, naming itself:
- * [1] is where a migration's failure is an assertion.
+ * one, so no part reads what another part's sections left in theirs. A file that fails to apply is a failed row, named,
+ * and the rest still apply, as [1] does: a part run alone, with no [1], fails on it and ends on its tally. A file that
+ * applies adds no row, so the count is [1]'s.
  */
 export async function freshBrain(): Promise<PGlite> {
   const db = newBrain();
@@ -88,7 +89,7 @@ export async function freshBrain(): Promise<PGlite> {
     try {
       await db.exec(subst(readFileSync(join(MIGRATIONS, f), "utf8")));
     } catch (e) {
-      throw new Error(`freshBrain: ${f} did not apply — ${(e as Error).message}`);
+      assert(false, `${f} applied for a part's own database (freshBrain) — ${(e as Error).message}`);
     }
   }
   return db;

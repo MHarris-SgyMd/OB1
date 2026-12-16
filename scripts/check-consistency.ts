@@ -459,7 +459,9 @@
  *      background otherwise (after a lone `&`, inside a compound command a
  *      `&` ends, a `coproc` or a process substitution), or a leg nothing
  *      collects, is reported, since nothing reads its code (SMD-4722); a
- *      suite passed to a function that backgrounds it is not seen
+ *      suite passed to a function that backgrounds it is not seen. A suite's
+ *      parts run through its entry: db/test-schema.ts imports each
+ *      db/test-schema/part-N.ts once, in order from 1 (SMD-4732)
  *  35. db/ci-parity.sh runs what CI runs (SMD-2903): every script a
  *      brain-checks.yml step runs (check 34's reader) is a `run` line of
  *      ci-parity.sh where the step sets DATABASE_URL, or a `nodb` line where it
@@ -544,7 +546,8 @@
  *      passes, the migrations' names, the line it reports, and that its walk
  *      reads each kind of file the brain's code has
  *  42. in every suite and smoke script (each `test-*` or `smoke*` JavaScript
- *      or TypeScript file git tracks or would track) every server and child
+ *      or TypeScript file git tracks or would track, and each in a `test-*`
+ *      directory, a suite's parts) every server and child
  *      is held to 127.0.0.1 — Bun.serve and Bun.listen name hostname
  *      "127.0.0.1" at their object's top level, a node listen its host, an
  *      object giving a child PORT 0 or OB1_LISTEN_HOST that literal, set last
@@ -805,13 +808,14 @@
  *      took 139 such terms out, and five sections brought sixteen back
  *      within four days. restoreShipped answers a Restored, which only
  *      prints, so the db typecheck refuses a comparison of it; this check
- *      holds that signature, in db/test-schema/support.ts. And from each
- *      file's first section header on (the entry's and each
- *      db/test-schema/part-N.ts's, SMD-4732), read as code by the scanner
- *      `blanked` uses (every template's `${…}` blanked too), the suite
- *      names lastDefinerOf only on the lines DEFINER_USES lists, once each
- *      across the files; the helpers in support.ts apply or read the file
- *      lastDefinerOf names. Not held: a pin inside any
+ *      holds that signature, as code, in db/test-schema/support.ts. And
+ *      below its imports, each db/test-schema/part-N.ts and then the entry
+ *      (SMD-4732), read as code by the scanner `blanked` uses (every
+ *      template's `${…}` blanked too), name lastDefinerOf only on the lines
+ *      DEFINER_USES lists, once each across the files; the helpers in
+ *      support.ts, which holds no section, apply or read the file
+ *      lastDefinerOf names, and db/test-schema/ holds nothing but it and
+ *      the parts. Not held: a pin inside any
  *      `${…}`, a regex the scanner misreads, a helper that answers a
  *      pin's result, a pin through definedIn, reapply's answer, `files` or
  *      ownedFunctionsIn, and `String(restored)` compared
@@ -8447,7 +8451,8 @@ checkStarReads();
  * Without git the walk cannot list them, and the check is skipped with a word, as check 41 is.
  */
 /**
- * The files check 42 reads: every `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would track,
+ * The files check 42 reads: every `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would track, and
+ * every JavaScript or TypeScript file in a `test-*` directory (a suite's parts, SMD-4732),
  * declaration files and node_modules aside; null when git cannot list them.
  */
 function listenLoopbackFiles(): string[] | null {
@@ -8458,7 +8463,8 @@ function listenLoopbackFiles(): string[] | null {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 42 is skipped)`);
     return null;
   }
-  return names.filter((n) => /(?:^|\/)(?:test-[^/]*|smoke[^/]*)\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !n.endsWith(".d.ts") && !n.includes("/node_modules/"))
+  // A suite's part counts as the suite: a file in a `test-*` directory (db/test-schema/'s, SMD-4732).
+  return names.filter((n) => /(?:^|\/)(?:(?:test-[^/]*|smoke[^/]*)|test-[^/]*\/(?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !n.endsWith(".d.ts") && !n.includes("/node_modules/"))
     .filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
 }
 const LISTEN_EVERY_ADDRESS: [file: string, fragment: string, why: string][] = [
@@ -11223,6 +11229,47 @@ function checkSuitesRun() {
   for (const [where, detail] of suiteProblems(suites, run, SUITES_NOT_RUN)) fail(where, `${detail} (check 34, SMD-2895)`);
 }
 checkSuitesRun();
+
+// A suite's parts run through its entry alone (SMD-4732): db/test-schema.ts imports each db/test-schema/part-N.ts,
+// and CI runs the entry. A part is no `test-*` script, so the reading above never sees one; a part the entry did not
+// import would run in no step and pass unread. So the entry imports every part, once each, as
+// `await import("./test-schema/part-N.ts");` on a line of its own, in order from part 1 with none missed.
+const SCHEMA_ENTRY = "db/test-schema.ts";
+const SCHEMA_PART_IMPORT = /^await import\("\.\/test-schema\/(part-(\d+)\.ts)"\);$/gm;
+/** What is wrong with how `entry` imports `parts` (their file names), each as a sentence; none when it imports each once, in order, numbered from 1. */
+function schemaPartProblems(entry: string, parts: string[]): string[] {
+  const imported = [...entry.matchAll(SCHEMA_PART_IMPORT)].map((m) => m[1]);
+  const problems: string[] = [];
+  for (const p of parts) if (!imported.includes(p)) problems.push(`db/test-schema/${p} is imported by no \`await import("./test-schema/${p}");\` line of ${SCHEMA_ENTRY}, so it runs in no CI step`);
+  for (const p of imported) if (!parts.includes(p)) problems.push(`${SCHEMA_ENTRY} imports ./test-schema/${p}, which is no part there`);
+  const dup = imported.filter((p, i) => imported.indexOf(p) !== i);
+  if (dup.length) problems.push(`${SCHEMA_ENTRY} imports ${[...new Set(dup)].join(", ")} more than once, so its sections run twice`);
+  const nums = parts.map((p) => parseInt(p.slice(5), 10)).sort((a, b) => a - b);
+  if (nums.some((n, i) => n !== i + 1)) problems.push(`the parts are numbered ${nums.join(", ")}, not 1 to ${nums.length}: a part is missing between them, or misnumbered`);
+  const order = imported.map((p) => parseInt(p.slice(5), 10));
+  if (!dup.length && order.some((n, i) => i > 0 && n < order[i - 1])) problems.push(`${SCHEMA_ENTRY} imports its parts out of order (${order.join(", ")}): the sections run in the parts' order`);
+  return problems;
+}
+function checkSchemaPartsRun() {
+  const line = (n: number) => `await import("./test-schema/part-${n}.ts");`;
+  // [why, the entry's text, the parts, how many problems]
+  const probes: [string, string, string[], number][] = [
+    ["each part imported once, in order", `${line(1)}\n${line(2)}\n`, ["part-1.ts", "part-2.ts"], 0],
+    ["a part not imported", `${line(1)}\n`, ["part-1.ts", "part-2.ts"], 1],
+    ["an import commented out", `// ${line(1)}\n`, ["part-1.ts"], 1],
+    ["an import of a part that is not there", `${line(1)}\n${line(2)}\n`, ["part-1.ts"], 1],
+    ["a part imported twice", `${line(1)}\n${line(1)}\n`, ["part-1.ts"], 1],
+    ["the parts imported out of order", `${line(2)}\n${line(1)}\n`, ["part-1.ts", "part-2.ts"], 1],
+    ["a gap in the numbers", `${line(1)}\n${line(3)}\n`, ["part-1.ts", "part-3.ts"], 1],
+  ];
+  const wrong = probes.filter(([, entry, parts, n]) => schemaPartProblems(entry, parts).length !== n).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 34's reading of the schema suite's parts no longer reads these probes as written: ${wrong.join("; ")} (SMD-4732)`);
+  const dir = join(ROOT, "db", "test-schema");
+  if (!existsSync(dir)) return;
+  const parts = readdirSync(dir).filter((f) => /^part-\d+\.ts$/.test(f));
+  for (const problem of schemaPartProblems(readFileSync(join(ROOT, SCHEMA_ENTRY), "utf8"), parts)) fail(SCHEMA_ENTRY, `${problem} (check 34, SMD-4732)`);
+}
+checkSchemaPartsRun();
 
 // ── 44: a directory CI runs a script from does not auto-install (SMD-2978) ──
 /**
@@ -16109,16 +16156,18 @@ checkHandAcl();
 //     Restored, which prints its files in a message (`${restored}`) and
 //     offers nothing to compare, so `restored.at(-1) === file` fails the db
 //     typecheck. This check holds that restoreShipped still answers one.
-//   - The last definer's half is this check's. The suite is the entry,
-//     db/test-schema.ts, and its parts, db/test-schema/part-N.ts (SMD-4732),
+//   - The last definer's half is this check's. The suite is its parts,
+//     db/test-schema/part-N.ts, and the entry, db/test-schema.ts (SMD-4732),
 //     each read as code by the scanner `blanked` uses (comments, string and
 //     regex bodies and template text blanked), each template's `${…}`
-//     blanked too. From a file's first section header on, a line names
-//     lastDefinerOf only if DEFINER_USES lists it, once across the files.
-//     Above that header are a file's imports and its database; the helpers
-//     (lastDefinerOf itself, restoreShipped, applyLastDefiner,
-//     lastDefinerText) are support.ts's, which this check does not read for
-//     pins: they apply or read the file they name.
+//     blanked too. Below a file's imports (where it names lastDefinerOf to
+//     import it), a line names lastDefinerOf only if DEFINER_USES lists it,
+//     once across the files. The helpers (lastDefinerOf itself,
+//     restoreShipped, applyLastDefiner, lastDefinerText) are support.ts's,
+//     which this check does not read for pins: they apply or read the file
+//     they name. So support.ts may hold no section, and db/test-schema/
+//     nothing but support.ts and the parts: a section or a part elsewhere
+//     would go unread.
 // A new use goes into the row's message, or into a helper. Not held: a pin
 // inside any `${…}`; a regex the scanner misreads (its limits are in
 // `blanked`'s docblock); a helper in support.ts that answers a pin's
@@ -16136,7 +16185,7 @@ function definerSuiteFiles(): string[] {
   const parts = existsSync(dir) ? readdirSync(dir).filter((f) => /^part-\d+\.ts$/.test(f)).sort((a, b) => parseInt(a.slice(5), 10) - parseInt(b.slice(5), 10)) : [];
   return [...parts.map((f) => `db/test-schema/${f}`), DEFINER_SUITE];
 }
-/** The suite's lines, trimmed, from section [1]'s header on, that may name lastDefinerOf as code, once each, with why. */
+/** The suite's lines, trimmed, below a part's or the entry's imports, that may name lastDefinerOf as code, once each across the files, with why. */
 const DEFINER_USES: Record<string, string> = {
   "const remedyOff = REMEDIED.filter((f) => owned.get(f) !== lastDefinerOf(f) || !preflightSrc.includes(lastDefinerOf(f)));": "[31] compares it with the migrator's reader and with preflight's source, never with a file name",
 };
@@ -16164,12 +16213,25 @@ function definerCode(text: string): { code: string; openAt: number } {
   return { code, openAt };
 }
 /**
- * Each line of `text`, from its first section's header on, that names lastDefinerOf as code and is not listed, or is a
- * listed line's second copy; where the first header is (0 for none), and where the reading ended. `used` carries the
- * listed lines met so far from one file to the next, so a copy in another part is a second copy too.
+ * Where a file of the suite starts to be read: after its shebang, comments and import declarations, the one place a
+ * part or the entry names lastDefinerOf as code without calling it (SMD-4732). Read on the code view, so a comment
+ * or a string holds nothing; a dynamic `import(…)` is code, and ends the prelude.
+ */
+function definerPreludeEnd(code: string): number {
+  const m = /^(?:\s|import(?:\s+|(?=[{"']))(?:type\s+)?[^;(]*;)*/.exec(code);
+  return m ? m[0].length : 0;
+}
+/**
+ * Each line of `text`, below its imports, that names lastDefinerOf as code and is not listed, or is a listed line's
+ * second copy; where its first section header is (0 for none), and where the reading ended. `used` carries the listed
+ * lines met so far from one file to the next, so a copy in another part is a second copy too.
  */
 function definerPinProblems(text: string, allowed: Record<string, string> = DEFINER_USES, used = new Set<string>()): { problems: [number, string][]; header: number; openAt: number } {
-  const { code: codeText, openAt } = definerCode(text);
+  // A shebang is no code the scanner knows: blank it, keeping the offsets.
+  const shebang = text.startsWith("#!") ? text.indexOf("\n") : 0;
+  const read = shebang > 0 ? " ".repeat(shebang) + text.slice(shebang) : text;
+  const { code: codeText, openAt } = definerCode(read);
+  const from = codeText.slice(0, definerPreludeEnd(codeText)).split("\n").length - 1;
   const codeLines = codeText.split("\n");
   const problems: [number, string][] = [];
   let header = 0;
@@ -16177,15 +16239,34 @@ function definerPinProblems(text: string, allowed: Record<string, string> = DEFI
     const code = codeLines[i] ?? "";
     // A section's header: a console.log at the line's start, read as code, whose string opens with `[` or `\n[`.
     if (!header && code.startsWith("console.log(") && /^console\.log\((["'`])(?:\\n)?\[/.test(line)) header = i + 1;
-    if (!header || !/\blastDefinerOf\b/.test(code)) return;
+    if (i < from || !/\blastDefinerOf\b/.test(code)) return;
     const t = line.trim();
     if (!Object.hasOwn(allowed, t) || used.has(t)) problems.push([i + 1, t]);
     used.add(t);
   });
   return { problems, header, openAt };
 }
+/**
+ * The suite's files read as one, in the order given: each one's problems, its first header and where its reading
+ * ended, and every line naming lastDefinerOf as code that the list could hold. The listed lines are counted once
+ * across the files, so a copy in a later file is reported there.
+ */
+function definerPinsAcross(files: [string, string][], allowed: Record<string, string> = DEFINER_USES): { problems: [string, number, string][]; headers: Map<string, number>; openAt: Map<string, number>; found: Set<string> } {
+  const used = new Set<string>();
+  const problems: [string, number, string][] = [];
+  const headers = new Map<string, number>(), openAt = new Map<string, number>(), found = new Set<string>();
+  for (const [file, text] of files) {
+    const read = definerPinProblems(text, allowed, used);
+    headers.set(file, read.header);
+    openAt.set(file, read.openAt);
+    for (const [line, t] of read.problems) problems.push([file, line, t]);
+    for (const [, t] of definerPinProblems(text, {}).problems) found.add(t);
+  }
+  return { problems, headers, openAt, found };
+}
 function checkDefinerPins() {
   const H = 'console.log("[1] the first");\n';
+  const L = Object.keys(DEFINER_USES)[0];
   // [why, a suite's text, the lines reported]
   const probes: [string, string, number[]][] = [
     ["a pin compared with the section's file", `${H}assert(lastDefinerOf("f") === file, "x");`, [2]],
@@ -16206,44 +16287,56 @@ function checkDefinerPins() {
     ["the word in a string", `${H}assert(ok, "lastDefinerOf(f) === file once");`, []],
     ["a docblock's line", `${H}/**\n * lastDefinerOf("f") reads the files\n */`, []],
     ["a comment after code", `${H}run(); // lastDefinerOf("f") === file`, []],
-    ["a helper above the first header", 'function lastDefinerText(fn: string) { return readFileSync(lastDefinerOf(fn), "utf8"); }\nconsole.log("[1] the first");', []],
-    ["a header's words inside a template above it do not start the sections", 'const s = `\nconsole.log("[1] x")\n`;\nconst d = lastDefinerOf("f");\nconsole.log("[1] the first");', []],
-    ["the first header written with a new line", 'console.log("\\n[1] the first");\nconst d = lastDefinerOf("f");', [2]],
-    ["an indented console.log is no header", '  console.log("[debug] x");\nconst d = lastDefinerOf("f");\nconsole.log("[1] the first");\nconst e = lastDefinerOf("f");', [4]],
-    ["a listed line", `${H}${Object.keys(DEFINER_USES)[0]}`, []],
-    ["a listed line copied", `${H}${Object.keys(DEFINER_USES)[0]}\n${Object.keys(DEFINER_USES)[0]}`, [3]],
+    ["an import of lastDefinerOf is no pin", `import { files, lastDefinerOf } from "./support.ts";\n${H}`, []],
+    ["a pin between the imports and the first header (SMD-4732)", `import { lastDefinerOf, newBrain } from "./support.ts";\nconst db = newBrain();\nconst d = lastDefinerOf("f");\n${H}`, [3]],
+    ["a pin below an import over several lines", 'import {\n  files,\n  lastDefinerOf,\n} from "./support.ts";\nconst d = lastDefinerOf("f");', [5]],
+    ["the entry's shebang, docblock and imports, then a pin", '#!/usr/bin/env bun\n/**\n * lastDefinerOf("f") === file\n */\nimport { lastDefinerOf } from "./x.ts";\nawait import("./p.ts");\nconst d = lastDefinerOf("f");', [7]],
+    ["a part holds no helpers: one above its first header is read", 'function lastDefinerText(fn: string) { return readFileSync(lastDefinerOf(fn), "utf8"); }\nconsole.log("[1] the first");', [1]],
+    ["every line below the imports is read, an indented console.log or a header", '  console.log("[debug] x");\nconst d = lastDefinerOf("f");\nconsole.log("[1] the first");\nconst e = lastDefinerOf("f");', [2, 4]],
+    ["a listed line", `${H}${L}`, []],
+    ["a listed line copied", `${H}${L}\n${L}`, [3]],
     ["each of two pins, on lines 3 and 5", `${H}ok();\nassert(lastDefinerOf("f") === file, "x");\nok();\nassert(lastDefinerOf("g") === file, "y");`, [3, 5]],
   ];
   const wrong = probes.filter(([, text, want]) => JSON.stringify(definerPinProblems(text).problems.map(([l]) => l)) !== JSON.stringify(want)).map(([why]) => why);
   if (wrong.length) fail(SELF, `check 65 no longer reads these probes as written: ${wrong.join("; ")} (SMD-5232)`);
-  // One listed line, in a first file and then in a second: the second is a second copy (SMD-4732).
-  const across = new Set<string>();
-  const listed = `${H}${Object.keys(DEFINER_USES)[0]}`;
-  const inFirst = definerPinProblems(listed, DEFINER_USES, across).problems.map(([l]) => l);
-  const inSecond = definerPinProblems(listed, DEFINER_USES, across).problems.map(([l]) => l);
-  if (inFirst.length || JSON.stringify(inSecond) !== "[2]") fail(SELF, `check 65 no longer reads a listed line copied into a second part as a second copy: the first file's reported ${JSON.stringify(inFirst)}, the second's ${JSON.stringify(inSecond)} (SMD-4732)`);
+  // [why, a text, its first header's line]: the header a part's self-check needs.
+  const headerProbes: [string, string, number][] = [
+    ["the first header", `x();\n${H}`, 2],
+    ["the first header written with a new line", 'x();\nconsole.log("\\n[1] the first");', 2],
+    ["an indented console.log is no header", '  console.log("[debug] x");', 0],
+    ["a header's words inside a template are no header", 'const s = `\nconsole.log("[1] x")\n`;', 0],
+  ];
+  const wrongHeaders = headerProbes.filter(([, text, want]) => definerPinProblems(text).header !== want).map(([why]) => why);
+  if (wrongHeaders.length) fail(SELF, `check 65 no longer finds a part's first header in these probes as written: ${wrongHeaders.join("; ")} (SMD-4732)`);
+  // Across files, as the suite is read: the listed line in a first part and again in the entry is the entry's second copy.
+  const across = definerPinsAcross([["a", `${H}${L}`], ["b", `${H}${L}`]]).problems.map(([f, l]) => `${f}:${l}`);
+  if (JSON.stringify(across) !== '["b:2"]') fail(SELF, `check 65 no longer reads a listed line copied into a second file as that file's second copy (reported ${JSON.stringify(across)}; SMD-4732)`);
+  // The suite's directory holds the helpers and the parts, nothing else: a part named otherwise would go unread here.
+  const dir = join(ROOT, "db", "test-schema");
+  const others = existsSync(dir) ? readdirSync(dir).filter((f) => f !== "support.ts" && !/^part-\d+\.ts$/.test(f)) : [];
+  for (const f of others) fail(`db/test-schema/${f}`, `is neither support.ts nor a part (part-N.ts), so check 65 reads it for no pin and the entry imports it as no part; name a part part-N.ts, or put a helper in support.ts (check 65, SMD-4732)`);
   const suiteFiles = definerSuiteFiles();
   if (suiteFiles.length < 2) fail(SELF, `check 65 finds no db/test-schema/part-N.ts beside ${DEFINER_SUITE}, so it reads only the entry; fix the reading (SMD-4732)`);
-  const used = new Set<string>();
-  const found = new Set<string>();
+  const read = definerPinsAcross(suiteFiles.map((f): [string, string] => [f, readFileSync(join(ROOT, f), "utf8")]));
   for (const file of suiteFiles) {
-    const text = readFileSync(join(ROOT, file), "utf8");
-    const read = definerPinProblems(text, DEFINER_USES, used);
-    // The reading finds a part's first section header (the entry holds none once every range is a part), ends outside
-    // any template or `${`, and finds each listed line.
-    if (!read.header && file !== DEFINER_SUITE) fail(SELF, `check 65 finds no section header in ${file}, so it reads nothing there; fix the reading (SMD-5232)`);
-    if (read.openAt >= 0) fail(SELF, `check 65's reading of ${file} ends inside a template or \`\${\` opened near offset ${read.openAt}, so it read code as text somewhere; fix the reading (SMD-5232)`);
-    for (const [, t] of definerPinProblems(text, {}).problems) found.add(t);
-    for (const [line, t] of read.problems) {
-      fail(`${file}:${line}`, `names lastDefinerOf as code in a section, on a line DEFINER_USES does not list or on a listed line's second copy: ${t.slice(0, 100)}. Its answer is the migration files', not the database's, so a row that compares it with a file fails when a later migration redefines the function, whatever the body (SMD-5022). Print it in the row's message; or, to apply or read the file it names, call applyLastDefiner or lastDefinerText (check 65, SMD-5232)`);
-    }
+    // The reading finds a part's first section header (the entry holds none once every range is a part) and ends
+    // outside any template or `${`.
+    if (!read.headers.get(file) && file !== DEFINER_SUITE) fail(SELF, `check 65 finds no section header in ${file}, so it is no part as the suite's parts are; fix the reading (SMD-5232)`);
+    const open = read.openAt.get(file) ?? -1;
+    if (open >= 0) fail(SELF, `check 65's reading of ${file} ends inside a template or \`\${\` opened near offset ${open}, so it read code as text somewhere; fix the reading (SMD-5232)`);
   }
   for (const t of Object.keys(DEFINER_USES)) {
-    if (!found.has(t)) fail(SELF, `check 65 lists a use of lastDefinerOf that neither ${DEFINER_SUITE} nor its parts hold as written, or no longer reads as one: ${t.slice(0, 120)}; drop it from DEFINER_USES, or fix the reading (SMD-5232)`);
+    if (!read.found.has(t)) fail(SELF, `check 65 lists a use of lastDefinerOf that neither ${DEFINER_SUITE} nor its parts hold as written, or no longer reads as one: ${t.slice(0, 120)}; drop it from DEFINER_USES, or fix the reading (SMD-5232)`);
   }
-  // The restore's half rests on the type: restoreShipped answers a Restored.
+  for (const [file, line, t] of read.problems) {
+    fail(`${file}:${line}`, `names lastDefinerOf as code below its imports, on a line DEFINER_USES does not list or on a listed line's second copy: ${t.slice(0, 100)}. Its answer is the migration files', not the database's, so a row that compares it with a file fails when a later migration redefines the function, whatever the body (SMD-5022). Print it in the row's message; or, to apply or read the file it names, call applyLastDefiner or lastDefinerText (check 65, SMD-5232)`);
+  }
+  // The restore's half rests on the type: restoreShipped answers a Restored. Read as code, so a copy of the line in a
+  // comment holds nothing; and support.ts holds no section, which check 65 would not read for pins.
   const helpers = existsSync(join(ROOT, DEFINER_HELPERS)) ? readFileSync(join(ROOT, DEFINER_HELPERS), "utf8") : "";
-  if (!helpers.split("\n").some((l) => l.trim() === RESTORE_SIGNATURE)) fail(DEFINER_HELPERS, `restoreShipped no longer answers a Restored as \`${RESTORE_SIGNATURE}\`. Its answer must offer nothing to compare, so the db typecheck refuses a row that holds a restore by the files it ran (SMD-5022); print it in a message as \`\${restored}\` (check 65, SMD-5232)`);
+  const helperRead = definerPinProblems(helpers, {});
+  if (!definerCode(helpers).code.split("\n").some((l) => l.trim() === RESTORE_SIGNATURE)) fail(DEFINER_HELPERS, `restoreShipped no longer answers a Restored as \`${RESTORE_SIGNATURE}\`, in code. Its answer must offer nothing to compare, so the db typecheck refuses a row that holds a restore by the files it ran (SMD-5022); print it in a message as \`\${restored}\` (check 65, SMD-5232)`);
+  if (helperRead.header) fail(`${DEFINER_HELPERS}:${helperRead.header}`, `holds a section's header: a section belongs in a part (part-N.ts), where check 65 reads it for pins; support.ts holds the helpers (check 65, SMD-4732)`);
 }
 checkDefinerPins();
 
