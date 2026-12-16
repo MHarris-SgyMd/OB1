@@ -112,6 +112,8 @@ import { SQL } from "bun";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
 import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import type { LmeQuestion } from "./lib.ts";
+type Question = Pick<LmeQuestion, "question_id" | "question_type" | "question" | "answer_session_ids" | "haystack_session_ids">;
 
 loadEnv();
 const SCORE = process.argv.includes("--score");
@@ -122,9 +124,6 @@ const FUSE = (process.env.OB1_DR_FUSE ?? "roundrobin") as "roundrobin" | "rrf";
 const SLICES = ["multi-session", "temporal-reasoning"];
 const MAX_SUBQ = 6;
 
-type Turn = { role: string; content: string };
-type Question = { question_id: string; question_type: string; question: string; question_date: string;
-  haystack_dates: string[]; haystack_session_ids: string[]; haystack_sessions: Turn[][]; answer_session_ids: string[] };
 // Per-question meta the score phase needs, with no DB: enough to reassemble the
 // interleave and to score it against baseline / decomp-only / oracle.
 type Meta = {

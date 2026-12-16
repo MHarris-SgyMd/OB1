@@ -680,13 +680,16 @@ export function describeExtractWindow(cfg: EmbedConfig): string {
   return `${rule}, the default for ${ctx}${retry}${cap}`;
 }
 
+/** Which window of a longer note a call reads: its place, the count, and the note's header when the windowing carries one (SMD-5391). */
+export type WindowPart = { index: number; of: number; header?: string };
+
 /**
  * The messages for one call, in the shape the chat endpoint takes. A
  * replacer function, for the reason db/config.mjs gives: `$&` in a thought is
  * text, not a substitution pattern. `part` is set for a window of a longer
  * note: which window this is, and the header when the windowing carries one.
  */
-export function buildMessages(content: string, part?: { index: number; of: number; header?: string }): { role: "system" | "user"; content: string }[] {
+export function buildMessages(content: string, part?: WindowPart): { role: "system" | "user"; content: string }[] {
   const body = part && part.header && part.index > 0
     ? `[Part ${part.index + 1} of ${part.of} of a note that begins: ${part.header}]\n\n${content}`
     : part && part.of > 1
@@ -892,14 +895,14 @@ export function extractionKey(model: string): string {
  * malformed answer — visible, retryable — not at the context's end. `stop`
  * aborts the call as the deadline does, a streamed answer's read included.
  */
-function extractOnce(text: string, cfg: EmbedConfig, timeoutMs: number, part: { index: number; of: number; header?: string } | undefined, w: Pick<ExtractWindowing, "outputBudget" | "streamAbort" | "budgetTimes" | "observe">, second: { penalty?: boolean; model?: string } = {}, stop?: AbortSignal): Promise<Extraction & { runaway: boolean }> {
+function extractOnce(text: string, cfg: EmbedConfig, timeoutMs: number, part: WindowPart | undefined, w: Pick<ExtractWindowing, "outputBudget" | "streamAbort" | "budgetTimes" | "observe">, second: { penalty?: boolean; model?: string } = {}, stop?: AbortSignal): Promise<Extraction & { runaway: boolean }> {
   // Through the model-call seam (SMD-3379 PR 2a): the request and its streamed read, the deadline started inside.
   return modelCall({ type: "chat", model: second.model ?? cfg.metadataModel, base: cfg.chat.base, local: cfg.chat.local, purpose: "extraction", ...(stop ? { signal: stop } : {}) },
     () => extractExchange(text, cfg, timeoutMs, part, w, second, stop));
 }
 
 /** extractOnce's exchange, once the seam lets it run: the request, the answer read (streamed or whole) and parsed. */
-async function extractExchange(text: string, cfg: EmbedConfig, timeoutMs: number, part: { index: number; of: number; header?: string } | undefined, w: Pick<ExtractWindowing, "outputBudget" | "streamAbort" | "budgetTimes" | "observe">, second: { penalty?: boolean; model?: string }, stop?: AbortSignal): Promise<Extraction & { runaway: boolean }> {
+async function extractExchange(text: string, cfg: EmbedConfig, timeoutMs: number, part: WindowPart | undefined, w: Pick<ExtractWindowing, "outputBudget" | "streamAbort" | "budgetTimes" | "observe">, second: { penalty?: boolean; model?: string }, stop?: AbortSignal): Promise<Extraction & { runaway: boolean }> {
   // Named by the windowing, not positional booleans (second review pass).
   const { outputBudget: budget, streamAbort: stream } = w;
   // The retry dials the escalation model when given (SMD-2000), the metadata
@@ -1173,7 +1176,7 @@ async function readStreamedAnswer(body: ReadableStream<Uint8Array>, base: string
  * BEFORE it is made, so a retry that throws is still counted (third review pass).
  * `stop` aborts the call in hand, and no call is made once it has.
  */
-async function extractCall(text: string, cfg: EmbedConfig, timeoutMs: number, part: { index: number; of: number; header?: string } | undefined, w: ExtractWindowing, onCall: () => void, stop?: AbortSignal): Promise<Omit<Extraction, "retried"> & { runaway: boolean; retried: boolean }> {
+async function extractCall(text: string, cfg: EmbedConfig, timeoutMs: number, part: WindowPart | undefined, w: ExtractWindowing, onCall: () => void, stop?: AbortSignal): Promise<Omit<Extraction, "retried"> & { runaway: boolean; retried: boolean }> {
   stop?.throwIfAborted();
   onCall();
   const first = await extractOnce(text, cfg, timeoutMs, part, w, {}, stop);
