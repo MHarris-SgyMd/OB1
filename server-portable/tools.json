@@ -222,6 +222,10 @@
       "scope": "write"
     },
     {
+      "name": "review_settled_part",
+      "scope": "write"
+    },
+    {
       "name": "retry_failed",
       "scope": "write"
     },

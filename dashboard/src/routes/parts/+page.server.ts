@@ -8,7 +8,7 @@ import type { PartsResult } from '$lib/types';
 // first, each with its two quotes shown in their thoughts' texts as the texts stand: list_settled_parts, under the
 // visitor's own credential. A part has no confidence to order by, so the queue is read from its head, and Next follows
 // the core's cursor (`after`, kept out of the form so a new filter starts again, as the change feed's is). The page
-// lists; nothing decides a part through a surface yet, and the page offers no decision.
+// lists and offers no decision: the review_settled_part tool decides a part, and the page's controls are a later cut.
 //
 // The load is the call alone. What the address means, what is asked and what the page is given are $lib/parts's, a
 // pure module a suite holds by value (review pass 1: a row had read this file's text instead).

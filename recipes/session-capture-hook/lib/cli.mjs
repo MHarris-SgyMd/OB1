@@ -19,6 +19,7 @@ import { sniffHarness, summariseTranscript } from "./transcript.mjs";
 import { modelStatusLine } from "./model.mjs";
 import { checkBrain, detachPost, postPending, prepare } from "./post.mjs";
 import { FANOUT_TOOLS, WRITES_PENDING, checkWrites, drainWrites, fanOutHook, kickWriteDrains, lostForget, opLabel, pendingWrites, queueForget } from "./writes.mjs";
+import { RESTORE_TIMEOUT_S, restore } from "./restore.mjs";
 
 // ── Hook JSON to paste ───────────────────────────────────────────────────────
 
@@ -78,6 +79,15 @@ export function fanOutHookJson({ connector = "open-brain", runtime } = {}) {
 export function claimsHookJson({ runtime } = {}) {
   const hook = { type: "command", command: [shellWord(runtime || process.execPath), shellWord(SELF), "--claims"].join(" "), async: true };
   return { hooks: { PostToolUse: [{ matcher: "*", hooks: [hook] }], PostToolUseFailure: [{ matcher: "*", hooks: [hook] }], UserPromptSubmit: [{ hooks: [hook] }] } };
+}
+
+/**
+ * The restore hook's settings JSON (SMD-5217): `--restore` on Claude Code's SessionStart with the `compact` matcher,
+ * synchronous — its stdout is what reaches the next window — with a pinned timeout, as a compaction waits on it.
+ */
+export function restoreHookJson({ runtime } = {}) {
+  const hook = { type: "command", command: [shellWord(runtime || process.execPath), shellWord(SELF), "--restore"].join(" "), timeout: RESTORE_TIMEOUT_S };
+  return { hooks: { SessionStart: [{ matcher: "compact", hooks: [hook] }] } };
 }
 
 // ── CLI ──────────────────────────────────────────────────────────────────────
@@ -172,7 +182,12 @@ export async function main(argv) {
   }
   const harness = flag(args, "--harness");
   // Exit 1, not 2: on a Stop hook 2 would block the assistant's turn over a typo in the command line (seventh review pass).
-  if (harness !== undefined && !HARNESSES.includes(harness)) { console.error(`--harness takes ${HARNESSES.join(" or ")}, not "${harness}" (omit it: the transcript's first line says which)`); return 1; }
+  // The restore hook exits 0 even here (SMD-5217 review pass 4), the log saying why.
+  if (harness !== undefined && !HARNESSES.includes(harness)) {
+    if (has(args, "--restore")) log(`restore: --harness takes ${HARNESSES.join(" or ")}; nothing restored`);
+    console.error(`--harness takes ${HARNESSES.join(" or ")}, not "${harness}" (omit it: the transcript's first line says which)`);
+    return has(args, "--restore") ? 0 : 1;
+  }
   const { mode: onSecret, error: modeError } = secretMode(); // judged where it is read: --check, --dry-run, the hook (SMD-2127)
   if (has(args, "--print-hook")) {
     if (modeError) { console.error(modeError); return 2; } // a by-hand form, exit 2 as on a bad flag (first review pass: the one path that let a typo by)
@@ -183,9 +198,18 @@ export async function main(argv) {
     // session's worktree holds tokens for.
     if (has(args, "--claims")) {
       if (h !== "claude-code") { console.error(`--claims is Claude Code's: ${HARNESS[h].label} has no async hook. Its agent renews with renew_claim itself, and its session hook renews at each event it fires`); return 2; }
-      for (const f of ["--event", "--min-interval", "--trigger", "--fan-out", "--connector"]) if (has(args, f)) { console.error(`${f} is not --claims's; --claims prints the claims hook alone`); return 2; }
+      for (const f of ["--event", "--min-interval", "--trigger", "--fan-out", "--connector", "--restore"]) if (has(args, f)) { console.error(`${f} is not --claims's; --claims prints the claims hook alone`); return 2; }
       console.error(`# Paste into ${HARNESS[h].settings} — this prints the hook, it installs nothing. It renews the claims whose tokens a session's worktree keeps in ${CLAIMS_DIRNAME}/, through the config's claim_key, and at each prompt stamps a worktree's one live claim in work (SMD-4596; none where it holds several; a hook pasted before needs no change). A claims hook pasted before 1.7.3 has no PostToolUseFailure entry, so it never saw the agent's own refused claim calls (SMD-3874): add that entry, or replace all three if the printed command differs from yours.`);
       console.log(JSON.stringify(claimsHookJson(), null, 2));
+      return 0;
+    }
+    // The restore hook (SMD-5217): Claude Code's SessionStart after a compaction,
+    // printing what the claims and GitHub say now of what the session named.
+    if (has(args, "--restore")) {
+      if (h !== "claude-code") { console.error(`--restore is Claude Code's: ${HARNESS[h].label} has no compaction hook that adds context`); return 2; }
+      for (const f of ["--event", "--min-interval", "--trigger", "--fan-out", "--connector", "--claims"]) if (has(args, f)) { console.error(`${f} is not --restore's; --restore prints the restore hook alone`); return 2; }
+      console.error(`# Paste into ${HARNESS[h].settings} — this prints the hook, it installs nothing. After each compaction it prints, into the next window, what the brain's work claims (through a brain's claim_key) and GitHub (through gh) record now of the tickets and pull requests the session named before it (SMD-5217). Without a claim_key it reads no claims; without gh, no pull requests.`);
+      console.log(JSON.stringify(restoreHookJson(), null, 2));
       return 0;
     }
     // The write fan-out's hook (SMD-3314): Claude Code's async PostToolUse, for
@@ -239,6 +263,23 @@ export async function main(argv) {
     // OB1_CLAIM_KEY is the one-brain shape's; beside a brains list it is read by no brain (review pass 1).
     if (process.env.OB1_CLAIM_KEY && (brains.some((b) => b.listed) || process.env.OB1_BRAIN_URL)) console.error(`warning: OB1_CLAIM_KEY is set but no brain uses it — it is read for the one-brain config file alone${process.env.OB1_BRAIN_URL ? " (OB1_BRAIN_URL's brain renews no claims)" : "; with a brains list give the brain its own claim_key"}`);
     return code;
+  }
+  if (has(args, "--preview-restore")) {
+    // What the restore hook would print after a compaction of this transcript (SMD-5217), read now from the current
+    // directory's worktree (or --cwd's): the reads it makes are the hook's own, and nothing is written but the log.
+    const path = flag(args, "--preview-restore");
+    if (!path) { console.error("session-capture: --preview-restore <transcript.jsonl> [--cwd <dir>] [--session <id>]"); return 2; }
+    // --session: the session id the hook is handed, so a claim recorded for that session reads as the hook reads it
+    // (review pass 6); refused unechoed when it is no id, as the renewal's is.
+    const sessions = flagAll(args, "--session");
+    if (sessions.length > 1 || sessions.some((v) => !sessionIdOk(v))) { console.error("session-capture: --session takes one session id (letters, digits, and . _ : -, at most 100, starting with a letter or digit, and no claim token) — the value given is not one, and is not shown"); return 2; }
+    let brains;
+    try { brains = loadBrains(); } catch (e) { console.error(`session-capture: ${e.message}`); return 2; }
+    useStateRoot(brains[0].root);
+    const cwd = flag(args, "--cwd") || process.cwd();
+    const text = await restore({ transcript_path: path, cwd: isAbsolute(cwd) ? cwd : join(process.cwd(), cwd), hook_event_name: "SessionStart", source: "compact", ...(sessions.length ? { session_id: sessions[0] } : {}) }, brains);
+    if (text) console.log(text); else console.error("session-capture: the restore would print nothing (the log says why)");
+    return 0;
   }
   if (has(args, "--renew-claims")) {
     // The claims a worktree keeps tokens for, renewed now: by hand (the
@@ -458,21 +499,45 @@ export async function main(argv) {
 
   // The hook itself: JSON on stdin. A terminal is not a hook — say so instead
   // of waiting on it for ever (ninth review pass).
-  if (process.stdin.isTTY) { console.error("session-capture: expected the hook's JSON on stdin (a harness pipes it). By hand: --version, --print-hook [claude-code|codex], --check, --dry-run <transcript>, --post <payload> [--post <payload>…], --copy-forget <id>."); return 2; }
+  // The restore hook exits 0 whatever it meets, these faults included: the log says why, or at a terminal stderr
+  // alone does (SMD-5217 review passes 1 and 3).
+  const restoreHook = has(args, "--restore");
+  if (process.stdin.isTTY) { console.error(`session-capture: expected the hook's JSON on stdin (a harness pipes it). By hand: --version, --print-hook [claude-code|codex], --check, --dry-run <transcript>, --post <payload> [--post <payload>…], --copy-forget <id>${restoreHook ? ", --preview-restore <transcript>" : ""}.`); return restoreHook ? 0 : 2; }
   let hook;
-  try { hook = JSON.parse(await readStdin()); } catch (e) { console.error(`session-capture: stdin is not the hook's JSON (${e.message})`); return 1; }
+  try { hook = JSON.parse(await readStdin()); } catch (e) {
+    if (restoreHook) log(`restore: stdin is not the hook's JSON; nothing restored`);
+    console.error(`session-capture: stdin is not the hook's JSON (${e.message})`);
+    return restoreHook ? 0 : 1;
+  }
   // A hook takes two flags. Any other — `--event` or `--trigger`, which are
   // the by-hand forms' and whose values the harness sends on stdin, or a
   // misspelt `--min-intervall` that would capture every turn — would change
   // nothing and say nothing (fourth and fifth review passes). Exit 1, never 2:
   // a Stop hook's 2 blocks the turn.
-  const HOOK_FLAGS = ["--harness", "--min-interval", "--claims"];
+  const HOOK_FLAGS = ["--harness", "--min-interval", "--claims", "--restore"];
   for (const a of args) {
     if (!a.startsWith("--") || HOOK_FLAGS.includes(a.split("=")[0])) continue;
     const name = a.split("=")[0];
     log(`error: ${name} is not a hook flag`);
     console.error(`session-capture: ${name} is not a hook flag — a hook takes ${HOOK_FLAGS.join(" and ")}; the event and the trigger come from the harness on stdin — remove it from the command; nothing captured`);
-    return 1;
+    return restoreHook ? 0 : 1;
+  }
+  // The restore hook (SMD-5217): it captures nothing, so neither the interval nor the secret mode is its to judge, and
+  // it exits 0 whatever happens — a compaction's next window starts as it would have, with the restore's lines or none.
+  if (has(args, "--restore")) {
+    // JSON that is no object (`null`, a number) is no hook's input: read on, it would throw (review pass 2).
+    if (!hook || typeof hook !== "object" || Array.isArray(hook)) { log("restore: stdin is JSON but no object; nothing restored"); return 0; }
+    const event = String(hook.hook_event_name ?? "");
+    if (event !== "SessionStart") { log(`restore: --restore runs on SessionStart alone, not on ${event ? JSON.stringify(oneLine(event).slice(0, 40)) : "an event not named"}; nothing restored`); return 0; }
+    if (hook.source !== "compact") return 0; // the printed hook's matcher sends a compaction's alone
+    let brains;
+    try { brains = loadBrains(); } catch (e) { log(`restore: ${e.message}; nothing restored`); return 0; }
+    useStateRoot(brains[0].root);
+    const text = await restore(hook, brains);
+    // Under Bun a piped stdout write is asynchronous, and the entry point's process.exit cuts what is still queued;
+    // only end()'s callback waits for it (SMD-2302's measure; review pass 6). Capped, so a stuck pipe holds no exit.
+    if (text) await Promise.race([new Promise((r) => process.stdout.end(`${text}\n`, r)), new Promise((r) => setTimeout(r, 3_000))]);
+    return 0;
   }
   const { minInterval: hookInterval, error: intervalError, raw: intervalRaw } = intervalFlag(args, { aboveZero: false });
   if (intervalError) { log(`error: --min-interval "${intervalRaw}" is not a number of minutes`); console.error(`session-capture: ${intervalError}; nothing captured`); return 1; }

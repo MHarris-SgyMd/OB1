@@ -785,8 +785,22 @@ const APPLY_067_RERUN = " (bun migrate.ts --reapply runs every file in order).";
 // without the mark (review pass 3 of PR 3c-3). The last sentence says which remedy is that brain's.
 const APPLY_067_PARTS = `${APPLY_067_CHAIN}${APPLY_067_WHY}and ${APPLY_067_COMMENTS}${APPLY_067_RERUN} Where the ledger records 165, 154 by hand leaves a validity read without the partly settled mark: take that re-run.`;
 const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/165_partly_settled.sql${APPLY_067_WHY}${APPLY_067_COMMENTS}; and 165 last defines thought_validity, which 154 also defines, so 154 applied by hand leaves a validity read without the partly settled mark until 165 follows it${APPLY_067_RERUN}`;
-/** 067's by-hand remedy, by what the schema holds: the parts' table (151), and 164's read of the parts standing on a thought. */
-const apply067 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_067 : hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS);
+/**
+ * The part decisions' file (SMD-4446 PR 3b-1) last defines review_settled_part, under one more argument, and drops
+ * the six-argument form 151 makes. 151 applied by hand, which the chain asks for, makes that form again beside it,
+ * and a call of six arguments or fewer is then refused as not unique (measured: test-schema's section for the file).
+ * So where the seven-argument form stands, the chain is followed by that file, which drops the older form. On a
+ * brain from before the file nothing is added: the migrator applies it in its turn, and its guard would refuse a
+ * hand apply ahead of 166's helpers. The file by the name the tree gives it: test-preflight reads the name from the
+ * tree, so a renumber fails its row until this follows.
+ */
+const PART_DECISIONS_FILE = "171_part_decisions.sql";
+const THEN_PART_DECISIONS = ` Then apply db/migrations/${PART_DECISIONS_FILE}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
+/** The settled parts row's remedy where the decision this server calls is missing, or an older form stands beside it (SMD-4446 PR 3b-2): the file makes the one and drops the other. */
+const APPLY_PART_DECISIONS = `Apply db/migrations/${PART_DECISIONS_FILE}: it makes the seven-argument review_settled_part and drops the six-argument form (cd db && bun migrate.ts --url <the owner's connection string> --reapply runs every file in order).`;
+/** 067's by-hand remedy, by what the schema holds: the parts' table (151), 164's read of the parts standing on a thought, and the part decisions' form of the decision. */
+const apply067 = (hasParts: boolean, hasPartsOn: boolean, hasPartDecisions: boolean): string =>
+  (!hasParts ? APPLY_067 : `${hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS}${hasPartDecisions ? THEN_PART_DECISIONS : ""}`);
 /**
  * 149's thought_validity has two later definers, each carrying the read
  * whole: the stale parts' file (SMD-4446), with an arm for a settled part's
@@ -3005,6 +3019,9 @@ if (configFailed) {
                      -- …and 164's read of the parts standing on a thought: where it stands, the partly settled file last
                      -- defines thought_validity, and 067's remedy ends at it (SMD-4446 PR 3c-3, review pass 1).
                      to_regprocedure('public.settled_parts_on(uuid[], int)') IS NOT NULL AS has_parts_on,
+                     -- …and the part decisions' form of the decision (SMD-4446 PR 3b-1): where it stands, 151 by hand makes the
+                     -- older form again beside it, and 067's remedy is followed by that file.
+                     to_regprocedure('public.review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)') IS NOT NULL AS has_part_decisions,
                      -- …and whether this role may read the parts' table: the server group's and the worker group's since 151. The census
                      -- reads the parts only then, and says so otherwise: unasked, a role without it lost the whole check.
                      COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads_parts,
@@ -3027,7 +3044,7 @@ if (configFailed) {
                 FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
                WHERE ns.nspname = 'public'
                  AND (p.proname IN ('update_thought', 'record_thought_entities', 'record_supersession_proposal', 'ob1_record_vector_lineage')
-                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; has_parts_on: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
+                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; has_parts_on: boolean; has_part_decisions: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
             const producersCurrent = bodies.records === true && Number(bodies.n) === 6 && bodies.trigger_on === true;
             const rebuildOlder = bodies.has_063 && [["ob1_record_derivation", bodies.marks_clear], ["record_supersession_proposal", bodies.replaces_stale], ["consolidation_candidates", bodies.yields_stale]].filter(([, ok]) => ok !== true).map(([name]) => name as string);
             const reopenOlder = bodies.has_067 && bodies.reopens_settled !== true;
@@ -3242,7 +3259,7 @@ if (configFailed) {
             } else if (reopenOlder) {
               add("lineage", "warn",
                   `every derived row has its lineage row, but rebuild_derived is from before 067 (063 re-applied by hand over it): a proposal the consolidation pass settled is kept as a person's decision on a later text move, so the pair is never judged again (SMD-2297). ${coverage}`,
-                  ledgerRemedy("067", apply067(bodies.has_parts, bodies.has_parts_on)));
+                  ledgerRemedy("067", apply067(bodies.has_parts, bodies.has_parts_on, bodies.has_part_decisions)));
             } else if (Number(c.lineage_pairs)) {
               // 070 (SMD-2313): a proposal standing on a lineage pair — judged
               // before 066, or recorded raw — is a reviewer's alone: a pending
@@ -5916,11 +5933,18 @@ if (configFailed) {
         {
           const stands = await sql.unsafe(`SELECT to_regclass('public.settled_parts') IS NOT NULL AS has_t`)
             .then((r): boolean | { error: string } => (r as { has_t: boolean }[])[0]?.has_t === true, (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+          // The decision's forms (SMD-4446 PR 3b-2): the seven-argument one this server calls, and how many of the
+          // name stand in public. A question that fails leaves the row the queue's alone.
+          const decision = await sql.unsafe(`
+              SELECT to_regprocedure('public.review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)') IS NOT NULL AS current,
+                     (SELECT count(*)::int FROM pg_proc w JOIN pg_namespace wn ON wn.oid = w.pronamespace WHERE wn.nspname = 'public' AND w.proname = 'review_settled_part') AS forms`)
+            .then((r) => (r as { current: boolean; forms: number }[])[0], () => undefined);
           const r = settledPartsCheck({
             stands,
             recorded: ledger.has("151") ? true : ledgerPresent && !ledgerRead ? { unread: whyUnread } : false,
             queue: facts.settledParts, unread: facts.unread.settledParts,
             remedy: ledgerRemedy("151", APPLY_151),
+            ...(decision ? { decision: { current: decision.current === true, forms: Number(decision.forms), recorded: ledger.has(PART_DECISIONS_FILE.slice(0, 3)) ? true : ledgerPresent && !ledgerRead ? { unread: whyUnread } : false, remedy: APPLY_PART_DECISIONS } } : {}),
           });
           add("settled parts", r.status, r.detail, r.fix);
         }
