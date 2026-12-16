@@ -7238,7 +7238,8 @@ try {
     JSON.stringify(userText("a subagent's SMD-50 and PR 105", { isSidechain: true })),
     JSON.stringify({ type: "pr-link", prUrl: "https://github.com/o/r/pull/106" }),
     "not json",
-    // Review pass 1: gh's repository flag before or after the verb; a commit message's lines; an ask in lower case; the harness's own entries.
+    // Review pass 1: gh's repository flag before or after the verb; a commit message's lines; an ask in lower case; the
+    // harness's own entries; a file the session wrote.
     JSON.stringify(assistant([{ type: "tool_use", id: "t2", name: "Bash", input: { command: "gh pr view 42 -R other/repo --json state; gh -R o2/r2 pr checks 43 && gh pr view 44 --repo=o3/r3 | jq .; gh pr view 45 -R" } }])),
     JSON.stringify(assistant([{ type: "tool_use", id: "t3", name: "Bash", input: { command: "git commit -m \"[recipes] x\n\nSMD-90 and PR 1110\n#1113\"", options: [{ note: "nested\nSMD-93" }] } }])),
     JSON.stringify(userText("please look at smd-91 and pr 1120")),
@@ -7259,7 +7260,8 @@ try {
   // ── Whose a claim is ──
   const RWT = join(R15, "calm wt");
   mkdirSync(join(RWT, ".work-claims"), { recursive: true });
-  // A linked worktree of a checkout whose origin is GitHub's o/r: its gitdir, the gitdir's commondir, and the config there.
+  // A linked worktree of a checkout whose gh default (`gh-resolved = base`) is its origin, GitHub's o/r, not its upstream
+  // (review pass 5): its gitdir, the gitdir's commondir, and the config there.
   const GITCOMMON = join(R15, "main-checkout", ".git");
   mkdirSync(join(GITCOMMON, "worktrees", "calm-wt"), { recursive: true });
   writeFileSync(join(GITCOMMON, "worktrees", "calm-wt", "commondir"), "../..\n");
@@ -7350,7 +7352,7 @@ try {
   const flagged = namesOf([JSON.stringify(assistant([{ type: "text", text: "see PR#1313" }, { type: "tool_use", id: "t7", name: "Bash", input: { command: "gh pr view --json state,mergedAt 1310 && gh pr checks --watch 1311; gh pr view -R o5/r5 --json state 1312" } }]))]);
   assert([...flagged.prs.keys()].sort().join() === "#1310,#1311,#1313,o5/r5#1312", `a gh command's number is read past flags between it and the verb, a repository flag among them; PR#N is a PR (review pass 6) (${[...flagged.prs.keys()].join()})`);
   // Review pass 7: a flag's value is never the PR, a number or quoted words among them; a url stands for the number;
-  // a command that writes a file names no PR outside a gh command.
+  // a command names no PR outside a gh command, a sed writing a test's fixtures among them.
   const valued = namesOf([JSON.stringify(assistant([{ type: "tool_use", id: "t8", name: "Bash", input: { command: "gh pr checks --interval 10 1320; gh pr comment --body \"see 12\" 1321; gh pr view https://github.com/o6/r6/pull/77; gh pr merge 1322 --merge --match-head-commit abc; sed -i 's|PR 101|https://github.com/o/r/pull/113|' test.mjs" } }]))]);
   assert([...valued.prs.keys()].sort().join() === "#1320,#1321,#1322,o6/r6#77", `a gh flag's value, a number or quoted words, is never its PR; a url stands for one; a sed writing a test names none (review pass 7) (${[...valued.prs.keys()].join()})`);
   // The boyscout's reader: a flag's value is the verb's own — `-c` takes a comment in close and reopen, `-m` a milestone
@@ -7367,7 +7369,8 @@ try {
   const freeTicket = renderRestore({ names: namesOf([]), brains: [{ name: "stable", connector: "open-brain", claims: [live(9950, "SMD-950", { worktree: "far" })], complete: true, probed: new Set(["SMD-5217 PR 2"]) }], prs: [], root: RWT, session: null, tokens: [{ id: uuid(9951), ticket: "SMD-5217 PR 2", server: "open-brain" }] }) ?? "";
   assert(/"SMD-5217 PR 2": claim 00009951's token is in this worktree, but the claim is not live: released, or lapsed/.test(freeTicket), `a token file whose ticket is no key is never called released (review pass 7) (${freeTicket.split("\n").slice(1).join(" | ")})`);
   // Review pass 3: what the harness hands back as a user entry is output — a `! cmd`'s stdout, a local command's, a
-  // task notification — not the user's words; the command the user typed is theirs, but no prose.
+  // task notification, a channel's message — not the user's words; the command the user typed is theirs, but no prose,
+  // and names a PR only through a gh command (review pass 7).
   const harness = namesOf([
     JSON.stringify(userText("<bash-input>gh pr view 1301 && echo #1302</bash-input>")),
     JSON.stringify(userText("<bash-input>sed -i s/PR 1400/x/ notes.md</bash-input>")),
@@ -7394,7 +7397,8 @@ try {
   assert(bulkyText.length <= RESTORE_LIMITS.text && /^- … \d+ more line\(s\) cut, to keep this under 9,000 characters$/m.test(bulkyText) && /^- PR 101: open, branch "b"$/m.test(bulkyText.split("\n").at(-1)),
     `the whole text stays under its budget, the claims' lines cut from their end and counted, the PRs' kept (review pass 3) (${bulkyText.length} characters)`);
   // Review pass 5: a cut never leaves a heading with none of its lines. Across worktree and holder lengths (lines of
-  // 190 to 308 characters, three brains) the cut falls at every place in the text, a third brain's heading among them:
+  // 190 to 308 characters, three brains) the cut falls at each line from the second brain's last few through the
+  // third's, the third brain's heading among them:
   // without the fix, some of these keep it alone.
   let orphan = null, cuts = 0;
   for (let w = 1; w <= 80 && !orphan; w++) for (let h = 1; h <= 40 && !orphan; h += 3) {
@@ -7406,7 +7410,8 @@ try {
     if (cut > 0 && ls[cut - 1].endsWith(":")) orphan = `worktree ${w}, holder ${h}: ${ls[cut - 1]}`;
   }
   assert(orphan === null && cuts > 1000, `a cut never keeps a heading with none of its lines (review pass 5) (${orphan ?? "none"}; ${cuts} texts cut)`);
-  // Review pass 5: a branch's word-hyphen-digit names no team; a claim recorded for this session with no token here
+  // Review pass 5: a branch's word-hyphen-digit names no team the text lists (review pass 7 probes a branch's team,
+  // never lists it); a claim recorded for this session with no token here
   // has a group of its own.
   const branchy = namesOf([JSON.stringify(userText("bump it, and SMD-12", { gitBranch: "bump/node-22-lts" }))]);
   const branchText = renderRestore({ names: branchy, brains: [{ name: "stable", connector: "open-brain", claims: [live(9900, "SMD-99", { worktree: "far" })], complete: true }], prs: [], root: RWT, session: null, tokens: [] }) ?? "";
@@ -7448,7 +7453,9 @@ try {
     listed.push(args);
     // As the server answers: live claims alone without include_ended; with it, a ticket's claims in every state,
     // released history included, which the restore drops.
-    // Review pass 6: a lapsed claim on another piece of a ticket this worktree holds live; a claim recorded for a session.
+    // Beside `claims`: a released claim (SMD-96); review pass 6: a lapsed claim on another piece of a ticket this
+    // worktree holds live (SMD-20), a claim recorded for a session (SMD-31); review pass 7: a lapsed claim of a team no
+    // live claim holds (ZZZ-5).
     const all = [...claims, live(9112, "SMD-96", { worktree: "old-wt" }, { state: "released" }), live(9113, "SMD-20", { worktree: "far-wt" }, { state: "lapsed", piece: "PR 1" }), live(9114, "SMD-31", {}, { session: "sess-pv", label: "no place" }), live(9115, "ZZZ-5", { worktree: "far-wt" }, { state: "lapsed" })];
     const answer = (value) => Response.json(envelope({ result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value } }));
     if (args.include_ended) return answer({ claims: all.filter((c) => !args.ticket || c.issue === args.ticket), truncated: restoreTicketMore, cursor: restoreTicketMore ? "more" : null });
@@ -7519,7 +7526,8 @@ try {
       `a named ticket held live on an unread page is marked held, never unclaimed: its own read's live claims count (review pass 6) (${(paged ?? "").split("\n").filter((l) => /SMD-30/.test(l)).join(" | ")})`);
     const nullIn = await runHook("null", env, ["--restore"], true);
     assert(nullIn.code === 0 && nullIn.out === "", `stdin that is JSON but no object prints nothing and exits 0 (review pass 2) (${nullIn.code}: ${nullIn.err.slice(0, 100)})`);
-    // A bare number a url also names is looked up once.
+    // A bare number a url also names is looked up once, by -R in the checkout's repository: o/r, its gh default (review
+    // passes 4 and 5).
     const T4 = join(R15, "t4.jsonl");
     writeFileSync(T4, jl([BOUNDARY, userText("PR 101 is https://github.com/o/r/pull/101", { isCompactSummary: true })]));
     writeFileSync(join(R15, "gh-calls"), "");
@@ -7563,7 +7571,7 @@ try {
     const ghe = namesOf([JSON.stringify(assistant([{ type: "tool_use", id: "t6", name: "Bash", input: { command: "gh pr view 46 -R ghe.corp.com/team/svc; gh pr view 47 -R github.com/o4/r4" } }]))]);
     assert([...ghe.prs.keys()].join() === "o4/r4#47", `a GitHub Enterprise host's PR is not looked up on github.com; github.com's host prefix is read (review pass 5) (${[...ghe.prs.keys()].join()})`);
     // Review pass 4: a url's PR needs no directory; a --harness typo on the restore hook exits 0; a date or a colour is
-    // no PR; a long window's parse does not eat the reads' time.
+    // no PR.
     const g6 = await ghPr({ n: 101, repo: "o/r" }, join(R15, "gone-dir"), 3000, join(GH, "gh"));
     const badHarness = await runHook(hookIn, env, ["--restore", "--harness", "claude"]);
     const dated = namesOf([JSON.stringify(userText("pr 2026-12-15 shipped; colour #336699 and #333-4; see #12345 and PR 1234567"))]);

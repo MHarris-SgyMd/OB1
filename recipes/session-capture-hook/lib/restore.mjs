@@ -15,12 +15,12 @@
  * compaction's summary included — a superset of what the new summary can name.
  *
  * What: for each ticket named there that a live claim holds, whose the claim is — this worktree (its token is in
- * `.work-claims/`), a worktree of this one's name with no token here (a group of its own: not this worktree's),
- * another worktree (by the place the claim records, SMD-5193, else the one its label names), or a holder that recorded
- * no place — and when its lease ends; each lapsed claim never released on a named ticket, which may be work paused
- * elsewhere; for each PR named (a few, the latest named first), its state on GitHub now (`gh pr view`); and the
- * tickets named that no live or lapsed claim holds. Each line is a record to check against, and the text says so: it
- * is never an instruction.
+ * `.work-claims/`), a worktree of this one's name with no token here, this session with no token here (each of those
+ * two a group of its own: not this worktree's), another worktree (by the place the claim records, SMD-5193, else the
+ * one its label names), or a holder that recorded no place — and when its lease ends; each lapsed claim never
+ * released on a named ticket, which may be work paused elsewhere; for each PR named (a few, the latest named first),
+ * its state on GitHub now (`gh pr view`); and the tickets named that no live or lapsed claim holds, or whose lapsed
+ * claims went unread. Each line is a record to check against, and the text says so: it is never an instruction.
  *
  * Never a failure: every read has one deadline (RESTORE_BUDGET_MS), and a brain away, a key missing, a gh missing or
  * a transcript unreadable each drops its own lines, never the session's start. Nothing is sent anywhere but the reads
@@ -41,7 +41,11 @@ export const RESTORE_BUDGET_MS = 5_000;
 export const RESTORE_TIMEOUT_S = 15;
 /** The most of a transcript's tail read for the window: a window past it is read from its last bytes. */
 export const WINDOW_MAX_BYTES = 64 * 1024 * 1024;
-/** How many PRs are looked up, the latest named first; how many tickets each group lists. */
+/**
+ * How many PRs are looked up, the latest named first; how many lines each group lists (`own` caps the session's and
+ * the same-name groups too, `foreign` the lapsed claims'; `unheld` each list of keys); the live list's pages; the
+ * tickets probed; the text's characters.
+ */
 export const RESTORE_LIMITS = Object.freeze({ prs: 6, foreign: 15, own: 10, unheld: 20, pages: 5, probes: 20, text: 9_000 });
 
 // ── The window ───────────────────────────────────────────────────────────────
@@ -49,8 +53,9 @@ export const RESTORE_LIMITS = Object.freeze({ prs: 6, foreign: 15, own: 10, unhe
 const BOUNDARY = Buffer.from('"compact_boundary"');
 
 /**
- * The transcript's lines from its last compaction on — that compaction's boundary and summary included — else all of
- * it, at most WINDOW_MAX_BYTES from its end (the first, cut line dropped). A transcript that is not a regular file, or
+ * The transcript's lines from its last compaction on — that compaction's boundary and summary included, and the
+ * segment a partial compaction kept above it where that is in the bytes read (review pass 7) — else all of it, at
+ * most WINDOW_MAX_BYTES from its end (the first, cut line dropped). A transcript that is not a regular file, or
  * can't be read, is no window (null). A tool's output that merely quotes "compact_boundary" is no boundary: each
  * candidate line must parse as Claude Code's own `system` entry of that subtype.
  */
@@ -152,9 +157,9 @@ function shellWords(s) {
 
 /**
  * The PRs gh commands in `text` name: `{ n, repo }`. A command's PR is its first positional argument — a number, `#N`,
- * or a PR's url — past its flags and their values. Its repository is its `-R` or `--repo`, before the verb or among
- * the arguments, else null (the session's own); one that can't be read, or is another host's, means no lookup rather
- * than a lookup in the wrong repository.
+ * or a PR's url — past its flags and their values. Its repository is a url's own, else its `-R` or `--repo`, before
+ * the verb or among the arguments, else null (the session's own); one that can't be read, or is another host's, means
+ * no lookup rather than a lookup in the wrong repository.
  */
 export function ghPrsIn(text) {
   const out = [];
@@ -217,8 +222,9 @@ const FILE_WRITE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"])
 /**
  * The tickets and PRs a window's lines name, each with the position it was last named at and whether it was named in
  * the conversation itself — an ask, the assistant's words, a tool's input, a summary, a branch, a PR link — or only in
- * a tool's result or a file the session wrote (FILE_WRITE_TOOLS; a test's fixtures are not its work). A subagent's
- * entries (`isSidechain`) are not the session's, nor the harness's own (`isMeta`). Returns
+ * a tool's result, a command's output the harness handed back (review pass 3), or a file the session wrote
+ * (FILE_WRITE_TOOLS; a test's fixtures are not its work). A subagent's entries (`isSidechain`) are not the session's,
+ * nor the harness's own (`isMeta`). Returns
  * `{ tickets: Map<key, {at, said}>, prs: Map<"repo#n" | "#n", {n, repo, at}>, branchTeams: Set }`. A PR is read from
  * the conversation alone, never from a tool's result, where numbers abound; in a command, a typed or a tool's, only
  * through a gh command (review pass 7: a `sed` writing a test's fixtures named PRs). A branch names a ticket, and
@@ -272,7 +278,7 @@ export function namesOf(lines) {
 
 // ── The reads ────────────────────────────────────────────────────────────────
 
-/** One `list_claims` page through the claim key: its claims (each an object with an id and a ticket) and its paging. Throws on no answer, a refusal, or an answer that is no list. */
+/** One `list_claims` page through the claim key: its claims (each an object with an `id` and its ticket, `issue`) and its paging. Throws on no answer, a refusal, or an answer that is no list. */
 async function claimsPage(cfg, args, deadline) {
   const left = deadline - Date.now();
   if (left <= 0) throw new Error("no time left");
@@ -323,7 +329,8 @@ export async function ticketClaims(cfg, ticket, deadline) {
 /**
  * The team keys in use: those of the brain's claims and this worktree's tokens, which the brain took as ticket keys.
  * `UTF-8`, `SHA-256` and `ES-2015` are no tickets. Not a branch's: `bump/node-22-lts` names no team, and its NODE-22
- * read as unclaimed work (review pass 5). A team with no claim and no token here has nothing the restore could say.
+ * read as unclaimed work (review pass 5); brainClaims probes a branch's team's tickets, and a claim it finds puts its
+ * team here (review pass 7). A team with no claim and no token here has nothing the restore could say.
  */
 export function teamsInUse(claims, tokens) {
   const teamOf = (k) => String(k).toUpperCase().split("-")[0];
@@ -357,11 +364,12 @@ export async function brainClaims(cfg, { names, tokens }, deadline) {
 }
 
 /**
- * One PR's state on GitHub, by `gh pr view` in the session's directory (or `-R owner/repo` for a url's): `{ pr }`, or
- * `{ missing: true }` when there is no gh to run, or null when it answered nothing usable in time. Never a prompt:
- * GH_PROMPT_DISABLED, and stdin closed. With no repository, the directory must be there: one that is gone is null,
- * never spawned in, since a spawn's ENOENT there reads as no gh. With one (`-R`), the directory is not needed and not
- * used (review pass 4).
+ * One PR's state on GitHub, by `gh pr view` with `-R owner/repo` where its repository is known (a url's, a gh
+ * command's `-R`, or the checkout's that restore folds a bare number into), else in the session's directory:
+ * `{ pr }`, or `{ missing: true }` when there is no gh to run, or null when it answered nothing usable in time. Never
+ * a prompt: GH_PROMPT_DISABLED, and stdin closed. With no repository, the directory must be there: one that is gone
+ * is null, never spawned in, since a spawn's ENOENT there reads as no gh. With one (`-R`), the directory is not
+ * needed and not used (review pass 4).
  */
 export function ghPr({ n, repo }, cwd, ms, gh = "gh") {
   return new Promise((resolve) => {
@@ -421,7 +429,7 @@ export function worktreeOfLabel(label) {
 }
 
 /**
- * Whose a live claim is, seen from the worktree at `root` and the session `session`:
+ * Whose a claim is (a lapsed one's too), seen from the worktree at `root` and the session `session`:
  *   own       its token is in this worktree's `.work-claims/` (`tokenIds`)
  *   other     it records (or its label names) another worktree — even when it records this session's id: a session
  *             that renewed a claim from another worktree works there, and its token is there (review pass 2)
@@ -533,8 +541,9 @@ function prLine(ref, got, here) {
 }
 
 /**
- * The restore's text for one window, from what the reads answered: `brains`, each `{ name, claims, complete, probed }`
- * (brainClaims's; `probed` absent reads as every ticket's lapsed claims known) or `{ name, error }`; `prs`, each
+ * The restore's text for one window, from what the reads answered: `brains`, each `{ name, connector, claims,
+ * complete, probed }` (brainClaims's, with the connector a token's `server` must name for its ended-claim line;
+ * `probed` absent reads as every ticket's lapsed claims known) or `{ name, error }`; `prs`, each
  * `{ ref, got }`. Null when there is nothing to say. Pure: no read, no clock but `now`.
  */
 export function renderRestore({ names, brains, prs, root, session, tokens, now = new Date(), several = false, repo = null }) {
@@ -568,15 +577,16 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
       for (const c of held) {
         const who = whoseClaim(c, { root, session, tokenIds });
         if (who.kind === "own") continue;
-        // A claim recorded for this worktree's name with no token here is not this worktree's: it has a group of its own.
-        // Recorded for this session but no token here: a group of its own, as is one of this worktree's name (review pass 5).
+        // Recorded for this session, or for a worktree of this one's name, with no token here: not this worktree's, so
+        // each has a group of its own (the name's review pass 1, the session's review pass 5).
         (who.kind === "session" ? sessions : who.kind === "samename" ? ambiguous : foreign).push(claimLine(c, who));
       }
       // A lapsed claim never released may be work paused elsewhere; one whose token is here is this worktree's ended claim, below.
       for (const c of was) if (!tokenIds.has(String(c.id).toLowerCase())) paused.push(claimLine(c, whoseClaim(c, { root, session, tokenIds })));
     }
-    // A token here whose claim the brain does not list live: lapsed (and listed so), or released. Only on a complete
-    // list, and only for a token made through this brain's connector.
+    // A token here whose claim the brain does not list live: lapsed (and listed so), released (where its ticket's
+    // claims were read), or either, not known which. Only on a complete list, and only for a token made through this
+    // brain's connector.
     const liveIds = new Set(live.map((c) => String(c.id).toLowerCase()));
     const lapsedAt = new Map(lapsed.map((c) => [String(c.id).toLowerCase(), c.expiresAt]));
     const gone = b.complete ? tokens.filter((t) => t.server === b.connector && !liveIds.has(t.id)) : [];
@@ -596,7 +606,7 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
     if (unread.length) out.push(`No live claim${tag}, its lapsed claims not read, on: ${listed(unread)}.`);
     if (!b.complete) out.push(`(The brain's list of live claims${tag} was cut short, by its ${RESTORE_LIMITS.pages}-page cap, the deadline, or a page with no way on; tickets past the cut read as unclaimed.)`);
   }
-  // One line a PR: a url and a bare number can name the same one, told apart by the url GitHub answers with. `prs`
+  // One line a PR: a url and a bare number can name the same one, known as one by the url GitHub answers with. `prs`
   // come latest-named first, so the first of each is kept.
   const read = prs.filter((x) => x.got?.pr);
   const here = (repo ? String(repo).toLowerCase() : null) ?? read.map((x) => (x.ref.repo ? null : repoOfUrl(x.got.pr.url))).find(Boolean) ?? null;

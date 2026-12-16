@@ -499,7 +499,8 @@ export async function main(argv) {
 
   // The hook itself: JSON on stdin. A terminal is not a hook — say so instead
   // of waiting on it for ever (ninth review pass).
-  // The restore hook exits 0 whatever it meets, these faults included: the log says why (SMD-5217 review passes 1 and 3).
+  // The restore hook exits 0 whatever it meets, these faults included: the log says why, or at a terminal stderr
+  // alone does (SMD-5217 review passes 1 and 3).
   const restoreHook = has(args, "--restore");
   if (process.stdin.isTTY) { console.error(`session-capture: expected the hook's JSON on stdin (a harness pipes it). By hand: --version, --print-hook [claude-code|codex], --check, --dry-run <transcript>, --post <payload> [--post <payload>…], --copy-forget <id>${restoreHook ? ", --preview-restore <transcript>" : ""}.`); return restoreHook ? 0 : 2; }
   let hook;

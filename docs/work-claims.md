@@ -81,7 +81,7 @@ Renew at each commit, before each push, after each long test run, and on each re
 - **Before any renewal,** look beside the token file. A `<claim id>.ended.json` or `<claim id>.blocked.json` there means don't renew: handle it under "Marker files".
 - **On resume, or after a compaction,** read `.work-claims/`. Release a claim whose PR has merged (step 6), and renew the others; then look beside each token file again, since a renewal can leave a marker. To tell: `gh pr view <branch> --json state`; without `gh`, after `git fetch`, the branch has commits and its head is on `origin/main`.
   - **The restore hook can help.** Where it is pasted (`recipes/session-capture-hook/`, "The Restore After a Compaction", SMD-5217), the window after a compaction opens with what the claims and GitHub record now of the tickets and PRs the session named before it. It lists:
-    - another worktree's live claims on the tickets the session named, and, in a group of their own, those recorded for a worktree of this one's name with no token here;
+    - another worktree's or holder's live claims on the tickets the session named, and, in groups of their own, those recorded for this session or for a worktree of this one's name with no token here;
     - lapsed claims never released on those tickets, which may be work paused elsewhere;
     - this worktree's claims, and any whose token is here but which the brain no longer lists live;
     - each PR's state.
