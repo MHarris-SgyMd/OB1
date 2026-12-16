@@ -77,6 +77,7 @@ import {
   PgEngine, LanceEngine, LanceReadModel, dedupTopK, recallAt, nowMs,
   type PayloadPoint, type Filter, type LanceIndexKind, type PgIndexKind,
 } from "./store-backends.ts";
+import type { CorpusItem } from "./lib.ts";
 
 const K = 10;
 const FETCH = Number(process.env.OB1_STORE_FETCH ?? 50);
@@ -141,7 +142,7 @@ async function realCorpus(): Promise<Corpus> {
       process.exit(2);
     }
   }
-  type Item = { id: string; title: string; text: string; labels: string[] };
+  type Item = CorpusItem;
   const corpus = await readJson<Item[]>(CORPUS);
   if (!corpus.ok) {
     if (corpus.missing) console.error(`No corpus at ${CORPUS}. Build it with \`bun build-linear-corpus.ts\`.`);

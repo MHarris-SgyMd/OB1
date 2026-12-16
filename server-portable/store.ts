@@ -1443,7 +1443,12 @@ export type MutationResult =
  * forget_thought (139) takes delete_thought's (042) three arguments; `detach`
  * does not mean the same for each — see each method (SMD-5391).
  */
-export type RemoveThoughtOptions = { id: string; actor?: Actor; detach?: boolean };
+export type RemoveThoughtOptions = {
+  id: string;
+  actor?: Actor;
+  /** Go past active citations: delete keeps each citing row, detached from the source; forget deletes them with the rest. */
+  detach?: boolean;
+};
 /**
  * What delete_thought answers (migration 042). Success: `detached`, the active
  * citations the delete detached from the removed source — non-zero only when

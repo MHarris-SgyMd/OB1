@@ -345,13 +345,6 @@ const APPLY_014 = "Apply the migrations through db/migrations/014_filtered_match
  */
 type LeaseRow = { live: number; expired: number; live_until: string | null };
 type Leases = { live: number; expired: number; liveUntil: string | null };
-/** One overload of a core function as pg_proc gives it: its argument count, its signature and its body (SMD-5391). */
-type ProcRow = { nargs: number; sig: string; src: string };
-/**
- * A grant group's row, as each group's grants query reads it: whether its table stands, the group's functions that
- * are absent, and the table privileges the role lacks (null when the table is absent) (SMD-5391).
- */
-type GrantsRow = { has_table: boolean; missing: string[]; ungranted: string[] | null };
 const NO_LEASES: Leases = { live: 0, expired: 0, liveUntil: null };
 function leasesByKey(rows: ({ work_type: string } & LeaseRow)[]): Map<string, Leases> {
   const out = new Map<string, Leases>();
@@ -1706,6 +1699,14 @@ const configFailed = results.some((r) => r.status === "fail");
 
 // ── Connectivity and schema ──────────────────────────────────────────────────
 // Only worth attempting once the configuration itself is coherent.
+
+/** One overload of a core function as pg_proc gives it: its argument count, its signature and its body (SMD-5391). */
+type ProcRow = { nargs: number; sig: string; src: string };
+/**
+ * A grant group's row, as each group's grants query reads it: whether its table stands, the group's functions that
+ * are absent, and the privileges on its tables and sequences the role lacks (null when the table is absent) (SMD-5391).
+ */
+type GrantsRow = { has_table: boolean; missing: string[]; ungranted: string[] | null };
 
 if (configFailed) {
   add("data layer", "skip", "skipped — fix the configuration above first");

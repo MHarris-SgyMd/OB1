@@ -131,7 +131,7 @@ function items(page: Uint8Array): Item[] {
   return out;
 }
 
-/** A neighbor tuple as decodePage reads it off a page: its version, its neighbour count, and the neighbours' TIDs (null for an unused slot) (SMD-5391). */
+/** A neighbor tuple as decodePage reads it off a page: its version, its slot count, and a TID per slot (null for an unused one) (SMD-5391). */
 type NeighborTuple = { version: number; count: number; tids: (Tid | null)[] };
 
 /**

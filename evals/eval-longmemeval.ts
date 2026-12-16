@@ -158,7 +158,6 @@ if (!["load", "score", "both", "windows"].includes(PHASE)) { console.error(`OB1_
 const CHUNKS = process.env.OB1_EVAL_LME_CHUNKS ?? "thought_chunks";
 if (!/^[a-z_][a-z0-9_]{0,62}$/.test(CHUNKS)) { console.error(`OB1_EVAL_LME_CHUNKS must be a plain lower-case identifier, not ${CHUNKS}.`); process.exit(2); }
 
-
 /**
  * Only the fields scoring reads — the gold set, the question text and type, and
  * the session-id list the isolation control checks against. The heavy

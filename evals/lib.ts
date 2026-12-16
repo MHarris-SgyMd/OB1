@@ -132,6 +132,9 @@ export function median(xs: readonly number[]): number {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
+/** An item of the Linear corpus build-linear-corpus.ts writes: its id, title, text and labels, and no comments (SMD-5391). */
+export type CorpusItem = { id: string; title: string; text: string; labels: string[] };
+
 /** A LongMemEval turn, as longmemeval_s.json holds it (SMD-5391). */
 export type LmeTurn = { role: string; content: string };
 /**
