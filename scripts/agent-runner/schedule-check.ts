@@ -471,7 +471,26 @@ export async function selfCheck(): Promise<number> {
       failsPub("the bootstrap exits 1", (a) => (a[0] === "bootstrap" ? { code: 1, out: "Bootstrap failed: 1: Operation not permitted" } : base1.run(a)), "Run setup.ts schedule --publish again");
       const thrown = fakeLaunchctl({ loaded: oldPub, onBootout: () => { thrown.later.throws = "print"; } });
       failsPub("a throw while the bootout is waited on", thrown.run, "wait a moment, then setup.ts schedule --publish again.");
-      schedule(io(p, plc.run), true);
+      // The two failures after the old job is gone, each on a home of its own: the plist that can't be deleted, and
+      // the log swapped under the bootout.
+      {
+        const q = homeWithStamp();
+        withApp(q);
+        const first = fakeLaunchctl();
+        schedule(io(q, first.run), true);
+        const agents = join(q.home, "Library", "LaunchAgents");
+        const pinned = fakeLaunchctl({ loaded: first.argv() ?? [], onBootout: () => chmodSync(agents, 0o500) });
+        const kept = schedule(io(q, pinned.run, []), true);
+        chmodSync(agents, 0o700);
+        ok(process.getuid?.() === 0 || (!kept.ok && text(kept).includes("setup.ts schedule --publish again once this is mended") && !text(kept).includes("setup.ts schedule again") && existsSync(plistPath(q.home))), "a schedule --publish that fails (the old plist can't be deleted) says to run it again with --publish");
+        const w = homeWithStamp();
+        withApp(w);
+        const firstW = fakeLaunchctl();
+        schedule(io(w, firstW.run), true);
+        const swapped = fakeLaunchctl({ loaded: firstW.argv() ?? [], onBootout: () => { const log = logPath(w.home); rmSync(log); writeFileSync(`${log}.notes`, "mine\n", { mode: 0o644 }); linkSync(`${log}.notes`, log); } });
+        const none = schedule(io(w, swapped.run, []), true);
+        ok(!none.ok && text(none).includes("no job is loaded, and none will start at the next login: setup.ts schedule --publish again once this is mended") && !text(none).includes("setup.ts schedule again"), "a schedule --publish that fails (the log swapped under the bootout) says to run it again with --publish");
+      }
       const off = schedule(io(p, plc.run), false);
       ok(off.ok && !plc.argv()?.includes("--publish") && verifyOf(p, plc.run).text.includes("not publishing"), "scheduled again without --publish: launchd runs it without, and verify says so");
     });
@@ -621,40 +640,54 @@ export async function selfCheck(): Promise<number> {
       // Whatever differs from what this checkout's schedule would write is said by one line, which shows the lines each
       // has alone; each row holds the line whole, from its plist's path to its command.
       const tickPath = join(h.install, TICK_SCRIPT);
+      /** A `<string>` line as the plist has it, without its indent: what the difference line shows of one. */
+      const str = (value: string): string => `<string>${value}</string>`;
       const differs = (job: string, mine: string, publishing = false): string => `schedule: ${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${job}. Only this checkout's would have: ${mine}. To write the job as this checkout would: setup.ts schedule${publishing ? " --publish" : ""} again`;
       const asPublishing = (s: string): string => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--publish</string>\n");
-      edited("another tick", (s) => s.replace(tickPath, join(h.home, "a-worktree", TICK_SCRIPT)), differs(join(h.home, "a-worktree", TICK_SCRIPT), tickPath));
-      edited("another Claude Code path", (s) => s.replace(`<string>${h.claude.path}</string>`, "<string>/elsewhere/claude</string>"), differs("/elsewhere/claude", h.claude.path));
-      edited("another Claude Code checksum", (s) => s.replace(`<string>${h.claude.sha256}</string>`, `<string>${"f".repeat(64)}</string>`), differs("f".repeat(64), h.claude.sha256));
-      edited("another Claude Code version", (s) => s.replace("<string>2.1.329</string>", "<string>2.1.330</string>"), differs("2.1.330", "2.1.329"));
-      edited("written before --no-install joined the start flags", (s) => s.replace("    <string>--no-install</string>\n", ""), differs("nothing", "--no-install"));
+      edited("another tick", (s) => s.replace(tickPath, join(h.home, "a-worktree", TICK_SCRIPT)), differs(str(join(h.home, "a-worktree", TICK_SCRIPT)), str(tickPath)));
+      edited("another Claude Code path", (s) => s.replace(`<string>${h.claude.path}</string>`, "<string>/elsewhere/claude</string>"), differs(str("/elsewhere/claude"), str(h.claude.path)));
+      edited("another Claude Code checksum", (s) => s.replace(`<string>${h.claude.sha256}</string>`, `<string>${"f".repeat(64)}</string>`), differs(str("f".repeat(64)), str(h.claude.sha256)));
+      edited("another Claude Code version", (s) => s.replace("<string>2.1.329</string>", "<string>2.1.330</string>"), differs(str("2.1.330"), str("2.1.329")));
+      edited("written before --no-install joined the start flags", (s) => s.replace("    <string>--no-install</string>\n", ""), differs("nothing", str("--no-install")));
       // A job that publishes is sent to be written again with --publish, wherever --publish stands in it.
-      edited("a publishing job written before --no-install joined", (s) => asPublishing(s).replace("    <string>--no-install</string>\n", ""), differs("nothing", "--no-install", true));
-      edited("a publishing job with --publish moved before --claude", (s) => asPublishing(s).replace("    <string>--publish</string>\n", "").replace("    <string>--claude</string>\n", "    <string>--publish</string>\n    <string>--claude</string>\n"), differs("nothing", "nothing (the same words: the file differs in spacing, line ends, tags or order)", true));
-      edited("a flag this checkout doesn't write, as a newer checkout's job might hold", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>--fourth-flag</string>\n"), differs("--fourth-flag", "nothing"));
-      // A difference that is no word: said as that, not as an order (review pass 4).
-      edited("a trailing space on one line", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string> \n"), differs("nothing", "nothing (the same words: the file differs in spacing, line ends, tags or order)"));
-      edited("two blank lines added", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n\n\n"), differs("nothing", "nothing (the same words: the file differs in spacing, line ends, tags or order)"));
+      edited("a publishing job written before --no-install joined", (s) => asPublishing(s).replace("    <string>--no-install</string>\n", ""), differs("nothing", str("--no-install"), true));
+      edited("a publishing job with --publish moved before --claude", (s) => asPublishing(s).replace("    <string>--publish</string>\n", "").replace("    <string>--claude</string>\n", "    <string>--publish</string>\n    <string>--claude</string>\n"), differs("nothing", "nothing (the same lines: the file differs in indentation, trailing spaces, line ends, blank lines or order)", true));
+      edited("a flag this checkout doesn't write, as a newer checkout's job might hold", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>--fourth-flag</string>\n"), differs(str("--fourth-flag"), "nothing"));
+      // A difference that is no line of its own: said as that (review pass 4).
+      edited("a trailing space on one line", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string> \n"), differs("nothing", "nothing (the same lines: the file differs in indentation, trailing spaces, line ends, blank lines or order)"));
+      edited("two blank lines added", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n\n\n"), differs("nothing", "nothing (the same lines: the file differs in indentation, trailing spaces, line ends, blank lines or order)"));
+      // The lines are shown as the file has them: no tag taken off, no entity read back, no white space closed inside
+      // one (review pass 5: each of those made two different files show as one, or a difference show as none).
+      edited("an empty argument added", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string></string>\n"), differs(str(""), "nothing"));
+      edited("an argument with its tags taken off", (s) => s.replace("    <string>--no-install</string>\n", "    --no-install\n"), differs("--no-install", str("--no-install")));
+      edited("a no-break space after a flag, inside its tags", (s) => s.replace("<string>--no-install</string>", "<string>--no-install\u00a0</string>"), differs(str("--no-install\u00a0"), str("--no-install")));
+      edited("a no-break space for a space in the comment: the two sides show alike, and the line says so", (s) => s.replace("<!-- The agent", "<!--\u00a0The agent"), "(the two differ in characters that show alike, or past what is shown). To write the job as this checkout would: setup.ts schedule again");
       // What a hand edit can hold is shown as text for a terminal, and no more of it than DIFFERENCE_MAX: the command
-      // at the line's end stays in sight (review pass 4: 10,000 added lines made a line of 289,309 characters, raw).
-      edited("an escape sequence and an entity in an argument", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>\u001b[2Ja&amp;b</string>\n"), differs("<U+001B>[2Ja&b", "nothing"));
+      // at the line's end stays in sight (review pass 4: a line of added arguments was printed whole and raw).
+      edited("an escape sequence and an entity in an argument", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>\u001b[2Ja&amp;b</string>\n"), differs(str("<U+001B>[2Ja&amp;b"), "nothing"));
       {
         const many = good0.replace("    <string>--no-install</string>\n", `    <string>--no-install</string>\n${"    <string>--padding</string>\n".repeat(10_000)}`);
         writeFileSync(plist, many);
         const r = report(fakeLaunchctl({ loaded: readJob(many)?.argv ?? ["?"] }).run);
-        ok(r.ok === false && r.text.length < 2 * DIFFERENCE_MAX + 600 && r.text.includes("Only the job has: --padding --padding") && r.text.includes("…. Only this checkout's would have: nothing. To write the job as this checkout would: setup.ts schedule again"), "10,000 arguments added: the difference is cut, and the line still ends with the command");
+        const cut = `${`${str("--padding")} `.repeat(100).slice(0, 399)}…`;
+        ok(DIFFERENCE_MAX === 400 && r.ok === false && r.text.endsWith(`Only the job has: ${cut}. Only this checkout's would have: nothing. To write the job as this checkout would: setup.ts schedule again`), "10,000 arguments added: the difference is cut at 400 characters, its last an ellipsis, and the line still ends with the command");
         writeFileSync(plist, good0);
       }
-      edited("an argument added", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--help</string>\n"), differs("--help", "nothing"));
-      edited("an argument written twice", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>2.1.329</string>\n"), differs("2.1.329", "nothing"));
-      edited("another working directory", (s) => s.replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), differs("/tmp", h.state));
+      edited("an argument added", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--help</string>\n"), differs(str("--help"), "nothing"));
+      edited("an argument written twice", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>2.1.329</string>\n"), differs(str("2.1.329"), "nothing"));
+      edited("another working directory", (s) => s.replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), differs(str("/tmp"), str(h.state)));
       edited("kept alive", (s) => s.replace("  <key>RunAtLoad</key>", "  <key>KeepAlive</key>\n  <true/>\n  <key>RunAtLoad</key>"), differs("<key>KeepAlive</key> <true/>", "nothing"));
-      edited("an environment variable added", (s) => s.replace("    <key>PATH</key>", "    <key>DYLD_INSERT_LIBRARIES</key>\n    <string>/x.dylib</string>\n    <key>PATH</key>"), differs("<key>DYLD_INSERT_LIBRARIES</key> /x.dylib", "nothing"));
+      edited("an environment variable added", (s) => s.replace("    <key>PATH</key>", "    <key>DYLD_INSERT_LIBRARIES</key>\n    <string>/x.dylib</string>\n    <key>PATH</key>"), differs(`<key>DYLD_INSERT_LIBRARIES</key> ${str("/x.dylib")}`, "nothing"));
       edited("no calendar interval", (s) => s.replace(/<key>StartCalendarInterval<\/key>\s*<array>[\s\S]*?<\/array>/, ""), "isn't as setup.ts schedule writes it: write it again with that (with --publish if its runs were published)");
       const goneBun = join(h.home, "gone-bun");
       writeFileSync(plist, jobPlist({ ...jobOf(h), bun: goneBun }));
       const bunGone = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: goneBun }) }).run);
       ok(bunGone.ok === false && bunGone.text.includes("Bun is gone"), "a job whose Bun is gone: a failure");
+      // The job's Bun is the plist's own word: named for a terminal, as the difference is (review pass 5).
+      const oddBun = join(h.home, "gone\u001b[2Jbun");
+      writeFileSync(plist, jobPlist({ ...jobOf(h), bun: oddBun }));
+      const bunOdd = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: oddBun }) }).run);
+      ok(bunOdd.ok === false && bunOdd.text.includes("gone<U+001B>[2Jbun), so launchd can't start a tick") && !bunOdd.text.includes("\u001b"), "a job whose Bun's path holds an escape sequence: the path is named for a terminal, not printed raw");
       writeFileSync(plist, jobPlist({ ...jobOf(h), bun: goneBun, publish: true }));
       const bunGonePublishing = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: goneBun, publish: true }) }).run);
       ok(bunGonePublishing.ok === false && bunGonePublishing.text.endsWith("so launchd can't start a tick: setup.ts schedule --publish again"), "a publishing job whose Bun is gone: a failure, sent to setup.ts schedule --publish");

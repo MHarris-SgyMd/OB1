@@ -20,6 +20,7 @@ import { TICK_LOCK, holderOf, lockTick } from "./gates.ts";
 import { lockFile } from "./lock.ts";
 import { loadRunner } from "./live-run.ts";
 import { START_FLAGS, privateDirProblem, shown } from "./dry-run.ts";
+import { printable } from "./guard.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { sha256Hex } from "./profile.ts";
 
@@ -156,19 +157,25 @@ export function printedArgs(out: string): string[] | null {
 export const DIFFERENCE_MAX = 400;
 
 /**
- * The lines of plist `a` that plist `b` lacks, in `a`'s order, each without its indent and, for a `<string>`, without
- * its tags and with its entities read back; counted, so a line twice in `a` and once in `b` is lacking once. On one
- * line, for a terminal: white space closed (so blank lines show as nothing), hidden characters named, cut at DIFFERENCE_MAX (the plist is the user's
- * own file, and a hand edit can hold anything). Empty when `b` has them all.
+ * The lines of plist `a` that plist `b` lacks, in `a`'s order, each as the file has it but for its indent and the
+ * spaces, tabs and carriage return at its end; counted, so a line twice in `a` and once in `b` is lacking once. Nothing
+ * else is read out of a line: no tag is taken off and no entity read back, so two lines that differ are two lines
+ * here (review pass 5: each such reading made some pair of different files show as the same).
  */
-function linesLacking(a: string, b: string): string {
-  const bare = (s: string): string[] => s.split("\n").map((l) => l.trim()).map((l) => { const m = /^<string>(.*)<\/string>$/.exec(l); return m ? unxml(m[1]) : l; });
+function linesLacking(a: string, b: string): string[] {
+  const bare = (s: string): string[] => s.split("\n").map((l) => l.replace(/^[ \t]+|[ \t\r]+$/g, ""));
   const rest = bare(b);
-  return shown(bare(a).filter((l) => {
+  return bare(a).filter((l) => {
     const at = rest.indexOf(l);
     if (at >= 0) rest.splice(at, 1);
     return at < 0;
-  }).join(" "), DIFFERENCE_MAX);
+  });
+}
+
+/** Lines of a plist on one line for a terminal: blank ones left out, hidden characters named, cut at DIFFERENCE_MAX (the plist is the user's own file, and a hand edit can hold anything). */
+function shownLines(lines: string[]): string {
+  const cps = [...printable(lines.filter((l) => l !== "").join(" "))];
+  return cps.length > DIFFERENCE_MAX ? `${cps.slice(0, DIFFERENCE_MAX - 1).join("")}…` : cps.join("");
 }
 
 /**
@@ -591,6 +598,8 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
     // publish. Every line below that sends the job to be written again ends with this one command; the two above, which
     // can't read the job, say "with --publish if its runs were published".
     const publish = job.argv.includes("--publish");
+    // The job's Bun as each line below names it: the plist's own word, for a terminal (review pass 5).
+    const bunShown = shown(job.argv[0], 200);
     const again = `setup.ts schedule${publish ? " --publish" : ""} again`;
     const rewrite = (why: string): { ok: boolean; text: string } => bad(`${why}: ${again}`);
     // No cause is read out of the job. The plist is, or is not, what this checkout's `schedule` would write now for the
@@ -600,17 +609,20 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
     // some pairing of checkouts; the README says what to do when the install moves).
     const want = jobPlist({ bun: job.argv[0], install: installPath(io.state), state: io.state, claude: stamp.claude, publish, log: logPath(io.home) });
     if (text !== want) {
-      const [mine, theirs] = [linesLacking(text, want), linesLacking(want, text)];
-      return rewrite(`${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${mine || "nothing"}. Only this checkout's would have: ${theirs || "nothing"}${mine || theirs ? "" : " (the same words: the file differs in spacing, line ends, tags or order)"}. To write the job as this checkout would`);
+      const [mine, theirs] = [shownLines(linesLacking(text, want)), shownLines(linesLacking(want, text))];
+      // Neither side has a line of its own: what differs is what a line is compared without. Both show the same: the
+      // lines differ in characters a terminal draws alike, or past the cut.
+      const note = !mine && !theirs ? " (the same lines: the file differs in indentation, trailing spaces, line ends, blank lines or order)" : mine.replace(/\s+/gu, " ") === theirs.replace(/\s+/gu, " ") ? " (the two differ in characters that show alike, or past what is shown)" : "";
+      return rewrite(`${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${mine || "nothing"}. Only this checkout's would have: ${theirs || "nothing"}${note}. To write the job as this checkout would`);
     }
-    if (!existsSync(job.argv[0]) || !statSync(job.argv[0]).isFile()) return rewrite(`the job's Bun is gone (${job.argv[0]}), so launchd can't start a tick`);
+    if (!existsSync(job.argv[0]) || !statSync(job.argv[0]).isFile()) return rewrite(`the job's Bun is gone (${bunShown}), so launchd can't start a tick`);
     let bunSha: string;
     try {
       bunSha = sha256Hex(readFileSync(job.argv[0]));
     } catch (e) {
-      return bad(`the job's Bun (${job.argv[0]}) can't be read: ${(e as Error).message}`);
+      return bad(`the job's Bun (${bunShown}) can't be read: ${shown((e as Error).message, 300)}`);
     }
-    if (stamp.bunSha !== null && bunSha !== stamp.bunSha) return bad(`the job's Bun (${job.argv[0]}) is not the one the probes ran on, so every run would be refused: run the probes again on it`);
+    if (stamp.bunSha !== null && bunSha !== stamp.bunSha) return bad(`the job's Bun (${bunShown}) is not the one the probes ran on, so every run would be refused: run the probes again on it`);
     if (!existsSync(tick) || !statSync(tick).isFile()) return bad(`the install has no tick at ${tick}: move it to a commit that has one (setup.ts checkout)`);
     const start = startProblem(io.home, io.runnerDir, publish);
     if (start !== null) return bad(start);

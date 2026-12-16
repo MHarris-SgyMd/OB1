@@ -259,7 +259,7 @@ export async function selfCheck(): Promise<number> {
       const noClaude = await drive({ argv: ["--claude", join(root, "no-such-claude"), "--sha256", "a".repeat(64), "--version", "1"] });
       ok(noClaude.code === 2 && noClaude.err.includes("doesn't resolve to a file") && noClaude.sent.length === 0 && noClaude.awakeCalls.length === 0, "a --claude that doesn't resolve: refused before any lock or request");
       const help = await drive({ argv: ["--help"] });
-      ok(help.code === 0 && help.out.includes("tick.ts --claude"), "--help says how to start it");
+      ok(help.code === 0 && help.out.includes("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/tick.ts --claude"), "--help says how to start it, with the three flags");
       const { runner, state } = dirs({ restUrl: "" });
       const noRest = await drive({ runner, state });
       ok(noRest.code === 2 && noRest.err.includes("restUrl") && noRest.sent.length === 0, "a config with no restUrl: refused before any request (loadRunner)");

@@ -1030,6 +1030,15 @@ if (scenario === "turn-first") {
         }
       };
       const pinnedArgs = ["--claude", "/obr-nonexistent-xyz-probe", "--sha256", "x".repeat(64), "--version", "2.1.319", "--state", join(fixture, "exit2-state")];
+      // --help says how to start the probes, with the three flags: said on stdout, so caught here.
+      {
+        const saved = console.log;
+        const said: string[] = [];
+        console.log = (...parts: unknown[]) => { said.push(parts.map(String).join(" ")); };
+        let code: number;
+        try { code = await probesMain(["--help"], START_FLAGS); } finally { console.log = saved; }
+        await ok(() => code === 0 && said.join("\n").includes("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude"), "the probes' --help says how to start them, with the three flags");
+      }
       const sweep = await refusal(() => probesMain(pinnedArgs, ["--no-env-file", "--config=/dev/null"]));
       await ok(() => sweep.code === 2 && sweep.said === startFlagsProblem(["--no-env-file", "--config=/dev/null"]), "the probes started with the two older flags: refused, in the words every command gives (SMD-5376)");
       const one = await refusal(() => checksProbeMain(pinnedArgs.slice(0, 6), ["--no-env-file", "--config=/dev/null"]));

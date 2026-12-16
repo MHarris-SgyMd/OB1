@@ -665,19 +665,20 @@ export async function selfCheck(): Promise<number> {
     // A process table of the self-check's own, handed to every case through main: step 0 never reads the real one here.
     const NO_PROCS: ProcessDeps = { list: () => [], kill: () => { throw new Error("no signal in the self-check"); }, sleep: async () => {}, self: { pid: 1, pgid: 1 } };
     const writeConfig = (extra: Record<string, string>): void => writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: MAINTAINER, mainCheckout: "/nonexistent", restUrl: "http://127.0.0.1:1/api", ...extra }), { mode: 0o600 });
-    const drive = async (argv: string[], execArgv: string[] = [...START_FLAGS]): Promise<{ code: number; err: string; fetches: number; spawns: number }> => {
+    const drive = async (argv: string[], execArgv: string[] = [...START_FLAGS]): Promise<{ code: number; err: string; out: string; fetches: number; spawns: number }> => {
       let fetches = 0;
       let spawns = 0;
       const errs: string[] = [];
+      const outs: string[] = [];
       const io: Io = {
         // A state directory of the self-check's own: a case that wrongly got past its refusal must not reach the runner's.
         argv, env: {}, runnerDir, execArgv, cwd: pubRoot, stateDir: join(pubRoot, "drive-state"), processes: NO_PROCS, suitesPlan: () => "the self-check's stand-in",
         fetch: async () => { fetches++; throw new Error("no network in the self-check"); },
         git: () => ({ code: 1, stdout: "", stderr: "no git in the self-check" }),
         spawnImpl: () => { spawns++; throw new Error("no spawn in the self-check"); },
-        out: () => {}, err: (m) => errs.push(m),
+        out: (m) => outs.push(m), err: (m) => errs.push(m),
       };
-      return { code: await main(io), err: errs.join("\n"), fetches, spawns };
+      return { code: await main(io), err: errs.join("\n"), out: outs.join("\n"), fetches, spawns };
     };
     const PINNED = ["--claude", join(pubRoot, "claude"), "--sha256", "a".repeat(64), "--version", "2.1.319"];
     writeConfig({});
@@ -687,6 +688,11 @@ export async function selfCheck(): Promise<number> {
       const without = await drive(["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], START_FLAGS.filter((f) => f !== flag));
       await ok(() => without.code === 2 && without.err.includes(`(this start had no ${flag})`) && without.fetches === 0 && without.spawns === 0, `started with every flag but ${flag}: refused, naming it, before any request or session`);
     }
+    // The plan, which is what a start without --execute is, refuses the same: no mode starts without the flags.
+    const planOlder = await drive(["--ticket", "SMD-9", ...PINNED], ["--no-env-file", "--config=/dev/null"]);
+    await ok(() => planOlder.code === 2 && planOlder.err.includes("(this start had no --no-install)") && planOlder.fetches === 0 && planOlder.spawns === 0, "a plan started with the two older flags: refused, naming the flag, before any request or session");
+    const helpSaid = await drive(["--help"]);
+    await ok(() => helpSaid.code === 0 && helpSaid.out.includes("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket"), "--help says how to start it, with the three flags");
     const noPin = await drive(["--ticket", "SMD-9", "--execute", "--publish"]);
     const badSha = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "ABC", "--version", "1"]);
     const noVersion = await drive(["--ticket", "SMD-9", "--execute", "--publish", "--claude", "/x", "--sha256", "a".repeat(64)]);

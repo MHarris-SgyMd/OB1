@@ -70,8 +70,8 @@ export const START_WHY = "Bun otherwise reads a .env and a bunfig.toml where it 
 /**
  * Why a start with `execArgv` is refused for its flags, or null when it has them all: the flags to start Bun with, the
  * ones this start lacked, and what Bun does without them. The one check and the one wording for every command that
- * refuses (SMD-5376). A flag more than these is not refused, though a later `--config=<file>` or `--env-file=<file>`
- * undoes the first two (measured; SMD-5382).
+ * refuses (SMD-5376). A flag more than these is not refused, though a later `--config=<file>`, or an
+ * `--env-file=<file>` before or after, undoes one of the first two (measured; SMD-5382).
  */
 export function startFlagsProblem(execArgv: readonly string[]): string | null {
   const lacking = START_FLAGS.filter((f) => !execArgv.includes(f));

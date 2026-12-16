@@ -51,7 +51,7 @@ function nodeModulesAbove(dir: string): string[] {
 /** The runner's README, from this file. */
 const RUNNER_README = join(import.meta.dir, "README.md");
 /** The files whose code writes the flags out in a string (a usage line, a `--help`, a refusal's command): read, or the reading read no code. */
-const WRITTEN_IN_CODE = ["tick.ts", "live-run.ts", "probes.ts"].map((f) => join(import.meta.dir, f));
+const WRITTEN_IN_CODE = ["tick.ts", "live-run.ts", "probes.ts", "suites.ts"].map((f) => join(import.meta.dir, f));
 /** The runner's design page, from this file: written as one path, so the checker's reading of which code names a document sees it (check 47). */
 const DESIGN_PAGE = join(import.meta.dir, "../../docs/agent-runner.md");
 
@@ -106,21 +106,22 @@ export async function selfCheck(): Promise<number> {
   for (const flag of START_FLAGS) ok(startFlagsProblem(START_FLAGS.filter((f) => f !== flag)) === problem(flag), `a start with every flag but ${flag}: a problem that names it (no one flag stands for the three)`);
   ok(startFlagsProblem([...START_FLAGS]) === null && startFlagsProblem(["--smol", ...START_FLAGS, "-i"]) === null, "a start with the three, alone or among other flags: not refused (a later flag that undoes one of the older two is SMD-5382's)");
   ok(startFlagsProblem(["--no-env-file", "--config=/dev/null.toml", "--no-install"]) === problem("--config=/dev/null") && startFlagsProblem(["--no-env-files", "--config=/dev/null", "--no-installs"]) === problem("--no-env-file --no-install"), "a flag that only begins as one of the three is not that flag");
+  for (const alike of ["--no-instal", "--NO-INSTALL", " --no-install", "--no-install ", "--no_install", "no-install"]) ok(startFlagsProblem(["--no-env-file", "--config=/dev/null", alike]) === problem("--no-install"), `${JSON.stringify(alike)} is not --no-install`);
 
   // How the flags are written down (review pass 1: a usage line, a shebang and a refusal's command each kept two
   // flags under a mutant, and no row saw it).
   const whole = START_FLAGS.join(" ");
   const older = START_FLAGS.slice(0, 2).join(" ");
   ok(shortForms(`bun ${older} x.ts\nbun ${whole} x.ts\n["${START_FLAGS.join('", "')}"]`, START_FLAGS).length === 1 && shortForms(`bun ${whole} x.ts`, START_FLAGS).length === 0, "the reader of written flags finds a line with the two older flags alone, and neither the three nor a list in code");
-  const fake = writtenProblems([{ name: "/r/a.ts", text: `bun ${older} a.ts` }, { name: "/r/b.md", text: `bun ${whole} b.ts` }], START_FLAGS, ["/r/a.ts", "/r/b.md", "/r/c.md"]);
-  ok(fake.short.length === 1 && fake.short[0].startsWith("r/a.ts: ") && fake.unread.join() === "r/a.ts,r/c.md", "and says which file writes them short, and which file that must write the three out was not read or doesn't");
+  const fake = writtenProblems([{ name: "/r/first.ts", text: `bun ${whole} first.ts` }, { name: "/r/a.ts", text: `bun ${older} a.ts` }, { name: "/r/b.md", text: `bun ${whole} b.ts` }, { name: "/q/c.md", text: `bun ${whole} c.ts` }], START_FLAGS, ["/r/a.ts", "/r/b.md", "/r/c.md"]);
+  ok(fake.short.length === 1 && fake.short[0].startsWith("r/a.ts: ") && fake.unread.join() === "r/a.ts,r/c.md", "and says which file writes them short, whichever it is among those read, and which file that must write the three out was not read (one of its name elsewhere is not it) or doesn't");
   // Every .ts and .md file of this directory and the design page, a link followed: what a reader opens is what is read.
   const files = [...readdirSync(import.meta.dir).filter((f) => f.endsWith(".ts") || f.endsWith(".md")).map((f) => join(import.meta.dir, f)), DESIGN_PAGE]
     .filter((path) => existsSync(path) && statSync(path).isFile())
     .map((path) => ({ name: path, text: readFileSync(path, "utf8") }));
   const written = writtenProblems(files, START_FLAGS, [RUNNER_README, DESIGN_PAGE, ...WRITTEN_IN_CODE]);
   ok(written.unread.length === 0 && written.short.length === 0, written.unread.length
-    ? `how the flags are written down could not be read: ${written.unread.join(" and ")} must be here and write the three out, and ${written.unread.length === 1 ? "was" : "were"} not read or ${written.unread.length === 1 ? "doesn't" : "don't"}`
+    ? `how the flags are written down could not be read: ${written.unread.join(" and ")} must be here and write the three out, and ${written.unread.length === 1 ? "was" : "were"} not read or ${written.unread.length === 1 ? "doesn't" : "don't"} (a file whose code builds them from START_FLAGS now comes off WRITTEN_IN_CODE here, with a row for what it prints)`
     : `no file of the runner's, nor its design page, writes the two older flags, one after the other, without the rest (${files.length} files read)${written.short.length ? `: ${written.short.slice(0, 5).join(" | ")}` : ""}`);
 
   let root: string;
