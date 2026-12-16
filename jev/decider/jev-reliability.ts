@@ -13,7 +13,7 @@ const fs = require("node:fs");
 const G = process.env.OB1_JEV_GOLD_DIR;
 if (!G) { console.error("set OB1_JEV_GOLD_DIR to the SMD-1961 evals dir with the gold files"); process.exit(2); }
 const rd = (f: string) => JSON.parse(fs.readFileSync(`${G}/${f}`, "utf8"));
-const a = rd("grader-a.json"), b = rd("grader-b.json"), dec = rd("adjudication-decisions.json"), key = rd("grading-key.json").key;
+const a = rd("grader-a.json"), dec = rd("adjudication-decisions.json"), key = rd("grading-key.json").key;
 const gold: Record<string, number> = {};
 for (const id of Object.keys(key)) gold[id] = dec[id] ? dec[id][0] : ((a[id]?.[0] ?? 0));
 const sheet = fs.readFileSync(`${G}/grading-sheet.jsonl`, "utf8").split("\n").filter(Boolean).map((l: string) => JSON.parse(l));
