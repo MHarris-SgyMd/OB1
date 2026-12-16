@@ -21,6 +21,9 @@
  *
  * A new migration's section goes at this file's end, as before.
  *
+ * Every `.ts` file in db/test-schema/ but support.ts is a part: a helper the
+ * sections share goes in support.ts.
+ *
  * To cut the next range out as part N:
  * - its file is db/test-schema/part-N.ts, named so: a docblock naming its
  *   range; the imports its sections use, one directory deeper (`./x` becomes
@@ -34,9 +37,8 @@
  *   `join(MIGRATIONS, …)`, `import.meta.dir` becomes `HERE`, and a dynamic
  *   `import("../x")` becomes `import("../../x")`.
  * - Its `await import("./test-schema/part-N.ts");` goes below part N-1's,
- *   above `freshBrain()` here, with its `await`. A part that did not open fails
- *   a row before the report here, and one that opened and did not end fails
- *   one at the report.
+ *   above `freshBrain()` here, with its `await`. suiteEnds() fails a row for a
+ *   part that did not open, and for one that opened and did not end.
  * - Here: drop the imports and the brainHelpers names no section left uses
  *   (check-unused names them), and move the range in this header and above
  *   `freshBrain()` on.
@@ -89,14 +91,15 @@ import {
 import { linearAdapter, SAMPLE_ISSUE } from "./ingest-linear.ts";
 import { LINK_RELATIONS } from "./ingest-contract.ts";
 import {
-  HERE, MIGRATIONS, subst, assert, report, unit, files, freshBrain, lastDefinerOf, FINGERPRINT_RULE, definedIn,
-  brainHelpers, partsNotRun,
+  HERE, MIGRATIONS, subst, assert, unit, files, freshBrain, lastDefinerOf, FINGERPRINT_RULE, definedIn,
+  brainHelpers, suiteEnds,
 } from "./test-schema/support.ts";
 
 // Sections [1]–[43]: part 1, on the brain its [1] builds.
 await import("./test-schema/part-1.ts");
 
 // Sections [44] on, on a brain of their own: every migration applied once, as [1] leaves one.
+console.log("\n── db/test-schema.ts, on a database of its own ──");
 const db = await freshBrain();
 const { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex } = brainHelpers(db);
 
@@ -22779,11 +22782,8 @@ console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_ent
   }
 }
 
-// Every part opened (SMD-4732): one this file does not import, or imports where it never runs, ran nowhere, and fails
-// here; report() fails one that opened and did not end. A row only then, so the total stays the sections'.
-for (const f of partsNotRun()) assert(false, `db/test-schema/${f} ran: every .ts file there but support.ts is a part, which opens with partBrain(), and this process never opened this one — import it above, with \`await\`, where the import runs`);
-
 // The suite's total is published to the wiki's Test-counts page on a push to
 // main (SMD-3614), where db/README.md quoted it and a [doc] check held it to
-// the run's (SMD-1805).
-report(`width ${EMBEDDING_DIM}`);
+// the run's (SMD-1805). suiteEnds first fails a row for any part that did not
+// run to its end (SMD-4732).
+suiteEnds(`width ${EMBEDDING_DIM}`);

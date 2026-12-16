@@ -461,8 +461,7 @@
  *      collects, is reported, since nothing reads its code (SMD-4722); a
  *      suite passed to a function that backgrounds it is not seen. A suite's
  *      parts are no `test-*` scripts and run through its entry: db/test-schema.ts
- *      fails a row for any db/test-schema/*.ts but support.ts that did not run
- *      to its end (SMD-4732)
+ *      fails a row for any part that did not run to its end (SMD-4732)
  *  35. db/ci-parity.sh runs what CI runs (SMD-2903): every script a
  *      brain-checks.yml step runs (check 34's reader) is a `run` line of
  *      ci-parity.sh where the step sets DATABASE_URL, or a `nodb` line where it
@@ -810,9 +809,10 @@
  *      within four days. restoreShipped answers a Restored and lastDefinerOf
  *      a LastDefiner (SMD-4732), each no string, so the db typecheck refuses
  *      comparing either with a file; support.ts's `_refusals` holds that in
- *      the typecheck, and this check holds both signatures and `_refusals`,
- *      as code. Not held: a conversion to a string first (String(…), a
- *      template, `+ ""`, `.toString()`, JSON.stringify), a loose type, two
+ *      the typecheck, and this check holds both signatures, as code, and
+ *      `_refusals` whole. Not held: a conversion to a string first (String(…), a
+ *      template, `+ ""`, `.toString()`, `.toJSON()`, JSON.stringify), a
+ *      loose type, two
  *      answers compared, and a pin through definedIn, reapply's answer,
  *      `files`, ownedFunctionsIn or lastDefinerText
  *
@@ -16109,10 +16109,8 @@ checkHandAcl();
 // file`, `.startsWith` on it, its file read by name, its use where a string is typed, `restored.at(-1) === file` and
 // their like fail the db typecheck, under whatever name the function or its answer is bound to. support.ts's
 // `_refusals` holds that in the typecheck itself: each of its lines must fail it, so a type made string-like leaves a
-// `@ts-expect-error` unused, which fails it too. This check holds the two signatures and `_refusals`, read as code (a
-// comment's copy holds nothing). Until SMD-4732 the last definer's half was a reading of the suite's text, which three
-// review passes of that change found ways past (an alias imported under another name, a line an import without its
-// `;` swallowed). Not held: a conversion to a string first (String(…), a template, `+ ""`, `.toString()`,
+// `@ts-expect-error` unused, which fails it too. This check holds the two signatures, read as code (a comment's copy
+// holds nothing), and `_refusals` whole, its lines as REFUSALS lists them. Not held: a conversion to a string first (String(…), a template, `+ ""`, `.toString()`,
 // `.toJSON()`, JSON.stringify), a loose type (`any`, `unknown`, a cast), and two answers compared with each other, each
 // of which says what it does ([31] converts on purpose, to compare two readers of the files with each other); and a
 // pin through definedIn, reapply's answer, `files`, ownedFunctionsIn, or lastDefinerText's text.
@@ -16123,12 +16121,34 @@ const DEFINER_SIGNATURES: [string, string][] = [
   ["lastDefinerOf", "export function lastDefinerOf(fn: string): LastDefiner {"],
   ["_refusals", "function _refusals(d: LastDefiner, r: Restored, file: string): void {"],
 ];
+/**
+ * `_refusals`' lines after its signature, trimmed, to its closing brace: each `@ts-expect-error` and the line it
+ * expects to fail. A line dropped or emptied would leave a refusal unheld with the typecheck passing, so the body is
+ * held as written; a refusal added goes here too.
+ */
+const REFUSALS: readonly string[] = [
+  "// @ts-expect-error a last definer compared with a file's name", "void (d === file);",
+  "// @ts-expect-error a last definer read as a string", "void d.startsWith(file);",
+  "// @ts-expect-error a last definer where a string is typed", "void [file].includes(d);",
+  "// @ts-expect-error a last definer's file read by name", "void d[\"file\"];",
+  "// @ts-expect-error a restore's files read as an array", "void (r.at(-1) === file);",
+  "// @ts-expect-error a restore's files read by name", "void r[\"files\"];",
+  "}",
+];
+/** `_refusals`' body in `text`, its trimmed lines from below its signature to its closing brace; null with no signature. */
+function refusalsBody(text: string): string[] | null {
+  const lines = text.split("\n").map((l) => l.trim());
+  const at = lines.indexOf(DEFINER_SIGNATURES.find(([fn]) => fn === "_refusals")![1]);
+  if (at < 0) return null;
+  const end = lines.indexOf("}", at);
+  return end < 0 ? lines.slice(at + 1) : lines.slice(at + 1, end + 1);
+}
 /** Whether `text` holds `signature` as a line of code: `blanked`'s reading, so a comment's copy holds nothing. */
 function signatureIn(text: string, signature: string): boolean {
   return blanked(text, true).split("\n").some((l) => l.trim() === signature);
 }
 function checkDefinerPins() {
-  const sig = DEFINER_SIGNATURES[1][1];
+  const sig = DEFINER_SIGNATURES.find(([fn]) => fn === "lastDefinerOf")![1];
   // [why, a text, whether it holds the signature]
   const probes: [string, string, boolean][] = [
     ["the signature under a docblock", `/** x */\n${sig}\n}`, true],
@@ -16143,6 +16163,11 @@ function checkDefinerPins() {
   for (const [fn, signature] of DEFINER_SIGNATURES) {
     if (!signatureIn(helpers, signature)) fail(DEFINER_HELPERS, `${fn} is no longer \`${signature}\`, in code. A last definer and a restore's files read the migration files, so their answers must be no string the typecheck lets a row compare with a file (SMD-5022), and _refusals holds that in the typecheck; print an answer in a message, \`\${…}\` (check 65, SMD-5232, SMD-4732)`);
   }
+  // `_refusals` whole: its body as REFUSALS lists it. Probed on a copy with one refusal dropped.
+  const whole = `${DEFINER_SIGNATURES.find(([fn]) => fn === "_refusals")![1]}\n${REFUSALS.join("\n")}\n`;
+  if (JSON.stringify(refusalsBody(whole)) !== JSON.stringify(REFUSALS) || JSON.stringify(refusalsBody(whole.replace(`${REFUSALS[1]}\n`, ""))) === JSON.stringify(REFUSALS)) fail(SELF, "check 65 no longer reads _refusals' body as written, or no longer tells one with a refusal dropped (SMD-4732)");
+  const body = refusalsBody(helpers);
+  if (body && JSON.stringify(body) !== JSON.stringify(REFUSALS)) fail(DEFINER_HELPERS, `_refusals' body is no longer as check 65's REFUSALS lists it: each \`@ts-expect-error\` line and the line it expects to fail hold LastDefiner and Restored to no string and no array; a line dropped or emptied leaves one unheld while the typecheck passes. Keep them, or change both together (check 65, SMD-4732)`);
 }
 checkDefinerPins();
 

@@ -3,11 +3,13 @@
  *
  * The suite is cut into parts (part-N.ts beside this file), each its sections as they were written, on a database of
  * its own: each opens with partBrain(), which gives part 1 an empty database its [1] migrates and every other part a
- * freshBrain(), every migration applied once, as [1] leaves one, and ends with partEnds(). db/test-schema.ts runs the parts in order and reports one total, so CI and db/ci-parity.sh run it
- * as before. Here are the helpers the sections share: those that read the migration files, and, from
- * `brainHelpers(db)`, those that work on a part's database.
+ * freshBrain(), every migration applied once, as [1] leaves one, and ends with partEnds(). db/test-schema.ts runs the
+ * parts in order and ends with suiteEnds(), which reports one total, so CI and db/ci-parity.sh run it as before. Here
+ * are the helpers the sections share: those that read the migration files, and, from `brainHelpers(db)`, those that
+ * work on a part's database.
  *
- * One tally for the process: `assert` and `report` are this module's, so the parts a run imports count into one total.
+ * One tally for the process: `assert` is this module's, so the parts a run imports count into one total, and only
+ * suiteEnds() and partEnds() report it: a part has no report() to end the run early.
  */
 
 import { PGlite } from "@electric-sql/pglite";
@@ -57,17 +59,6 @@ export function subst(sql: string, trgm = DEFAULT_TRGM_INDEX): string {
 
 const tally = createAssert();
 export const assert = tally.assert;
-/**
- * createAssert's report, first failing a row for each part that opened (partBrain) and has not ended (partEnds): a
- * part that called report() or exited of itself before the parts after it ran, or one the entry imported with no
- * `await`, whose rows the report would otherwise leave out (SMD-4732). A row only then, so the total is the sections'.
- */
-export function report(variant?: string): never {
-  for (const f of [...started].filter((f) => !ended.has(f)).sort()) {
-    assert(false, `db/test-schema/${f} ran to its end before the report: it opened and had not ended when the report came. A part ends with \`await partEnds(db, import.meta)\`, which reports only when it runs alone, and the entry imports it with \`await\``);
-  }
-  return tally.report(variant);
-}
 
 /** A unit vector of EMBEDDING_DIM width that is `1` at one position and 0 elsewhere. */
 export function unit(at: number): string {
@@ -91,9 +82,10 @@ const started = new Set<string>(), ended = new Set<string>();
  * The suite's files beside this one that have not opened in this process: every `.ts` file in db/test-schema/ but
  * support.ts, a declaration file, a dotfile (Finder's, an editor's) and anything not a file. Each is a part, which
  * runs when the entry imports it, so one the entry does not import, imports inside a branch or a function that never
- * runs, or imports after its report, is listed; so is a file a part's name was mistyped for.
+ * runs, or imports after its report, is listed; so is a file a part's name was mistyped for. A helper module beside
+ * support.ts would be listed too: helpers go in support.ts.
  */
-export function partsNotRun(): string[] {
+function partsNotRun(): string[] {
   const dir = dirname(fileURLToPath(import.meta.url));
   return readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts") && !f.startsWith(".") && f !== "support.ts" && statSync(join(dir, f)).isFile() && !started.has(f)).sort();
 }
@@ -123,12 +115,14 @@ export async function freshBrain(): Promise<PGlite> {
 /**
  * A part's database, the part marked as run in this process (SMD-4732): each part's first statement,
  * `const db = await partBrain(import.meta.url)`. Every migration applied once (freshBrain), or, for part 1, whose [1]
- * applies them and asserts each, an empty database (`{ migrated: false }`). The entry asks partsNotRun() before its
- * report, so a part it imports where it never runs, or not at all, fails a row; report() fails one for a part that
+ * applies them and asserts each, an empty database (`{ migrated: false }`). It prints the part's name, so a log shows
+ * which file the sections after it are in. suiteEnds() fails a row for a part that never opened, and for one that
  * opened and did not end.
  */
 export async function partBrain(url: string, { migrated = true } = {}): Promise<PGlite> {
-  started.add(basename(fileURLToPath(url)));
+  const name = basename(fileURLToPath(url));
+  started.add(name);
+  console.log(`\n── db/test-schema/${name}, on a database of its own ──`);
   return migrated ? await freshBrain() : newBrain();
 }
 /**
@@ -138,7 +132,22 @@ export async function partBrain(url: string, { migrated = true } = {}): Promise<
 export async function partEnds(db: PGlite, meta: ImportMeta): Promise<void> {
   ended.add(basename(fileURLToPath(meta.url)));
   await db.close();
-  if (meta.main) report(`part ${basename(fileURLToPath(meta.url)).replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`);
+  if (meta.main) tally.report(`part ${basename(fileURLToPath(meta.url)).replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`);
+}
+/**
+ * The entry's last statement, `suiteEnds(\`width ${EMBEDDING_DIM}\`)`: a failed row for each part that did not open
+ * (one the entry does not import, imports where it never runs, or whose name was mistyped) and for each that opened
+ * and did not end (one imported with no `await` that outlasted the entry), then the report, as the variant given. A row
+ * only then, so a passing run's total is the sections'. Not held: a part that exits the process of itself.
+ */
+export function suiteEnds(variant: string): never {
+  for (const f of partsNotRun()) {
+    assert(false, `db/test-schema/${f} ran: every .ts file there but support.ts is a part, which opens with partBrain(), and this process never opened this one — import it in db/test-schema.ts, with \`await\`, where the import runs`);
+  }
+  for (const f of [...started].filter((f) => !ended.has(f)).sort()) {
+    assert(false, `db/test-schema/${f} ran to its end before the report: it opened and had not ended. A part ends with \`await partEnds(db, import.meta)\`, and the entry imports it with \`await\``);
+  }
+  return tally.report(variant);
 }
 
 /**
@@ -165,9 +174,10 @@ function lastDefinerFile(fn: string): string {
  * migration that redefines the function changes it whatever the new body does (SMD-5022, SMD-5232). It is no string,
  * so the db typecheck refuses `lastDefinerOf(fn) === file`, a `.startsWith` on it, its file read by name, and its use
  * where a string is typed, under whatever name it is bound to (SMD-4732; `_refusals` below holds that). Not refused: a
- * conversion to a string first (String(…), a template, `+ ""`, `.toString()`, JSON.stringify), a loose type (`any`,
- * `unknown`, a cast), or two answers compared with each other; each says what it does. A row reads the body from the
- * database; to apply or read the file, call applyLastDefiner or lastDefinerText. Check 65 holds the signature.
+ * conversion to a string first (String(…), a template, `+ ""`, `.toString()`, `.toJSON()`, JSON.stringify), a loose
+ * type (`any`, `unknown`, a cast), or two answers compared with each other; each says what it does. A row reads the
+ * body from the database; to apply or read the file, call applyLastDefiner or lastDefinerText. Check 65 holds
+ * lastDefinerOf's signature.
  */
 class LastDefiner {
   readonly #file: string;
@@ -204,9 +214,10 @@ class Restored {
 }
 /**
  * The two types' teeth, held by the db typecheck itself (SMD-4732): each line below must fail it. Were LastDefiner or
- * Restored made string-like (a `type LastDefiner = string`, a public field, `extends String`), a line would typecheck,
- * its `@ts-expect-error` would then go unused, and the typecheck fails on that. Never called; check 65 holds that it is
- * here.
+ * Restored made string-like, or array-like (a `type LastDefiner = string`, `extends String`, a field readable by name,
+ * TypeScript's `private` among them), a line would typecheck, its `@ts-expect-error` would then go unused, and the
+ * typecheck fails on that. Not held: a member added that answers the name (a getter, an iterator). Never called;
+ * check 65 holds it whole.
  */
 function _refusals(d: LastDefiner, r: Restored, file: string): void {
   // @ts-expect-error a last definer compared with a file's name
@@ -219,6 +230,8 @@ function _refusals(d: LastDefiner, r: Restored, file: string): void {
   void d["file"];
   // @ts-expect-error a restore's files read as an array
   void (r.at(-1) === file);
+  // @ts-expect-error a restore's files read by name
+  void r["files"];
 }
 /**
  * A file whose function is another file's body carried, beside it: restoring
