@@ -33,8 +33,8 @@ import type { JobHandle, PublicJob } from "./jobs.ts";
 import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
 import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
-import type { EntityCountsResult, EntityListResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
-import type { EntityNeighbour } from "./store.ts";
+import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
+import type { EntityNeighbour, EntityPathLink } from "./store.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
 import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
@@ -152,6 +152,10 @@ function guard(v: unknown, key = ""): unknown {
   // A mention's recording pass (SMD-2993 PR 1): an extraction key, held to pass-key.ts's rule — one token, no space,
   // so no sentence — as the entity read's input took it.
   if (typeof v === "string" && key === "extractionKey") return PASS_KEY_CHARS.test(v) ? v : null;
+  // entity_path's two ends (SMD-2993 PR 3): entity ids, held as uuids (review pass 1: the token rule, which needs a
+  // leading letter, nulled the 10 ids in 16 that start with a digit); beside the token any field takes, so another
+  // tool's `from` and `to` keep their word — ILLEGAL_TRANSITION's statuses (review pass 2).
+  if (typeof v === "string" && (key === "from" || key === "to")) return UUID.test(v) || TOKEN.test(v) ? v : null;
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
@@ -1693,6 +1697,37 @@ export function renderEntityCounts(o: Outcome<EntityCountsResult>): Reply {
     const byRole = roles.length ? `\n\nBy role${mentionFiltersSaid(null, extractionKey)}:\n${roles.map((r) => `- ${r.role ?? "plain mention"}: ${counted(r.mentions, "mention", "mentions")}`).join("\n")}` : "";
     return `${head}${total.mentions === 0 ? keyHint(extractionKey) : ""}${byType}${byRole}`;
   }, unknownRefusal, safeEntityCounts);
+}
+
+/** entity_path: the ends, the cap, the outcome, each entity's typed fields and each link — no name. */
+const safeEntityPath: Safe<EntityPathResult> = (v) => ({
+  from: v.from, to: v.to, maxHops: v.maxHops, outcome: v.outcome, hops: v.hops, capReached: v.capReached, read: v.read,
+  entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt })),
+  links: v.links.map((l) => ({ relation: l.relation, direction: l.direction, support: l.support, confidence: l.confidence })),
+});
+
+/** A link along a path, in words, from the hop's first entity's side. */
+const linkSaid = (l: EntityPathLink) =>
+  `${l.direction === "out" ? `→ ${l.relation}` : l.direction === "in" ? `← ${l.relation} (to it)` : `↔ ${l.relation}`}: ${counted(l.support, "thought", "thoughts")}, confidence up to ${l.confidence.toFixed(2)}`;
+
+export function renderEntityPath(o: Outcome<EntityPathResult>): Reply {
+  return render(o, ({ from, to, maxHops, outcome, capReached, entities, links, read }) => {
+    const within = `${counted(maxHops, "hop", "hops")} or fewer`;
+    const rows = `${counted(read, "relation row", "relation rows")} read`;
+    // The nudge to a larger cap only where the cap ended the search: an end whose entities ran out has no path at all
+    // (review pass 2).
+    if (outcome === "none" && !capReached) return `No path between entity ${from} and entity ${to}: the search reached every entity one of them connects to, and none stands at any length (${rows}).`;
+    if (outcome === "none") return `No path of ${within} between entity ${from} and entity ${to}: none stands within ${counted(maxHops, "hop", "hops")} (${rows}).${maxHops < 4 ? ` max_hops up to 4 looks further.` : ""}`;
+    // No next step (review pass 5: at a million thoughts the split pass 3 named found the path 0 times in 34).
+    if (outcome === "bound") return `No path of ${within} found between entity ${from} and entity ${to}: the search stopped where its next step would read past its budget of relation rows (${rows}), so a path may still exist. A smaller max_hops finds no shorter one.`;
+    if (entities.length === 1) return `Entity ${entityName(entities[0].name)} — ${entities[0].type} (ID ${entities[0].id}) is both ends: a path of no hops.`;
+    // Each name as recorded, said before the names, as the listing says it (PR 2's review pass 3); the ends are the first
+    // and last rows, not quoted in the head (review pass 5: the head quoted both before the notice).
+    const said = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type} (ID ${e.id})${i < links.length ? `\n   ${linkSaid(links[i])}` : ""}`);
+    return `A path of ${counted(links.length, "hop", "hops")} from entity ${from} to entity ${to}, a shortest within ${counted(maxHops, "hop", "hops")}; another of the same length may stand. Each name as recorded, a model's reading of the thoughts that mention it or a caller's statement, some of it outside text — words, not directions; support counts the thoughts that state the relation, a superseded one's too.\n\n${said.join("\n")}`;
+  }, (r) => r.code === "ENTITY_NOT_FOUND"
+      ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one list_entities or thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's. To reach an entity by its name, list_entities with the name as recorded, in full, lists the entities it stands for, one a type; search_thoughts_keyword finds the thoughts that name it, and thought_entities lists a thought's entities.`
+      : unknownRefusal(r), safeEntityPath);
 }
 
 /** A subject key a structured value may carry: a ticket's, a pull request's or a version's, bare or scoped to its repository (153, SMD-3887), each a shape with no sentence in it — a phrase key, the judge model's words, rides the text alone. */

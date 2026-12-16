@@ -1499,7 +1499,7 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
 
 ## The entity graph, read (SMD-2993)
 
-Four **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
+Five **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
 `thought_entities`, `ob1_entity_edges`, with 162's mention role): what the entity
 extraction recorded, and what callers of `record_thought_mentions` stated. Nothing they
 return is a table's shape, so a graph store can answer them later (SMD-2758). All need
@@ -1603,6 +1603,30 @@ the same, slower.
   pass's row (another `source:` key) stood first (`heldElsewhere`, given only to the
   writer: no read shows the shortfall), and a person stated in two roles of one thought
   counts once. `entities` counts every row of the type whatever the filters.
+- **`entity_path(from, to, max_hops?)`** (REST `GET /v1/entity-path`, SMD-2993 PR 3)
+  finds the shortest path between two entities through 016's relations, either way
+  round, of `max_hops` or fewer (1–4, default 3). It searches breadth-first from both
+  ends. Each step expands the side whose frontier has fewer edge rows: a hub is one
+  entity and hundreds of thousands of rows, so choosing by the frontier's size alone
+  spent the budget on it. A side's rows are counted from the from- and to-indexes, each
+  read no further than one row past the rows left, and its count is kept until it
+  expands. The search reads
+  at most 20,000 edge rows (`ENTITY_PATH` in `store-sql.ts`), beside counting each
+  side's rows to that bound before a step. The whole read is one
+  `REPEATABLE READ READ ONLY` snapshot, so a write while it runs is not seen, and each
+  hop's link is made from the rows its expanded end's step read. `outcome` is `found`
+  (the entities in order, and a link a hop: the relation, with its direction, that the
+  most thoughts state between the two, the direction taken from the hop's first entity,
+  and its support and highest confidence), `none` (no path within the cap; `capReached`
+  false when an end's entities ran out, so none at any length) or `bound` (the next step
+  would read past the budget: a path may still exist). By id alone: an id no entity has
+  is `ENTITY_NOT_FOUND` (404); one no thought holds any longer (a deleted thought's
+  residue) is answered by its id, as the `entity` tool answers it, until SMD-5348. Cost (`changes/smd-2993-pr-3.md`): milliseconds at
+  stable's size; at a million thoughts (14.3 million edge rows), a run's p95 of 23 to
+  331 ms with a warm cache and seconds on a cold one, and a random pair `bound`
+  one time in thirty at three hops and one in seven at four. A* was weighed and
+  declined: entities have no coordinates, and a landmark table's bounds are weak in a
+  graph around a hub.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
   confidences, counts, times and pass keys; an entity's name and a thought's title are
   the text's alone, quoted, as other reads keep outside text out of the value. REST
