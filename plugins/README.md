@@ -94,13 +94,13 @@ Held by the maintainer's review:
 - **The brain's thoughts are reached through `ctx.call(name, input)` alone.** That is a core operation called as the caller, behind the caller's own scope: a read operation called with a read key cannot capture or update. A write through it names the caller on its audit row. Its refusal comes back typed: one with `retryable: true` (a thought other writes kept busy, `append_thought_evidence`'s `THOUGHT_EVIDENCE_BUSY`; a search's `EMBEDDING_PROVIDER_UNAVAILABLE`) is answered as the plugin's own 503, since the same call may land a moment later. One that is the brain's embedding provider refusing the call — its key, its model, its address or a setting it will not take (`EMBEDDING_PROVIDER_ERROR`, final, SMD-2892) — is no fault of the input's: a plugin answers it as the brain's own trouble, a webhook as a 503 its sender sends again once an operator mends it (the readwise and example plugins), an operation as a final 422 naming the code (smart-ingest `EMBEDDING_PROVIDER_REFUSED`, its job failed or paused; agent-memory `CORE_REFUSED`).
 - **A plugin's labels on a thought are its own** (SMD-5384). Every plugin in the tree owns two labels, whether or not a brain runs it:
   - its name, as a capture's `source` (`agent-memory`, `readwise`, `smart-ingest`);
-  - its name with hyphens made underscores, then `_`, as a metadata key's prefix (`agent_memory_provenance`, `readwise_book_id`, `smart_ingest_job`).
+  - its name with hyphens made underscores, as a metadata key alone or as a key's prefix before `_` (`agent_memory`, `agent_memory_provenance`, `readwise_book_id`, `smart_ingest_job`), at any depth of the metadata.
 
   The core takes them only from that plugin's own `ctx.call`, which it knows by the manifest, never by an argument. It refuses them to every other caller, another plugin's `ctx.call` included:
   - a forged source is refused `REFUSED_SOURCE_RESERVED`, naming the plugin;
   - a forged key is refused `REFUSED_METADATA_SHAPE` with problem `plugin_key`, naming the plugin. A patch that sets the key or clears it is refused the same way.
 
-  A patch's `source` and keys are compared as a reader takes them: case, a zero-width character, and a hyphen in place of an underscore make no difference.
+  A patch's keys are compared as a reader takes them: case, camel case, a character that shows nothing (a zero-width space, a variation selector), and any run of punctuation or space in place of an underscore make no difference. A letter from another script that looks like a Latin one does. A patch's `source` is held to capture's alphabet, or null.
 
   Two limits:
   - **Only writes through the brain's tools are checked** (REST and MCP, and `ctx.call`). A writer with the database's own grants, such as a `db/` script or an importer that calls the store directly, is not checked, as for the board's `linear`.

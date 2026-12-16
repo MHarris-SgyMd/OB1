@@ -186,7 +186,7 @@ export type EvidenceProblem = "full" | "not_list" | "metadata_not_object" | "uns
 export const EVIDENCE_LIMITS = { label: 200, excerpt: 2_000, source: 200, entries: 100, tries: 10 } as const;
 
 /** What is wrong with a caller's `metadata` argument (SMD-2014). */
-export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ticket_key" | "plugin_key" | "bad_value" | "value_too_long" | "bad_kind" | "bad_text" | "bad_number" | "too_deep" | "too_large";
+export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ticket_key" | "plugin_key" | "bad_source" | "bad_value" | "value_too_long" | "bad_kind" | "bad_text" | "bad_number" | "too_deep" | "too_large";
 /**
  * The keys a ticket's lifecycle is read from (068's head and node_lifecycle,
  * 071's dependencies, 079's pairing, board-sync's plan), which a key that cannot
@@ -194,6 +194,11 @@ export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ti
  * ahead of `issue` (SMD-2657).
  */
 export const TICKET_META_KEYS = ["issue", "ticket", "status", "status_type", "linear_updated_at"] as const;
+/**
+ * A thought's origin label, capture_thought's `source` and update_thought's patch's alike (SMD-5384 review pass 2):
+ * here, beside the refusals, so the write path holds a patch to it without loading the schemas.
+ */
+export const SOURCE_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
 /** The keys as the tool description and the refusal name them, one rendering for both. */
 export const TICKET_META_KEYS_TEXT = TICKET_META_KEYS.map((k) => `\`${k}\``).join(", ");
 /**

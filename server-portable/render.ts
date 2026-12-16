@@ -2309,8 +2309,9 @@ function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>, 
           ? "Refused: `metadata.trust` is set by the server — use capture_thought's own `trust` argument to declare it lower than your key's."
           : `Refused: \`metadata.${k}\` is set by the server, not the caller — use the \`source\` argument for the origin label; drop the rest.`;
     case "plugin_key": return r.key === undefined
-      ? `Refused: \`${arg}\` names a key under the ${r.plugin} plugin's prefix, which only that plugin writes on its own thoughts — drop it.`
-      : `Refused: \`${arg}.${k}\` is one of the keys the ${r.plugin} plugin stamps on its own thoughts, which only that plugin writes — drop it.`;
+      ? `Refused: \`${arg}\` names a key under the ${r.plugin} plugin's name, which only that plugin writes — drop it.`
+      : `Refused: \`${arg}.${k}\` is, or holds, a key under the ${r.plugin} plugin's name, which only that plugin writes — drop it.`;
+    case "bad_source": return "Refused: `metadata_patch.source` is the origin label, as capture_thought's `source` is: lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit, or null to clear it.";
     case "ticket_key": return `Refused: \`metadata.${k}\` is one of the keys a ticket's lifecycle is read from, which a capture-only key may not set (${TICKET_META_KEYS_TEXT}) — drop it, or capture with a key that can write.`;
     case "bad_value": return (META_SCALAR_KEYS as readonly string[]).includes(k)
       ? `Refused: \`metadata.${k}\` is a key the brain reads, and must be a string, number or boolean.`
