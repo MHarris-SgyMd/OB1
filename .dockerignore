@@ -111,6 +111,7 @@ db/*.ts
 !db/extract-entities.ts
 !db/extract-status.ts
 !db/consolidate.ts
+!db/consolidate-review.ts
 !db/claim-loop.ts
 !db/sync-linear.ts
 !db/board-findings.ts

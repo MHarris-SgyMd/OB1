@@ -125,14 +125,6 @@ const NO_CALLER: Pair = { name: "listen-pass", digest: "0".repeat(64) };
 export type PassRest = { call: (name: "callers_standing", input: { callers: Pair[] }, init: { signal: AbortSignal }) => Promise<{ status: number; body: unknown }> };
 
 /**
- * What keyed /health says of the pass: `answered`, when the REST core last answered a request of one; and
- * `unanswered_since`, when the pass was made that first had a request with no answer, until a pass is answered
- * whole. Through a time with no stream held the pass goes on asking, of no caller, so it stands only while the
- * REST core does not answer.
- */
-export type PassView = { answered: string | null; unanswered_since: string | null };
-
-/**
  * What one pass did, for its caller and a suite: the requests it made of the REST core, how many were answered, and
  * the streams it ended, for whatever reason, together. `grants` is of its second question, the requests made of the
  * authorization server and how many were answered: there only where the pass has that question to ask.
@@ -154,6 +146,17 @@ export interface ListenPass {
    * minutes, and the alert rule was silent through it.)
    */
   unansweredS: () => number;
+  /** Whether this pass has the second question to ask: whether it was given the authorization server's asker. */
+  asksGrants: boolean;
+  /**
+   * The second question's seconds with no answer (SMD-5037): since the pass that first had a request of it with no
+   * answer, until every request of one pass is answered; 0 then, and on a pass with no second question. What the
+   * entry's metric of this question reads. Unlike `unansweredS`, it reads on whether or not a held stream
+   * names a grant (the maintainer's choice of 2026-12-15, among three). Such a time can only begin while one does;
+   * once the last has gone the pass asks on, a question of none, and this reads until that is answered. How many
+   * held streams name a grant is a reading of its own, the streams' `granted`, so that a rule can ask for both.
+   */
+  grantsUnansweredS: () => number;
 }
 
 /** The pairs in requests of at most the route's count and under its body's bound. A pair too long for any request is one of its own, and is refused there. */
@@ -262,12 +265,14 @@ export function createListenPass(deps: {
   const iso = (at: number | null) => (at === null ? null : new Date(at).toISOString());
 
   // The second question (decision 5). The grants told as listed, each with the time until which it is remembered,
-  // the grant told last coming last; since when the question has had no answer; and whether the line for streams
-  // held under a token that names no grant has been written, for as long as any is held.
+  // the grant told last coming last; since when the question has had no answer, and when it was last answered; and
+  // whether the line for streams held under a token that names no grant has been written, for as long as any is held.
   const askGrants = deps.grants;
   const [grantsARequest, grantsRemembered] = [deps.grantsARequest ?? ENDED_GRANTS_MAX, deps.grantsRemembered ?? LISTED_GRANTS_REMEMBERED];
   const listedUntil = new Map<string, number>();
   let grantsUnansweredSince: number | null = null;
+  /** When the authorization server last answered a request of the second question (SMD-5037). */
+  let grantsAnsweredAt: number | null = null;
   let ungrantedSaid = false;
   const listedNow = (grant: string): boolean => {
     const until = listedUntil.get(grant);
@@ -276,7 +281,13 @@ export function createListenPass(deps: {
   // What keyed /health says of the pass; and what refuses a listen under a listed grant, which the app asks at each
   // such listen. The second is given only where the pass has the question to ask: without it no grant is listed, as
   // the streams come.
-  streams.setPass({ passed: () => ({ answered: iso(answeredAt), unanswered_since: iso(unansweredSince) }), ...(askGrants ? { listed: listedNow } : {}) });
+  streams.setPass({
+    passed: () => ({
+      answered: iso(answeredAt), unanswered_since: iso(unansweredSince),
+      ...(askGrants ? { grants: { answered: iso(grantsAnsweredAt), unanswered_since: iso(grantsUnansweredSince) } } : {}),
+    }),
+    ...(askGrants ? { listed: listedNow } : {}),
+  });
 
   /** The second question, asked of the grants held streams name that are not yet known as listed: what it was told, and how it went. */
   const grantsQuestion = async (): Promise<{ requests: number; answered: number; why: string; listed: string[]; known: string[] }> => {
@@ -441,7 +452,9 @@ export function createListenPass(deps: {
       warn(`listen pass: the authorization server lists grant ${grant} as ended: ${endedFor} listen stream${endedFor === 1 ? "" : "s"} ended for it`, { state: "grant_listed", grant, streams: endedFor });
     }
     // The second question's time with no answer: one line as it begins, with the first cause, and one as it ends.
+    // And when it was last answered, kept at any pass that had a request of it answered, whole or in part.
     if (grants !== null && grants.requests > 0) {
+      if (grants.answered > 0) grantsAnsweredAt = now();
       if (grants.answered === grants.requests) {
         if (grantsUnansweredSince !== null) {
           const afterS = Math.max(0, Math.round((now() - grantsUnansweredSince) / 1000));
@@ -507,5 +520,7 @@ export function createListenPass(deps: {
       timer = undefined;
     },
     unansweredS: () => (unansweredSince === null || streams.held().length === 0 ? 0 : Math.max(0, (now() - unansweredSince) / 1000)),
+    asksGrants: Boolean(askGrants),
+    grantsUnansweredS: () => (grantsUnansweredSince === null ? 0 : Math.max(0, (now() - grantsUnansweredSince) / 1000)),
   };
 }
