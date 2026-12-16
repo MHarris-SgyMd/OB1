@@ -170,6 +170,9 @@ export type Refusal =
   // read, and a caller overrode another reviewer's decision on it, unseen who had decided and with what note).
   | { code: "REFUSED_PART_STALE_READ"; retryable: false; id: string; status: string; sameStatus: boolean } // the part is no longer the decision the caller read
   | { code: "REFUSED_PART_ALREADY_DECIDED"; retryable: false; id: string; status: "accepted" | "rejected"; sinceRead: boolean } // the decision repeats the part's status; sinceRead: another reviewer made it after the caller's read
+  // SMD-4446 PR 3b-5: `shownBy` the thought whose words show the part settled, the one an accept believes; `edited`
+  // a text moved since the part was judged too, which force would also waive.
+  | { code: "REFUSED_PART_WRITER"; retryable: false; id: string; status: string; shownBy: "older" | "newer"; captureOnly: boolean; lowerTrust: boolean; edited: boolean } // the showing thought is a capture-only key's text or of lower trust (the proposals' WRITER rule, read for a part)
   // The worker actions (SMD-2132, SMD-2272).
   | { code: "REFUSED_EMPTY_WORK_TYPE"; retryable: false }            // a work_type required, or given but blank
   | { code: "REFUSED_LIVE_LEASE_NEEDS_WORKER"; retryable: false }    // release_stale_leases' include_live without a worker_id
@@ -358,6 +361,7 @@ const FACTS: Facts = {
   REFUSED_SUPERSEDED_GONE: (r) => ({ id: r.id, supersededId: r.supersededId }),
   REFUSED_PART_STALE_READ: (r) => ({ id: r.id, status: r.status, sameStatus: r.sameStatus }),
   REFUSED_PART_ALREADY_DECIDED: (r) => ({ id: r.id, status: r.status, sinceRead: r.sinceRead }),
+  REFUSED_PART_WRITER: (r) => ({ id: r.id, status: r.status, shownBy: r.shownBy, captureOnly: r.captureOnly, lowerTrust: r.lowerTrust, edited: r.edited }),
   REFUSED_EMPTY_WORK_TYPE: none,
   REFUSED_LIVE_LEASE_NEEDS_WORKER: none,
   RUN_WORKER_DRAIN_NOT_AVAILABLE: none,
