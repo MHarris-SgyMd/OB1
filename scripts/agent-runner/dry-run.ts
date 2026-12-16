@@ -1258,7 +1258,7 @@ async function selfCheck(): Promise<number> {
       };
       const io = (over: Partial<Io> = {}): Io => ({ argv: [], env: {}, runnerDir, home: root, tmpRoot, platform: "darwin", execArgv: [...START_FLAGS], cwd: root, fetch: mainFetch, spawnImpl: mainSpawn, out: (s) => lines.push(s), err: (s) => errs.push(s), ...over });
       const nothingSent = () => mainSent.length === 0;
-      await ok(async () => (await main(io({ execArgv: ["--no-env-file", "--config=/dev/null"] }))) === 2 && nothingSent() && errs.at(-1)?.endsWith(startFlagsProblem(["--no-env-file", "--config=/dev/null"]) ?? "no problem") === true, "a start with the two older flags and no --no-install is refused before anything is read, in the words every command gives (guard.ts startFlagsProblem, SMD-5376)");
+      await ok(async () => (await main(io({ execArgv: ["--no-env-file", "--config=/dev/null"] }))) === 2 && nothingSent() && errs.at(-1)?.endsWith(startFlagsProblem(["--no-env-file", "--config=/dev/null"]) ?? "no problem") === true, "a start with the two older flags and no --no-install is refused before anything is sent, in the words every command gives (guard.ts startFlagsProblem, SMD-5376)");
       // No one flag stands for the three: the command refuses a start that lacks any one of them (review pass 2; the
       // rows went in pass 3 with the checks they held and came back in pass 4, when a call narrowed to pass one older
       // flag stood in every command).

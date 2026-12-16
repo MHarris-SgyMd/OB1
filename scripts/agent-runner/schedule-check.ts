@@ -180,7 +180,7 @@ export async function selfCheck(): Promise<number> {
     await section("the job's command line and plist (decision 1)", () => {
       const job: Job = { bun: "/u/.bun/bin/bun", install: "/s/install", state: "/s", claude: { path: "/s/claude/2.1.329", sha256: "a".repeat(64), version: "2.1.329" }, publish: false, log: "/u/Library/Logs/ob1-agent-runner.log" };
       const argv = jobArgv(job);
-      ok(JSON.stringify(argv) === JSON.stringify(["/u/.bun/bin/bun", "--no-env-file", "--config=/dev/null", "--no-install", "/s/install/scripts/agent-runner/tick.ts", "--claude", "/s/claude/2.1.329", "--sha256", "a".repeat(64), "--version", "2.1.329"]), "Bun with no env file and no bunfig, on the install's tick, with the stamp's Claude Code");
+      ok(JSON.stringify(argv) === JSON.stringify(["/u/.bun/bin/bun", "--no-env-file", "--config=/dev/null", "--no-install", "/s/install/scripts/agent-runner/tick.ts", "--claude", "/s/claude/2.1.329", "--sha256", "a".repeat(64), "--version", "2.1.329"]), "Bun with the three start flags, on the install's tick, with the stamp's Claude Code");
       ok(jobArgv({ ...job, publish: true }).at(-1) === "--publish" && !argv.includes("--publish"), "--publish only when asked");
       const plist = jobPlist(job);
       const minutes = [...plist.matchAll(/<dict><key>Minute<\/key><integer>(\d+)<\/integer><\/dict>/g)].map((m) => Number(m[1]));

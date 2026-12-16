@@ -67,7 +67,7 @@ export const REAL_FS: Fs = {
  */
 export const START_FLAGS = ["--no-env-file", "--config=/dev/null", "--no-install"];
 /** What Bun does without them, for a refusal's words. */
-export const START_WHY = "Bun otherwise reads a .env and a bunfig.toml where it starts, which can load code, and fetches from the registry a package it can't find";
+const START_WHY = "Bun otherwise reads a .env and a bunfig.toml where it starts, which can load code, and fetches from the registry a package it can't find";
 /**
  * Why a start with `execArgv` is refused for its flags, or null when it has them all: the flags to start Bun with, the
  * ones this start lacked, and what Bun does without them. The one check and the one wording for every command that

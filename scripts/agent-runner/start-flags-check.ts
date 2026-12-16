@@ -74,7 +74,7 @@ export function shortForms(text: string, flags: readonly string[]): string[] {
   const whole = flags.join(" ");
   const found: string[] = [];
   for (let at = text.indexOf(head); at >= 0; at = text.indexOf(head, at + 1)) {
-    if (!text.startsWith(whole, at)) found.push(text.slice(Math.max(0, text.lastIndexOf("\n", at) + 1), at + head.length + 30).trim().slice(0, 160));
+    if (!text.startsWith(whole, at)) found.push(text.slice(Math.max(0, text.lastIndexOf("\n", at) + 1), at + head.length + 30).trim().slice(-160));
   }
   return found;
 }
@@ -123,6 +123,7 @@ export async function selfCheck(): Promise<number> {
   const whole = START_FLAGS.join(" ");
   const older = START_FLAGS.slice(0, 2).join(" ");
   ok(shortForms(`bun ${older} x.ts\nbun ${whole} x.ts\n["${START_FLAGS.join('", "')}"]`, START_FLAGS).length === 1 && shortForms(`bun ${whole} x.ts`, START_FLAGS).length === 0, "the reader of written flags finds a line with the two older flags alone, and neither the three nor a list in code");
+  ok(shortForms(`${"x".repeat(300)} bun ${older} far.ts`, START_FLAGS)[0]?.includes(`bun ${older} far.ts`) === true, "and shows what it found with what stands before it, however far along the line");
   const fake = writtenProblems([{ name: "/r/first.ts", text: `bun ${whole} first.ts` }, { name: "/r/a.ts", text: `bun ${older} a.ts` }, { name: "/r/b.md", text: `bun ${whole} b.ts` }, { name: "/q/c.md", text: `bun ${whole} c.ts` }], START_FLAGS, ["/r/a.ts", "/r/b.md", "/r/c.md"]);
   ok(fake.short.length === 1 && fake.short[0].startsWith("r/a.ts: ") && fake.unread.join() === "r/a.ts,r/c.md", "and says which file writes them short, whichever it is among those read, and which file that must write the three out was not read (one of its name elsewhere is not it) or doesn't");
   // Every .ts and .md file of this directory and the design page, a link followed: what a reader opens is what is read.
@@ -131,7 +132,7 @@ export async function selfCheck(): Promise<number> {
     .map((path) => ({ name: path, text: readFileSync(path, "utf8") }));
   const written = writtenProblems(files, START_FLAGS, [RUNNER_README, DESIGN_PAGE, ...WRITTEN_IN_CODE]);
   ok(written.unread.length === 0 && written.short.length === 0, written.unread.length
-    ? `how the flags are written down could not be read: ${written.unread.join(" and ")} must be here and write the three out, and ${written.unread.length === 1 ? "was" : "were"} not read or ${written.unread.length === 1 ? "doesn't" : "don't"} (a file whose code builds them from START_FLAGS now comes off WRITTEN_IN_CODE here, with a row for what it prints)`
+    ? `how the flags are written down could not be read: ${written.unread.join(" and ")} must be here and write the three out, and ${written.unread.length === 1 ? "was" : "were"} not read or ${written.unread.length === 1 ? "doesn't" : "don't"}`
     : `no file of the runner's, nor its design page, writes the two older flags, one after the other, without the rest (${files.length} files read)${written.short.length ? `: ${written.short.slice(0, 5).join(" | ")}` : ""}`);
 
   let root: string;

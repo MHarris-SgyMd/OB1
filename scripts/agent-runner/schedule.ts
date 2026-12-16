@@ -19,8 +19,7 @@ import { INSTALL_DIR, stampReport } from "./install.ts";
 import { TICK_LOCK, holderOf, lockTick } from "./gates.ts";
 import { lockFile } from "./lock.ts";
 import { loadRunner } from "./live-run.ts";
-import { START_FLAGS, privateDirProblem, shown } from "./dry-run.ts";
-import { printable } from "./guard.ts";
+import { START_FLAGS, printable, privateDirProblem, shown } from "./dry-run.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { sha256Hex } from "./profile.ts";
 
