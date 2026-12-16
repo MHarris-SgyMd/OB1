@@ -2231,8 +2231,8 @@ services:
     # (docker/compose#11900, as with the proxy's table), so an upgrade that
     # changes the dashboard or a rule reaches Grafana on its `up -d`.
     labels:
-      ob1.grafana-dashboard: "sha256:816494d3495d9ef6c5072472997435f05651fd1a397733bb68232c6e0f3765a2"
-      ob1.grafana-alert-rules: "sha256:278aaae89fe494594b933cac6a62ed4e1659426d4c3ece7a0de661c1d0a06877"
+      ob1.grafana-dashboard: "sha256:e61891f9afa2f832c0ba0ec3f8237e110d978771cb76bd47a39f899123fd6617"
+      ob1.grafana-alert-rules: "sha256:95798921cd6b9372dd88ba0f5d8379c9afdfbd7dba26f4903c263366567567a6"
       ob1.grafana-dashboard-provider: "sha256:386d684e6960c7b6d164558b23fcb7deda92aa548d557fa48c33922820976a5d"
     # `mesh` as lgtm.ob1.internal: the MCP server and the REST core send to it there, and
     # compose.grafana-public.yaml's proxy reaches its Grafana there; and
@@ -2528,7 +2528,7 @@ configs:
           {
             "type": "row",
             "id": 1,
-            "title": "Requests — every server, per request (http_server_request_duration_seconds), the listen streams held open (ob1_mcp_listen_streams) and how long their pass has had no answer (ob1_mcp_listen_pass_unanswered_seconds)",
+            "title": "Requests — every server, per request (http_server_request_duration_seconds), the listen streams held open (ob1_mcp_listen_streams, ob1_mcp_listen_streams_granted) and how long their pass has had no answer to each of its questions (ob1_mcp_listen_pass_unanswered_seconds, ob1_mcp_listen_pass_grants_unanswered_seconds)",
             "collapsed": false,
             "gridPos": {"x": 0, "y": 0, "w": 24, "h": 1},
             "panels": []
@@ -2666,15 +2666,21 @@ configs:
             "type": "timeseries",
             "id": 31,
             "title": "Listen streams open",
-            "description": "The listen streams the MCP server holds open (ob1.mcp.listen_streams), summed over the servers picked: a sample at each metric export (a minute apart unless set otherwise), not each open and close, so a server just started is not counted until its first. 0 where no server picked sends the count, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A stream is counted until its connection ends or the server ends it, read or not. A stopped server ends on 0; one killed, or stopped while the collector did not answer, stays counted at its last for five minutes, beside the server started after it. The bounds are each server's own, so a sum over two servers is not to be read against one: keyed /health's listen has them, with each caller's share.",
+            "description": "The listen streams the MCP server holds open (ob1.mcp.listen_streams), summed over the servers picked: a sample at each metric export (a minute apart unless set otherwise), not each open and close, so a server just started is not counted until its first. 0 where no server picked sends the count, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A stream is counted until its connection ends or the server ends it, read or not. A stopped server ends on 0; one killed, or stopped while the collector did not answer, stays counted at its last for five minutes, beside the server started after it. The bounds are each server's own, so a sum over two servers is not to be read against one: keyed /health's listen has them, with each caller's share. Naming a grant (ob1.mcp.listen_streams.granted, SMD-5037): how many of the open streams name a grant, each stream and not each grant, a part of the count of all. They are the streams kept while the pass's question to the authorization server has no answer (Listen pass unanswered by the authorization server, beside this). A server sends it only where it trades OAuth tokens: 0 where none picked does.",
             "datasource": {"type": "prometheus", "uid": "prometheus"},
-            "gridPos": {"x": 0, "y": 24, "w": 12, "h": 7},
+            "gridPos": {"x": 0, "y": 24, "w": 8, "h": 7},
             "targets": [
               {
                 "refId": "A",
                 "datasource": {"type": "prometheus", "uid": "prometheus"},
                 "expr": "(sum(ob1_mcp_listen_streams{service_name=~\"$$service\", deployment_environment_name=~\"$$tier\"}) or vector(0)) and on () sum(process_uptime_seconds{service_name=~\"$$service\", deployment_environment_name=~\"$$tier\"})",
                 "legendFormat": "open"
+              },
+              {
+                "refId": "B",
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "expr": "(sum(ob1_mcp_listen_streams_granted{service_name=~\"$$service\", deployment_environment_name=~\"$$tier\"}) or vector(0)) and on () sum(process_uptime_seconds{service_name=~\"$$service\", deployment_environment_name=~\"$$tier\"})",
+                "legendFormat": "naming a grant"
               }
             ],
             "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "min": 0, "custom": {"axisSoftMax": 1}}, "overrides": []},
@@ -2687,14 +2693,35 @@ configs:
             "type": "timeseries",
             "id": 32,
             "title": "Listen pass unanswered",
-            "description": "How long the MCP server's pass has had no answer (ob1.mcp.listen_pass.unanswered): once a minute, while a listen stream is held, it asks the REST core which callers that hold one still stand, and ends the streams of those that do not; left without an answer, it asks on until it has one, a stream held or not. The seconds since the pass that first had no answer, the most over the servers picked; 0 once a pass is answered, while no caller holds a stream, and from the end of the drain of a server's stop. A server that ends without a last export leaves its last reading for five minutes, beside the server started after it. Above 0, the listen streams of the callers it had no answer for are kept meanwhile, a revoked caller's among them: the server's line, listen pass, names the cause. 0 where no server picked sends it, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
+            "description": "How long the MCP server's pass has had no answer (ob1.mcp.listen_pass.unanswered): once a minute, while a listen stream is held, it asks the REST core which callers that hold one still stand, and ends the streams of those that do not; left without an answer, it asks on until it has one, a stream held or not. The seconds since the pass that first had no answer, the most over the servers picked; 0 once a pass is answered, while no caller holds a stream, and from the end of the drain of a server's stop. A server that ends without a last export leaves its last reading for five minutes, beside the server started after it. Above 0, no listen stream is ended as a revoked caller's or under an operator's order meanwhile, though a listed grant's streams still are, and those whose token named no grant: the server's line, listen pass, names the cause. 0 where no server picked sends it, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
             "datasource": {"type": "prometheus", "uid": "prometheus"},
-            "gridPos": {"x": 12, "y": 24, "w": 12, "h": 7},
+            "gridPos": {"x": 8, "y": 24, "w": 8, "h": 7},
             "targets": [
               {
                 "refId": "A",
                 "datasource": {"type": "prometheus", "uid": "prometheus"},
                 "expr": "(max(ob1_mcp_listen_pass_unanswered_seconds{service_name=~\"$$service\", deployment_environment_name=~\"$$tier\"}) or vector(0)) and on () sum(process_uptime_seconds{service_name=~\"$$service\", deployment_environment_name=~\"$$tier\"})",
+                "legendFormat": "unanswered"
+              }
+            ],
+            "fieldConfig": {"defaults": {"unit": "s", "min": 0, "custom": {"axisSoftMax": 60}}, "overrides": []},
+            "options": {
+              "legend": {"displayMode": "table", "placement": "right", "calcs": ["mean", "max"]},
+              "tooltip": {"mode": "multi", "sort": "desc"}
+            }
+          },
+          {
+            "type": "timeseries",
+            "id": 33,
+            "title": "Listen pass unanswered by the authorization server",
+            "description": "How long the MCP server's pass has had no answer to its second question (ob1.mcp.listen_pass.grants_unanswered, SMD-5037): once a minute it asks the authorization server which of the grants its listen streams name have ended, and ends the streams of those that have; left without an answer, it asks on until it has one, of no grant where no stream names one. The seconds since the pass that first had no answer, the most over the servers picked; 0 once the question is answered whole at a pass, and from the end of the drain of a server's stop. Unlike Listen pass unanswered it reads on with no stream held: Listen streams open's naming a grant says how many streams an answer could end. Above 0, no listen stream is ended for its grant meanwhile, so a grant revoked on the page of grants keeps its streams: end_listen_streams ends them by their caller's name, and the server's line, listen pass, names the cause. A server that ends without a last export leaves its last reading for five minutes, beside the server started after it. 0 where no server picked sends it: one sends it only where it trades OAuth tokens and holds listen streams, as none does yet (SMD-4347). No data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
+            "datasource": {"type": "prometheus", "uid": "prometheus"},
+            "gridPos": {"x": 16, "y": 24, "w": 8, "h": 7},
+            "targets": [
+              {
+                "refId": "A",
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "expr": "(max(ob1_mcp_listen_pass_grants_unanswered_seconds{service_name=~\"$$service\", deployment_environment_name=~\"$$tier\"}) or vector(0)) and on () sum(process_uptime_seconds{service_name=~\"$$service\", deployment_environment_name=~\"$$tier\"})",
                 "legendFormat": "unanswered"
               }
             ],
@@ -3421,4 +3448,29 @@ configs:
               for: 2m
               annotations:
                 summary: "{{ $$labels.service_name }} asked the REST core which callers of its listen streams stand and has had no answer for {{ humanizeDuration $$values.A.Value }}"
-                description: "The listen streams of the callers it had no answer for are kept meanwhile, a revoked caller's among them. The dashboard's Listen pass unanswered shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
+                description: "No listen stream is ended as a revoked caller's or under an operator's order meanwhile, though a listed grant's streams still are, and those whose token named no grant. The dashboard's Listen pass unanswered shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
+            - uid: ob1-listen-pass-grants-unanswered
+              title: The listen pass's question of ended grants is not answered
+              condition: B
+              data:
+                - refId: A
+                  relativeTimeRange: { from: 300, to: 0 }
+                  datasourceUid: prometheus
+                  model:
+                    refId: A
+                    instant: true
+                    expr: max by (service_name, deployment_environment_name) (ob1_mcp_listen_pass_grants_unanswered_seconds and on (job, instance) (ob1_mcp_listen_streams_granted > 0))
+                - refId: B
+                  datasourceUid: __expr__
+                  model:
+                    refId: B
+                    type: threshold
+                    expression: A
+                    conditions:
+                      - evaluator: { type: gt, params: [180] }
+              noDataState: OK
+              execErrState: Error
+              for: 2m
+              annotations:
+                summary: "{{ $$labels.service_name }} asked the authorization server which grants of its listen streams have ended and has had no answer for {{ humanizeDuration $$values.A.Value }}"
+                description: "No listen stream is ended for its grant meanwhile: a grant revoked on the page of grants keeps its streams until the question is answered, and end_listen_streams ends them by their caller's name. The dashboard's Listen pass unanswered by the authorization server shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
