@@ -109,7 +109,8 @@ const FORBIDDEN: [RegExp, string][] = [
   [new RegExp(String.raw`\bcommandLine\(|\bscriptArgv\(|${P}argv\b|\bBun\.argv\b`), "an argv read"],
   [/import\s*\{[^}]*\b(argv|exit|exitCode|kill|abort|stdout|stderr|on|once)\b[^}]*\}\s*from\s*["'](node:)?process["']/, "a name imported from node:process"],
   [/\bdatabaseUrl\(/, "databaseUrl (the CLI's resolver, which exits)"],
-  [/\bcloseThenExit\(/, "the door (it ends stdout and stderr, then exits)"],
+  // passDoor is a claim pass's door, through closeThenExit (db/lease.ts, SMD-5387).
+  [/\b(closeThenExit|passDoor)\(/, "the door (it ends stdout and stderr, then exits)"],
   [/\bconsole\s*(\??\.|\[)|\{[^}]*\}\s*=\s*console\b/, "a console call (the Writer is the engine's output)"],
   [/\bconsoleWriter\s*(\??\.|\[)/, "a line written to the console past the Writer (only `opts.writer ?? consoleWriter` may name it)"],
   [new RegExp(String.raw`${P}(stdout|stderr)\b|\bBun\.(stdout|stderr)\b|\{[^}]*\b(stdout|stderr|exit|exitCode|argv|on|once|kill)\b[^}]*\}\s*=\s*(globalThis\.)?process\b|\b(writeSync|writeFileSync|appendFileSync|Bun\.write)\s*\(\s*[12]\s*,|\bBun\.file\s*\(\s*[12]\s*\)|["'\x60]\/dev\/std(out|err)["'\x60]`), "a direct stream write or a destructured process"],
@@ -160,7 +161,7 @@ for (const engine of ENGINES) {
   // is held to this rule below).
   const throughPassRun = /\breturn passRun\(opts, \{/.test(noImports);
   ok(named === asDefault && (asDefault >= 1 || throughPassRun), `${engine} names consoleWriter only as the default writer (${named} use(s), ${asDefault} as the default${throughPassRun ? ", its start passRun's" : ""})`);
-  ok(main !== null && /closeThenExit\(/.test(main.block) && /\brun\(/.test(main.block), `${engine}'s CLI block exits through the door with run()'s code`);
+  ok(main !== null && /\b(closeThenExit|passDoor)\(/.test(main.block) && /\brun\(/.test(main.block), `${engine}'s CLI block exits through the door with run()'s code`);
   // lease.ts's reportLost writes to stderr unless given a writer; an engine
   // gives it the Writer's err (no suite loses a row in-process to see the line).
   const lostCalls = [...engineText.matchAll(/\breportLost\(([^()]*)\)/g)];
@@ -207,13 +208,14 @@ for (const [lib, entry] of [["subject-sweep.ts", "sweepSubjects"]] as const) {
 // Engine code moved out of an engine into a module of its own: migrate.ts's
 // plugin phase and --grant's helpers (SMD-4747), the status halves of
 // extract-entities.ts and reembed.ts, and consolidate.ts's review and status
-// half (SMD-4313). Each is held to the census over the whole file, as its
-// engine's code is. None names consoleWriter: the plugin phase and the
-// SMD-4313 modules write through the writer they are handed, and --grant's
-// helpers print nothing. That each one's import does nothing is read in a
+// half (SMD-4313), and the claim engines' run scaffolding (claim-run.ts,
+// SMD-5387). Each is held to the census over the whole file, as its engine's
+// code is. None names consoleWriter: the plugin phase and the SMD-4313
+// modules write through the writer they are handed, and --grant's helpers and
+// claim-run.ts print nothing. That each one's import does nothing is read in a
 // child process of its own: this process imported the engines above, and
 // with them these modules, so an import here would run none of them again.
-for (const [lib, entry] of [["migrate-plugins.ts", "migratePlugins"], ["migrate-grant.ts", "exactTransaction"], ["extract-status.ts", "printStatus"], ["reembed-status.ts", "printStatus"], ["consolidate-review.ts", "printStatus"]] as const) {
+for (const [lib, entry] of [["migrate-plugins.ts", "migratePlugins"], ["migrate-grant.ts", "exactTransaction"], ["extract-status.ts", "printStatus"], ["reembed-status.ts", "printStatus"], ["consolidate-review.ts", "printStatus"], ["claim-run.ts", "claimNumbers"]] as const) {
   const text = code(readFileSync(join(HERE, lib), "utf8"));
   ok(!text.includes("import.meta.main"), `${lib} is a library: no CLI block of its own`);
   for (const [re, what] of FORBIDDEN) {
@@ -238,7 +240,7 @@ for (const s of [
   "process.exitCode = 1", "Bun.exit(1)", `process.kill(process.pid, "SIGINT")`, "process.abort()",
   `process.on("SIGINT", stop)`, `process["on"]("SIGINT", stop)`, `process?.once("SIGTERM", stop)`, `process?.["on"]("SIGINT", stop)`, `process.prependListener("SIGINT", stop)`,
   `commandLine("x.ts", {})`, "process.argv.slice(2)", "Bun.argv", `import { argv, on } from "node:process"`,
-  "databaseUrl(flag)", "closeThenExit(sql, async () => { return 0; })",
+  "databaseUrl(flag)", "closeThenExit(sql, async () => { return 0; })", "passDoor(url, 2, (sql, onPass) => run({ sql, onPass }))",
   "console.error(line)", `console["log"](line)`, "console?.log(line)", "const { log } = console", "consoleWriter.err(line)",
   "process.stdout.write(s)", "process?.stdout.write(s)", "await Bun.write(Bun.stdout, s)", `await Bun.write("/dev/stdout", s)`, "await Bun.write(Bun.file(1), s)", "await Bun.write(1, s)", "writeSync(2, s)", "writeFileSync(2, s)", "appendFileSync(1, s)", "const { stdout } = process; stdout.write(s)",
 ]) ok(censusSees(s), `the engine census sees ${s}`);

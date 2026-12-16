@@ -237,7 +237,8 @@ import { DOOR_GRANTS, recordSubject, sweepSubjects } from "./subject-sweep.ts";
 import { decideEntities } from "../server-portable/hybrid-extract.ts";
 import { resolveJevConfig, type JevEnv } from "../server-portable/jev.ts";
 import { asPass, withCallWaits, type CallWaits } from "../server-portable/model-call.ts";
-import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { passDoor, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { claimNumbers, cliNumbers } from "./claim-run.ts";
 import { commandLine, flagList, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
@@ -421,33 +422,7 @@ type Numbers = { workers: number; batch: number; ttl: number; heartbeat: number;
  * input first.
  */
 function numbers(opts: ExtractOptions): Numbers | string {
-  const read = optionReader(FLAGS, HINTS);
-  const workers = read("--workers", opts.workers, 2, { min: 1, max: MAX_WORKERS });
-  if (typeof workers === "string") return workers;
-  // One thought per claim. A claim costs half a millisecond against a model call
-  // of ten seconds or more, so a bigger batch buys nothing, and a worker that
-  // dies holds fewer rows. (Until migration 031 there was a second reason: the
-  // lease was stamped per claim and could not be moved, so a batch of four at a
-  // 300 s timeout could outlive a 900 s lease and be extracted twice. The
-  // heartbeat retires it.)
-  const batch = read("--batch", opts.batch, 1, { min: 1, max: MAX_BATCH });
-  if (typeof batch === "string") return batch;
-  // The lease is renewed on a heartbeat while the worker holds rows, so it has
-  // to outlast a missed beat, not the batch — db/lease.ts holds the rule the
-  // four claim passes share, and the refusal below is its.
-  const ttl = read("--ttl", opts.ttl, DEFAULT_TTL_S);
-  if (typeof ttl === "string") return ttl;
-  const heartbeat = read("--heartbeat", opts.heartbeat, heartbeatFor(ttl));
-  if (typeof heartbeat === "string") return heartbeat;
-  const timeout = read("--timeout", opts.timeout, 300, { min: 1, max: MAX_CALL_TIMEOUT_S });
-  if (typeof timeout === "string") return timeout;
-  const lease = leaseRefusal(ttl, heartbeat, opts.heartbeat == null);
-  if (lease) return lease;
-  const limit = read("--limit", opts.limit, 0);
-  if (typeof limit === "string") return limit;
-  const follow = read("--follow", opts.follow, 0);
-  if (typeof follow === "string") return follow;
-  return { workers, batch, ttl, heartbeat, timeout, limit, follow };
+  return claimNumbers(optionReader(FLAGS, HINTS), opts, { workers: 2, timeout: 300 });
 }
 
 /**
@@ -2025,29 +2000,16 @@ if (import.meta.main) {
   // The numbers by the scanner's rules, in run()'s order — the lease pair
   // between them, as run() checks it — so a command breaking two rules is
   // refused for the same one it always was.
-  const workers = cli.int("workers", { absent: 2, min: 1, max: MAX_WORKERS });
-  const batch = cli.int("batch", { absent: 1, min: 1, max: MAX_BATCH });
-  const ttl = cli.int("ttl", { absent: DEFAULT_TTL_S, min: 1 });
-  const heartbeat = cli.has("heartbeat") ? cli.int("heartbeat", { absent: DEFAULT_HEARTBEAT_S, min: 1 }) : undefined;
-  const timeout = cli.int("timeout", { absent: 300, min: 1, max: MAX_CALL_TIMEOUT_S });
-  const lease = leaseRefusal(ttl, heartbeat ?? heartbeatFor(ttl), heartbeat === undefined);
-  if (lease) {
-    console.error(lease);
+  const numbers = cliNumbers(cli, { workers: 2, timeout: 300 });
+  if (typeof numbers === "string") {
+    console.error(numbers);
     process.exit(2);
   }
-  const limit = cli.has("limit") ? cli.int("limit", { absent: 0, min: 1 }) : undefined;
-  const follow = cli.has("follow") ? cli.int("follow", { absent: 0, bare: 15, min: 1 }) : undefined;
-  // One connection per worker and a spare (run()'s rule), opened lazily: a
-  // refusal before the first query opens none — and the first opens them all,
-  // Bun's pool connecting every one it may hold.
-  const sql = openSql(url, { max: workers + 1 });
-  // The signal handlers go when run() settles: a signal while the door closes
-  // the pool and flushes ends the process, as one before the pass does,
-  // rather than reaching a stop with no pass left (review pass 2).
-  let uninstall = () => {};
-  await closeThenExit(sql, async () => {
-    return run({
-      sql, url, workers, batch, ttl, heartbeat, timeout, limit, follow,
+  // The door (db/lease.ts's passDoor): a connection per worker and a spare,
+  // and the signal handlers from the pass's start until run() settles.
+  await passDoor(url, numbers.workers, (sql, onPass) =>
+    run({
+      sql, url, ...numbers,
       dump: cli.value("dump"),
       job: cli.value("job"),
       status: cli.has("status"),
@@ -2057,7 +2019,6 @@ if (import.meta.main) {
       retryPartial: cli.has("retry-partial"),
       retryLeftOut: cli.has("retry-left-out"),
       decide: cli.has("decide"),
-      onPass: (stop) => { uninstall = stopOnSignals(stop); },
-    }).finally(() => uninstall());
-  });
+      onPass,
+    }));
 }

@@ -1257,7 +1257,8 @@ jobs:
       # --grant's helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747), and
       # the status halves of extract-entities.ts and reembed.ts, with
       # consolidate.ts's review and status half (extract-status.ts,
-      # reembed-status.ts, consolidate-review.ts, SMD-4313).
+      # reembed-status.ts, consolidate-review.ts, SMD-4313), and the claim
+      # engines' run scaffolding (claim-run.ts, SMD-5387).
       - name: Engines (importable db/ scripts, no database)
         working-directory: db
         run: bun test-engines.ts

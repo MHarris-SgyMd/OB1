@@ -1,7 +1,8 @@
 /**
  * lease.ts — the heartbeat that keeps a worker's leases alive while it works,
- * the one rule for sizing a lease against it, and the signals that stop a
- * pass (`stopOnSignals`, SMD-2304).
+ * the one rule for sizing a lease against it, the signals that stop a pass
+ * (`stopOnSignals`, SMD-2304), and the CLI's door that installs them
+ * (`passDoor`, SMD-5387).
  *
  * Shared by the four claim passes that size a lease by it — reembed.ts,
  * extract-entities.ts, consolidate.ts and retag.ts — so the rule lives once
@@ -53,6 +54,7 @@
 import type { SQL } from "bun";
 import { cleanForDisplay } from "../server-portable/consolidate.ts";
 import type { CallWaits } from "../server-portable/model-call.ts";
+import { closeThenExit, openSql } from "./connect.ts";
 
 /** The lease when --ttl is not given: 015's default for claim_thoughts. */
 export const DEFAULT_TTL_S = 900;
@@ -752,4 +754,23 @@ export function stopOnSignals(stop: PassStop, exit: (code: number) => void = (co
     process.off("SIGINT", handler);
     process.off("SIGTERM", handler);
   };
+}
+
+/**
+ * A claim pass's CLI door (SMD-5387), which consolidate.ts's,
+ * extract-entities.ts's and retag.ts's CLI blocks each held a copy of: one
+ * connection per worker and a spare (run()'s rule), opened lazily — a refusal
+ * before the first query opens none, and the first opens them all, Bun's pool
+ * connecting every one it may hold — then `run`, handed the client and the
+ * onPass hook that installs stopOnSignals, through connect.ts's closeThenExit.
+ * The signal handlers go when run() settles: a signal while the door closes
+ * the pool and flushes ends the process, as one before the pass does, rather
+ * than reaching a stop with no pass left.
+ */
+export function passDoor(url: string, workers: number, run: (sql: SQL, onPass: (stop: PassStop) => void) => Promise<number>): Promise<never> {
+  const sql = openSql(url, { max: workers + 1 });
+  let uninstall = () => {};
+  return closeThenExit(sql, async () => {
+    return run(sql, (stop) => { uninstall = stopOnSignals(stop); }).finally(() => uninstall());
+  });
 }
