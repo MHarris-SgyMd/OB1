@@ -5635,8 +5635,9 @@ with its newest capture.
 thought that the other thought of a pair shows is no longer true or no longer
 open, while both thoughts stand (`docs/subject-anchored-claims.md`, rows 8 to
 10). Decide version 6 writes them (Decide mode, above), and they are listed
-(migration 163, below). Nothing decides a part through a surface yet: the
-decision and the pending proposals are the ticket's later cuts.
+(migration 163, below). The `review_settled_part` tool decides a part over
+REST and MCP (`server-portable/README.md`, Deciding a settled part); the CLI's
+decision is the ticket's next cut.
 
 - **`settled_parts`**, one row a part: the pair, which thought holds the
   statement, the quote from each, the word and its group (`no_longer_holds`
@@ -6462,10 +6463,11 @@ rules are under `review_settled_part`, above.
   is last and has a default. Two of its calls are answered otherwise: one
   that gave no actor is refused where it was let through, and one that gave
   a `p_was` of `accepted` or `rejected` raises for want of `p_was_at`.
-- **Nothing in the product calls the decision yet.** REST and MCP are PR
-  3b-2 and the CLI PR 3b-3. The listing (163) is not widened: it gives a
-  part's status and `reviewed_at`, which a caller passes back, and does not
-  show the three columns.
+- **REST and MCP call the decision since PR 3b-2** (`review_settled_part`,
+  through `server-portable/part-review.ts`, always with seven arguments); the
+  CLI is PR 3b-3. The listing (163) is not widened: it gives a part's status
+  and `reviewed_at`, which a caller passes back, and does not show the three
+  columns.
 - **This file is the decision's last definer.** 151 applied by hand over it
   makes the six-argument form again beside this one, and a call of six
   arguments or fewer is then refused as not unique (42725) until this file
