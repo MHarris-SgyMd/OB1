@@ -602,7 +602,7 @@ export const SPECS = {
       // here so a label reaches the row, the audit trail and the policy as
       // one spelling.
       source: z.string().regex(SOURCE_RE, "lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit").optional()
-        .describe("Where this capture comes from, recorded as metadata.source — e.g. `claude-code` or `codex` for a session-end hook, `mcp` (the default) for an agent capturing in conversation. Lower-case letters, digits and hyphens, 2–40 characters. A label the caller gives; the audit row's actor says which key wrote. `linear` is refused (REFUSED_SOURCE_RESERVED): the board's own label, which only its importers write. So is a plugin's name, such as `agent-memory` or `readwise`: each plugin of the brain's tree owns its name as a source, which only that plugin's own calls write."),
+        .describe("Where this capture comes from, recorded as metadata.source — e.g. `claude-code` or `codex` for a session-end hook, `mcp` (the default) for an agent capturing in conversation. Lower-case letters, digits and hyphens, 2–40 characters. A label the caller gives; the audit row's actor says which key wrote. `linear` is refused (REFUSED_SOURCE_RESERVED): the board's own label, which only its importers write. So is a plugin's name, such as `agent-memory` or `readwise`: each plugin of the brain's tree but the example plugin owns its name as a source, which only that plugin's own calls write."),
       // SMD-1724: what the content is, as the write declares it — the write
       // event's trust (046), which the database clamps to the key's kind (073):
       // a declaration lowers the trust the key gives and never raises it; a

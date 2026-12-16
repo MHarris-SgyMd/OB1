@@ -2233,6 +2233,8 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
   const amKey = await mcp("capture_thought", { content: "[13] a forged plugin label by a key", metadata: { agent_memory_provenance: "user_confirmed", agent_memory_workspace: "ws" } });
   const amKeyRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label by a key via REST", metadata: { smart_ingest_job: 7 } }, KEYS.hook);
   const near = await rest("POST", "/v1/thoughts", { content: "[13] an honest note near a plugin's labels", source: "agent-memory-notes", metadata: { memory_agent: "mine", readwisebook: 1, examples_seen: 2 } });
+  // The example plugin reserves nothing (the maintainer's call): its name is a word any client may use.
+  const exampleWords = await rest("POST", "/v1/thoughts", { content: "[13] an honest note using the word example", source: "example", metadata: { example: true, example_count: 2, notes: { exampleId: "x", source: "example" } } });
   // Review pass 2: the plugin's bare name as a key, and a key under its name nested in an object or a list.
   // Review pass 3: a capture's nested keys are walked once its size is held, so an oversized one is told its size.
   const oversized = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label, oversized", metadata: { notes: { agent_memory_provenance: "x".repeat(40_000) } } });
@@ -2247,8 +2249,8 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && amKeyRest.status === 400 && amKeyRest.body.code === "REFUSED_METADATA_SHAPE" && amKeyRest.body.problem === "plugin_key" && amKeyRest.body.key === "smart_ingest_job" && amKeyRest.body.plugin === "smart-ingest"
       && JSON.stringify(deepKeys.map((d) => [d.status, d.body.problem, d.body.key, d.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent_memory", "agent-memory"], [400, "plugin_key", "notes", "agent-memory"], [400, "plugin_key", "items", "readwise"], [400, "plugin_key", "origin", "agent-memory"], [400, "plugin_key", "source_", "agent-memory"], [400, "plugin_key", "info", "agent-memory"], [400, "plugin_key", "budget", "home-maintenance"], [400, "plugin_key", "lead", "job-hunt"]])
       && oversized.status === 400 && oversized.body.problem === "too_large"
-      && near.status === 201 && (await plugCount()) === 0,
-    `a plugin's name as a source, and a key under its name, bare or nested, are refused to a write key and a capture key through REST (400) and MCP, naming the plugin and the top-level key, nothing written; a label only starting so is taken (${amRest.status} ${JSON.stringify(amRest.body)} | ${JSON.stringify(amMcp.sc)} | ${rwRest.status} ${JSON.stringify(rwRest.body)} | ${JSON.stringify(amKey.sc)} ${amKey.text} | ${amKeyRest.status} ${JSON.stringify(amKeyRest.body)} | ${JSON.stringify(deepKeys.map((d) => d.body))} | ${oversized.status} ${oversized.body.problem} | ${near.status} | ${await plugCount()})`);
+      && near.status === 201 && exampleWords.status === 201 && (await plugCount()) === 0,
+    `a plugin's name as a source, and a key under its name, bare or nested, are refused to a write key and a capture key through REST (400) and MCP, naming the plugin and the top-level key, nothing written; a label only starting so is taken (${amRest.status} ${JSON.stringify(amRest.body)} | ${JSON.stringify(amMcp.sc)} | ${rwRest.status} ${JSON.stringify(rwRest.body)} | ${JSON.stringify(amKey.sc)} ${amKey.text} | ${amKeyRest.status} ${JSON.stringify(amKeyRest.body)} | ${JSON.stringify(deepKeys.map((d) => d.body))} | ${oversized.status} ${oversized.body.problem} | ${near.status} | ${exampleWords.status} ${JSON.stringify(exampleWords.body)} | ${await plugCount()})`);
 
   // By a patch too: the source, a key set, a key cleared (it strips the plugin's word), and a key with no key's shape,
   // which is refused but not named back; the row unmoved.

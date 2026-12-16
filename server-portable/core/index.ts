@@ -47,10 +47,17 @@ export { installBackgroundSlots } from "../slots.ts";
 export { mendIntervalFrom, newMendState, type MendState } from "./mend.ts";
 export { reprobeIntervalFrom } from "../provider-health.ts";
 
+/**
+ * Plugins whose name reserves no label (SMD-5384, the maintainer's call, 2026-12-16): the example plugin is a template,
+ * writes no label of its own (its hook captures under `example-hook`), and its name is a word any client may use as a
+ * source or a key.
+ */
+const LABEL_FREE_PLUGINS: ReadonlySet<string> = new Set<string>(["example"]);
+
 /** The operations, each taking the caller's principal and the tool's typed input. */
 export function createCore(deps: CoreDeps) {
-  // The tree's plugins own their labels (SMD-5384), whether or not this brain runs them.
-  const ctx: Ctx = createContext({ ...deps, pluginNames: deps.pluginNames ?? PLUGINS.map((p) => p.name) });
+  // The tree's plugins own their labels (SMD-5384), whether or not this brain runs them, but for LABEL_FREE_PLUGINS.
+  const ctx: Ctx = createContext({ ...deps, pluginNames: deps.pluginNames ?? PLUGINS.map((p) => p.name).filter((name) => !LABEL_FREE_PLUGINS.has(name)) });
   return {
     search: bind(ctx, reads.search),
     fetch: bind(ctx, reads.fetchThought),
