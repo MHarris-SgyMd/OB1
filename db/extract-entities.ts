@@ -237,11 +237,11 @@ import { DOOR_GRANTS, recordSubject, sweepSubjects } from "./subject-sweep.ts";
 import { decideEntities } from "../server-portable/hybrid-extract.ts";
 import { resolveJevConfig, type JevEnv } from "../server-portable/jev.ts";
 import { asPass, withCallWaits, type CallWaits } from "../server-portable/model-call.ts";
-import { passDoor, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { claimNumbers, cliNumbers } from "./claim-run.ts";
+import { passDoor, sleepUnless, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { claimNumbers, cliNumbers, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
 import { commandLine, flagList, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
-import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
+import { databaseUrl, type SessionSettings } from "./connect.ts";
 import { EXTRACT_MALFORMED_ALARM_MIN, EXTRACT_MALFORMED_ALARM_SHARE, malformedAlarm } from "./config.mjs";
 import { passStamper, stampKey, type MalformedBlock, type PassStamper } from "./pass-stamp.ts";
 import { counts, leftOutRow, partialKinds, partialRow, printCounts, printGraph, printPartials, printStatus, readSince, returnRows, unvouched, UNVOUCHED_WORDS, type Counts, type StatusContext } from "./extract-status.ts";
@@ -413,7 +413,10 @@ const unrefSleep = (ms: number): Promise<void> => new Promise((resolve) => { con
 const extractRequestFault = (e: unknown): boolean => requestShapeRefused(e, EXTRACT_REQUEST_FIELDS);
 
 /** The run's numbers, each the option given or the CLI's default. */
-type Numbers = { workers: number; batch: number; ttl: number; heartbeat: number; timeout: number; limit: number; follow: number };
+type Numbers = ClaimSizes<number> & ClaimEnds;
+
+/** The workers a run starts and its model call's timeout when --workers and --timeout are not given: run()'s and the CLI's (db/claim-run.ts). */
+const ABSENT = { workers: 2, timeout: 300 };
 
 /**
  * The run's numbers from its options, or the refusal of the first that breaks
@@ -422,7 +425,7 @@ type Numbers = { workers: number; batch: number; ttl: number; heartbeat: number;
  * input first.
  */
 function numbers(opts: ExtractOptions): Numbers | string {
-  return claimNumbers(optionReader(FLAGS, HINTS), opts, { workers: 2, timeout: 300 });
+  return claimNumbers(optionReader(FLAGS, HINTS), opts, ABSENT);
 }
 
 /**
@@ -1986,11 +1989,9 @@ if (import.meta.main) {
     const limit = cli.has("limit") ? cli.int("limit", { absent: 0, min: 1 }) : undefined;
     // Absent, the sweep's own default, which follows the question's reasoning (SMD-3306 PR 4).
     const timeout = cli.has("timeout") ? cli.int("timeout", { absent: 0, min: 1, max: MAX_CALL_TIMEOUT_S }) : undefined;
-    const sql = openSql(url, { max: 2 });
-    let uninstall = () => {};
-    await closeThenExit(sql, async () => {
-      return sweepSubjects({ sql, url, model: value !== "rules", limit, timeout, retryFailed: cli.has("retry-failed"), switchKey: cli.has("switch-key"), judgeChecked: cli.has("judge-checked"), dryRun: cli.has("dry-run"), onPass: (stop) => { uninstall = stopOnSignals(stop); } }).finally(() => uninstall());
-    });
+    // The pass's door, with the sweep's one worker: a connection and a spare.
+    await passDoor(url, 1, (sql, onPass) =>
+      sweepSubjects({ sql, url, model: value !== "rules", limit, timeout, retryFailed: cli.has("retry-failed"), switchKey: cli.has("switch-key"), judgeChecked: cli.has("judge-checked"), dryRun: cli.has("dry-run"), onPass }));
   }
   // The sweep's own flag, which the pass would drop: refused, as the pass's beside --subjects are.
   if (cli.has("judge-checked")) {
@@ -2000,16 +2001,16 @@ if (import.meta.main) {
   // The numbers by the scanner's rules, in run()'s order — the lease pair
   // between them, as run() checks it — so a command breaking two rules is
   // refused for the same one it always was.
-  const numbers = cliNumbers(cli, { workers: 2, timeout: 300 });
-  if (typeof numbers === "string") {
-    console.error(numbers);
+  const given = cliNumbers(cli, ABSENT);
+  if (typeof given === "string") {
+    console.error(given);
     process.exit(2);
   }
   // The door (db/lease.ts's passDoor): a connection per worker and a spare,
   // and the signal handlers from the pass's start until run() settles.
-  await passDoor(url, numbers.workers, (sql, onPass) =>
+  await passDoor(url, given.workers, (sql, onPass) =>
     run({
-      sql, url, ...numbers,
+      sql, url, ...given,
       dump: cli.value("dump"),
       job: cli.value("job"),
       status: cli.has("status"),

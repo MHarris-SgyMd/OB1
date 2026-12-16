@@ -278,7 +278,7 @@ import { selectableKey } from "../server-portable/pass-key.ts";
 import { isPartSelectionWord, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS, parsePartsCursor, parseProposalCursor, samePartSelection, sameSelection } from "../server-portable/core/list-cursor.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { passDoor, reportLost, sleepUnless, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { claimEnds, claimSizes, cliEnds, cliSizes } from "./claim-run.ts";
+import { claimEnds, claimSizes, cliEnds, cliSizes, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
 import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
@@ -460,7 +460,10 @@ export interface ConsolidateOptions {
 const DECISION_STOPPED = "\n  stopped before the decision was written: the caller's signal was aborted";
 
 /** The run's numbers, each the option given or the CLI's default. */
-type Numbers = { workers: number; batch: number; ttl: number; heartbeat: number; timeout: number; k: number; minSim: number; minConfidence: number; limit: number; follow: number; stale: number };
+type Numbers = ClaimSizes<number> & ClaimEnds & { k: number; minSim: number; minConfidence: number; stale: number };
+
+/** The workers a run starts and its model call's timeout when --workers and --timeout are not given: run()'s and the CLI's (db/claim-run.ts). */
+const ABSENT = { workers: 2, timeout: JUDGE_TIMEOUT_S };
 
 /**
  * The run's numbers from its options, or the refusal of the first that breaks
@@ -473,7 +476,7 @@ function numbers(opts: ConsolidateOptions): Numbers | string {
   // The claim passes' sizes (db/claim-run.ts): --workers, --batch, --ttl,
   // --heartbeat and --timeout, then this pass's own three before the lease
   // pair, where the CLI reads them.
-  const sizes = claimSizes(read, opts, { workers: 2, timeout: JUDGE_TIMEOUT_S });
+  const sizes = claimSizes(read, opts, ABSENT);
   if (typeof sizes === "string") return sizes;
   const k = read("--k", opts.k, DEFAULT_CANDIDATES, { min: 1, max: 50 });
   if (typeof k === "string") return k;
@@ -2895,7 +2898,7 @@ if (import.meta.main) {
   // The numbers by the scanner's rules, in run()'s order — the lease pair
   // between them, as run() checks it — so a command breaking two rules is
   // refused for the same one it always was.
-  const { workers, batch, ttl, heartbeat, timeout } = cliSizes(cli, { workers: 2, timeout: JUDGE_TIMEOUT_S });
+  const { workers, batch, ttl, heartbeat, timeout } = cliSizes(cli, ABSENT);
   const k = cli.int("k", { absent: DEFAULT_CANDIDATES, min: 1, max: 50 });
   const minSim = cli.number("min-sim", { absent: DEFAULT_MIN_SIMILARITY, min: -1, max: 1, fraction: true });
   const minConfidence = cli.number("min-confidence", { absent: DEFAULT_MIN_CONFIDENCE, min: 0, max: 1, fraction: true });

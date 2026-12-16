@@ -2,11 +2,12 @@
  * lease.ts — the heartbeat that keeps a worker's leases alive while it works,
  * the one rule for sizing a lease against it, the signals that stop a pass
  * (`stopOnSignals`, SMD-2304), and the CLI's door that installs them
- * (`passDoor`, SMD-5387).
+ * (`passDoor`, SMD-5387), which consolidate.ts's, extract-entities.ts's and
+ * retag.ts's CLIs open.
  *
- * Shared by the four claim passes that size a lease by it — reembed.ts,
- * extract-entities.ts, consolidate.ts and retag.ts — so the rule lives once
- * (SMD-1023).
+ * The lease rule is shared by the four claim passes that size a lease by it —
+ * reembed.ts, extract-entities.ts, consolidate.ts and retag.ts — so it lives
+ * once (SMD-1023).
  *
  * Before migration 031 a lease was stamped per claim and could not be moved,
  * so each worker carried arithmetic of its own to keep a batch inside it:

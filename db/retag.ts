@@ -163,7 +163,7 @@ import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { heartbeatKeyCarried } from "../server-portable/brain-info.ts";
 import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, lookupOutage, probeAtStart, probeChat, probeRefusal, ProviderOutage, regateMessage, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import { passDoor, AbortedInHand, admitted, callWaitsFor, describeHolder, inHandCalls, leaseHolders, sleepUnless, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { claimNumbers, cliNumbers } from "./claim-run.ts";
+import { claimNumbers, cliNumbers, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
 import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, consoleWriter, flagList, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
@@ -271,11 +271,14 @@ export interface RetagOptions {
   pausesMs?: readonly number[];
 }
 
-type Numbers = { workers: number; batch: number; ttl: number; heartbeat: number; timeout: number | null; limit: number; follow: number };
+type Numbers = ClaimSizes<null> & ClaimEnds;
+
+/** The workers a run starts when --workers is not given: run()'s and the CLI's (db/claim-run.ts). Without --timeout there is none, on either door: the calls keep the configured timeout. */
+const ABSENT_WORKERS = 1;
 
 /** The run's numbers from its options, or the refusal of the first that breaks its flag's rule, in the CLI's order. */
 function numbers(opts: RetagOptions): Numbers | string {
-  return claimNumbers(optionReader(FLAGS, HINTS), opts, { workers: 1, timeout: null });
+  return claimNumbers(optionReader(FLAGS, HINTS), opts, { workers: ABSENT_WORKERS, timeout: null });
 }
 
 /** The re-tag pass, callable: the CLI's run, returning the code the CLI exits with. Nothing happens at import. */
@@ -1179,16 +1182,16 @@ if (import.meta.main) {
   const url = databaseUrl(cli.value("url"));
   // Background calls held to their share, once for the process (SMD-3379 PR 2b-1).
   installBackgroundSlots({ url, raw: process.env.OB1_BACKGROUND_SLOTS, modelSlots: process.env.OB1_MODEL_SLOTS });
-  const numbers = cliNumbers(cli, { workers: 1, timeout: undefined });
-  if (typeof numbers === "string") {
-    console.error(numbers);
+  const given = cliNumbers(cli, { workers: ABSENT_WORKERS, timeout: undefined });
+  if (typeof given === "string") {
+    console.error(given);
     process.exit(2);
   }
   // The door (db/lease.ts's passDoor): a connection per worker and a spare,
   // and the signal handlers from the pass's start until run() settles.
-  await passDoor(url, numbers.workers, (sql, onPass) =>
+  await passDoor(url, given.workers, (sql, onPass) =>
     run({
-      sql, url, ...numbers,
+      sql, url, ...given,
       job: cli.value("job"),
       status: cli.has("status"),
       dryRun: cli.has("dry-run"),
