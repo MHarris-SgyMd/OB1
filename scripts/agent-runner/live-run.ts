@@ -56,6 +56,7 @@ import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
 import { IN_PROGRESS, linearDown, markedLinear, ticketNow } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
+import { OBJECT_ID } from "./rebase.ts";
 import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
@@ -686,6 +687,28 @@ export function installDir(): string {
   return realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
 }
 
+/**
+ * The install's commit (SMD-5250): the commit `install` is checked out at, for a run's record and --plan's line; or
+ * why it couldn't be read. A hand-run's install is a working tree, whose changes of its own the commit doesn't name.
+ */
+export function installCommit(git: GitRun, install: string): { commit: string } | { commit: null; problem: string } {
+  const r = git(["-C", install, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"]);
+  const commit = r.stdout.trim();
+  if (r.code === 0 && OBJECT_ID.test(commit)) return { commit };
+  return { commit: null, problem: `the install's commit couldn't be read in ${shownText(install)} (${r.code === 0 ? `git answered ${shownText(commit, 80)}` : shownText(r.stderr.trim() || `exit ${r.code}`, 160)})` };
+}
+
+/**
+ * What a run runs on, for its record (SMD-5250, record.ts `runner`): the install's commit (`installCommit`) and the
+ * pinned version, with `said`, the line --execute prints when the commit can't be read (null when it was read). The run
+ * goes on either way, its record keeping the commit as null. --plan's `runner:` line is built from the same.
+ */
+export function runnerFor(git: GitRun, install: string, pinned: string): { runner: { commit: string | null; pinned: string }; problem: string | null; said: string | null } {
+  const at = installCommit(git, install);
+  if (at.commit !== null) return { runner: { commit: at.commit, pinned }, problem: null, said: null };
+  return { runner: { commit: null, pinned }, problem: at.problem, said: `live-run: ${at.problem}: the run's record keeps it as null` };
+}
+
 // ── The execute layer: the real RunDeps/LiveDeps and the run ──────────────────────────────────────────────
 
 // A run's limits are limits.ts's (SMD-4091 PR 2): report.ts needs them, and can't import this entry script once live.ts
@@ -697,8 +720,9 @@ export { RUN_LIMITS, runLimitsOf };
  * size cap and the limits the config sets (SMD-4963). Apart, so the self-check reads what a run is given without a
  * probe stamp to reach it.
  */
-export function runInputFor(a: { state: string; ticket: BriefTicket; base: string; bareRepo: string; bot: { name: string; email: string }; cfg: Config; deps: RunDeps }): Omit<RunInput, "claimId"> {
-  return { state: a.state, ticket: a.ticket, base: a.base, bareRepo: a.bareRepo, bot: { name: a.bot.name, email: a.bot.email }, sizeCapBytes: SIZE_CAP, limits: runLimitsOf(a.cfg.limits), deps: a.deps };
+export function runInputFor(a: { state: string; ticket: BriefTicket; base: string; bareRepo: string; bot: { name: string; email: string }; cfg: Config; deps: RunDeps; runner: { commit: string | null; pinned: string } }): Omit<RunInput, "claimId"> {
+  // `runner` is required here, though optional in RunInput: a live run always records what it ran on (SMD-5250).
+  return { state: a.state, ticket: a.ticket, base: a.base, bareRepo: a.bareRepo, bot: { name: a.bot.name, email: a.bot.email }, sizeCapBytes: SIZE_CAP, limits: runLimitsOf(a.cfg.limits), deps: a.deps, runner: { commit: a.runner.commit, pinned: a.runner.pinned } };
 }
 /** The sessions' model and effort (decision 4: claude-opus-5-5 at xhigh); run.ts sets each session's budget, and the turns are bounded. */
 const SESSION_LIMITS: Omit<SessionLimits, "maxBudgetUsd"> = { model: "claude-opus-5-5", effort: "xhigh", maxTurns: 200 };
@@ -1015,6 +1039,9 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     if (mode === "plan") {
       const t = built;
       const bot = runBot(cfg);
+      // What a run would run on, as its record keeps it (SMD-5250): the install's commit and the pinned version.
+      const runsOn = runnerFor(io.git, installDir(), typeof version === "string" ? version : "");
+      const runnerLine = `  runner:   ${runsOn.problem !== null ? `${runsOn.problem}, so a run's record would keep it as null` : `the install at ${runsOn.runner.commit}`}; Claude Code ${typeof version === "string" ? `${shownText(version, 40)} pinned (--version)` : "pinned: no --version given (the stamp's is below)"}`;
       io.out(mask([
         `A run would take ${t.identifier} — "${t.title}"`,
         `  agent-ready label: ${agentReady ? "yes" : "NO (not labelled for the runner)"}`,
@@ -1029,6 +1056,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         // A limit at ten times its default or more is used, and said here before a run is tried
         // (gates.ts limitsWarnings).
         ...limitsWarnings(cfg.limits).map((w) => `  limits:   high: ${w}`),
+        runnerLine,
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
         // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
@@ -1311,7 +1339,10 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   // A run asked to publish reads `main` as GitHub has it once its gate passes, through the App (SMD-5306): its commits
   // are put on it when its workflow files differ from the gated commit's, which GitHub would otherwise refuse to push.
   const deps = withMainNow(runDepsFor(ctx, scanSecrets), publish);
-  const runInput = runInputFor({ state, ticket: built, base, bareRepo, bot, cfg, deps });
+  // What the run runs on, for its record (SMD-5250): an install whose commit can't be read runs all the same, said here.
+  const runsOn = runnerFor(io.git, install, version);
+  if (runsOn.said !== null) io.out(mask(runsOn.said));
+  const runInput = runInputFor({ state, ticket: built, base, bareRepo, bot, cfg, deps, runner: runsOn.runner });
   const liveDeps = liveDepsFor({ fetch: safeFetch, gql, brainKey, runnerDir: io.runnerDir, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, run, ...(publish ? { publish } : {}) });
 
   io.out(mask(`live-run: executing ${id} on ${branch}, base ${base}. Claiming on ${cfg.restUrl}, then the worker and review sessions (up to ~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}). ${publish ? `A run that passes the gate is published: its branch pushed and a draft PR opened into ${PUBLISH_BASE}.` : "No PR: --publish publishes."}`));

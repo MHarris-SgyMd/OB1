@@ -27,6 +27,8 @@ It lists each open ticket labelled `agent-ready` in the initiative's projects, i
 
 A ticket that fails the label or board checks is skipped for those reasons alone: its claims and PRs aren't read. Of the tickets that pass every check, a run takes the first by priority (urgent first, none last), then by age. Each later ticket that passes is skipped, with the one taken as its reason.
 
+Last, it says what a run would run on, as a run's record keeps it (SMD-5250): the commit of the install the probe stamp names, which a run starts from, and the Claude Code version the stamp names; a run is refused on any other. A part it can't read is said with why, and so is a dry run started from a checkout that is not that install, whose own commit may differ. `--json` carries the same as `runsOn`.
+
 Any text that came from Linear, the brain or GitHub is printed on one line, with each character that doesn't show written as `<U+XXXX>`. Those are controls, bidirectional marks, zero-width and other invisible characters, fillers, private-use and unassigned code points, and the braille blank. So none of it can rewrite the terminal or pass for a line of its own. The JSON escapes the same characters. If a key's value ever comes back in an answer, the dry run prints `<a key>` in its place. A GitHub or brain answer that isn't JSON is reported as such, never quoted. Linear's client, `db/linear-api.ts`, which other tools share, can quote part of an error's body; the dry run masks any key in it and makes the text printable all the same.
 
 It reads:
@@ -39,7 +41,8 @@ It reads:
   A token is optional, since this repo is public. Without `github.token`, GitHub allows 60 requests an hour, and the dry run names a spent limit as such.
 * **git:**
   * this repo's branches, the runner's App's `agent/` branches among them, through `git ls-remote` run from outside any repository, with no local fetch;
-  * the main checkout's local branches and worktrees.
+  * the main checkout's local branches and worktrees;
+  * the commit the probe stamp's install is at (`git rev-parse`, SMD-5250).
 
   git runs with an environment built from nothing, no credential helper, https as its only transport, and no redirect followed. So a remote that refuses it can't make it use, or erase, a credential of yours. A transfer slower than 1 kB/s for 20 seconds is given up, and any git command still running after 60 seconds is ended.
 * **The stable brain's claims,** over its REST core with the brain key in the `x-brain-key` header, only for the tickets that pass the label and board checks:
@@ -47,6 +50,7 @@ It reads:
   * then one `GET /v1/claims` per ticket.
 
   Until stable runs v2.0.0 with its proxy's `/api` route, every ticket's claims can't be read, and the dry run takes nothing. The route comes from `compose.api-public.yaml` (deploy/README.md, "The REST core and its opt-in `/api`"); stable's server must also set `OB1_TIER=stable`.
+* **The probe stamp,** `~/.local/share/open-brain/agent-runner/probe-stamp.json`, opened as the config is, for the install and the Claude Code version it names (SMD-5250).
 
 No request it makes follows a redirect, logs its headers or relaxes TLS. A redirect would carry the key to wherever it points. Each request has a time limit: 20 seconds for GitHub and the brain, 30 for Linear. It exits 0 once it has printed, 1 when a read fails, and 2 for a refused option, start, environment, runner directory, config, key or access list. A rework read that fails is one note in the output: the `agent-ready` verdicts still print, and the exit stays 0.
 
