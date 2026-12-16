@@ -2547,7 +2547,7 @@ export function renderCapture(o: Outcome<Captured>): Reply {
 function mutationRefusalText(r: Refusal): string {
   switch (r.code) {
     case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, or any of them — an update with none would do nothing.";
-    // The patch's text refusal names its own argument; the others keep the words their rows hold (SMD-2534).
+    // The patch's text and plugin-key refusals name its own argument (SMD-2534, SMD-5384); the others keep the words their rows hold.
     case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" || r.problem === "plugin_key" ? "metadata_patch" : "metadata");
     case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
       ? `Refused: \`metadata_patch.source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Patch without it.`

@@ -57,7 +57,8 @@ const LABEL_FREE_PLUGINS: ReadonlySet<string> = new Set<string>(["example"]);
 /** The operations, each taking the caller's principal and the tool's typed input. */
 export function createCore(deps: CoreDeps) {
   // The tree's plugins own their labels (SMD-5384), whether or not this brain runs them, but for LABEL_FREE_PLUGINS.
-  const ctx: Ctx = createContext({ ...deps, pluginNames: deps.pluginNames ?? PLUGINS.map((p) => p.name).filter((name) => !LABEL_FREE_PLUGINS.has(name)) });
+  const pluginNames = deps.pluginNames ?? PLUGINS.map((p) => p.name).filter((name) => !LABEL_FREE_PLUGINS.has(name));
+  const ctx: Ctx = createContext({ ...deps, pluginNames });
   return {
     search: bind(ctx, reads.search),
     fetch: bind(ctx, reads.fetchThought),

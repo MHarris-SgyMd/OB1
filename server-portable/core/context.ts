@@ -29,8 +29,9 @@ export interface CoreDeps {
   /** The door every write names in its actor (`via`), which migration 046 stamps as thought_audit.origin (SMD-1730): the server's own name. */
   door: string;
   /**
-   * The names of the tree's plugins, which own their labels on a thought (SMD-5384): createCore gives the registry's,
-   * so the write path need not load the plugins (a db/ script imports it with no plugin SDK to hand). None by default.
+   * The names of the tree's plugins, which own their labels on a thought (SMD-5384): createCore gives the registry's
+   * less its LABEL_FREE_PLUGINS, so the write path need not load the plugins (a db/ script imports it with no plugin SDK
+   * to hand). None by default.
    */
   pluginNames?: readonly string[];
 }

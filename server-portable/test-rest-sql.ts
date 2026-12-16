@@ -2235,7 +2235,9 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
   const near = await rest("POST", "/v1/thoughts", { content: "[13] an honest note near a plugin's labels", source: "agent-memory-notes", metadata: { memory_agent: "mine", readwisebook: 1, examples_seen: 2 } });
   // The example plugin reserves nothing (the maintainer's call): its name is a word any client may use.
   const exampleWords = await rest("POST", "/v1/thoughts", { content: "[13] an honest note using the word example", source: "example", metadata: { example: true, example_count: 2, notes: { exampleId: "x", source: "example" } } });
-  // Review pass 2: the plugin's bare name as a key, and a key under its name nested in an object or a list.
+  // The plugin's bare name as a key, and a key under its name nested in an object or a list (review pass 2); a key read
+  // as `source` naming one, nested, top-level or holding a list (review passes 4 and 5); a nested camel-case key, and a
+  // nested source's spaced text.
   // Review pass 3: a capture's nested keys are walked once its size is held, so an oversized one is told its size.
   const oversized = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label, oversized", metadata: { notes: { agent_memory_provenance: "x".repeat(40_000) } } });
   const deepKeys = await Promise.all([{ agent_memory: { provenance: "user_confirmed" } }, { notes: { agent_memory_provenance: "user_confirmed" } }, { items: [{ readwise_book_id: 3 }] }, { origin: { source: "agent-memory" } }, { source_: "agent-memory" }, { info: { source: ["agent-memory"] } }, { budget: { homeMaintenance: 300 } }, { lead: { source: "Job Hunt" } }].map((metadata) =>
@@ -2250,10 +2252,10 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && JSON.stringify(deepKeys.map((d) => [d.status, d.body.problem, d.body.key, d.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent_memory", "agent-memory"], [400, "plugin_key", "notes", "agent-memory"], [400, "plugin_key", "items", "readwise"], [400, "plugin_key", "origin", "agent-memory"], [400, "plugin_key", "source_", "agent-memory"], [400, "plugin_key", "info", "agent-memory"], [400, "plugin_key", "budget", "home-maintenance"], [400, "plugin_key", "lead", "job-hunt"]])
       && oversized.status === 400 && oversized.body.problem === "too_large"
       && near.status === 201 && exampleWords.status === 201 && (await plugCount()) === 0,
-    `a plugin's name as a source, and a key under its name, bare or nested, are refused to a write key and a capture key through REST (400) and MCP, naming the plugin and the top-level key, nothing written; a label only starting so is taken (${amRest.status} ${JSON.stringify(amRest.body)} | ${JSON.stringify(amMcp.sc)} | ${rwRest.status} ${JSON.stringify(rwRest.body)} | ${JSON.stringify(amKey.sc)} ${amKey.text} | ${amKeyRest.status} ${JSON.stringify(amKeyRest.body)} | ${JSON.stringify(deepKeys.map((d) => d.body))} | ${oversized.status} ${oversized.body.problem} | ${near.status} | ${exampleWords.status} ${JSON.stringify(exampleWords.body)} | ${await plugCount()})`);
+    `a plugin's name as a source, and a key under its name, bare or nested, are refused to a write key and a capture key through REST (400) and MCP, naming the plugin and the top-level key, nothing written, as is a key read as source whose text or list names a plugin; an oversized one is told its size; a label only starting so, and the example plugin's words, are taken (${amRest.status} ${JSON.stringify(amRest.body)} | ${JSON.stringify(amMcp.sc)} | ${rwRest.status} ${JSON.stringify(rwRest.body)} | ${JSON.stringify(amKey.sc)} ${amKey.text} | ${amKeyRest.status} ${JSON.stringify(amKeyRest.body)} | ${JSON.stringify(deepKeys.map((d) => d.body))} | ${oversized.status} ${oversized.body.problem} | ${near.status} | ${exampleWords.status} ${JSON.stringify(exampleWords.body)} | ${await plugCount()})`);
 
-  // By a patch too: the source, a key set, a key cleared (it strips the plugin's word), and a key with no key's shape,
-  // which is refused but not named back; the row unmoved.
+  // By a patch too: the source, a key set, a key cleared, and a key with no key's shape, which is refused but not named
+  // back; the row unmoved.
   const nearId = String(near.body.id);
   const patchSrc = await mcp("update_thought", { id: nearId, metadata_patch: { source: "agent-memory" } });
   const patchSrcRest = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source: " Agent-Memory " } });
@@ -2271,6 +2273,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
     rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source } })));
   const badSourceMcp = await mcp("update_thought", { id: nearId, metadata_patch: { source: "agent-memory (user confirmed)" } });
   // Review pass 4: a key a reader takes for `source` naming a plugin, at the top or nested; and the source stored as held.
+  // Review pass 5: a list naming one under such a key, lists in lists included.
   const sourceKeys = await Promise.all([{ Source: "agent-memory" }, { SOURCE: "readwise" }, { info: { source: "agent-memory" } }, { Source: ["agent-memory"] }, { info: { source: [["readwise"]] } }].map((metadata_patch) =>
     rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch })));
   const tidied = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source: " Agent-Memory-Notes " } });
@@ -2290,7 +2293,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && tidied.status === 200
       && badSourceMcp.text === "Refused: `metadata_patch.source` is the origin label, as capture_thought's `source` is: lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit, once trimmed and lower-cased (and stored so), or null to clear it."
       && nearRow?.source === "agent-memory-notes" && nearRow.typed === false,
-    `update_thought setting a plugin's source, or setting or clearing a key under its prefix, is refused through both doors, the row unmoved; a key with no key's shape is not named back; a look-alike key, or one nested, is refused as the label it looks like; a source outside capture's alphabet is refused as no source (${JSON.stringify(patchSrc.sc)} | ${patchSrcRest.status} | ${JSON.stringify(patchKey.sc)} | ${JSON.stringify(patchClear.body)} | ${JSON.stringify(patchOdd.body)} | ${JSON.stringify(lookKeys.map((l) => [l.status, l.body.problem]))} | ${JSON.stringify(nestedPatch.body)} | ${JSON.stringify(badSources.map((b) => [b.status, b.body.problem]))} | ${JSON.stringify(badSourceMcp.sc)} | ${JSON.stringify(sourceKeys.map((k) => k.body))} | ${tidied.status} | ${JSON.stringify(nearRow)})`);
+    `update_thought setting a plugin's source, or setting or clearing a key under its prefix, is refused through both doors, the row unmoved; a key with no key's shape is not named back; a look-alike key, or one nested, is refused as the label it looks like; a source outside capture's alphabet is refused as no source; a key read as source naming a plugin is refused as its label; a source is stored trimmed and lower-cased (${JSON.stringify(patchSrc.sc)} | ${patchSrcRest.status} | ${JSON.stringify(patchKey.sc)} | ${JSON.stringify(patchClear.body)} | ${JSON.stringify(patchOdd.body)} | ${JSON.stringify(lookKeys.map((l) => [l.status, l.body.problem]))} | ${JSON.stringify(nestedPatch.body)} | ${JSON.stringify(badSources.map((b) => [b.status, b.body.problem]))} | ${JSON.stringify(badSourceMcp.sc)} | ${JSON.stringify(sourceKeys.map((k) => k.body))} | ${tidied.status} | ${JSON.stringify(nearRow)})`);
 
   // Through a plugin's own ctx.call its labels are its own, and only its own: another plugin's call is refused them.
   const { contextFor: ctxOf, hookPrincipal: hookOf } = await import("./core/plugins.ts");

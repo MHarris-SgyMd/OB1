@@ -67,8 +67,8 @@ const IMPORTER_SOURCES: ReadonlySet<string> = new Set<string>(["linear"]);
  * A reader takes either as that plugin's word, so only that plugin's own ctx.call writes one (`caller`:
  * CallOptions.plugin, set by the core from the manifest, never by the caller). Each function here answers the owning
  * plugin, or undefined when none owns the label or the owner is the caller. The longest name wins, so one plugin's
- * name starting another's takes nothing of it. Labels are compared folded (`labelFold`), since a patch's keys are held
- * to no shape. Review passes 1 to 5 widened the rule to each of these shapes as one was found getting through.
+ * name starting another's takes nothing of it. Labels are compared folded (`labelFold`), since a patch's keys, a
+ * capture's nested ones and a source's text are held to no shape.
  */
 function sourceOwner(plugins: readonly string[], source: string, caller: string | undefined): string | undefined {
   const folded = labelFold(source);
@@ -91,11 +91,11 @@ function foldedNames(plugins: readonly string[]): { name: string; own: string }[
 }
 /**
  * The label one key and its value make: a key under a plugin's name, or a key a reader takes for `source` whose text,
- * or any text in a list it holds, names a plugin (review passes 4 and 5). A patch's own top-level `source` is held to
- * its alphabet before this; anywhere else it is a key like another.
+ * or any text in a list it holds, names a plugin. A patch's own top-level `source` is held to its alphabet before
+ * this; anywhere else it is a key like another.
  */
 function labelOwner(plugins: readonly string[], key: string, value: unknown, caller: string | undefined): string | undefined {
-  const folded = labelFold(key); // once (review pass 6): keyOwner and the `source` test read the same fold
+  const folded = labelFold(key); // once: keyOwner and the `source` test read the same fold
   return keyOwner(plugins, folded, caller) ?? (folded === "source" ? sourceTextOwner(plugins, value, caller) : undefined);
 }
 /** The plugin a source's value names: the text itself, or any text in a list, lists in lists included; an object's keys are walked as keys. */
@@ -212,9 +212,9 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
     if (!META_KEY_RE.test(k)) return at("bad_key", { key: k });
     if (RESERVED_META.has(k)) return at("reserved_key", { key: k });
     if (!reader && TICKET_META.has(k)) return at("ticket_key", { key: k });
-    const owner = labelOwner(plugins, k, metadata[k], plugin);
-    if (owner !== undefined) return at("plugin_key", { key: k, plugin: owner });
     const v = metadata[k];
+    const owner = labelOwner(plugins, k, v, plugin);
+    if (owner !== undefined) return at("plugin_key", { key: k, plugin: owner });
     if (SCALAR_META.has(k)) {
       // `kind`'s own rule first, over the type and the length: a kind is a word, so a number, a list or one of 41 to 200
       // characters was told another key's rule and then refused by this one (review passes 2, 3).
@@ -961,10 +961,10 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   }
   // …and stored as it was held (review pass 4): ` MCP ` was checked as `mcp` and kept as sent, which an egress
   // policy's `source:` term, reading it exactly, missed.
-  if (metadata_patch !== undefined && typeof metadata_patch.source === "string") metadata_patch = { ...metadata_patch, source: metadata_patch.source.trim().toLowerCase() };
+  const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source.trim().toLowerCase() : undefined;
+  if (patchSource !== undefined) metadata_patch = { ...metadata_patch, source: patchSource };
   // The board's label is its importers' (SMD-3600), by a patch as by a capture: a key's own row relabelled so would be a
   // ticket row board-sync's release trusts (review pass 2).
-  const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source : undefined;
   if (patchSource !== undefined && IMPORTER_SOURCES.has(patchSource)) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource });
   // A plugin's labels are its own by a patch too (SMD-5384): its name as the source, and every key under its prefix,
   // whatever the value, null included, as a capture's keys are refused whatever theirs. A patch may still set another

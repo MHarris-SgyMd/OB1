@@ -42,7 +42,7 @@ export type Refusal =
   // capture_thought's shapes, refused before any model call (032, SMD-2014).
   | { code: "REFUSED_SUPERSEDES_SHAPE"; retryable: false; value: string; orNull: boolean } // `supersedes` is not a thought id (update_thought's also takes null)
   | { code: "REFUSED_DERIVED_FROM_SHAPE"; retryable: false; value: string }               // a `derived_from` entry is not a thought id
-  | { code: "REFUSED_METADATA_SHAPE"; retryable: false; problem: MetadataProblem; key?: string; count?: number; length?: number; plugin?: string } // a caller `metadata` key or value the boundary refuses (update_thought's `metadata_patch` naming `client_key` too)
+  | { code: "REFUSED_METADATA_SHAPE"; retryable: false; problem: MetadataProblem; key?: string; count?: number; length?: number; plugin?: string } // a caller `metadata` key or value the boundary refuses (update_thought's `metadata_patch` too: `client_key`, a plugin's key, a bad `source`)
   // capture_thought's `client_key` (SMD-3314, migration 112).
   | { code: "REFUSED_CLIENT_KEY_SHAPE"; retryable: false; value: string } // not a UUID
   | { code: "REFUSED_CLIENT_KEY_SCOPE"; retryable: false }                // a capture-only key sent one: its dedup reply would say whether an id exists
@@ -194,17 +194,17 @@ export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ti
  * ahead of `issue` (SMD-2657).
  */
 export const TICKET_META_KEYS = ["issue", "ticket", "status", "status_type", "linear_updated_at"] as const;
+/** The keys as the tool description and the refusal name them, one rendering for both. */
+export const TICKET_META_KEYS_TEXT = TICKET_META_KEYS.map((k) => `\`${k}\``).join(", ");
 /**
  * The shape of a `source` label a capture may carry (SMD-1298): what the egress
  * policy's `source:` term and a per-source weight can key on — lower-case, no
  * spaces, bounded. Not a vocabulary: the hook says `claude-code` or `codex`,
  * an importer says what it imports from, and the default stays `mcp`. An
- * update_thought patch's `source` is held to it too (SMD-5384 review pass 2):
- * here, beside the refusals, so the write path need not load the schemas.
+ * update_thought patch's `source` is held to it too (SMD-5384): here, beside
+ * the refusals, so the write path need not load the schemas.
  */
 export const SOURCE_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
-/** The keys as the tool description and the refusal name them, one rendering for both. */
-export const TICKET_META_KEYS_TEXT = TICKET_META_KEYS.map((k) => `\`${k}\``).join(", ");
 /**
  * The bounds a caller's `metadata` is held to (SMD-2014, widened by SMD-4769): here, beside the refusal that names them,
  * so its words need not load the write path. At most META_KEYS_MAX keys; a key the brain reads (META_SCALAR_KEYS) a
@@ -265,7 +265,7 @@ const FACTS: Facts = {
   // caller's raw input, and stays in the text.
   // The counts a client trims by (SMD-4769 review pass 2): how many keys, how long a value, how many bytes in all —
   // numbers, never the caller's words.
-  // The plugin a `plugin_key` is that plugin's (SMD-5384).
+  // The plugin a `plugin_key`'s label belongs to (SMD-5384).
   REFUSED_METADATA_SHAPE: (r) => ({ problem: r.problem, ...(r.key !== undefined && r.problem !== "bad_key" ? { key: r.key } : {}), ...(r.count !== undefined ? { count: r.count } : {}), ...(r.length !== undefined ? { length: r.length } : {}), ...(r.plugin !== undefined ? { plugin: r.plugin } : {}) }),
   REFUSED_CLIENT_KEY_SHAPE: none,
   REFUSED_CLIENT_KEY_SCOPE: none,
