@@ -6719,7 +6719,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     assert(chain.outcome === "found" && chain.hops === 3 && chain.entities.at(-1)?.id === hub && chain.read === 5,
       `a chain into the hub, its start's side expanded three times running: found in three hops, \`read\` the rows of each frontier expanded, 1 + 2 + 2 (${chain.outcome} ${chain.hops} read ${chain.read})`);
 
-    // A side's count dropped once it expands (review pass 2: since \`read\` counts the rows read, the row above no longer
+    // A side's count dropped once it expands (review pass 2: since `read` counts the rows read, the row above no longer
     // saw a kept count): from spoke 3, on the hub alone, to the chain's start, four hops through the hub. Spoke 3's side
     // expands first (one row each, the tie to the asking end), then the chain's side three times, its rows fewer than
     // the hub's thirty: found within twenty rows, 1 + 1 + 2 + 2. A count kept past spoke 3's expansion took its side
@@ -6735,8 +6735,6 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     }
     assert(around?.outcome === "found" && around.hops === 4 && around.entities[1]?.id === hub && around.read === 6,
       `from a spoke to the chain's start through the hub, within twenty rows: found in four hops, each side's count taken again after it expands, 1 + 1 + 2 + 2 read (${around?.outcome} ${around?.hops} read ${around?.read})`);
-
-
 
     // A write between a side's count and the read of its neighbours: the chain's start counted at one row, then thirty
     // more written to it. The search reads one snapshot, so the thirty are not seen: found through the chain link, 1 + 2
@@ -6833,8 +6831,8 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
       const toOut = page(await path({ from: ids.alan, to: ids.gale, max_hops: 4 }));
       assert(toOut.outcome === "none" && toOut.capReached === false, `an end with no relation asked as the other end: none, the cap not what ended it (capReached false) (${toOut.outcome} ${toOut.capReached})`);
 
-      // A hop read from the end that is its edge's `to` and from its `from`, a relation each way round and a symmetric one, each
-      // row's orientation set by hand (a recorded symmetric relation is stored by uuid order, random a run).
+      // A hop read from the end that is its edge's `to` and from its `from`, a relation each way round and a symmetric
+      // one, each row's orientation set by hand (a recorded symmetric relation is stored by uuid order, random a run).
       const raw = (from: string, to: string, relation: string) => sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key) VALUES (${t[5]}::uuid, ${from}::uuid, ${to}::uuid, ${relation}, 0.5, ${KEY})`;
       const unraw = () => sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t[5]}::uuid AND (from_entity_id = ${ids.gale}::uuid OR to_entity_id = ${ids.gale}::uuid)`;
       const dirs: string[] = [];
@@ -6924,7 +6922,6 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
       assert(padded.status === 200 && page(padded).from === ids.alan && page(padded).to === ids.bea && page(padded).outcome === "found",
         `a padded from and an upper-case, padded to: found, both ends answered trimmed and lower-case (${padded.status} ${page(padded).from} ${page(padded).to})`);
     }
-
 
     // The schema's bounds; scope.
     const shaped = await Promise.all([path({ from: ids.alan, to: ids.bea, max_hops: 0 }), path({ from: ids.alan, to: ids.bea, max_hops: 5 }), path({ from: ids.alan }), path({ from: "", to: ids.bea })]);

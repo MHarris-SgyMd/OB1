@@ -332,10 +332,10 @@ export const ENTITY_LIST: { firstWindow: number; maxWindow: number; windows: num
  * SMD-2993 PR 3's bounded path (store.entityPath): the search reads at most `budget` edge rows, and answers `bound`
  * when its next step would read past them. Measured on PR 1's bench graph at a million thoughts (14.3 million edge
  * rows, a hub on 36% of thoughts), warm: 20,000 rows answered random pairs at a p95 of 23 to 331 ms a run, one pair
- * in thirty `bound` at three hops and one in seven at four (1,260 and 1,560 pairs pooled over every run); a run on a cold cache
- * took seconds. One snapshot (review pass 5) against the search before it, pair by pair in one session: the same
- * answers for 580 pairs, the median 1 to 13 ms higher, the p95 the same within noise. The first
- * measurement, the side chosen by edge rows: 50,000 rows cost up to 1.9 s; chosen by entity count, 200,000 up to 97 s.
+ * in thirty `bound` at three hops and one in seven at four (1,260 and 1,560 pairs pooled over every run); a run on a
+ * cold cache took seconds. One snapshot (review pass 5) against the search before it, pair by pair in one session: the
+ * same answers for 580 pairs, the median 1 to 13 ms higher, the p95 the same within noise. The first measurement, the
+ * side chosen by edge rows: 50,000 rows cost up to 1.9 s; chosen by entity count, 200,000 up to 97 s.
  * Each step counts the rows of the side that last expanded (both sides at the first), no further than the rows left,
  * from the from- and to-indexes.
  * `beforeExpand` is the suites': run before each frontier's neighbours are read, given the frontier.
@@ -2923,7 +2923,8 @@ export class SqlStore implements ThoughtStore {
     // whose every row the search read, so a hop's link is read from them.
     const hopRows = [new Map<string, Row[]>(), new Map<string, Row[]>()];
     const sym = new Set<string>(SYMMETRIC_ENTITY_RELATIONS);
-    // A hop's link, from its first entity's side: `turned` when that entity is the rows' `other` end (a hop on the `to` side).
+    // A hop's link, from its first entity's side: `turned` when that entity is the rows' `other` end (a hop on the `to`
+    // side).
     const linkOf = (rows: Row[], turned: boolean): EntityPathLink => {
       const by = new Map<string, EntityPathLink>();
       for (const r of rows) {
@@ -2952,7 +2953,7 @@ export class SqlStore implements ThoughtStore {
       if (Math.min(costs[0]!, costs[1]!) > left) return { nodes: null, links: [], outcome: "bound", read, capReached: null };
       const side = costs[0]! <= costs[1]! ? 0 : 1;
       if (ENTITY_PATH.beforeExpand) await ENTITY_PATH.beforeExpand(fronts[side]);
-      // Its neighbours either way round, a row an edge: in the snapshot, the rows just counted, within the rows left. The
+      // Its neighbours either way round, a row an edge: in the snapshot, the rows its count saw, within the rows left. The
       // order sets each neighbour's parent, the first entity by id that reaches it; a repeat is passed over below.
       const next = await q`
         SELECT x.via, x.other, x.relation, x.dir, x.confidence::text AS confidence FROM (

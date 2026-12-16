@@ -1256,16 +1256,17 @@ export type EntityCounts = {
 };
 /**
  * One hop of an entity path (SMD-2993 PR 3): the relation, with its direction, that the most thoughts state between two
- * consecutive entities (ties by relation, then direction), which way it runs along the path — `out` from the hop's first entity, `in` to it,
- * `both` for a symmetric one — how many thoughts state it (one edge row each), and the highest confidence among them.
+ * consecutive entities (ties by relation, then direction), which way it runs along the path — `out` from the hop's
+ * first entity, `in` to it, `both` for a symmetric one — how many thoughts state it (one edge row each), and the
+ * highest confidence among them.
  */
 export type EntityPathLink = { relation: string; direction: "out" | "in" | "both"; support: number; confidence: number };
 /**
  * A bounded path between two entities (SMD-2993 PR 3), read in one snapshot: `found` with the entities in order and a
  * link a hop; `none` when no path of `maxHops` or fewer stands, `capReached` saying whether the cap ended the search
  * (false: an end's entities ran out, so none stands at any length; null for another outcome); `bound` when the search's
- * next step would read past its budget of edge rows (a path may still exist); `missing`, the ids no entity has (no
- * search run). `read` counts the edge rows of the steps the search took.
+ * next step would read past its budget of edge rows (a path may still exist); `missing`, the ids no entity has (with
+ * `none` and a null `capReached`: no search run). `read` counts the edge rows of the steps the search took.
  */
 export type EntityPath = { outcome: "found" | "none" | "bound"; entities: EntityRecord[]; links: EntityPathLink[]; read: number; missing: string[]; capReached: boolean | null };
 
@@ -4124,7 +4125,8 @@ export interface ThoughtStore {
   /**
    * The shortest path between two entities over 016's edges, either way round, of `maxHops` or fewer (SMD-2993 PR 3):
    * a breadth-first search from both ends, each step the side whose frontier has fewer edge rows, stopping where its
-   * next step would read past the store's budget of edge rows. Each entity is one of the path's ids or `missing`.
+   * next step would read past the store's budget of edge rows. An end no entity has is named in `missing`, and no
+   * search runs.
    */
   entityPath(from: string, to: string, maxHops: number): Promise<EntityPath>;
 
