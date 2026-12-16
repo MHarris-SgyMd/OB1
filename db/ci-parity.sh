@@ -443,6 +443,7 @@ free_rows() {
   nodb deploy/orchestration   runner.ts --self-check
   nodb .                 scripts/agent-runner/gate-check.ts --self-check
   nodb .                 scripts/check-consistency.ts
+  nodb .                 scripts/check-migration-edits.ts
   nodb db                 test-coordinator.ts
   typecheck server-portable
   nodb .                 scripts/agent-runner/probes.ts --self-check
@@ -460,6 +461,7 @@ free_rows() {
   nodb jev                test-jev.ts
   nodb db                 test-cli.ts
   typecheck scripts
+  nodb .                 scripts/check-unused.ts
   nodb .                 deploy/forwarder.ts --self-check
   nodb .                 scripts/agent-runner/bundle-check.ts --self-check
   nodb rest-client        test-client.ts

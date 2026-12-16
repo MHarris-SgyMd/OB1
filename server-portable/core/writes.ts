@@ -1311,6 +1311,69 @@ export async function reviewSupersessionProposal(ctx: Ctx, principal: Principal,
   });
 }
 
+/**
+ * A settled part's decision (SMD-4446 PR 3b-2): the status it left and the one it replaced, the time of the decision
+ * it replaced (null: the part was undecided) and its own, which a caller passes back as `was_at` to decide the part
+ * again, and who the row records as deciding it. `forced`: an accept that waived a moved text, as the row records it
+ * (false where `force` was given and no text had moved).
+ */
+export type PartReview = {
+  id: string; decision: "accept" | "reject"; status: "accepted" | "rejected";
+  previousStatus: string; previousReviewedAt: string | null; reviewedAt: string; forced: boolean;
+  reviewer: Reviewer | null; caller: string;
+};
+export type PartReviewCode = "NOT_FOUND" | "REFUSED_REVIEW_ARGUMENT" | "REFUSED_PART_STALE_READ" | "REFUSED_PART_ALREADY_DECIDED" | "REFUSED_EDITED_SINCE" | "REFUSED";
+
+/**
+ * Accept or reject a settled part (SMD-4446 PR 3b-2), open to any write key, the key that recorded the part included
+ * (the maintainer's answer of 2026-12-13: no bar, as a proposal's). The decision is 171's: it asks an actor, which
+ * this passes from the key, and the decision its caller read, which this requires where SQL leaves it to the
+ * caller: `was` always, and `was_at` with a decided status. An accepted part writes no thought.
+ */
+export async function reviewSettledPart(ctx: Ctx, principal: Principal, { id, decision, was, was_at: wasAt, note, force }: Input<"review_settled_part">): Promise<Outcome<PartReview, PartReviewCode>> {
+  // The argument rules, each refused by name before the store is asked. 171 raises on the two about the time, which
+  // would reach the caller as a fault.
+  if (decision === "reject" && force === true) return refuse({ code: "REFUSED_REVIEW_ARGUMENT", retryable: false, problem: "force_on_reject" });
+  const decided = was === "accepted" || was === "rejected";
+  if (decided && wasAt === undefined) return refuse({ code: "REFUSED_REVIEW_ARGUMENT", retryable: false, problem: "was_at_missing" });
+  if (!decided && wasAt !== undefined) return refuse({ code: "REFUSED_REVIEW_ARGUMENT", retryable: false, problem: "was_at_without_decision" });
+  // A string that is no uuid names no part; the function's cast would raise it as a fault.
+  if (!UUID_RE.test(id)) return refuse({ code: "NOT_FOUND", retryable: false, id });
+  const r = await (await ctx.store()).reviewSettledPart({
+    id, decision, note, force, was, ...(wasAt === undefined ? {} : { wasAt: isoTime(wasAt, false) ?? wasAt }), actor: actorOf(ctx, principal),
+  });
+  if (!r.ok) {
+    switch (r.error) {
+      case "NOT_FOUND": return refuse({ code: "NOT_FOUND", retryable: false, id });
+      case "STALE_READ": {
+        const status = r.status ?? "unknown";
+        // The part already is what this decision would make it: another reviewer made the same decision since the
+        // caller's read, and there is nothing to do (review pass 1: the refusal told the caller to read again and
+        // pass the new read, which was then refused as a decision that repeats the status). Since the read only
+        // where the caller read another status. One that read this status and gave another time is repeating the
+        // decision with a time that is not its own, and nobody need have decided since (review pass 2: it was told
+        // a reviewer had; and the two answers told a guessed time from the right one, at no cost to the guesser).
+        // That is closed for a repeat. An accept without force of a decided part at a moved text still answers
+        // EDITED_SINCE on the right time and a stale read on another, the part unchanged either way: 171 compares the
+        // read before it reads the texts (review pass 3, which read this as closing every such case).
+        if (status === (decision === "accept" ? "accepted" : "rejected")) return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status, sinceRead: status !== was });
+        // The function gives the time of the part's decision too. It is not passed on: the caller reads the part
+        // again, where the listing gives that time beside who decided and with what note.
+        return refuse({ code: "REFUSED_PART_STALE_READ", retryable: false, id, status, sameStatus: status === was });
+      }
+      case "ALREADY_ACCEPTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "accepted", sinceRead: false });
+      case "ALREADY_REJECTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "rejected", sinceRead: false });
+      case "EDITED_SINCE": return refuse({ code: "REFUSED_EDITED_SINCE", retryable: false, id, olderEdited: r.olderEdited === true, newerEdited: r.newerEdited === true });
+      // ACTOR_REQUIRED among them: a key's name is the envelope's, so the function refusing it is this server's fault to show, not a rule the caller broke.
+      default: return refuse({ code: "REFUSED", retryable: false, error: String(r.error) });
+    }
+  }
+  return ok({
+    id, decision, status: r.status, previousStatus: r.was, previousReviewedAt: r.wasAt, reviewedAt: r.reviewedAt, forced: r.forced,
+    reviewer: r.reviewer, caller: principal.name,
+  });
+}
+
 /** At most this many items are proposed from one capture: an extraction listing more is reading a list, not to-dos. */
 const MAX_PROPOSED_PER_CAPTURE = 20;
 

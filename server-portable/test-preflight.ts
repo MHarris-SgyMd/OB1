@@ -1579,7 +1579,7 @@ else {
   const partN = ((await ctx.unsafe(`SELECT upsert_thought('preflight-151 newer: it shipped on Thursday', '{}'::jsonb) AS r`))[0].r as { id: string }).id;
   const part151 = (await ctx.unsafe(`SELECT record_settled_part('${partO}'::uuid, '${partN}'::uuid, 'older', 'ship by Friday', 'shipped on Thursday', 'implements', 'the later note reports it done', 'consolidate:t@p4',
       (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${partO}'::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${partN}'::uuid), '{"deterministic": false}'::jsonb) AS r`))[0].r as { action: string; id: string };
-  await ctx.unsafe(`SELECT review_settled_part('${part151.id}'::uuid, 'accept', 'right')`);
+  await ctx.unsafe(`SELECT review_settled_part('${part151.id}'::uuid, 'accept', 'right', '{"name": "preflight-reviewer"}'::jsonb)`);
   // …and a second part of the pair, which nobody decides (SMD-4446 PR 2b-2): the one the census counts as it waits.
   const part151b = (await ctx.unsafe(`SELECT record_settled_part('${partO}'::uuid, '${partN}'::uuid, 'older', 'the plan is to ship', 'it shipped', 'implements', 'the later note reports it done', 'consolidate:t@p4',
       (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${partO}'::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = '${partN}'::uuid), '{"deterministic": false}'::jsonb) AS r`))[0].r as { action: string; id: string };
@@ -3690,10 +3690,14 @@ else {
   // back a validity read without the mark. Its name is read from the tree too.
   const MARK_067 = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_partly_settled.sql")) ?? "no _partly_settled.sql";
   const CHAIN_067 = `Apply db/migrations/067_pass_settles_stale.sql, then db/migrations/151_settled_parts.sql, then db/migrations/${STALE_PARTS_067}`;
+  // …and after the chain the part decisions' file (SMD-4446 PR 3b-1), where its form of the decision stands: it last
+  // defines review_settled_part, and 151 by hand makes the older form again beside it. Its name is read from the tree.
+  const DECISIONS_067 = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_part_decisions.sql")) ?? "no _part_decisions.sql";
+  const THEN_DECISIONS_067 = ` Then apply db/migrations/${DECISIONS_067}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
   const WHY_067 = "151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused;";
   assert(pre067.code === 0 && /!  lineage\s+every derived row has its lineage row, but rebuild_derived is from before 067 \(063 re-applied by hand over it\): a proposal the consolidation pass settled is kept as a person's decision on a later text move, so the pair is never judged again \(SMD-2297\)/.test(pre067.out)
-         && fix(pre067.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — ${WHY_067} ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part; and ${MARK_067.slice(0, 3)} last defines thought_validity, which ${STALE_PARTS_067.slice(0, 3)} also defines, so ${STALE_PARTS_067.slice(0, 3)} applied by hand leaves a validity read without the partly settled mark until ${MARK_067.slice(0, 3)} follows it (bun migrate.ts --reapply runs every file in order).`),
-         `063 re-applied over 067 is a warning on rebuild_derived, naming 067, then the settled parts' file, the last definer of the three bodies 063 put back, then the stale parts' file, which amends three comments that file writes, then the partly settled file, the validity read's last definer (${(pre067.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)}; ${fix(pre067.out, "lineage").trim().slice(0, 300)})`);
+         && fix(pre067.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — ${WHY_067} ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part; and ${MARK_067.slice(0, 3)} last defines thought_validity, which ${STALE_PARTS_067.slice(0, 3)} also defines, so ${STALE_PARTS_067.slice(0, 3)} applied by hand leaves a validity read without the partly settled mark until ${MARK_067.slice(0, 3)} follows it (bun migrate.ts --reapply runs every file in order).${THEN_DECISIONS_067}`),
+         `063 re-applied over 067 is a warning on rebuild_derived, naming 067, then the settled parts' file, the last definer of the three bodies 063 put back, then the stale parts' file, which amends three comments that file writes, then the partly settled file, the validity read's last definer, and after the chain the part decisions' file, the decision's (${(pre067.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)}; ${fix(pre067.out, "lineage").trim().slice(0, 300)})`);
   // On a brain from before the parts' file, where the migrator applies it in its turn, the remedy is 067 then 150,
   // which last defines rebuild_derived there (SMD-2298).
   const parts067 = new SQL({ url: LIVE, max: 1 });
@@ -3704,9 +3708,19 @@ else {
   // A run that throws is the row's failure, said by it (review pass 2: with no catch it ended the suite, and the
   // row's own "preflight did not run" could never be said).
   try { pre067NoRead = await run(SQL_ENV); } catch { /* said by the row below */ } finally { await parts067.unsafe(`ALTER FUNCTION settled_parts_on_away(uuid[], int) RENAME TO settled_parts_on`); }
-  assert(pre067NoRead !== null && pre067NoRead.code === 0 && fix(pre067NoRead.out, "lineage").includes(`${CHAIN_067} — ${WHY_067} and ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part (bun migrate.ts --reapply runs every file in order). Where the ledger records ${MARK_067.slice(0, 3)}, ${STALE_PARTS_067.slice(0, 3)} by hand leaves a validity read without the partly settled mark: take that re-run.`)
+  assert(pre067NoRead !== null && pre067NoRead.code === 0 && fix(pre067NoRead.out, "lineage").includes(`${CHAIN_067} — ${WHY_067} and ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part (bun migrate.ts --reapply runs every file in order). Where the ledger records ${MARK_067.slice(0, 3)}, ${STALE_PARTS_067.slice(0, 3)} by hand leaves a validity read without the partly settled mark: take that re-run.${THEN_DECISIONS_067}`)
          && !fix(pre067NoRead.out, "lineage").includes("_partly_settled.sql"),
-         `…and on a brain where the read of the parts on a thought does not stand, the chain ends at the stale parts' file (${pre067NoRead ? fix(pre067NoRead.out, "lineage").trim().slice(0, 200) : "preflight did not run"})`);
+         `…and on a brain where the read of the parts on a thought does not stand, the chain ends at the stale parts' file, the part decisions' file after it as before (${pre067NoRead ? fix(pre067NoRead.out, "lineage").trim().slice(0, 200) : "preflight did not run"})`);
+  // SMD-4446 PR 3b-1. On a brain from before the part decisions' file, where the seven-argument decision does not
+  // stand, nothing follows the chain: the migrator applies the file in its turn, and its guard would refuse a hand
+  // apply ahead of 166's helpers.
+  const SEVEN_067 = "uuid, text, text, jsonb, boolean, text, timestamptz";
+  await parts067.unsafe(`ALTER FUNCTION review_settled_part(${SEVEN_067}) RENAME TO review_settled_part_away`);
+  let pre067NoDecisions: Awaited<ReturnType<typeof run>> | null = null;
+  try { pre067NoDecisions = await run(SQL_ENV); } catch { /* said by the row below */ } finally { await parts067.unsafe(`ALTER FUNCTION review_settled_part_away(${SEVEN_067}) RENAME TO review_settled_part`); }
+  assert(pre067NoDecisions !== null && pre067NoDecisions.code === 0 && fix(pre067NoDecisions.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — `)
+         && !fix(pre067NoDecisions.out, "lineage").includes("_part_decisions.sql") && !fix(pre067NoDecisions.out, "lineage").includes("Then apply"),
+         `…and on a brain where the seven-argument decision does not stand, the chain is the whole remedy: the part decisions' file is not named (${pre067NoDecisions ? fix(pre067NoDecisions.out, "lineage").trim().slice(-160) : "preflight did not run"})`);
   // SMD-4446 PR 3c-3, review pass 3. That brain is also one whose thought_validity carries the partly settled mark
   // with no read under it: the validity call answers with no mark, and fetch and the pages `settled: null`. Review
   // pass 2 made that quiet for the callers, and this row said ok. It warns, naming the function that is away and the
@@ -3742,11 +3756,50 @@ else {
   const alone067 = await knowsParts();
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_settled_parts\.sql$/.test(f) });
   const after067 = await knowsParts();
+  // The remedy's last step, followed (SMD-4446 PR 3b-1): the parts' file by hand has made the six-argument decision
+  // again beside the seven-argument one, a call of six arguments or fewer is refused as not unique, and the part
+  // decisions' file after it leaves the one form.
+  const decisionForms = async () => Number((await parts067.unsafe(`SELECT count(*)::int AS n FROM pg_proc WHERE proname = 'review_settled_part' AND pronamespace = 'public'::regnamespace`))[0].n);
+  const formsByHand = await decisionForms();
+  const callByHand = await parts067.unsafe(`SELECT review_settled_part('00000000-0000-4000-8000-000000000167'::uuid, 'reject'::text, 'a note'::text, '{"name": "preflight-reviewer"}'::jsonb, false, 'pending'::text) AS r`)
+    .then((r) => JSON.stringify(r[0].r), (e: { errno?: string; message: string }) => `${e.errno ?? "?"}: ${e.message}`);
+  // SMD-4446 PR 3b-2: with the two forms standing, the settled parts row warns and names the file; after the file it
+  // does not. And with the seven-argument form away, on a ledger that records its file, the row fails.
+  const partsRowOf = (out: string) => (out.split("\n").find((l) => /^\s*[✓✗!·]\s+settled parts\s/.test(l)) ?? "").trim();
+  const besideRun = await run(SQL_ENV).catch(() => null);
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === DECISIONS_067 });
+  const formsAfter = await decisionForms();
+  const oneFormRun = await run(SQL_ENV).catch(() => null);
+  // The ladder's brain has no ledger: one is planted that records the file, as the rows for a ledger above plant theirs,
+  // and without it the same state says nothing of the decision (a brain from before the file, which the migrator brings up).
+  await parts067.unsafe(`ALTER FUNCTION review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz) RENAME TO review_settled_part_away`);
+  let awayRun: Awaited<ReturnType<typeof run>> | null = null, awayNoLedgerRun: Awaited<ReturnType<typeof run>> | null = null;
+  try {
+    awayNoLedgerRun = await run(SQL_ENV);
+    await parts067.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+    await parts067.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${DECISIONS_067}', 'test')`);
+    awayRun = await run(SQL_ENV);
+  } catch { /* said by the row below */ } finally {
+    await parts067.unsafe(`DROP TABLE IF EXISTS schema_migrations`);
+    await parts067.unsafe(`ALTER FUNCTION review_settled_part_away(uuid, text, text, jsonb, boolean, text, timestamptz) RENAME TO review_settled_part`);
+  }
+  const APPLY_DECISIONS = `Apply db/migrations/${DECISIONS_067}: it makes the seven-argument review_settled_part and drops the six-argument form`;
+  assert(besideRun !== null && /^!\s+settled parts\s.*; an older review_settled_part stands beside the seven-argument one \(151 re-applied by hand over the file that changed its arguments\): a decision called with six arguments or fewer, as SQL by hand calls it, is refused as not unique, while this server's, which passes seven, is made$/.test(partsRowOf(besideRun.out))
+         && fix(besideRun.out, "settled parts").includes(APPLY_DECISIONS)
+         && oneFormRun !== null && /^✓\s+settled parts\s/.test(partsRowOf(oneFormRun.out)) && !partsRowOf(oneFormRun.out).includes("review_settled_part")
+         && awayRun !== null && awayRun.code !== 0 && /^✗\s+settled parts\s.*; the seven-argument review_settled_part is missing though the ledger records its migration: every review_settled_part faults$/.test(partsRowOf(awayRun.out))
+         && fix(awayRun.out, "settled parts").includes(APPLY_DECISIONS)
+         && awayNoLedgerRun !== null && /^✓\s+settled parts\s/.test(partsRowOf(awayNoLedgerRun.out)) && !partsRowOf(awayNoLedgerRun.out).includes("review_settled_part"),
+         `with the six-argument decision beside the seven-argument one the settled parts row warns, saying which calls are refused and which are made, and names the part decisions' file; after that file the row is the queue's alone; with the seven-argument form away on a ledger that records its file the row fails, naming the file, and with no ledger that records it the row says nothing of the decision (${besideRun ? partsRowOf(besideRun.out).slice(-150) : "no run"} | ${oneFormRun ? partsRowOf(oneFormRun.out).slice(0, 60) : "no run"} | ${awayRun ? partsRowOf(awayRun.out).slice(-120) : "no run"})`);
+  const callAfter = await parts067.unsafe(`SELECT review_settled_part('00000000-0000-4000-8000-000000000167'::uuid, 'reject'::text, 'a note'::text, '{"name": "preflight-reviewer"}'::jsonb, false, 'pending'::text) AS r`)
+    .then((r) => String((r[0].r as { error?: string }).error), (e: { errno?: string; message: string }) => `${e.errno ?? "?"}: ${e.message}`);
   // The chain's last two files are not followed here: this suite's brain has had its proposals' table dropped and
   // made again by 029 alone (the row for a brain before 029, above), so the stale parts' file's guard refuses it for
   // want of 114's column. db/test-schema.ts [150] holds that step on a whole schema: the stale parts' file applied
   // over the partly settled file answers with no mark, and the partly settled file after it puts the mark back.
   await parts067.close();
+  assert(formsByHand === 2 && /^42725: .*review_settled_part\(uuid, text, text, jsonb, boolean, text\) is not unique/.test(callByHand) && formsAfter === 1 && callAfter === "NOT_FOUND",
+         `the settled parts' file by hand makes the six-argument decision again beside the seven-argument one, and a call of six arguments, each typed, is refused as not unique; the part decisions' file after it, as the remedy says, leaves one form, and that call is answered (${formsByHand} forms: ${callByHand.slice(0, 100)}; then ${formsAfter}: ${callAfter})`);
   assert(alone067.arm === false && alone067.tags === false && alone067.kind === false && alone067.walk === false && after067.arm === true && after067.tags === true && after067.kind === true && after067.walk === true,
          `067 alone leaves the three bodies knowing no part and rebuild_derived requeueing no tags row; the settled parts' file after it puts them back, the tags' arm with the part's (${JSON.stringify(alone067)} then ${JSON.stringify(after067)})`);
   // 029 re-applied by hand over 110 (SMD-2313, SMD-3248, SMD-3249) — this

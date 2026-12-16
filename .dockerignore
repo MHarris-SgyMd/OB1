@@ -90,6 +90,7 @@ db/*.ts
 !db/ingest-records.ts
 !db/ingest-structure.ts
 !db/reembed.ts
+!db/reembed-status.ts
 !db/weekly-digest.ts
 !db/worker-bootstrap.ts
 !db/lease.ts
@@ -110,6 +111,7 @@ db/*.ts
 !db/extract-entities.ts
 !db/extract-status.ts
 !db/consolidate.ts
+!db/consolidate-review.ts
 !db/claim-loop.ts
 !db/sync-linear.ts
 !db/board-findings.ts

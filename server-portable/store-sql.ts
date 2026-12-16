@@ -28,7 +28,8 @@ import { HUNG_MARK, SUBJECT_POOL_PREFIX } from "../db/pass-keys.mjs";
 import type { Lineage } from "./lineage.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
 import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
-import { listParts, type PartPage, type PartsQuery } from "./part-listing.ts";
+import { listParts, type PartPage, type PartsQuery, type PartStatus } from "./part-listing.ts";
+import { reviewPart, type PartReviewResult } from "./part-review.ts";
 import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
@@ -2006,6 +2007,12 @@ export class SqlStore implements ThoughtStore {
     return reviewProposal(this.sql, { id: opts.id, decision: opts.decision, note: opts.note ?? null, direction: opts.direction ?? null, force: opts.force === true, actor: actorPayload(opts.actor), actorName: opts.actor?.name ?? "" });
   }
 
+  async reviewSettledPart(opts: { id: string; decision: "accept" | "reject"; note?: string; force?: boolean; was: PartStatus; wasAt?: string; actor?: Actor }): Promise<PartReviewResult> {
+    // SMD-4446 PR 3b-2: 171's decision and the reviewer it stamps, in one transaction (part-review.ts). The row names
+    // the actor as its envelope does, and 171 refuses a decision whose envelope names nobody.
+    return reviewPart(this.sql, { id: opts.id, decision: opts.decision, note: opts.note ?? null, force: opts.force === true, was: opts.was, wasAt: opts.wasAt ?? null, actor: actorPayload(opts.actor) });
+  }
+
   async resolveAgent(opts: { keyHash: string; label: string; scope?: string }): Promise<AgentResolution> {
     // Each lock wait capped (RESOLVE_LOCK_TIMEOUT_MS), so a lookup of a locked
     // registry holds its connection for the cap, not for the lock; the timeout
@@ -2080,6 +2087,12 @@ export class SqlStore implements ThoughtStore {
   async trustCeiling(agentId: string | null, name: string, declared: string | null): Promise<string | null> {
     const [r] = await this.sql`SELECT ob1_trust_ceiling(ob1_registry_kind(${agentId}::uuid, ${name}::text), ${declared}::text) AS t` as { t: unknown }[];
     return typeof r?.t === "string" ? r.t : null;
+  }
+
+  async registryKind(agentId: string): Promise<string | null> {
+    if (!UUID_RE.test(agentId)) return null;
+    const [r] = await this.sql`SELECT ob1_registry_kind(${agentId}::uuid, NULL) AS k` as { k: unknown }[];
+    return typeof r?.k === "string" ? r.k : null;
   }
 
   async existingIds(ids: string[]): Promise<Set<string>> {

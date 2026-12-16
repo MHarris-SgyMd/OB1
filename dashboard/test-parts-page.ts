@@ -268,7 +268,7 @@ console.log('▸ a decided part');
 	const accepted = page([{ ...DECIDED, reviewed_by: 'op-key', reviewed_by_agent: true, reviewed_by_kind: 'operator', review_note: 'read both', older_edited: true, older_superseded_by: N }]);
 	const want = [...HEAD, 'older · 2026-11-20 10:00 UTC · edited since judged · holds the statement', STATEMENT, OLDER_BEGINS, `Superseded by ${N}, the newer thought of this pair`,
 		'newer · 2026-11-24 10:00 UTC · shows it', SHOWN, NEWER_BEGINS, part('accepted 2026-11-28 09:00 UTC: read both'), 'Decided by op-key (operator)',
-		'Moved: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read.'];
+		'Moved: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read.'];
 	assert(same(listed(accepted), want), `an accepted part whose older text has moved: the side says it was edited since judged and names the thought that supersedes it, the pair's other; the part's line gives the decision's time and note; who decided; and that a text has moved (${diff(listed(accepted), want)})`);
 	const superseders = [...accepted.matchAll(/data-testid="superseded-by">Superseded by <a [^>]*href="([^"]*)"/g)].map((m) => m[1]);
 	assert(JSON.stringify(superseders) === JSON.stringify([`/dashboard/thoughts/${N}`]) && count(accepted, 'data-testid="decided-by"') === 1 && count(accepted, 'data-testid="moved"') === 1 && count(accepted, 'data-testid="waits"') === 0 && count(accepted, 'data-testid="waits-key"') === 0,
@@ -570,8 +570,8 @@ console.log('▸ the page around the list');
 	// a reworded copy of the listing's, and no suite read it). Its last sentence turns false with a decision's controls.
 	const intro = /<p [^>]*data-testid="intro">([^<]*)<\/p>/.exec(page([{}]))?.[1] ?? '';
 	assert(unescaped(intro) === PARTS_INTRO && count(page([]), 'data-testid="intro"') === 1
-			&& PARTS_INTRO.endsWith('and a part writes no thought. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them; nothing decides a part through a surface yet.'),
-		`the page says above its list, with rows or with none, what a part is in the listing's sentence, whose judgement it is, the order, and that nothing decides one through a surface yet (${unescaped(intro).length} characters)`);
+			&& PARTS_INTRO.endsWith('and a part writes no thought. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them and offers no decision; the review_settled_part tool decides one.'),
+		`the page says above its list, with rows or with none, what a part is in the listing's sentence, whose judgement it is, the order, and that the page offers no decision, with the tool that decides one named (${unescaped(intro).length} characters)`);
 	// Review pass 3: the page's own server load, the core's reader stood in for. What it asks is the address's filters
 	// and cursor; its pager's links stand under the GUI's base path (the smoke strips that path before it reads a
 	// link, and the rows below pass the path themselves: with the load passing '/parts', every suite passed); and Next

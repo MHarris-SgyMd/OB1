@@ -131,7 +131,11 @@ by check-consistency's 17e (SMD-2041).
 inside a released range are **frozen** — the ledger's sha check already refuses
 drift at apply time; `check-consistency` adds the rule that a renumber or
 edit of a released migration fails at review time (a released migration is
-append-only; add a new file).
+append-only; add a new file). A migration on `main` that no release has frozen
+yet is held too, since a brain that runs `main` has applied it, and so is a
+plugin's migration (`plugins/<name>/migrations/`): a step of the
+`Repo consistency` job runs `scripts/check-migration-edits.ts`, which refuses a
+change that modifies, deletes or renames one, read against `main` (SMD-5347).
 
 **The change counter is retired.** Numbered `### N.` sections were assigned by
 hand at PR time, so every merge of `main` while a PR was in review renumbered a
@@ -340,6 +344,29 @@ masked `cmd | grep` failure is surfaced rather than swallowed. Both are opt-in
 locally (`bun scripts/install-hooks.ts` for the commit hook), and both are
 *required* on `main` (SMD-1856), through "Brain Checks passed" since SMD-3168
 (below).
+
+**Unused code fails the build (SMD-5379).** `repo-consistency` runs
+`bun scripts/check-unused.ts`: oxlint, pinned in `scripts/package.json`, with
+`no-unused-vars` on and every other rule off, over every TS and JS file git
+tracks, the vendored ones too. Its config is a constant in the script, and no
+file beside it can change it. A leading `_` marks a variable, a parameter or a
+caught error as meant; a parameter before one that is used passes as it is
+(`args: after-used`); and a rest sibling may drop a key
+(`({ d, ...pub }) => pub`). A disable comment marks nothing: oxlint reads a
+copy of each file in which every `eslint-disable` and `oxlint-disable` is
+defused, so a comment of any form hides no unused name. A file oxlint does not
+read is a finding (it skips a name it takes for minified, such as `x.min.js`,
+without a word), and so is a file it cannot open or parse. The script first
+runs a probe, read the same way as the tree, that must make each finding at its
+line, so an upgrade or a pin that reads otherwise fails there, not by passing
+the tree. Not checked: a declaration file (`.d.ts`, `.d.mts`; oxlint reads it
+and checks nothing in it) and a `.svelte` component (oxlint 1.98.0 reads no
+component's script for this rule). Only this rule runs, not a whole linter: on
+2026-12-15, oxlint's default rules gave 1,185 warnings over the 596 TS and JS
+files (82 of them this rule's) and Biome's recommended set 3,270, and none of
+the bug-shaped ones read was a bug.
+Dependabot does not move the pin: bump it in `scripts/package.json`, run
+`bun install` there, and run the check.
 
 **The runner image and every action are pinned (SMD-2093).** Every job runs on
 `ubuntu-24.04`, not `ubuntu-latest`, which GitHub moves to Ubuntu 26 from

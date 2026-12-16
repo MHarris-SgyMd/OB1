@@ -5939,9 +5939,9 @@ if (want("10")) {
   const seed = async (content: string) =>
     ((await sql`SELECT upsert_thought(${content}, ${{ metadata: {} }}::jsonb) AS r`)[0].r as { id: string }).id;
   const t1 = await seed("Anita migrated Open Brain to PostgreSQL 16 last week.");
-  const t2 = await seed("Dev paired with Anita on the Open Brain search index.");
+  await seed("Dev paired with Anita on the Open Brain search index.");
   const t3 = await seed("Priya prefers Redis for the session cache.");
-  const poison = await seed("The hemlock note.");
+  await seed("The hemlock note.");
   for (let i = 0; i < 6; i++) await seed(`Filler ${i} about observability dashboards.`);
   // A thought over the extraction window (SMD-1879): six paragraphs of ~130
   // estimated tokens, each naming the ledger, against OB1_EXTRACT_CHUNK_TOKENS=300
@@ -12458,7 +12458,9 @@ if (want("10h")) {
         let loopEdits = 0;
         judgeMode = "503";
         onOwn = async (t) => {
-          if (t.includes("Gate note 20")) await sql`SELECT update_thought(${loopT}::uuid, ${`Gate note 20: sweep-pass-good work, edited at each call that fails, edit ${++loopEdits}.`})`;
+          if (!t.includes("Gate note 20")) return;
+          loopEdits += 1;
+          await sql`SELECT update_thought(${loopT}::uuid, ${`Gate note 20: sweep-pass-good work, edited at each call that fails, edit ${loopEdits}.`})`;
         };
         const loopAsked = ownCalls;
         const loopRun = await orHung(sweep({ signal: backstop() }), 20_000).finally(() => { judgeMode = "answer"; onOwn = null; });
@@ -18210,7 +18212,7 @@ if (want("16")) {
 
   // SMD-1803: the CLI's day() over a proposal thought with no ISO-form date.
   // Every --list above ran on real dates, where the pre-fix new Date().toISOString()
-  // and the fix agree — so a revert of db/consolidate.ts's null/infinity handling
+  // and the fix agree — so a revert of db/consolidate-review.ts's null/infinity handling
   // survives every assertion so far. Plant an infinity- and a NULL-dated thought,
   // propose the pair, and list it: pre-fix, day() throws on the infinity row and
   // the whole --list exits non-zero; the NULL row fabricates 1970-01-01.
@@ -19770,8 +19772,11 @@ if (want("16")) {
     // 111's with the part kind (SMD-4446: [31], after this section in the rest shard, was refused its part's lineage row),
     // and the subject-repo file, whose key rule replaces 111's with a key scoped to its repository, and the subject-key
     // links file, whose door carries the subject-repo file's with a link's repository first (SMD-3887), and the
-    // parent_of file, whose validator carries 134's with the parent's side of child_of (SMD-5218).
-    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) || /^\d{3}_parent_of_link\.sql$/.test(f) });
+    // parent_of file, whose validator carries 134's with the parent's side of child_of (SMD-5218), and the part
+    // decisions' file, which drops the six-argument review_settled_part the settled parts' file makes again beside
+    // its seven-argument one (SMD-4446 PR 3b-1: a decision of six arguments later in this section was refused as not
+    // unique, and the rest shard ended there).
+    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_part_decisions\.sql$/.test(f) });
 
     // Review pass 4 (walkthrough): a thought this key judged before 084 was
     // applied is counted, with the statement that re-pools exactly those; an
@@ -20428,7 +20433,7 @@ if (want("16")) {
         } else if (/easel/.test(both)) {
           // From the second judgement the pair names no part, and a reviewer rejects its part while it is judged.
           if (called("easel") === 1) answer = { parts: [partOf("stand is wobbly", "stand was braced", "resolves", "the stand was braced")], a_falls: "no", b_falls: "no" };
-          else await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', NULL, false, 'pending') FROM settled_parts s WHERE s.newer_id = ${parts6.easelNew}::uuid`;
+          else await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') FROM settled_parts s WHERE s.newer_id = ${parts6.easelNew}::uuid`;
         } else if (/foundry/.test(both)) {
           // A part at the first judgement, and none after.
           if (called("foundry") === 1) answer = { parts: [partOf("crane is idle", "crane runs again", "resolves", "the crane runs")], a_falls: "no", b_falls: "no" };
@@ -21247,7 +21252,7 @@ if (want("16")) {
           // answers that the row already holds it, and nothing is written. One of the two a reviewer has rejected
           // meanwhile: it stands as rejected, and the summary says how many did.
           const rejectedId = byStatement(auditAgain, "The **audit export** is “broken” on Safari — see the board")?.id ?? null;
-          const [{ r: rejection }] = (await sql`SELECT review_settled_part(${rejectedId}::uuid, 'reject', 'a status line, not a statement of the thought', NULL, false, 'pending') AS r`) as { r: { ok: boolean; status?: string } }[];
+          const [{ r: rejection }] = (await sql`SELECT review_settled_part(${rejectedId}::uuid, 'reject', 'a status line, not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') AS r`) as { r: { ok: boolean; status?: string } }[];
           await sql`SELECT requeue_thought_work(${DKEY}, ${auditNew}::uuid)`;
           const held = await decide(denv, "--dump", pdump2);
           const auditHeld = await partsOf(auditOld, auditNew);
@@ -21565,6 +21570,107 @@ if (want("16")) {
                 && besideDecided.code === 0 && besideStatus === "rejected" && besideDecided.out.indexOf(`  rejected ${besideWhole}`) >= 0
                 && besideDecided.out.indexOf(`  rejected ${besideWhole}`) < besideDecided.out.indexOf("pending settled part(s)"),
               `the listing as a value refuses a cursor whose time Postgres cannot read as the caller's and pages past a real one (${badAfter}; ${firstValue.parts.length} then ${restValue?.parts.length ?? "none"}); --parts past the last row says the listing ends there (exit ${pastLast.code}); beside a decision, a cursor refused is refused before the decision is written (exit ${besideRefused.code}, ${besideAfterRefusal}) and a decision is written before the page is listed (exit ${besideDecided.code}, ${besideStatus})`);
+            // SMD-4446 PR 3b-3: the CLI decides a settled part, on the read its reviewer made (--accept-part, --reject-part, --was,
+            // --was-at), through the one decision the REST core makes (part-review.ts). A pair and a pass of its own,
+            // so the rows above count theirs as they did; the pair goes when the rows are read.
+            const CKEY = "consolidate:cli+parts@p4d6";
+            const cliOld = await pagedThought("[16d] cli: the hatch is shut; the ladder is up; the vent is open; the lamp is lit");
+            const cliNew = await pagedThought("[16d] cli: the hatch was opened; the ladder came down; the vent was closed; the lamp went out");
+            const cliPart = async (statement: string, shown: string) => {
+              const [{ r }] = await sql`SELECT record_settled_part(${cliOld}::uuid, ${cliNew}::uuid, 'older', ${statement}, ${shown}, 'updates', '[16d] cli', ${CKEY},
+                  (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${cliOld}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${cliNew}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+              const rec = r as { action?: string; id?: string };
+              if (rec.action !== "recorded" || !rec.id) throw new Error(`[16d] cli: the part was not recorded: ${JSON.stringify(rec)}`);
+              return rec.id;
+            };
+            type CliRow = { status: string; at: Date | null; by: string | null; note: string | null; forced: boolean | null };
+            const cliRow = async (id: string) => (await sql`SELECT status, reviewed_at AS at, reviewed_by AS by, review_note AS note, accepted_forced AS forced FROM settled_parts WHERE id = ${id}::uuid`)[0] as CliRow;
+            const c1 = await cliPart("the hatch is shut", "the hatch was opened"), c2 = await cliPart("the ladder is up", "the ladder came down");
+            const c3 = await cliPart("the vent is open", "the vent was closed"), c4 = await cliPart("the lamp is lit", "the lamp went out");
+            const cliThoughts = async () => JSON.stringify(await sql`SELECT id::text AS id, content, supersedes::text AS s, updated_at::text AS u FROM thoughts WHERE id IN (${cliOld}::uuid, ${cliNew}::uuid) ORDER BY id`);
+            const cliBefore = await cliThoughts();
+            // An accept on a pending read: the part's row, what the CLI says, the read it gives for the next decision,
+            // and --parts printing that same time whole.
+            const cliAccept = await decide(denv, "--accept-part", c1, "--was", "pending", "--note", "[16d] cli agreed");
+            const c1a = await cliRow(c1);
+            const c1At = c1a.at?.toISOString() ?? "no time";
+            const cliListed = await decide(denv, "--parts", "accepted", "--key", CKEY);
+            // On a read of another time the reject is refused; on the listing's it is made. Review pass 1: no refusal
+            // of a stale read gives the decision's time, so the next decision is made on a read of the part. One whose
+            // status is the read's says it is the time that differs; one whose status is another says which; and one
+            // that would make the part what it already is says there is nothing to do.
+            const cliStale = await decide(denv, "--reject-part", c1, "--was", "accepted", "--was-at", "2000-01-01T00:00:00.000Z");
+            const cliAlready = await decide(denv, "--accept-part", c1, "--was", "pending");
+            const cliOther = await decide(denv, "--reject-part", c1, "--was", "pending");
+            const cliUndecided = await decide(denv, "--accept-part", c4, "--was", "stale");
+            // Review pass 2: an accept that repeats the status read, with a time that is not the decision's, is the
+            // plain repeat, as it is on the right time; and each line that names --parts says the listing is paged.
+            const cliRepeatWrongTime = await decide(denv, "--accept-part", c1, "--was", "accepted", "--was-at", "2000-01-01T00:00:00.000Z");
+            const cliRepeatRightTime = await decide(denv, "--accept-part", c1, "--was", "accepted", "--was-at", c1At);
+            const PAGED = "; --parts lists the oldest judged first, a page at a time, so a part judged lately can be pages on, by each page's `next page:` line";
+            const c1AfterStale = await cliRow(c1);
+            const cliReject = await decide(denv, "--reject-part", c1, "--was", "accepted", "--was-at", c1At);
+            const c1r = await cliRow(c1);
+            assert(cliAccept.code === 0 && cliAccept.out.includes(`  accepted part ${c1}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written\n`)
+                && cliAccept.out.includes(`  to decide it again: --was accepted --was-at ${c1At}`) && /\n  decided by: \S/.test(cliAccept.out) && !cliAccept.out.includes("no agent id recorded")
+                && c1a.status === "accepted" && c1a.by !== null && c1a.note === "[16d] cli agreed" && c1a.forced === false && (await cliThoughts()) === cliBefore
+                && cliListed.code === 0 && cliListed.out.includes(`   decided at: ${c1At}`) && cliListed.out.includes(`part ${c1} `)
+                && cliListed.out.includes("\n  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged\n")
+                && !(await decide(denv, "--parts", "stale", "--key", CKEY)).out.includes("to decide one")
+                && cliStale.code === 1 && cliStale.out.includes("  reject refused: the part is accepted, as --was says, but its decision is not the one --was-at gives: it was decided again since, or --was-at is not its `decided at:` time to the millisecond. Read it again with --parts accepted: its block says who decided it, when and with what note, and a decision made on that read passes that `decided at:` time as --was-at" + PAGED + "\n")
+                && cliAlready.code === 1 && cliAlready.out.includes("  accept refused: the part is already accepted: a reviewer made that decision since --parts showed it, so there is nothing to do (--parts accepted shows who decided it and with what note)" + PAGED + "\n")
+                && cliRepeatWrongTime.code === 1 && cliRepeatWrongTime.out.includes("  accept refused: already accepted; the decision would change nothing (--reject-part takes it off its thought)\n")
+                && cliRepeatRightTime.code === 1 && cliRepeatRightTime.out.includes("  accept refused: already accepted; the decision would change nothing (--reject-part takes it off its thought)\n")
+                && !cliRepeatWrongTime.out.includes("since --parts showed it")
+                && cliOther.code === 1 && cliOther.out.includes("  reject refused: the part is not as --was says: it is accepted now. Read it again with --parts accepted before deciding: its block says who decided it, when and with what note, and a decision made on that read passes --was accepted and that `decided at:` time as --was-at" + PAGED + "\n")
+                && cliUndecided.code === 1 && cliUndecided.out.includes("  accept refused: the part is not as --was says: it is pending now. Read it again with --parts pending before deciding, and decide it with --was pending" + PAGED + "\n")
+                && c1At.length === 24 && [cliStale, cliAlready, cliOther, cliUndecided].every((r) => !r.out.includes(c1At) && !r.out.includes("--was-at 2"))
+                && c1AfterStale.status === "accepted" && c1AfterStale.at?.getTime() === c1a.at?.getTime() && (await cliRow(c4)).status === "pending"
+                && cliReject.code === 0 && cliReject.out.includes(`  rejected part ${c1}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared\n`)
+                && c1r.status === "rejected" && c1r.forced === null && (c1r.at?.getTime() ?? 0) > (c1a.at?.getTime() ?? 0) && cliReject.out.includes(`  to decide it again: --was rejected --was-at ${c1r.at?.toISOString()}`),
+              `consolidate.ts --accept-part on a pending read accepts the part under the run's name with its note, writes no thought, and says the read a later decision passes, the time --parts then prints whole under a line that names the flags, which a page with no part does not print; --reject-part on a read of another time is refused, exit 1, saying it is the time that differs; a read of another status says which the part has; an accept of a part accepted since says there is nothing to do, and one that repeats the status read is a repeat whatever time it gives; none gives the decision's time, each that names --parts says the listing is paged, and each names the listing that shows who decided; the part as it was; on the listing's read the reject is made, the accept's record cleared (exit ${cliAccept.code}, ${cliStale.code}, ${cliAlready.code}, ${cliOther.code}, ${cliUndecided.code}, ${cliReject.code}; ${cliStale.out.trim().split("\n").pop()?.slice(0, 120)})`);
+            // The read is the CLI's to ask: none, or one that fits no part, is a usage refusal before anything is decided.
+            const cliNoWas = await decide(denv, "--accept-part", c2, "--note", "no read");
+            const cliNoTime = await decide(denv, "--reject-part", c1, "--was", "rejected");
+            const cliGone = await decide(denv, "--reject-part", "00000000-0000-4000-8000-0000000016d0", "--was", "pending");
+            const cliRepeat = await decide(denv, "--reject-part", c1, "--was", "rejected", "--was-at", c1r.at?.toISOString() ?? "no time");
+            assert(cliNoWas.code === 2 && cliNoWas.out.includes("--accept-part takes --was <status>: the part's status as --parts showed it (pending, accepted, rejected, stale).") && (await cliRow(c2)).status === "pending"
+                && cliNoTime.code === 2 && cliNoTime.out.includes("--was rejected takes --was-at <time>: the part's `decided at:` time as --parts rejected printed it.")
+                && cliGone.code === 1 && cliGone.out.includes("  reject refused: no such part. A part's id is on its block's `part <id> — judged by …` line under --parts: the two `ID:` lines there are its thoughts', and a `proposal <id>` is --accept's or --reject's. If this was a part's id, a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id\n")
+                && cliRepeat.code === 1 && cliRepeat.out.includes("  reject refused: already rejected; the decision would change nothing"),
+              `a part's decision with no --was, or a decided --was with no --was-at, is a usage refusal (exit 2) that decides nothing; no such part and a decision that repeats the status are refusals of the decision's (exit 1), each in the CLI's words (${cliNoWas.code}, ${cliNoTime.code}, ${cliGone.code}, ${cliRepeat.code})`);
+            // A text moves: the accept is refused, naming the side; with --force it is made and the part records it.
+            // And a decision beside --parts is written before the page is listed.
+            const cliMovedText = "[16d] cli: the hatch was opened; the ladder came down at dusk; the vent was closed; the lamp went out";
+            await sql`UPDATE thoughts SET content = ${cliMovedText}, content_fingerprint = content_fingerprint_of(${cliMovedText}) WHERE id = ${cliNew}::uuid`;
+            const cliEdited = await decide(denv, "--accept-part", c2, "--was", "pending");
+            const c2AfterRefusal = await cliRow(c2);
+            // Review pass 1: the line names the listing that shows the part, by the read given, and offers no reject
+            // of a part that is rejected (c1), nor the pass for a part the pass no longer judges.
+            const cliEditedRejected = await decide(denv, "--accept-part", c1, "--was", "rejected", "--was-at", c1r.at?.toISOString() ?? "no time");
+            const c1AfterEdited = await cliRow(c1);
+            const cliForced = await decide(denv, "--accept-part", c2, "--was", "pending", "--force");
+            const c2f = await cliRow(c2);
+            const cliForceOnReject = await decide(denv, "--reject-part", c3, "--was", "pending", "--force");
+            // …run with no worker key: the part records the run's name with no agent, and the decision's line says
+            // this door's cause, as a proposal's decision does here (review pass 1: it gave none).
+            const cliKeyless = { ...denv };
+            delete cliKeyless.OB1_WORKER_KEY;
+            const cliBeside = await decide(cliKeyless, "--reject-part", c3, "--was", "pending", "--parts", "rejected", "--key", CKEY);
+            const c3r = await cliRow(c3), c4Still = await cliRow(c4);
+            await sql`DELETE FROM thoughts WHERE id IN (${cliOld}::uuid, ${cliNew}::uuid)`;
+            assert(cliEdited.code === 1 && cliEdited.out.includes("  accept refused: the newer thought has been edited since the part was judged, so it was judged at a text that has since changed; read both with --parts pending, then pass --force if the part still holds, or --reject-part it, or leave it: a decide-mode run of the pass takes a waiting part up where it can (--status says how many)" + PAGED + "\n")
+                && c2AfterRefusal.status === "pending"
+                && cliEditedRejected.code === 1 && cliEditedRejected.out.includes("  accept refused: the newer thought has been edited since the part was judged, so it was judged at a text that has since changed; read both with --parts rejected, then pass --force if the part still holds" + PAGED + "\n")
+                && c1AfterEdited.status === "rejected" && c1AfterEdited.at?.getTime() === c1r.at?.getTime()
+                && cliForced.code === 0 && cliForced.out.includes(`  accepted part ${c2}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written (forced over a text edited since the part was judged, which the part records)`)
+                && c2f.status === "accepted" && c2f.forced === true
+                && cliForceOnReject.code === 2 && cliForceOnReject.out.includes("--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged; a reject has no check to waive.")
+                && cliBeside.code === 0 && c3r.status === "rejected" && cliBeside.out.indexOf(`  rejected part ${c3}`) >= 0 && cliBeside.out.indexOf(`  rejected part ${c3}`) < cliBeside.out.indexOf("rejected settled part(s)")
+                && cliBeside.out.includes(`part ${c3} `) && c4Still.status === "pending"
+                && c3r.by === "consolidate" && cliBeside.out.includes("\n  decided by: consolidate, no agent id recorded (run with no key, or a key that did not resolve)\n"),
+              `over a text that moved, --accept-part is refused, exit 1, naming the side and the listing that shows the part, the part left pending, and for a rejected part offering no reject; with --force it is made and the part records that it was forced; --force on a part's reject is a usage refusal; and a part's decision beside --parts, run with no key, says that cause on its line and is written before the page is listed, which shows it (exit ${cliEdited.code}, ${cliForced.code}, ${cliForceOnReject.code}, ${cliBeside.code}; forced ${c2f.forced})`);
+            // (end of SMD-4446 PR 3b-3's rows)
             assert(tiedStored.length === 7 && new Set(tiedStored.map((r) => r.at)).size === 2 && tiedStored.every((r) => /\.654321[+-]\d\d/.test(r.at))
                 && tiedWalk.join() === tiedStored.map((r) => r.id).join() && tiedPages.join() === "2+5,2+3,2+1,1+0",
               `the place the read goes on from carries a row's time to the microsecond and its id: seven parts in two instants, each at a fraction of a second, are walked two a page through it, each once and in the listing's order, every page's edge inside a tie (${tiedPages.join()}; ${tiedWalk.length} listed, ${new Set(tiedWalk).size} of them distinct)`);
@@ -21630,8 +21736,10 @@ if (want("16")) {
               `        superseded by ${pagedThird}`,
               `     part ${acceptedPaged} — judged by ${PKEY} on 2026-10-01`,
               "     decided by: [16d] parts reviewer, operator",
+              // The decision's time whole (SMD-4446 PR 3b-2): what a later decision of the part passes back.
+              /^ {5}decided at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
               "     note: [16d] agreed",
-              "     MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read",
+              "     MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read",
               `     WHOLE: this pair also holds a whole-thought proposal, rejected by the pass's own settle, which no reviewer decided — proposal ${pagedWhole}`,
               `        the settle's note: ${passSettledNote("no conflict found again", PKEY)}`,
               "",
@@ -21901,7 +22009,7 @@ if (want("16")) {
           const grNew = await seed("[16d] The griffin vane was straightened in May.", 130, 0, ["griffin"]);
           await decide(denv);
           const [wyFirst, wyPropFirst] = [await partsOf(wyOld, wyNew), await proposalOf(wyOld, wyNew)];
-          const [{ r: grDecided }] = (await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', NULL, false, 'pending') AS r FROM settled_parts s WHERE s.older_id = ${grOld}::uuid AND s.newer_id = ${grNew}::uuid`) as { r: { ok: boolean } }[];
+          const [{ r: grDecided }] = (await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') AS r FROM settled_parts s WHERE s.older_id = ${grOld}::uuid AND s.newer_id = ${grNew}::uuid`) as { r: { ok: boolean } }[];
           await moveText(wyNew, "[16d] The wyvern arch was shored in May, in oak.");
           await moveText(grNew, "[16d] The griffin vane was straightened in May, by the smith.");
           const [{ r: wyRebuilt }] = (await sql`SELECT rebuild_derived(${wyNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
@@ -22566,7 +22674,7 @@ if (want("16")) {
           // The aumbry pair's part is rejected by a reviewer, and then the thought's text moves: the pair's proposal
           // goes stale beside a part that does not wait, and the piscina pair's part goes stale.
           const [aumbryFirst, piscinaFirst, amboFirst] = [await partsOf(aumbryOld, aumbryNew), await partsOf(piscinaOld, aumbryNew), await partsOf(aumbryOld, amboNew)];
-          await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', NULL, false, 'pending') FROM settled_parts s WHERE s.older_id = ${aumbryOld}::uuid AND s.newer_id = ${aumbryNew}::uuid`;
+          await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') FROM settled_parts s WHERE s.older_id = ${aumbryOld}::uuid AND s.newer_id = ${aumbryNew}::uuid`;
           await moveText(aumbryNew, "[16d] The aumbry door was planed. The piscina drain was rodded in May, by the mason.");
           await moveText(amboNew, "[16d] The ambo step was relaid in May, in stone.");
           const [{ r: aumbryRebuilt }] = (await sql`SELECT rebuild_derived(${aumbryNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
@@ -23558,7 +23666,7 @@ if (want("18")) {
       assert(viewDenied === "", `…and reads the community view, the seven ops views and lint-sweep's seven through its own SELECT grants (${grantedViews([...ALL_GROUPS]).length} views; denied: ${viewDenied || "none"})`);
       const seqDenied: string[] = [];
       for (const s of grantedSequences(["community"])) {
-        try { await asRole.unsafe(`SELECT nextval('${s}')`); } catch (e) { seqDenied.push(s); }
+        try { await asRole.unsafe(`SELECT nextval('${s}')`); } catch { seqDenied.push(s); }
       }
       assert(seqDenied.length === 0, `…and takes a value from each of the ${grantedSequences(["community"]).length} listed sequences (denied: ${seqDenied.join(", ") || "none"})`);
       // (one call per function: Bun binds a JS array as a comma-joined string,
@@ -26662,9 +26770,8 @@ if (want("28")) {
   const connB = new SQL({ url: URL_, max: 1 });
   let releaseA: () => void = () => {};
   const held = new Promise<void>((resolve) => { releaseA = resolve; });
-  let aResult: Cap | undefined, aPid = 0;
+  let aResult: Cap | undefined;
   const aDone = connA.begin(async (tx: SQL) => {
-    aPid = Number((await tx`SELECT pg_backend_pid() AS pid`)[0].pid);
     aResult = ((await tx`SELECT upsert_thought('060 live: the same text twice', ${{ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: MODEL }}::jsonb, ${unit(5)}::vector) AS r`) as { r: Cap }[])[0].r;
     await held;
   });

@@ -10,7 +10,8 @@
  * meet, and the normalisers below keep each row shape in one place.
  */
 
-import type { PartPage, PartsQuery } from "./part-listing.ts";
+import type { PartPage, PartsQuery, PartStatus } from "./part-listing.ts";
+import type { PartReviewResult } from "./part-review.ts";
 import type { PartsRead } from "./parts-on.ts";
 import type { Reviewer, ReviewResult } from "./proposal-review.ts";
 import type { EgressRecord } from "./egress.ts";
@@ -168,8 +169,8 @@ export type ThoughtHybridMatch = {
  * on a NULL, and `normaliseProposal`'s local `new Date(v).toISOString()` THREW
  * RangeError on an `infinity`-dated proposal thought — a whole-tool crash. Every
  * mapper that reads `created_at` is now null-safe; the CLI's `day`
- * (`db/consolidate.ts`) and the judge-prompt `dateOf` (`consolidate.ts`) went the
- * same way in the same change.
+ * (`db/consolidate.ts` then, `db/consolidate-review.ts` since SMD-4313) and the
+ * judge-prompt `dateOf` (`consolidate.ts`) went the same way in the same change.
  * `undefined` throws: the column is missing from the row, a bug in the SELECT,
  * not data.
  */
@@ -203,7 +204,7 @@ export function isoTimestampOrNull(v: unknown): string | null {
  * query: `Date(NaN)` (so `Invalid Date`) on an unparameterised one, and on a
  * parameterised one a Date in ISO's astronomical year (44 BC is
  * `-000043-03-15`, 1 BC `0000-01-01`), printed as such with no BC mark.
- * The day is UTC's. `db/consolidate.ts`'s `day` (SMD-1803)
+ * The day is UTC's. `db/consolidate-review.ts`'s `day` (SMD-1803)
  * and the grading report in `evals/eval-consolidate.ts` print through it; the
  * judge prompt's `dateOf` (`consolidate.ts`) does not, because its text is
  * pinned by `CONSOLIDATE_PROMPT_VERSION`.
@@ -3901,6 +3902,13 @@ export interface ThoughtStore {
     force?: boolean;
     actor?: Actor;
   }): Promise<ReviewResult>;
+  /**
+   * A settled part's decision (SMD-4446 PR 3b-2): migration 171's review_settled_part and the reviewer the row
+   * records, in one transaction (part-review.ts), the one decision db/consolidate.ts makes too. `was` and `wasAt`
+   * are the decision the caller read. The function runs as the caller (SECURITY INVOKER): a role without UPDATE on
+   * settled_parts throws, as does a brain short of 171, whose form of the function this does not call.
+   */
+  reviewSettledPart(opts: { id: string; decision: "accept" | "reject"; note?: string; force?: boolean; was: PartStatus; wasAt?: string; actor?: Actor }): Promise<PartReviewResult>;
 
   /**
    * Resolve a key digest and its configured name to a stable agent id,
@@ -4194,6 +4202,15 @@ export interface ThoughtStore {
    */
   trustCeiling?(agentId: string | null, name: string, declared: string | null): Promise<string | null>;
 
+  /**
+   * The kind the registry gives this agent id, by the id alone, as the core's
+   * operator-only writes read it (ob1_registry_kind(id, NULL): a name lends no
+   * kind, SMD-2608); null when the id has no row or no kind. What a plugin
+   * asks before an act only an operator may take (SMD-3982). Optional for a
+   * test's fake.
+   */
+  registryKind?(agentId: string): Promise<string | null>;
+
   close(): Promise<void>;
 }
 
@@ -4271,9 +4288,9 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
-  pluginTx: true, trustCeiling: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
+  pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 
 /**
