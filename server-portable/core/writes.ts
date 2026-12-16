@@ -59,7 +59,7 @@ const META_KEY_RE = /^[a-z][a-z0-9_]{1,39}$/;
 const IMPORTER_SOURCES: ReadonlySet<string> = new Set<string>(["linear"]);
 /**
  * A plugin's labels on a thought (SMD-5384). Each plugin of the tree (`plugins`, Ctx.pluginNames: the registry's,
- * whether or not this brain runs it) owns:
+ * whether or not this brain runs it, less core/index.ts's LABEL_FREE_PLUGINS) owns:
  * - its name as a source: a capture's `source`, a patch's, or the text of any other key a reader takes for `source`
  *   (`Source`, `source_`, a nested `source`), a string or a list of them;
  * - its name with hyphens made underscores as a metadata key, alone or before `_` (`agent_memory`,

@@ -2575,7 +2575,7 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`); a key that is a plugin's
   name with hyphens made underscores, or starts with it and `_`, at any depth (compared as a reader takes it: case,
   camel case and punctuation aside), and another key read as `source` (`source_`, a nested `source`) whose text, or
-  a list's, names a plugin, are that plugin's own, refused to any other caller by a capture and by an edit's patch alike (`plugin_key` with the
+  a list's, names a plugin, are that plugin's own (the example plugin owns none), refused to any other caller by a capture and by an edit's patch alike (`plugin_key` with the
   `plugin`, SMD-5384); an edit's patch's `source` is capture's alphabet once trimmed and lower-cased, and stored so,
   or null (`bad_source`)), `REFUSED_SOURCE_RESERVED` (with
   the `source`: `linear`, the board's, SMD-3600, or a plugin's name, with the `plugin`, SMD-5384), SMD-1978's pointer
