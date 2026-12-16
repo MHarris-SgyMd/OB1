@@ -38,8 +38,8 @@
  *
  * Eval-only: no migration, no backend, no product change. Reuses the SMD-1037
  * harness (store-backends.ts) — one exact-cosine oracle, the point unit, the
- * point→ref dedup — and its corpus scaffolding (store-compare.ts). Starts and
- * tears down its own timescaledb-ha container; LanceDB is embedded (a temp
+ * point→ref dedup — and the corpora every store harness reads (eval-corpus.ts).
+ * Starts and tears down its own timescaledb-ha container; LanceDB is embedded (a temp
  * dataset dir). LanceDB is Apache-2.0, Daemonic Brain FSL-1.1-MIT — an eval dep.
  *
  *   bun store-readmodel.ts                                  # real corpus, hnsw_sq read model
@@ -66,18 +66,15 @@
  * LanceDB load used for the storage-duplication delta).
  */
 
-import { createHash } from "node:crypto";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chunkContent, DEFAULT_MAX_TOKENS } from "../server-portable/chunk.ts";
-import { DEFAULT_EMBEDDING_MODEL } from "../db/config.mjs";
 import { seededRandom } from "../db/test-support.ts";
-import { embed, parseSpec } from "./lib.ts";
 import {
-  PgEngine, LanceEngine, LanceReadModel, dedupTopK, recallAt, nowMs,
-  type PayloadPoint, type Filter, type LanceIndexKind, type PgIndexKind,
+  PgEngine, LanceEngine, LanceReadModel, dedupTopK, recallAt, nowMs, pct, mean,
+  type PayloadPoint, type ReadModelRow, type Filter, type LanceIndexKind, type PgIndexKind,
 } from "./store-backends.ts";
-import type { CorpusItem as Item } from "./linear-corpus.ts";
+import {
+  corpusPaths, embedRealCorpus, tiersAt, realFilters, sample,
+  synthPoints, synthQueries, synthContent, synthArms, REAL_TIERS, UNFILTERED, type FilterShare,
+} from "./eval-corpus.ts";
 
 const K = 10;
 const FETCH = Number(process.env.OB1_STORE_FETCH ?? 50);
@@ -93,12 +90,6 @@ const PG_INDEX = (process.env.OB1_STORE_PG_INDEX ?? "hnsw") as PgIndexKind;
 const SKIP_ORACLE_OVER = Number(process.env.OB1_STORE_SKIP_ORACLE_OVER ?? Infinity);
 const STORAGE_DELTA = process.env.OB1_STORE_RM_STORAGE_DELTA !== "0";
 
-const pct = (xs: number[], p: number) => {
-  if (!xs.length) return NaN;
-  const s = [...xs].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
-};
-const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
 const esc = (s: string) => s.replace(/'/g, "''");
 
 // A corpus: everything a run needs, source-agnostic (real docs or synthetic).
@@ -110,99 +101,33 @@ type Corpus = {
   dim: number;
   nPoints: number;
   nRefs: number;
-  arms: { name: string; f: Filter; share: number }[];
+  arms: FilterShare[];
   queries: number[][];
   pointStream: () => Iterable<PayloadPoint>;
-  docStream: () => Iterable<{ ref: string; content: string; metadata: string }>;
+  docStream: () => Iterable<ReadModelRow>;
   contentOf: (ref: string) => string;
   refAt: (i: number) => string; // a stable ref by index, for write-side sampling
 };
 
-// ── real corpus (store-compare.ts scaffolding: cached embeddings, whole+windows) ─
-
-async function readJson<T>(path: string): Promise<{ ok: true; value: T } | { ok: false; missing: boolean; error: string }> {
-  const file = Bun.file(path);
-  if (!(await file.exists())) return { ok: false, missing: true, error: "no such file" };
-  try {
-    return { ok: true, value: JSON.parse(await file.text()) as T };
-  } catch (e) {
-    return { ok: false, missing: false, error: (e as Error).message };
-  }
-}
+// ── real corpus (eval-corpus.ts: cached embeddings, whole+windows) ────────────
 
 async function realCorpus(): Promise<Corpus> {
-  const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  const CORPUS = process.env.OB1_EVAL_CORPUS ?? "/tmp/linear-corpus-full.json";
-  const EMBED_MODEL = process.env.OB1_EVAL_EMBED ?? `${DEFAULT_EMBEDDING_MODEL}@1024`;
-  const CACHE = process.env.OB1_EVAL_EMBED_CACHE ?? "/tmp/ob1-filtered-embed-cache.json";
   const NQ = Number(process.env.OB1_STORE_QUERIES ?? 150);
-  for (const [what, p] of [["corpus", CORPUS], ["embedding cache", CACHE]] as const) {
-    if (resolve(p).startsWith(REPO_ROOT + "/")) {
-      console.error(`Refusing to use a ${what} inside the repository: ${p}. Keep it in /tmp.`);
-      process.exit(2);
-    }
-  }
-  const corpus = await readJson<Item[]>(CORPUS);
-  if (!corpus.ok) {
-    if (corpus.missing) console.error(`No corpus at ${CORPUS}. Build it with \`bun build-linear-corpus.ts\`.`);
-    else console.error(`The corpus at ${CORPUS} exists but does not parse: ${corpus.error}`);
-    process.exit(2);
-  }
-  const ITEMS = corpus.value;
-  const spec = parseSpec(EMBED_MODEL);
-  const DIM = spec.dims ?? Number(process.env.OB1_EMBEDDING_DIM ?? 1024);
-  const cached = await readJson<Record<string, number[]>>(CACHE);
-  if (!cached.ok && !cached.missing) {
-    console.error(`The embedding cache at ${CACHE} exists but does not parse: ${cached.error}. Move it aside and rerun.`);
-    process.exit(2);
-  }
-  const cache: Record<string, number[]> = cached.ok ? cached.value : {};
-  let cacheDirty = false;
-  async function vec(text: string, isQuery = false): Promise<number[]> {
-    const key = `${EMBED_MODEL}|${isQuery ? "q" : "d"}|${createHash("sha256").update(text).digest("hex")}`;
-    if (cache[key]) return cache[key];
-    const v = await embed(EMBED_MODEL, text, isQuery);
-    cache[key] = v;
-    cacheDirty = true;
-    return v;
-  }
-
-  const { rnd } = seededRandom(1037);
-  type Doc = { id: string; labels: string[]; tiers: string[]; content: string; metadata: string; whole: number[]; windows: number[][]; query: number[] };
-  process.stdout.write(`  embedding ${ITEMS.length} documents with ${EMBED_MODEL} (cached)`);
-  const DOCS: Doc[] = [];
-  for (const it of ITEMS) {
-    const r = rnd();
-    const tiers = [r < 0.1 ? "t10" : null, r < 0.02 ? "t2" : null, r < 0.007 ? "t07" : null].filter((x): x is string => !!x);
-    const windowText = chunkContent(it.text, { maxTokens: DEFAULT_MAX_TOKENS }).map((c) => c.content);
-    DOCS.push({
-      id: it.id, labels: it.labels, tiers, content: it.text,
-      metadata: JSON.stringify({ title: it.title, labels: it.labels, tiers }),
-      whole: await vec(it.text),
-      windows: await Promise.all(windowText.map((w) => vec(w))),
-      query: await vec(it.title, true),
-    });
-    if (DOCS.length % 50 === 0) process.stdout.write(".");
-  }
-  if (cacheDirty) await Bun.write(CACHE, JSON.stringify(cache));
+  const { docs: embedded, dim } = await embedRealCorpus(corpusPaths());
   console.log(" done");
 
-  const byRef = new Map(DOCS.map((d) => [d.id, d.content]));
-  const arms: Corpus["arms"] = [{ name: "unfiltered", f: null, share: 1 }];
-  for (const l of ["api", "web", "portal", "design"]) {
-    const n = DOCS.filter((d) => d.labels.includes(l)).length;
-    arms.push({ name: l, f: { key: "labels", value: l }, share: n / DOCS.length });
-  }
-  for (const t of ["t10", "t2", "t07"]) {
-    const n = DOCS.filter((d) => d.tiers.includes(t)).length;
-    arms.push({ name: t, f: { key: "tiers", value: t }, share: n / DOCS.length });
-  }
+  const { rnd } = seededRandom(1037);
+  const DOCS = embedded.map((it) => {
+    const tiers = tiersAt(rnd(), REAL_TIERS);
+    return {
+      id: it.id, labels: it.labels, tiers, content: it.text,
+      metadata: JSON.stringify({ title: it.title, labels: it.labels, tiers }),
+      whole: it.whole, windows: it.windows, query: it.query,
+    };
+  });
 
-  function sample<T>(xs: T[], n: number): T[] {
-    if (!n || xs.length <= n) return xs;
-    const step = xs.length / n;
-    return Array.from({ length: n }, (_, i) => xs[Math.floor(i * step)]);
-  }
+  const byRef = new Map(DOCS.map((d) => [d.id, d.content]));
+  const arms: Corpus["arms"] = [UNFILTERED, ...realFilters(DOCS)];
   const queries = sample(DOCS, NQ).map((d) => d.query);
 
   let nPoints = 0;
@@ -210,7 +135,7 @@ async function realCorpus(): Promise<Corpus> {
 
   return {
     label: "real corpus",
-    dim: DIM,
+    dim,
     nPoints,
     nRefs: DOCS.length,
     arms,
@@ -229,30 +154,14 @@ async function realCorpus(): Promise<Corpus> {
   };
 }
 
-// ── synthetic corpus (store-scale.ts vectors + a sized synthetic payload) ──────
-
-const TIERS = [
-  { key: "t50", share: 0.5 }, { key: "t10", share: 0.1 }, { key: "t1", share: 0.01 }, { key: "t01", share: 0.001 },
-];
-
-/** A deterministic ~`bytes`-long payload for row `i` (prefixed so it doesn't dedup). */
-function synthContent(i: number, bytes: number): string {
-  const filler = "lorem ipsum dolor sit amet consectetur adipiscing elit ";
-  let s = `t${i} `;
-  while (s.length < bytes) s += filler;
-  return s.slice(0, bytes);
-}
+// ── synthetic corpus (eval-corpus.ts vectors + a sized synthetic payload) ─────
 
 function syntheticCorpus(n: number, dim: number): Corpus {
   const SEED = 20260916 + n;
   const QSEED = 777 + n;
   const Q = Number(process.env.OB1_STORE_QUERIES ?? 20);
-  const arms: Corpus["arms"] = [
-    { name: "unfiltered", f: null, share: 1 },
-    ...TIERS.map((t) => ({ name: t.key, f: { key: "tiers" as const, value: t.key }, share: t.share })),
-  ];
-  const { unitVector } = seededRandom(QSEED);
-  const queries = Array.from({ length: Q }, () => unitVector(dim));
+  const arms = synthArms();
+  const queries = synthQueries(Q, dim, QSEED);
   const meta = (i: number) => JSON.stringify({ i });
   return {
     label: `${n.toLocaleString()} synthetic`,
@@ -262,11 +171,10 @@ function syntheticCorpus(n: number, dim: number): Corpus {
     arms,
     queries,
     *pointStream() {
-      const { rnd, unitVector } = seededRandom(SEED);
-      for (let i = 0; i < n; i++) {
-        const r = rnd();
-        const tiers = TIERS.filter((t) => r < t.share).map((t) => t.key);
-        yield { ref: `r${i}`, labels: [], tiers, embedding: unitVector(dim), content: synthContent(i, PAYLOAD_BYTES), metadata: meta(i) };
+      let i = 0;
+      for (const p of synthPoints(n, dim, SEED)) {
+        yield { ...p, content: synthContent(i, PAYLOAD_BYTES), metadata: meta(i) };
+        i++;
       }
     },
     *docStream() {

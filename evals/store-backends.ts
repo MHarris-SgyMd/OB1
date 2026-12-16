@@ -129,6 +129,18 @@ export function nowMs(): number {
   return performance.now();
 }
 
+/** The `p`th percentile of `xs` by nearest rank (NaN for none). */
+export function pct(xs: number[], p: number): number {
+  if (!xs.length) return NaN;
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
+}
+
+/** The mean of `xs` (NaN for none). */
+export function mean(xs: number[]): number {
+  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN;
+}
+
 // ── Postgres engine (pgvector HNSW / IVFFlat + pgvectorscale DiskANN) ─────────
 
 export type PgIndexKind = "hnsw" | "diskann" | "ivfflat";
@@ -491,43 +503,33 @@ export class QdrantEngine implements ExternalEngine {
 export type LanceIndexKind = "ivfflat" | "hnswsq";
 
 /**
- * LanceDB run embedded: an in-process ANN over local Lance/Arrow files, with no
- * second server and no network round trip — the part of the two-store cost that
- * counted against Qdrant (SMD-1037). It is still a *second store*: the ids it
- * returns are resolved to rows in Postgres exactly as Qdrant's are, and it must
- * be kept consistent with Postgres. So measuring it isolates the network hop
- * (removed here) from the architectural id→row resolve and consistency tax
- * (unchanged) — SMD-1662.
- *
- * LanceDB has no unquantized HNSW. IVF_FLAT is its unquantized index — the fair
- * recall-vs-exact row, and the closest analogue to pgvector's own IVFFlat
- * control; HNSW_SQ is its scalar-quantized graph, what a real deployment would
- * ship, whose recall is a quantization trade (flagged as such in the report).
- *
- * It PREFILTERS by default: the `where` predicate is applied before the vector
- * search, so a selective filter should not cost recall — the same shape
- * migration 014 gives `match_thoughts` in-engine, and unlike a bare
- * postfiltering HNSW (the SMD-968 hazard). One LanceEngine owns one index kind
- * and its own dataset directory, loaded independently, so two kinds are two
- * stores scored side by side (mirroring how each Qdrant collection is one store).
+ * What LanceEngine and LanceReadModel share: one LanceDB table in its own
+ * dataset directory under the OS temp root, loaded in batches and then indexed
+ * (timed), searched with the same prefilter and the same effort levers, and
+ * removed on stop. A subclass names its columns and how a point becomes a row.
  */
-export class LanceEngine implements ExternalEngine {
+abstract class LanceTable<P extends Point> implements ExternalEngine {
   readonly kind = "external" as const;
-  readonly name: string;
   stat: BuildStat = { loadMs: 0, buildMs: 0, indexBytes: 0 };
-  private db!: lancedb.Connection;
-  private tbl!: lancedb.Table;
-  private L!: typeof lancedb;
-  private A!: typeof arrow;
-  private dir = "";
-  private effort = 0;
+  protected db!: lancedb.Connection;
+  protected tbl!: lancedb.Table;
+  protected L!: typeof lancedb;
+  protected A!: typeof arrow;
+  protected dir = "";
+  protected effort = 0;
+  /** Rows written so far, so an appended row takes the next id. */
+  protected loaded = 0;
   constructor(
-    private readonly dim: number,
-    private readonly indexKind: LanceIndexKind = "ivfflat",
-    private readonly tag = String(process.pid),
-  ) {
-    this.name = `lancedb-${indexKind}`;
-  }
+    readonly name: string,
+    protected readonly dim: number,
+    protected readonly indexKind: LanceIndexKind,
+    private readonly dirPrefix: string,
+  ) {}
+
+  /** The table's payload columns, between `ref` and `labels`. */
+  protected abstract payloadFields(A: typeof arrow): arrow.Field[];
+  /** Point `p` as row `id`. */
+  protected abstract toRow(id: number, p: P): Record<string, unknown>;
 
   /** Explicit Arrow schema: an empty labels/tiers list can't be type-inferred, so it isn't optional. */
   private schema(): arrow.Schema {
@@ -536,6 +538,7 @@ export class LanceEngine implements ExternalEngine {
     return new A.Schema([
       new A.Field("id", new A.Int64(), false),
       new A.Field("ref", new A.Utf8(), false),
+      ...this.payloadFields(A),
       new A.Field("labels", listUtf8(), false),
       new A.Field("tiers", listUtf8(), false),
       new A.Field("vector", new A.FixedSizeList(this.dim, new A.Field("item", new A.Float32(), true)), false),
@@ -548,12 +551,12 @@ export class LanceEngine implements ExternalEngine {
     this.A = m.arrow;
     // A fresh dataset dir under the OS temp root — never inside the repo. mkdtemp
     // adds a random suffix, so two kinds sharing a tag never collide.
-    this.dir = await mkdtemp(join(tmpdir(), `ob1-store-lance-${this.tag}-`));
+    this.dir = await mkdtemp(join(tmpdir(), this.dirPrefix));
     this.db = await this.L.connect(this.dir);
     this.tbl = await this.db.createEmptyTable("points", this.schema());
   }
 
-  async load(points: Iterable<Point>, batchSize = Number(process.env.OB1_STORE_LANCE_BATCH ?? 4096)): Promise<number> {
+  async load(points: Iterable<P>, batchSize = Number(process.env.OB1_STORE_LANCE_BATCH ?? 4096)): Promise<number> {
     const t0 = nowMs();
     let batch: Record<string, unknown>[] = [];
     let id = 0;
@@ -564,10 +567,11 @@ export class LanceEngine implements ExternalEngine {
     };
     for (const p of points) {
       id++;
-      batch.push({ id, ref: p.ref, labels: p.labels, tiers: p.tiers, vector: p.embedding });
+      batch.push(this.toRow(id, p));
       if (batch.length >= batchSize) await flush();
     }
     await flush();
+    this.loaded = id;
     this.stat.loadMs = nowMs() - t0;
     // Build the vector index (timed). numPartitions ≈ √rows mirrors the IVFFlat
     // control; HNSW_SQ takes cosine and its own graph defaults. distanceType
@@ -595,13 +599,15 @@ export class LanceEngine implements ExternalEngine {
     this.effort = ef;
   }
 
-  async search(vec: number[], n: number, filter: Filter): Promise<string[]> {
-    // Select only ref + the score column (never the vector — Qdrant returns
-    // payload without vectors, so pulling 1024-dim rows back would tax LanceDB's
-    // latency unfairly). Naming `_distance` explicitly also avoids Lance's
-    // scoring-autoprojection deprecation warning that a bare `select(["ref"])`
-    // floods the run with.
-    let q = this.tbl.query().nearestTo(vec).distanceType("cosine").select(["ref", "_distance"]).limit(n);
+  /**
+   * The nearest `n` rows to `vec`, projecting `columns` and the score column
+   * (never the vector — Qdrant returns payload without vectors, so pulling
+   * 1024-dim rows back would tax LanceDB's latency unfairly). Naming `_distance`
+   * explicitly also avoids Lance's scoring-autoprojection deprecation warning
+   * that a bare `select(["ref"])` floods the run with.
+   */
+  protected async nearest(vec: number[], n: number, filter: Filter, columns: string[]): Promise<Record<string, unknown>[]> {
+    let q = this.tbl.query().nearestTo(vec).distanceType("cosine").select([...columns, "_distance"]).limit(n);
     // `where` alone prefilters (LanceDB's default — the filter is applied before
     // the vector search), which is the whole methodological point: it is the
     // migration-014 shape, not a bare HNSW's postfilter. We deliberately never
@@ -613,8 +619,12 @@ export class LanceEngine implements ExternalEngine {
       // levers; on the unquantized IVF_FLAT nprobes alone is the knob.
       if (this.indexKind === "hnswsq") q = q.ef(this.effort).refineFactor(Math.max(1, Math.round(this.effort / n)));
     }
-    const rows = await q.toArray();
-    return rows.map((r: { ref: string }) => String(r.ref));
+    return await q.toArray();
+  }
+
+  async search(vec: number[], n: number, filter: Filter): Promise<string[]> {
+    const rows = await this.nearest(vec, n, filter, ["ref"]);
+    return rows.map((r) => String(r.ref));
   }
 
   async stop(): Promise<void> {
@@ -626,7 +636,45 @@ export class LanceEngine implements ExternalEngine {
   }
 }
 
+/**
+ * LanceDB run embedded: an in-process ANN over local Lance/Arrow files, with no
+ * second server and no network round trip — the part of the two-store cost that
+ * counted against Qdrant (SMD-1037). It is still a *second store*: the ids it
+ * returns are resolved to rows in Postgres exactly as Qdrant's are, and it must
+ * be kept consistent with Postgres. So measuring it isolates the network hop
+ * (removed here) from the architectural id→row resolve and consistency tax
+ * (unchanged) — SMD-1662.
+ *
+ * LanceDB has no unquantized HNSW. IVF_FLAT is its unquantized index — the fair
+ * recall-vs-exact row, and the closest analogue to pgvector's own IVFFlat
+ * control; HNSW_SQ is its scalar-quantized graph, what a real deployment would
+ * ship, whose recall is a quantization trade (flagged as such in the report).
+ *
+ * It PREFILTERS by default: the `where` predicate is applied before the vector
+ * search, so a selective filter should not cost recall — the same shape
+ * migration 014 gives `match_thoughts` in-engine, and unlike a bare
+ * postfiltering HNSW (the SMD-968 hazard). One LanceEngine owns one index kind
+ * and its own dataset directory, loaded independently, so two kinds are two
+ * stores scored side by side (mirroring how each Qdrant collection is one store).
+ */
+export class LanceEngine extends LanceTable<Point> {
+  constructor(dim: number, indexKind: LanceIndexKind = "ivfflat", tag = String(process.pid)) {
+    super(`lancedb-${indexKind}`, dim, indexKind, `ob1-store-lance-${tag}-`);
+  }
+
+  protected payloadFields(): arrow.Field[] {
+    return [];
+  }
+
+  protected toRow(id: number, p: Point): Record<string, unknown> {
+    return { id, ref: p.ref, labels: p.labels, tiers: p.tiers, vector: p.embedding };
+  }
+}
+
 // ── LanceDB as a READ MODEL (embedded, payload included — no id→row resolve) ──
+
+/** A read-model row: a ref with the payload a retrieval read returns. */
+export type ReadModelRow = { ref: string; content: string; metadata: string };
 
 /**
  * LanceDB run as a READ MODEL (SMD-1696): the same in-process ANN as
@@ -654,111 +702,31 @@ export class LanceEngine implements ExternalEngine {
  * the pinned 0.38 version freezes that default. IVF_FLAT is the unquantized recall
  * control; HNSW_SQ is the ship-shape default (a quantization trade). One instance
  * owns one index kind and its own dataset directory.
+ *
+ * Its footprint (`stat.indexBytes`) is the whole on-disk dataset — payload,
+ * vectors and index share the directory. Its delta over an index-only
+ * LanceEngine load of the same corpus is the payload duplication the CQRS
+ * topology adds (SMD-1696).
  */
-export class LanceReadModel implements ExternalEngine {
-  readonly kind = "external" as const;
-  readonly name: string;
-  stat: BuildStat = { loadMs: 0, buildMs: 0, indexBytes: 0 };
-  private db!: lancedb.Connection;
-  private tbl!: lancedb.Table;
-  private L!: typeof lancedb;
-  private A!: typeof arrow;
-  private dir = "";
-  private effort = 0;
-  private loaded = 0;
-  constructor(
-    private readonly dim: number,
-    private readonly indexKind: LanceIndexKind = "hnswsq",
-    private readonly tag = String(process.pid),
-  ) {
-    this.name = `readmodel-${indexKind}`;
+export class LanceReadModel extends LanceTable<PayloadPoint> {
+  constructor(dim: number, indexKind: LanceIndexKind = "hnswsq", tag = String(process.pid)) {
+    super(`readmodel-${indexKind}`, dim, indexKind, `ob1-store-readmodel-${tag}-`);
   }
 
-  /** Same explicit Arrow schema as LanceEngine plus the payload columns. */
-  private schema(): arrow.Schema {
-    const A = this.A;
-    const listUtf8 = () => new A.List(new A.Field("item", new A.Utf8(), true));
-    return new A.Schema([
-      new A.Field("id", new A.Int64(), false),
-      new A.Field("ref", new A.Utf8(), false),
-      new A.Field("content", new A.Utf8(), false),
-      new A.Field("metadata", new A.Utf8(), false),
-      new A.Field("labels", listUtf8(), false),
-      new A.Field("tiers", listUtf8(), false),
-      new A.Field("vector", new A.FixedSizeList(this.dim, new A.Field("item", new A.Float32(), true)), false),
-    ]);
+  /** LanceEngine's columns plus the payload. */
+  protected payloadFields(A: typeof arrow): arrow.Field[] {
+    return [new A.Field("content", new A.Utf8(), false), new A.Field("metadata", new A.Utf8(), false)];
   }
 
-  private toRow(id: number, p: PayloadPoint): Record<string, unknown> {
+  protected toRow(id: number, p: PayloadPoint): Record<string, unknown> {
     return { id, ref: p.ref, content: p.content, metadata: p.metadata, labels: p.labels, tiers: p.tiers, vector: p.embedding };
-  }
-
-  async start(): Promise<void> {
-    const m = await lanceModules();
-    this.L = m.lancedb;
-    this.A = m.arrow;
-    this.dir = await mkdtemp(join(tmpdir(), `ob1-store-readmodel-${this.tag}-`));
-    this.db = await this.L.connect(this.dir);
-    this.tbl = await this.db.createEmptyTable("points", this.schema());
-  }
-
-  async load(points: Iterable<PayloadPoint>, batchSize = Number(process.env.OB1_STORE_LANCE_BATCH ?? 4096)): Promise<number> {
-    const t0 = nowMs();
-    let batch: Record<string, unknown>[] = [];
-    let id = 0;
-    const flush = async () => {
-      if (!batch.length) return;
-      await this.tbl.add(batch);
-      batch = [];
-    };
-    for (const p of points) {
-      id++;
-      batch.push(this.toRow(id, p));
-      if (batch.length >= batchSize) await flush();
-    }
-    await flush();
-    this.loaded = id;
-    this.stat.loadMs = nowMs() - t0;
-    const tb = nowMs();
-    const numPartitions = Math.max(1, Math.round(Math.sqrt(id)));
-    const config = this.indexKind === "ivfflat"
-      ? this.L.Index.ivfFlat({ distanceType: "cosine", numPartitions })
-      : this.L.Index.hnswSq({ distanceType: "cosine" });
-    await this.tbl.createIndex("vector", { config });
-    this.stat.buildMs = nowMs() - tb;
-    // Whole on-disk dataset (payload + vectors + index share the directory) — the
-    // read-model footprint. Its delta over an index-only LanceEngine load of the
-    // same corpus is the payload duplication the CQRS topology adds (SMD-1696).
-    this.stat.indexBytes = await hostDuBytes(this.dir);
-    return this.stat.loadMs;
-  }
-
-  async setEffort(ef: number): Promise<void> {
-    this.effort = ef;
-  }
-
-  async search(vec: number[], n: number, filter: Filter): Promise<string[]> {
-    let q = this.tbl.query().nearestTo(vec).distanceType("cosine").select(["ref", "_distance"]).limit(n);
-    if (filter) q = q.where(`array_has(${filter.key}, '${filter.value.replace(/'/g, "''")}')`);
-    if (this.effort > 0) {
-      q = q.nprobes(this.effort);
-      if (this.indexKind === "hnswsq") q = q.ef(this.effort).refineFactor(Math.max(1, Math.round(this.effort / n)));
-    }
-    const rows = await q.toArray();
-    return rows.map((r: { ref: string }) => String(r.ref));
   }
 
   /** The read-model read: full rows (ref + content + metadata) straight from Lance,
    *  no Postgres. Same vector search as `search`; only the projection is wider. */
-  async searchRows(vec: number[], n: number, filter: Filter): Promise<{ ref: string; content: string; metadata: string }[]> {
-    let q = this.tbl.query().nearestTo(vec).distanceType("cosine").select(["ref", "content", "metadata", "_distance"]).limit(n);
-    if (filter) q = q.where(`array_has(${filter.key}, '${filter.value.replace(/'/g, "''")}')`);
-    if (this.effort > 0) {
-      q = q.nprobes(this.effort);
-      if (this.indexKind === "hnswsq") q = q.ef(this.effort).refineFactor(Math.max(1, Math.round(this.effort / n)));
-    }
-    const rows = await q.toArray();
-    return rows.map((r: { ref: string; content: string; metadata: string }) => ({ ref: String(r.ref), content: String(r.content), metadata: String(r.metadata) }));
+  async searchRows(vec: number[], n: number, filter: Filter): Promise<ReadModelRow[]> {
+    const rows = await this.nearest(vec, n, filter, ["ref", "content", "metadata"]);
+    return rows.map((r) => ({ ref: String(r.ref), content: String(r.content), metadata: String(r.metadata) }));
   }
 
   /** Append new rows (append-mostly propagation: new thoughts, new vectors). */
@@ -779,14 +747,6 @@ export class LanceReadModel implements ExternalEngine {
 
   async countRows(): Promise<number> {
     return this.tbl.countRows();
-  }
-
-  async stop(): Promise<void> {
-    try {
-      this.tbl?.close?.();
-      this.db?.close?.();
-    } catch {}
-    if (this.dir) await rm(this.dir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
