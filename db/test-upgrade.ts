@@ -8346,7 +8346,7 @@ console.log("\n[20cz] Migration 164: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20dc] Migration 172: onto a populated brain at the file before it — refused by name without 142's priority_findings or 138's ob1_priority_closed_json, nothing made; then applied: the scan finds the override an agent's statement under its source's, written at the file before, left, and a second scan none new; the agent's same statement again names it; while a transaction holds the scan's lock, an agent's set_priority lands at once and opens nothing, and once it ends the same call opens it; a scan started while a writer's step stands uncommitted waits for it, then keeps its pending finding, mooting nothing it did not read; a write while a decision holds the pending finding does not wait, leaving it to the decision; a re-apply a no-op (SMD-5390)");
+console.log("\n[20dc] Migration 172: onto a populated brain at the file before it — refused by name without 142's priority_findings or 138's ob1_priority_closed_json, nothing made; then applied: the scan finds the override an agent's statement under its source's, written at the file before, left, and a second scan none new; the agent's same statement again names it; while a transaction holds the scan's lock, an agent's set_priority lands at once and opens nothing, and once it ends the same call opens it; a scan started while a writer's step stands uncommitted waits for it, then keeps its pending finding, mooting nothing it did not read; a write while a decision holds the pending finding does not wait, leaving it to the decision, nor does a scan, and a decision landing while a scan waits to refresh its finding stands; a re-apply a no-op (SMD-5390)");
 {
   const the172 = MIGRATIONS.find((f) => /^\d{3}_priority_override_findings\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the172.slice(0, 3);
@@ -8442,23 +8442,53 @@ console.log("\n[20dc] Migration 172: onto a populated brain at the file before i
     // the pool's lock): an agent's write on the item does not wait for it, and leaves the finding to the decision.
     const heldId = (await overrides(heldT)).find((r) => r.status === "pending")!.id;
     let inFlight = "" as Ans | string;
+    // Review pass 1: a scan meanwhile reads the held finding unlocked, as 142's did, and touches it only had its
+    // statements moved: it finishes without waiting on the decision.
+    let scanHeld = "" as string;
     await sqlA.begin(async (tx) => {
       await tx`SELECT id FROM priority_findings WHERE id = ${heldId}::uuid FOR UPDATE`;
+      try { scanHeld = JSON.stringify((await sql`SELECT ob1_priority_review() AS r`)[0].r); } catch (e) { scanHeld = `raised: ${(e as Error).message}`; }
       try { inFlight = await say(sql, heldT, 2, BOT); } catch (e) { inFlight = `raised: ${(e as Error).message}`; }
     });
     const heldRow = (await sql`SELECT status, assertion_ids::text[] AS ids FROM priority_findings WHERE id = ${heldId}::uuid`)[0] as { status: string; ids: string[] };
     assert(typeof inFlight === "object" && inFlight.outcome === "asserted" && inFlight.override_finding === null && heldRow.status === "pending",
       `a pending finding a decision holds: the agent's write lands without waiting, its step leaving the finding to the decision (${typeof inFlight === "string" ? inFlight : JSON.stringify(inFlight.override_finding)}; ${heldRow.status})`);
+    assert(/"ok":true/.test(scanHeld) && /"found":0/.test(scanHeld) && /"moot":0/.test(scanHeld),
+      `a scan while a decision holds a pending finding whose statements have not moved finishes without waiting on it (${scanHeld.slice(0, 120)})`);
 
-    // A re-apply is a no-op: the findings stand, the scan finds nothing new (it refreshes the finding the decision held,
-    // whose agent has spoken since).
+    // Review pass 1: a decision that lands while a scan waits to refresh the same finding stands. The held finding's
+    // statements moved above (the agent's 2), so the scan reads it pending, unlocked, and its refresh waits on the
+    // decision's row lock; once the decision commits, the refresh re-checks the status and writes nothing on it.
+    const decidedBefore = JSON.stringify((await sql`SELECT assertion_ids, evidence FROM priority_findings WHERE id = ${heldId}::uuid`)[0]);
+    const opId = await idOf("upgrade-op");
+    const pidScan = Number((await sql`SELECT pg_backend_pid() AS p`)[0].p);
+    let lateScan = null as Promise<unknown> | null;
+    let scanWaited = false;
+    await sqlA.begin(async (tx) => {
+      await tx`UPDATE priority_findings SET status = 'rejected', decided_at = now(), decided_by = 'upgrade-op', decided_by_agent_id = ${opId}::uuid,
+                 suppressed_until = now() + interval '60 days' WHERE id = ${heldId}::uuid`;
+      lateScan = sql`SELECT ob1_priority_review() AS r`.then((r) => r, (e: Error) => e);
+      for (let i = 0; i < 100 && !scanWaited; i++) {
+        scanWaited = Number((await sqlC`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted AND pid = ${pidScan}`)[0].n) === 1;
+        if (!scanWaited) await Bun.sleep(50);
+      }
+    });
+    const lateOut: unknown = await lateScan;
+    const decidedRow = (await sql`SELECT status, assertion_ids, evidence FROM priority_findings WHERE id = ${heldId}::uuid`)[0] as { status: string; assertion_ids: unknown; evidence: unknown };
+    assert(scanWaited && !(lateOut instanceof Error) && decidedRow.status === "rejected"
+        && JSON.stringify({ assertion_ids: decidedRow.assertion_ids, evidence: decidedRow.evidence }) === decidedBefore,
+      `a decision landing while the scan waits to refresh its finding stands: the refresh re-checks the status and leaves the decided statements as they were (waited ${scanWaited}; ${decidedRow.status})`);
+
+    // A re-apply is a no-op: the findings stand. The scan after it finds one new, and only one: the held note's, whose
+    // agent's level (2) is not the one the decision above was on (1), which raises it again.
     const findingsNow = async () => JSON.stringify(await sql`SELECT id, kind, status, assertion_ids, evidence FROM priority_findings ORDER BY id`);
     const snap = await findingsNow();
     const again = await apply172();
     const kept = (await findingsNow()) === snap;
     const rescan = (await sql`SELECT ob1_priority_review() AS r`)[0].r as { found: number; moot: number };
-    assert(again === "applied" && kept && rescan.found === 0 && rescan.moot === 0,
-      `a re-apply is a no-op: the findings as they were, and the scan finds nothing new and moots nothing (${JSON.stringify(rescan)})`);
+    const raisedAgain = (await overrides(heldT)).filter((r) => r.status === "pending").length;
+    assert(again === "applied" && kept && rescan.found === 1 && raisedAgain === 1 && rescan.moot === 0,
+      `a re-apply is a no-op: the findings as they were; the scan after it raises only the held note's again, its agent's level moved since the decision, and moots nothing (${JSON.stringify(rescan)})`);
   } catch (e) {
     assert(false, `[20dc] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {

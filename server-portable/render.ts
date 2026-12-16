@@ -3652,12 +3652,6 @@ const winnerText = (v: { winner: PriorityAssertion | null; winnerShown: boolean 
   : v.winner.id === mine ? " Yours is the item's winner."
   : ` The item's winner is ${statementText(v.winner)}${onOther(v.winner, asked)}.`;
 /**
- * The statements a write closed, newest first: each its level, where it stood if not on the item named (a ticket and
- * its own rows are one item, migration 133), and its id. Every one, not the newest alone (SMD-4238). Its callers set
- * two or more between dashes, so the list's end is plain (review pass 2: "…; low (1) (assertion …); they stay" read
- * as one more item).
- */
-/**
  * What the write's override step did (migration 172, SMD-5390), in words: an agent's level here outvoted by the
  * source's opens a finding an operator decides, one no longer holding goes moot. Nothing when there was nothing to say,
  * or the key is never shown it (a capture-only key, as the winner).
@@ -3666,8 +3660,14 @@ const overrideText = (f: OverrideFinding | null | undefined) =>
   !f ? ""
   : f.step === "moot" ? ` Override finding ${f.id} no longer holds (no agent's level is outvoted by the source's now), so it is moot.`
   : f.step === "suppressed"
-    ? ` An agent's level here differs from the source's, which wins; an operator decided override finding ${f.id} (${f.status}) on these same statements, so it is not raised again while they stand.`
+    ? ` An agent's level here differs from the source's, which wins; an operator decided override finding ${f.id} (${f.status}) at these same levels, so it is not raised again until a level changes.`
   : ` An agent's level here differs from the source's, which wins: override finding ${f.id} ${f.step === "found" ? "is open" : "stays pending"}, and an operator can accept it with review_priority_finding (stating the level), or reject it.`;
+/**
+ * The statements a write closed, newest first: each its level, where it stood if not on the item named (a ticket and
+ * its own rows are one item, migration 133), and its id. Every one, not the newest alone (SMD-4238). Its callers set
+ * two or more between dashes, so the list's end is plain (review pass 2: "…; low (1) (assertion …); they stay" read
+ * as one more item).
+ */
 const closedList = (closed: PriorityAssertion[], asked: PriorityItem | null) =>
   closed.map((a) => `${levelText(a.level)}${onOther(a, asked)} (assertion ${a.id})`).join("; ");
 const priorityRefusal = (r: Refusal) =>

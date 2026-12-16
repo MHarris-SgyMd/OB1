@@ -9424,7 +9424,7 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
   const quiet = words(null);
   assert(/ An agent's level here differs from the source's, which wins: override finding 4444\S+ is open, and an operator can accept it with review_priority_finding \(stating the level\), or reject it\.$/.test(opened)
       && / override finding 4444\S+ stays pending, and an operator can accept it/.test(stays)
-      && / an operator decided override finding 4444\S+ \(rejected\) on these same statements, so it is not raised again while they stand\.$/.test(held)
+      && / an operator decided override finding 4444\S+ \(rejected\) at these same levels, so it is not raised again until a level changes\.$/.test(held)
       && / Override finding 4444\S+ no longer holds \(no agent's level is outvoted by the source's now\), so it is moot\.$/.test(ended),
     `set_priority and clear_priority say the override step: opened, pending, held back by a decision, moot (${opened.slice(-120)} | ${ended.slice(-90)})`);
   assert(!/override|review_priority_finding/i.test(quiet) && !/override/i.test(text(capture)),

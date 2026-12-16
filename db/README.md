@@ -2741,7 +2741,9 @@ level, by any amount, is an override finding naming the agents' statements and t
 source's. An inferred statement raises none, and nor does an item the operator has
 stated on, whose winner is then the operator's. Both paths open it, through one copy of
 the rule (`ob1_priority_override_found`) and one write (`ob1_priority_finding_put`):
-sleep's scan finds, refreshes, moots and holds it back as it does the other four, and
+sleep's scan finds, refreshes and moots it as it does the other four, and a decision
+holds it back while the source's statement and each agent's level are those decided
+on (an agent's same level said again raises nothing), and
 `assert_priority` (after a statement asserted or unchanged) and `clear_priority` (after
 a clear that closed something) run `ob1_priority_override_step` for the item at once,
 their answers gaining `override_finding` (`{id, status, step}`, shown to a write key

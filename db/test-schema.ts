@@ -28539,9 +28539,9 @@ console.log("\n[155] Migration 172: priority override findings — on an unsettl
       });
       return id;
     };
-    const say = async (key: string, level: number, actor: object, o: { inferred?: boolean; kind?: string } = {}) =>
-      (await db.query<{ r: Ans }>(`SELECT assert_priority($1, $2, $3, NULL, NULL, NULL, NULL, NULL, $4, $5::jsonb) AS r`,
-        [o.kind ?? "thought", key, level, o.inferred ?? false, JSON.stringify(actor)])).rows[0].r;
+    const say = async (key: string, level: number, actor: object, o: { inferred?: boolean; kind?: string; reason?: string } = {}) =>
+      (await db.query<{ r: Ans }>(`SELECT assert_priority($1, $2, $3, NULL, NULL, NULL, NULL, $6, $4, $5::jsonb) AS r`,
+        [o.kind ?? "thought", key, level, o.inferred ?? false, JSON.stringify(actor), o.reason ?? null])).rows[0].r;
     const clear = async (key: string, actor: object) =>
       (await db.query<{ r: Ans }>(`SELECT clear_priority('thought', $1, $2::jsonb) AS r`, [key, JSON.stringify(actor)])).rows[0].r;
     // Raw statements, as a row written before 172 or by hand leaves them: no step runs.
@@ -28664,11 +28664,24 @@ console.log("\n[155] Migration 172: priority override findings — on an unsettl
     const accOpen = await say(accT, 1, BOT);
     const acc = await decide(accOpen.override_finding!.id, "accept", { level: 1 });
     const accRow = (await findings(accT)).find((f) => f.id === accOpen.override_finding!.id);
+    // Review pass 1: the writer's step named this finding moot; the answer returned and the one stored do not say so.
+    const accStored = (await db.query<{ o: J | null }>(`SELECT outcome AS o FROM priority_findings WHERE id = $1::uuid`, [accOpen.override_finding!.id])).rows[0].o;
     const winner = (await db.query<{ tier: number; level: number; maker_name: string }>(`SELECT tier, level, maker_name FROM ob1_priority_winner('thought', $1)`, [accT])).rows[0];
     await review();
     assert(acc.ok === true && acc.status === "accepted" && accRow?.status === "accepted" && accRow.moot_at === null && winner.tier === 1 && winner.level === 1 && winner.maker_name === "[155] op"
         && !(await pending(accT)) && !!(await pending(accT, "disagree")),
       `accepting the override with level 1 makes the operator's statement the winner, the finding accepted and not moot; a disagree (1 against the source's 3) follows (${JSON.stringify(acc).slice(0, 120)})`);
+    assert((acc.answer as J).outcome === "asserted" && "override_finding" in (acc.answer as J) && (acc.answer as J).override_finding === null
+        && accStored?.outcome === "asserted" && accStored.override_finding === null,
+      `the accept's answer, returned and stored, does not name the accepted finding moot (${JSON.stringify((acc.answer as J).override_finding)}, ${JSON.stringify(accStored?.override_finding)})`);
+    // An accepted override is held back by its levels too: the operator's clear brings the source back as the winner over
+    // the same agent's same level, which raises nothing, nor does that level said again; the agent's new level does.
+    const accBack = await clear(accT, OP);
+    const accSame = await say(accT, 1, BOT, { reason: "[155] still low, said again" });
+    const accNew = await say(accT, 2, BOT);
+    assert(accBack.override_finding?.step === "suppressed" && accBack.override_finding.status === "accepted" && accSame.outcome === "asserted" && accSame.override_finding?.step === "suppressed"
+        && accNew.override_finding?.step === "found",
+      `an accepted override: the operator's clear, and the agent's same level with a new reason, raise nothing; the agent's new level does (${JSON.stringify(accBack.override_finding)}, ${JSON.stringify(accSame.override_finding)}, ${JSON.stringify(accNew.override_finding)})`);
 
     // A reject holds it back while the statements stand: the scan and the same call raise none; a new statement raises it.
     const rejT = await thought("[155] a note the operator leaves to its source");
@@ -28677,12 +28690,62 @@ console.log("\n[155] Migration 172: priority override findings — on an unsettl
     const rej = await decide(rejOpen.override_finding!.id, "reject");
     const scan3 = await review();
     const restate = await say(rejT, 2, BOT);
+    // Held back by its levels (the maintainer, review pass 1): the agent's same level with a new reason, a new
+    // statement, raises nothing, the scan after it neither.
+    const reworded = await say(rejT, 2, BOT, { reason: "[155] medium, and here is why" });
+    const scan4 = await review();
     const held = !(await pending(rejT));
     const fresh = await say(rejT, 1, BOT);
-    assert(rej.ok === true && held && (scan3.suppressed as number) >= 1 && restate.outcome === "unchanged" && restate.override_finding?.step === "suppressed"
+    assert(rej.ok === true && (scan3.suppressed as number) >= 1 && restate.outcome === "unchanged" && restate.override_finding?.step === "suppressed"
         && restate.override_finding.id === rejOpen.override_finding!.id && restate.override_finding.status === "rejected"
+        && reworded.outcome === "asserted" && reworded.override_finding?.step === "suppressed" && (scan4.suppressed as number) >= 1 && held
         && fresh.override_finding?.step === "found" && fresh.override_finding.id !== rejOpen.override_finding!.id,
-      `a rejected override is held back while its statements stand — the scan, and the same call (naming the decision) — and the agent's new statement raises it again (${JSON.stringify(restate.override_finding)}, ${JSON.stringify(fresh.override_finding)})`);
+      `a rejected override is held back while its levels stand — the scan, the same call (naming the decision), the agent's same level with a new reason — and the agent's new level raises it again (${JSON.stringify(reworded.override_finding)}, ${JSON.stringify(fresh.override_finding)})`);
+    // …and the source's new level raises it again, the agent's unchanged.
+    const srcT = await thought("[155] a note whose source moves after a reject");
+    await say(srcT, 3, SRC);
+    const srcOpen = await say(srcT, 1, BOT);
+    await decide(srcOpen.override_finding!.id, "reject");
+    const srcMoved = await say(srcT, 4, SRC);
+    assert(srcMoved.outcome === "asserted" && srcMoved.override_finding?.step === "found" && srcMoved.override_finding.id !== srcOpen.override_finding!.id,
+      `a rejected override is raised again by the source's new level (${JSON.stringify(srcMoved.override_finding)})`);
+    // …and another agent's level raises it again, the first agent's unchanged.
+    const twoT = await thought("[155] a note a second agent states on after a reject");
+    await say(twoT, 3, SRC);
+    const twoOpen = await say(twoT, 1, BOT);
+    await decide(twoOpen.override_finding!.id, "reject");
+    const twoNew = await say(twoT, 1, BOT2);
+    assert(twoNew.override_finding?.step === "found", `a rejected override is raised again by an agent not in the decision (${JSON.stringify(twoNew.override_finding)})`);
+
+    // The other kinds keep 142's rule through the shared write: a rejected disagree is held back while its statements
+    // stand, and the operator's new statement raises it again.
+    const disT = await thought("[155] a note the operator and its source disagree on");
+    await say(disT, 3, SRC);
+    await say(disT, 1, OP);
+    await review();
+    const disOpen = await pending(disT, "disagree");
+    if (disOpen) await decide(disOpen.id, "reject");
+    await review();
+    const disHeld = !(await pending(disT, "disagree"));
+    await say(disT, 0, OP);
+    await review();
+    assert(!!disOpen && disHeld && !!(await pending(disT, "disagree")),
+      `a rejected disagree is held back by its statements, 142's rule, through the shared write; the operator's new statement raises it again`);
+
+    // Review pass 1: the step keeps the pending finding's own window, which a scan with another wrote, and so rewrites
+    // nothing a statement did not move.
+    const winT = await thought("[155] a note scanned with a thirty-day window");
+    await say(winT, 3, SRC);
+    await say(winT, 1, BOT);
+    await db.query(`SELECT ob1_priority_review(30, now())`);
+    const win30 = await pending(winT);
+    const winSame = await say(winT, 1, BOT);
+    const winAfter = await pending(winT);
+    const windowOf = async (id: string) => (await db.query<{ w: number }>(`SELECT window_days AS w FROM priority_findings WHERE id = $1::uuid`, [id])).rows[0].w;
+    const winDays = win30 ? await windowOf(win30.id) : -1;
+    await review();
+    assert(!!win30 && winDays === 30 && winSame.override_finding?.step === "unchanged" && winSame.override_finding.id === win30.id && winAfter?.refreshed_at === win30.refreshed_at,
+      `a scan with a 30-day window, then the agent's same statement: the step keeps the scan's window and rewrites nothing (${JSON.stringify(winSame.override_finding)})`);
 
     // The reply's key on every answer: null for a refusal, an inferred statement, a write with nothing to say.
     const roT = await thought("[155] a note a read key tries");

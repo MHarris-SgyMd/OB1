@@ -299,7 +299,11 @@ function priorityUngrantedWords(ungranted: readonly string[]): string {
       : "the priority review's scan (ob1_priority_review) fails naming priority_findings (migration 142)");
   }
   const board = rest.some((g) => g === "priority_assertions SELECT" || g === "open_items SELECT") || weights.includes("priority_weight_settings SELECT") || sources.length > 0;
-  return `${clauses.join("; ")}${board ? "; plan_context answers with no board (SMD-2684)" : ", and nothing else does"}`;
+  // 172's override step needs SELECT, INSERT and UPDATE on the findings: without one, set_priority and clear_priority
+  // still write and skip it, failing nothing, so it is said after what fails (SMD-5390 review pass 1).
+  const skips = findings.some((g) => g === "priority_findings SELECT" || g === "priority_findings INSERT" || g === "priority_findings UPDATE");
+  return `${clauses.join("; ")}${board ? "; plan_context answers with no board (SMD-2684)" : ", and nothing else does"}`
+    + (skips ? "; set_priority and clear_priority quietly skip opening an override finding at once, which the scan still finds where its own role holds the grants (migration 172)" : "");
 }
 
 /**

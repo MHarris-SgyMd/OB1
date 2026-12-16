@@ -26,15 +26,18 @@
 --     operator's is then the winner, not the source's. Its evidence is
 --     {agents: [{id, level, maker, asserted_at}], source: {id, level, maker,
 --     asserted_at}}, its statements the differing agents' (oldest first) and the
---     source's, so 142's suppression rule raises it again on any statement new
---     since a decision.
+--     source's. A decision holds it back while the source's statement and each
+--     differing agent's level are those decided on (review pass 1).
 --   * ob1_priority_override_found(kind, key): the condition, for one normalised
 --     item: zero rows, or one with the statements and the evidence. The one
 --     copy of the rule: the scan and the writers both read it.
 --   * ob1_priority_finding_put(...): 142's write loop for one finding, as a
 --     function — refresh the pending one when its statements, evidence or
 --     window moved; hold it back when a decision on the same statements does
---     (within its window, or for a settled finding at all); else write it,
+--     (within its window, or for a settled finding at all; an override, when
+--     the decision was on the same source statement and every differing
+--     agent's level, so an agent re-stating its level with a new reason
+--     raises nothing, the maintainer's choice in review pass 1); else write it,
 --     ON CONFLICT on 142's one-pending index. Answers {id, status, step}: step
 --     found, refreshed, unchanged or suppressed. With nowait, a pending finding
 --     another transaction holds (a decision in flight) is left to it: NULL.
@@ -42,7 +45,8 @@
 --     item they just wrote. Skipped (NULL) where the caller's role lacks
 --     SELECT, INSERT or UPDATE on priority_findings, or where the scan holds
 --     its lock; else, on an unsettled item where the condition holds, the
---     finding put (window 60 days, the scan's default), and otherwise a pending
+--     finding put (the pending one's window, else 60 days, the scan's
+--     default), and otherwise a pending
 --     override on the item made moot ({id, status: moot, step: moot}).
 --   * ob1_priority_review (142's, carried) finds override beside the other
 --     four for each unsettled item it reads (its items already include every
@@ -233,16 +237,19 @@ BEGIN
       RETURN NULL;
     END IF;
   ELSE
+    -- The scan reads the pending one unlocked, as 142's did: a decision in
+    -- flight on a finding whose statements have not moved is not waited on.
     SELECT p.* INTO v_f FROM priority_findings p
-     WHERE p.status = 'pending' AND p.kind = p_kind AND p.item_kind = p_item_kind AND p.item_key = p_item_key
-       FOR UPDATE;
+     WHERE p.status = 'pending' AND p.kind = p_kind AND p.item_kind = p_item_kind AND p.item_key = p_item_key;
   END IF;
   -- Rewritten only when its statements, evidence or window moved (142's review
-  -- pass 2: every scan rewrote every pending row).
+  -- pass 2: every scan rewrote every pending row), and only while still
+  -- pending: a decision that landed since stands (counted refreshed, as 142
+  -- counted a pending one it found).
   IF v_f.id IS NOT NULL THEN
     IF (v_f.assertion_ids, v_f.evidence, v_f.window_days) IS DISTINCT FROM (p_ids, p_evidence, p_window_days) THEN
       UPDATE priority_findings p SET assertion_ids = p_ids, evidence = p_evidence, window_days = p_window_days, refreshed_at = p_now
-       WHERE p.id = v_f.id;
+       WHERE p.id = v_f.id AND p.status = 'pending';
       RETURN jsonb_build_object('id', v_f.id, 'status', 'pending', 'step', 'refreshed');
     END IF;
     RETURN jsonb_build_object('id', v_f.id, 'status', 'pending', 'step', 'unchanged');
@@ -250,11 +257,22 @@ BEGIN
   -- Decided, and its statements those decided on (the decision's own
   -- statement among them): not raised again within the window, or for a
   -- settled finding at all (142's review pass 1). A statement new since (a
-  -- moved deadline, the source's new level, an agent's new word) raises it at
-  -- once (142's review pass 6).
+  -- moved deadline, the source's new level) raises it at once (142's review
+  -- pass 6). An override is held back by its levels instead (the maintainer,
+  -- SMD-5390 review pass 1): while the source's statement is the one decided
+  -- on and every differing agent states a level it stated then, an agent's
+  -- same level said again (a new reason, a new statement id) raises nothing;
+  -- an agent's new level, an agent not in the decision, or the source's new
+  -- statement raises it.
   SELECT p.* INTO v_f FROM priority_findings p
    WHERE p.kind = p_kind AND p.item_kind = p_item_kind AND p.item_key = p_item_key
-     AND p.suppressed_until IS NOT NULL AND p_ids <@ p.assertion_ids
+     AND p.suppressed_until IS NOT NULL
+     AND CASE WHEN p_kind = 'override'
+              THEN (p_evidence->'source'->>'id') = (p.evidence->'source'->>'id')
+                   AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(p_evidence->'agents', '[]'::jsonb)) n
+                                    WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(p.evidence->'agents', '[]'::jsonb)) o
+                                                       WHERE o->>'maker' = n->>'maker' AND o->'level' = n->'level'))
+              ELSE p_ids <@ p.assertion_ids END
      AND (p.suppressed_until > p_now OR p.kind = 'settled')
    ORDER BY p.decided_at DESC, p.id
    LIMIT 1;
@@ -276,7 +294,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_priority_finding_put(text, text, text, uuid[], jsonb, integer, timestamp with time zone, boolean) IS
-  'One priority finding of a kind on a normalised item, written as 142''s scan writes it: the pending one refreshed when its statements, evidence or window moved (step refreshed, else unchanged); none raised while a decision on the same statements holds it back, within its window or for a settled finding at all (step suppressed, naming that decided finding and its status); else a new pending one (step found; ON CONFLICT on the one-pending index, a row written first answered unchanged). Answers {id, status, step}. With p_nowait, a pending finding another transaction holds is left to it: NULL. Called by ob1_priority_review and ob1_priority_override_step, so the two write alike. Migration 172 / SMD-5390.';
+  'One priority finding of a kind on a normalised item, written as 142''s scan writes it: the pending one refreshed when its statements, evidence or window moved (step refreshed, else unchanged); none raised while a decision on the same statements holds it back (an override: on the same source statement, every differing agent at a level it stated then), within its window or for a settled finding at all (step suppressed, naming that decided finding and its status); else a new pending one (step found; ON CONFLICT on the one-pending index, a row written first answered unchanged). Answers {id, status, step}. With p_nowait, a pending finding another transaction holds is left to it: NULL. Called by ob1_priority_review and ob1_priority_override_step, so the two write alike. Migration 172 / SMD-5390.';
 
 -- ---------------------------------------------------------------------------
 -- 4. ob1_priority_override_step — the writers' step for one item
@@ -311,8 +329,13 @@ BEGIN
     SELECT o.ids, o.evidence INTO v_ids, v_ev FROM ob1_priority_override_found(s.kind, s.key) o;
   END IF;
   IF v_ids IS NOT NULL THEN
-    -- The scan's default window (60 days); the scan's own run writes its own.
-    RETURN ob1_priority_finding_put('override', s.kind, s.key, v_ids, v_ev, 60, p_now, true);
+    -- The pending finding's own window, else the scan's default (60 days): a
+    -- scan run with another window wrote its own, which the step keeps rather
+    -- than refreshing it back and forth.
+    RETURN ob1_priority_finding_put('override', s.kind, s.key, v_ids, v_ev,
+      COALESCE((SELECT q.window_days FROM priority_findings q
+                 WHERE q.status = 'pending' AND q.kind = 'override' AND q.item_kind = s.kind AND q.item_key = s.key), 60),
+      p_now, true);
   END IF;
   -- The condition does not hold (or the item settled): a pending override on
   -- the item goes moot, unless a decision in flight holds it.
@@ -325,7 +348,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_priority_override_step(text, text, timestamp with time zone) IS
-  'The priority writers'' override step for the item they just wrote (assert_priority after a statement asserted or unchanged, clear_priority after a clear that closed something): on its normalised item (ob1_priority_subject), unsettled, where ob1_priority_override_found holds, the override finding put through ob1_priority_finding_put (window 60 days, nowait); otherwise a pending override there made moot. Answers {id, status, step} (step found, refreshed, unchanged, suppressed or moot) or NULL: nothing to say, or skipped — the caller''s role lacking SELECT, INSERT or UPDATE on priority_findings, the scan holding its advisory lock (taken shared with a try, never waited on, and held to the commit), or a decision in flight holding the pending finding. Migration 172 / SMD-5390.';
+  'The priority writers'' override step for the item they just wrote (assert_priority after a statement asserted or unchanged, clear_priority after a clear that closed something): on its normalised item (ob1_priority_subject), unsettled, where ob1_priority_override_found holds, the override finding put through ob1_priority_finding_put (the pending one''s window, else 60 days; nowait); otherwise a pending override there made moot. Answers {id, status, step} (step found, refreshed, unchanged, suppressed or moot) or NULL: nothing to say, or skipped — the caller''s role lacking SELECT, INSERT or UPDATE on priority_findings, the scan holding its advisory lock (taken shared with a try, never waited on, and held to the commit), or a decision in flight holding the pending finding. Migration 172 / SMD-5390.';
 
 -- ---------------------------------------------------------------------------
 -- 5. ob1_priority_review — 142's scan, finding override too
@@ -621,6 +644,12 @@ BEGIN
       RETURN jsonb_build_object('ok', false, 'error', 'WRITER_REFUSED', 'answer', v_out,
         'message', format('the writer refused the outcome (%s); the finding stays pending', COALESCE(v_out->>'code', v_out->>'error', 'refused')));
     END IF;
+    -- The writer's override step (172) may name this very finding moot (the
+    -- operator's level now the winner): the decision stands, so the answer
+    -- recorded and returned does not say the finding went moot.
+    IF v_out->'override_finding'->>'id' = p_id::text THEN
+      v_out := jsonb_set(v_out, '{override_finding}', 'null'::jsonb);
+    END IF;
   END IF;
 
   v_now := clock_timestamp();
@@ -646,7 +675,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION review_priority_finding(uuid, text, int, timestamptz, boolean, text, jsonb) IS
-  'An operator key''s decision on a pending priority finding (SMD-3671): only a key the registry classifies operator, named by its agent id in p_actor (NOT_OPERATOR otherwise), with write scope. accept says the outcome: p_level 0 to 5 (with p_due_at, optionally) stated on the item through assert_priority — the same level re-confirms it, keeping the operator''s own statement''s start, due reference and, with no note, reason, and its due time while ahead; an overdue finding''s deadline is not carried — or p_clear, closing the operator''s own statement there through clear_priority (NOTHING_TO_CLEAR when it holds none: state 0 to outrank another maker''s); reject changes nothing. A settled finding takes clear or 0. Both record who decided, the note and the writer''s answer, and hold the same kind and item back while its statements are those decided on (the decision''s own among them, an overdue finding''s excepted), for the finding''s window. Refused: NOT_WRITE_SCOPE, BAD_DECISION, BAD_NOTE, ACCEPT_NEEDS_OUTCOME, BAD_OUTCOME (a level outside 0 to 5 included), NOT_FOUND, NOT_PENDING, and WRITER_REFUSED when the writer refused the outcome (its answer carried); a writer''s raise decides nothing either. An override finding takes no case of its own; the moot the writer''s override step may have set on the finding being decided is cleared (migration 172). Migration 142 / SMD-3671; migration 172 / SMD-5390.';
+  'An operator key''s decision on a pending priority finding (SMD-3671): only a key the registry classifies operator, named by its agent id in p_actor (NOT_OPERATOR otherwise), with write scope. accept says the outcome: p_level 0 to 5 (with p_due_at, optionally) stated on the item through assert_priority — the same level re-confirms it, keeping the operator''s own statement''s start, due reference and, with no note, reason, and its due time while ahead; an overdue finding''s deadline is not carried — or p_clear, closing the operator''s own statement there through clear_priority (NOTHING_TO_CLEAR when it holds none: state 0 to outrank another maker''s); reject changes nothing. A settled finding takes clear or 0. Both record who decided, the note and the writer''s answer, and hold the same kind and item back while its statements are those decided on (the decision''s own among them, an overdue finding''s excepted), for the finding''s window. Refused: NOT_WRITE_SCOPE, BAD_DECISION, BAD_NOTE, ACCEPT_NEEDS_OUTCOME, BAD_OUTCOME (a level outside 0 to 5 included), NOT_FOUND, NOT_PENDING, and WRITER_REFUSED when the writer refused the outcome (its answer carried); a writer''s raise decides nothing either. An override finding takes no case of its own; the moot the writer''s override step may have set on the finding being decided is cleared, and the answer recorded does not name it moot (migration 172). Migration 142 / SMD-3671; migration 172 / SMD-5390.';
 
 -- ---------------------------------------------------------------------------
 -- 7. assert_priority — 138's, with the override step
