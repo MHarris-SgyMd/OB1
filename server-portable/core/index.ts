@@ -74,6 +74,7 @@ export function createCore(deps: CoreDeps) {
     appendThoughtEvidence: bind(ctx, writes.appendThoughtEvidence),
     recordThoughtMentions: bind(ctx, mentions.recordThoughtMentions),
     reviewSupersessionProposal: bind(ctx, writes.reviewSupersessionProposal),
+    reviewSettledPart: bind(ctx, writes.reviewSettledPart),
     retryFailed: bind(ctx, workers.retryFailed),
     releaseStaleLeases: bind(ctx, workers.releaseStaleLeases),
     runWorker: bind(ctx, workers.runWorker),
@@ -139,6 +140,17 @@ export function createCore(deps: CoreDeps) {
       const store = await ctx.store();
       if (!store.trustCeiling) throw new Error(`a key's trust needs the SQL store; this brain runs the ${store.kind} store`);
       return store.trustCeiling(who.agentId ?? null, who.name, declared);
+    },
+    /**
+     * The kind the registry gives this caller by its agent id alone, as the
+     * operator-only writes read it (SMD-3982): null with no agent id (a name
+     * lends no kind, SMD-2608), or none classified. ctx.caller.kind is this.
+     */
+    kindOf: async (who: { agentId?: string }): Promise<string | null> => {
+      if (!who.agentId) return null;
+      const store = await ctx.store();
+      if (!store.registryKind) throw new Error(`a key's kind needs the SQL store; this brain runs the ${store.kind} store`);
+      return store.registryKind(who.agentId);
     },
     /**
      * The latest order an operator made to end each of these names' listen streams, for the names that have one

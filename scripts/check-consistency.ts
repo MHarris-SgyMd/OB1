@@ -798,6 +798,21 @@
  *      aclitem, a helper's signature passed to to_regprocedure), a call by
  *      named argument, and, as the last rule reads by name, DDL of another
  *      overload of the name before the capture
+ *  65. db/test-schema.ts compares no last definer, and no restore's
+ *      file list, with a file (SMD-5232). Each reads the files, not the
+ *      database, so a row comparing it with a file fails when a later
+ *      migration redefines the function, whatever the body: SMD-5022
+ *      took 139 such terms out, and five sections brought sixteen back
+ *      within four days. restoreShipped answers a Restored, which only
+ *      prints, so the db typecheck refuses a comparison of it; this check
+ *      holds that signature. And from section [1]'s header on, read as
+ *      code by the scanner `blanked` uses (every template's `${…}`
+ *      blanked too), the suite names lastDefinerOf only on the lines
+ *      DEFINER_USES lists, once each; the helpers above that header apply
+ *      or read the file lastDefinerOf names. Not held: a pin inside any
+ *      `${…}`, a regex the scanner misreads, a helper that answers a
+ *      pin's result, a pin through definedIn, reapply's answer, `files` or
+ *      ownedFunctionsIn, and `String(restored)` compared
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -5539,9 +5554,9 @@ const REGISTRY_PROBES: RegistryProbe[] = [
   ["an external-touching artifact left unclassified", (r) => { r.artifacts.pop(); r.connectors.acme.direction = "source"; }, ["coverage-unregistered"]],
   ["an artifact both classified and excused (its metadata still declares the connector)", (r) => { r.not_connectors.artifacts["recipes/acme-digest"] = "because"; }, ["coverage-both", "excuse-declares"]],
   ["a classified artifact whose metadata declares no connector", (r) => { r.artifacts.push({ path: "recipes/plain-tool", capabilities: [{ vendor: "acme", family: "message-stream/chat", transport: "pull", direction: "source", cardinality: "1:1", round_trip: "read-only", fetcher: "native-driver" }] }); }, ["connectors-field"]],
-  ["a provider matched twice, once at the head after a qualifier, is covered (every match is read)", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/two-hits", { requires: { services: ["Any OpenRouter-compatible OpenRouter gateway"] }, tags: ["notes"] }); t.existingDirs.push("recipes/two-hits"); }],
-  ["a registered artifact whose metadata declares other connectors than its capabilities", (r) => {}, ["connectors-field"], (t) => { t.metadataByPath.get("recipes/acme-digest")!.connectors = ["acme", "beta"]; }], // PROBE_TREE sets the key
-  ["a contribution declaring a connector and classified nowhere", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/plain-tool", { requires: { services: ["Supabase"] }, tags: ["ops"], connectors: ["acme"] }); }],
+  ["a provider matched twice, once at the head after a qualifier, is covered (every match is read)", () => {}, [], (t) => { t.metadataByPath.set("recipes/two-hits", { requires: { services: ["Any OpenRouter-compatible OpenRouter gateway"] }, tags: ["notes"] }); t.existingDirs.push("recipes/two-hits"); }],
+  ["a registered artifact whose metadata declares other connectors than its capabilities", () => {}, ["connectors-field"], (t) => { t.metadataByPath.get("recipes/acme-digest")!.connectors = ["acme", "beta"]; }], // PROBE_TREE sets the key
+  ["a contribution declaring a connector and classified nowhere", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/plain-tool", { requires: { services: ["Supabase"] }, tags: ["ops"], connectors: ["acme"] }); }],
   ["an excused artifact whose metadata declares a connector", (r) => { r.not_connectors.artifacts["recipes/plain-tool"] = "a tool"; }, ["excuse-declares"], (t) => { t.metadataByPath.set("recipes/plain-tool", { requires: { services: ["Supabase"] }, tags: ["ops"], connectors: ["acme"] }); }],
   ["a vendor named after an Object.prototype member", (r) => { r.artifacts[1].capabilities[0].vendor = "constructor"; r.connectors.acme.direction = "source"; }, ["connector-set", "connectors-field"]],
   ["an excuse for an artifact nothing marks", (r) => { r.not_connectors.artifacts["recipes/plain-tool"] = "because"; }, ["excuse-stale"]],
@@ -5555,39 +5570,39 @@ const REGISTRY_PROBES: RegistryProbe[] = [
   ["a capability repeated within an artifact", (r) => { r.artifacts[0].capabilities.push({ ...r.artifacts[0].capabilities[0] }); }, ["capability-duplicate"]],
   ["a registry that is not an object", () => {}, ["shape"], null],
   ["an artifacts block that is an object, not a list", (r: ProbeWith<"artifacts", { [i: number]: ProbeArtifact; a?: ProbeArtifact }>) => { r.artifacts = { a: r.artifacts[0] }; }, ["shape", "coverage-unregistered", "connector-set"]],
-  ["an artifact marked only by a tag naming its connector", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/acme-notes", { requires: { services: ["OpenRouter"] }, tags: ["acme", "notes"] }); t.existingDirs.push("recipes/acme-notes"); }],
-  ["a vendor named first in a service string a provider pattern also matches", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion API (summaries via OpenRouter)"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync"); }],
-  ["a vendor first with the provider as the second token, bracketed or slashed", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion (OpenRouter)"] }, tags: ["notes"] }); t.metadataByPath.set("recipes/mail-sync", { requires: { services: ["Gmail/OpenRouter"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync", "recipes/mail-sync"); }],
-  ["a connector's name as a tag in another case", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/acme-notes", { requires: { services: ["OpenRouter"] }, tags: ["Acme", "Notes"] }); t.existingDirs.push("recipes/acme-notes"); }],
-  ["an artifact marked only by a tag the brain's own vocabulary shares (capture) is not marked", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/own-capture", { requires: { services: ["OpenRouter"] }, tags: ["capture", "export", "sync"] }); t.existingDirs.push("recipes/own-capture"); }],
+  ["an artifact marked only by a tag naming its connector", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/acme-notes", { requires: { services: ["OpenRouter"] }, tags: ["acme", "notes"] }); t.existingDirs.push("recipes/acme-notes"); }],
+  ["a vendor named first in a service string a provider pattern also matches", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion API (summaries via OpenRouter)"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync"); }],
+  ["a vendor first with the provider as the second token, bracketed or slashed", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion (OpenRouter)"] }, tags: ["notes"] }); t.metadataByPath.set("recipes/mail-sync", { requires: { services: ["Gmail/OpenRouter"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync", "recipes/mail-sync"); }],
+  ["a connector's name as a tag in another case", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/acme-notes", { requires: { services: ["OpenRouter"] }, tags: ["Acme", "Notes"] }); t.existingDirs.push("recipes/acme-notes"); }],
+  ["an artifact marked only by a tag the brain's own vocabulary shares (capture) is not marked", () => {}, [], (t) => { t.metadataByPath.set("recipes/own-capture", { requires: { services: ["OpenRouter"] }, tags: ["capture", "export", "sync"] }); t.existingDirs.push("recipes/own-capture"); }],
   ["a family declared as null and used", (r: ProbeWith<"families", Record<string, Family | null>>) => { r.families["web-clip"] = null; r.artifacts[0].capabilities[0].family = "web-clip"; }, ["family-schema"]],
-  ["a fold-in row naming a contribution that is gone", (r) => {}, ["disposition-stale"], (t) => { t.dispositionText += "| `gone-capture` | keep + audited → fold-in **SMD-1867** | removed since |\n"; }],
+  ["a fold-in row naming a contribution that is gone", () => {}, ["disposition-stale"], (t) => { t.dispositionText += "| `gone-capture` | keep + audited → fold-in **SMD-1867** | removed since |\n"; }],
   // The three below keep a provider service on the probe tree so the openrouter pattern stays live: the table is the only trigger under test.
   ["an artifact the disposition table alone marks (a batch importer naming a provider only, declaring nothing)", (r) => { r.artifacts.shift(); r.connectors.acme.direction = "sink"; }, ["coverage-unregistered"], (t) => { t.metadataByPath.set("integrations/acme-capture", { requires: { services: ["OpenRouter"] }, tags: [] }); }],
   ["a fold-in row for a directory whose metadata did not parse marks nothing", (r) => { r.artifacts.shift(); r.connectors.acme.direction = "sink"; }, [], (t) => { t.metadataByPath.set("integrations/acme-capture", null); t.metadataByPath.set("recipes/plain-tool", { requires: { services: ["Supabase", "OpenRouter"] }, tags: ["ops"] }); }],
   ["a fold-in row after a fenced `# comment` under the same heading", (r) => { r.artifacts.shift(); r.connectors.acme.direction = "sink"; }, ["coverage-unregistered"], (t) => { t.metadataByPath.set("integrations/acme-capture", { requires: { services: ["OpenRouter"] }, tags: [] }); t.dispositionText = t.dispositionText.replace("| Artifact |", "```sh\n# a comment in an example\n```\n| Artifact |"); }],
   ["a service pattern that matches the empty string (a trailing `|`)", (r) => { r.not_connectors.services[0].pattern = "openrouter|"; }, ["pattern-invalid"]],
   ["a registry entry for a placeholder directory", (r) => { r.artifacts[1].path = "recipes/_template"; }, ["artifact-path", "coverage-unregistered"]],
-  ["a disposition table that is missing", (r) => {}, ["disposition-missing"], (t: Tree) => { t.dispositionText = null; }],
-  ["a disposition table with one category's heading moved (partly dark)", (r) => {}, ["disposition-dark"], (t) => { t.dispositionText = "### `recipes/` (1)\n\n| `acme-digest` | keep + audited → SMD-1867 candidate | x |\n\n## Integrations\n\n| `acme-capture` | keep + audited → fold-in **SMD-1867** | x |\n"; }],
+  ["a disposition table that is missing", () => {}, ["disposition-missing"], (t: Tree) => { t.dispositionText = null; }],
+  ["a disposition table with one category's heading moved (partly dark)", () => {}, ["disposition-dark"], (t) => { t.dispositionText = "### `recipes/` (1)\n\n| `acme-digest` | keep + audited → SMD-1867 candidate | x |\n\n## Integrations\n\n| `acme-capture` | keep + audited → fold-in **SMD-1867** | x |\n"; }],
   ["a not-a-connector pattern broad enough to cover a classified vendor's own service", (r) => { r.not_connectors.services.push({ pattern: "acme", reason: "too broad" }); }, ["pattern-broad"]],
-  ["a provider as the bare second word after a vendor's name", (r) => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion OpenRouter summaries"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync"); }],
+  ["a provider as the bare second word after a vendor's name", () => {}, ["coverage-unregistered"], (t) => { t.metadataByPath.set("recipes/notion-sync", { requires: { services: ["Notion OpenRouter summaries"] }, tags: ["notes"] }); t.existingDirs.push("recipes/notion-sync"); }],
   ["a capability with a direction typo beside source capabilities (no spurious connector-direction)", (r) => { r.artifacts[1].capabilities[0].direction = "both"; r.connectors.acme.direction = "source"; }, ["capability-value"]],
   ["a fold-in row for a directory with no metadata.json marks nothing", (r) => { r.artifacts.shift(); r.connectors.acme.direction = "sink"; }, [], (t) => { t.metadataByPath.delete("integrations/acme-capture"); t.metadataByPath.set("recipes/plain-tool", { requires: { services: ["Supabase", "OpenRouter"] }, tags: ["ops"] }); }],
   ["a registry path with a space, which the walk admits", (r) => { r.artifacts[1].path = "recipes/acme digest"; }, ["artifact-missing", "coverage-unregistered"]],
-  ["a disposition table whose headings moved to `##`, yielding no fold-in", (r) => {}, ["disposition-dark"], (t) => { t.dispositionText = t.dispositionText.replace("### ", "## "); }],
+  ["a disposition table whose headings moved to `##`, yielding no fold-in", () => {}, ["disposition-dark"], (t) => { t.dispositionText = t.dispositionText.replace("### ", "## "); }],
   ["a capability that is a bare string", (r: ProbeWith<"artifacts", { path: string; capabilities: (ProbeCapability | string)[] }[]>) => { r.artifacts[1].capabilities[0] = "acme"; r.connectors.acme.direction = "source"; }, ["capability-keys", "connectors-field"]],
   ["an artifact listed twice, the duplicate under another vendor (the first entry is judged)", (r) => { r.artifacts.push({ path: "recipes/acme-digest", capabilities: [{ vendor: "beta", family: "message-stream/chat", transport: "push", direction: "sink", cardinality: "many:1", round_trip: "read-only", fetcher: "native-driver" }] }); r.connectors.beta = { direction: "sink" }; }, ["artifact-duplicate"]],
 ];
 /** Non-probes: what the rules must accept (a `want` of []) and must not throw on. */
 const REGISTRY_NON_PROBES: RegistryProbe[] = [
-  ["a contribution naming only a model provider is not marked", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/uses-a-model", { requires: { services: ["OpenRouter"] }, tags: ["synthesis"] }); t.existingDirs.push("recipes/uses-a-model"); }],
+  ["a contribution naming only a model provider is not marked", () => {}, [], (t) => { t.metadataByPath.set("recipes/uses-a-model", { requires: { services: ["OpenRouter"] }, tags: ["synthesis"] }); t.existingDirs.push("recipes/uses-a-model"); }],
   ["two patterns matching one service are both live (the narrower inside the word, covering nothing)", (r) => { r.not_connectors.services.push({ pattern: "router", reason: "overlaps openrouter on purpose" }); }, []],
-  ["a provider first and qualified after is covered", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/uses-a-gateway", { requires: { services: ["Any OpenRouter-compatible LLM gateway (Ollama, etc.)", "Optional: OpenRouter (Sonar) for live search"] }, tags: ["synthesis"] }); t.existingDirs.push("recipes/uses-a-gateway"); }],
+  ["a provider first and qualified after is covered", () => {}, [], (t) => { t.metadataByPath.set("recipes/uses-a-gateway", { requires: { services: ["Any OpenRouter-compatible LLM gateway (Ollama, etc.)", "Optional: OpenRouter (Sonar) for live search"] }, tags: ["synthesis"] }); t.existingDirs.push("recipes/uses-a-gateway"); }],
   ["a pattern whose only match lies past the head is live, though it covers nothing", (r) => { r.not_connectors.services.push({ pattern: "sonar", reason: "a model" }); }, [], (t) => { t.metadataByPath.set("recipes/uses-a-gateway", { requires: { services: ["Optional: OpenRouter (Sonar) for live search"] }, tags: ["synthesis"] }); t.existingDirs.push("recipes/uses-a-gateway"); }],
   ["an excuse for a directory that exists without a metadata.json waits on check 1", (r) => { r.not_connectors.artifacts["recipes/no-meta"] = "waiting on its metadata"; }, [], (t) => { t.existingDirs.push("recipes/no-meta"); }],
-  ["a registered artifact whose metadata did not parse gets no coverage verdict", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/acme-digest", null); }],
-  ["a metadata whose tags and services are strings marks nothing and throws nothing", (r) => {}, [], (t) => { t.metadataByPath.set("recipes/odd-tool", { requires: { services: "Acme Chat API" }, tags: "digest" }); t.existingDirs.push("recipes/odd-tool"); }],
+  ["a registered artifact whose metadata did not parse gets no coverage verdict", () => {}, [], (t) => { t.metadataByPath.set("recipes/acme-digest", null); }],
+  ["a metadata whose tags and services are strings marks nothing and throws nothing", () => {}, [], (t) => { t.metadataByPath.set("recipes/odd-tool", { requires: { services: "Acme Chat API" }, tags: "digest" }); t.existingDirs.push("recipes/odd-tool"); }],
 ];
 /** [text, want]: what dispositionPaths reads from a table — the fold-in marker in the Disposition cell under a contribution-category heading, and nothing from the Justification cell, past another heading, under `docs/drafts/`, or from a bare mention or a negation. */
 const DISPOSITION_PROBES: [text: string, want: string[]][] = [
@@ -12278,6 +12293,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does; repo-consistency runs only its --self-check, on fixtures, which opens no file (SMD-5296)"),
     "scripts/changes-index.ts": reads("readChanges and readChangeEntries, which release-artifacts and assemble-release call"),
     "scripts/check-landing.ts": names("record names in its own cases and messages; it reads git's list of changed paths, not the records"),
+    "scripts/check-migration-edits.ts": names("a fragment's name in one probe of a release cut; it reads git's list of changed paths, not the records (SMD-5347)"),
     "scripts/fragments.ts": names("a record's path pattern and a message; it parses the text its callers read and opens no file"),
     "scripts/release-artifacts.ts": reads("deploy-stack's release rehearsal (--rehearsal) reads every record"),
     "server-portable/open-items.ts": names("\"changes\" is an item problem's name"),
@@ -16075,6 +16091,126 @@ function checkHandAcl() {
   }
 }
 checkHandAcl();
+
+// ── 65: test-schema compares no last definer, and no restore's file list, with a file (SMD-5232) ──
+//
+// lastDefinerOf(fn) in db/test-schema.ts reads the migration files, not the
+// database, and so does the list of files restoreShipped re-applied. A row
+// that compares either with a file name fails whenever a later migration
+// redefines the function, whatever the new body does, and says nothing of
+// the body meanwhile. SMD-5022 took 139 such terms out of the suite. Five
+// sections brought sixteen back within four days: three written before that
+// change and merged after it, two written after it (SMD-5232).
+//   - The restore's half is the type system's: restoreShipped answers a
+//     Restored, which prints its files in a message (`${restored}`) and
+//     offers nothing to compare, so `restored.at(-1) === file` fails the db
+//     typecheck. This check holds that restoreShipped still answers one.
+//   - The last definer's half is this check's. The suite is read as code by
+//     the scanner `blanked` uses (comments, string and regex bodies and
+//     template text blanked), each template's `${…}` blanked too. From
+//     section [1]'s header on, a line names lastDefinerOf only if
+//     DEFINER_USES lists it, once. Above that header are the module's
+//     helpers (lastDefinerOf itself, restoreShipped, applyLastDefiner,
+//     lastDefinerText), which apply or read the file they name.
+// A new use goes into the row's message, or into a helper. Not held: a pin
+// inside any `${…}`; a regex the scanner misreads (its limits are in
+// `blanked`'s docblock); a helper above section [1] that answers a pin's
+// result; a pin through definedIn, reapply's answer, `files` or
+// ownedFunctionsIn; and `String(restored)` compared, which says what it does.
+const DEFINER_SUITE = "db/test-schema.ts";
+/** The suite's lines, trimmed, from section [1]'s header on, that may name lastDefinerOf as code, once each, with why. */
+const DEFINER_USES: Record<string, string> = {
+  "const remedyOff = REMEDIED.filter((f) => owned.get(f) !== lastDefinerOf(f) || !preflightSrc.includes(lastDefinerOf(f)));": "[31] compares it with the migrator's reader and with preflight's source, never with a file name",
+};
+/** restoreShipped's signature, as check 65 holds it: the answer a Restored, not the files. */
+const RESTORE_SIGNATURE = "async function restoreShipped(...fns: string[]): Promise<Restored> {";
+/**
+ * `text` as code: `blanked`'s reading (comments, string and regex bodies and template text blanked, newlines kept),
+ * with each template's `${…}` blanked as well, and where that reading ended inside a template or `${` (-1 for none).
+ * Once strings and regexes are blanked, every brace left is code, so a `${…}` ends at its matching `}`.
+ */
+function definerCode(text: string): { code: string; openAt: number } {
+  const { out, openAt } = blankedWithOpen(text, true);
+  let code = "";
+  for (let i = 0, inTemplate = false; i < out.length; i++) {
+    if (inTemplate && out[i] === "$" && out[i + 1] === "{") {
+      let j = i + 1;
+      for (let depth = 0; j < out.length; j++) { if (out[j] === "{") depth++; else if (out[j] === "}" && --depth === 0) break; }
+      code += out.slice(i, j + 1).replace(/[^\n]/g, " ");
+      i = j;
+      continue;
+    }
+    if (out[i] === "`") inTemplate = !inTemplate;
+    code += out[i];
+  }
+  return { code, openAt };
+}
+/** Each line of `text`, from its first section's header on, that names lastDefinerOf as code and is not listed, or is a listed line's second copy; where the first header is (0 for none), and where the reading ended. */
+function definerPinProblems(text: string, allowed: Record<string, string> = DEFINER_USES): { problems: [number, string][]; header: number; openAt: number } {
+  const { code: codeText, openAt } = definerCode(text);
+  const codeLines = codeText.split("\n");
+  const problems: [number, string][] = [];
+  const used = new Set<string>();
+  let header = 0;
+  text.split("\n").forEach((line, i) => {
+    const code = codeLines[i] ?? "";
+    // A section's header: a console.log at the line's start, read as code, whose string opens with `[` or `\n[`.
+    if (!header && code.startsWith("console.log(") && /^console\.log\((["'`])(?:\\n)?\[/.test(line)) header = i + 1;
+    if (!header || !/\blastDefinerOf\b/.test(code)) return;
+    const t = line.trim();
+    if (!Object.hasOwn(allowed, t) || used.has(t)) problems.push([i + 1, t]);
+    used.add(t);
+  });
+  return { problems, header, openAt };
+}
+function checkDefinerPins() {
+  const H = 'console.log("[1] the first");\n';
+  // [why, a suite's text, the lines reported]
+  const probes: [string, string, number[]][] = [
+    ["a pin compared with the section's file", `${H}assert(lastDefinerOf("f") === file, "x");`, [2]],
+    ["a pin by its number", `${H}assert(lastDefinerOf("f").startsWith("016_"), "x");`, [2]],
+    ["a pin through a variable, at the binding", `${H}const d = lastDefinerOf("f");\nassert(d === file, "x");`, [2]],
+    ["a pin through a list", `${H}const ds = ["f"].map(lastDefinerOf);`, [2]],
+    ["a pin through an alias", `${H}const ld = lastDefinerOf;`, [2]],
+    ["a pin beside a message that prints it", `${H}assert(lastDefinerOf("f") === file, \`one f (\${lastDefinerOf("f")})\`);`, [2]],
+    ["a pin after a string holding an escaped quote", `${H}assert(x === "a\\"b" && lastDefinerOf("f") === file, "x");`, [2]],
+    ["a pin after a regex holding an apostrophe", `${H}assert(/it's/.test(x) && lastDefinerOf("f") === file, \`a\`);`, [2]],
+    ["a pin after a block comment holding an apostrophe", `${H}x(/* it's */ lastDefinerOf("f") === file);`, [2]],
+    ["a pin after a template that closes on its second line", `${H}assert(ok, \`a\nb\`) && lastDefinerOf("f") === file;`, [3]],
+    ["a pin on the line after a `${…}` holding a brace in a string", `${H}assert(ok, \`x \${s.split("{")[0]}\`);\nassert(lastDefinerOf("f") === file, "x");`, [3]],
+    ["the answer printed in a message", `${H}assert(n === 1, \`one f (its last definer \${lastDefinerOf("f")})\`);`, []],
+    ["the answer in a `${…}`, after braces of its own", `${H}assert(ok, \`\${xs.map((f) => { return f; }).concat(lastDefinerOf("f"))} x\`);`, []],
+    ["the answer in a template nested in a message's `${…}`", `${H}assert(ok, \`(\${xs.map((f) => \`\${f}: \${lastDefinerOf(f)}\`).join()})\`);`, []],
+    ["the word in a template's prose on its second line", `${H}assert(ok, \`one\nlastDefinerOf(f) === file\n\`);`, []],
+    ["the word in a string", `${H}assert(ok, "lastDefinerOf(f) === file once");`, []],
+    ["a docblock's line", `${H}/**\n * lastDefinerOf("f") reads the files\n */`, []],
+    ["a comment after code", `${H}run(); // lastDefinerOf("f") === file`, []],
+    ["a helper above the first header", 'function lastDefinerText(fn: string) { return readFileSync(lastDefinerOf(fn), "utf8"); }\nconsole.log("[1] the first");', []],
+    ["a header's words inside a template above it do not start the sections", 'const s = `\nconsole.log("[1] x")\n`;\nconst d = lastDefinerOf("f");\nconsole.log("[1] the first");', []],
+    ["the first header written with a new line", 'console.log("\\n[1] the first");\nconst d = lastDefinerOf("f");', [2]],
+    ["an indented console.log is no header", '  console.log("[debug] x");\nconst d = lastDefinerOf("f");\nconsole.log("[1] the first");\nconst e = lastDefinerOf("f");', [4]],
+    ["a listed line", `${H}${Object.keys(DEFINER_USES)[0]}`, []],
+    ["a listed line copied", `${H}${Object.keys(DEFINER_USES)[0]}\n${Object.keys(DEFINER_USES)[0]}`, [3]],
+    ["each of two pins, on lines 3 and 5", `${H}ok();\nassert(lastDefinerOf("f") === file, "x");\nok();\nassert(lastDefinerOf("g") === file, "y");`, [3, 5]],
+  ];
+  const wrong = probes.filter(([, text, want]) => JSON.stringify(definerPinProblems(text).problems.map(([l]) => l)) !== JSON.stringify(want)).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 65 no longer reads these probes as written: ${wrong.join("; ")} (SMD-5232)`);
+  const text = readFileSync(join(ROOT, DEFINER_SUITE), "utf8");
+  const read = definerPinProblems(text);
+  // The reading finds section [1]'s header, ends outside any template or `${`, and finds each listed line.
+  if (!read.header) fail(SELF, `check 65 finds no section header in ${DEFINER_SUITE}, so it reads nothing; fix the reading (SMD-5232)`);
+  if (read.openAt >= 0) fail(SELF, `check 65's reading of ${DEFINER_SUITE} ends inside a template or \`\${\` opened near offset ${read.openAt}, so it read code as text somewhere; fix the reading (SMD-5232)`);
+  const found = new Set(definerPinProblems(text, {}).problems.map(([, t]) => t));
+  for (const t of Object.keys(DEFINER_USES)) {
+    if (!found.has(t)) fail(SELF, `check 65 lists a use of lastDefinerOf that ${DEFINER_SUITE} no longer holds as written, or no longer reads as one: ${t.slice(0, 120)}; drop it from DEFINER_USES, or fix the reading (SMD-5232)`);
+  }
+  // The restore's half rests on the type: restoreShipped answers a Restored.
+  if (!text.split("\n").includes(RESTORE_SIGNATURE)) fail(`${DEFINER_SUITE}`, `restoreShipped no longer answers a Restored as \`${RESTORE_SIGNATURE}\`. Its answer must offer nothing to compare, so the db typecheck refuses a row that holds a restore by the files it ran (SMD-5022); print it in a message as \`\${restored}\` (check 65, SMD-5232)`);
+  for (const [line, t] of read.problems) {
+    fail(`${DEFINER_SUITE}:${line}`, `names lastDefinerOf as code in a section, on a line DEFINER_USES does not list or on a listed line's second copy: ${t.slice(0, 100)}. Its answer is the migration files', not the database's, so a row that compares it with a file fails when a later migration redefines the function, whatever the body (SMD-5022). Print it in the row's message; or, to apply or read the file it names, call applyLastDefiner or lastDefinerText (check 65, SMD-5232)`);
+  }
+}
+checkDefinerPins();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

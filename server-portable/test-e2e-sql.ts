@@ -23,7 +23,7 @@
  */
 
 import { SQL } from "bun";
-import { answersHealth, applyMigrations, childPort, createAssert, guarded, guardedAwaited, migrationFiles, plantLedger, plantLegacyRow, requireDatabaseUrl, REST_HEALTH_BODY, runScript } from "../db/test-support.ts";
+import { answersHealth, applyMigrations, childPort, createAssert, guarded, guardedAwaited, migrationFiles, plantLedger, plantLegacyRow, requireDatabaseUrl, REST_HEALTH_BODY } from "../db/test-support.ts";
 import { readdirSync } from "node:fs";
 import { BRAIN_VERSION } from "../db/version.mjs";
 import { join, dirname } from "node:path";
@@ -1061,7 +1061,7 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   // The page as a client reads it: what a part is, each part's block, and nothing a thought can do to the terminal.
   const listed = await call("list_settled_parts", {});
   const lines = listed.split("\n");
-  assert(listed.startsWith("2 pending settled part(s), oldest judged first. Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought. Nothing decides a part through this server yet.")
+  assert(listed.startsWith("2 pending settled part(s), oldest judged first. Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought. review_settled_part, a write key's tool, decides one: it takes the part's id (its `part` line's, not an `ID:` line's), its status here as was and, for a decided part, its `decided at:` time as was_at.")
       && lines.includes("1. [pending] done or settled (the writer's word: implements)") && lines.includes("2. [pending] done or settled (the writer's word: updates)")
       && listed.indexOf(`part ${p1}`) > 0 && listed.indexOf(`part ${p1}`) < listed.indexOf(`part ${p2}`),
     `the tool lists the pending parts, oldest judged first, under a line that says what a part is (${lines[0].slice(0, 60)})`);
@@ -1169,6 +1169,8 @@ console.log("\n[9b] list_settled_parts lists the settled parts for a client: eac
   const rejected = await result("list_settled_parts", { status: "rejected" });
   const stillPending = await call("list_settled_parts", {});
   await readsAwaited(async () => rejected.sc?.parts?.length === 1 && rejected.sc.parts[0].id === p1 && rejected.sc.parts[0].status === "rejected" && rejected.sc.parts[0].reviewer?.agentRecorded === false
+      // The maintainer's word of 2026-12-15: the value says who decided and with what note, the note as the text prints it.
+      && rejected.sc.parts[0].reviewer?.name === "e2e-reviewer" && rejected.sc.parts[0].reviewNote === "not settled [31mred"
       && /^1\. \[rejected [^\]]+\] done or settled/m.test(rejected.text) && rejected.text.split("\n").includes("   decided by: e2e-reviewer, no agent id recorded") && rejected.text.includes("   note: not settled [31mred") && !rejected.text.includes("\x1b")
       && stillPending.startsWith("1 pending settled part(s), oldest judged first.") && !stillPending.includes(p1)
       && (await call("list_settled_parts", { status: "accepted" })) === "No accepted settled parts." && (await call("list_settled_parts", { status: "all" })).startsWith("2 settled part(s), oldest judged first."),
@@ -3540,13 +3542,20 @@ const wordless = (v: unknown, at = ""): string[] => {
   // A proposal's pass (SMD-3248) is one token by pass-key.ts's rule — 1–200 letters, digits and . _ : / @ + -, the first a
   // letter or digit, no space — spelled here apart from the guard's, so a guard widened past it fails this rule.
   if (typeof v === "string" && /(?:^|\.)judgeKey$/.test(at) && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/.test(v)) return [];
+  // A settled part's reviewer and note in list_settled_parts' value (SMD-4446 PR 3b-2, the maintainer's word of
+  // 2026-12-15): who decided it, by the key's name, and with what note. The note is the one sentence a prose tool's
+  // value carries beside its text. Spelled here apart from the guard's, as the pass key's rule is: a name of printable
+  // characters with no space, and a note on one line with no control character, within the listing's cut of 400 code
+  // points and its mark.
+  if (typeof v === "string" && /^parts\[\d+\]\.reviewer\.name$/.test(at)) return /^[!-~]{1,200}$/.test(v) ? [] : [at];
+  if (typeof v === "string" && /^parts\[\d+\]\.reviewNote$/.test(at)) return !/[\x00-\x1f\x7f]/.test(v) && [...v].length <= 401 ? [] : [at];
   if (typeof v === "string") return SHAPE.test(v) ? [] : [at || "(root)"];
   if (Array.isArray(v)) return v.flatMap((x, i) => wordless(x, `${at}[${i}]`));
   if (v && typeof v === "object") return Object.entries(v).flatMap(([k, x]) => (at === "" && k === "text" ? [] : wordless(x, at ? `${at}.${k}` : k)));
   return [];
 };
 const holds = (name: string, r: { text: string; sc?: Record<string, any> }) =>
-  assert(r.sc?.text === r.text && wordless(r.sc).length === 0, `${name}: the value carries the text, and beside it only tokens (${wordless(r.sc).join(", ") || "none other"})`);
+  assert(r.sc?.text === r.text && wordless(r.sc).length === 0, `${name}: the value carries the text, and beside it only tokens, but for a settled part's note, held to one cut line (${wordless(r.sc).join(", ") || "none other"})`);
 
 console.log("\n[15] Every read tool answers its typed result beside the text, and each refusal its code (SMD-2283)");
 {

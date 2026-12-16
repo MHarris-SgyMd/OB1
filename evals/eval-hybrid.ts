@@ -11,7 +11,6 @@
  */
 import { SQL } from "bun";
 import { readFileSync } from "node:fs";
-import { normalizeEntityName } from "../server-portable/entity-gate.ts";
 
 const TYPES = ["tool", "topic", "project", "person", "organization", "place"];
 const BASE = process.env.OB1_JEV_BASE ?? "http://host.containers.internal:8021";

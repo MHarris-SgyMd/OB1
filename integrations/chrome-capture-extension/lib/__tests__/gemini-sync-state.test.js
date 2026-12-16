@@ -394,7 +394,7 @@ test('register rejects the previous waiter when replaced (no hanging promise)', 
   // A reentrant driveConversation or a stale slot outliving its timeout
   // would otherwise leave the old promise unresolved forever.
   const registry = stateMod.createWaiterRegistry();
-  const firstRejection = new Promise((resolve, reject) => {
+  const firstRejection = new Promise((resolve) => {
     registry.register('slot', {
       resolve: (v) => resolve({ resolved: v }),
       reject: (e) => resolve({ rejected: e.message })

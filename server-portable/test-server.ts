@@ -12442,16 +12442,16 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && lines({ status: "stale" }).includes("   WAITS: a rebuild marked this part stale")
       && lines({ status: "stale", older_edited: true }).includes("   WAITS: a rebuild marked this part stale, a text having moved since it was judged")
       && !lines({}).some((l) => l.includes("WAITS") || l.includes("MOVED") || l.includes("WHOLE"))
-      && lines({ status: "accepted", reviewed_at: "2026-11-28T09:00:00.000Z", older_edited: true }).includes("   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read")
+      && lines({ status: "accepted", reviewed_at: "2026-11-28T09:00:00.000Z", older_edited: true }).includes("   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read")
       && !lines({ status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", older_edited: true }).some((l) => l.includes("MOVED") || l.includes("WAITS"))
       && lines({ whole_id: W, whole_status: "pending", whole_verdict: "older_supersedes_newer", whole_by_pass: false }).at(-1) === `   WHOLE: this pair also holds a whole-thought proposal, pending (the older thought supersedes the newer) — proposal ${W}`,
-    "an undecided part whose text has moved says that it waits and why; a stale one that a rebuild marked it (and that a text moved, where one did); an accepted one that its judgement is of the earlier text and that the row does not record which its accept read; a rejected one neither; a whole-thought proposal on the pair is named with its status and verdict; a part with none of these carries no such line");
+    "an undecided part whose text has moved says that it waits and why; a stale one that a rebuild marked it (and that a text moved, where one did); an accepted one that its judgement is of the earlier text and that the listing does not say which its accept read; a rejected one neither; a whole-thought proposal on the pair is named with its status and verdict; a part with none of these carries no such line");
   // Review pass 3, what no row held. A text moved on either side: the stale part's line and the accepted part's read
   // the older side alone and passed. A quote gone from one side is said on that side's line. And the pass's key is
   // printed through judgeKeyText: one that holds a line break and an `ID:` line starts no line.
   const keyLines = lines({ judge_key: `consolidate:a@p4\n   ID: ${W}` });
   assert(lines({ status: "stale", newer_edited: true }).includes("   WAITS: a rebuild marked this part stale, a text having moved since it was judged")
-      && lines({ status: "accepted", reviewed_at: "2026-11-28T09:00:00.000Z", newer_edited: true }).includes("   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read")
+      && lines({ status: "accepted", reviewed_at: "2026-11-28T09:00:00.000Z", newer_edited: true }).includes("   MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read")
       && lines({ shown_by_in_text: false, shown_by_before: null, shown_by_after: null })[5] === "   newer [2026-11-24] shows it: no longer in its text: «the exporter shipped on Thursday»"
       && lines({ shown_by_in_text: false, shown_by_before: null, shown_by_after: null })[2] === "   older [2026-11-20] holds the statement: in its text: Plan for the exporter. «We ship the exporter by Friday»."
       && keyLines.filter((l) => /^\s*ID: /.test(l)).length === 2 && keyLines.includes(`   part ${P} — judged by "consolidate:a@p4\\n   ID: ${W}" on 2026-11-27`),
@@ -12575,12 +12575,14 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // Untrusted text stays on its own line behind its label: a reason, a head, a note and a quote that each hold a line
   // break and an `ID:` line start none, and the block has as many lines as a plain decided part's.
   const forged = partBlock(normalisePart(row({ status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", reason: `a reason\nID: ${W}`, review_note: `a note\n   ID: ${W}`, older_head: `a head\nID: ${W}`, statement: `a statement\nID: ${W}`, statement_before: `lead\nID: ${W} ` })), 1, { day }).split("\n");
-  assert(forged.filter((l) => /^\s*ID: /.test(l)).join("|") === `      ID: ${O}|      ID: ${N}` && forged.length === 11 && forged[1] === `   reason: a reason ID: ${W}` && forged.includes(`   note: a note ID: ${W}`),
+  // (12 lines since SMD-4446 PR 3b-2: a decided part says the time of its decision whole, which a later decision passes back.)
+  assert(forged.filter((l) => /^\s*ID: /.test(l)).join("|") === `      ID: ${O}|      ID: ${N}` && forged.length === 12 && forged[1] === `   reason: a reason ID: ${W}` && forged.includes(`   note: a note ID: ${W}`)
+      && forged.indexOf("   decided at: 2026-11-28T09:00:00.000Z") === forged.findIndex((l) => l.startsWith("   decided by: ")) + 1,
     `a reason, a note, a head and a quote that each hold a line break and an ID: line start no line of their own: the block's only ID lines are its two thoughts' (${forged.length} lines)`);
 
   // The reply (PR 3a-2): the page under a line that says what was selected and what a part is, the line that lists
   // the next page, each kind of empty page in its own words, and a value that carries no word of a thought.
-  const { renderSettledParts, partsHint, PARTS_ARE } = await import("./render.ts");
+  const { renderSettledParts, partsHint, PARTS_ARE, PARTS_DECIDED_BY, PROPOSAL_TEXT_MAX } = await import("./render.ts");
   // A row whose reads throw fails, and the suite goes on (review pass 3: rows of this block read parts[0] and
   // parts[1] of a value outside any guard, for the third pass running, so a value of another shape ended the suite
   // at a TypeError with no tally and no later row). A row here whose read could throw goes through it, the
@@ -12637,7 +12639,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   const said = renderSettledParts(page());
   const next = renderSettledParts(page({ cursor: cur, remaining: 3, judgeKey: "consolidate:h2o+writer@p4d6", status: "all" }));
   const sc = said.structuredContent as { parts: Record<string, unknown>[]; cursor: unknown; text: string };
-  assert(said.isError === undefined && said.content[0].text === `2 pending settled part(s), oldest judged first. ${PARTS_ARE}. Nothing decides a part through this server yet.\n\n${partBlock(plain, 1)}\n\n${partBlock(normalisePart(row({ id: W, statement: "the count stands at 40", reason: "a later count" })), 2)}`
+  assert(said.isError === undefined && said.content[0].text === `2 pending settled part(s), oldest judged first. ${PARTS_ARE}. ${PARTS_DECIDED_BY}\n\n${partBlock(plain, 1)}\n\n${partBlock(normalisePart(row({ id: W, statement: "the count stands at 40", reason: "a later count" })), 2)}`
       && next.content[0].text.startsWith("2 settled part(s) judged by consolidate:h2o+writer@p4d6, oldest judged first. ") && next.content[0].text.endsWith(`\n\n3 more follow — pass after: ${cur} (with the same filters) for the next page.`)
       && renderSettledParts(page({ cursor: cur, remaining: 1 })).content[0].text.endsWith(`\n\n1 more follows — pass after: ${cur} (with the same filters) for the next page.`)
       && renderSettledParts(page({ pastCursor: true })).content[0].text.startsWith("2 pending settled part(s) past the cursor, oldest judged first. "),
@@ -12663,7 +12665,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
     // alone was tested as a key of an object, where each other word goes through the value's picker).
     normalisePart(row({ id: O, word_group: "constructor" })), { ...normalisePart(row({ id: N })), group: ["done_or_settled"] }], cursor: cur, remaining: 1, pastCursor: false } } as never)
     .structuredContent as { parts: Record<string, any>[]; cursor: unknown };
-  reads(() => JSON.stringify({ ...sc.parts?.[0], older: undefined, newer: undefined }) === JSON.stringify({ id: P, status: "pending", holder: "older", word: "implements", group: "done_or_settled", judgeKey: "consolidate:h2o+writer@p4d6", judgedAt: "2026-11-27T07:30:00.000Z", reviewedAt: null, whole: null, reviewer: null })
+  reads(() => JSON.stringify({ ...sc.parts?.[0], older: undefined, newer: undefined }) === JSON.stringify({ id: P, status: "pending", holder: "older", word: "implements", group: "done_or_settled", judgeKey: "consolidate:h2o+writer@p4d6", judgedAt: "2026-11-27T07:30:00.000Z", reviewedAt: null, reviewNote: null, whole: null, reviewer: null })
       && JSON.stringify(part0.older) === JSON.stringify({ id: O, created_at: "2026-11-20T10:00:00.000Z", edited: false, quoteInText: true, trust: null, supersededBy: null })
       && JSON.stringify(part0.newer) === JSON.stringify({ id: N, created_at: "2026-11-24T10:00:00.000Z", edited: false, quoteInText: true, trust: "operator", supersededBy: null })
       && sc.cursor === null && !/exporter|Friday|carried|Plan for/.test(JSON.stringify({ ...sc, text: "" }))
@@ -12673,8 +12675,23 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && odd.parts[1].id === W && odd.parts[1].word === null && odd.parts[1].group === null
       && odd.parts[2].id === O && odd.parts[2].group === null && odd.parts[3].id === N && odd.parts[3].group === null && odd.parts[3].word === "implements"
       && odd.parts[0].older.edited === true && odd.parts[0].older.quoteInText === false && odd.parts[0].newer.quoteInText === true
-      && JSON.stringify(odd.parts[0].whole) === JSON.stringify({ id: W, status: "accepted", verdict: "newer_supersedes_older", supersedingId: N, byPass: false }) && JSON.stringify(odd.parts[0].reviewer) === JSON.stringify({ agentRecorded: true, kind: "operator", kindNow: null }),
-    "the value carries a part's ids, status, holder, word, group, pass and times, each side's id, time, edit, trust, superseder and whether its text holds the quote the part takes from it, the whole-thought proposal and the reviewer's kinds, and its own cursor; no quote, reason or head, and no word or group this server does not know, a sentence or a single word");
+      && JSON.stringify(odd.parts[0].whole) === JSON.stringify({ id: W, status: "accepted", verdict: "newer_supersedes_older", supersedingId: N, byPass: false }) && JSON.stringify(odd.parts[0].reviewer) === JSON.stringify({ name: "op-key", agentRecorded: true, kind: "operator", kindNow: null }),
+    "the value carries a part's ids, status, holder, word, group, pass and times, each side's id, time, edit, trust, superseder and whether its text holds the quote the part takes from it, the whole-thought proposal, who decided it by the key's name and kinds, and its own cursor; no quote, reason or head, and no word or group this server does not know, a sentence or a single word");
+  // The maintainer's word of 2026-12-15: the value gave the time of a part's decision, which a later decision passes
+  // back, without who made it or with what note. It carries both: the name as a key's name is held anywhere (no space,
+  // printable; another is not given, the text having it whole), and the note as the text's `note:` line prints it, on
+  // one line and cut at the listing's bound, whatever the row holds.
+  const decidedValue = (over: Record<string, unknown>) => (renderSettledParts({ ok: true, value: { status: "all", parts: [normalisePart(row({ status: "rejected", reviewed_at: "2026-11-28T09:00:00.000Z", reviewed_by: "claude-code@laptop", reviewed_by_agent: false, ...over }))], cursor: null, remaining: 0, pastCursor: false } } as never)
+    .structuredContent as { parts: { reviewNote: unknown; reviewer: { name?: unknown } | null }[] }).parts[0];
+  const longNote = `first line\nsecond ${"n".repeat(3000)}`;
+  const cutNote = String(decidedValue({ review_note: longNote }).reviewNote ?? "");
+  assert(JSON.stringify(decidedValue({ review_note: "not so: the door was never red" })) .includes('"reviewNote":"not so: the door was never red"')
+      && JSON.stringify(decidedValue({}).reviewer) === JSON.stringify({ name: "claude-code@laptop", agentRecorded: false, kind: null, kindNow: null }) && decidedValue({}).reviewNote === null
+      && decidedValue({ reviewed_by: "two words" }).reviewer?.name === null && decidedValue({ reviewed_by: `k${String.fromCharCode(0x200b)}` }).reviewer?.name === null
+      && decidedValue({ reviewed_by: null, reviewed_by_agent: true }).reviewer?.name === null
+      && !cutNote.includes("\n") && cutNote.startsWith("first line second nnn") && cutNote.length <= PROPOSAL_TEXT_MAX + 1 && cutNote.length < longNote.length
+      && sc.parts?.[0]?.reviewNote === null,
+    `the value says who decided a part and with what note: the key's name where it is one with no space and no character outside printable ASCII, else none; the note on one line, cut at the listing's bound (${cutNote.length} of ${longNote.length} characters); null where the part has none`);
   // PR 3a-2 review pass 1: each word of the value is one of its list or is not given, a single word included, which
   // the reply's guard alone would pass: a part's status, a whole's status and verdict, the reviewer's two kinds. And
   // the value says its own selection: the status asked, and the judge key where one was.
@@ -12700,19 +12717,20 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && PROPOSAL_SELECTION_WORDS.every((w) => takes("list_supersession_proposals", w)) && !takes("list_supersession_proposals", "lineage") && !takes("list_supersession_proposals", "")
       && PART_SELECTION_WORDS.every((w) => takes("list_settled_parts", w)) && !takes("list_settled_parts", "lineage") && !takes("list_settled_parts", ""),
     `a proposal's statuses and verdicts are one list each, which the value gives; a proposals selection takes them and all, a parts selection its own, and each tool's input takes its selection's words and no other (${PROPOSAL_SELECTION_WORDS.join()}; ${PART_SELECTION_WORDS.join()})`);
-  // The tool's description says what WAITS means in the clause the reply's key has, and says that nothing decides a
-  // part through this server for as long as the reply says so. When the decision ships and the reply's sentence goes,
-  // this row fails until the description's does (review pass 3: the description had no row, and worded WAITS its own way).
+  // The tool's description says what WAITS means in the clause the reply's key has, and names the tool that decides a
+  // part, as the reply does (review pass 3: the description had no row, and worded WAITS its own way; until SMD-4446
+  // PR 3b-2 shipped the decision, both said that nothing decides a part through this server).
   // PR 3a-1's fourth pass reworded the key, which promised a run to a part the pass sees and takes up none of: the
   // description says the same, and names --status for the count as the key does.
   const described = specs.list_settled_parts.description;
   const WAITS_CLAUSE = "A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part";
   assert(PARTS_WAIT_KEY.includes(WAITS_CLAUSE) && described.includes(WAITS_CLAUSE) && !described.includes("once it sees")
       && described.includes("consolidate.ts --status says how many a run takes up as things stand and what each of the others waits for")
-      && described.includes("nothing decides one through this server yet") === said.content[0].text.includes(" Nothing decides a part through this server yet."),
-    `the tool's description words what WAITS means as the reply's key does, and says nothing decides a part while the reply says so (${described.length} characters)`);
+      && described.includes("which review_settled_part decides") && said.content[0].text.includes(` ${PARTS_DECIDED_BY}`) && PARTS_DECIDED_BY.startsWith("review_settled_part, a write key's tool, decides one")
+      && !described.includes("nothing decides") && !said.content[0].text.includes("Nothing decides") && "review_settled_part" in specs,
+    `the tool's description words what WAITS means as the reply's key does, and names the tool that decides a part, a tool of this server, as the reply does (${described.length} characters)`);
   reads(() => words.parts[0]?.status === null && words.parts[0]?.whole?.status === null && words.parts[0]?.whole?.verdict === null && words.parts[0]?.whole?.id === W
-      && JSON.stringify(words.parts[0].reviewer) === JSON.stringify({ agentRecorded: true, kind: null, kindNow: null })
+      && JSON.stringify(words.parts[0].reviewer) === JSON.stringify({ name: "op-key", agentRecorded: true, kind: null, kindNow: null })
       && words.status === "accepted" && words.judgeKey === "consolidate:h2o+writer@p4d6" && (sc as { status?: unknown; judgeKey?: unknown }).status === "pending" && !("judgeKey" in sc)
       && (next.structuredContent as { status?: unknown; judgeKey?: unknown }).status === "all" && (next.structuredContent as { judgeKey?: unknown }).judgeKey === "consolidate:h2o+writer@p4d6",
     "a status of a part or of a whole, a verdict and a reviewer's kind outside their lists are not given, though each is a single word; the value says the status it was asked for, and the judge key where one was asked and not otherwise");
@@ -12776,7 +12794,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   // part's block carries its short line alone; a page with no waiting part says nothing of it.
   const waiting = normalisePart(row({ newer_edited: true })), staleOne = normalisePart(row({ id: W, status: "stale" }));
   const waitText = (parts: unknown[]) => renderSettledParts({ ok: true, value: { status: "all", parts, cursor: null, remaining: 0, pastCursor: false } } as never).content[0].text;
-  assert(waitText([waiting, staleOne]) === `2 settled part(s), oldest judged first. ${PARTS_ARE}. Nothing decides a part through this server yet. ${PARTS_WAIT_KEY}\n\n${partBlock(waiting, 1)}\n\n${partBlock(staleOne, 2)}`
+  assert(waitText([waiting, staleOne]) === `2 settled part(s), oldest judged first. ${PARTS_ARE}. ${PARTS_DECIDED_BY} ${PARTS_WAIT_KEY}\n\n${partBlock(waiting, 1)}\n\n${partBlock(staleOne, 2)}`
       && waitText([waiting, staleOne]).split(PARTS_WAIT_KEY).length === 2 && waitText([plain, staleOne]).split(PARTS_WAIT_KEY).length === 2 && !waitText([plain]).includes("WAITS")
       && partBlock(waiting, 1).split("\n").includes("   WAITS: a text has moved since this part was judged") && partBlock(staleOne, 2).split("\n").includes("   WAITS: a rebuild marked this part stale"),
     "a page that shows a waiting part says once what WAITS means, after what a part is, whether one part waits or two; each waiting part's block has its short line; a page with none says nothing of it");
@@ -14649,6 +14667,246 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && browse.cursorIn(` ${cursor}\n`) === cursor && browse.cursorIn("") === undefined && browse.cursorIn(null) === undefined && browse.cursorIn("a b") === undefined
       && read(`after=%20${cursor}%0A`).after === cursor && read("after=a%20b").after === undefined,
     `both lists read a cursor off the address through one reader, trimmed as the core's reader trims one: white space at its edge is no part of it, in \`after\` and in each entry of the thoughts page's trail, and a text of another shape is no cursor (${JSON.stringify(readThoughts(`after=${cursor}&back=c0.c1%20`).trail)})`);
+}
+
+console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
+{
+  const { createCore } = await import("./core/index.ts");
+  const { renderReviewPart, partReviewHint, PARTS_DECIDED_BY, partBlock } = await import("./render.ts");
+  const { normalisePart } = await import("./part-listing.ts");
+  const { PART_REVIEW_MISSING } = await import("./part-review.ts");
+  const { ROUTES, REFUSAL_STATUS } = await import("./rest/routes.ts");
+  const { SPECS } = await import("./core/schemas.ts");
+  const { scopeOf, TOOL_NAMES } = await import("./tools.ts");
+  const P = "00000000-0000-4000-8000-000000004101", AG = "00000000-0000-4000-8000-000000004102";
+  const AT = "2026-12-14T05:00:52.419Z", THEN = "2026-12-13T04:00:00.000Z";
+  type Asked = Record<string, unknown>;
+  // A core over a store that records what it was asked and answers as told.
+  const coreOver = (answer: Record<string, unknown>) => {
+    const asked: Asked[] = [];
+    const core = createCore({ env: () => ({}) as never, door: "test", store: async () => ({ reviewSettledPart: async (o: Asked) => { asked.push(o); return answer; } }) as never });
+    return { core, asked };
+  };
+  const writer = { name: "writer", scope: "write", agentId: AG } as never;
+  const made = { ok: true, id: P, status: "accepted", was: "pending", wasAt: null, reviewedAt: AT, forced: false, reviewer: { name: "writer", agentId: AG, kind: "agent", kindNow: "agent" } };
+  const code = (o: { ok: boolean; refusal?: { code: string; problem?: string } }) => (o.ok ? "ok" : `${o.refusal!.code}${o.refusal!.problem ? `:${o.refusal!.problem}` : ""}`);
+
+  // The argument rules: each refused by name, and the store not asked.
+  const rules = coreOver(made);
+  const ruled = [
+    code(await rules.core.reviewSettledPart(writer, { id: P, decision: "reject", was: "pending", force: true })),
+    code(await rules.core.reviewSettledPart(writer, { id: P, decision: "accept", was: "accepted" })),
+    code(await rules.core.reviewSettledPart(writer, { id: P, decision: "accept", was: "rejected" })),
+    code(await rules.core.reviewSettledPart(writer, { id: P, decision: "reject", was: "pending", was_at: AT })),
+    code(await rules.core.reviewSettledPart(writer, { id: P, decision: "reject", was: "stale", was_at: AT })),
+    code(await rules.core.reviewSettledPart(writer, { id: "not-a-uuid", decision: "reject", was: "pending" })),
+  ];
+  assert(ruled.join() === "REFUSED_REVIEW_ARGUMENT:force_on_reject,REFUSED_REVIEW_ARGUMENT:was_at_missing,REFUSED_REVIEW_ARGUMENT:was_at_missing,REFUSED_REVIEW_ARGUMENT:was_at_without_decision,REFUSED_REVIEW_ARGUMENT:was_at_without_decision,NOT_FOUND"
+      && rules.asked.length === 0,
+    `force on a reject, a decided was with no time, a time with a pending or a stale was, and an id that is no uuid are each refused by name, and the store is asked for none of them (${ruled.join(" ")}; ${rules.asked.length} asked)`);
+
+  // What the store is asked: the part, the decision, the read as given with its time made one Postgres reads, the
+  // note and the force, and the envelope of the key that decides, through this door.
+  const passes = coreOver(made);
+  const okAccept = await passes.core.reviewSettledPart(writer, { id: P, decision: "accept", was: "rejected", was_at: "2026-12-13 04:00:00+00", note: "a note", force: true });
+  const okPending = await passes.core.reviewSettledPart(writer, { id: P, decision: "reject", was: "pending" });
+  const [a0, a1] = passes.asked;
+  assert(okAccept.ok && okPending.ok && a0.id === P && a0.decision === "accept" && a0.was === "rejected" && a0.wasAt === THEN && a0.note === "a note" && a0.force === true
+      && JSON.stringify(a0.actor) === JSON.stringify({ name: "writer", agentId: AG, via: "test" }) && a1.was === "pending" && !("wasAt" in a1) && a1.force === undefined,
+    `the store is asked for the part and the decision with the read as given, its time in the form a time is passed in, the note and the force, under the key's envelope through this door; a pending read carries no time (${JSON.stringify(a0)})`);
+  // The value: what the function said, under the names the reply gives, and the caller's name beside the reviewer.
+  const v = okAccept.ok ? okAccept.value : null;
+  assert(v !== null && JSON.stringify(v) === JSON.stringify({ id: P, decision: "accept", status: "accepted", previousStatus: "pending", previousReviewedAt: null, reviewedAt: AT, forced: false,
+      reviewer: { name: "writer", agentId: AG, kind: "agent", kindNow: "agent" }, caller: "writer" }),
+    `a decision made is the function's answer by the reply's names: the status it left and the one it replaced, each decision's time, whether it was forced, the reviewer, and the caller (${JSON.stringify(v)})`);
+
+  // Each refusal of the function's, as the core names it; one it does not know, ACTOR_REQUIRED among them, is REFUSED
+  // with the function's word.
+  const refusalOf = async (answer: Record<string, unknown>) => {
+    const o = await coreOver({ ok: false, id: P, ...answer }).core.reviewSettledPart(writer, { id: P, decision: "accept", was: "pending" });
+    return o.ok ? "ok" : JSON.stringify(o.refusal);
+  };
+  // A stale read asked with another decision and read: a reject on a decided read, whose status is the one read.
+  const staleSame = await coreOver({ ok: false, id: P, error: "STALE_READ", status: "accepted", reviewedAt: AT }).core.reviewSettledPart(writer, { id: P, decision: "reject", was: "accepted", was_at: THEN });
+  // …and a decision that repeats the status the caller read, with a time that is not the decision's: a repeat, not a
+  // decision made since (review pass 2: it was told a reviewer had made it since, and so a guessed time was told
+  // from the right one by which answer came back).
+  const staleRepeat = await coreOver({ ok: false, id: P, error: "STALE_READ", status: "accepted", reviewedAt: AT }).core.reviewSettledPart(writer, { id: P, decision: "accept", was: "accepted", was_at: THEN });
+  const named = [
+    await refusalOf({ error: "NOT_FOUND" }),
+    await refusalOf({ error: "STALE_READ", status: "rejected", reviewedAt: AT }),
+    await refusalOf({ error: "STALE_READ", status: "stale", reviewedAt: null }),
+    staleSame.ok ? "ok" : JSON.stringify(staleSame.refusal),
+    await refusalOf({ error: "STALE_READ", status: "accepted", reviewedAt: AT }),
+    staleRepeat.ok ? "ok" : JSON.stringify(staleRepeat.refusal),
+    await refusalOf({ error: "ALREADY_ACCEPTED" }),
+    await refusalOf({ error: "ALREADY_REJECTED" }),
+    await refusalOf({ error: "EDITED_SINCE", olderEdited: false, newerEdited: true }),
+    await refusalOf({ error: "ACTOR_REQUIRED" }),
+  ];
+  assert(JSON.stringify(named) === JSON.stringify([
+      JSON.stringify({ code: "NOT_FOUND", retryable: false, id: P }),
+      JSON.stringify({ code: "REFUSED_PART_STALE_READ", retryable: false, id: P, status: "rejected", sameStatus: false }),
+      JSON.stringify({ code: "REFUSED_PART_STALE_READ", retryable: false, id: P, status: "stale", sameStatus: false }),
+      JSON.stringify({ code: "REFUSED_PART_STALE_READ", retryable: false, id: P, status: "accepted", sameStatus: true }),
+      JSON.stringify({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: P, status: "accepted", sinceRead: true }),
+      JSON.stringify({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: P, status: "accepted", sinceRead: false }),
+      JSON.stringify({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: P, status: "accepted", sinceRead: false }),
+      JSON.stringify({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: P, status: "rejected", sinceRead: false }),
+      JSON.stringify({ code: "REFUSED_EDITED_SINCE", retryable: false, id: P, olderEdited: false, newerEdited: true }),
+      JSON.stringify({ code: "REFUSED", retryable: false, error: "ACTOR_REQUIRED" }),
+    ]) && !named.some((n) => n.includes(AT)),
+    `each refusal of the function's is named: a part that is gone; one no longer as read, with its status now, whether that is the status read, and never the time of its decision, which the function gives and the core does not pass on; one another reviewer already decided as the caller would, since its read of another status; one that repeats the status read with another time, a repeat as the function's own; a decision that repeats the status; a text moved; one this server does not know is REFUSED with the function's word (${named.map((n) => (JSON.parse(n) as { code: string }).code).join(" ")})`);
+  assert(REFUSAL_STATUS.REFUSED_PART_STALE_READ === 409 && REFUSAL_STATUS.REFUSED_PART_ALREADY_DECIDED === 409 && REFUSAL_STATUS.REFUSED_EDITED_SINCE === 409 && REFUSAL_STATUS.REFUSED_REVIEW_ARGUMENT === 400 && REFUSAL_STATUS.NOT_FOUND === 404,
+    "over REST a part no longer as read, a decision that repeats and a moved text are each 409, an argument the decision does not take 400, and no such part 404");
+
+  // The reply, branch by branch.
+  const base = { id: P, decision: "reject", status: "rejected", previousStatus: "pending", previousReviewedAt: null, reviewedAt: AT, forced: false, reviewer: { name: "op", agentId: AG, kind: "operator", kindNow: "operator" }, caller: "op" };
+  const say = (o: Record<string, unknown>) => renderReviewPart({ ok: true, value: { ...base, ...o } } as never);
+  const lines = (o: Record<string, unknown>) => say(o).content[0].text.split("\n");
+  const head = (o: Record<string, unknown>) => lines(o)[0];
+  const acc = { decision: "accept", status: "accepted" };
+  const SHOWN = "fetch shows it on the thought that holds its statement, while that text says it, and the search and list pages mark that thought. No thought was written: no supersedes pointer is set and nothing is demoted.";
+  assert(head({}) === `Rejected part ${P}: the statement stands, and the pass does not propose it for this pair again.`
+      && head({ previousStatus: "stale" }) === `Rejected part ${P}, which was stale: the statement stands, and the pass does not propose it for this pair again.`
+      && head({ previousStatus: "accepted", previousReviewedAt: THEN }) === `Rejected part ${P}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared. No thought was written.`,
+    `a reject says the statement stands; of a stale part, that it was; of an accepted one, that it is off its thought and its record cleared (${head({ previousStatus: "accepted" })})`);
+  assert(head(acc) === `Accepted part ${P}: ${SHOWN}` && head({ ...acc, previousStatus: "rejected" }) === `Accepted part ${P}, which was rejected: ${SHOWN}` && head({ ...acc, previousStatus: "stale" }) === `Accepted part ${P}, which was stale: ${SHOWN}`
+      && head({ ...acc, forced: true }) === `Accepted part ${P}: ${SHOWN} The accept was forced over a text edited since the part was judged, and the part records that, with each text's fingerprint as accepted.`
+      && !head(acc).includes("forced"),
+    `an accept says where the part now shows and that no thought was written; of a rejected or a stale part, that it was; and forced, that the part records it, said only then (${head({ ...acc, forced: true }).slice(-120)})`);
+  // The read a later decision passes back, and who decided, in the parts' own words.
+  assert(lines({})[1] === `To decide it again, pass was: "rejected", was_at: "${AT}".` && lines(acc)[1] === `To decide it again, pass was: "accepted", was_at: "${AT}".`
+      && lines({})[2] === "Decided by: op (your key), operator." && lines({ caller: "another" })[2] === "Decided by: op, operator."
+      && lines({ reviewer: null })[2] === "Decided by: not recorded — no actor named the decision." && lines({ reviewer: { name: "op", agentId: null, kind: null, kindNow: null } })[2] === "Decided by: op (your key), no agent id recorded (the key did not resolve in the registry)."
+      && lines({}).length === 3,
+    `under it the reply gives the read a later decision of the part passes, its status and this decision's time, and who the row records, yours said so (${lines({})[1]} | ${lines({})[2]})`);
+  // The value beside the text: the names, a status this server knows, no reviewer's name.
+  const sc = say({ ...acc, previousStatus: "rejected", previousReviewedAt: THEN, forced: true }).structuredContent as Record<string, unknown>;
+  const odd = say({ previousStatus: "retired" }).structuredContent as Record<string, unknown>;  // one word, which the value's guard would keep: the status's own rule drops it
+  assert(JSON.stringify(Object.keys(sc)) === JSON.stringify(["id", "decision", "status", "previousStatus", "previousReviewedAt", "reviewedAt", "forced", "reviewer", "text"])
+      && sc.previousStatus === "rejected" && sc.previousReviewedAt === THEN && sc.reviewedAt === AT && sc.forced === true && JSON.stringify(sc.reviewer) === JSON.stringify({ agentId: AG, kind: "operator", kindNow: "operator" })
+      && odd.previousStatus === null && say({}).isError === undefined,
+    `the value carries the decision, both statuses and both times, whether it was forced and the reviewer by its agent id and kinds, with no name; a status this server does not know is null there (${JSON.stringify(Object.keys(sc))})`);
+
+  // The refusals' words.
+  const refused = (r: Record<string, unknown>) => renderReviewPart({ ok: false, refusal: { retryable: false, id: P, ...r } } as never);
+  const words = (r: Record<string, unknown>) => refused(r).content[0].text;
+  // Review pass 2: each refusal that sends its reader to the listing says the listing is paged, oldest judged first.
+  const PAGED = " The listing is oldest judged first, a page at a time: a part judged lately can be pages on, each page giving the `after` that lists the next.";
+  const stale = words({ code: "REFUSED_PART_STALE_READ", status: "accepted", sameStatus: false });
+  const staleSameWords = words({ code: "REFUSED_PART_STALE_READ", status: "accepted", sameStatus: true });
+  assert(stale === `Refused: part ${P} is not as you read it: it is accepted now (a reviewer decided it since your read). Read it again (list_settled_parts with status accepted) before deciding: its block says who decided it, when and with what note. A decision made on that read passes was: "accepted" and that \`decided at:\` time as was_at.${PAGED}`
+      && staleSameWords === `Refused: part ${P} is accepted, as you read it, but its decision is not the one you gave: it was decided again since your read, or was_at is not its \`decided at:\` time to the millisecond. Read it again (list_settled_parts with status accepted): its block says who decided it, when and with what note. A decision made on that read passes that \`decided at:\` time as was_at.${PAGED}`
+      && words({ code: "REFUSED_PART_STALE_READ", status: "stale", sameStatus: false }) === `Refused: part ${P} is not as you read it: it is stale now (a rebuild set it stale since your read). Read it again (list_settled_parts with status stale) before deciding: a stale part is decided with was: "stale", and an accept of it takes force where a text has moved.${PAGED}`
+      && words({ code: "REFUSED_PART_STALE_READ", status: "pending", sameStatus: false }) === `Refused: part ${P} is not as you read it: it is pending now. Read it again (list_settled_parts with status pending) before deciding: it is decided with was: "pending".${PAGED}`
+      && words({ code: "REFUSED_PART_STALE_READ", status: "a status\nof a later brain", sameStatus: false }).includes("(list_settled_parts with status all)")
+      && ![stale, staleSameWords].some((t) => /\d{4}-\d\d-\d\dT/.test(t)) && !("reviewedAt" in (refused({ code: "REFUSED_PART_STALE_READ", status: "accepted", sameStatus: false }).structuredContent as object))
+      && refused({ code: "REFUSED_PART_STALE_READ", status: "accepted", sameStatus: true }).isError === true,
+    `a part no longer as read is said with its status now and what is known of why, sends its reader to the listing that shows who decided it and with what note, and gives no time to pass: one whose status is the one read says the decision's time is what differs, without saying a reviewer decided since; one found pending is given no cause; each says the listing is paged, oldest judged first; a status this server does not know sends its reader to every status (${stale.slice(0, 120)})`);
+  assert(words({ code: "REFUSED_PART_ALREADY_DECIDED", status: "accepted", sinceRead: false }) === `Refused: part ${P} is already accepted; the decision would change nothing. A reject takes it off its thought.`
+      && words({ code: "REFUSED_PART_ALREADY_DECIDED", status: "rejected", sinceRead: false }) === `Refused: part ${P} is already rejected; the decision would change nothing. An accept puts it on the thought that holds its statement.`
+      && words({ code: "REFUSED_PART_ALREADY_DECIDED", status: "accepted", sinceRead: true }) === `Refused: part ${P} is already accepted: a reviewer made that decision since your read, so there is nothing to do. list_settled_parts with status accepted shows who decided it and with what note.${PAGED}`,
+    "a decision that repeats the part's status says so, and what the other decision would do; one another reviewer made since the caller's read says there is nothing to do, and where to see who made it");
+  const edited = (o: boolean, n: boolean) => words({ code: "REFUSED_EDITED_SINCE", olderEdited: o, newerEdited: n });
+  assert(edited(true, false).startsWith("Refused: the older thought has been edited since the part was judged, so it was judged at a text that has since changed.")
+      && edited(false, true).startsWith("Refused: the newer thought has been edited") && edited(true, true).startsWith("Refused: the older and newer thoughts have been edited")
+      && edited(true, false).endsWith(`Then: accept it with force: true if the part still holds; reject it if it does not and it is not rejected already; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass takes a waiting part up where it can.${PAGED}`)
+      && edited(true, false).includes(" list_settled_parts, with the status you read, shows each quote in its thought's text as the text stands,")
+      && !edited(true, false).includes("judges its pair again")
+      && !edited(true, false).includes("proposal") && !edited(true, false).includes("verdict") && !edited(true, false).includes("text that is gone"),
+    `a moved text names which thought moved, in the part's words and not a proposal's, without saying the quotes are gone, names the listing with the status read and says it is paged, and gives the three choices: force, a reject of a part not rejected already, or leave an undecided part to the pass, which is promised no run (${edited(true, true).slice(0, 100)})`);
+  const noPartText = words({ code: "NOT_FOUND" });
+  assert(words({ code: "REFUSED_REVIEW_ARGUMENT", problem: "force_on_reject" }).startsWith("Refused: force goes with an accept")
+      && words({ code: "REFUSED_REVIEW_ARGUMENT", problem: "was_at_missing" }).startsWith("Refused: a `was` of accepted or rejected comes with `was_at`, the time on the part's `decided at:` line in list_settled_parts (`reviewedAt` in its value)")
+      && words({ code: "REFUSED_REVIEW_ARGUMENT", problem: "was_at_without_decision" }).startsWith("Refused: `was_at` goes with a `was` of accepted or rejected; a pending or stale part has no decision")
+      && noPartText.startsWith(`No settled part with id "${P}". A part's id is on its block's \`part <id> — judged by …\` line in list_settled_parts: the two \`ID:\` lines there are its thoughts', and a proposal's id is another list's.`)
+      && noPartText.endsWith("If this was a part's id, a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id.") && noPartText.split("\n").length === 1
+      && words({ code: "NOT_FOUND", id: "not a\nuuid" }) === '"not a uuid" is no id: a settled part\'s id is the uuid on its block\'s `part <id> — judged by …` line in list_settled_parts.',
+    `each argument the decision does not take is said in its own words, naming the listing's line for the time; no such part says first where a part's id is, the thoughts' two ID lines being what is most often given, and then what may have become of a part; an id that is no uuid is said to be none, quoted on one line (${noPartText.slice(0, 90)})`);
+
+  // The fault's hints: a brain short of the file, by the form this server calls; a role that may not write the
+  // parts, or read the thoughts an accept reads; the table or the function gone; anything else nothing.
+  const SHORT = "function review_settled_part(uuid, text, text, jsonb, boolean, text, timestamp with time zone) does not exist";
+  assert(PART_REVIEW_MISSING.test(SHORT) && !PART_REVIEW_MISSING.test("function review_settled_part(uuid, text, text, jsonb, boolean, text) does not exist")
+      && partReviewHint(SHORT) === " — this brain is short of migration 171 (db/migrations/171_part_decisions.sql), whose form of review_settled_part this server calls: cd db && bun migrate.ts --url <the owner's connection string>"
+      && partReviewHint("permission denied for table settled_parts") === " — this server's database role may not decide a settled part: add the server group to its grants (cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups server), which holds UPDATE on settled_parts"
+      && partReviewHint("permission denied for table thoughts").startsWith(" — this server's database role may not read thoughts, where an accept reads the part's two texts: add the capture group to its grants")
+      && partReviewHint('relation "settled_parts" does not exist') === " — migration 151 (db/migrations/151_settled_parts.sql) is not applied, or the files after it"
+      && ["permission denied for table settled_parts_old", 'relation "settled_parts_old" does not exist', "function do_review_settled_part(uuid) does not exist", "connection refused"].every((m) => partReviewHint(m) === ""),
+    `a fault names the file a brain is short of by the form this server calls, the group a role lacks for the parts' table or for the texts an accept reads, and the parts' own file where the table is gone; a longer name and any other fault get nothing (${partReviewHint(SHORT).slice(0, 60)})`);
+  // The file the hint names is the one in the tree, by its name.
+  const { readdirSync } = await import("node:fs");
+  const decisionsFile = readdirSync(new URL("../db/migrations/", import.meta.url)).find((f) => f.endsWith("_part_decisions.sql")) ?? "no _part_decisions.sql";
+  assert(partReviewHint(SHORT).includes(`migration ${decisionsFile.slice(0, 3)} (db/migrations/${decisionsFile})`), `the hint names the part decisions' file as the tree does (${decisionsFile})`);
+
+  // The tool in the manifest, on its route, and in the listing's words: a write tool, said not read-only, whose
+  // inputs are the read and the decision; the listing names it, and a decided part's block gives the time it takes.
+  const spec = SPECS.review_settled_part;
+  const decidedBlock = partBlock(normalisePart({ id: P, status: "accepted", holder: "older", statement: "s", shown_by: "t", word: "updates", word_group: "done_or_settled", reason: "r", judge_key: "consolidate:a+b@p4d6",
+    judged_at: THEN, reviewed_at: AT, review_note: null, reviewed_by: "op", reviewed_by_agent: true, reviewed_by_kind: "operator", reviewed_by_kind_now: "operator",
+    older_id: P, older_created_at: THEN, older_head: "", newer_id: AG, newer_created_at: THEN, newer_head: "" }), 1).split("\n");
+  const noTime = partBlock(normalisePart({ id: P, status: "accepted", holder: "older", statement: "s", shown_by: "t", word: "updates", word_group: "done_or_settled", reason: "r", judge_key: "consolidate:a+b@p4d6",
+    judged_at: THEN, reviewed_at: null, review_note: null, reviewed_by: "op", reviewed_by_agent: true, reviewed_by_kind: "operator", reviewed_by_kind_now: "operator",
+    older_id: P, older_created_at: THEN, older_head: "", newer_id: AG, newer_created_at: THEN, newer_head: "" }), 1);
+  assert(TOOL_NAMES.includes("review_settled_part") && scopeOf("review_settled_part") === "write" && ROUTES.review_settled_part.method === "POST" && ROUTES.review_settled_part.path === "/v1/settled-parts/{id}/review"
+      && spec.annotations.readOnlyHint === false && JSON.stringify(Object.keys(spec.inputSchema)) === JSON.stringify(["id", "decision", "was", "was_at", "note", "force"])
+      && spec.description.includes("`was`, the part's status in the listing, and for an accepted or rejected part `was_at`, the time on its `decided at:` line (`reviewedAt` in the value), as given: it is compared to the millisecond") && spec.description.endsWith("Requires a write key.")
+      && spec.description.includes("the pass does not propose that statement for the pair again") && spec.description.includes("Either decision can be reversed by the other. None returns a part to pending")
+      && spec.description.includes("the refusal gives its status now: read the part again before deciding over another reviewer") && spec.description.includes("or leave an undecided part to the pass")
+      && PARTS_DECIDED_BY === "review_settled_part, a write key's tool, decides one: it takes the part's id (its `part` line's, not an `ID:` line's), its status here as was and, for a decided part, its `decided at:` time as was_at."
+      && decidedBlock.includes(`   decided at: ${AT}`) && !noTime.includes("decided at:"),
+    `review_settled_part is a write tool on POST /v1/settled-parts/{id}/review, taking the part, the decision, the read and its time, a note and force; its description says what a reject leaves, that a decision can be reversed and which line gives the time; the listing names it as a write key's tool, and a decided part's block gives the time of its decision whole, none where the row holds none (${Object.keys(spec.inputSchema).join()})`);
+
+  // Review pass 1: a decided part's block prints the time of its decision only in the form the store gives one, which
+  // is the form was_at takes back. The store gives Postgres's infinities as their own words, and a later core may
+  // give another form: neither prints the line. (No row handed the block a time in another form, and the guard could go.)
+  const wholeBlock = normalisePart({ id: P, status: "accepted", holder: "older", statement: "s", shown_by: "t", word: "updates", word_group: "done_or_settled", reason: "r", judge_key: "consolidate:a+b@p4d6",
+    judged_at: THEN, reviewed_at: AT, review_note: null, reviewed_by: "op", reviewed_by_agent: true, reviewed_by_kind: "operator", reviewed_by_kind_now: "operator",
+    older_id: P, older_created_at: THEN, older_head: "", newer_id: AG, newer_created_at: THEN, newer_head: "" });
+  const decidedLines = (reviewedAt: string) => partBlock({ ...wholeBlock, reviewedAt } as never, 1).split("\n").filter((l) => l.includes("decided at:"));
+  assert(decidedLines(AT).join() === `   decided at: ${AT}` && ["2026-12-14", "2026-12-14T05:00:52", "2026-12-14T05:00:52.419", "2026-12-14 05:00:52.419+00", "infinity", "-infinity", ` ${AT}`, ""].every((t) => decidedLines(t).length === 0),
+    "a decided part's block prints the time of its decision in the store's own form alone: a date alone, a clock with no zone, Postgres's own text of a time, an infinity and a time with a space before it print none");
+  // Review pass 1: the door's own schema, which the core is called past above. A time with no zone or no clock is
+  // refused there (it would reach Postgres as given and be read in the session's zone), and so is a note that
+  // holds a NUL, which Postgres cannot store and answered as a fault, for this decision and for a proposal's.
+  const { z } = await import("zod");
+  const takes = (o: Record<string, unknown>) => z.object(spec.inputSchema).safeParse({ id: P, decision: "reject", was: "accepted", was_at: AT, ...o }).success;
+  const proposalTakes = (o: Record<string, unknown>) => z.object(SPECS.review_supersession_proposal.inputSchema).safeParse({ id: P, decision: "reject", ...o }).success;
+  const NUL = String.fromCharCode(0);
+  assert(takes({}) && takes({ was_at: "2026-12-14 05:00:52.419+00" }) && takes({ note: "a note" }) && proposalTakes({ note: "a note" })
+      && !takes({ was_at: "2026-12-14T05:00:52.419" }) && !takes({ was_at: "2026-12-14" }) && !takes({ was_at: "yesterday" }) && !takes({ was: "open" }) && !takes({ was: undefined })
+      && !takes({ note: `a${NUL}b` }) && !proposalTakes({ note: `a${NUL}b` }) && !takes({ note: "   " }) && !takes({ note: "n".repeat(2001) }) && takes({ note: "n".repeat(2000) }),
+    "the door's schema takes a time with its zone and refuses one with none, a date alone and a word; it asks was; and a note that holds a NUL is refused for a part's decision and a proposal's, as a blank one and one past 2000 characters are");
+
+  // Preflight's settled parts row and the decision's forms (settledPartsCheck): the form this server calls away on a
+  // ledger that records its file fails the row; away on a brain from before the file, nothing is said; an older form
+  // beside it warns, saying which calls are refused and which are made; one form is the queue's row alone; and a row
+  // that already warns keeps its own cause.
+  const { settledPartsCheck, PART_DECISION_MISSING, PART_DECISION_BESIDE } = await import("./brain-info.ts");
+  const queue = { pending: 2, stale: 0, oldestPendingS: 120 } as never;
+  const REMEDY_171 = "<apply the part decisions' file>";
+  const rowWith = (decision: { current: boolean; forms: number; recorded: boolean | { unread: string } } | undefined, unread?: unknown) =>
+    settledPartsCheck({ stands: true, recorded: true, queue: unread ? null : queue, unread: unread as never, remedy: "<151's remedy>", ...(decision ? { decision: { ...decision, remedy: REMEDY_171 } } : {}) });
+  const plainRow = rowWith(undefined);
+  const oneForm = rowWith({ current: true, forms: 1, recorded: true });
+  const beside = rowWith({ current: true, forms: 2, recorded: true });
+  const awayRecorded = rowWith({ current: false, forms: 1, recorded: true });
+  const awayBefore = rowWith({ current: false, forms: 1, recorded: false });
+  const noneAtAll = rowWith({ current: false, forms: 0, recorded: true });
+  const refusedRead = rowWith({ current: true, forms: 2, recorded: true }, { reason: "refused", message: "permission denied for table settled_parts" });
+  // Review pass 1: the ledger stands and could not be read. Whether it records the file is unknown: the row warns,
+  // where it took "unread" for "not recorded" and said ok.
+  const awayUnread = rowWith({ current: false, forms: 0, recorded: { unread: "the ledger could not be read (permission denied)" } });
+  const oneFormUnread = rowWith({ current: true, forms: 1, recorded: { unread: "the ledger could not be read (permission denied)" } });
+  assert(plainRow.status === "ok" && JSON.stringify(oneForm) === JSON.stringify(plainRow) && JSON.stringify(awayBefore) === JSON.stringify(plainRow)
+      && beside.status === "warn" && beside.detail === `${plainRow.detail}; ${PART_DECISION_BESIDE}` && beside.fix === REMEDY_171
+      && awayRecorded.status === "fail" && awayRecorded.detail === `${plainRow.detail}; ${PART_DECISION_MISSING}` && awayRecorded.fix === REMEDY_171 && noneAtAll.status === "fail"
+      && refusedRead.status === "warn" && !refusedRead.detail.includes("review_settled_part") && refusedRead.fix !== REMEDY_171
+      && awayUnread.status === "warn" && awayUnread.detail === `${plainRow.detail}; the seven-argument review_settled_part is missing, and the ledger could not be read (permission denied), so whether its migration is recorded is unknown; if it is, every review_settled_part faults` && awayUnread.fix === REMEDY_171
+      && JSON.stringify(oneFormUnread) === JSON.stringify(plainRow)
+      && PART_DECISION_BESIDE.includes("is refused as not unique, while this server's, which passes seven, is made") && PART_DECISION_MISSING.endsWith("every review_settled_part faults"),
+    `preflight's settled parts row: one form of the decision, or none asked, is the queue's row; an older form beside the seven-argument one warns, saying which calls are refused and which are made; that form away fails where the ledger records its file, says nothing on a brain from before it, and warns where the ledger could not be read; a row that already warns keeps its own cause (${beside.status} | ${awayRecorded.status} | ${awayBefore.status} | ${refusedRead.status})`);
 }
 
 report();
