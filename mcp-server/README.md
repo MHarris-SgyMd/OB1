@@ -30,7 +30,7 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
 | `listen-pass.ts` | The pass (SMD-4493): once a minute, while a listen stream is held, the REST core is asked whether each caller that holds one still stands, and the streams of those that do not are ended; the same answer gives each name's latest order of an operator's (`end_listen_streams`), and the streams that name opened before it are ended, once for each order; left without an answer, it asks on until it has one, a stream held or not. Where this server trades OAuth tokens it asks a second question beside the first, of the authorization server (`ended-grants.ts`): a grant listed as ended has its streams ended and is remembered eleven minutes, so that a listen under it is refused; and a stream opened under a token that named no grant is ended once that token has lapsed, where a token that names a grant has been traded since. For each grant it is told is listed it writes a line that names the grant by its digest, the one place this server names one. Its lines go to stderr and, where log records are sent, as `ob1.listen_pass` records |
 | `stack.ts` | This server with the REST core behind it in one process, for server-portable's suites |
 | `test-mcp.ts` | The suite |
-| `test-listen-on.ts` | The suite's preload: starts its spawned entry holding listen streams, by loading `listen-streams.ts` with its one word changed, and, where the suite names them, `listen-pass.ts` with its minute and its deadline changed, and `server-portable/otel-setup.ts` with the metric reader's floor of a second lowered (SMD-4715). Kept out of the image by its name |
+| `test-listen-on.ts` | The suite's preload: starts its spawned entry holding listen streams, by loading `listen-streams.ts` with its one word changed, and, where the suite names them, `listen-pass.ts` with its minute and its deadline changed, either file with a reading of the suite's in place of its own (the seconds the second question has had no answer, and the count of streams that name a grant; SMD-5037), and `server-portable/otel-setup.ts` with the metric reader's floor of a second lowered (SMD-4715). Kept out of the image by its name |
 
 ## How a request is answered
 
@@ -150,10 +150,16 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
   (SMD-4458): how many are `open`, the two bounds (`max`, `perCaller`) and
   `callers`, one `{ name, open }` for each caller that holds a stream, the most
   first; and `pass` (SMD-4493), when the REST core last answered the pass that
-  asks which callers stand, and since when it has not. Any key that may read
+  asks which callers stand, and since when it has not, with the same of the
+  pass's question to the authorization server under `grants`, where this
+  server trades OAuth tokens (SMD-5037). Any key that may read
   the record sees every caller's name. The same total is a metric,
   `ob1.mcp.listen_streams`, where the server sends metrics, and so is how long
-  the pass has had no answer, `ob1.mcp.listen_pass.unanswered`;
+  the pass has had no answer, `ob1.mcp.listen_pass.unanswered`, and how long
+  its question to the authorization server has had none,
+  `ob1.mcp.listen_pass.grants_unanswered`, with how many held streams name a
+  grant, `ob1.mcp.listen_streams.granted`, those two only where the server
+  trades OAuth tokens;
   `deploy/README.md` says what each reads and when. A stream's end writes a
   line of its own, `listen_end` (SMD-4459): whose it was, how it ended
   (`client`, `stop`, `server` or, since SMD-4493, `revoked`, `ordered`,

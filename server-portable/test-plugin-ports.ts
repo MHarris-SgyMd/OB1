@@ -32,11 +32,12 @@ import { INGESTED_NOTICE } from "./core/filter.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { hmacSha256Hex, keepItemPriority, keepRowItem, restrictedIn } from "./plugin-sdk.ts";
 import { BODY_MAX, isoTime, LEASE_S, LIMITS } from "../plugins/readwise/index.ts";
-import { coreRefused as amCoreRefused, LIMITS as AM_LIMITS, rankMemory as amRank, unsafeReasons as amUnsafe } from "../plugins/agent-memory/index.ts";
+import { actorOf as amActorOf, coreRefused as amCoreRefused, LIMITS as AM_LIMITS, rankMemory as amRank, unsafeReasons as amUnsafe } from "../plugins/agent-memory/index.ts";
 import * as SI from "../plugins/smart-ingest/index.ts";
 import * as PC from "../plugins/professional-crm/index.ts";
 import * as AC from "../plugins/adaptive-capture/index.ts";
 import { MODEL_LIMITS } from "./core/model.ts";
+import { SqlStore } from "./store-sql.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -154,9 +155,10 @@ process.env.OB1_HOOK_SECRETS = `readwise=${READWISE_SECRET}`;
 process.env.DATABASE_URL = URL_;
 process.env.OB1_PLUGINS = PORTED.join(",");
 process.env.OB1_PLUGIN_DB_PASSWORD = PLUGIN_PW;
-const KEYS = { writer: "writer-raw", reader: "reader-raw", capture: "capture-raw", writer2: "writer2-raw" } as const;
+// `away` and `awayCapture` are agent-memory's registry-outage keys alone (SMD-3982): their first lookup is made while the registry fails.
+const KEYS = { writer: "writer-raw", reader: "reader-raw", capture: "capture-raw", writer2: "writer2-raw", away: "away-raw", awayCapture: "away-capture-raw" } as const;
 process.env.MCP_ACCESS_KEYS = [`writer:write:${hashKey(KEYS.writer)}`, `reader:read:${hashKey(KEYS.reader)}`, `capturer:capture:${hashKey(KEYS.capture)}`,
-  `second-writer:write:${hashKey(KEYS.writer2)}`].join(",");
+  `second-writer:write:${hashKey(KEYS.writer2)}`, `registry-away:write:${hashKey(KEYS.away)}`, `registry-away-capturer:capture:${hashKey(KEYS.awayCapture)}`].join(",");
 const mcpServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (await mcpUnderTest()).fetch });
 assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
 const apiServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (await import("./api.ts")).default.fetch });
@@ -3246,6 +3248,11 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
     },
   };
 
+  // Only an approver, a write key of kind operator, makes a memory instruction-grade (SMD-3982): writer is this section's
+  // approver; second-writer is a runtime's write key, unclassified, then kind agent. The section's end unclassifies
+  // both, and capturer, which a row below classifies for a moment.
+  await sql`SELECT set_agent_kind('writer', 'operator')`;
+
   // ── The write-back ──
   const first = await am("writeback", firstBody);
   const w = mems(first);
@@ -3275,7 +3282,7 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   assert(again.status === 200 && ids(again).join() === ids(first).join() && (await rows("memories")) === memoriesBefore && (await rows("source_refs")) === refsBefore,
     "the same write-back again answers the memories it wrote and writes nothing");
 
-  // A write key writes back over MCP: a person's confirmation, OpenClaw's alias.
+  // An approver writes back over MCP: a person's confirmation, OpenClaw's alias.
   const conf = await am("writeback", {
     schema_version: "openbrain.openclaw.writeback.v1", workspace_id: "ws-am", project_id: "proj-a", runtime: { name: "openclaw" }, trust: "ingested",
     provenance: { default_status: "user_confirmed", confidence: 0.9, requires_review: false }, memory_payload: { constraints: ["am_ledger never drops rows."] },
@@ -3283,7 +3290,140 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   const c = mems(conf)[0];
   assert(conf.status === 200 && conf.body.schema_version === "openbrain.openclaw.writeback_response.v1" && c?.review_status === "confirmed" && c.use_policy.can_use_as_instruction
     && !c.use_policy.requires_user_confirmation && c.provenance.status === "user_confirmed",
-    `a write key's user_confirmed without review is confirmed at once, usable as an instruction; OpenClaw's alias answered in kind (${JSON.stringify(conf.body).slice(0, 200)})`);
+    `an approver's user_confirmed without review is confirmed at once, usable as an instruction; OpenClaw's alias answered in kind (${JSON.stringify(conf.body).slice(0, 200)})`);
+  const confAudit = await one<{ kind: string; label: string; key_kind: string | null; claimed: unknown } | undefined>(sql`
+    SELECT actor_kind AS kind, actor_label AS label, payload->>'key_kind' AS key_kind, payload->'claimed' AS claimed
+      FROM plugin_agent_memory.audit_events WHERE event_type = 'memory_written' AND memory_id = ${c?.memory_id ?? NO_ROW}::uuid`);
+  assert(confAudit?.kind === "user" && confAudit.label === "writer" && confAudit.key_kind === "operator" && confAudit.claimed === null,
+    `…its audit row's actor the key, an operator's read as a person's, no claim recorded (${JSON.stringify(confAudit)})`);
+
+  // A runtime's write key claims a person's word (SMD-3982): unclassified, then kind agent, it is no approver. Its
+  // user_confirmed or imported without review is recorded generated, waiting for review, evidence alone, created by an
+  // agent, and the claim kept as a claim beside the memory and on its audit row, the key's own kind beside it.
+  const claimOf = async (memory_id: string | undefined) => one<{ claimed: Body | null; kind: string; label: string; key_kind: string | null; said: Body | null; status: string | null } | undefined>(sql`
+    SELECT m.metadata->'claimed' AS claimed, a.actor_kind AS kind, a.actor_label AS label, a.payload->>'key_kind' AS key_kind, a.payload->'claimed' AS said,
+           a.payload->>'provenance_status' AS status
+      FROM plugin_agent_memory.memories m JOIN plugin_agent_memory.audit_events a ON a.memory_id = m.id AND a.event_type = 'memory_written'
+     WHERE m.id = ${memory_id ?? NO_ROW}::uuid`);
+  const claimRow = (m: Mem | undefined) => m?.review_status === "pending" && m.provenance.status === "generated" && (m.provenance as Body).created_by === "agent"
+    && !m.use_policy.can_use_as_instruction && m.use_policy.can_use_as_evidence && m.use_policy.requires_user_confirmation;
+  const claimedIds: string[] = [];
+  for (const kind of [null, "agent"] as const) {
+    if (kind) await sql`SELECT set_agent_kind('second-writer', ${kind})`;
+    for (const status of ["user_confirmed", "imported"]) {
+      const said = await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: status, confidence: 0.9, requires_review: false },
+        memory_payload: { decisions: [`am_claim ${status} by a ${kind ?? "unclassified"} key.`] } }, { as: KEYS.writer2 });
+      const m = mems(said)[0];
+      if (m) claimedIds.push(m.memory_id);
+      const kept = await claimOf(m?.memory_id);
+      assert(said.status === 200 && claimRow(m) && JSON.stringify(kept?.claimed) === JSON.stringify({ status, requires_review: false })
+        && JSON.stringify(kept?.said) === JSON.stringify({ status, requires_review: false }) && kept?.status === "generated"
+        && kept?.kind === "agent" && kept.label === "second-writer" && kept.key_kind === kind,
+        `${kind ? "a runtime's (kind agent)" : "an unclassified"} write key's ${status} without review: stored generated, waiting, evidence alone, by an agent; its claim kept on the memory and its audit row, the key's kind beside it (${JSON.stringify([m?.review_status, m?.provenance, kept])})`);
+    }
+  }
+  // A key the registry fails to give an id has a kind no one knows, not none (132's rule): a person's word from it, and
+  // its confirm, are answered as the core answers its operator-only writes then, 503 MEMORY_UNATTRIBUTED registry_away,
+  // never REFUSED_NOT_OPERATOR, and nothing is written. registry-away's first lookup is this one, so no cached id hides
+  // the outage (a stand-in resolve_agent that fails as a dropped connection would, as test-rest-sql's).
+  {
+    const awayTarget = claimedIds[2] ?? NO_ROW;
+    // A memory on a person's word, the approver's, for the unidentified key's edit (SMD-3988): it would drop that word.
+    const awayGraded = mems(await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "user_confirmed", requires_review: false },
+      memory_payload: { decisions: ["am_claim confirmed before the registry went away."] } }))[0]?.memory_id ?? NO_ROW;
+    const awayBefore = [await rows("memories"), await rows("audit_events"), await rows("review_actions")];
+    const awayRow = JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayTarget}::uuid`));
+    const awayGradedRow = JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayGraded}::uuid`));
+    const awayThoughts = (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM thoughts`)).n;
+    await sql`ALTER FUNCTION resolve_agent(text, text, text) RENAME TO resolve_agent_smd3982_real`;
+    try {
+      // Inside the try, so a stand-in that fails to be made still has the real one renamed back.
+      await sql.unsafe(`CREATE FUNCTION resolve_agent(p_key_hash text, p_label text, p_scope text DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $f$
+        BEGIN RAISE EXCEPTION 'the registry is away (SMD-3982 test)' USING ERRCODE = '08006'; END $f$`);
+      const awayWrite = await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "user_confirmed", requires_review: false },
+        memory_payload: { decisions: ["am_claim while the registry is away."] } }, { as: KEYS.away });
+      const awayConfirm = await am("review_memory", { memory_id: awayTarget, action: "confirm" }, { as: KEYS.away });
+      const awayEdit = await am("review_memory", { memory_id: awayGraded, action: "edit", content: "am_claim rewritten while the registry is away." }, { as: KEYS.away });
+      const after = [await rows("memories"), await rows("audit_events"), await rows("review_actions")];
+      assert(awayEdit.status === 503 && awayEdit.body.code === "MEMORY_UNATTRIBUTED" && awayEdit.body.cause === "registry_away"
+        && JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayGraded}::uuid`)) === awayGradedRow
+        && (await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM thoughts`)).n === awayThoughts,
+        `the registry away: an edit that would drop a person's word answers 503 MEMORY_UNATTRIBUTED before its text is captured, the memory as it was (${awayEdit.status} ${JSON.stringify(awayEdit.body)})`);
+      assert(awayWrite.status === 503 && awayWrite.body.code === "MEMORY_UNATTRIBUTED" && awayWrite.body.cause === "registry_away" && awayWrite.body.retryable === true && awayWrite.body.key === "registry-away"
+        && awayConfirm.status === 503 && awayConfirm.body.code === "MEMORY_UNATTRIBUTED" && awayConfirm.body.cause === "registry_away" && awayConfirm.body.retryable === true
+        && JSON.stringify(after) === JSON.stringify(awayBefore)
+        && JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${awayTarget}::uuid`)) === awayRow,
+        `the registry away: a person's word and a confirm answer 503 MEMORY_UNATTRIBUTED registry_away, retryable, nothing written (${JSON.stringify([awayWrite.status, awayWrite.body, awayConfirm.status, awayConfirm.body.code, after, awayBefore])})`);
+      // A capture key is no approver whatever its kind, so an unknown kind changes nothing: its word is a claim, kept.
+      const awayCapture = await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "user_confirmed", requires_review: false },
+        memory_payload: { decisions: ["am_claim by a capture key while the registry is away."] } }, { as: KEYS.awayCapture });
+      const awayCaptured = await claimOf(ids(awayCapture)[0]);
+      assert(awayCapture.status === 200 && awayCaptured?.status === "generated" && JSON.stringify(awayCaptured.claimed) === JSON.stringify({ status: "user_confirmed", requires_review: false }),
+        `…while a capture key's person's word, the registry away, is stored generated with its claim kept, as any capture key's (${awayCapture.status} ${JSON.stringify(awayCapture.body.code ?? awayCaptured)})`);
+    } finally {
+      await sql`DROP FUNCTION IF EXISTS resolve_agent(text, text, text)`;
+      await sql`ALTER FUNCTION resolve_agent_smd3982_real(text, text, text) RENAME TO resolve_agent`;
+    }
+  }
+
+  // The reviewer reads the claim beside the memory: get_memory's claimed, the status and requires_review as sent, null
+  // where an approver's word was taken as said.
+  const [claimedGot, imported, approversGot] = [await am("get_memory", { memory_id: claimedIds[0] ?? NO_ROW }, { as: KEYS.reader }),
+    await am("get_memory", { memory_id: claimedIds[1] ?? NO_ROW }, { as: KEYS.reader }), await am("get_memory", { memory_id: c?.memory_id ?? NO_ROW }, { as: KEYS.reader })];
+  assert(claimedGot.status === 200 && JSON.stringify(claimedGot.body.claimed) === JSON.stringify({ status: "user_confirmed", requires_review: false })
+    && JSON.stringify(imported.body.claimed) === JSON.stringify({ status: "imported", requires_review: false }) && approversGot.status === 200 && approversGot.body.claimed === null,
+    `get_memory answers the write-back's kept claim for the reviewer, and none on an approver's memory (${JSON.stringify([claimedGot.body.claimed, imported.body.claimed, approversGot.body.claimed])})`);
+
+  // The approver is judged by the kind the registry gives the agent id alone (ctx.caller.kind), as the core's
+  // operator-only writes are, never by the kind a name lends (ctx.caller.trust's fallback, SMD-2608): each fake caller's
+  // trust() says operator, as a name could, and only its kind() counts. A capture key is no approver whatever its kind.
+  const fakeCaller = (scope: "read" | "capture" | "write", agentId: string | undefined, kind: "operator" | "agent" | null) =>
+    ({ name: "fake", scope, ...(agentId ? { agentId } : {}), trust: async () => "operator" as const, kind: async () => kind });
+  const judged = await Promise.all([
+    amActorOf(fakeCaller("write", NO_ROW, "operator")), amActorOf(fakeCaller("write", undefined, null)),
+    amActorOf(fakeCaller("capture", NO_ROW, "operator")), amActorOf(fakeCaller("write", NO_ROW, "agent")), amActorOf(fakeCaller("write", NO_ROW, null)),
+  ]);
+  assert(JSON.stringify(judged.map((a) => a.approver)) === JSON.stringify([true, false, false, false, false]) && judged[1]?.agentId === null
+    && JSON.stringify(judged.map((a) => a.kind)) === JSON.stringify(["operator", null, "operator", "agent", null]),
+    `an approver is a write key whose agent id the registry classifies operator: none whose name alone would lend it, nor a capture key's, an agent's or an unclassified one's (${JSON.stringify(judged)})`);
+  // …and the store reads that kind by the id alone: an id whose own row is unclassified has none, though a row of its
+  // key's name is an operator's, which trustCeiling (a capture's trust, the audit trigger's rule) does lend it.
+  {
+    const kindStore = new SqlStore(URL_, { max: 1 });
+    try {
+      await sql`SELECT set_agent_kind('smd3982-id-row', 'agent')`;
+      await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'smd3982-id-row'`;
+      await sql`SELECT set_agent_kind('smd3982-name-row', 'operator')`;
+      const idRow = (await one<{ id: string }>(sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'smd3982-id-row'`)).id;
+      const opRow = (await one<{ id: string }>(sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'smd3982-name-row'`)).id;
+      const [byId, byName, operatorById, notAnId] = [await kindStore.registryKind(idRow), await kindStore.trustCeiling(idRow, "smd3982-name-row", null),
+        await kindStore.registryKind(opRow), await kindStore.registryKind("not an id")];
+      assert(byId === null && byName === "operator" && operatorById === "operator" && notAnId === null,
+        `registryKind: by the agent id alone (an unclassified id none, though its name's row would lend operator; an operator's id operator; no id none) (${JSON.stringify([byId, byName, operatorById, notAnId])})`);
+    } finally {
+      await sql`DELETE FROM ob1_agents WHERE label IN ('smd3982-id-row', 'smd3982-name-row')`;
+      await kindStore.close();
+    }
+  }
+
+  // A key that can only capture is no approver, whatever its kind: an operator's capture key's word is a claim too.
+  await sql`SELECT set_agent_kind('capturer', 'operator')`;
+  const opCapture = await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "user_confirmed", requires_review: false },
+    memory_payload: { decisions: ["am_claim by an operator's capture key."] } }, { as: KEYS.capture });
+  const opCaptured = await claimOf(ids(opCapture)[0]);
+  const opStored = (await am("get_memory", { memory_id: ids(opCapture)[0] ?? NO_ROW }, { as: KEYS.reader })).body.memory as Mem | undefined;
+  assert(opCapture.status === 200 && claimRow(opStored) && opCaptured?.status === "generated" && JSON.stringify(opCaptured.claimed) === JSON.stringify({ status: "user_confirmed", requires_review: false })
+    && opCaptured.kind === "user" && opCaptured.key_kind === "operator",
+    `an operator's capture key's user_confirmed: generated, waiting, its claim kept; the audit row's actor an operator's (${JSON.stringify([opStored?.review_status, opCaptured])})`);
+  // An importer's key (kind ingested) is recorded as an import's on the audit row, its claim a claim all the same.
+  await sql`SELECT set_agent_kind('capturer', 'ingested')`;
+  const inCapture = await am("writeback", { ...base, workspace_id: "ws-claim", provenance: { default_status: "imported", requires_review: false },
+    memory_payload: { decisions: ["am_claim by an importer's capture key."] } }, { as: KEYS.capture });
+  const inCaptured = await claimOf(ids(inCapture)[0]);
+  assert(inCapture.status === 200 && inCaptured?.kind === "import" && inCaptured.key_kind === "ingested" && inCaptured.status === "generated"
+    && JSON.stringify(inCaptured.claimed) === JSON.stringify({ status: "imported", requires_review: false }),
+    `an importer's key's imported: generated, its claim kept, its audit row's actor an import's (${JSON.stringify(inCaptured)})`);
+  await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'capturer'`;
   // A capture key writes back too, but never confirms: its user_confirmed is generated, waiting for review, and it is answered ids alone.
   const capWrite = await am("writeback", {
     schema_version: "openbrain.openclaw.writeback.v1", workspace_id: "ws-cap", project_id: "proj-a", runtime: { name: "openclaw" }, trust: "ingested",
@@ -3426,12 +3566,117 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
 
   // ── Review ──
   const review = (memory_id: string, f: Body) => am("review_memory", { memory_id, ...f });
+  // Who reviewed, as the review row and the audit row record it: the key, its kind and agent id; the body's label a note.
+  const reviewOf = async (memory_id: string) => one<{ n: number; actor_id: string; actor_kind: string | null; agent: string | null; actor_label: string; was: string; now: string } | undefined>(sql`
+    SELECT count(*) OVER ()::int AS n, actor_id, actor_kind, actor_agent_id AS agent, actor_label, before->>'review_status' AS was, after->>'review_status' AS now
+      FROM plugin_agent_memory.review_actions WHERE memory_id = ${memory_id}::uuid ORDER BY created_at DESC, id LIMIT 1`);
+  const reviewAuditOf = async (memory_id: string) => (await sql`
+    SELECT event_type, actor_kind, actor_label, payload->>'key' AS key, payload->>'key_kind' AS key_kind, payload->>'agent_id' AS agent, payload->>'note' AS note
+      FROM plugin_agent_memory.audit_events WHERE memory_id = ${memory_id}::uuid AND event_type <> 'memory_written' ORDER BY created_at, id`) as Body[];
+  const registryId = async (label: string) => (await one<{ id: string } | undefined>(sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = ${label}`))?.id ?? null;
+
+  // A runtime's write key (second-writer, kind agent) confirms nothing: refused REFUSED_NOT_OPERATOR, whatever person its
+  // body names, and the memory, its review rows and its audit rows are as they were.
+  const agentTarget = claimedIds[0] ?? NO_ROW;
+  const untouched = JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${agentTarget}::uuid`));
+  const agentConfirm = await am("review_memory", { memory_id: agentTarget, action: "confirm", actor_label: "Jane (human reviewer)" }, { as: KEYS.writer2 });
+  const agentConfirmMcp = await am("review_memory", { memory_id: agentTarget, action: "confirm", actor_label: "Jane (human reviewer)" }, { as: KEYS.writer2, door: "mcp" });
+  assert(agentConfirm.status === 403 && agentConfirm.body.code === "REFUSED_NOT_OPERATOR" && agentConfirm.body.key === "second-writer" && agentConfirm.body.kind === "agent"
+    && agentConfirm.body.unidentified === undefined && agentConfirmMcp.viaMcp.result?.isError === true && JSON.stringify(agentConfirmMcp.viaMcp).includes("REFUSED_NOT_OPERATOR") && JSON.stringify(agentConfirmMcp.viaMcp).includes("second-writer")
+    && JSON.stringify(await one(sql`SELECT to_jsonb(m) AS row FROM plugin_agent_memory.memories m WHERE id = ${agentTarget}::uuid`)) === untouched
+    && (await reviewOf(agentTarget)) === undefined && (await reviewAuditOf(agentTarget)).length === 0,
+    `confirm from an agent's write key, over REST and MCP: refused REFUSED_NOT_OPERATOR with its key and kind, the memory unchanged, no review or audit row (${JSON.stringify([agentConfirm.status, agentConfirm.body, agentConfirmMcp.status])})`);
+  // Lowering is any write key's: the agent's evidence_only lands, recorded under its key and kind, its body's label a note.
+  const agentLowers = await am("review_memory", { memory_id: agentTarget, action: "evidence_only", actor_label: "Jane (human reviewer)" }, { as: KEYS.writer2 });
+  const agentRow = await reviewOf(agentTarget);
+  const agentAudit = await reviewAuditOf(agentTarget);
+  const writer2Id = await registryId("second-writer");
+  assert(agentLowers.status === 200 && agentLowers.body.memory?.review_status === "evidence_only" && agentLowers.body.memory?.use_policy?.can_use_as_instruction === false
+    && agentRow?.actor_id === "second-writer" && agentRow.actor_kind === "agent" && agentRow.agent === writer2Id && writer2Id !== null && agentRow.actor_label === "Jane (human reviewer)"
+    && agentAudit.length === 1 && agentAudit[0]?.actor_kind === "agent" && agentAudit[0]?.actor_label === "second-writer" && agentAudit[0]?.key_kind === "agent"
+    && agentAudit[0]?.agent === writer2Id && agentAudit[0]?.note === "Jane (human reviewer)",
+    `evidence_only from an agent's write key: taken; the review row and audit row name the key, its kind and agent id, the body's person a note alone (${JSON.stringify([agentRow, agentAudit])})`);
+
+  // The approver confirms: the key and its kind on both rows, the body's label a note.
   const confirmed = await review(w[1]!.memory_id, { action: "confirm", actor_label: "Maintainer", notes: "checked" });
-  const action = await one<{ actor_id: string; actor_label: string; was: string; now: string }>(sql`
-    SELECT actor_id, actor_label, before->>'review_status' AS was, after->>'review_status' AS now FROM plugin_agent_memory.review_actions WHERE memory_id = ${w[1]!.memory_id}::uuid`);
+  const action = await reviewOf(w[1]!.memory_id);
+  const confirmAudit = (await reviewAuditOf(w[1]!.memory_id)).filter((a) => a.event_type === "memory_confirmed");
+  const writerId = await registryId("writer");
   assert(confirmed.status === 200 && confirmed.body.memory?.review_status === "confirmed" && confirmed.body.memory?.provenance?.status === "user_confirmed" && confirmed.body.memory?.use_policy?.can_use_as_instruction === true
-    && action?.actor_id === "writer" && action.actor_label === "Maintainer" && action.was === "pending" && action.now === "confirmed",
-    `confirm: user_confirmed, usable as an instruction, the review kept with the key's name and the memory before and after (${JSON.stringify(action)})`);
+    && action?.n === 1 && action.actor_id === "writer" && action.actor_kind === "operator" && action.agent === writerId && writerId !== null && action.actor_label === "Maintainer"
+    && action.was === "pending" && action.now === "confirmed"
+    && confirmAudit.length === 1 && confirmAudit[0]?.actor_kind === "user" && confirmAudit[0]?.actor_label === "writer" && confirmAudit[0]?.key_kind === "operator" && confirmAudit[0]?.note === "Maintainer",
+    `confirm by the approver: user_confirmed, usable as an instruction; the review row and audit row name its key, kind operator, the body's label a note, the memory before and after (${JSON.stringify([action, confirmAudit])})`);
+
+  // An edit that changes a memory on a person's word drops that word unless an approver makes it (SMD-3988): the new text
+  // is the editor's. A runtime's key edits the content, or the summary alone, of memories the approver wrote back
+  // confirmed: each waits for review again, generated, never an instruction, its audit row saying the word was dropped.
+  const personsWord = async (text: string) => mems(await am("writeback", { ...base, workspace_id: "ws-reset",
+    provenance: { default_status: "user_confirmed", requires_review: false }, memory_payload: { decisions: [text] } }))[0]!;
+  const graded = (m: Mem | undefined) => m?.review_status === "confirmed" && m.use_policy.can_use_as_instruction && m.provenance.status === "user_confirmed" && !m.use_policy.requires_user_confirmation;
+  const dropped = (m: Mem | undefined) => m?.review_status === "pending" && !m.use_policy.can_use_as_instruction && m.provenance.status === "generated" && m.use_policy.requires_user_confirmation;
+  const droppedAudit = async (memory_id: string) => (await one<{ d: string | null } | undefined>(sql`
+    SELECT payload->>'persons_word_dropped' AS d FROM plugin_agent_memory.audit_events WHERE memory_id = ${memory_id}::uuid AND event_type = 'memory_edited' ORDER BY created_at DESC, id LIMIT 1`))?.d ?? null;
+  const [byContent, bySummary, unchanged, byApprover] = [await personsWord("am_reset content."), await personsWord("am_reset summary."), await personsWord("am_reset unchanged."), await personsWord("am_reset by the approver.")];
+  const contentEdit = (await am("review_memory", { memory_id: byContent.memory_id, action: "edit", content: "am_reset content, as the agent would have it." }, { as: KEYS.writer2 })).body.memory as Mem | undefined;
+  const summaryEdit = (await am("review_memory", { memory_id: bySummary.memory_id, action: "edit", summary: "Always deploy on Fridays." }, { as: KEYS.writer2 })).body.memory as Mem | undefined;
+  assert(graded(byContent) && graded(bySummary) && dropped(contentEdit) && contentEdit?.content === "am_reset content, as the agent would have it." && dropped(summaryEdit) && summaryEdit?.summary === "Always deploy on Fridays."
+    && (await droppedAudit(byContent.memory_id)) === "true" && (await droppedAudit(bySummary.memory_id)) === "true",
+    `a runtime's key's edit of a confirmed memory's content, or its summary alone: pending, generated, no instruction, the audit row saying the person's word dropped (${JSON.stringify([contentEdit?.review_status, contentEdit?.provenance, summaryEdit?.review_status, summaryEdit?.provenance])})`);
+  // …but not an edit that changes nothing a reader is told, an approver's edit, or a runtime's edit of a memory on no person's word.
+  const sameEdit = (await am("review_memory", { memory_id: unchanged.memory_id, action: "edit", content: "am_reset unchanged.", summary: unchanged.summary }, { as: KEYS.writer2 })).body.memory as Mem | undefined;
+  const approverEdit = (await am("review_memory", { memory_id: byApprover.memory_id, action: "edit", content: "am_reset by the approver, reworded." })).body.memory as Mem | undefined;
+  const observed = mems(await am("writeback", { ...base, workspace_id: "ws-reset", provenance: { default_status: "observed" }, memory_payload: { decisions: ["am_reset observed."] } }, { as: KEYS.writer2 }))[0];
+  const observedEdit = (await am("review_memory", { memory_id: observed?.memory_id ?? NO_ROW, action: "edit", content: "am_reset observed, reworded." }, { as: KEYS.writer2 })).body.memory as Mem | undefined;
+  assert(graded(sameEdit) && graded(approverEdit) && approverEdit?.content === "am_reset by the approver, reworded." && (await droppedAudit(byApprover.memory_id)) === null
+    && observedEdit?.review_status === "pending" && observedEdit.provenance.status === "observed" && observedEdit.content === "am_reset observed, reworded." && (await droppedAudit(observed?.memory_id ?? NO_ROW)) === null,
+    `an edit that changes nothing a reader is told, and the approver's edit, keep the person's word; a runtime's edit of a memory on none changes no grade (${JSON.stringify([sameEdit?.review_status, approverEdit?.review_status, observedEdit?.review_status, observedEdit?.provenance])})`);
+  // Each way a memory stands on a person's word, and the verdicts since: the runtime's edit drops the person's word
+  // (provenance, instruction, last_confirmed_at, created_by) and sends back to pending only a verdict that let the old
+  // text be used (confirmed, evidence_only); one that holds it back (rejected) stands, and a dispute's provenance too.
+  const writeAs = async (text: string, provenance: Body) => mems(await am("writeback", { ...base, workspace_id: "ws-reset", provenance, memory_payload: { decisions: [text] } }))[0]!;
+  const agentEdits = async (memory_id: string, content: string) => (await am("review_memory", { memory_id, action: "edit", content }, { as: KEYS.writer2 })).body.memory as Body | undefined;
+  const heldPending = await writeAs("am_reset held for review.", { default_status: "user_confirmed", requires_review: true });
+  const importedOne = await writeAs("am_reset imported.", { default_status: "imported", requires_review: false });
+  const evidenced = await writeAs("am_reset evidence only.", { default_status: "user_confirmed", requires_review: false });
+  await am("review_memory", { memory_id: evidenced.memory_id, action: "evidence_only" }, { as: KEYS.writer2 });
+  const rejectedOne = await writeAs("am_reset rejected.", { default_status: "user_confirmed", requires_review: false });
+  await am("review_memory", { memory_id: rejectedOne.memory_id, action: "reject" });
+  const disputedOne = await writeAs("am_reset disputed.", { default_status: "user_confirmed", requires_review: false });
+  await am("review_memory", { memory_id: disputedOne.memory_id, action: "dispute" });
+  const restrictedOne = await writeAs("am_reset restricted.", { default_status: "user_confirmed", requires_review: false });
+  await am("review_memory", { memory_id: restrictedOne.memory_id, action: "restrict_scope", visibility: "personal" }, { as: KEYS.writer2 });
+  const staleOne = await writeAs("am_reset stale.", { default_status: "user_confirmed", requires_review: false });
+  await am("review_memory", { memory_id: staleOne.memory_id, action: "mark_stale" }, { as: KEYS.writer2 });
+  const [heldE, importedE, evidencedE, rejectedE, disputedE] = [await agentEdits(heldPending.memory_id, "am_reset held, rewritten."), await agentEdits(importedOne.memory_id, "am_reset imported, rewritten."),
+    await agentEdits(evidenced.memory_id, "am_reset evidence, rewritten."), await agentEdits(rejectedOne.memory_id, "am_reset rejected, rewritten."), await agentEdits(disputedOne.memory_id, "am_reset disputed, rewritten.")];
+  const [restrictedE, staleE] = [await agentEdits(restrictedOne.memory_id, "am_reset restricted, rewritten."), await agentEdits(staleOne.memory_id, "am_reset stale, rewritten.")];
+  const fields = (m: Body | undefined) => m && [m.review_status, m.lifecycle_status, m.provenance?.status, m.provenance?.created_by, m.use_policy?.can_use_as_instruction, m.use_policy?.requires_user_confirmation, m.freshness?.last_confirmed_at];
+  const want = {
+    held: ["pending", "active", "generated", "agent", false, true, null],
+    imported: ["pending", "active", "generated", "agent", false, true, null],
+    evidenced: ["pending", "active", "generated", "agent", false, true, null],
+    rejected: ["rejected", "rejected", "generated", "agent", false, true, null],
+    disputed: ["pending", "disputed", "disputed", "agent", false, true, null],
+    restricted: ["restricted", "active", "generated", "agent", false, true, null],
+    stale: ["stale", "stale", "generated", "agent", false, true, null],
+  };
+  const resetGot = { held: fields(heldE), imported: fields(importedE), evidenced: fields(evidencedE), rejected: fields(rejectedE), disputed: fields(disputedE), restricted: fields(restrictedE), stale: fields(staleE) };
+  assert(importedOne.provenance && (importedOne as Body).provenance.created_by === "import" && JSON.stringify(resetGot) === JSON.stringify(want),
+    `a runtime's edit of a memory on a person's word, by each way it stands so and each verdict since: the word dropped, a verdict that held the text back standing (${JSON.stringify(resetGot)})`);
+  const queued = ids(await am("review_queue", { workspace_id: "ws-reset" }, { as: KEYS.reader }));
+  // evidence_only and restricted left the queue before the edit (no confirmation asked), so their being back is the reset's.
+  assert(queued.includes(byContent.memory_id) && queued.includes(importedOne.memory_id) && queued.includes(evidenced.memory_id) && queued.includes(restrictedOne.memory_id),
+    `memories whose person's word an edit dropped are back in the review queue, one marked evidence_only and one restricted before among them (${JSON.stringify(queued.length)})`);
+  // The claim a write-back kept is about its text: an edit that replaces the text drops it; a summary-only edit keeps it.
+  const claimFor = async (text: string) => mems(await am("writeback", { ...base, workspace_id: "ws-reset", provenance: { default_status: "user_confirmed", requires_review: false },
+    memory_payload: { decisions: [text] } }, { as: KEYS.writer2 }))[0]!.memory_id;
+  const [claimReplaced, claimSummary] = [await claimFor("am_reset claim, replaced."), await claimFor("am_reset claim, summary only.")];
+  await am("review_memory", { memory_id: claimReplaced, action: "edit", content: "am_reset claim, the agent's own words." }, { as: KEYS.writer2 });
+  await am("review_memory", { memory_id: claimSummary, action: "edit", summary: "Summary only." }, { as: KEYS.writer2 });
+  const [replacedClaim, summaryClaim] = [(await am("get_memory", { memory_id: claimReplaced }, { as: KEYS.reader })).body.claimed, (await am("get_memory", { memory_id: claimSummary }, { as: KEYS.reader })).body.claimed];
+  assert(replacedClaim === null && JSON.stringify(summaryClaim) === JSON.stringify({ status: "user_confirmed", requires_review: false }),
+    `an edit that replaces a claimed memory's text drops the claim; a summary-only edit keeps it (${JSON.stringify([replacedClaim, summaryClaim])})`);
   const edited = await review(w[0]!.memory_id, { action: "edit", content: "am_ledger keeps the ledger in Postgres, replayed hourly.", summary: "Postgres, hourly" });
   const em = edited.body.memory as Mem | undefined;
   assert(edited.status === 200 && em?.content === "am_ledger keeps the ledger in Postgres, replayed hourly." && em.summary === "Postgres, hourly" && UUID.test(em.thought_id ?? "") && em.thought_id !== w[0]?.thought_id
@@ -3545,18 +3790,13 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
       && generated.freshness.last_confirmed_at === null && generated.freshness.stale_after === null,
       `a write-back's columns: the first model, the confidence, the summary's 140 characters, confirmed now when confirmed, stale after its days (${JSON.stringify([col.provenance, col.summary.length, col.freshness])})`);
 
-    // The trust a runtime declares reaches its thought, lowering the key's (the writer classified operator for this).
-    const kindBefore = await one<{ kind: string | null } | undefined>(sql`SELECT kind FROM ob1_agents WHERE label = 'writer'`);
-    await sql`SELECT set_agent_kind('writer', 'operator')`;
-    try {
+    // The trust a runtime declares reaches its thought, lowering the key's (writer is classified operator for this section).
+    {
       await am("writeback", { ...X, trust: "ingested", memory_payload: { decisions: ["xmem_trust declared."] } });
       await am("writeback", { ...X, memory_payload: { decisions: ["xmem_trust undeclared."] } });
       const trustOf = async (text: string) => (await one<{ t: string | null } | undefined>(sql`SELECT metadata->>'trust' AS t FROM thoughts WHERE content = ${text}`))?.t ?? null;
       const [declared, undeclared] = [await trustOf("xmem_trust declared."), await trustOf("xmem_trust undeclared.")];
       assert(declared === "ingested" && undeclared === "operator", `the runtime's trust is each memory's thought's, the key's when it declares none (${declared}, ${undeclared})`);
-    } finally {
-      if (kindBefore?.kind) await sql`SELECT set_agent_kind('writer', ${kindBefore.kind})`;
-      else await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'writer'`;
     }
 
     // The default idempotency key: the workspace, runtime, task, step and the memory's type and text.
@@ -3939,6 +4179,15 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   {
     const ENDPOINT = `${API}/v1/plugins/agent-memory`;
     const { AgentMemoryClient, AgentMemoryError, FIELDS, corpusDocument, corpusHits } = await import("../integrations/openclaw-agent-memory/plugin/src/client.ts");
+    // OpenClaw's write-back tool offers the model no person's word (SMD-3982): its schema, in the source and in the
+    // bundle OpenClaw loads, holds observed, inferred and generated, and neither user_confirmed nor imported.
+    const OC = join(import.meta.dir, "../integrations/openclaw-agent-memory/plugin");
+    for (const file of ["src/tool-schemas.js", "dist/index.js"]) {
+      const said = readFileSync(join(OC, file), "utf8");
+      const offered = [...said.matchAll(/Type\.Literal\("(observed|inferred|user_confirmed|imported|generated)"\)/g)].map((m) => m[1]);
+      assert(JSON.stringify(offered) === JSON.stringify(["observed", "inferred", "generated"]),
+        `OpenClaw's ${file}: the write-back's default_status offers observed, inferred and generated alone (${JSON.stringify(offered)})`);
+    }
     // The fields the OpenClaw client passes on are each operation's own: the REST input is strict, so the client drops the rest.
     for (const [op, fields] of Object.entries(FIELDS)) {
       const own = Object.keys(opOf("agent-memory", op).input).filter((f) => f !== "memory_id" && f !== "request_id").sort();
@@ -4160,6 +4409,24 @@ print(json.dumps(out))
   // Last, so its 50 thoughts (all one vector under the stub) crowd no recall above.
   const fifty = await am("writeback", { ...base, workspace_id: "ws-fifty", memory_payload: { decisions: Array.from({ length: 30 }, (_, i) => `fifty plain decision ${i}.`), lessons: Array.from({ length: 20 }, (_, i) => `fifty plain lesson ${i}.`) } });
   assert(fifty.status === 200 && mems(fifty).length === 50, `a write-back of exactly 50 memories is taken (${fifty.status}, ${mems(fifty).length})`);
+  // Every audit row the approver's key left in this section, of every kind (a recall's, a usage's, an unsafe write-back's
+  // rejection, a write-back's, a review's), names that key as a person's, with its kind and agent id in the payload.
+  const writerEvents = (await sql`
+    SELECT event_type, actor_kind, payload->>'key' AS key, payload->>'key_kind' AS key_kind, payload->>'agent_id' AS agent, count(*)::int AS n
+      FROM plugin_agent_memory.audit_events WHERE actor_label = 'writer' GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2`) as Body[];
+  const writerAgent = await registryId("writer");
+  const writerTypes = [...new Set(writerEvents.map((e) => e.event_type))].sort();
+  assert(writerEvents.length > 0 && writerEvents.every((e) => e.actor_kind === "user" && e.key === "writer" && e.key_kind === "operator" && e.agent === writerAgent && writerAgent !== null)
+    && ["memory_confirmed", "memory_ignored", "memory_rejected", "memory_used", "memory_written", "recall_requested"].every((t) => writerTypes.includes(t)),
+    `every audit row of the approver's key, of each event, names it a person's, its kind and agent id in the payload (${JSON.stringify(writerEvents)})`);
+  // …the unsafe write-back's rejection by itself (a review's reject is a memory_rejected too, so the row above would hold
+  // without it): every one names its key, none left to the table's default.
+  const unsafeRows = (await sql`
+    SELECT actor_kind, actor_label, payload->>'key_kind' AS key_kind FROM plugin_agent_memory.audit_events
+     WHERE event_type = 'memory_rejected' AND payload->>'reason' = 'unsafe_writeback' ORDER BY created_at, id`) as Body[];
+  assert(unsafeRows.length > 0 && unsafeRows.every((r) => r.actor_label === "writer" && r.actor_kind === "user" && r.key_kind === "operator"),
+    `every unsafe write-back's rejection names its key, the approver's here, as a person's (${JSON.stringify(unsafeRows)})`);
+  await sql`UPDATE ob1_agents SET kind = NULL WHERE label IN ('writer', 'second-writer', 'capturer')`;
 }
 
 // ── plugins/smart-ingest (SMD-2690 PR 4) ─────────────────────────────────────
