@@ -195,8 +195,12 @@ export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ti
  */
 export const TICKET_META_KEYS = ["issue", "ticket", "status", "status_type", "linear_updated_at"] as const;
 /**
- * A thought's origin label, capture_thought's `source` and update_thought's patch's alike (SMD-5384 review pass 2):
- * here, beside the refusals, so the write path holds a patch to it without loading the schemas.
+ * The shape of a `source` label a capture may carry (SMD-1298): what the egress
+ * policy's `source:` term and a per-source weight can key on — lower-case, no
+ * spaces, bounded. Not a vocabulary: the hook says `claude-code` or `codex`,
+ * an importer says what it imports from, and the default stays `mcp`. An
+ * update_thought patch's `source` is held to it too (SMD-5384 review pass 2):
+ * here, beside the refusals, so the write path need not load the schemas.
  */
 export const SOURCE_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
 /** The keys as the tool description and the refusal name them, one rendering for both. */

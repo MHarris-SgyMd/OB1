@@ -28,13 +28,6 @@ export type ToolSpec = {
   inputSchema: Record<string, z.ZodType>;
 };
 
-/**
- * The shape of a `source` label a capture may carry (SMD-1298): what the egress
- * policy's `source:` term and a per-source weight can key on — lower-case, no
- * spaces, bounded. Not a vocabulary: the hook says `claude-code` or `codex`,
- * an importer says what it imports from, and the default stays `mcp`.
- */
-
 /** Postgres's text holds no NUL character, and refuses one as a 22021 the store would raise as a fault (review pass 3). */
 const NO_NUL = (s: string) => !s.includes(String.fromCharCode(0));
 const PRIORITY_KEY = z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character");

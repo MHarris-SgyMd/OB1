@@ -2234,6 +2234,8 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
   const amKeyRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label by a key via REST", metadata: { smart_ingest_job: 7 } }, KEYS.hook);
   const near = await rest("POST", "/v1/thoughts", { content: "[13] an honest note near a plugin's labels", source: "agent-memory-notes", metadata: { memory_agent: "mine", readwisebook: 1, examples_seen: 2 } });
   // Review pass 2: the plugin's bare name as a key, and a key under its name nested in an object or a list.
+  // Review pass 3: a capture's nested keys are walked once its size is held, so an oversized one is told its size.
+  const oversized = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label, oversized", metadata: { notes: { agent_memory_provenance: "x".repeat(40_000) } } });
   const deepKeys = await Promise.all([{ agent_memory: { provenance: "user_confirmed" } }, { notes: { agent_memory_provenance: "user_confirmed" } }, { items: [{ readwise_book_id: 3 }] }].map((metadata) =>
     rest("POST", "/v1/thoughts", { content: `[13] a forged plugin label, nested ${JSON.stringify(metadata)}`, metadata })));
   assert(amRest.status === 400 && amRest.body.code === "REFUSED_SOURCE_RESERVED" && amRest.body.source === "agent-memory" && amRest.body.plugin === "agent-memory"
@@ -2244,8 +2246,9 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && amKey.text === "Refused: `metadata.agent_memory_provenance` is, or holds, a key under the agent-memory plugin's name, which only that plugin writes — drop it."
       && amKeyRest.status === 400 && amKeyRest.body.code === "REFUSED_METADATA_SHAPE" && amKeyRest.body.problem === "plugin_key" && amKeyRest.body.key === "smart_ingest_job" && amKeyRest.body.plugin === "smart-ingest"
       && JSON.stringify(deepKeys.map((d) => [d.status, d.body.problem, d.body.key, d.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent_memory", "agent-memory"], [400, "plugin_key", "notes", "agent-memory"], [400, "plugin_key", "items", "readwise"]])
+      && oversized.status === 400 && oversized.body.problem === "too_large"
       && near.status === 201 && (await plugCount()) === 0,
-    `a plugin's name as a source, and a key under its name, bare or nested, are refused to a write key and a capture key through REST (400) and MCP, naming the plugin and the top-level key, nothing written; a label only starting so is taken (${amRest.status} ${JSON.stringify(amRest.body)} | ${JSON.stringify(amMcp.sc)} | ${rwRest.status} ${JSON.stringify(rwRest.body)} | ${JSON.stringify(amKey.sc)} ${amKey.text} | ${amKeyRest.status} ${JSON.stringify(amKeyRest.body)} | ${JSON.stringify(deepKeys.map((d) => d.body))} | ${near.status} | ${await plugCount()})`);
+    `a plugin's name as a source, and a key under its name, bare or nested, are refused to a write key and a capture key through REST (400) and MCP, naming the plugin and the top-level key, nothing written; a label only starting so is taken (${amRest.status} ${JSON.stringify(amRest.body)} | ${JSON.stringify(amMcp.sc)} | ${rwRest.status} ${JSON.stringify(rwRest.body)} | ${JSON.stringify(amKey.sc)} ${amKey.text} | ${amKeyRest.status} ${JSON.stringify(amKeyRest.body)} | ${JSON.stringify(deepKeys.map((d) => d.body))} | ${oversized.status} ${oversized.body.problem} | ${near.status} | ${await plugCount()})`);
 
   // By a patch too: the source, a key set, a key cleared (it strips the plugin's word), and a key with no key's shape,
   // which is refused but not named back; the row unmoved.
@@ -2259,7 +2262,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
   // a zero-width space, a non-breaking hyphen, a dot, camel case, a minus sign, a combining grapheme joiner; and a
   // nested key. A patch's source is held to capture's alphabet, or null: anything else is refused as no source.
   const zw = String.fromCharCode(0x200b);
-  const lookKeys = await Promise.all(["Agent-Memory-Provenance", ` agent_memory${zw}_provenance`, `agent${String.fromCharCode(0x2011)}memory_type`, "agent_memory.provenance", "agentMemoryProvenance",
+  const lookKeys = await Promise.all(["Agent-Memory-Provenance", ` agent_memory${zw}_provenance`, `agent${String.fromCharCode(0x2011)}memory_type`, "agent_memory.provenance", "agentMemoryProvenance", "AGENTMemoryProvenance",
     `agent${String.fromCharCode(0x2212)}memory_type`, `agent_mem${String.fromCharCode(0x34f)}ory_type`].map((k) => rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { [k]: "user_confirmed" } })));
   const nestedPatch = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { notes: { agent_memory_type: "decision" } } });
   const badSources = await Promise.all(["agent_memory", `agent${zw}-memory`, "agent-memory.", ["agent-memory"], { plugin: "agent-memory" }].map((source) =>

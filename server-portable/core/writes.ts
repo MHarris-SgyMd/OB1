@@ -69,17 +69,23 @@ const IMPORTER_SOURCES: ReadonlySet<string> = new Set<string>(["linear"]);
  */
 function sourceOwner(plugins: readonly string[], source: string, caller: string | undefined): string | undefined {
   const folded = labelFold(source);
-  const owner = plugins.find((name) => labelFold(name) === folded);
+  const owner = foldedNames(plugins).find((p) => p.own === folded)?.name;
   return owner === caller ? undefined : owner;
 }
 function keyOwner(plugins: readonly string[], key: string, caller: string | undefined): string | undefined {
   const folded = labelFold(key);
   let owner: string | undefined;
-  for (const name of plugins) {
-    const own = labelFold(name);
+  for (const { name, own } of foldedNames(plugins)) {
     if ((folded === own || folded.startsWith(`${own}_`)) && name.length > (owner?.length ?? 0)) owner = name;
   }
   return owner === caller ? undefined : owner;
+}
+/** The plugins' names folded once per list (review pass 3: each key folded every name again, eleven times over). */
+const FOLDED_NAMES = new WeakMap<readonly string[], { name: string; own: string }[]>();
+function foldedNames(plugins: readonly string[]): { name: string; own: string }[] {
+  let folded = FOLDED_NAMES.get(plugins);
+  if (!folded) FOLDED_NAMES.set(plugins, folded = plugins.map((name) => ({ name, own: labelFold(name) })));
+  return folded;
 }
 /**
  * The plugin owning a key at any depth of a metadata value, not `caller` (review pass 2): a nested object's keys are
@@ -102,13 +108,14 @@ function nestedKeyOwner(plugins: readonly string[], value: unknown, caller: stri
 /**
  * A label as a reader takes it (SMD-5384 review passes 1 and 2): compatibility forms made one (NFKC); characters
  * that show nothing dropped (format characters and default-ignorable ones: a zero-width space, a soft hyphen, a
- * variation selector, a combining grapheme joiner, a Hangul filler); a word break in camel case made a separator;
+ * variation selector, a combining grapheme joiner, a Hangul filler); a word break in camel case made a separator, a run
+ * of capitals before a word's included (`AGENTMemory`, review pass 3);
  * case ignored; every run of anything but letters and digits one `_` (a dash, a minus sign, a dot, a colon, a space);
  * and separators at either end dropped. A capture's keys already have this shape; a patch's need not. A letter from
  * another script that looks like a Latin one is not folded: no list of those is complete.
  */
 function labelFold(label: string): string {
-  return label.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1_$2")
+  return label.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1_$2").replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1_$2")
     .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
 }
 // `evidence` is append_thought_evidence's list (SMD-2690): with nested values a capture could otherwise plant entries
@@ -184,7 +191,7 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
     if (!META_KEY_RE.test(k)) return at("bad_key", { key: k });
     if (RESERVED_META.has(k)) return at("reserved_key", { key: k });
     if (!reader && TICKET_META.has(k)) return at("ticket_key", { key: k });
-    const owner = keyOwner(plugins, k, plugin) ?? nestedKeyOwner(plugins, metadata[k], plugin);
+    const owner = keyOwner(plugins, k, plugin);
     if (owner !== undefined) return at("plugin_key", { key: k, plugin: owner });
     const v = metadata[k];
     if (SCALAR_META.has(k)) {
@@ -199,6 +206,11 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
   }
   const bytes = Buffer.byteLength(JSON.stringify(metadata), "utf8");
   if (bytes > META_BYTES_MAX) return at("too_large", { length: bytes });
+  // Nested keys last (review pass 3): walked once the depth and the size are held, never over a body of any size.
+  for (const k of keys) {
+    const owner = nestedKeyOwner(plugins, metadata[k], plugin);
+    if (owner !== undefined) return at("plugin_key", { key: k, plugin: owner });
+  }
   return null;
 }
 
