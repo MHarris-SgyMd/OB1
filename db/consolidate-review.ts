@@ -51,7 +51,7 @@ import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
 import { parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
 import { listParts, PART_STATUSES, PARTS_LISTING_MISSING, type PartStatus } from "../server-portable/part-listing.ts";
 import { isoTime } from "../server-portable/core/since.ts";
-import { ingestedNotice, lapsesLine, nameShown, partBlock, reviewerText as partReviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { ingestedNotice, lapsesLine, nameShown, partBlock, partWriterWhy, reviewerText as partReviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { describeHolder, leaseHolders } from "./lease.ts";
 import { type Writer } from "./cli.ts";
 import { printFailures } from "./claim-loop.ts";
@@ -341,7 +341,7 @@ export async function printList(ctx: ReviewContext, status: string | undefined, 
 }
 
 /** What a --parts page says under its parts: the flags that decide one, and where the page gives what they take. */
-const PARTS_DECIDE_LINE = "  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged";
+const PARTS_DECIDE_LINE = "  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged, or one refused for who wrote the thought that shows it";
 /**
  * --parts (SMD-4446 PR 3a): the settled parts in one status, or all, oldest judged first, each as partBlock prints
  * it (the list_settled_parts reply's words). Migration 163's listing through the one read the server's store makes
@@ -807,7 +807,7 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
       code = 1;
     } else if (res.ok) {
       out(decision === "accept"
-        ? `  accepted part ${id}${res.was === "rejected" ? ", which was rejected" : res.was === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written${res.forced ? " (forced over a text edited since the part was judged, which the part records)" : ""}`
+        ? `  accepted part ${id}${res.was === "rejected" ? ", which was rejected" : res.was === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written${res.forced ? " (forced over a text edited since the part was judged, which the part records)" : ""}${res.writerForced ? ` (forced over who wrote the ${res.writerForced.shownBy} thought, whose words show the part settled: ${partWriterWhy(res.writerForced)}; the part's row does not record that)` : ""}`
         : `  rejected part ${id}${res.was === "accepted" ? ", which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared" : res.was === "stale" ? ", which was stale" : ""}`);
       // Who the row records, in the listing's words, and for a name with no agent this door's cause, as a
       // proposal's decision says it here (reviewerText above). Review pass 1: the line gave none.
@@ -843,6 +843,11 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
       const why: Record<string, string> = {
         NOT_FOUND: "no such part. A part's id is on its block's `part <id> — judged by …` line under --parts: the two `ID:` lines there are its thoughts', and a `proposal <id>` is --accept's or --reject's. If this was a part's id, a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id",
         STALE_READ: staleRead,
+        // SMD-4446 PR 3b-5: the proposals' WRITER rule read for a part (part-review.ts's guard). The thought an
+        // accept believes is the one whose words show the part settled.
+        WRITER: res.writer
+          ? `an accept would settle this statement on the word of the ${res.writer.shownBy} thought, and ${partWriterWhy(res.writer)}; read both with --parts ${WAS}, then pass --force if the part still holds${res.edited ? " (--force also accepts over a text edited since the part was judged)" : ""}${WAS === "rejected" ? "" : ", or --reject-part it"}${PAGED}`
+          : "WRITER",
         ALREADY_ACCEPTED: repeat.accepted,
         ALREADY_REJECTED: repeat.rejected,
         // The listing that shows this part, by the status given; no reject offered for a part that is rejected; and
