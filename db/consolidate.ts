@@ -1963,6 +1963,14 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
           if (typeof said.replaced === "string") {
             partRowsMet.add(said.replaced);
             recordedAgain.add(said.replaced);
+            // The row whose place was taken is gone from here on, whatever exit the pair or the thought then takes:
+            // it is named now, over whatever an earlier attempt of the run left it as. SMD-4446 PR 3b-4: such a row
+            // kept that attempt's outcome where the pair then ended on a refused part, so a row left where a write
+            // found the text moved, then recorded again by the next attempt, was still counted as left (run on
+            // Postgres: two parts counted where one waited). Review pass 1: the first fix named it at that one exit,
+            // and with it every waiting part the writes had met, replaced or not; the write's answer is where it is
+            // known, and it is known of the replaced row alone.
+            partEnds.set(said.replaced, "named");
           }
           if (told.known === "stands") {
             totals.partsStood++;
@@ -2102,6 +2110,12 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
               alsoLeft++;
             }
           }
+          // …and so is each row this judgement's writes made, which is at the text as it was, as where a write finds
+          // the move (above). SMD-4446 PR 3b-4: they were marked there and not here, so where the move was found by a
+          // removal at every attempt, past the bound on put-backs, the summary was short by the row the last attempt
+          // made (run on Postgres: one part counted left where two waited). Where the thought is put back, the next
+          // attempt meets the row as a waiting part and gives it its end.
+          for (const made of partRowsMade) partEnds.set(made, "moved");
           break;
         }
       }
