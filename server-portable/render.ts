@@ -881,7 +881,8 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     // The reviewer's name is a key's, written as its holder chose: its guillemets are shown as single ones too
     // (review pass 3 of PR 3a-2: pass 2 mapped the reason, the note and the head, and left this line).
     // A part's decision is said in the parts' own words (reviewerText's "part"): one that names nobody adds no cause
-    // a part cannot have, and one under a name with no agent names no CLI and no worker, which decide no part (PR
+    // a part cannot have, and one under a name with no agent gives no cause: no worker decides a part, and the CLI,
+    // which decides one since SMD-4446 PR 3b-3, records `consolidate` with no agent where it ran with no key (PR
     // 3d-1's review pass 4 for the first, pass 5 for the second, and for the two arms that stood here saying one thing).
     ...(decided ? [`${indent}   decided by: ${ownMarks(reviewerText(p.reviewer, undefined, "part"))}`] : []),
     // The decision's time whole, under the day the first line gives: a later decision of the part passes it back
@@ -3188,7 +3189,8 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   // Two readers (PR 2 review pass 2): the decision's reply, which passes its caller — a decision through this server,
   // always under a key's name — and the listing, which reaches rows the CLI and the workers decided and rows from
   // before 114, and passes none. Each says what can be true of its own rows. And a third since the settled parts'
-  // listing (`of`): no part predates 114, and no CLI and no worker decides one.
+  // listing (`of`): no part predates 114, and no worker decides one (the CLI does since SMD-4446 PR 3b-3, under the
+  // run's name or its key's).
   const decision = caller !== undefined;
   // The listing's reviewer says whether an agent was recorded, not which (review pass 3).
   const id = r && "agentId" in r ? r.agentId : null;
@@ -3218,8 +3220,9 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   if (!said && !agent) return listed ? `${NO_ACTOR} (a raw call)` : NO_ACTOR;
   const kind = r.kind ?? (r.kindNow ? `${r.kindNow} — classified after it decided` : "a key the registry has not classified");
   const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
-  // A name with no agent: why, where the listing can say. No CLI and no worker decides a part (review pass 5: a
-  // part's line named both), so a part's says no more than the row does.
+  // A name with no agent: why, where the listing can say. No worker decides a part, and until SMD-4446 PR 3b-3 no
+  // CLI did (review pass 5: a part's line named both), so a part's says no more than the row does. The CLI's own
+  // decision says its cause on its own line (db/consolidate.ts).
   const noAgent = decision ? " (the key did not resolve in the registry)" : of === "part" ? "" : " (run with no key — the CLI's or a worker's — or a key that did not resolve)";
   return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded${noAgent}` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
 }
