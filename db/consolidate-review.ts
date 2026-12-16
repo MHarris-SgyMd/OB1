@@ -1,6 +1,7 @@
 /**
  * consolidate-review.ts — consolidate.ts's review and status half (SMD-4313).
- * The review is --list, --parts, --accept, --reject and --stale (review).
+ * The review is --list, --parts, --accept, --reject, --accept-part,
+ * --reject-part and --stale (review).
  * The status is --status and --dry-run (printStatus). The module also holds
  * the reads and lines they share with the run (the claim counts, the review
  * queue, the relations standing, the stale proposals and settled parts the
@@ -45,10 +46,12 @@ import { type JevConfig } from "../server-portable/jev.ts";
 import { staleStandings, staleStandingsText, staleStandingText, PASS_SETTLED_PREFIX, STALE_STANDING_ROWS_SQL, type StaleStandingRow } from "../server-portable/consolidate.ts";
 import { actorPayload, isoDay, normaliseProposal, timeCastFailed, withWriters, WRITERS_MISSING, type ProposalSide } from "../server-portable/store.ts";
 import { reviewersOf, reviewProposal, type Reviewer } from "../server-portable/proposal-review.ts";
+import { PART_REVIEW_MISSING, reviewPart } from "../server-portable/part-review.ts";
 import { judgeKeyText, selectableKey } from "../server-portable/pass-key.ts";
 import { parsePartsCursor, parseProposalCursor, partsCursor, proposalCursor, type PartSelection, type PartSelectionWord, type ProposalSelection } from "../server-portable/core/list-cursor.ts";
-import { listParts, PARTS_LISTING_MISSING } from "../server-portable/part-listing.ts";
-import { ingestedNotice, lapsesLine, nameShown, partBlock, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
+import { listParts, PART_STATUSES, PARTS_LISTING_MISSING, type PartStatus } from "../server-portable/part-listing.ts";
+import { isoTime } from "../server-portable/core/since.ts";
+import { ingestedNotice, lapsesLine, nameShown, partBlock, reviewerText as partReviewerText, PARTS_ARE, PARTS_WAIT_KEY, partWaits, PROPOSAL_TEXT_MAX, proposalWriterLine, snipText, standingFlags, standingFlagText, stoodSide, supersededLine, walkCappedLine, writerFlagAdvice, writerFlagsText, REVIEWERS_UNREAD, WRITERS_UNREAD, type StandingFlag } from "../server-portable/render.ts";
 import { describeHolder, leaseHolders } from "./lease.ts";
 import { type Writer } from "./cli.ts";
 import { printFailures } from "./claim-loop.ts";
@@ -337,6 +340,8 @@ export async function printList(ctx: ReviewContext, status: string | undefined, 
   return rows.length;
 }
 
+/** What a --parts page says under its parts: the flags that decide one, and where the page gives what they take. */
+const PARTS_DECIDE_LINE = "  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged";
 /**
  * --parts (SMD-4446 PR 3a): the settled parts in one status, or all, oldest judged first, each as partBlock prints
  * it (the list_settled_parts reply's words). Migration 163's listing through the one read the server's store makes
@@ -356,6 +361,8 @@ export async function printParts(ctx: ReviewContext, word: PartSelectionWord): P
   // What WAITS means, once a page that shows a waiting part, as the tool's reply says it.
   if (page.parts.some(partWaits)) out(`  ${PARTS_WAIT_KEY}`);
   page.parts.forEach((p, i) => out(`${partBlock(p, i + 1, { indent: "  ", day })}\n`));
+  // How one is decided, once a page that lists any, as --list's rows name --accept and --reject (SMD-4446 PR 3b-3).
+  out(PARTS_DECIDE_LINE);
   if (nextPage) out(nextPage);
 }
 
@@ -689,15 +696,22 @@ export async function printTicketCalls(ctx: ReviewContext, { has079: HAS_079, re
 
 /**
  * What a review reads beyond the context: what it was asked (--list, --parts,
- * --accept or --reject with --direction, --force and --note, --stale's days),
- * the pass as the decision's actor and its name, and the run's check of the
- * caller's signal.
+ * --accept or --reject with --direction, --force and --note, --accept-part or
+ * --reject-part with the read the decision is made on, --stale's days), the
+ * pass as the decision's actor and its name, and the run's check of the
+ * caller's signal. `was` is the part's status as its reader saw it, which
+ * consolidate.ts's reviewProblem held to a part's status, and `wasAt`, for a
+ * decided part, the time of that decision (SMD-4446 PR 3b-3).
  */
 export type ReviewRun = {
   list: string | undefined;
   parts: PartSelectionWord | undefined;
   accept: string | undefined;
   reject: string | undefined;
+  acceptPart: string | undefined;
+  rejectPart: string | undefined;
+  was: PartStatus | undefined;
+  wasAt: string | undefined;
   direction: string | undefined;
   force: boolean;
   note: string | undefined;
@@ -708,7 +722,8 @@ export type ReviewRun = {
 };
 
 /**
- * --accept or --reject, --list, --parts and --stale: a decision first, then
+ * --accept or --reject, --accept-part or --reject-part, --list, --parts and
+ * --stale: a decision first, a proposal's or a settled part's, then
  * the listings and the stale entities it was asked for, in that order. A --after
  * time Postgres cannot read is refused before anything is written. Returns the
  * run's exit code: 0, 1 when a decision is refused or a listing's migration is
@@ -716,7 +731,7 @@ export type ReviewRun = {
  */
 export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number> {
   const { sql, out, err, after: AFTER, partsAfter: PARTS_AFTER } = ctx;
-  const { list: LIST, parts: PARTS, accept: ACCEPT, reject: REJECT, direction: DIRECTION, force: FORCE, note: NOTE, staleDays: STALE_DAYS, passActor, actorName, stoppedEarly } = run;
+  const { list: LIST, parts: PARTS, accept: ACCEPT, reject: REJECT, acceptPart: ACCEPT_PART, rejectPart: REJECT_PART, was: WAS, wasAt: WAS_AT, direction: DIRECTION, force: FORCE, note: NOTE, staleDays: STALE_DAYS, passActor, actorName, stoppedEarly } = run;
   let code = 0;
   // A --after time Postgres cannot read — a year 0, past its range, which the cursor's shape admits — is the caller's,
   // refused in --after's words before anything is written (review pass 2: refused at the listing, it came after a
@@ -773,6 +788,69 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
         SUPERSEDES_NOT_FOUND: `${res.superseded_id} no longer exists, so there is nothing to supersede; --reject this`,
       };
       err(`  ${decision} refused: ${why[res.error ?? ""] ?? res.error}`);
+    }
+  }
+  if ((ACCEPT_PART || REJECT_PART) && WAS !== undefined) {
+    // The key resolved; the decision is the next write.
+    if (stoppedEarly()) return 130;
+    const decision = ACCEPT_PART ? "accept" : "reject";
+    const flag = ACCEPT_PART ? "--accept-part" : "--reject-part";
+    const id = (ACCEPT_PART ?? REJECT_PART)!;
+    // 171's decision and the reviewer the row records, in one transaction (part-review.ts): the one decision the
+    // REST core's review_settled_part makes (SMD-4446 PR 3b-2), on the read --was and --was-at give. A refusal
+    // writes nothing, and no decision writes a thought. A brain short of 171 has no seven-argument form: the one
+    // error a part's decision meets there, named with its file.
+    const res = await reviewPart(sql, { id, decision, note: NOTE ?? null, force: FORCE, was: WAS, wasAt: WAS_AT === undefined ? null : isoTime(WAS_AT, false) ?? WAS_AT, actor: passActor() })
+      .catch((e: unknown) => (PART_REVIEW_MISSING.test((e as Error).message) ? null : Promise.reject(e)));
+    if (res === null) {
+      err(`  ${flag} needs migration 171 (db/migrations/171_part_decisions.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>`);
+      code = 1;
+    } else if (res.ok) {
+      out(decision === "accept"
+        ? `  accepted part ${id}${res.was === "rejected" ? ", which was rejected" : res.was === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written${res.forced ? " (forced over a text edited since the part was judged, which the part records)" : ""}`
+        : `  rejected part ${id}${res.was === "accepted" ? ", which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared" : res.was === "stale" ? ", which was stale" : ""}`);
+      // Who the row records, in the listing's words, and for a name with no agent this door's cause, as a
+      // proposal's decision says it here (reviewerText above). Review pass 1: the line gave none.
+      const by = partReviewerText(res.reviewer, undefined, "part");
+      out(`  decided by: ${by}${by.endsWith(", no agent id recorded") ? " (run with no key, or a key that did not resolve)" : ""}`);
+      out(`  to decide it again: --was ${res.status} --was-at ${res.reviewedAt}`);
+    } else {
+      code = 1;
+      const status = snipText(res.status ?? "unknown", 20);
+      const listed = (PART_STATUSES as readonly string[]).includes(res.status ?? "") ? res.status : "all";
+      const decidedNow = res.status === "accepted" || res.status === "rejected";
+      // A part no longer as read. Review pass 1, three things. The line gave the part's status and the time of its
+      // decision as flags to pass, which made the refusal the read: an operator, or an agent over MCP with the same
+      // words, overrode another reviewer's decision on it without seeing who had decided or with what note. It
+      // names the listing that shows them and gives no time. Where the part already is what the decision would
+      // make it, another reviewer made that decision since, and there is nothing to do: the flags it gave were
+      // then refused as a repeat. And where --was is right and --was-at is not, it says that, not that --was is wrong.
+      // Review pass 2. A decision that repeats the status --was gives, with a --was-at that is not the decision's,
+      // is the plain repeat: nobody need have decided since, and the line said a reviewer had (the "already" arm
+      // was asked before the status was compared with --was). And each line that sends its reader to --parts says
+      // the listing is paged: a part under review is the one judged last, and no flag reads a part by its id
+      // (SMD-5317; run with 56 rejected parts, the part the line named was on the second page).
+      const made = decision === "accept" ? "accepted" : "rejected";
+      const repeat = { accepted: "already accepted; the decision would change nothing (--reject-part takes it off its thought)", rejected: "already rejected; the decision would change nothing (--accept-part puts it on the thought that holds its statement)" };
+      const PAGED = `; --parts lists the oldest judged first, a page at a time, so a part judged lately can be pages on, by each page's \`next page:\` line`;
+      const staleRead = res.status === made
+        ? WAS === made
+          ? repeat[made]
+          : `the part is already ${status}: a reviewer made that decision since --parts showed it, so there is nothing to do (--parts ${listed} shows who decided it and with what note)${PAGED}`
+        : res.status === WAS
+          ? `the part is ${status}, as --was says, but its decision is not the one --was-at gives: it was decided again since, or --was-at is not its \`decided at:\` time to the millisecond. Read it again with --parts ${listed}: its block says who decided it, when and with what note, and a decision made on that read passes that \`decided at:\` time as --was-at${PAGED}`
+          : `the part is not as --was says: it is ${status} now. Read it again with --parts ${listed} before deciding${decidedNow ? `: its block says who decided it, when and with what note, and a decision made on that read passes --was ${status} and that \`decided at:\` time as --was-at` : res.status === "stale" || res.status === "pending" ? `, and decide it with --was ${status}` : ""}${PAGED}`;
+      const why: Record<string, string> = {
+        NOT_FOUND: "no such part. A part's id is on its block's `part <id> — judged by …` line under --parts: the two `ID:` lines there are its thoughts', and a `proposal <id>` is --accept's or --reject's. If this was a part's id, a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id",
+        STALE_READ: staleRead,
+        ALREADY_ACCEPTED: repeat.accepted,
+        ALREADY_REJECTED: repeat.rejected,
+        // The listing that shows this part, by the status given; no reject offered for a part that is rejected; and
+        // for an undecided one the third choice, the pass's (review pass 1: "read both with --parts" listed the
+        // pending parts for a rejected or a stale one, and "or --reject-part it" was refused as a repeat).
+        EDITED_SINCE: `the ${res.olderEdited && res.newerEdited ? "older and newer thoughts have" : res.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed; read both with --parts ${WAS}, then pass --force if the part still holds${WAS === "rejected" ? "" : ", or --reject-part it"}${WAS === "pending" || WAS === "stale" ? ", or leave it: a decide-mode run of the pass takes a waiting part up where it can (--status says how many)" : ""}${PAGED}`,
+      };
+      err(`  ${decision} refused: ${why[res.error] ?? res.error}`);
     }
   }
   if (LIST === "relations") {
