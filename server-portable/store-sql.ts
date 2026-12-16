@@ -330,10 +330,11 @@ export const ENTITY_LIST: { firstWindow: number; maxWindow: number; windows: num
 /**
  * SMD-2993 PR 3's bounded path (store.entityPath): the search reads at most `budget` edge rows, and answers `bound`
  * when its next step would read past them. Measured on PR 1's bench graph at a million thoughts (14.3 million edge
- * rows, a hub on 36% of them), five runs of 60 random pairs: 20,000 rows answered at a p95 of 24 to 76 ms (90 ms with
- * the hub), the slowest 124 ms, one pair in fifty `bound` at three hops and one in eight at four (the first measurement's 50,000 cost up to
- * 1.9 s; 200,000, up to 97 s). Each step also counts each side's rows, no further than the rows left, from the from-
- * and to-indexes.
+ * rows, a hub on 36% of thoughts), five runs of 60 random pairs: 20,000 rows answered at a p95 of 24 to 76 ms (90 ms
+ * with the hub), the slowest 124 ms, one pair in fifty `bound` at three hops and one in eight at four. The first
+ * measurement, the side chosen by edge rows: 50,000 rows cost up to 1.9 s; chosen by entity count, 200,000 up to 97 s.
+ * Each step counts the rows of the side that last expanded (both sides at the first), no further than the rows left,
+ * from the from- and to-indexes.
  * `beforeExpand` and `beforeLinks` are the suites': run before each frontier's neighbours are read, given the frontier,
  * and between the search and the read of its links, given the path's entity ids.
  */
@@ -2930,14 +2931,14 @@ export class SqlStore implements ThoughtStore {
     const costs: (number | null)[] = [null, null];
     // Where a bound stopped it, each end's side: its hops, its next step's entities, whether their rows passed the rows
     // left, and the one entity whose rows alone did (review pass 3, walkthrough: the reply named no entity to go on from).
-    const stop = (over: boolean[]): EntityPathStop => {
+    const stop = (left: number, over: boolean[]): EntityPathStop => {
       const at = (k: number) => ({ hops: depth[k], entities: fronts[k].length, over: over[k], crowdedId: fronts[k].length === 1 && over[k] ? fronts[k][0] : null });
-      return { from: at(0), to: at(1) };
+      return { left, from: at(0), to: at(1) };
     };
     while (depth[0] + depth[1] < maxHops && fronts[0].length && fronts[1].length) {
       const left = ENTITY_PATH.budget - read;
       for (const k of [0, 1]) if (costs[k] === null) costs[k] = await rows(fronts[k], left);
-      if (Math.min(costs[0]!, costs[1]!) > left) return { nodes: null, expanded: [], outcome: "bound", read, capReached: null, stoppedAt: stop([true, true]) };
+      if (Math.min(costs[0]!, costs[1]!) > left) return { nodes: null, expanded: [], outcome: "bound", read, capReached: null, stoppedAt: stop(left, [true, true]) };
       const side = costs[0]! <= costs[1]! ? 0 : 1;
       if (ENTITY_PATH.beforeExpand) await ENTITY_PATH.beforeExpand(fronts[side]);
       // Its neighbours either way round, a row an edge, read no further than the rows left and one past them: a write
@@ -2950,7 +2951,7 @@ export class SqlStore implements ThoughtStore {
           SELECT g.to_entity_id::text, g.from_entity_id::text FROM ob1_entity_edges g WHERE g.to_entity_id = ANY(${this.sql.array(fronts[side], "TEXT")}::uuid[])
           LIMIT ${left + 1}::int) x
          ORDER BY x.other, x.via`;
-      if (next.length > left) return { nodes: null, expanded: [], outcome: "bound", read, capReached: null, stoppedAt: stop([side === 0 || costs[0]! > left, side === 1 || costs[1]! > left]) };
+      if (next.length > left) return { nodes: null, expanded: [], outcome: "bound", read, capReached: null, stoppedAt: stop(left, [side === 0 || costs[0]! > left, side === 1 || costs[1]! > left]) };
       read += next.length;
       costs[side] = null;
       depth[side]++;

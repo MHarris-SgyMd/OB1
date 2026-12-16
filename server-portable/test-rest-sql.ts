@@ -6466,9 +6466,9 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     }
     assert(bound?.outcome === "bound" && bound.hops === null && bound.entities.length === 0
         && boundText.startsWith(`No path of 3 hops or fewer found between entity ${ids.alan} and entity ${ids.echo}: the search stopped where its next step would read past its budget`) && boundText.includes("a path may still exist")
-        && same(bound.stoppedAt, { from: { hops: 0, entities: 1, over: true, crowdedId: ids.alan }, to: { hops: 0, entities: 1, over: true, crowdedId: ids.echo } })
-        && boundText.endsWith(`To go on, ask from one of entity ${ids.alan}'s neighbours instead (the entity tool lists them); or ask from one of entity ${ids.echo}'s neighbours instead (the entity tool lists them).`),
-      `a search past its budget at its first step answers bound, a path perhaps still standing, both ends crowded themselves, each end's neighbours named as where to ask from (${bound?.outcome} ${JSON.stringify(bound?.stoppedAt)} | ${boundText.slice(-160)})`);
+        && same(bound.stoppedAt, { left: 1, from: { hops: 0, entities: 1, over: true, crowdedId: ids.alan }, to: { hops: 0, entities: 1, over: true, crowdedId: ids.echo } })
+        && boundText.endsWith(`\n\nEntity ${ids.alan} itself relates to more than the 1 relation row left.\nEntity ${ids.echo} itself relates to more than the 1 relation row left.\n\nThe search names no entity to split the question at.`),
+      `a search past its budget at its first step answers bound, a path perhaps still standing, both ends past the rows left themselves, no split named (${bound?.outcome} ${JSON.stringify(bound?.stoppedAt)} | ${boundText.slice(-160)})`);
 
     // A hub, thirty relations, and one entity on a single one of them: from the hub, a budget of ten rows finds it, the
     // search expanding the side with fewer edge rows (the entity's one) and reading no more than its budget; by frontier
@@ -6530,18 +6530,18 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
       Object.assign(ENTITY_PATH, { budget: 5 });
       mid = page(await path({ from: chainStart, to: s3, max_hops: 4 }));
       midText = (await mcp("entity_path", { from: chainStart, to: s3, max_hops: 4 })).text;
-      toHub = page(await path({ from: chainStart, to: hub, max_hops: 4 }));
-      outOfHub = page(await path({ from: hub, to: s3, max_hops: 4 }));
+      toHub = page(await path({ from: chainStart, to: hub, max_hops: 3 }));
+      outOfHub = page(await path({ from: hub, to: s3, max_hops: 1 }));
     } finally {
       Object.assign(ENTITY_PATH, splitSaved);
     }
     const [{ spoke7Id }] = await sql`SELECT id::text AS "spoke7Id" FROM ob1_entities WHERE normalized_name = 'spoke 7 of 38'`;
     assert(mid?.outcome === "bound" && mid.read === 4
-        && same(mid.stoppedAt, { from: { hops: 2, entities: 1, over: true, crowdedId: spoke7Id }, to: { hops: 1, entities: 1, over: true, crowdedId: hub } })
-        && midText.includes(`From entity ${chainStart}, 2 hops out, entity ${spoke7Id} alone relates to more relation rows than were left.\nFrom entity ${s3}, 1 hop out, entity ${hub} alone relates to more relation rows than were left.`)
-        && midText.includes(`split the question at entity ${hub}: a path from entity ${chainStart} to it, then one from it to entity ${s3}`)
-        && toHub?.outcome === "found" && toHub.hops === 3 && outOfHub?.outcome === "found" && outOfHub.hops === 1,
-      `a bound mid-path: where each side stopped, the one entity past the rows left on each named, and a split at it; split at the hub, each half found within the same budget (${mid?.outcome} read ${mid?.read} ${JSON.stringify(mid?.stoppedAt)}; ${toHub?.outcome} ${outOfHub?.outcome})`);
+        && same(mid.stoppedAt, { left: 1, from: { hops: 2, entities: 1, over: true, crowdedId: spoke7Id }, to: { hops: 1, entities: 1, over: true, crowdedId: hub } })
+        && midText.includes(`From entity ${chainStart}, 2 hops out, entity ${spoke7Id} alone relates to more than the 1 relation row left, and every path between the two passes through it.\nFrom entity ${s3}, 1 hop out, entity ${hub} alone relates to more than the 1 relation row left, and every path between the two passes through it.`)
+        && midText.includes(`To go on, split the question at entity ${spoke7Id}: a path from entity ${chainStart} to it with max_hops 2, then one from it to entity ${s3} with max_hops 2, join into a shortest path between them; or split the question at entity ${hub}: a path from entity ${chainStart} to it with max_hops 3, then one from it to entity ${s3} with max_hops 1, join into a shortest path between them.`)
+        && toHub?.outcome === "found" && toHub.hops === 3 && outOfHub?.outcome === "found" && outOfHub.hops === 1 && toHub.entities.at(-1)?.id === outOfHub.entities[0]?.id,
+      `a bound mid-path: where each side stopped, the one entity past the rows left on each named, and the split at each with each half's cap; split at the hub with its caps, each half found within the same budget and the two joined at it (${mid?.outcome} read ${mid?.read} ${JSON.stringify(mid?.stoppedAt)}; ${toHub?.outcome} ${outOfHub?.outcome})`);
 
     // A side whose next step is two entities, past the rows left between them, names neither: Alan to Fern within eight
     // rows, Fern's side two hops out at the two Delta projects (2 + 2 rows), Alan's one hop out at the board (6).
@@ -6555,8 +6555,8 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
       Object.assign(ENTITY_PATH, twoSaved);
     }
     assert(wide?.outcome === "bound" && wide.read === 7
-        && same(wide.stoppedAt, { from: { hops: 1, entities: 1, over: true, crowdedId: ids.harbour }, to: { hops: 2, entities: 2, over: true, crowdedId: null } })
-        && wideText.includes(`From entity ${ids.fern}, the search went 2 hops, to 2 entities whose relation rows between them passed the rows left.`),
+        && same(wide.stoppedAt, { left: 1, from: { hops: 1, entities: 1, over: true, crowdedId: ids.harbour }, to: { hops: 2, entities: 2, over: true, crowdedId: null } })
+        && wideText.includes(`From entity ${ids.fern}, the search went 2 hops, to 2 entities, their relation rows counted together: more than the 1 relation row left.`),
       `a bound where one side's next step is two entities past the rows left between them: neither named, the other side's one entity named (${wide?.outcome} read ${wide?.read} ${JSON.stringify(wide?.stoppedAt)})`);
 
     // A write between a side's count and the read of its neighbours (review pass 2, run): the chain's start counted at
@@ -6581,7 +6581,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
       await sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t8}::uuid AND relation = 'related_to'`;
     }
     assert(grown?.outcome === "bound" && grown.hops === null && grown.read === 0 && same(fronts, [[chainStart]])
-        && same(grown.stoppedAt, { from: { hops: 0, entities: 1, over: true, crowdedId: chainStart }, to: { hops: 0, entities: 1, over: false, crowdedId: null } }),
+        && same(grown.stoppedAt, { left: 10, from: { hops: 0, entities: 1, over: true, crowdedId: chainStart }, to: { hops: 0, entities: 1, over: false, crowdedId: null } }),
       `a side grown past the budget between its count and its read: bound, nothing counted read, the frontier never expanded, the grown end named as past the rows left and the other end not (${JSON.stringify(grown?.stoppedAt)} ${grown?.outcome} ${grown?.hops} read ${grown?.read} ${JSON.stringify(fronts)})`);
 
     // The same at the second step (review pass 3, a reader's mutant: at the first, `read` is 0 whether or not the stop
@@ -6606,7 +6606,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     }
     const [{ linkId }] = await sql`SELECT id::text AS "linkId" FROM ob1_entities WHERE normalized_name = 'chain link'`;
     assert(grownLater?.outcome === "bound" && grownLater.read === 1 && same(later, [[chainStart], [linkId]])
-        && same(grownLater.stoppedAt, { from: { hops: 1, entities: 1, over: true, crowdedId: linkId }, to: { hops: 0, entities: 1, over: false, crowdedId: null } }),
+        && same(grownLater.stoppedAt, { left: 9, from: { hops: 1, entities: 1, over: true, crowdedId: linkId }, to: { hops: 0, entities: 1, over: false, crowdedId: null } }),
       `a side grown past the budget at the search's second step: bound, \`read\` the first step's one row, the grown entity named (${grownLater?.outcome} read ${grownLater?.read} ${JSON.stringify(later)} ${JSON.stringify(grownLater?.stoppedAt)})`);
 
     // A hop withdrawn between the search and its links: searched again, the other route found; withdrawn again, changed.

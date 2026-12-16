@@ -1254,8 +1254,8 @@ export type EntityCounts = {
   total: EntityCountLine;
 };
 /**
- * One hop of an entity path (SMD-2993 PR 3): the relation between two consecutive entities that the most thoughts state
- * (ties by relation, then direction), which way it runs along the path — `out` from the hop's first entity, `in` to it,
+ * One hop of an entity path (SMD-2993 PR 3): the relation, with its direction, that the most thoughts state between two
+ * consecutive entities (ties by relation, then direction), which way it runs along the path — `out` from the hop's first entity, `in` to it,
  * `both` for a symmetric one — how many thoughts state it (one edge row each), and the highest confidence among them.
  */
 export type EntityPathLink = { relation: string; direction: "out" | "in" | "both"; support: number; confidence: number };
@@ -1269,12 +1269,13 @@ export type EntityPathLink = { relation: string; direction: "out" | "in" | "both
  */
 export type EntityPath = { outcome: "found" | "none" | "bound" | "changed"; entities: EntityRecord[]; links: EntityPathLink[]; read: number; missing: string[]; capReached: boolean | null; stoppedAt: EntityPathStop | null };
 /**
- * Where a bounded path's search stopped at its budget (SMD-2993 PR 3's review pass 3), one side an end: how many hops it
- * had gone from that end, how many entities its next step held, whether their relation rows passed the rows left, and,
- * when that step was one entity whose rows alone passed them, that entity's id.
+ * Where a bounded path's search stopped at its budget (SMD-2993 PR 3's review pass 3): `left`, the relation rows left
+ * in that search's budget, and one side an end: how many hops it had gone from that end, how many entities its next
+ * step held, whether their relation rows, counted together, passed the rows left, and, when that step was one entity
+ * whose rows alone passed them, that entity's id.
  */
 export type EntityPathStopSide = { hops: number; entities: number; over: boolean; crowdedId: string | null };
-export type EntityPathStop = { from: EntityPathStopSide; to: EntityPathStopSide };
+export type EntityPathStop = { left: number; from: EntityPathStopSide; to: EntityPathStopSide };
 
 const numberOr = (v: unknown, fallback: number): number => {
   const n = Number(v);
@@ -4123,8 +4124,8 @@ export interface ThoughtStore {
 
   /**
    * The shortest path between two entities over 016's edges, either way round, of `maxHops` or fewer (SMD-2993 PR 3):
-   * a breadth-first search from both ends, each step the side whose frontier has fewer edge rows, stopping at the
-   * store's budget of edge rows read. Each entity is one of the path's ids or `missing`.
+   * a breadth-first search from both ends, each step the side whose frontier has fewer edge rows, stopping where its
+   * next step would read past the store's budget of edge rows. Each entity is one of the path's ids or `missing`.
    */
   entityPath(from: string, to: string, maxHops: number): Promise<EntityPath>;
 

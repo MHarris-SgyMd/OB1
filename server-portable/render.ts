@@ -1681,10 +1681,10 @@ export function renderEntityCounts(o: Outcome<EntityCountsResult>): Reply {
 /** entity_path: the ends, the cap, the outcome, where a bound stopped it, each entity's typed fields and each link — no name. */
 const safeEntityPath: Safe<EntityPathResult> = (v) => ({
   from: v.from, to: v.to, maxHops: v.maxHops, outcome: v.outcome, hops: v.hops, capReached: v.capReached, read: v.read,
-  stoppedAt: v.stoppedAt === null ? null : Object.fromEntries((["from", "to"] as const).map((k) => {
+  stoppedAt: v.stoppedAt === null ? null : { left: v.stoppedAt.left, ...Object.fromEntries((["from", "to"] as const).map((k) => {
     const s = v.stoppedAt![k];
     return [k, { hops: s.hops, entities: s.entities, over: s.over, crowdedId: s.crowdedId }];
-  })),
+  })) },
   entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt })),
   links: v.links.map((l) => ({ relation: l.relation, direction: l.direction, support: l.support, confidence: l.confidence })),
 });
@@ -1694,21 +1694,26 @@ const linkSaid = (l: EntityPathLink) =>
   `${l.direction === "out" ? `→ ${l.relation}` : l.direction === "in" ? `← ${l.relation} (to it)` : `↔ ${l.relation}`}: ${counted(l.support, "thought", "thoughts")}, confidence up to ${l.confidence.toFixed(2)}`;
 
 /**
- * Where a bound stopped the path's search, one end's side, and what to ask next from it: the data the search had, said
- * back (review pass 3, walkthrough: "ask from an end's neighbour" helped only where the crowded entity was that end).
+ * Where a bound stopped the path's search, one end's side, said back from the data the search had (review pass 3,
+ * walkthrough), and the one next step that data proves: a side's next step that is one entity is the whole of the
+ * entities that many hops from its end, so every path between the ends, as the search read the graph, passes through
+ * it, and a shortest path to it joined to a shortest from it is a shortest path (review pass 4: an end's neighbour
+ * looped back to the same bound, and "no one entity" was never measured, the rows counted together).
  */
-function stopSaid(end: string, s: EntityPathStopSide, from: string, to: string): { line: string; next: string | null } {
-  const hops = counted(s.hops, "hop", "hops");
-  if (s.crowdedId !== null && s.hops === 0) {
-    return { line: `Entity ${end} itself relates to more relation rows than were left.`, next: `ask from one of entity ${end}'s neighbours instead (the entity tool lists them)` };
+function stopSaid(end: string, s: EntityPathStopSide, left: number, ends: { from: string; to: string; maxHops: number; isFrom: boolean }): { line: string; next: string | null } {
+  const past = `more than the ${counted(left, "relation row", "relation rows")} left`;
+  if (s.hops === 0) {
+    return { line: s.over ? `Entity ${end} itself relates to ${past}.` : `Entity ${end}'s own relation rows fit within the ${left} left.`, next: null };
   }
+  const hops = counted(s.hops, "hop", "hops");
   if (s.crowdedId !== null) {
+    const [first, second] = ends.isFrom ? [s.hops, ends.maxHops - s.hops] : [ends.maxHops - s.hops, s.hops];
     return {
-      line: `From entity ${end}, ${hops} out, entity ${s.crowdedId} alone relates to more relation rows than were left.`,
-      next: `split the question at entity ${s.crowdedId}: a path from entity ${from} to it, then one from it to entity ${to} (a path through it, not always the shortest)`,
+      line: `From entity ${end}, ${hops} out, entity ${s.crowdedId} alone relates to ${past}, and every path between the two passes through it.`,
+      next: `split the question at entity ${s.crowdedId}: a path from entity ${ends.from} to it with max_hops ${first}, then one from it to entity ${ends.to} with max_hops ${second}, join into a shortest path between them`,
     };
   }
-  return { line: `From entity ${end}, the search went ${hops}, to ${counted(s.entities, "entity", "entities")}${s.over ? " whose relation rows between them passed the rows left" : ""}.`, next: null };
+  return { line: `From entity ${end}, the search went ${hops}, to ${counted(s.entities, "entity", "entities")}, their relation rows counted together${s.over ? `: ${past}` : ""}.`, next: null };
 }
 
 export function renderEntityPath(o: Outcome<EntityPathResult>): Reply {
@@ -1720,9 +1725,9 @@ export function renderEntityPath(o: Outcome<EntityPathResult>): Reply {
     if (outcome === "none" && !capReached) return `No path between entity ${from} and entity ${to}: the search reached every entity one of them connects to, and none stands at any length (${rows}). That is the graph as each step read it: a relation written while the search ran can be missed.`;
     if (outcome === "none") return `No path of ${within} between entity ${from} and entity ${to}: none stands within ${counted(maxHops, "hop", "hops")} (${rows}).${maxHops < 4 ? ` max_hops up to 4 looks further.` : ""}`;
     if (outcome === "bound") {
-      const sides = stoppedAt === null ? [] : [stopSaid(from, stoppedAt.from, from, to), stopSaid(to, stoppedAt.to, from, to)];
+      const sides = stoppedAt === null ? [] : [stopSaid(from, stoppedAt.from, stoppedAt.left, { from, to, maxHops, isFrom: true }), stopSaid(to, stoppedAt.to, stoppedAt.left, { from, to, maxHops, isFrom: false })];
       const next = sides.flatMap((x) => (x.next === null ? [] : [x.next]));
-      const goOn = next.length ? `To go on, ${next.join("; or ")}.` : "No one entity passed the rows left on its own, so no smaller question is known.";
+      const goOn = next.length ? `To go on, ${next.join("; or ")}.` : "The search names no entity to split the question at.";
       const head = `No path of ${within} found between entity ${from} and entity ${to}: the search stopped where its next step would read past its budget of relation rows (${rows}), so a path may still exist. A smaller max_hops finds no shorter one.`;
       return sides.length ? `${head}\n\n${sides.map((x) => x.line).join("\n")}\n\n${goOn}` : `${head} ${goOn}`;
     }
