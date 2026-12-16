@@ -135,9 +135,9 @@ export function median(xs: readonly number[]): number {
 /** A LongMemEval turn, as longmemeval_s.json holds it (SMD-5391). */
 export type LmeTurn = { role: string; content: string };
 /**
- * A LongMemEval question, by the fields the harnesses read from longmemeval_s.json (SMD-5391). A harness that reads
- * fewer takes a Pick of it, which a slim file (haystack_sessions dropped) also satisfies. `answer` is left out: no
- * harness reads it.
+ * A LongMemEval question, by the fields the harnesses read from longmemeval_s.json (SMD-5391). Each harness takes a
+ * Pick of the fields it reads, so one that reads no sessions also takes a slim file (haystack_sessions dropped).
+ * `answer` is left out: no harness reads it.
  */
 export type LmeQuestion = {
   question_id: string;

@@ -136,7 +136,8 @@ import { loadEnv } from "./env.ts";
 import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
 import { chunkContent, DEFAULT_MAX_TOKENS, estimateTokens } from "../server-portable/chunk.ts";
 import { resolveChunkTokens } from "../db/config.mjs";
-import type { LmeQuestion as Question, LmeTurn as Turn } from "./lib.ts";
+import type { LmeQuestion, LmeTurn as Turn } from "./lib.ts";
+type Question = Pick<LmeQuestion, "question_id" | "question_type" | "question" | "answer_session_ids" | "haystack_session_ids" | "haystack_sessions" | "haystack_dates">;
 
 loadEnv();
 

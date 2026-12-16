@@ -2015,8 +2015,9 @@ export type EffectivePriority = {
 /**
  * An operator-only write's refusal of a key the registry does not classify
  * operator by its agent id: `kind` what the registry calls the key, `message`
- * the database's words. One shape for every such write; each core reader
- * passes its `kind` to core/caller.ts's notOperator (SMD-5391).
+ * the database's words. The shape of the six results below, each of whose
+ * core readers passes its `kind` to core/caller.ts's notOperator;
+ * reset_capture_stamp and set_claim_waiting refuse in shapes of their own (SMD-5391).
  */
 export type NotOperator = { ok: false; error: "NOT_OPERATOR"; kind: string | null; message: string };
 
