@@ -40,7 +40,7 @@ export const MIGRATIONS = join(HERE, "migrations");
  * values come from config.mjs so this file cannot disagree with the runner about
  * what a placeholder means, or quietly ignore one it has not heard of.
  *
- * `trgm` defaults to DEFAULT_TRGM_INDEX rather than to a literal, so this file
+ * `trgm` defaults to DEFAULT_TRGM_INDEX rather than to a literal, so the suite
  * exercises the schema a stock deployment gets and cannot drift from it. SMD-944
  * flipped that default from off to on; a hardcoded `false` here would have kept
  * asserting the old schema and passed. [4] asserts what the default produces and
@@ -113,7 +113,7 @@ export async function freshBrain(): Promise<PGlite> {
   return db;
 }
 /**
- * A part's database, the part marked as run in this process (SMD-4732): each part's first statement,
+ * A part's database, the part marked opened in this process (SMD-4732): each part's first statement,
  * `const db = await partBrain(import.meta.url)`. Every migration applied once (freshBrain), or, for part 1, whose [1]
  * applies them and asserts each, an empty database (`{ migrated: false }`). It prints the part's name, so a log shows
  * which file the sections after it are in. suiteEnds() fails a row for a part that never opened, and for one that
@@ -126,8 +126,9 @@ export async function partBrain(url: string, { migrated = true } = {}): Promise<
   return migrated ? await freshBrain() : newBrain();
 }
 /**
- * A part's last statement, `await partEnds(db, import.meta)`: close its database, and when the part runs alone, report
- * its tally as its own variant, `part N, width W`, which sets the exit code; imported by the entry, the entry reports.
+ * A part's last statement, `await partEnds(db, import.meta)`: mark the part ended, close its database, and when the
+ * part runs alone, report its tally as its own variant, `part N, width W`, which sets the exit code; imported by the
+ * entry, the entry reports.
  */
 export async function partEnds(db: PGlite, meta: ImportMeta): Promise<void> {
   ended.add(basename(fileURLToPath(meta.url)));
@@ -138,7 +139,7 @@ export async function partEnds(db: PGlite, meta: ImportMeta): Promise<void> {
  * The entry's last statement, `suiteEnds(\`width ${EMBEDDING_DIM}\`)`: a failed row for each part that did not open
  * (one the entry does not import, imports where it never runs, or whose name was mistyped) and for each that opened
  * and did not end (one imported with no `await` that outlasted the entry), then the report, as the variant given. A row
- * only then, so a passing run's total is the sections'. Not held: a part that exits the process of itself.
+ * only on a fault, so a passing run's total is the sections'. Not held: a part that exits the process of itself.
  */
 export function suiteEnds(variant: string): never {
   for (const f of partsNotRun()) {
@@ -243,14 +244,14 @@ function _refusals(d: LastDefiner, r: Restored, file: string): void {
  * 088's update_thought with the review lock for an unlink (SMD-3045) and
  * carried 073 for the same reason; 148 is 099's with a re-tag's settling of
  * the tags' row (SMD-2298) and carries 073 in its turn, and 088 and 099, no
- * longer last definers, need no entry. 120 is 102's record_thought_relation and 111's validator, each with
- * a thread's edge (SMD-3306), and carries both: 102 last states the comment
- * on supersession_proposals [74] reads, and 111 last defines
- * ob1_record_derivation, which a re-apply of 084 reverts ([74], [92]). 134
- * is 120's validator with the deliverable kind (SMD-1715) and carries 120,
- * whose door and thread functions it does not define. 137 is 129's
- * ten-argument agenda ordering a tie by the unblocks count (SMD-4264) and
- * carries 129, whose nine-argument wrapper it does not define and whose
+ * longer last definers, need no entry. 120 is 102's record_thought_relation
+ * and 111's validator, each with a thread's edge (SMD-3306), and carries
+ * both: 102 last states the comment on supersession_proposals [74] reads, and
+ * 111 last defines ob1_record_derivation, which a re-apply of 084 reverts
+ * ([74], [92]). 134 is 120's validator with the deliverable kind (SMD-1715)
+ * and carries 120, whose door and thread functions it does not define. 137 is
+ * 129's ten-argument agenda ordering a tie by the unblocks count (SMD-4264)
+ * and carries 129, whose nine-argument wrapper it does not define and whose
  * agenda it needs ([110] drops both). 139 is 055's audit gate with the
  * redact arm (SMD-1723) and carries 055, whose diff rule, capture payload
  * and backfill it does not define; a re-apply of 046 reverts them ([51]).
@@ -304,15 +305,16 @@ function _refusals(d: LastDefiner, r: Restored, file: string): void {
  * function 154 defines, settle_stale_part, it still last defines and no
  * earlier file holds, so no re-apply reverts it and no restore of the read
  * has to run 154 first. A restore that reaches 154 through 151 reaches 165
- * by the closure: 154 defines thought_validity, which 165 last defines. 167 is 152's ob1_work_claim_json with the
- * claim's place (SMD-5193), and carries 152: a restore re-runs 115, 140 and
- * 152 (152 carries the first two), then 167. 169 is 134's thought_facets_validate
- * with the parent_of link (SMD-5218), and carries 134: a restore of the
- * validator re-runs 134 (and, through it, 120, 102 and 111), then 169, as it
- * re-ran 134 before; 169's other two bodies, 053's record_source_links and
- * 079's consolidation_tickets_linked, need no entry: a restore that names
- * either reaches 169 by its last definer, and re-running 053 or 079 by the
- * closure would bring back what later files replaced.
+ * by the closure: 154 defines thought_validity, which 165 last defines. 167
+ * is 152's ob1_work_claim_json with the claim's place (SMD-5193), and carries
+ * 152: a restore re-runs 115, 140 and 152 (152 carries the first two), then
+ * 167. 169 is 134's thought_facets_validate with the parent_of link
+ * (SMD-5218), and carries 134: a restore of the validator re-runs 134 (and,
+ * through it, 120, 102 and 111), then 169, as it re-ran 134 before; 169's
+ * other two bodies, 053's record_source_links and 079's
+ * consolidation_tickets_linked, need no entry: a restore that names either
+ * reaches 169 by its last definer, and re-running 053 or 079 by the closure
+ * would bring back what later files replaced.
  */
 const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
 /** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */

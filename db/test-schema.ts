@@ -25,10 +25,10 @@
  * sections share goes in support.ts.
  *
  * To cut the next range out as part N:
- * - its file is db/test-schema/part-N.ts, named so: a docblock naming its
+ * - Its file, db/test-schema/part-N.ts, holds in order: a docblock naming its
  *   range; the imports its sections use, one directory deeper (`./x` becomes
- *   `../x`, `../x` becomes `../../x`, this file's support import
- *   `./support.ts`, partBrain and partEnds among its names);
+ *   `../x`, `../x` becomes `../../x`, this file's `./test-schema/support.ts`
+ *   becomes `./support.ts`, partBrain and partEnds among its names);
  *   `const db = await partBrain(import.meta.url);`; a `brainHelpers(db)` line
  *   naming the helpers its sections use; the sections; and
  *   `await partEnds(db, import.meta);` last.
@@ -40,8 +40,8 @@
  *   above `freshBrain()` here, with its `await`. suiteEnds() fails a row for a
  *   part that did not open, and for one that opened and did not end.
  * - Here: drop the imports and the brainHelpers names no section left uses
- *   (check-unused names them), and move the range in this header and above
- *   `freshBrain()` on.
+ *   (check-unused names them), and update the range stated in this header and
+ *   above `freshBrain()`.
  * - Run the new part alone (`bun test-schema/part-N.ts`) and the whole suite.
  * - The checker's entries that name files move with the sections (checks 47
  *   and 54 say which); stage the new file before running the checker, which

@@ -547,7 +547,7 @@
  *      reads each kind of file the brain's code has
  *  42. in every suite and smoke script (each `test-*` or `smoke*` JavaScript
  *      or TypeScript file git tracks or would track, and each in a `test-*`
- *      directory, a suite's parts) every server and child
+ *      directory, a suite's parts and helpers) every server and child
  *      is held to 127.0.0.1 — Bun.serve and Bun.listen name hostname
  *      "127.0.0.1" at their object's top level, a node listen its host, an
  *      object giving a child PORT 0 or OB1_LISTEN_HOST that literal, set last
@@ -810,11 +810,11 @@
  *      a LastDefiner (SMD-4732), each no string, so the db typecheck refuses
  *      comparing either with a file; support.ts's `_refusals` holds that in
  *      the typecheck, and this check holds both signatures, as code, and
- *      `_refusals` whole. Not held: a conversion to a string first (String(…), a
- *      template, `+ ""`, `.toString()`, `.toJSON()`, JSON.stringify), a
- *      loose type, two
- *      answers compared, and a pin through definedIn, reapply's answer,
- *      `files`, ownedFunctionsIn or lastDefinerText
+ *      `_refusals` whole. Not held: a conversion to a string first
+ *      (String(…), a template, `+ ""`, `.toString()`, `.toJSON()`,
+ *      JSON.stringify), a loose type, two answers compared, and a pin
+ *      through definedIn, reapply's answer, `files`, ownedFunctionsIn or
+ *      lastDefinerText
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -8119,8 +8119,8 @@ checkHealthcheckStarts();
  * name the columns anyway. Not seen: SQL built by concatenation or at run time (Bun's
  * `${sql(name)}`), and a row value expanded through a subquery or a column (`(SELECT t FROM thoughts t).*`,
  * `(s.r).*`); a CTE's name passes anywhere in its string, not only in its own statement. Tests and benches are
- * not read, nor a file in a directory named as one (db/test-schema/, SMD-4732): test-store-sql's control prepares
- * `*` to show the failure, and a bench times `SELECT *` so every column is computed.
+ * not read (test-store-sql's control prepares `*` to show the failure, and a bench times `SELECT *` so every column
+ * is computed), nor a file in a directory named as one (db/test-schema/, SMD-4732).
  */
 const STAR_READ_DIRS = ["server-portable", "mcp-server", "dashboard", "plugins", "db", "deploy"];
 type SchemaNames = { functions: ReadonlySet<string>; relations: ReadonlySet<string> };
@@ -8448,7 +8448,7 @@ checkStarReads();
  */
 /**
  * The files check 42 reads: every `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would track, and
- * every JavaScript or TypeScript file in a `test-*` directory (a suite's parts, SMD-4732),
+ * every JavaScript or TypeScript file in a `test-*` directory (a suite's parts and helpers, SMD-4732),
  * declaration files and node_modules aside; null when git cannot list them.
  */
 function listenLoopbackFiles(): string[] | null {
@@ -8459,7 +8459,6 @@ function listenLoopbackFiles(): string[] | null {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 42 is skipped)`);
     return null;
   }
-  // A suite's part counts as the suite: a file in a `test-*` directory (db/test-schema/'s, SMD-4732).
   return names.filter((n) => /(?:^|\/)(?:(?:test-[^/]*|smoke[^/]*)|test-[^/]*\/(?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !n.endsWith(".d.ts") && !n.includes("/node_modules/"))
     .filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
 }
@@ -16105,17 +16104,18 @@ checkHandAcl();
 // redefines the function, whatever the new body does, and says nothing of the body meanwhile. SMD-5022 took 139 such
 // terms out of the suite; five sections brought sixteen back within four days (SMD-5232).
 // Both halves are held by types: restoreShipped answers a Restored (SMD-5232) and lastDefinerOf a LastDefiner
-// (SMD-4732), each of which prints its files in a message and is no string or array itself. So `lastDefinerOf(fn) ===
-// file`, `.startsWith` on it, its file read by name, its use where a string is typed, `restored.at(-1) === file` and
-// their like fail the db typecheck, under whatever name the function or its answer is bound to. support.ts's
-// `_refusals` holds that in the typecheck itself: each of its lines must fail it, so a type made string-like leaves a
-// `@ts-expect-error` unused, which fails it too. This check holds the two signatures, read as code (a comment's copy
-// holds nothing), and `_refusals` whole, its lines as REFUSALS lists them. Not held: a conversion to a string first (String(…), a template, `+ ""`, `.toString()`,
-// `.toJSON()`, JSON.stringify), a loose type (`any`, `unknown`, a cast), and two answers compared with each other, each
-// of which says what it does ([31] converts on purpose, to compare two readers of the files with each other); and a
-// pin through definedIn, reapply's answer, `files`, ownedFunctionsIn, or lastDefinerText's text.
+// (SMD-4732), each of which prints its file or files in a message and is no string or array itself. So
+// `lastDefinerOf(fn) === file`, `.startsWith` on it, its file read by name, its use where a string is typed,
+// `restored.at(-1) === file` and their like fail the db typecheck, under whatever name the function or its answer is
+// bound to. support.ts's `_refusals` holds that in the typecheck itself: each of its lines must fail it, so a type made
+// string-like leaves a `@ts-expect-error` unused, which fails it too. This check holds the two signatures, read as code
+// (a comment's copy holds nothing), and `_refusals` whole, its lines as REFUSALS lists them. Not held: a conversion to
+// a string first (String(…), a template, `+ ""`, `.toString()`, `.toJSON()`, JSON.stringify), a loose type (`any`,
+// `unknown`, a cast), and two answers compared with each other, each of which says what it does ([31] converts on
+// purpose, to compare two readers of the files with each other); and a pin through definedIn, reapply's answer,
+// `files`, ownedFunctionsIn, or lastDefinerText's text.
 const DEFINER_HELPERS = "db/test-schema/support.ts";
-/** The signatures check 65 holds, as code, with the function each belongs to: each answer only prints. */
+/** The signatures check 65 holds, as code, with the function each belongs to: two whose answers only print, and `_refusals`'. */
 const DEFINER_SIGNATURES: [string, string][] = [
   ["restoreShipped", "async function restoreShipped(...fns: string[]): Promise<Restored> {"],
   ["lastDefinerOf", "export function lastDefinerOf(fn: string): LastDefiner {"],

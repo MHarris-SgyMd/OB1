@@ -2617,7 +2617,7 @@ hold:
   window is a third of the 486-row table, and at 100 results it *is* the
   table, so that cell can only agree with the oracle. The oracle ranks by
   `recency_score()`, the migration's own function, so this measures the window
-  and not the arithmetic; test-schema [21] (`db/test-schema/part-1.ts`) holds the arithmetic.
+  and not the arithmetic; test-schema [21], in `db/test-schema/part-1.ts`, holds the arithmetic.
 
 **What the task can and cannot show.** It is `eval-real`'s: each issue's title
 is the query, its body the document, so the right answer is the issue itself

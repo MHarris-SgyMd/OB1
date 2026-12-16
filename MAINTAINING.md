@@ -450,8 +450,8 @@ cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bun test-sch
 
 A failure in a section that has moved to a part (SMD-4732) reproduces on that
 part alone, on a database of its own: `cd db && bun test-schema/part-N.ts`,
-for the part whose name the log prints above the section (each part prints
-its file as it starts).
+for the part the log names above the section: each part prints its file as
+it starts.
 
 **Why a job ran that might have skipped (SMD-2435).** The `changes` job,
 shown as "What the change can affect", judges some jobs by the list of what
