@@ -28,6 +28,11 @@ export interface CoreDeps {
   store(): Promise<ThoughtStore>;
   /** The door every write names in its actor (`via`), which migration 046 stamps as thought_audit.origin (SMD-1730): the server's own name. */
   door: string;
+  /**
+   * The names of the tree's plugins, which own their labels on a thought (SMD-5384): createCore gives the registry's,
+   * so the write path need not load the plugins (a db/ script imports it with no plugin SDK to hand). None by default.
+   */
+  pluginNames?: readonly string[];
 }
 
 /** One row of the action log: a tool name and the thought it touched or cited. */
@@ -36,6 +41,8 @@ export type ActionRow = { tool: string; targetId: string };
 export interface Ctx {
   env(): CoreEnv;
   store(): Promise<ThoughtStore>;
+  /** CoreDeps.pluginNames: the plugins whose name as a source, and whose key prefix, are their own (SMD-5384). */
+  pluginNames: readonly string[];
   /** The door a write records as its origin (CoreDeps.door). */
   door: string;
   embedConfig(): EmbedConfig;
@@ -163,6 +170,7 @@ export function createContext(deps: CoreDeps): Ctx {
   return {
     env: deps.env,
     store: deps.store,
+    pluginNames: deps.pluginNames ?? [],
     door: deps.door,
     embedConfig,
     // How a capture becomes vectors — chunking, the blurb rule, the prompt

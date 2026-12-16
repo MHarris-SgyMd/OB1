@@ -30,6 +30,7 @@ import { PROBE_WORD, startProviderReprobe } from "../provider-health.ts";
 import { mayLeaveBox } from "../egress.ts";
 import { resolveJevConfig } from "../jev.ts";
 import type { LatestListenOrder, PluginSql } from "../store.ts";
+import { PLUGINS } from "../../plugins/registry.ts";
 
 export type { CoreDeps, CoreEnv, Ctx } from "./context.ts";
 export type { Outcome, Refusal, RefusalCode, Failure } from "./refusal.ts";
@@ -48,7 +49,8 @@ export { reprobeIntervalFrom } from "../provider-health.ts";
 
 /** The operations, each taking the caller's principal and the tool's typed input. */
 export function createCore(deps: CoreDeps) {
-  const ctx: Ctx = createContext(deps);
+  // The tree's plugins own their labels (SMD-5384), whether or not this brain runs them.
+  const ctx: Ctx = createContext({ ...deps, pluginNames: deps.pluginNames ?? PLUGINS.map((p) => p.name) });
   return {
     search: bind(ctx, reads.search),
     fetch: bind(ctx, reads.fetchThought),
