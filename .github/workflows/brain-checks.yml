@@ -5675,8 +5675,9 @@ jobs:
           done
           echo "every query of the dashboard's $want returned a series, $NO_TRAFFIC aside, in $(($(date +%s) - t0)) s"
           # The stream was held through every poll. It stays open while the
-          # rules are judged below, so the two listen rules are read normal on
-          # a server that holds one, its pass answered.
+          # rules are judged below, so the two listen rules are read normal
+          # with a stream held. Whether a pass was made and answered in that
+          # time is not read.
           kill -0 "$listen_pid" 2> /dev/null || said "the listen stream opened before the traffic ended before the dashboard's queries were answered: $(tail -c 300 /tmp/listen-stream 2> /dev/null)"
           for _ in $(seq 12); do
             born=$(in_lgtm curl -s -G http://127.0.0.1:9090/api/v1/query --data-urlencode 'query=sum(increase(http_server_request_duration_seconds_count{ob1_tool="worker_status"}[10m]))' | jq -r '.data.result[0].value[1] // "none"')
@@ -5725,12 +5726,12 @@ jobs:
           echo "$st"
           judged || said "the alert rules are not the provider rule pending (the stub's 404s) and the other six normal and healthy after 18 rounds: $(tr '\n' ';' <<<"$st"); Prometheus's failed provider calls over 10 m: $(prom 'sum by (gen_ai_operation_name, error_type) (increase(gen_ai_client_operation_duration_seconds_count{error_type!="", ob1_probe=""}[10m]))')"
           # The listen stream, held until here, is closed by its client: the
-          # MCP server's own line says so, and how long it was held.
+          # MCP server's own line for a stream's end says `client`.
           kill -0 "$listen_pid" 2> /dev/null || said "the listen stream ended before the alert rules were judged: $(tail -c 300 /tmp/listen-stream 2> /dev/null)"
           kill "$listen_pid" 2> /dev/null || true
           wait "$listen_pid" 2> /dev/null || true
           for _ in $(seq 10); do
-            ended=$(docker compose -f compose.yaml logs --no-log-prefix mcp | grep -c '"event":"listen_end".*"end":"client"' || true)
+            ended=$(docker compose -f compose.yaml logs --no-log-prefix mcp 2>&1 | grep -c '"event":"listen_end".*"end":"client"' || true)
             [ "$ended" -ge 1 ] && break
             sleep 1
           done

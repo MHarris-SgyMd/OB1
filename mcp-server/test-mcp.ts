@@ -1071,6 +1071,17 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
       && shippedText.includes("notifications/subscriptions/acknowledged") && shippedText.includes('"resultType":"complete"') && !shippedText.startsWith("("),
       `the entry as it ships, with no preload, holds listen streams: it says tools.listChanged true, holds the stream asked of it, counts it on keyed /health under the bounds 256 and 32, and closes it with its frame at its stop, exit 0 (listChanged ${shippedSays}; ${shippedStream.status}; ${JSON.stringify(shippedHealth.listen)}; exit ${shippedStopped.code}; ${shippedStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")}; ${JSON.stringify(shippedText.slice(-120))})`);
 
+    // The preload's word to hold none is 1 and nothing else, and it holds with another of the suite's words beside it
+    // (review pass 1: neither was held by a row). Neither entry is sent a request.
+    const offWrong = await start(true, null, false, { OB1_TEST_LISTEN_OFF: "0" });
+    const offWrongStopped = await offWrong.stop();
+    const offCounted = await start(false, null, true, { OB1_TEST_GRANTED_STREAMS: "3" });
+    const offCountedSays = await capabilityOf(offCounted);
+    const offCountedStopped = await offCounted.stop();
+    assert(!offWrong.up && offWrongStopped.code !== 0 && offWrongStopped.err.includes('test-listen-on.ts: OB1_TEST_LISTEN_OFF is "0", not 1')
+      && offCounted.up && offCountedSays === false && offCountedStopped.code === 0 && !/held open/.test(offCountedStopped.out),
+      `the preload's word to hold none: any value but 1 stops the entry at its start, in the preload's own words, and 1 holds with a count of the suite's given beside it (0: up ${offWrong.up}, exit ${offWrongStopped.code}, ${JSON.stringify(offWrongStopped.err.split("\n").find((l) => l.includes('OB1_TEST_LISTEN_OFF is "0"'))?.slice(0, 120) ?? "no word of the preload's")}; 1 with a count: listChanged ${offCountedSays}, exit ${offCountedStopped.code})`);
+
     // An entry made to hold none, by the preload's word, as every entry was until SMD-4347's last pull request: it
     // says it holds no stream, and its stop says nothing of one. Started as on a stack with the authorization
     // server: an entry that trades tokens and holds no stream sends neither series of the second question (SMD-5037).
@@ -1222,7 +1233,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     const leaving = new AbortController();
     const leavingAsk = requestFor("subscriptions/listen", listenParams, "read-raw", { modern: true });
     const askedAt = performance.now();
-    const leavingStream = await fetch(ending.url, { method: "POST", headers: leavingAsk.headers, body: await leavingAsk.text(), signal: leaving.signal });
+    // An entry that never came up answers nothing: said as an answer of its own, as `send` says it, so the rows fail and the suite goes on (review pass 1: the constant set back stopped the suite here).
+    const leavingStream = await fetch(ending.url, { method: "POST", headers: leavingAsk.headers, body: await leavingAsk.text(), signal: leaving.signal }).catch((e: Error) => new Response(`(unsent: ${e.message})`, { status: 599 }));
     const openedAt = performance.now();
     void leavingStream.text().catch(() => {});
     await Bun.sleep(400);
@@ -1697,7 +1709,7 @@ console.log("\n[9] The method guard, the preflight and discovery, as index.ts an
   assert(r.status === 404, "an unconfigured stack's protected-resource path: 404");
 }
 
-console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 PR 2): the same caller, tools, replies, refusals and lines, with no initialize and no stream held open");
+console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 PR 2): the same caller, tools, replies, refusals and lines, with no initialize; an app given no streams holds none open");
 {
   const { useRequestLog } = await import("../server-portable/telemetry.ts");
   const lines: Record<string, unknown>[] = [];
@@ -1716,7 +1728,7 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
   const d = resultOf(found);
   assert(found.status === 200 && same(d.supportedVersions, [MODERN]) && (d._meta?.["io.modelcontextprotocol/serverInfo"] as { name?: unknown } | undefined)?.name === "open-brain",
     `server/discover with a key: 200, the 2026-07-28 revision, this server by name (${found.status} ${JSON.stringify(d).slice(0, 160)})`);
-  assert((d.capabilities as { tools?: { listChanged?: unknown } } | undefined)?.tools?.listChanged === false, `…and it says it sends no list-changed notification, so a client opens no stream for one (${JSON.stringify(d.capabilities)})`);
+  assert((d.capabilities as { tools?: { listChanged?: unknown } } | undefined)?.tools?.listChanged === false, `…and, given no streams to hold, it says it sends no list-changed notification, so a client opens no stream for one (${JSON.stringify(d.capabilities)})`);
   assert(last().rpc === "server/discover" && last().status === 200 && last().outcome === "ok" && last().agent === "chatgpt", `…its line: the method, the key's name, ok (${JSON.stringify(last())})`);
   assert(found.headers.get("access-control-allow-origin") === "*" && !found.headers.has("mcp-session-id") && /^text\/event-stream/.test(found.headers.get("content-type") ?? ""), "…answered as an event stream with the CORS headers, as a 2025-era request is, and no session id");
   const keyless = await rpc("server/discover", {}, undefined, { modern: true });
@@ -1762,7 +1774,7 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
   const note = await rpc("notifications/cancelled", { requestId: 1 }, "write-raw", { modern: true, notification: true });
   assert(note.status === 202 && note.body === null && last().rpc === "notifications/cancelled", `a notification: 202 and no body (${note.status})`);
 
-  // subscriptions/listen: acknowledged honouring nothing, then ended. No stream is held open: the entry holds none until SMD-4347's PR 2b, and [9c] has an app that does.
+  // subscriptions/listen: acknowledged honouring nothing, then ended. No stream is held open: this app is given no streams to hold, as the entry held none until SMD-4347's PR 2b-2. [9c] has an app that holds them, and [8h] the entry as it ships.
   // Read with a deadline: a server that honoured the subscription would hold this stream open for good, and the row must fail then, not wait.
   const listening = await app.fetch(requestFor("subscriptions/listen", { notifications: { toolsListChanged: true } }, "read-raw", { modern: true }));
   const listened = await Promise.race([listening.text(), Bun.sleep(3_000).then(() => { void listening.body?.cancel().catch(() => {}); return "(still open after 3 s)"; })]);

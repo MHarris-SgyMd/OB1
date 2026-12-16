@@ -16,6 +16,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const ON = "export const HOLD_LISTEN_STREAMS = true;";
+// …as a line of its own, from its first character to its last: a comment that quotes the line is not the entry's
+// word (review pass 1: a module that said `false` under such a comment was started, and held none).
+const ON_LINE = /^export const HOLD_LISTEN_STREAMS = true;$/m;
 const off = process.env.OB1_TEST_LISTEN_OFF;
 // …and, where the suite names one, the pass's interval (listen-pass.ts, SMD-4493): a minute as it comes, which no row
 // can wait. The suite's own word, read by this preload and by nothing in the server.
@@ -52,9 +55,9 @@ plugin({
   setup(build) {
     build.onLoad({ filter: /[\\/]mcp-server[\\/]listen-streams\.ts$/ }, async (args) => {
       const source = await Bun.file(args.path).text();
-      if (!source.includes(ON)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${ON}\`, the entry's own word that it holds listen streams`);
+      if (!ON_LINE.test(source)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${ON}\`, the entry's own word that it holds listen streams`);
       if (off !== undefined && off !== "1") throw new Error(`test-listen-on.ts: OB1_TEST_LISTEN_OFF is ${JSON.stringify(off)}, not 1`);
-      const held = off === undefined ? source : source.replace(ON, "export const HOLD_LISTEN_STREAMS = false;");
+      const held = off === undefined ? source : source.replace(ON_LINE, "export const HOLD_LISTEN_STREAMS = false;");
       if (grantedN === undefined) return { contents: held, loader: "ts" };
       if (!/^[1-9]\d{0,2}$/.test(grantedN)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTED_STREAMS is ${JSON.stringify(grantedN)}, not a whole number from 1 to 999`);
       if (!source.includes(GRANTED_READ)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${GRANTED_READ.trim()}\` to give a count`);

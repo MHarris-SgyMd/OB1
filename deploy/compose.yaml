@@ -2231,7 +2231,7 @@ services:
     # (docker/compose#11900, as with the proxy's table), so an upgrade that
     # changes the dashboard or a rule reaches Grafana on its `up -d`.
     labels:
-      ob1.grafana-dashboard: "sha256:fe0a39afe3b6f2b225978137a789f32f3faa50f5f4ce6229478484c20b33b25e"
+      ob1.grafana-dashboard: "sha256:9ab2c7cb45e50d28eea2c23ec54808ad9934945352be17615eb2f588fc193d8e"
       ob1.grafana-alert-rules: "sha256:55bf716de1c10491f156fde874a6f2f5c46d4228f32df8ec85039a4ded636864"
       ob1.grafana-dashboard-provider: "sha256:386d684e6960c7b6d164558b23fcb7deda92aa548d557fa48c33922820976a5d"
     # `mesh` as lgtm.ob1.internal: the MCP server and the REST core send to it there, and
@@ -2582,7 +2582,7 @@ configs:
             "type": "timeseries",
             "id": 4,
             "title": "Latency p50, by tool",
-            "description": "The median request's time, from its arrival to its answer's handing over, or to its stream's end (an MCP answer, a job stream).",
+            "description": "The median request's time, from its arrival to its answer's handing over, or to its stream's end (an MCP answer, a job stream); a listen stream the MCP server holds open, to its opening.",
             "datasource": {"type": "prometheus", "uid": "prometheus"},
             "gridPos": {"x": 0, "y": 9, "w": 12, "h": 8},
             "targets": [
@@ -2666,7 +2666,7 @@ configs:
             "type": "timeseries",
             "id": 31,
             "title": "Listen streams open",
-            "description": "The listen streams the MCP server holds open (ob1.mcp.listen_streams), summed over the servers picked: a sample at each metric export (a minute apart unless set otherwise), not each open and close, so a server just started is not counted until its first. 0 is a server's own word that it holds none. No data where no server picked sends the count: the REST core never does, and an MCP server always does (SMD-4347), so one that shows none has not reported. A stream is counted until its connection ends or the server ends it, read or not. A stopped server ends on 0; one killed, or stopped while the collector did not answer, stays counted at its last for five minutes, beside the server started after it. The bounds are each server's own, so a sum over two servers is not to be read against one: keyed /health's listen has them, with each caller's share. How many of them name a grant is Listen streams naming a grant, below this.",
+            "description": "The listen streams the MCP server holds open (ob1.mcp.listen_streams), summed over the servers picked: a sample at each metric export (a minute apart unless set otherwise), not each open and close, so a server just started is not counted until its first. 0 is a server's own word that it holds none. No data where no server picked sends the count: the REST core never does, and an MCP server does from the release that has it hold streams (SMD-4347), so one of that release or later that shows none has not reported. A stream is counted until its connection ends or the server ends it, read or not. A stopped server ends on 0; one killed, or stopped while the collector did not answer, stays counted at its last for five minutes, beside the server started after it. The bounds are each server's own, so a sum over two servers is not to be read against one: keyed /health's listen has them, with each caller's share. How many of them name a grant is Listen streams naming a grant, below this.",
             "datasource": {"type": "prometheus", "uid": "prometheus"},
             "gridPos": {"x": 0, "y": 24, "w": 12, "h": 7},
             "targets": [
@@ -2687,7 +2687,7 @@ configs:
             "type": "timeseries",
             "id": 32,
             "title": "Listen pass unanswered",
-            "description": "How long the MCP server's pass has had no answer (ob1.mcp.listen_pass.unanswered): once a minute, while a listen stream is held, it asks the REST core which callers that hold one still stand, and ends the streams of those that do not; left without an answer, it asks on until it has one, a stream held or not. The seconds since the pass that first had no answer, the most over the servers picked; 0 once a pass is answered, while no caller holds a stream, and from the end of the drain of a server's stop. A server that ends without a last export leaves its last reading for five minutes, beside the server started after it. Above 0, the listen streams of the callers it had no answer for are not ended as a revoked caller's or under an operator's order meanwhile, though the streams of a grant the authorization server lists as ended still are, and those whose token named no grant: the server's line, listen pass, names the cause. No data where no server picked sends it: the REST core never does, and an MCP server always does (SMD-4347), so one that shows none has not reported. A sample at each metric export, a minute apart unless set otherwise.",
+            "description": "How long the MCP server's pass has had no answer (ob1.mcp.listen_pass.unanswered): once a minute, while a listen stream is held, it asks the REST core which callers that hold one still stand, and ends the streams of those that do not; left without an answer, it asks on until it has one, a stream held or not. The seconds since the pass that first had no answer, the most over the servers picked; 0 once a pass is answered, while no caller holds a stream, and from the end of the drain of a server's stop. A server that ends without a last export leaves its last reading for five minutes, beside the server started after it. Above 0, the listen streams of the callers it had no answer for are not ended as a revoked caller's or under an operator's order meanwhile, though the streams of a grant the authorization server lists as ended still are, and those whose token named no grant: the server's line, listen pass, names the cause. No data where no server picked sends it: the REST core never does, and an MCP server does from the release that has it hold streams (SMD-4347), so one of that release or later that shows none has not reported. A sample at each metric export, a minute apart unless set otherwise.",
             "datasource": {"type": "prometheus", "uid": "prometheus"},
             "gridPos": {"x": 12, "y": 24, "w": 12, "h": 7},
             "targets": [

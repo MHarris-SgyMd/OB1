@@ -10042,7 +10042,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const c = (...codes: number[]) => String.fromCharCode(...codes);
   const asGiven = input.safeParse({ name: "  Büro laptop\t", reason: " why " });
   const blankReasons = [" ", "\t\n", c(0x200b), c(0xad), c(0x2060), c(0xfeff), c(1), c(0x7f), c(0x85), ` ${c(0x200b)} ${c(0x1f)}`];
-  assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && !/applies an order yet|next change|recorded and ends nothing|holds a listen stream yet|turns them on|has nothing to end/.test(spec.description)
+  assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && !/applies an order yet|next change|recorded and ends nothing|[Nn]o (MCP )?server holds|holds (one|a (listen )?stream) yet|turns them on|has nothing to end|no stream to end/.test(spec.description)
       && /the MCP server ends the streams that name opened before the order at its next pass/.test(spec.description) && /an order it cannot read waits for the pass that reads it/.test(spec.description)
       && /exactly as keyed `\/health` shows it under `listen`/.test(spec.description) && /Operator only/.test(spec.description) && /512 characters at most/.test(spec.description)
       && /to keep a caller out, revoke its key/.test(spec.description) && /at its next pass, within about a minute, each with a closing frame, and gives their places back/.test(spec.description)

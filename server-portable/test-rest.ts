@@ -623,8 +623,9 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
   assert(answered?.ordersRead?.type === "boolean" && /every order on a name asked of is in this answer/.test(answered.ordersRead.description ?? "") && /says nothing of whether they can be/.test(answered.ordersRead.description ?? "")
       && same(answered?.callers?.items?.properties?.order?.required, ["id", "at", "ageSeconds"])
       && ((doc.paths["/v1/callers/standing"]?.post as { description?: string } | undefined)?.description ?? "").includes("which the MCP server applies once by its `id`, to the streams that name opened before it; `ordersRead`")
-      && !/holds a stream yet|turns them on/.test((doc.paths["/v1/callers/standing"]?.post as { description?: string } | undefined)?.description ?? "(none)"),
-    `the document's answer has ordersRead, said as every order on a name asked of being in the answer and no more, and each pair's order by its id, its time and its age; and the route's own words say what the MCP server does with an order, and no longer that no server holds a stream, which one does since SMD-4347's last pull request (${String(answered?.ordersRead?.type)})`);
+      // …in no words of the kind, anywhere in the document (review pass 1: the old sentence in another description passed, and so did a new one of the same sense).
+      && !/[Nn]o (MCP )?server holds|holds (one|a (listen )?stream) yet|turns them on/.test(JSON.stringify(doc)),
+    `the document's answer has ordersRead, said as every order on a name asked of being in the answer and no more, and each pair's order by its id, its time and its age; and the route's own words say what the MCP server does with an order, and nothing in the document says any longer that no server holds a stream, which one does since SMD-4347's last pull request (${String(answered?.ordersRead?.type)})`);
   revokedNow.clear();
 }
 
