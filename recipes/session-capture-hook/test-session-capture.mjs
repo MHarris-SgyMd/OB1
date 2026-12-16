@@ -7249,8 +7249,8 @@ try {
   assert(["SMD-12", "SMD-20", "SMD-21", "SMD-70", "SMD-30", "SMD-40"].every((k) => names.tickets.has(k)) && !names.tickets.has("SMD-50")
     && names.tickets.get("SMD-30").said === false && names.tickets.get("SMD-12").said === true && names.tickets.get("SMD-20").said === true && names.tickets.get("SMD-21").said === true,
     `tickets are read from every source but a subagent's, a branch's and an ask's in either case; only a tool result's are marked unsaid (${[...names.tickets.keys()].join(",")})`);
-  // The commit message's `#1113` is a bare #N in a tool's input: no PR there (review pass 2); its `PR 1110` is one.
-  assert(JSON.stringify(prKeys) === JSON.stringify(["#101", "#102", "#1110", "#1120", "o/other#7", "o/r#106", "o2/r2#43", "o3/r3#44", "other/repo#42"]),
+  // The commit message's `#1113` and `PR 1110` are in a tool's input, where a PR is a gh command's alone (review passes 2 and 7).
+  assert(JSON.stringify(prKeys) === JSON.stringify(["#101", "#102", "#1120", "o/other#7", "o/r#106", "o2/r2#43", "o3/r3#44", "other/repo#42"]),
     `PRs are read from the conversation alone (a url with its repo, PR N of three digits in either case, a tool's input, a PR link, gh's -R or --repo before or after the verb), never a tool result, a piece's PR 2, a short #N, a subagent's, the harness's own, or a gh whose repository flag can't be read (${prKeys.join(",")})`);
   assert(names.tickets.get("SMD-90")?.said === true && names.tickets.has("SMD-93") && names.tickets.get("SMD-91")?.said === true && !names.tickets.has("SMD-92") && names.tickets.get("SMD-97")?.said === false,
     "a key at the start of a line in a tool's input (a commit message), in a nested input, and in an ask in lower case is read; a harness entry's (isMeta) is not; a file the session wrote names its keys unsaid, as a tool result does, and its PRs not at all (review pass 1)");
@@ -7349,10 +7349,24 @@ try {
   // Review pass 6: flags between a gh verb and its number, a repository flag among them; PR#N with no space.
   const flagged = namesOf([JSON.stringify(assistant([{ type: "text", text: "see PR#1313" }, { type: "tool_use", id: "t7", name: "Bash", input: { command: "gh pr view --json state,mergedAt 1310 && gh pr checks --watch 1311; gh pr view -R o5/r5 --json state 1312" } }]))]);
   assert([...flagged.prs.keys()].sort().join() === "#1310,#1311,#1313,o5/r5#1312", `a gh command's number is read past flags between it and the verb, a repository flag among them; PR#N is a PR (review pass 6) (${[...flagged.prs.keys()].join()})`);
+  // Review pass 7: a flag's value is never the PR, a number or quoted words among them; a url stands for the number;
+  // a command that writes a file names no PR outside a gh command.
+  const valued = namesOf([JSON.stringify(assistant([{ type: "tool_use", id: "t8", name: "Bash", input: { command: "gh pr checks --interval 10 1320; gh pr comment --body \"see 12\" 1321; gh pr view https://github.com/o6/r6/pull/77; gh pr merge 1322 --merge --match-head-commit abc; sed -i 's|PR 101|https://github.com/o/r/pull/113|' test.mjs" } }]))]);
+  assert([...valued.prs.keys()].sort().join() === "#1320,#1321,#1322,o6/r6#77", `a gh flag's value, a number or quoted words, is never its PR; a url stands for one; a sed writing a test names none (review pass 7) (${[...valued.prs.keys()].join()})`);
+  // Review pass 7: a partial compaction's kept segment, written above its boundary, is in the window.
+  const TP = join(R15, "preserved.jsonl");
+  writeFileSync(TP, jl([userText("old ask: SMD-1"), userText("continue SMD-4529", { uuid: "aaaa1111-0000-4000-8000-000000000001" }), userText("kept too", { uuid: "aaaa1111-0000-4000-8000-000000000002" }),
+    { ...BOUNDARY, compactMetadata: { trigger: "auto", preservedSegment: { headUuid: "aaaa1111-0000-4000-8000-000000000001", tailUuid: "aaaa1111-0000-4000-8000-000000000002" } } }, userText("This session is being continued.", { isCompactSummary: true })]));
+  const kept = windowLines(TP);
+  assert(kept.lines.some((l) => l.includes("SMD-4529")) && !kept.lines.some((l) => l.includes("SMD-1\"")), `a partial compaction's kept segment, above its boundary, is read; what came before it is not (review pass 7) (${kept.lines.length} lines)`);
+  // Review pass 7: a token file whose ticket is no key is never called released.
+  const freeTicket = renderRestore({ names: namesOf([]), brains: [{ name: "stable", connector: "open-brain", claims: [live(9950, "SMD-950", { worktree: "far" })], complete: true, probed: new Set(["SMD-5217 PR 2"]) }], prs: [], root: RWT, session: null, tokens: [{ id: uuid(9951), ticket: "SMD-5217 PR 2", server: "open-brain" }] }) ?? "";
+  assert(/"SMD-5217 PR 2": claim 00009951's token is in this worktree, but the claim is not live: released, or lapsed/.test(freeTicket), `a token file whose ticket is no key is never called released (review pass 7) (${freeTicket.split("\n").slice(1).join(" | ")})`);
   // Review pass 3: what the harness hands back as a user entry is output — a `! cmd`'s stdout, a local command's, a
   // task notification — not the user's words; the command the user typed is theirs, but no prose.
   const harness = namesOf([
     JSON.stringify(userText("<bash-input>gh pr view 1301 && echo #1302</bash-input>")),
+    JSON.stringify(userText("<bash-input>sed -i s/PR 1400/x/ notes.md</bash-input>")),
     JSON.stringify(userText("<bash-stdout>Merge pull request #1117 from o/smd-98-x\nSMD-98</bash-stdout><bash-stderr></bash-stderr>")),
     JSON.stringify(userText("<local-command-stdout>PR 1303 and SMD-99</local-command-stdout>")),
     JSON.stringify(userText("<task-notification>agent done: SMD-100, PR 1304</task-notification>", { origin: { kind: "task-notification" } })),
@@ -7431,7 +7445,7 @@ try {
     // As the server answers: live claims alone without include_ended; with it, a ticket's claims in every state,
     // released history included, which the restore drops.
     // Review pass 6: a lapsed claim on another piece of a ticket this worktree holds live; a claim recorded for a session.
-    const all = [...claims, live(9112, "SMD-96", { worktree: "old-wt" }, { state: "released" }), live(9113, "SMD-20", { worktree: "far-wt" }, { state: "lapsed", piece: "PR 1" }), live(9114, "SMD-31", {}, { session: "sess-pv", label: "no place" })];
+    const all = [...claims, live(9112, "SMD-96", { worktree: "old-wt" }, { state: "released" }), live(9113, "SMD-20", { worktree: "far-wt" }, { state: "lapsed", piece: "PR 1" }), live(9114, "SMD-31", {}, { session: "sess-pv", label: "no place" }), live(9115, "ZZZ-5", { worktree: "far-wt" }, { state: "lapsed" })];
     const answer = (value) => Response.json(envelope({ result: { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value } }));
     if (args.include_ended) return answer({ claims: all.filter((c) => !args.ticket || c.issue === args.ticket), truncated: restoreTicketMore, cursor: restoreTicketMore ? "more" : null });
     const liveOnes = all.filter((c) => c.state === "live");
@@ -7533,6 +7547,15 @@ try {
       && repoAt("named-default", '[remote "origin"]\n\turl = https://github.com/me/mine.git\n\tgh-resolved = Other/Name\n') === "other/name"
       && repoAt("github-remote", '[remote "origin"]\n\turl = https://github.com/me/mine.git\n[remote "github"]\n\turl = git@github.com:gh/r.git\n') === "gh/r",
       "the repository is gh's own pick: its set default, as base or by name, else upstream, github, origin (review pass 5)");
+    // Review pass 7: a set default whose url is no GitHub one (an ssh host alias) falls through to gh's order.
+    assert(repoAt("alias-default", '[remote "origin"]\n\turl = git@gh-work:me/mine.git\n\tgh-resolved = base\n[remote "upstream"]\n\turl = https://github.com/org/main.git\n') === "org/main",
+      "a set default's url read as no GitHub one falls through to upstream, github, origin (review pass 7)");
+    // Review pass 7: a named ticket whose only claim lapsed, of a team the live list holds none of, is found through the
+    // session's branch.
+    const T6 = join(R15, "t6.jsonl");
+    writeFileSync(T6, jl([BOUNDARY, userText("continue ZZZ-5", { gitBranch: "me/zzz-5-thing" })]));
+    const zzz = await restore({ ...hookIn, transcript_path: T6 }, [{ name: "brain", root: STATE, cfg: brainCfg }], { gh: join(GH, "gh") });
+    assert(/^Lapsed claims, never released.*:\n- ZZZ-5: claim 00009115 .*worktree "far-wt"/m.test(zzz ?? ""), `a lapsed claim on a named ticket of a team no live claim holds is found through the session's branch (review pass 7) (${(zzz ?? "").split("\n").slice(1).join(" | ")})`);
     const ghe = namesOf([JSON.stringify(assistant([{ type: "tool_use", id: "t6", name: "Bash", input: { command: "gh pr view 46 -R ghe.corp.com/team/svc; gh pr view 47 -R github.com/o4/r4" } }]))]);
     assert([...ghe.prs.keys()].join() === "o4/r4#47", `a GitHub Enterprise host's PR is not looked up on github.com; github.com's host prefix is read (review pass 5) (${[...ghe.prs.keys()].join()})`);
     // Review pass 4: a url's PR needs no directory; a --harness typo on the restore hook exits 0; a date or a colour is

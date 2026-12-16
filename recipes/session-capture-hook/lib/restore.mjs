@@ -78,7 +78,18 @@ export function windowLines(path, maxBytes = WINDOW_MAX_BYTES) {
       const lineEnd = buf.indexOf(0x0a, at);
       try {
         const o = JSON.parse(buf.toString("utf8", lineStart, lineEnd < 0 ? got : lineEnd));
-        if (o?.type === "system" && o?.subtype === "compact_boundary") { start = lineStart; found = true; break; }
+        if (o?.type === "system" && o?.subtype === "compact_boundary") {
+          start = lineStart;
+          found = true;
+          // A partial compaction keeps a segment of messages, written above its boundary, that the next summary is written
+          // from too: the window starts at the segment's head where it is in the bytes read (review pass 7).
+          const head = o.compactMetadata?.preservedSegment?.headUuid ?? o.compact_metadata?.preserved_segment?.head_uuid;
+          if (typeof head === "string" && /^[0-9a-f-]{8,64}$/i.test(head)) {
+            const at2 = buf.lastIndexOf(Buffer.from(`"uuid":"${head}"`), lineStart);
+            if (at2 >= 0) start = Math.max(buf.lastIndexOf(0x0a, at2) + 1, tail ? buf.indexOf(0x0a) + 1 : 0);
+          }
+          break;
+        }
       } catch { /* not a whole entry: a quote of the word */ }
     }
     return { lines: buf.toString("utf8", start, got).split("\n").filter((l) => l.trim()), cut: tail && !found };
@@ -96,6 +107,8 @@ export function windowLines(path, maxBytes = WINDOW_MAX_BYTES) {
  * zero; read upper-cased. renderRestore keeps only keys of a team in use, so `utf-8` and `sha-256` are none.
  */
 const TICKET_RE = /(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,15})-([1-9][0-9]{0,9})(?![0-9])/g;
+/** A ticket key whole, as a token file's `ticket` holds one when it holds a key at all. */
+const TICKET_KEY_RE = /^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$/;
 /** A branch's first ticket-shaped word, in either case (`me/smd-12-words`). */
 const BRANCH_TICKET_RE = /(?:^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,15})-([1-9][0-9]{0,9})(?![0-9])/;
 /**
@@ -106,30 +119,55 @@ const BRANCH_TICKET_RE = /(?:^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,15})-([1-9][0
  * as `PR 1120` (review pass 6). A gh command's own number is ghPrsIn's.
  */
 const PR_RE = /github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/pull\/(\d{1,9})\b|\b[Pp][Rr] ?#? ?(\d{3,9})\b(?!-\d)|(?<![\w&])#(\d{3,5})\b(?!-\d)/g;
+/** One gh pr command, in one command of a line (cut at `;`, `&`, `|`): what comes before the verb, and its arguments. */
+const GH_PR_RE = /\bgh\b([^;&|\n]*?)\bpr\s+(?:view|checks|diff|merge|close|ready|reopen|edit|comment|review)\b([^;&|\n]*)/g;
 /**
- * One gh command's PR: `gh … pr <verb> [flags] N …`, in one command of a line (cut at `;`, `&`, `|`). Flags may come
- * between the verb and the number (`gh pr view --json state 1120`, `gh pr checks --watch 1120`; review pass 6): a flag's
- * value never starts with a digit or `#`, so the number is not taken for one. Groups: before the verb, between it and
- * the number, the number, after it.
+ * The gh pr flags that take no value. Every other flag takes the next word as its value, so `--interval 10` or
+ * `--body "see 12"` is never read as the PR (review pass 7, where a value-shaped rule read both as PRs).
  */
-const GH_PR_RE = /\bgh\b([^;&|\n]*?)\bpr\s+(?:view|checks|diff|merge|close|ready|reopen|edit|comment|review)((?:\s+-{1,2}[A-Za-z][\w-]*(?:[ =](?![#\d])[^\s;&|]+)?)*)\s+#?(\d{1,9})\b([^;&|\n]*)/g;
-/**
- * A gh command's repository flag, before or after the verb: `-R o/r`, `--repo o/r`, `--repo=o/r`, quoted or not, or
- * `host/o/r`. Only github.com's host is read: another (GitHub Enterprise) is not looked up, since `-R o/r` alone would
- * read github.com's PR of that number (review pass 5).
- */
-const GH_REPO_RE = /(?:^|\s)(?:-R|--repo)(?:\s+|=)["']?(?:(?:www\.)?github\.com\/)?([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})["']?(?=\s|$)/;
-/** A gh flag naming a repository in a form GH_REPO_RE can't read: that command's PR is not looked up, rather than looked up in the wrong one. */
-const GH_ANY_REPO_RE = /(?:^|\s)(?:-R|--repo)(?:\s|=|$)/;
+const GH_BOOL_FLAGS = new Set(["--comments", "-c", "--web", "-w", "--watch", "--fail-fast", "--required", "--patch", "--name-only", "--admin", "--auto", "--delete-branch", "-d", "--disable-auto", "--merge", "-m", "--rebase", "-r", "--squash", "-s", "--undo", "--edit-last", "--approve", "-a", "--request-changes", "--comment", "--draft"]);
+/** A repository as `-R` takes it: `o/r`, or `github.com/o/r`. Another host (GitHub Enterprise) is no github.com repository (review pass 5). */
+const GH_REPO_VALUE_RE = /^(?:(?:www\.)?github\.com\/)?([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})$/;
+/** A PR's GitHub url as gh takes it in place of a number. */
+const GH_PR_URL_RE = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/pull\/(\d{1,9})(?:[/?#].*)?$/;
 
-/** The PRs gh commands in `text` name: `{ n, repo }`, the repo its `-R` or `--repo` gives, else null (the session's own). */
+/** A command's words, as a shell splits them: on white space, a quoted run one word, its quotes dropped. */
+function shellWords(s) {
+  return [...String(s).matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+}
+
+/**
+ * The PRs gh commands in `text` name: `{ n, repo }`. A command's PR is its first positional argument — a number, `#N`,
+ * or a PR's url — past its flags and their values. Its repository is its `-R` or `--repo`, before the verb or among
+ * the arguments, else null (the session's own); one that can't be read, or is another host's, means no lookup rather
+ * than a lookup in the wrong repository.
+ */
 export function ghPrsIn(text) {
   const out = [];
   for (const m of String(text).matchAll(GH_PR_RE)) {
-    const flags = `${m[1]} ${m[2]} ${m[4]}`;
-    const repo = GH_REPO_RE.exec(flags)?.[1] ?? null;
-    if (repo === null && GH_ANY_REPO_RE.test(flags)) continue;
-    out.push({ n: Number(m[3]), repo });
+    let repo = null, unread = false, pos = null;
+    const takeRepo = (v) => { const r = GH_REPO_VALUE_RE.exec(v ?? ""); if (r) repo = r[1]; else unread = true; };
+    const before = shellWords(m[1]);
+    for (let i = 0; i < before.length; i++) {
+      if (before[i] === "-R" || before[i] === "--repo") takeRepo(before[++i]);
+      else if (before[i].startsWith("--repo=")) takeRepo(before[i].slice(7));
+    }
+    const args = shellWords(m[2]);
+    for (let i = 0; i < args.length; i++) {
+      const w = args[i];
+      if (w.length > 1 && w.startsWith("-")) {
+        if (w === "-R" || w === "--repo") takeRepo(args[++i]);
+        else if (w.startsWith("--repo=")) takeRepo(w.slice(7));
+        else if (!w.includes("=") && !GH_BOOL_FLAGS.has(w)) i++; // its value
+        continue;
+      }
+      pos ??= w;
+    }
+    if (unread || pos === null) continue;
+    const num = /^#?(\d{1,9})$/.exec(pos);
+    const url = GH_PR_URL_RE.exec(pos);
+    if (num) out.push({ n: Number(num[1]), repo });
+    else if (url) out.push({ n: Number(url[3]), repo: `${url[1]}/${url[2]}` });
   }
   return out;
 }
@@ -166,12 +204,15 @@ const FILE_WRITE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"])
  * the conversation itself — an ask, the assistant's words, a tool's input, a summary, a branch, a PR link — or only in
  * a tool's result or a file the session wrote (FILE_WRITE_TOOLS; a test's fixtures are not its work). A subagent's
  * entries (`isSidechain`) are not the session's, nor the harness's own (`isMeta`). Returns
- * `{ tickets: Map<key, {at, said}>, prs: Map<"repo#n" | "#n", {n, repo, at}> }`; a PR is read from the conversation
- * alone, never from a tool's result, where numbers abound. A branch names a ticket but no team (review passes 5, 6).
+ * `{ tickets: Map<key, {at, said}>, prs: Map<"repo#n" | "#n", {n, repo, at}>, branchTeams: Set }`. A PR is read from
+ * the conversation alone, never from a tool's result, where numbers abound; in a command, a typed or a tool's, only
+ * through a gh command (review pass 7: a `sed` writing a test's fixtures named PRs). A branch names a ticket, and
+ * its team (`branchTeams`) says which tickets are worth a read of the brain, never which are listed (review passes 5-7).
  */
 export function namesOf(lines) {
   const tickets = new Map();
   const prs = new Map();
+  const branchTeams = new Set();
   const ticket = (key, at, said) => {
     const t = tickets.get(key);
     tickets.set(key, { at: Math.max(at, t?.at ?? -1), said: Boolean(said || t?.said) });
@@ -181,13 +222,14 @@ export function namesOf(lines) {
     const k = `${repo ?? ""}#${n}`;
     prs.set(k, { n, repo, at: Math.max(at, prs.get(k)?.at ?? -1) });
   };
-  // `prose` is words — an ask, the assistant's, a summary — where a bare `#N` is a PR; in a tool's input it is as
-  // often a colour or another repository's issue (review pass 2).
-  const read = (text, at, said, prose = false) => {
+  // `prose` is words — an ask, the assistant's, a summary — where a bare `#N` is a PR; elsewhere it is as often a
+  // colour or another repository's issue (review pass 2). `command` is a command, a tool's input or one the user
+  // typed, where a PR is a gh command's alone (review pass 7).
+  const read = (text, at, said, prose = false, command = false) => {
     if (!text) return;
     for (const m of text.matchAll(TICKET_RE)) ticket(`${m[1].toUpperCase()}-${m[2]}`, at, said);
     if (!said) return;
-    for (const m of text.matchAll(PR_RE)) if (m[5] === undefined || prose) pr(Number(m[3] ?? m[4] ?? m[5]), m[1] ? `${m[1]}/${m[2]}` : null, at);
+    if (!command) for (const m of text.matchAll(PR_RE)) if (m[5] === undefined || prose) pr(Number(m[3] ?? m[4] ?? m[5]), m[1] ? `${m[1]}/${m[2]}` : null, at);
     for (const g of ghPrsIn(text)) pr(g.n, g.repo, at);
   };
   lines.forEach((l, at) => {
@@ -196,21 +238,21 @@ export function namesOf(lines) {
     if (!o || typeof o !== "object" || o.isSidechain === true || o.isMeta === true) return;
     if (o.type === "pr-link" && typeof o.prUrl === "string") { read(o.prUrl, at, true); return; }
     if (o.type !== "user" && o.type !== "assistant") return;
-    if (typeof o.gitBranch === "string") { const t = ticketOfBranch(o.gitBranch); if (t) ticket(t, at, true); }
+    if (typeof o.gitBranch === "string") { const t = ticketOfBranch(o.gitBranch); if (t) { ticket(t, at, true); branchTeams.add(t.split("-")[0]); } }
     const content = o.message?.content;
     // What the harness hands back in a user entry is output, as a tool's result is (review pass 3): a `! cmd`'s
     // stdout, a local command's, a task notification (`origin.kind`). Its keys mark claims held elsewhere; it names
     // no PR and no unclaimed ticket. A `! cmd`'s own command line and a slash command are what the user typed.
     const output = o.type === "user" && ((o.origin?.kind && o.origin.kind !== "human") || (typeof content === "string" && HARNESS_OUTPUT_RE.test(content)));
-    if (typeof content === "string") { read(content, at, !output, !output && !HARNESS_INPUT_RE.test(content)); return; }
+    if (typeof content === "string") { const typed = HARNESS_INPUT_RE.test(content); read(content, at, !output, !output && !typed, typed); return; }
     if (!Array.isArray(content)) return;
     for (const b of content) {
       if (b?.type === "text") read(String(b.text ?? ""), at, !output, !output);
-      else if (b?.type === "tool_use") { const said = !FILE_WRITE_TOOLS.has(String(b.name ?? "")); for (const s of inputStrings(b.input)) read(s, at, said); }
+      else if (b?.type === "tool_use") { const said = !FILE_WRITE_TOOLS.has(String(b.name ?? "")); for (const s of inputStrings(b.input)) read(s, at, said, false, true); }
       else if (b?.type === "tool_result") read(blocksText(b.content), at, false);
     }
   });
-  return { tickets, prs };
+  return { tickets, prs, branchTeams };
 }
 
 // ── The reads ────────────────────────────────────────────────────────────────
@@ -285,10 +327,13 @@ export async function brainClaims(cfg, { names, tokens }, deadline) {
   // find a live claim the cut list missed, with none (review pass 6). Its first page still has until the deadline.
   const now = Date.now();
   const live = await liveClaims(cfg, deadline, now + Math.max(0, (deadline - now) / 2));
-  const teams = teamsInUse(live.claims, tokens);
+  // Worth a read: tickets of a team the live claims, the tokens or the session's branches use. A branch's team is read,
+  // never listed (a probe of NODE-22 finds nothing and adds no team), so a ticket whose only claims lapsed is found
+  // when the live list holds none of its team (review pass 7).
+  const teams = new Set([...teamsInUse(live.claims, tokens), ...(names.branchTeams ?? [])]);
   const liveIds = new Set(live.claims.map((c) => String(c.id).toLowerCase()));
   const named = [...names.tickets].filter(([k, s]) => s.said && teams.has(k.split("-")[0])).sort((x, y) => y[1].at - x[1].at).slice(0, RESTORE_LIMITS.probes).map(([k]) => k);
-  const ownEnded = tokens.filter((t) => t.ticket && t.server === cfg.connector && !liveIds.has(t.id)).map((t) => String(t.ticket).toUpperCase());
+  const ownEnded = tokens.filter((t) => TICKET_KEY_RE.test(String(t.ticket ?? "")) && t.server === cfg.connector && !liveIds.has(t.id)).map((t) => String(t.ticket).toUpperCase());
   const probe = [...new Set([...named, ...ownEnded])];
   const reads = await Promise.all(probe.map((t) => ticketClaims(cfg, t, deadline).then((cs) => ({ t, cs }), () => ({ t, cs: null }))));
   const byId = new Map(live.claims.map((c) => [String(c.id).toLowerCase(), c]));
@@ -423,7 +468,7 @@ export function repoOfCheckout(root) {
   }
   const repoOf = (url) => { const m = /github\.com[:/]+([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?\/?$/.exec(url ?? ""); return m ? `${m[1]}/${m[2]}`.toLowerCase() : null; };
   for (const r of remotes.values()) {
-    if (r.resolved === "base") return repoOf(r.url);
+    if (r.resolved === "base" && repoOf(r.url)) return repoOf(r.url); // a url read as no GitHub one falls through (review pass 7)
     if (r.resolved && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(r.resolved)) return r.resolved.toLowerCase();
   }
   for (const name of ["upstream", "github", "origin"]) { const repo = repoOf(remotes.get(name)?.url); if (repo) return repo; }
@@ -481,7 +526,7 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
   const tokenIds = new Set(tokens.map((t) => t.id));
   const out = [];
   // A ticket key as the token file holds it is text of its own: shown as a key when it is one, else quoted.
-  const keyOrQuoted = (v) => (/^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$/.test(String(v ?? "")) ? String(v).toUpperCase() : quoted(v, 40) ?? "a ticket");
+  const keyOrQuoted = (v) => (TICKET_KEY_RE.test(String(v ?? "")) ? String(v).toUpperCase() : quoted(v, 40) ?? "a ticket");
   for (const b of brains) {
     if (!b.claims) continue;
     const live = b.claims.filter((c) => c.state === undefined || c.state === "live");
@@ -521,7 +566,7 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
     const lapsedAt = new Map(lapsed.map((c) => [String(c.id).toLowerCase(), c.expiresAt]));
     const gone = b.complete ? tokens.filter((t) => t.server === b.connector && !liveIds.has(t.id)) : [];
     const endedAs = (t) => (lapsedAt.has(t.id) ? `lapsed${when(lapsedAt.get(t.id)) ? ` ${when(lapsedAt.get(t.id))}` : ""} and was never released`
-      : t.ticket && lapsedRead(t.ticket) ? "was released" : "is not live: released, or lapsed (its ticket's lapsed claims were not read)");
+      : TICKET_KEY_RE.test(String(t.ticket ?? "")) && lapsedRead(t.ticket) ? "was released" : "is not live: released, or lapsed (its ticket's lapsed claims were not read)");
     const goneLine = (t) => `- ${keyOrQuoted(t.ticket)}${quoted(t.piece, 40) ? ` piece ${quoted(t.piece, 40)}` : ""}: claim ${shortId(t.id)}'s token is in this worktree, but the claim ${endedAs(t)}`;
     const tag = several ? ` (brain ${b.name})` : "";
     const capped = (lines, n) => [...lines.slice(0, n), ...(lines.length > n ? [`- and ${lines.length - n} more`] : [])];
