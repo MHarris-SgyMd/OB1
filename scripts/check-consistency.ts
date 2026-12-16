@@ -16135,10 +16135,14 @@ const REFUSALS: readonly string[] = [
   "// @ts-expect-error a restore's files read by name", "void r[\"files\"];",
   "}",
 ];
-/** `_refusals`' body in `text`, its trimmed lines from below its signature to its closing brace; null with no signature. */
+/**
+ * `_refusals`' body in `text`, its trimmed lines from below its signature to its closing brace; null with no signature.
+ * The signature is found as code (`blanked`'s reading), so a commented-out copy above the real one is not the one read.
+ */
 function refusalsBody(text: string): string[] | null {
   const lines = text.split("\n").map((l) => l.trim());
-  const at = lines.indexOf(DEFINER_SIGNATURES.find(([fn]) => fn === "_refusals")![1]);
+  const sig = DEFINER_SIGNATURES.find(([fn]) => fn === "_refusals")![1];
+  const at = blanked(text, true).split("\n").findIndex((l) => l.trim() === sig);
   if (at < 0) return null;
   const end = lines.indexOf("}", at);
   return end < 0 ? lines.slice(at + 1) : lines.slice(at + 1, end + 1);
@@ -16163,9 +16167,12 @@ function checkDefinerPins() {
   for (const [fn, signature] of DEFINER_SIGNATURES) {
     if (!signatureIn(helpers, signature)) fail(DEFINER_HELPERS, `${fn} is no longer \`${signature}\`, in code. A last definer and a restore's files read the migration files, so their answers must be no string the typecheck lets a row compare with a file (SMD-5022), and _refusals holds that in the typecheck; print an answer in a message, \`\${…}\` (check 65, SMD-5232, SMD-4732)`);
   }
-  // `_refusals` whole: its body as REFUSALS lists it. Probed on a copy with one refusal dropped.
-  const whole = `${DEFINER_SIGNATURES.find(([fn]) => fn === "_refusals")![1]}\n${REFUSALS.join("\n")}\n`;
-  if (JSON.stringify(refusalsBody(whole)) !== JSON.stringify(REFUSALS) || JSON.stringify(refusalsBody(whole.replace(`${REFUSALS[1]}\n`, ""))) === JSON.stringify(REFUSALS)) fail(SELF, "check 65 no longer reads _refusals' body as written, or no longer tells one with a refusal dropped (SMD-4732)");
+  // `_refusals` whole: its body as REFUSALS lists it. Probed on a copy with one refusal dropped, and on an emptied body
+  // below a commented-out copy of the whole function.
+  const refusalsSig = DEFINER_SIGNATURES.find(([fn]) => fn === "_refusals")![1];
+  const whole = `${refusalsSig}\n${REFUSALS.join("\n")}\n`;
+  const matches = (t: string) => JSON.stringify(refusalsBody(t)) === JSON.stringify(REFUSALS);
+  if (!matches(whole) || matches(whole.replace(`${REFUSALS[1]}\n`, "")) || matches(`/*\n${whole}*/\n${refusalsSig}\n}\n`)) fail(SELF, "check 65 no longer reads _refusals' body as written, or no longer tells one with a refusal dropped, or reads a commented-out copy for the real one (SMD-4732)");
   const body = refusalsBody(helpers);
   if (body && JSON.stringify(body) !== JSON.stringify(REFUSALS)) fail(DEFINER_HELPERS, `_refusals' body is no longer as check 65's REFUSALS lists it: each \`@ts-expect-error\` line and the line it expects to fail hold LastDefiner and Restored to no string and no array; a line dropped or emptied leaves one unheld while the typecheck passes. Keep them, or change both together (check 65, SMD-4732)`);
 }

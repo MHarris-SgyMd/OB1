@@ -107,7 +107,7 @@ export async function freshBrain(): Promise<PGlite> {
     try {
       await db.exec(subst(readFileSync(join(MIGRATIONS, f), "utf8")));
     } catch (e) {
-      assert(false, `${f} applied for a part's own database (freshBrain) — ${(e as Error).message}`);
+      assert(false, `${f} applied for a database of its own (freshBrain) — ${(e as Error).message}`);
     }
   }
   return db;
