@@ -14449,7 +14449,7 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && blockLines({ status: "stale" }).includes(`   WAITS: ${gui.PART_WAITS.stale}`) && blockLines({ status: "stale", older_edited: true }).includes(`   WAITS: ${gui.PART_WAITS.staleMoved}`)
       && gui.PART_WAITS_KEY === PARTS_WAIT_KEY.replace("A part marked WAITS ", "A part marked Waits ") && gui.PART_WAITS_KEY.startsWith("A part marked Waits ")
       // Review pass 3: what a part is, above the page's list, is the listing's own sentence (it was typed in the markup).
-      && gui.PARTS_ARE === PARTS_ARE && gui.PARTS_INTRO.startsWith(`${PARTS_ARE}. `)
+      && gui.PARTS_ARE === PARTS_ARE && gui.partsIntro(false).startsWith(`${PARTS_ARE}. `) && gui.partsIntro(true).startsWith(`${PARTS_ARE}. `) && gui.partsIntro(true) !== gui.partsIntro(false)
       && blockLines({ ...DECIDED, older_edited: true }).includes(`   MOVED: ${gui.PART_MOVED}`)
       && shown({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true }).whole?.said === gui.PART_WHOLE_BY_PASS
       && blockLines({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true }).at(-1) === `   WHOLE: this pair also holds a whole-thought proposal, ${gui.PART_WHOLE_BY_PASS} — proposal ${W}`
@@ -14614,19 +14614,24 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
 
   // Everything the page is given: its filters without the cursor, its parts as rows, the next page's address while
   // more follow, the first page's from a page that followed a cursor, how many follow, and an empty page's words.
-  // Nothing beside them.
+  // SMD-4446 PR 3d-2: and the session's three, whether it may decide a part, what a decision it just made says, and
+  // the page's own place for a decision's form to post to, the cursor in it. A caller that names no session reads,
+  // and decides nothing. Nothing beside them.
   const answer = (over: Record<string, unknown> = {}) => ({ status: "all", parts: [part(), part({ id: W })], cursor, remaining: 7, pastCursor: false, ...over }) as never;
   const firstPage = gui.partsPage(answer(), read("status=all&limit=2"), "/dashboard/parts");
   const laterPage = gui.partsPage(answer({ cursor: null, remaining: 0 }), read(`limit=2&after=${cursor}`), "/dashboard/parts");
   const emptyPage = (query: string) => gui.partsPage(answer({ parts: [], cursor: null, remaining: 0 }), read(query), "/dashboard/parts");
-  assert(Object.keys(firstPage).sort().join() === "empty,first,next,parts,q,remaining" && JSON.stringify(firstPage.parts) === JSON.stringify([shown(), shown({ id: W })])
+  const decidingPage = gui.partsPage(answer(), read(`status=all&limit=2&after=${cursor}`), "/dashboard/parts", { canReview: true, done: "what a decision did" });
+  assert(Object.keys(firstPage).sort().join() === "canReview,done,empty,first,here,next,parts,q,remaining" && JSON.stringify(firstPage.parts) === JSON.stringify([shown(), shown({ id: W })])
+      && firstPage.canReview === false && firstPage.done === null && firstPage.here === "status=all&limit=2" && laterPage.here === `limit=2&after=${cursor}` && emptyPage("").here === ""
+      && decidingPage.canReview === true && decidingPage.done === "what a decision did" && decidingPage.here === `status=all&limit=2&after=${cursor}` && Object.keys(decidingPage).sort().join() === Object.keys(firstPage).sort().join()
       && firstPage.next === `/dashboard/parts?status=all&limit=2&after=${cursor}` && firstPage.first === null && firstPage.remaining === 7 && firstPage.empty === null && JSON.stringify(firstPage.q) === JSON.stringify({ status: "all", limit: 2 })
       && laterPage.next === null && laterPage.first === "/dashboard/parts?limit=2" && laterPage.remaining === 0 && JSON.stringify(laterPage.q) === JSON.stringify({ status: "pending", limit: 2 })
       // The first page's address, which the error page offers too after a cursor the core refused (review pass 2: that
       // link was the bare path): the list's status and size, the defaults left out, never the cursor.
       && gui.firstPageOf(read(`status=accepted&limit=50&after=${cursor}`), "/dashboard/parts") === "/dashboard/parts?status=accepted&limit=50" && gui.firstPageOf(read(`after=${cursor}`), "/dashboard/parts") === "/dashboard/parts"
       && gui.partsPage(answer(), read(""), "/dashboard/parts").next === `/dashboard/parts?after=${cursor}`,
-    `the page is given its parts as rows, the next page's address while more follow (its filters, the defaults left out, and the cursor the page ended with), the first page's from a page that followed a cursor, and how many follow: six fields and no other, its filters without the cursor (${Object.keys(firstPage).sort().join()}; ${(firstPage.next ?? "none").replace(cursor, "…")})`);
+    `the page is given its parts as rows, the next page's address while more follow (its filters, the defaults left out, and the cursor the page ended with), the first page's from a page that followed a cursor, and how many follow; and the session's three, whether it may decide, what its decision did, and the page's own place with its cursor, none of them a session's by default: nine fields and no other, its filters without the cursor (${Object.keys(firstPage).sort().join()}; ${(firstPage.next ?? "none").replace(cursor, "…")})`);
   assert(emptyPage("").empty === "No pending settled part." && emptyPage("status=all").empty === "No settled part." && emptyPage("status=rejected").empty === "No rejected settled part."
       && emptyPage(`status=accepted&after=${cursor}`).empty === "No more accepted settled parts past this page." && emptyPage(`status=all&after=${cursor}`).empty === "No more settled parts past this page.",
     `an empty page says which empty it is: none in the status asked, or the walk's end past a cursor (${emptyPage("").empty} | ${emptyPage(`status=accepted&after=${cursor}`).empty})`);
@@ -14667,6 +14672,85 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && browse.cursorIn(` ${cursor}\n`) === cursor && browse.cursorIn("") === undefined && browse.cursorIn(null) === undefined && browse.cursorIn("a b") === undefined
       && read(`after=%20${cursor}%0A`).after === cursor && read("after=a%20b").after === undefined,
     `both lists read a cursor off the address through one reader, trimmed as the core's reader trims one: white space at its edge is no part of it, in \`after\` and in each entry of the thoughts page's trail, and a text of another shape is no cursor (${JSON.stringify(readThoughts(`after=${cursor}&back=c0.c1%20`).trail)})`);
+
+  // SMD-4446 PR 3d-2: the page decides a part, by dashboard/src/lib/part-decision.ts. Its words and bounds against
+  // the core's own, and the core's answers read through it. The page's module is pure and typed by nothing of the
+  // core's, so what holds the two together is here: a form's read is an input the core's schema takes, in each
+  // status the listing gives; the facts the page reads off a refusal are the ones the refusal's value carries; and
+  // a decision's value is the one the page's flash is made from. The store is stood in for, and answers as told.
+  const decision = await import("../dashboard/src/lib/part-decision.ts");
+  const { createCore } = await import("./core/index.ts");
+  const { refusalValue } = await import("./core/refusal.ts");
+  const { partWriterWhy } = await import("./render.ts");
+  const reviewInput = z.object(SPECS.review_settled_part.inputSchema);
+  const AT = DECIDED.reviewed_at;
+  const asksFor = (fields: Record<string, string>, d: "accept" | "reject") => decision.partDecisionOf((n) => fields[n] ?? "", d);
+  const formOf = (st: string, more: Record<string, string> = {}) => ({ id: P, was: st, ...(st === "accepted" || st === "rejected" ? { was_at: AT } : {}), ...more });
+  assert([[true, false], [false, true], [true, true], [false, false]].every(([captureOnly, lowerTrust]) => decision.partWriterWhy({ captureOnly, lowerTrust }) === partWriterWhy({ captureOnly, lowerTrust }))
+      // Each status the listing gives is a read a form carries, and what the page asks for it is an input the core takes: with the longest note, with force.
+      && PART_STATUSES.every((st) => { const r = asksFor(formOf(st, { note: "n".repeat(decision.PART_NOTE_MAX), force: "1" }), "accept"); return r.ok && reviewInput.safeParse(r.input).success && r.input.was === st && r.input.force === true; })
+      // The note's bound is the core's own: a character more is refused by both.
+      && !reviewInput.safeParse({ id: P, decision: "reject", was: "pending", note: "n".repeat(decision.PART_NOTE_MAX + 1) }).success && !asksFor(formOf("pending", { note: "n".repeat(decision.PART_NOTE_MAX + 1) }), "reject").ok
+      // A status offers the decisions the core takes of it: both of an undecided part, the other one of a decided part, whose repeat the core refuses.
+      && PART_STATUSES.every((st) => { const o = decision.partOffers(st); return st === "accepted" ? o.accept === null && o.reject !== null : st === "rejected" ? o.accept !== null && o.reject === null : o.accept !== null && o.reject !== null; })
+      && PART_STATUSES.every((st) => shown({ status: st, ...(st === "accepted" || st === "rejected" ? { reviewed_at: AT } : {}) }).reviewedAt === (st === "accepted" || st === "rejected" ? AT : null)),
+    `the page's decision is the core's: why a part is flagged for its writer in the tool's own words; a form's read of each status the listing gives is an input the core's schema takes, a decided part's time as the row gives it; a note's bound the core's; and a status is offered the decisions the core takes of it (${PART_STATUSES.map((st) => { const o = decision.partOffers(st); return `${st}: ${[o.accept, o.reject].filter(Boolean).length}`; }).join(", ")})`);
+  const deciding = { name: "writer", scope: "write", agentId: "00000000-0000-4000-8000-000000004002" } as never;
+  /** What the page says of the core's answer to a form: the form read by the page, the input parsed by the core's schema, the store answering as told, and the answer as REST gives it. */
+  const pageSays = async (store: Record<string, unknown>, fields: Record<string, string>, d: "accept" | "reject"): Promise<string> => {
+    const asked = asksFor(fields, d);
+    if (!asked.ok) return `the page refused: ${asked.error}`;
+    const parsed = reviewInput.safeParse(asked.input);
+    if (!parsed.success) return "the core's schema refused the page's input";
+    const core = createCore({ env: () => ({}) as never, door: "test", store: async () => ({ reviewSettledPart: async () => store }) as never });
+    const o = await core.reviewSettledPart(deciding, parsed.data as never);
+    if (o.ok) return decision.partDone(decision.partFlash(d, asked.input.id, o.value)) ?? "no words for the decision";
+    const body = refusalValue(o.refusal);
+    return `${decision.partForceable(String(body.code), d, asked.posted.force) ? "force offered: " : ""}${decision.partRefusal(String(body.code), body, d, asked.posted.was) ?? `no words for ${String(body.code)}`}`;
+  };
+  const refusedBy = (error: string, more: Record<string, unknown> = {}) => ({ ok: false, error, id: P, ...more });
+  const madeBy = (status: string, was: string, more: Record<string, unknown> = {}) => ({ ok: true, id: P, status, was, wasAt: was === "accepted" || was === "rejected" ? AT : null, reviewedAt: "2026-12-16T10:00:00.000Z", forced: false, reviewer: null, writerForced: null, ...more });
+  const saidOf = [
+    await pageSays(refusedBy("NOT_FOUND"), formOf("pending"), "reject"),
+    await pageSays(refusedBy("STALE_READ", { status: "rejected", reviewedAt: AT }), formOf("pending"), "accept"),
+    await pageSays(refusedBy("STALE_READ", { status: "stale", reviewedAt: null }), formOf("pending"), "reject"),
+    await pageSays(refusedBy("STALE_READ", { status: "accepted", reviewedAt: "2026-12-01T00:00:00.000Z" }), formOf("accepted"), "reject"),
+    await pageSays(refusedBy("STALE_READ", { status: "accepted", reviewedAt: AT }), formOf("pending"), "accept"),
+    await pageSays(refusedBy("ALREADY_REJECTED"), formOf("rejected"), "reject"),
+    await pageSays(refusedBy("EDITED_SINCE", { olderEdited: false, newerEdited: true }), formOf("stale"), "accept"),
+    await pageSays(refusedBy("EDITED_SINCE", { olderEdited: true, newerEdited: true }), formOf("rejected", { force: "1" }), "accept"),
+    await pageSays(refusedBy("WRITER", { status: "pending", writer: { shownBy: "newer", captureOnly: true, lowerTrust: false }, edited: true }), formOf("pending"), "accept"),
+    await pageSays(refusedBy("ACTOR_REQUIRED"), formOf("pending"), "accept"),
+  ];
+  const READ_ROW = "Its row shows it as it is now: read it, then decide from there.";
+  const ANYWAY = "accept anyway if the part still holds";
+  assert(saidOf[0].startsWith("No such part: ") && saidOf[1] === `This part is not as this page showed it: it is rejected now (a reviewer decided it since). ${READ_ROW}`
+      && saidOf[2] === `This part is not as this page showed it: it is stale now (a rebuild set it stale since). ${READ_ROW}`
+      && saidOf[3].startsWith("This part is accepted, as this page showed it, but it was decided again since.") && saidOf[4].startsWith("This part is already accepted: a reviewer made that decision since this page showed it")
+      && saidOf[5] === "This part is already rejected; the decision would change nothing."
+      && saidOf[6].startsWith("force offered: The newer thought has been edited since this part was judged") && saidOf[6].endsWith(`${ANYWAY}, reject it if it does not, or leave it to the pass, which takes a waiting part up where it can.`)
+      // A forced accept refused again is offered no second force, and a rejected part no reject.
+      && saidOf[7].startsWith("The older and newer thoughts have been edited") && saidOf[7].endsWith(`${ANYWAY}; left as it is, it stays rejected.`)
+      && saidOf[8] === `force offered: An accept would settle this statement on the word of the newer thought, and ${partWriterWhy({ captureOnly: true, lowerTrust: false })}. Read both thoughts and who wrote each (the fetch tool names a thought’s writer on its By: line); ${ANYWAY} (that also accepts over a text edited since the part was judged), or reject it.`
+      // A refusal the core names no better than REFUSED is one the page has no words for: its code is said, by the action.
+      && saidOf[9] === "no words for REFUSED"
+      // No answer hands the page the time of the part's decision: the row, listed again, is the read.
+      && saidOf.every((s) => !s.includes(AT) && !s.includes("2026-12-01")),
+    `the page reads the core's refusals of a decision by the facts their values carry: a part gone; one decided, or set stale, since the page showed it; one decided again to the same status; a decision another reviewer made first; a repeat; a moved text and a flagged writer, each with force offered, and not offered again on an accept already forced; and none hands over the time of the part's decision (${saidOf.map((s) => s.slice(0, 34)).join(" | ")})`);
+  const doneOf = [
+    await pageSays(madeBy("accepted", "pending"), formOf("pending"), "accept"),
+    await pageSays(madeBy("accepted", "stale", { forced: true, writerForced: { shownBy: "older", captureOnly: false, lowerTrust: true } }), formOf("stale", { force: "1" }), "accept"),
+    await pageSays(madeBy("accepted", "rejected"), formOf("rejected"), "accept"),
+    await pageSays(madeBy("rejected", "pending"), formOf("pending"), "reject"),
+    await pageSays(madeBy("rejected", "accepted"), formOf("accepted"), "reject"),
+  ];
+  assert(doneOf[0].startsWith(`Accepted part ${P}: fetch now shows it on the thought that holds its statement`) && doneOf[0].endsWith("No thought was written.")
+      && doneOf[1].startsWith(`Accepted part ${P}, which was stale: `) && doneOf[1].includes("The accept was forced over a text edited since the part was judged, and the part records that.")
+      && doneOf[1].endsWith(`The accept was forced over who wrote the older thought, whose words show the part settled (${partWriterWhy({ captureOnly: false, lowerTrust: true })}); the part does not record that.`)
+      && doneOf[2].startsWith(`Accepted part ${P}, which was rejected: `) && !doneOf[2].includes("forced")
+      && doneOf[3] === `Rejected part ${P}: the statement stands, and the pass does not propose it for this pair again.`
+      && doneOf[4] === `Rejected part ${P}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared. No thought was written.`,
+    `the page says what a decision did from the core's own value: the status it replaced, whether force waived a moved text, and the writer's flag it waived, by that flag's side and causes (${doneOf.map((s) => s.slice(0, 40)).join(" | ")})`);
 }
 
 console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");

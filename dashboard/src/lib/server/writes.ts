@@ -75,6 +75,12 @@ export const workersCookie = (sessionCookie: string) => `${sessionCookie}_worker
  */
 export const proposalsCookie = (sessionCookie: string) => `${sessionCookie}_proposals`;
 
+/**
+ * The flash cookie the settled parts page's actions set for the page to say what a decision did, after their
+ * redirect (SMD-4446 PR 3d-2): part-decision.ts's partFlash, read and cleared by the page, as the proposals' is.
+ */
+export const partsCookie = (sessionCookie: string) => `${sessionCookie}_parts`;
+
 /** Each write's words for one that may have been made, and for one that was not (notAnswered). */
 const UNANSWERED = {
 	edit: { maybe: 'the edit may still have been saved. Open the thought to see before editing again', not: 'the edit was not saved' },
@@ -84,6 +90,8 @@ const UNANSWERED = {
 	release: { maybe: 'the stale leases may already be released. The pool’s counts below say', not: 'nothing was released' },
 	accept: { maybe: 'the proposal may already be accepted. Its status below says, under All', not: 'the proposal was not accepted' },
 	reject: { maybe: 'the proposal may already be rejected. Its status below says, under All', not: 'the proposal was not rejected' },
+	acceptPart: { maybe: 'the part may already be accepted. Its row says, under the status “all”', not: 'the part was not accepted' },
+	rejectPart: { maybe: 'the part may already be rejected. Its row says, under the status “all”', not: 'the part was not rejected' },
 } as const;
 
 /**
@@ -108,6 +116,8 @@ const VERBS = {
 	release: 'release a pool’s stale leases: releasing them',
 	accept: 'decide a proposal: deciding',
 	reject: 'decide a proposal: deciding',
+	acceptPart: 'decide a settled part: deciding',
+	rejectPart: 'decide a settled part: deciding',
 } as const;
 
 /** What a session that may not write is told: by key or by the operator's sign-in, it is the session that may not. */

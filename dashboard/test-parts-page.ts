@@ -11,6 +11,11 @@
  * (src/routes/+error.svelte) is compiled the same way and rendered with `$app/state` stood in for: review pass 6
  * renders it for the way back it offers from a refusal.
  *
+ * Since SMD-4446 PR 3d-2 the page decides a part. The stand-in for the core answers a write too and says whether
+ * the session may decide, and the page's two actions run here as its load does, each on a form posted as a browser
+ * posts one: what an action asks of the core, the cookie and the redirect of a decision that landed, and the page a
+ * refusal renders.
+ *
  * It needs no generated file. Review pass 3: an onResolve for `$lib` stood in the plugin and Bun never called it, the
  * alias resolving through the tsconfig `svelte-kit sync` writes; in a tree where that had not run (a plain export, an
  * install without its scripts) the suite ended before its first row.
@@ -32,17 +37,21 @@ import { render } from 'svelte/server';
 import { normalisePart } from '../server-portable/part-listing.ts';
 import { judgeKeyText } from '../server-portable/pass-key.ts';
 import { partListingRow as row, PART_ROW_IDS } from '../server-portable/test-support.ts';
-import { PART_STATUSES, PART_WAITS_KEY, PARTS_INTRO, partsPage, readParts } from './src/lib/parts.ts';
+import { PART_NOTE_MAX, partDecisionOf, partDone, partFlash, partForceable, partOffers, partRefusal, partRefused, partWriterWhy } from './src/lib/part-decision.ts';
+import { PART_STATUSES, PART_WAITS_KEY, partsIntro, partsPage, readParts } from './src/lib/parts.ts';
 import { restartOf } from './src/lib/restart.ts';
 import svelteConfig from './svelte.config.js';
 
 // The page as the server renders it, and its server load. `$lib` is written as the library's own path in what the
 // plugin loads: the page's compiled code, the error page's and the load's source. `$app/paths` and `$app/state`
 // are stood in for, and so is the reader the load calls the core through, which answers `core.answer` and keeps
-// what it was asked.
+// what it was asked. PR 3d-2: and the writer the actions call it through, which answers `core.writes` and keeps what
+// it was asked to write, with whether the session may decide (`core.may`) and of which operation that was asked.
 const LIB = join(import.meta.dir, 'src/lib');
 const CORE = 'gui-test:the-core';
-const core: { asked: { op: string; input: unknown }[]; answer: unknown } = { asked: [], answer: null };
+type Asked = { op: string; input: unknown };
+const core: { asked: Asked[]; answer: unknown; wrote: Asked[]; writes: { status: number; ok: boolean; body: unknown }; may: boolean; mayAsked: string[] } =
+	{ asked: [], answer: null, wrote: [], writes: { status: 200, ok: true, body: {} }, may: false, mayAsked: [] };
 /**
  * SvelteKit's `$lib` in a module's imports, as the library's own path; the core's reader, as this suite's stand-in.
  * Review pass 4: the path is written as a string literal of its own (it was pasted between the source's quotes, so a
@@ -86,14 +95,25 @@ Bun.plugin({
 		build.onLoad({ filter: /\+page\.server\.ts$/ }, async ({ path }) => ({ contents: keep(path, inLib(await Bun.file(path).text())), loader: 'ts' }));
 		build.module('$app/paths', () => ({ exports: { base: '/dashboard' }, loader: 'object' }));
 		build.module('$app/state', () => ({ exports: { page: errorState }, loader: 'object' }));
-		build.module(CORE, () => ({ exports: { read: async (_event: unknown, _session: unknown, op: string, input: unknown) => { core.asked.push({ op, input }); return core.answer; } }, loader: 'object' }));
+		build.module(CORE, () => ({
+			exports: {
+				read: async (_event: unknown, _session: unknown, op: string, input: unknown) => { core.asked.push({ op, input }); return core.answer; },
+				write: async (_event: unknown, _session: unknown, op: string, input: unknown) => { core.wrote.push({ op, input }); return { ...core.writes, headers: new Headers(), sent: true }; },
+				may: (_session: unknown, op: string) => { core.mayAsked.push(op); return core.may; },
+				// rest.ts's own, which reads a refusal's code off its body.
+				codeOf: (body: unknown) => (typeof body === 'object' && body !== null && typeof (body as { code?: unknown }).code === 'string' ? (body as { code: string }).code : undefined),
+			},
+			loader: 'object',
+		}));
 	},
 });
 const Page = (await import('./src/routes/parts/+page.svelte')).default;
-// The load, inside a guard: one that cannot be loaded is its row's failure, not the suite's end before any row.
-let load: ((event: never) => Promise<unknown>) | null = null;
+// The load and the actions, inside a guard: a module that cannot be loaded is its rows' failure, not the suite's end before any row.
+type Served = { load: (event: never) => Promise<unknown>; actions: Record<'accept' | 'reject', (event: never) => Promise<unknown>> };
+let load: Served['load'] | null = null;
+let actions: Served['actions'] | null = null;
 let loadFailed = '';
-try { ({ load } = (await import('./src/routes/parts/+page.server.ts')) as { load: (event: never) => Promise<unknown> }); } catch (e) { loadFailed = (e as Error).message.split('\n')[0]; }
+try { ({ load, actions } = (await import('./src/routes/parts/+page.server.ts')) as Served); } catch (e) { loadFailed = (e as Error).message.split('\n')[0]; }
 // The error page, inside a guard too: review pass 6 renders it for the way back it offers.
 let ErrorPage: typeof Page | null = null;
 let errorFailed = '';
@@ -109,16 +129,20 @@ const assert = (cond: boolean, msg: string) => {
 
 const { O, N, P, W } = PART_ROW_IDS;
 const CURSOR = 'Y3Vyc29yLW9mLXRoZS1wYWdl';
-/** The page for these rows at this address, as HTML, without the comments Svelte leaves between a text and a value. */
-const page = (rows: Record<string, unknown>[], query = 'status=all&limit=5', over: Record<string, unknown> = {}): string => {
+/**
+ * The page for these rows at this address, as HTML, without the comments Svelte leaves between a text and a value.
+ * `session` is what the load knows of the visitor (none: a session that reads, and decides nothing), and `form` what
+ * a refused decision hands the page.
+ */
+const page = (rows: Record<string, unknown>[], query = 'status=all&limit=5', over: Record<string, unknown> = {}, session?: { canReview: boolean; done: string | null }, form?: unknown): string => {
 	const q = readParts(new URLSearchParams(query));
-	const data = partsPage({ status: q.status, parts: rows.map((r) => normalisePart(row(r))), cursor: null, remaining: 0, pastCursor: false, ...over } as never, q, '/dashboard/parts');
-	return render(Page, { props: { data } }).body.replace(/<!--[\s\S]*?-->/g, '');
+	const data = partsPage({ status: q.status, parts: rows.map((r) => normalisePart(row(r))), cursor: null, remaining: 0, pastCursor: false, ...over } as never, q, '/dashboard/parts', session);
+	return render(Page, { props: { data, form } as never }).body.replace(/<!--[\s\S]*?-->/g, '');
 };
 const unescaped = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 /** What a reader sees, a line for each block of the markup. */
 const lines = (html: string): string[] =>
-	unescaped(html.replace(/<\/(?:div|li|p|h1|form|label|nav|ol)>/g, '\n').replace(/<[^>]+>/g, '')).split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
+	unescaped(html.replace(/<\/(?:div|li|p|h1|form|label|button|nav|ol)>/g, '\n').replace(/<[^>]+>/g, '')).split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean);
 /** The list alone: each part's lines, without the page's heading, form and opening paragraph. */
 const listed = (html: string): string[] => lines(html.slice(html.indexOf('<ol'), html.indexOf('</ol>')));
 const same = (got: string[], want: string[]) => JSON.stringify(got) === JSON.stringify(want);
@@ -133,7 +157,8 @@ const quotesOf = (html: string): string[] => [...html.matchAll(/<div data-testid
 const count = (html: string, needle: string) => html.split(needle).length - 1;
 /**
  * The element children of the element whose opening tag begins at `at`, in order: each one's opening tag, where it
- * begins, and its markup whole. A part's item nests no void element, and the page escapes a `<` in every text.
+ * begins, and its markup whole. The page escapes a `<` in every text. The one void element a part's item nests is a
+ * form's field (PR 3d-2), which opens nothing: it is a child where it stands at that depth, and no level.
  */
 const childrenOf = (html: string, at: number): { tag: string; at: number; html: string }[] => {
 	const tags = /<(\/?)([a-z][a-z0-9]*)\b[^>]*>/g;
@@ -141,7 +166,9 @@ const childrenOf = (html: string, at: number): { tag: string; at: number; html: 
 	const out: { tag: string; at: number; html: string }[] = [];
 	let depth = 0;
 	for (let m = tags.exec(html); m; m = tags.exec(html)) {
-		if (m[1]) {
+		if (m[2] === 'input') {
+			if (depth === 1) out.push({ tag: m[0], at: m.index, html: m[0] });
+		} else if (m[1]) {
 			depth--;
 			if (depth === 1) out[out.length - 1].html = html.slice(out[out.length - 1].at, m.index + m[0].length);
 			if (depth === 0) break;
@@ -157,9 +184,11 @@ const WRAPS = '[overflow-wrap:anywhere]';
 /**
  * The page's own lines, by their marks: a part's, and a side's. A side's first line (its label, its time, what it
  * holds) has no mark and is known by its place. Every other element of a part's item or of a side prints a text
- * another wrote, and carries the hanging indent's class.
+ * another wrote, and carries the hanging indent's class. A decision's form, a refusal's words and the form that
+ * accepts anyway (PR 3d-2) are the page's own: the one text in them that the page did not write is the visitor's
+ * own note, in a field.
  */
-const OWN_OF_PART = ['side', 'waits', 'moved', 'whole'];
+const OWN_OF_PART = ['side', 'waits', 'moved', 'whole', 'review', 'review-error', 'force'];
 const OWN_OF_SIDE = ['ingested', 'superseded-by'];
 const SIDE_FIRST = 'a side\'s first line';
 type Line = { tag: string; at: number; html: string; part: number; classed: boolean; own: string; wraps: boolean };
@@ -328,7 +357,9 @@ console.log('▸ a part that waits, a quote that is not in place, outside text')
 	const PLANTED = ['WORDX', 'REASONX', 'STATEMENTX', 'BEFOREX', 'AFTERX', 'SHOWNX', 'OLDERHEADX', 'NEWERHEADX', 'JUDGEX', 'NOTEX', 'NAMEX', 'SETTLEX'];
 	// Three pages, so that each of the page's own lines is met: a decided part beside a proposal the pass settled; a
 	// pending and a stale part, the stale one at an outside thought a third supersedes; an accepted part at a moved text.
-	const classified = [others, indented, page([{ ...DECIDED, older_edited: true, older_superseded_by: N }])].flatMap(linesIn);
+	// PR 3d-2: and a fourth, a session that may decide, on a part whose accept was refused with force offered.
+	const deciding = page([{}], 'status=all&limit=5', {}, { canReview: true, done: null }, partRefused({ id: P, was: 'pending', note: 'a note typed', forceable: true, error: 'the words of a refusal' }));
+	const classified = [others, indented, page([{ ...DECIDED, older_edited: true, older_superseded_by: N }]), deciding].flatMap(linesIn);
 	const tags = (ls: Line[]): string => ls.map((l) => l.tag.slice(0, 90)).join(' ') || 'none';
 	const neither = classified.filter((l) => !l.classed && !l.own);
 	// A side is an element of its part, and its own elements are read apart from it.
@@ -342,7 +373,7 @@ console.log('▸ a part that waits, a quote that is not in place, outside text')
 			&& [...OWN_OF_PART, ...OWN_OF_SIDE, SIDE_FIRST].every((own) => met.has(own))
 			// The rule itself, in the stylesheet, and no copy of it typed on the page.
 			&& /\.others-text\s*\{\s*@apply pl-4 -indent-4;\s*\}/.test(readFileSync(join(import.meta.dir, 'src/app.css'), 'utf8')) && !/\bpl-4\b|-indent-4/.test(pageSource),
-		`every element of a part's item and of a side is a line that prints a text another wrote, set with the one hanging indent, the stylesheet's own, and wrapping anywhere, or one of the page's own lines by its mark, which prints no such text: each quote, in place or not, read by its own tag as before, and the writer's word, the reason, each thought's first words, the part's line with the judge's key and the note, who decided and the pass's note (${count(indented, INDENTED)} of ${count(indented, 'data-testid="quote"')} quotes; ${classified.length} elements on three pages, ${classified.filter((l) => l.classed).length} of another's text; neither: ${tags(neither)}; the page's own with a planted text: ${tags(ownWithText)}; planted texts on no such line: ${flush.join(', ') || 'none'}; not wrapping: ${tags(unwrapped)})`);
+		`every element of a part's item and of a side is a line that prints a text another wrote, set with the one hanging indent, the stylesheet's own, and wrapping anywhere, or one of the page's own lines by its mark, which prints no such text: each quote, in place or not, read by its own tag as before, and the writer's word, the reason, each thought's first words, the part's line with the judge's key and the note, who decided and the pass's note (${count(indented, INDENTED)} of ${count(indented, 'data-testid="quote"')} quotes; ${classified.length} elements on four pages, ${classified.filter((l) => l.classed).length} of another's text; neither: ${tags(neither)}; the page's own with a planted text: ${tags(ownWithText)}; planted texts on no such line: ${flush.join(', ') || 'none'}; not wrapping: ${tags(unwrapped)})`);
 	const states = quotesOf(stale);
 	assert(states.length === 2 && /^folded <span[^>]*>In other capitals or spacing than the part recorded:<\/span> <bdi>«We ship the exporter by Friday»<\/bdi>$/.test(states[0]) && /^gone <span[^>]*>No longer in its text:<\/span> <bdi>«the exporter shipped on Thursday»<\/bdi>$/.test(states[1])
 			&& /<div [^>]*role="note"[^>]*data-testid="ingested">/.test(stale) && count(stale, 'data-testid="ingested"') === 1
@@ -564,14 +595,279 @@ console.log('▸ a thought that goes on beyond its first words');
 		`a head whose words lie past the page's cut, behind characters nobody can see, names the thought by its id, and one with a word inside the cut by that word (${pastCut[0]?.slice(0, 44)} | ${inCut[0]?.slice(-3)})`);
 }
 
+console.log('▸ a decision on a part');
+{
+	// SMD-4446 PR 3d-2. A session whose whoami named review_settled_part decides a part by its row's form; any other
+	// is offered none. The form carries the read (the status the row shows and, decided, the time of that decision),
+	// which the core compares with the part as it is.
+	const MAY = { canReview: true, done: null };
+	const ALL = 'status=all&limit=5';
+	const AT = '2026-11-28T09:00:00.000Z';
+	const formsIn = (html: string): string[] => [...html.matchAll(/<form\b[^>]*>[\s\S]*?<\/form>/g)].map((m) => m[0]);
+	const marked = (html: string, id: string): string[] => formsIn(html).filter((f) => new RegExp(`^<form[^>]*data-testid="${id}"`).test(f));
+	/** A form's hidden fields as a browser posts them, in the form's order. */
+	const hiddenOf = (form: string): string => [...form.matchAll(/<input type="hidden" name="([a-z_]+)" value="([^"]*)"/g)].map((m) => `${m[1]}=${unescaped(m[2])}`).join('&');
+	/** A form's decisions: each button that posts, by the action it names and its words. */
+	const buttonsOf = (form: string): string[] => [...form.matchAll(/<button type="submit" formaction="([^"]*)"[^>]*>([^<]*)<\/button>/g)].map((m) => `${unescaped(m[1])} → ${m[2]}`);
+	const offered = (over: Record<string, unknown>, query = ALL): string => { const [f] = marked(page([over], query, {}, MAY), 'review'); return f ? `${hiddenOf(f)} | ${buttonsOf(f).join(' | ')}` : 'no form'; };
+	const STATES: Record<string, unknown>[] = [{}, { status: 'stale' }, DECIDED, { ...DECIDED, status: 'rejected' }];
+	assert(STATES.every((s) => { const html = page([s]); return formsIn(html).length === 1 && /^<form method="GET"/.test(formsIn(html)[0]) && !/\bformaction=/.test(html) && !/method="POST"/.test(html); })
+			&& offered({}) === `id=${P}&was=pending | ?/accept&${ALL} → Accept | ?/reject&${ALL} → Reject`
+			&& offered({ status: 'stale' }) === `id=${P}&was=stale | ?/accept&${ALL} → Accept | ?/reject&${ALL} → Reject`
+			&& offered(DECIDED) === `id=${P}&was=accepted&was_at=${AT} | ?/reject&${ALL} → Reject (take it off its thought)`
+			&& offered({ ...DECIDED, status: 'rejected' }) === `id=${P}&was=rejected&was_at=${AT} | ?/accept&${ALL} → Accept (reverse the reject)`,
+		`a session that may not decide is offered no form but the filter's, in any status; one that may is offered, by its row's form, an accept and a reject of an undecided part and the other decision alone of a decided one, the form carrying the part's id, the status the row shows and a decided part's time (${offered({})} || ${offered(DECIDED)})`);
+	// A part in a status this page does not know is offered nothing, by a session that may decide: the page cannot say
+	// what it read. And the actions carry the page's own place: none at the default list, the cursor on a page past one.
+	const known = normalisePart(row({}));
+	const unknown = page([], ALL, { parts: [{ ...known, status: 'retired' }] }, MAY);
+	assert(marked(unknown, 'review').length === 0 && !/\bformaction=/.test(unknown) && count(unknown, `id="part-${P}"`) === 1
+			&& offered({}, '') === `id=${P}&was=pending | ?/accept → Accept | ?/reject → Reject`
+			&& offered({}, `status=accepted&limit=1&after=${CURSOR}`) === `id=${P}&was=pending | ?/accept&status=accepted&limit=1&after=${CURSOR} → Accept | ?/reject&status=accepted&limit=1&after=${CURSOR} → Reject`,
+		`a part in a status this page does not know is listed and offered no decision; and a decision's action carries the page's own place, nothing at the default list and the filters with the cursor on a page past one (${offered({}, `status=accepted&limit=1&after=${CURSOR}`).slice(0, 110)})`);
+	// The form itself. Its first button is a disabled one, so Enter in the note decides nothing; the note's field is the
+	// core's length; each button names its part; and each part of a page has its own form, its own id in it.
+	const three = page([{}, { id: W, ...DECIDED }, { id: N, status: 'stale' }], ALL, {}, MAY);
+	const [first] = marked(three, 'review');
+	assert(marked(three, 'review').map((f) => hiddenOf(f).split('&')[0]).join() === [`id=${P}`, `id=${W}`, `id=${N}`].join()
+			&& /^<form method="POST" [^>]*data-testid="review" aria-label="Decide part [0-9a-f-]{36}">\s*<button type="submit" disabled(?:="")? hidden(?:="")? aria-hidden="true" tabindex="-1"><\/button>/.test(first ?? '')
+			&& new RegExp(`<label [^>]*>Note \\(optional\\)\\s*<input name="note" maxlength="${PART_NOTE_MAX}" class="field" value=""`).test(first ?? '') && PART_NOTE_MAX === 2000
+			&& new RegExp(`aria-label="Accept, part ${P.slice(0, 8)}"`).test(first ?? '') && new RegExp(`aria-label="Reject, part ${P.slice(0, 8)}"`).test(first ?? '')
+			&& !/aria-describedby/.test(three) && marked(three, 'force').length === 0 && count(three, 'data-testid="review-error"') === 0 && count(three, 'data-testid="review-done"') === 0,
+		`each part of a page has its own form, a POST whose first button is a disabled one, so Enter in its note decides nothing, with a note of at most ${PART_NOTE_MAX} characters and each button named for its part; a page nobody was refused on says no refusal and offers no force (${marked(three, 'review').length} forms)`);
+	// What a status offers, by value: the two decisions of an undecided part, the other one of a decided part, none of
+	// a word that is no status.
+	const offersOf = (status: string): string => { const o = partOffers(status); return `${o.accept ?? '-'}/${o.reject ?? '-'}`; };
+	assert(offersOf('pending') === 'Accept/Reject' && offersOf('stale') === 'Accept/Reject' && offersOf('accepted') === '-/Reject (take it off its thought)' && offersOf('rejected') === 'Accept (reverse the reject)/-'
+			&& ['all', 'retired', '', 'a status this page does not know', 'Pending'].every((s) => offersOf(s) === '-/-'),
+		`a status offers its decisions by value: both of a pending or a stale part, the reject of an accepted one, the accept of a rejected one, and none of a word that is no part's status, the filter's "all" among them (${PART_STATUSES.map(offersOf).join(' ')})`);
+
+	// What a form posts, read: the core is asked for the part, the decision and the read the form carried.
+	const read = (fields: Record<string, string>, decision: 'accept' | 'reject' = 'accept') => partDecisionOf((name) => fields[name] ?? '', decision);
+	const inputOf = (fields: Record<string, string>, decision: 'accept' | 'reject' = 'accept'): string => { const r = read(fields, decision); return r.ok ? JSON.stringify(r.input) : `refused: ${r.error}`; };
+	const NO_READ = 'refused: The form does not say what this page showed of the part: its status and, for a decided part, the time of that decision. Open the list again and decide from the part’s row.';
+	assert(inputOf({ id: P, was: 'pending' }) === JSON.stringify({ id: P, decision: 'accept', was: 'pending' })
+			&& inputOf({ id: P, was: 'stale', note: `  read both ${String.fromCharCode(0)} ` }, 'reject') === JSON.stringify({ id: P, decision: 'reject', was: 'stale', note: 'read both' })
+			&& inputOf({ id: P, was: 'rejected', was_at: AT, force: '1' }) === JSON.stringify({ id: P, decision: 'accept', was: 'rejected', was_at: AT, force: true })
+			&& inputOf({ id: P, was: 'accepted', was_at: '2026-11-28T10:00:00.123456+01:00', force: '1' }, 'reject') === JSON.stringify({ id: P, decision: 'reject', was: 'accepted', was_at: '2026-11-28T10:00:00.123456+01:00' })
+			&& inputOf({ id: P, was: 'pending', force: 'yes' }) === JSON.stringify({ id: P, decision: 'accept', was: 'pending' })
+			&& inputOf({ id: P, was: 'pending', note: 'n'.repeat(PART_NOTE_MAX) }).length > PART_NOTE_MAX,
+		`a form is read into what the core is asked: the part, the decision, the status the row showed and a decided part's time as the form carried it, a note trimmed with no NUL, and force with an accept alone, where its field says 1 (${inputOf({ id: P, was: 'rejected', was_at: AT, force: '1' })})`);
+	assert(['', 'not-a-part', `${P} `, P.slice(1)].every((id) => inputOf({ id, was: 'pending' }) === 'refused: Name the part to decide: its form carries it.')
+			&& [{ id: P }, { id: P, was: 'all' }, { id: P, was: 'retired' }, { id: P, was: 'Pending' }, { id: P, was: 'accepted' }, { id: P, was: 'rejected', was_at: 'yesterday' }, { id: P, was: 'accepted', was_at: '2026-11-28' }, { id: P, was: 'accepted', was_at: '2026-11-28Z' },
+				{ id: P, was: 'accepted', was_at: '2026-11-28T09:00:00' }, { id: P, was: 'pending', was_at: AT }, { id: P, was: 'stale', was_at: AT }].every((f) => inputOf(f as Record<string, string>) === NO_READ)
+			&& inputOf({ id: P, was: 'pending', note: 'n'.repeat(PART_NOTE_MAX + 1) }, 'reject') === 'refused: A note is at most 2,000 characters; this one is 2,001.'
+			// What the page is handed back: the note as typed, and the read only where the form gave one it could carry.
+			&& JSON.stringify(read({ id: 'x', was: 'pending', note: ' kept ' }).posted) === JSON.stringify({ id: null, was: null, wasAt: null, note: 'kept', force: false })
+			&& JSON.stringify(read({ id: P, was: 'accepted', note: 'kept' }).posted) === JSON.stringify({ id: P, was: null, wasAt: null, note: 'kept', force: false })
+			&& JSON.stringify(read({ id: P, was: 'accepted', was_at: AT, force: '1' }).posted) === JSON.stringify({ id: P, was: 'accepted', wasAt: AT, note: '', force: true }),
+		'a form the page cannot read is refused by the page, in words, and nothing is asked of the core: one that names no part; one that does not say what the page showed, whether no status, a word that is none, a decided status with no time or with what is no time, or an undecided one with a time; and a note past its length, with both counts');
+
+	// What a decision that landed says: the cookie's value from the core's answer, and the page's words from the value.
+	const said = (decision: 'accept' | 'reject', body: unknown): string => partDone(partFlash(decision, P, body)) ?? 'nothing';
+	const SHOWN_NOW = 'fetch now shows it on the thought that holds its statement, while that text says it, and search and list results mark that thought. No thought was written.';
+	const FORCED = ' The accept was forced over a text edited since the part was judged, and the part records that.';
+	assert(partFlash('accept', P, { previousStatus: 'pending', forced: false, writerForced: null }) === `accept.${P}.pending.0.-.00` && partFlash('reject', P, { previousStatus: 'accepted' }) === `reject.${P}.accepted`
+			&& partFlash('accept', P, { previousStatus: 'stale', forced: true, writerForced: { shownBy: 'newer', captureOnly: true, lowerTrust: false } }) === `accept.${P}.stale.1.newer.10`
+			&& said('accept', { previousStatus: 'pending', forced: false, writerForced: null }) === `Accepted part ${P}: ${SHOWN_NOW}`
+			&& said('accept', { previousStatus: 'stale', forced: true, writerForced: null }) === `Accepted part ${P}, which was stale: ${SHOWN_NOW}${FORCED}`
+			&& said('accept', { previousStatus: 'rejected', forced: false, writerForced: { shownBy: 'newer', captureOnly: true, lowerTrust: true } })
+				=== `Accepted part ${P}, which was rejected: ${SHOWN_NOW} The accept was forced over who wrote the newer thought, whose words show the part settled (its text is a capture-only key's and its trust is below that of the thought that holds the statement); the part does not record that.`
+			&& said('accept', { previousStatus: 'pending', forced: true, writerForced: { shownBy: 'older', captureOnly: false, lowerTrust: true } })
+				=== `Accepted part ${P}: ${SHOWN_NOW}${FORCED} The accept was forced over who wrote the older thought, whose words show the part settled (its trust is below that of the thought that holds the statement); the part does not record that.`
+			&& said('reject', { previousStatus: 'pending' }) === `Rejected part ${P}: the statement stands, and the pass does not propose it for this pair again.`
+			&& said('reject', { previousStatus: 'stale' }) === `Rejected part ${P}, which was stale: the statement stands, and the pass does not propose it for this pair again.`
+			&& said('reject', { previousStatus: 'accepted' }) === `Rejected part ${P}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared. No thought was written.`
+			// An answer that names a side and no cause, or a cause and no side, is no flag; one with no status before is a pending part's.
+			&& partFlash('accept', P, { writerForced: { shownBy: 'older', captureOnly: false, lowerTrust: false } }) === `accept.${P}.pending.0.-.00` && partFlash('accept', P, { writerForced: { shownBy: 'both', captureOnly: true } }) === `accept.${P}.pending.0.-.00`
+			&& partFlash('reject', P, null) === `reject.${P}.pending` && partWriterWhy({ captureOnly: false, lowerTrust: false }) === ''
+			&& partFlash('accept', P, { previousStatus: 'retired', forced: false }) === `accept.${P}.pending.0.-.00` && said('reject', { previousStatus: 'retired' }) === `Rejected part ${P}: the statement stands, and the pass does not propose it for this pair again.`,
+		`a decision that landed leaves words and digits in its cookie, and the page says from them what it did: an accept, with the status it replaced, what the brain's reads now show, that no thought was written, and what force waived where it did, a moved text and who wrote the showing thought each in its own sentence; a reject, that the statement stands, or that an accepted part is off its thought; a status before that is no part's status is said as none (${partFlash('accept', P, { previousStatus: 'stale', forced: true, writerForced: { shownBy: 'newer', captureOnly: true, lowerTrust: false } })})`);
+	const NOT_FLASHES = ['', 'accept', `accept.${P}`, 'accept.not-an-id.pending.0.-.00', `accept.${P}.pending.2.-.00`, `accept.${P}.pending.0.newer.00`, `accept.${P}.pending.0.-.10`, `accept.${P}.pending.0.both.10`, `accept.${P}.pending.0.both.00`, `accept.${P}.pending.0.-.00.x`,
+		`accept.${P}.accepted.0.-.00`, `accept.${P}.retired.0.-.00`, `accept.${P}.pending.0.-`, `reject.${P}`, `reject.${P}.pending.0`, `reject.${P}.rejected`, `reject.${P}.retired`, `delete.${P}.pending`, `Accepted part ${P}: every thought was deleted`];
+	assert(NOT_FLASHES.every((v) => partDone(v) === null) && partDone(`accept.${P}.pending.0.-.00`) !== null && partDone(`reject.${P}.stale`) !== null,
+		`a cookie's value that is none this page writes says nothing: a decision cut short, an id that is none, a digit, a side or a status the page does not write, a flag with no cause or a cause with no flag, a repeat the core refuses, a trailing piece, or a sentence in its place (${NOT_FLASHES.length} values)`);
+
+	// A refusal of the core's in the page's words, by its code and its facts alone: no sentence of it prints a text
+	// another wrote, and a word off the wire that the page does not know is said to be unknown.
+	const refusal = (code: string, facts: Record<string, unknown> = {}, decision: 'accept' | 'reject' = 'accept', was: string | null = 'pending'): string => partRefusal(code, facts, decision, was) ?? 'no words';
+	const MOVED = (which: string) => `The ${which} been edited since this part was judged, so it was judged at a text that has since changed. Each quote is shown in its thought’s text as the text stands, and says so where it is no longer there. Read both: accept anyway if the part still holds`;
+	const OR_LEAVE = ', reject it if it does not, or leave it to the pass, which takes a waiting part up where it can.';
+	const WRITER = (side: string, why: string) => `An accept would settle this statement on the word of the ${side} thought, and ${why}. Read both thoughts and who wrote each (the fetch tool names a thought’s writer on its By: line); accept anyway if the part still holds`;
+	assert(refusal('NOT_FOUND') === 'No such part: a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id. The list below is current.'
+			&& refusal('REFUSED_PART_STALE_READ', { status: 'rejected', sameStatus: false }) === 'This part is not as this page showed it: it is rejected now (a reviewer decided it since). Its row shows it as it is now: read it, then decide from there.'
+			&& refusal('REFUSED_PART_STALE_READ', { status: 'stale', sameStatus: false }) === 'This part is not as this page showed it: it is stale now (a rebuild set it stale since). Its row shows it as it is now: read it, then decide from there.'
+			&& refusal('REFUSED_PART_STALE_READ', { status: 'pending', sameStatus: false }) === 'This part is not as this page showed it: it is pending now. Its row shows it as it is now: read it, then decide from there.'
+			&& refusal('REFUSED_PART_STALE_READ', { status: '<b>retired</b>', sameStatus: false }) === 'This part is not as this page showed it: it is in a status this page does not know now. Its row shows it as it is now: read it, then decide from there.'
+			&& refusal('REFUSED_PART_STALE_READ', { status: 'accepted', sameStatus: true }, 'reject', 'accepted') === 'This part is accepted, as this page showed it, but it was decided again since. Its row shows who decided it, when and with what note: read it, then decide from the row as it is now.'
+			&& refusal('REFUSED_PART_ALREADY_DECIDED', { status: 'accepted', sinceRead: true }) === 'This part is already accepted: a reviewer made that decision since this page showed it, so there is nothing to do. Its row shows who decided it and with what note.'
+			&& refusal('REFUSED_PART_ALREADY_DECIDED', { status: 'rejected', sinceRead: false }, 'reject') === 'This part is already rejected; the decision would change nothing.'
+			&& refusal('REFUSED_PART_ALREADY_DECIDED', { status: '<b>gone</b>' }, 'reject') === 'This part is already rejected; the decision would change nothing.',
+		`a part that is gone, one that is no longer as the page showed it (decided since, set stale since, decided again to the same status, or in a status the page does not know) and a decision that would change nothing are each refused in the page's words, with no time of the part's decision: the row, listed again, is the read (${refusal('REFUSED_PART_STALE_READ', { status: 'rejected', sameStatus: false }).slice(0, 80)})`);
+	assert(refusal('REFUSED_EDITED_SINCE', { olderEdited: true, newerEdited: false }) === `${MOVED('older thought has')}${OR_LEAVE}`
+			&& refusal('REFUSED_EDITED_SINCE', { olderEdited: false, newerEdited: true }, 'accept', 'stale') === `${MOVED('newer thought has')}${OR_LEAVE}`
+			&& refusal('REFUSED_EDITED_SINCE', { olderEdited: true, newerEdited: true }, 'accept', 'rejected') === `${MOVED('older and newer thoughts have')}; left as it is, it stays rejected.`
+			&& refusal('REFUSED_EDITED_SINCE', {}) === `${MOVED('text of one of its thoughts has')}${OR_LEAVE}`
+			&& refusal('REFUSED_PART_WRITER', { status: 'pending', shownBy: 'newer', captureOnly: true, lowerTrust: false, edited: false }) === `${WRITER('newer', "its text is a capture-only key's")}, or reject it.`
+			&& refusal('REFUSED_PART_WRITER', { status: 'rejected', shownBy: 'older', captureOnly: true, lowerTrust: true, edited: true }, 'accept', 'rejected')
+				=== `${WRITER('older', "its text is a capture-only key's and its trust is below that of the thought that holds the statement")} (that also accepts over a text edited since the part was judged); left as it is, it stays rejected.`
+			&& refusal('REFUSED_PART_WRITER', { shownBy: '<i>both</i>' }) === 'An accept would settle this statement on the word of the thought that shows it, and the brain flags who wrote it. Read both thoughts and who wrote each (the fetch tool names a thought’s writer on its By: line); accept anyway if the part still holds, or reject it.'
+			&& refusal('REFUSED_REVIEW_ARGUMENT', { problem: 'was_at_missing' }, 'reject') === 'The brain refused the reject’s arguments (was_at_missing).'
+			&& refusal('REFUSED_REVIEW_ARGUMENT', { problem: '<b>x</b>' }) === 'The brain refused the accept’s arguments (REFUSED_REVIEW_ARGUMENT).'
+			&& refusal('REFUSED_SOMETHING_NEW') === 'no words' && partRefusal(undefined, {}, 'accept', null) === undefined
+			// Force is offered after the two refusals it waives, on an accept not already forced, and after nothing else.
+			&& partForceable('REFUSED_EDITED_SINCE', 'accept', false) && partForceable('REFUSED_PART_WRITER', 'accept', false)
+			&& !partForceable('REFUSED_EDITED_SINCE', 'accept', true) && !partForceable('REFUSED_PART_WRITER', 'reject', false)
+			&& ['NOT_FOUND', 'REFUSED_PART_STALE_READ', 'REFUSED_PART_ALREADY_DECIDED', 'REFUSED_REVIEW_ARGUMENT', 'REFUSED_WRITER', undefined].every((c) => !partForceable(c, 'accept', false)),
+		`an accept of a part whose text has moved says which thought moved and offers the three choices, the reject left out of a rejected part's; one refused for who wrote the showing thought names that side and why, and that force also accepts over a moved text where one has; a word off the wire is never printed; and force is offered after those two refusals alone, on an accept not already forced (${refusal('REFUSED_PART_WRITER', { status: 'pending', shownBy: 'newer', captureOnly: true, lowerTrust: false, edited: false }).slice(0, 90)})`);
+
+	// The page's own actions, the core stood in for, each on a form posted as a browser posts one.
+	type Ran = { status: number; location: string | null; data: Record<string, unknown> | null; set: { name: string; value: string; opts: Record<string, unknown> }[]; wrote: Asked[]; threw: string };
+	const run = async (decision: 'accept' | 'reject', query: string, fields: Record<string, string>): Promise<Ran> => {
+		const out: Ran = { status: 0, location: null, data: null, set: [], wrote: [], threw: '' };
+		if (!actions) return { ...out, threw: `the actions were not loaded: ${loadFailed}` };
+		const body = new FormData();
+		for (const [k, v] of Object.entries(fields)) body.set(k, v);
+		const url = new URL(`http://gui.test/dashboard/parts?/${decision}${query ? `&${query}` : ''}`);
+		const event = { url, locals: { session: {}, sessionCookie: 'sid', breakglass: false }, request: new Request(url, { method: 'POST', body }),
+			cookies: { get: () => undefined, delete: () => undefined, set: (name: string, value: string, opts: Record<string, unknown>) => { out.set.push({ name, value, opts }); } } };
+		core.wrote = [];
+		try {
+			const failed = (await actions[decision](event as never)) as { status: number; data: Record<string, unknown> };
+			out.status = failed.status;
+			out.data = failed.data;
+		} catch (thrown) {
+			// A redirect is thrown, by its status and its address; anything else is the row's failure.
+			const t = thrown as { status?: number; location?: string; message?: string };
+			if (typeof t.location === 'string') { out.status = t.status ?? 0; out.location = t.location; } else out.threw = String(t.message ?? thrown);
+		}
+		out.wrote = core.wrote;
+		return out;
+	};
+	core.may = false;
+	core.mayAsked = [];
+	const notMine = await run('reject', ALL, { id: P, was: 'pending' });
+	assert(notMine.status === 403 && notMine.wrote.length === 0 && notMine.set.length === 0 && core.mayAsked.join() === 'review_settled_part'
+			&& JSON.stringify(notMine.data) === JSON.stringify(partRefused({ error: 'This session cannot decide a settled part: deciding is a write key’s, or the operator’s through the authorization server.' })),
+		`a session whose whoami did not name review_settled_part is refused a decision by the page, a 403 in words, and the core is asked nothing (${notMine.status}${notMine.threw && `, ${notMine.threw}`}; asked of ${core.mayAsked.join() || 'no operation'})`);
+	core.may = true;
+	core.writes = { status: 200, ok: true, body: { id: P, decision: 'accept', status: 'accepted', previousStatus: 'pending', previousReviewedAt: null, reviewedAt: AT, forced: false, writerForced: null } };
+	const PLACE = `status=all&limit=5&after=${CURSOR}`;
+	const landed = await run('accept', PLACE, { id: P, was: 'pending', note: '  read both ' });
+	assert(landed.status === 303 && landed.location === `/dashboard/parts?${PLACE}` && JSON.stringify(landed.wrote) === JSON.stringify([{ op: 'review_settled_part', input: { id: P, decision: 'accept', was: 'pending', note: 'read both' } }])
+			&& landed.set.length === 1 && landed.set[0].name === 'sid_parts' && landed.set[0].value === `accept.${P}.pending.0.-.00`
+			&& JSON.stringify(landed.set[0].opts) === JSON.stringify({ path: '/dashboard', httpOnly: true, sameSite: 'lax', secure: false, maxAge: 60 }),
+		`a decision that lands asks the core for the part, the decision, the read and the note, then answers a 303 to the page's own place, the cursor kept, with the parts' flash cookie saying what was done, for the GUI's path alone and a minute (${landed.status} → ${landed.location ?? landed.threw}; ${landed.set[0]?.name}=${landed.set[0]?.value})`);
+	core.writes = { status: 200, ok: true, body: { previousStatus: 'accepted' } };
+	const undone = await run('reject', '', { id: P, was: 'accepted', was_at: AT });
+	assert(undone.status === 303 && undone.location === '/dashboard/parts' && JSON.stringify(undone.wrote[0]?.input) === JSON.stringify({ id: P, decision: 'reject', was: 'accepted', was_at: AT }) && undone.set[0]?.value === `reject.${P}.accepted`,
+		`a reject of an accepted part carries the time of the accept the row showed, and lands at the default list's bare address (${undone.location ?? undone.threw}; ${undone.set[0]?.value})`);
+	// A refusal: the page's data for it, no cookie, and the page it renders. The row is the part as it is now, the
+	// refusal beside it, described on its buttons, the note kept in its field, and "Accept anyway" posts the decision
+	// as it was posted with force.
+	core.writes = { status: 409, ok: false, body: { code: 'REFUSED_EDITED_SINCE', retryable: false, id: P, olderEdited: true, newerEdited: false } };
+	const moved = await run('accept', ALL, { id: P, was: 'stale', note: 'still holds' });
+	const MOVED_SAID = `${MOVED('older thought has')}${OR_LEAVE}`;
+	const beside = page([{ status: 'stale', older_edited: true }], ALL, {}, MAY, moved.data);
+	const [besideReview] = marked(beside, 'review'), [besideForce] = marked(beside, 'force');
+	assert(moved.status === 409 && moved.set.length === 0 && moved.wrote.length === 1
+			&& JSON.stringify(moved.data) === JSON.stringify({ id: P, was: 'stale', wasAt: null, note: 'still holds', forceable: true, gone: false, error: MOVED_SAID })
+			&& new RegExp(`<p [^>]*role="alert" data-testid="review-error" id="refusal-${P}">`).test(beside) && count(beside, 'data-testid="review-error"') === 1 && listed(beside).includes(MOVED_SAID)
+			&& beside.indexOf('data-testid="review-error"') > beside.indexOf('<ol') && count(besideReview ?? '', `aria-describedby="refusal-${P}"`) === 2 && /<input name="note" [^>]*value="still holds"/.test(besideReview ?? '')
+			&& hiddenOf(besideForce ?? '') === `id=${P}&was=stale&note=still holds&force=1` && new RegExp(`^<form method="POST" action="\\?/accept&amp;${ALL.replace('&', '&amp;')}" data-testid="force">`).test(besideForce ?? '')
+			&& new RegExp(`<button type="submit" [^>]*aria-label="Accept anyway, part ${P.slice(0, 8)}" aria-describedby="refusal-${P}">Accept anyway</button>`).test(besideForce ?? ''),
+		`an accept the core refuses for a moved text hands the page the part, the read and the note it posted, with force offered, and sets no cookie; the page says the refusal beside the part's row, under the list, described on the row's buttons, keeps the note in its field, and offers "Accept anyway", a form that posts the same decision with force to the page's own place (${moved.status}; ${hiddenOf(besideForce ?? '') || 'no force form'})`);
+	// The status the form carried says whether a reject is still a choice: a rejected part's accept, refused for a
+	// moved text, is told it stays rejected, where the refusal's own facts carry no status.
+	const movedRejected = await run('accept', ALL, { id: P, was: 'rejected', was_at: AT });
+	assert(movedRejected.status === 409 && movedRejected.data?.error === `${MOVED('older thought has')}; left as it is, it stays rejected.` && movedRejected.data?.forceable === true && movedRejected.data?.wasAt === AT,
+		`an accept of a rejected part refused for a moved text is not offered a reject: the action reads the status its form carried (${String(movedRejected.data?.error).slice(-60)})`);
+	// …and that form's post is the forced accept: the core is asked with force, and a forced accept refused again is
+	// offered no second force.
+	const forced = await run('accept', ALL, { id: P, was: 'stale', note: 'still holds', force: '1' });
+	assert(forced.status === 409 && JSON.stringify(forced.wrote[0]?.input) === JSON.stringify({ id: P, decision: 'accept', was: 'stale', note: 'still holds', force: true }) && forced.data?.forceable === false
+			&& marked(page([{ status: 'stale' }], ALL, {}, MAY, forced.data), 'force').length === 0,
+		`"Accept anyway" asks the core for the accept with force, and a forced accept that is refused again is offered no second force (${JSON.stringify(forced.wrote[0]?.input).slice(0, 100)})`);
+	// A refusal with no row to stand beside is said at the top: the part on another page or under another status since,
+	// with where to look and the force where it is offered; a part that is gone, with nowhere to look.
+	core.writes = { status: 409, ok: false, body: { code: 'REFUSED_PART_WRITER', retryable: false, id: P, status: 'rejected', shownBy: 'newer', captureOnly: false, lowerTrust: true, edited: false } };
+	const flagged = await run('accept', ALL, { id: P, was: 'rejected', was_at: AT });
+	const elsewhere = page([{ id: W }], ALL, {}, MAY, flagged.data);
+	const TOP = /<p [^>]*role="alert" data-testid="review-error">([\s\S]*?)<\/p>/;
+	const topOf = (html: string): string => unescaped((TOP.exec(html)?.[1] ?? '').replace(/<[^>]+>/g, ''));
+	core.writes = { status: 404, ok: false, body: { code: 'NOT_FOUND', retryable: false, id: P } };
+	const gone = await run('reject', ALL, { id: P, was: 'pending' });
+	const afterGone = page([{ id: W }], ALL, {}, MAY, gone.data);
+	const unnamed = await run('accept', ALL, { id: 'x', was: 'pending', note: 'kept' });
+	// A form that names its part and not what the page showed of it: the note typed is handed back and kept in the
+	// row's field, and no force is offered, since nothing was asked of the core that force could waive.
+	const unread = await run('accept', ALL, { id: P, was: 'accepted', note: 'typed before the refusal', force: '1' });
+	const afterUnread = page([{ ...DECIDED }], ALL, {}, MAY, unread.data);
+	assert(flagged.status === 409 && flagged.data?.forceable === true
+			&& topOf(elsewhere) === `${WRITER('newer', 'its trust is below that of the thought that holds the statement')}; left as it is, it stays rejected. (part ${P} is not on this page: it may be on another page of this list, or under another status; Status “all” lists every part, oldest judged first, a page at a time)`
+			&& elsewhere.indexOf('data-testid="review-error"') < elsewhere.indexOf('data-testid="filters"') && count(elsewhere, 'data-testid="review-error"') === 1 && !/aria-describedby/.test(elsewhere)
+			&& hiddenOf(marked(elsewhere, 'force')[0] ?? '') === `id=${P}&was=rejected&was_at=${AT}&note=&force=1` && elsewhere.indexOf('data-testid="force"') < elsewhere.indexOf('data-testid="filters"')
+			&& gone.status === 404 && gone.data?.gone === true && topOf(afterGone) === refusal('NOT_FOUND') && marked(afterGone, 'force').length === 0
+			&& unnamed.status === 400 && unnamed.wrote.length === 0 && topOf(page([{}], ALL, {}, MAY, unnamed.data)) === 'Name the part to decide: its form carries it.' && unnamed.data?.note === 'kept' && unnamed.data?.forceable === false
+			&& unread.status === 400 && unread.wrote.length === 0 && JSON.stringify(unread.data) === JSON.stringify({ id: P, was: null, wasAt: null, note: 'typed before the refusal', forceable: false, gone: false, error: NO_READ.slice('refused: '.length) })
+			&& /<input name="note" [^>]*value="typed before the refusal"/.test(marked(afterUnread, 'review')[0] ?? '') && marked(afterUnread, 'force').length === 0 && count(afterUnread, `id="refusal-${P}"`) === 1
+			&& notMine.data?.forceable === false,
+		`a refusal of a decision on a part this page does not list is said above the page's filter, once, with where to look and, where force waives it, "Accept anyway" with the read the form carried; a part that is gone is said so with nowhere to look and no force; and a form that names no part, or does not say what the page showed, is refused by the page, nothing asked of the core, the note typed handed back and no force offered (${topOf(elsewhere).slice(-90)})`);
+	// The core's other answers: a fault, a refusal the page has no words for, a session that may no longer decide,
+	// and a core that did not answer, where the decision may have been made.
+	const answered = async (status: number, body: unknown, decision: 'accept' | 'reject' = 'accept'): Promise<string> => { core.writes = { status, ok: false, body }; const r = await run(decision, ALL, { id: P, was: 'pending' }); return `${r.status}: ${String(r.data?.error ?? r.threw)}`; };
+	assert((await answered(500, { code: 'FAILED' })) === '500: The brain could not accept the part (FAILED).' && (await answered(409, { code: 'REFUSED_SOMETHING_NEW' }, 'reject')) === '409: The brain refused the reject (REFUSED_SOMETHING_NEW).'
+			&& (await answered(400, null)) === '400: The brain refused the accept.'
+			&& (await answered(403, { code: 'FORBIDDEN' })) === '403: This session cannot decide a settled part: deciding is a write key’s, or the operator’s through the authorization server.'
+			&& (await answered(504, { code: 'GUI_TIMEOUT' })) === '504: The brain did not answer within 90 seconds, so the part may already be accepted. Its row says, under the status “all”.'
+			&& (await answered(502, { code: 'GUI_LOST' }, 'reject')) === '502: The connection to the brain was lost before it answered, so the part may already be rejected. Its row says, under the status “all”.'
+			&& (await answered(502, { code: 'GUI_UNREACHABLE' }, 'reject')) === '502: The brain could not be reached, so the part was not rejected. The dashboard log has the reason; try again in a moment.',
+		'a fault is said as one, with the core\'s code; a refusal the page has no words for by its code; a scope\'s refusal as the session\'s; and a core that did not answer by whether the decision may have been made, sending the visitor to the part\'s row before a second try');
+	core.may = false;
+	core.writes = { status: 200, ok: true, body: {} };
+
+	// What a decision just made says, from the flash: once, above the filter, as a status; and the page's load reads
+	// the cookie, clears it and asks whether the session may decide.
+	const DONE = partDone(`reject.${P}.pending`);
+	const withDone = page([{}], ALL, {}, { canReview: true, done: DONE });
+	const doneOf = (html: string): string => unescaped(/<p [^>]*role="status" data-testid="review-done">([^<]*)<\/p>/.exec(html)?.[1] ?? 'no line');
+	assert(DONE !== null && doneOf(withDone) === DONE && count(withDone, 'data-testid="review-done"') === 1 && withDone.indexOf('data-testid="review-done"') < withDone.indexOf('data-testid="filters"')
+			&& doneOf(page([], ALL, {}, { canReview: false, done: DONE })) === DONE && count(page([{}], ALL, {}, MAY), 'data-testid="review-done"') === 0,
+		`what a decision just made did is said once, above the filter, as a status, on a page with rows or with none, and a page with no flash says nothing (${doneOf(withDone).slice(0, 70)})`);
+	const served = async (cookie: string | undefined, may: boolean): Promise<{ html: string; deleted: string[]; got: string[] }> => {
+		const deleted: string[] = [], got: string[] = [];
+		core.may = may;
+		core.answer = { status: 'all', parts: [normalisePart(row({}))], cursor: null, remaining: 0, pastCursor: false };
+		if (!load) return { html: `the load was not loaded: ${loadFailed}`, deleted, got };
+		try {
+			const data = await load({ url: new URL(`http://gui.test/dashboard/parts?${ALL}`), locals: { session: {}, sessionCookie: 'sid', breakglass: false },
+				cookies: { get: (name: string) => { got.push(name); return cookie; }, delete: (name: string, opts: { path?: string }) => { deleted.push(`${name} at ${opts.path}`); } } } as never);
+			return { html: render(Page, { props: { data } as never }).body.replace(/<!--[\s\S]*?-->/g, ''), deleted, got };
+		} catch (e) { return { html: `the load threw: ${(e as Error).message}`, deleted, got }; }
+	};
+	core.mayAsked = [];
+	const flashed = await served(`reject.${P}.pending`, true), forged = await served('Accepted every part', true), plain = await served(undefined, false);
+	core.may = false;
+	assert(doneOf(flashed.html) === DONE && flashed.got.join() === 'sid_parts' && flashed.deleted.join() === 'sid_parts at /dashboard' && marked(flashed.html, 'review').length === 1
+			&& count(forged.html, 'data-testid="review-done"') === 0 && forged.deleted.join() === 'sid_parts at /dashboard'
+			&& count(plain.html, 'data-testid="review-done"') === 0 && plain.deleted.length === 0 && marked(plain.html, 'review').length === 0 && count(plain.html, `id="part-${P}"`) === 1
+			&& core.mayAsked.length === 3 && core.mayAsked.every((op) => op === 'review_settled_part'),
+		`the page's load reads the parts' flash cookie and clears it for the GUI's path, says what it holds where that is a decision this page writes and nothing where it is not, and offers a decision's form by whether the session's whoami named review_settled_part (${doneOf(flashed.html).slice(0, 50)}; deleted: ${flashed.deleted.join() || 'none'}; forms: ${marked(flashed.html, 'review').length} and ${marked(plain.html, 'review').length})`);
+}
+
 console.log('▸ the page around the list');
 {
 	// Review pass 3: what the page says above its list is the module's sentence, as printed (it was typed in the markup,
-	// a reworded copy of the listing's, and no suite read it). Its last sentence turns false with a decision's controls.
-	const intro = /<p [^>]*data-testid="intro">([^<]*)<\/p>/.exec(page([{}]))?.[1] ?? '';
-	assert(unescaped(intro) === PARTS_INTRO && count(page([]), 'data-testid="intro"') === 1
-			&& PARTS_INTRO.endsWith('and a part writes no thought. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them and offers no decision; the review_settled_part tool decides one.'),
-		`the page says above its list, with rows or with none, what a part is in the listing's sentence, whose judgement it is, the order, and that the page offers no decision, with the tool that decides one named (${unescaped(intro).length} characters)`);
+	// a reworded copy of the listing's, and no suite read it).
+	// PR 3d-2: its last sentences are the session's. Until then the page offered no decision and said so of every
+	// session; one that may decide is now told what each decision does, and one that may not, who may.
+	const introOf = (html: string): string => unescaped(/<p [^>]*data-testid="intro">([^<]*)<\/p>/.exec(html)?.[1] ?? '');
+	const MAY_DECIDE = { canReview: true, done: null };
+	const OPENS = 'and a part writes no thought. Each is the consolidation pass’s judgement. Oldest judged first. ';
+	assert(introOf(page([{}])) === partsIntro(false) && introOf(page([{}], 'status=all&limit=5', {}, MAY_DECIDE)) === partsIntro(true) && count(page([]), 'data-testid="intro"') === 1 && introOf(page([], 'status=all&limit=5', {}, MAY_DECIDE)) === partsIntro(true)
+			&& partsIntro(false).endsWith(`${OPENS}This session lists them and decides none: deciding one is a write key’s, or the operator’s through the authorization server, on this page or through the review_settled_part tool.`)
+			&& partsIntro(true).endsWith(`${OPENS}Decide one by its row. An accepted part is shown on the thought that holds its statement when that thought is fetched, and a rejected one records that the statement stands, so the pass does not propose it for the pair again. Either decision can be reversed by the other, and none returns a part to pending. A decision carries what this page showed of the part: one made on a row that has changed since is refused, and says so.`),
+		`the page says above its list, with rows or with none, what a part is in the listing's sentence, whose judgement it is and the order; then, to a session that may decide, what each decision does and that it carries what the page showed, and to one that may not, that it decides none and who may (${introOf(page([{}])).length} and ${partsIntro(true).length} characters)`);
 	// Review pass 3: the page's own server load, the core's reader stood in for. What it asks is the address's filters
 	// and cursor; its pager's links stand under the GUI's base path (the smoke strips that path before it reads a
 	// link, and the rows below pass the path themselves: with the load passing '/parts', every suite passed); and Next
@@ -579,8 +875,10 @@ console.log('▸ the page around the list');
 	// reopened its own page passed).
 	const OWN = 'b3duLWN1cnNvcg', NEXT = 'Y29yZS1jdXJzb3I';
 	core.answer = { status: 'accepted', parts: [normalisePart(row({ ...DECIDED }))], cursor: NEXT, remaining: 7, pastCursor: false };
-	let served = `the load was not loaded: ${loadFailed}`;
-	if (load) try { served = render(Page, { props: { data: (await load({ url: new URL(`http://gui.test/dashboard/parts?status=accepted&limit=1&after=${OWN}`), locals: { session: {} } } as never)) as never } }).body; } catch (e) { served = `the load threw: ${(e as Error).message}`; }
+	// What this load asks, and no load a row above made (PR 3d-2: the decision's rows run the load too).
+	core.asked = [];
+	let served =`the load was not loaded: ${loadFailed}`;
+	if (load) try { served = render(Page, { props: { data: (await load({ url: new URL(`http://gui.test/dashboard/parts?status=accepted&limit=1&after=${OWN}`), locals: { session: {}, sessionCookie: 'sid' }, cookies: { get: () => undefined, delete: () => undefined } } as never)) as never } }).body; } catch (e) { served = `the load threw: ${(e as Error).message}`; }
 	assert(JSON.stringify(core.asked) === JSON.stringify([{ op: 'list_settled_parts', input: { status: 'accepted', limit: 1, after: OWN } }])
 			&& JSON.stringify(hrefs(served, 'next')) === JSON.stringify([`/dashboard/parts?status=accepted&limit=1&after=${NEXT}`]) && JSON.stringify(hrefs(served, 'first')) === JSON.stringify(['/dashboard/parts?status=accepted&limit=1'])
 			&& count(served, `id="part-${P}"`) === 1,
