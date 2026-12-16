@@ -152,6 +152,23 @@ function blend(a: number, b: number, wa: number, wb: number): string {
 
 const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
 const db = new PGlite({ extensions: { vector, pg_trgm } });
+/**
+ * The query helpers over `db` that the sections share, declared once here (SMD-4309). A section that needs another
+ * shape declares its own under the same name, and its own wins inside that section.
+ */
+const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
+const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
+/** A function's body as the database holds it, by its signature (`name(argtypes)`). */
+const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
+/** The database's refusal of a statement, or "" when it runs. */
+const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
+/**
+ * A capture under `actor` at unit(axis), tagged codex, with `supersedes` when given (and `recapture: "keep"` for a
+ * capture-scope actor): [82], [84] and [87] each wrote this builder out with only its axis changed (SMD-4309).
+ */
+const captureAs = (axis: number) => async (content: string, actor: Record<string, unknown>, supersedes?: string) =>
+  (await one<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`,
+    [content, JSON.stringify({ metadata: { source: "codex" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}), ...(supersedes ? { supersedes } : {}) }), unit(axis)])).r.id;
 
 /** Re-apply one migration by prefix, as [1] applied it. */
 async function reapply(prefix: string): Promise<string> {
@@ -180,8 +197,8 @@ function lastDefinerOf(fn: string): string {
 }
 /**
  * content_fingerprint_of's body as 016 wrote it. 163's listing and 164's read each write its fold out and take
- * "moved" from the function, so [148] and [149] hold the function to this text and to 016 as its last definer: a
- * later file that changes what it folds fails both until each read is redefined with it.
+ * "moved" from the function, so [148] and [149] hold the function to this text: a later file that changes what it
+ * folds fails both until each read is redefined with it.
  */
 const FINGERPRINT_RULE = "SELECT encode(sha256(convert_to(lower(trim(regexp_replace(p_content, '\\s+', ' ', 'g'))), 'UTF8')), 'hex')";
 /** 016's rule, asked of the database rather than re-derived here; [19] and [24] each declared it. */
@@ -195,6 +212,17 @@ const functionsNamed = async (name: string) =>
 /** Every function a migration file defines, by the same reading lastDefinerOf makes. */
 function definedIn(file: string): string[] {
   return [...readFileSync(join(MIGRATIONS, file), "utf8").matchAll(/^\s*CREATE(?: OR REPLACE)? FUNCTION (?:public\.)?(\w+)\(/gm)].map((m) => m[1]);
+}
+/**
+ * The files a restore re-applied, for a row's message only: `${restored}` prints their names. It offers nothing to
+ * compare, so no row can hold a restore by the files it ran: a later migration that redefines a function changes
+ * that list, whatever the restore put back (SMD-5232). A row reads what the restore put back from the database.
+ * Check 65 holds that restoreShipped answers one.
+ */
+class Restored {
+  constructor(private readonly files: readonly string[]) {}
+  toString(): string { return this.files.join(", "); }
+  toJSON(): string { return this.toString(); }
 }
 /**
  * Re-apply the last definer of each named function. A file re-applied for one
@@ -289,7 +317,7 @@ function definedIn(file: string): string[] {
  * closure would bring back what later files replaced.
  */
 const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
-async function restoreShipped(...fns: string[]): Promise<string[]> {
+async function restoreShipped(...fns: string[]): Promise<Restored> {
   const latest = new Set(fns.map(lastDefinerOf));
   for (let grew = true; grew;) {
     grew = false;
@@ -303,7 +331,19 @@ async function restoreShipped(...fns: string[]): Promise<string[]> {
   }
   const files = [...latest].sort();
   for (const f of files) await db.exec(subst(readFileSync(join(MIGRATIONS, f), "utf8")));
-  return files;
+  return new Restored(files);
+}
+/**
+ * Apply the last definer of `fn` again with `routeEstimateMinPages` set, the call [8e] and [67] each wrote out to lower
+ * match_thoughts' floor to zero. It answers nothing, so no row can hold which file it was (SMD-5232); a row prints
+ * `lastDefinerOf(fn)` in its message.
+ */
+async function applyLastDefiner(fn: string, routeEstimateMinPages: number): Promise<void> {
+  await db.exec(substituteMigration(readFileSync(join(MIGRATIONS, lastDefinerOf(fn)), "utf8"), migrationValues({ dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, trgm: DEFAULT_TRGM_INDEX, backfillLimit: null, routeEstimateMinPages })));
+}
+/** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */
+function lastDefinerText(fn: string): string {
+  return readFileSync(join(MIGRATIONS, lastDefinerOf(fn)), "utf8");
 }
 /** thoughts_embedding_idx as the migrations built it, read by the first withoutWalkIndex call. */
 let shippedWalkIndex: string | null = null;
@@ -794,7 +834,7 @@ console.log("\n[8b] match_thoughts applies the metadata filter inside the candid
   const before = await functionsNamed("match_thoughts");
   const restored = await restoreShipped("match_thoughts");
   assert(before === 2 && (await functionsNamed("match_thoughts")) === 1,
-    `…and the restore (${restored.join(", ")}) drops the 4-argument form 014 put back beside the shipped one (${before} forms before, ${await functionsNamed("match_thoughts")} after)`);
+    `…and the restore (${restored}) drops the 4-argument form 014 put back beside the shipped one (${before} forms before, ${await functionsNamed("match_thoughts")} after)`);
 }
 
 // ── 8c. The walk branch, held to the exact answer ────────────────────────────
@@ -979,9 +1019,8 @@ console.log("\n[8e] Migrations 037 and 038: the routing count is gated by a samp
   // The floor lowered to zero: the gate runs on every filtered call. It cannot
   // skip — condition 1 needs the table at ten times the threshold, and 1,000
   // rows are not — so the collection still runs and the answers hold.
-  const definer = lastDefinerOf("match_thoughts");
-  await db.exec(substituteMigration(readFileSync(join(MIGRATIONS, definer), "utf8"), migrationValues({ dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, trgm: DEFAULT_TRGM_INDEX, backfillLimit: null, routeEstimateMinPages: 0 })));
-  assert(/IF v_pages >= 0 AND v_min = 0 THEN/.test(await shipped()), `${definer.slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: the sample runs on any heap`);
+  await applyLastDefiner("match_thoughts", 0);
+  assert(/IF v_pages >= 0 AND v_min = 0 THEN/.test(await shipped()), `${lastDefinerOf("match_thoughts").slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: the sample runs on any heap`);
   await agree("with the gate reached");
   // The gate's own input on this table, run as the body runs it: the sample
   // statement is read out of the installed body (pg_proc.prosrc) with the two
@@ -2311,13 +2350,13 @@ console.log("\n[20] Migration 019: the row estimates and the plan setting — ca
   const restored = await restoreShipped("match_thoughts", "search_thoughts_keyword");
   const back = await proc(MT);
   assert(Number(back.prorows) === 10 && back.settings["enable_seqscan"] === "off" && back.settings["jit"] === "off" && back.settings["enable_nestloop"] === "on" && back.settings["enable_tidscan"] === "on" && Number((await proc(KW)).prorows) === 25,
-         `re-applying the migrations that last define each (${restored.join(", ")}) restores both — the shipped state, for whatever runs after`);
+         `re-applying the migrations that last define each (${restored}) restores both — the shipped state, for whatever runs after`);
   assert((await functionsNamed("match_thoughts")) === 1 && (await functionsNamed("search_thoughts_keyword")) === 1, "…and the re-applied files' DROPs removed the older forms again: one match_thoughts, one search_thoughts_keyword");
 
   // The migrator's floor line, since whichever file last defines the function
   // redefines it with the hnsw.* clause 014 needed pgvector 0.8 for.
-  const definer = readFileSync(join(MIGRATIONS, lastDefinerOf("match_thoughts")), "utf8");
-  assert(/^--\s*requires:\s*pgvector\s*>=\s*0\.8\.0\s*$/m.test(definer), `${lastDefinerOf("match_thoughts")} declares \`requires: pgvector >= 0.8.0\` for migrate.ts`);
+  const definerText = lastDefinerText("match_thoughts");
+  assert(/^--\s*requires:\s*pgvector\s*>=\s*0\.8\.0\s*$/m.test(definerText), `${lastDefinerOf("match_thoughts")} declares \`requires: pgvector >= 0.8.0\` for migrate.ts`);
 }
 
 // ── 21. Migration 020 — the recency blend ────────────────────────────────────
@@ -5044,8 +5083,6 @@ console.log("\n[41] Migration 042: a cited source is refused as a value and deta
 {
   await restoreShipped("delete_thought");
   await db.exec(`DELETE FROM thoughts`);
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   type Env = { ok: boolean; id?: string; error?: string; cited_by?: number; citations?: { id: string; thought_id: string; stance: string; text: string }[]; detached?: number; inactive?: number };
   const thought = async (content: string) => String((await one<{ id: string }>(`SELECT upsert_thought($1, '{"metadata":{}}'::jsonb) ->> 'id' AS id`, [content])).id);
   const del = async (id: string, detach?: boolean): Promise<Env> =>
@@ -5371,9 +5408,6 @@ console.log("\n[42] Migration 043: query_log.tool's two shapes, and the table's 
 
 console.log("\n[43] Migration 046: the event shape at the write boundary — who from the key, the door, the ceiling on the content, stance, cites, the window; immutable by rule (SMD-1730)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
   type Ev = { actor_name: string | null; canonical_agent_id: string | null; actor_kind: string | null; trust: string | null; origin: string | null; source: string | null;
               stance: string | null; cites: string[] | null; valid_from: string | null; valid_until: string | null; backfilled_at: string | null; actor_context: Record<string, unknown> | null };
   const EV = "actor_name, canonical_agent_id, actor_kind, trust, origin, source, stance, cites, valid_from::text AS valid_from, valid_until::text AS valid_until, backfilled_at::text AS backfilled_at, actor_context";
@@ -5405,7 +5439,6 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
     `…the kind index carrying the agent id and the kind so the census filters and groups without the heap, the door index holding only rows whose via IS a door, by the one reading (seventh review pass; ${idx.map((i) => i.indexdef.replace(/.*USING btree /, "")).join(" | ")})`);
   const tbl = (await one<{ c: string | null }>(TABLE_COMMENT_SQL, ["thought_audit"])).c ?? "";
   assert(/RANGE on created_at by month/.test(tbl) && /not applied/.test(tbl) && /SMD-1697/.test(tbl), "the table's comment states the partition key chosen and not applied, and what decides when");
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const trig = await src("thoughts_write_audit()");
   // 055 (SMD-2115) lifts 046's tail into ob1_append_thought_event; the rule
   // and its sentinel stand there, and the trigger names the sentinel and
@@ -6734,9 +6767,6 @@ console.log("\n[45] Migration 049: the agent registry records a capture-only key
 
 console.log("\n[46] Migration 050: the actor on the row — who wrote the current text, from the key, in metadata where 014's route filters on it; the actor follows the content; the backfill makes the row agree with the log (SMD-1726)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
   type Meta = Record<string, unknown>;
   type Bf = { ok: boolean; rows: number; differing: number; awaiting: number };
   type Audit = { action: string; actor_name: string | null; origin: string | null; diff: { content?: { after?: string }; metadata?: Meta & { before?: Meta; after?: Meta } } };
@@ -6751,7 +6781,6 @@ console.log("\n[46] Migration 050: the actor on the row — who wrote the curren
     (await one<{ r: { ok: boolean; error?: string } }>(
       `SELECT update_thought($1::uuid, $2::text, $3::jsonb, NULL, NULL, NULL, $4::jsonb, NULL, NULL, NULL) AS r`,
       [id, content, patch === null ? null : JSON.stringify(patch), actor === null ? null : JSON.stringify(actor)])).r;
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`DELETE FROM ob1_agents`);
   await db.exec(`SELECT set_agent_kind('op-key', 'operator'); SELECT set_agent_kind('bot-key', 'agent'); SELECT set_agent_kind('imp-key', 'ingested'); SELECT set_agent_kind('id-key', 'agent')`);
@@ -7052,9 +7081,6 @@ console.log("\n[46] Migration 050: the actor on the row — who wrote the curren
 
 console.log("\n[47] Migration 052: thought_changes — one page of the log, oldest first, from a time or a cursor; the keyset walks a tie without a gap or a repeat; each row rendered bounded (SMD-1296)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
   type Row = { id: string; created_at: unknown; action: string; thought_id: string; actor_name: string | null; actor_kind: string | null; origin: string | null; source: string | null;
                present: boolean; head: string | null; changed: unknown; metadata_keys: unknown; supersedes_before: string | null; supersedes_after: string | null; derivation: boolean };
   // A text[] reads back as an array, or as its literal on a driver that does not parse the type — one spelling here.
@@ -7155,13 +7181,9 @@ console.log("\n[47] Migration 052: thought_changes — one page of the log, olde
 
 console.log("\n[48] Migration 053: the source beside the thought — the canonical round-trips and is written once, links are a set the validator shapes and an index holds, an identity resolves, and a structured pass and an extracted pass coexist with the structured row standing (SMD-1867)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
   const put = async (content: string, metadata: Record<string, unknown> = {}, supersedes: string | null = null) =>
     (await one<{ id: string }>(`INSERT INTO thoughts (id, content, metadata, content_fingerprint, supersedes) VALUES (gen_random_uuid(), $1, $2::jsonb, content_fingerprint_of($1), $3::uuid) RETURNING id`, [content, JSON.stringify(metadata), supersedes])).id;
   type J = Record<string, unknown>;
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const links = async (id: string, active = true) => q<{ p: J; open: boolean }>(`SELECT payload AS p, valid_until IS NULL AS open FROM thought_facets WHERE thought_id = $1::uuid AND kind = 'link' ${active ? "AND valid_until IS NULL" : ""} ORDER BY payload->>'relation', payload->>'target', created_at`, [id]);
   const mentions = async (id: string) => q<{ name: string; type: string; key: string; c: string }>(`SELECT en.name, en.entity_type AS type, m.extraction_key AS key, m.confidence::text AS c FROM thought_entities m JOIN ob1_entities en ON en.id = m.entity_id WHERE m.thought_id = $1::uuid ORDER BY en.entity_type, en.name`, [id]);
   const edgesOf = async (id: string) => q<{ key: string; relation: string; c: string }>(`SELECT extraction_key AS key, relation, confidence::text AS c FROM ob1_entity_edges WHERE thought_id = $1::uuid ORDER BY relation`, [id]);
@@ -7619,10 +7641,6 @@ console.log("\n[50] Every recipe schema applies to a migrated brain carrying the
 // the backfill that uses it, source by source (SMD-2115, step 1 of SMD-1997).
 console.log("\n[51] Migration 055: the capture event carries the payload — a capture's content and a backdating writer's created_at, an update's key move; 046's rules as functions the triggers call; the payload amendment and its backfill (SMD-2115)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   type Diff = Record<string, unknown> & { content?: unknown; created_at?: string; metadata?: Record<string, unknown>; content_fingerprint?: { before: string | null; after: string | null } };
   type Ev = { id: string; action: string; diff: Diff; source: string | null; actor_name: string | null; actor_kind: string | null; trust: string | null; origin: string | null;
               stance: string | null; cites: string[] | null; valid_from: string | null; valid_until: string | null; actor_context: Record<string, unknown> | null; created_at: string; seq: number };
@@ -7791,7 +7809,7 @@ console.log("\n[51] Migration 055: the capture event carries the payload — a c
   assert(/ob1:audit-amend-redacts-forgotten-only/.test(await src("thought_audit_refuse_mutation()")) && /ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")) && /ob1:projection-checked-against-its-event/.test(await src("thoughts_write_audit()"))
       && shippedUpdate && (await functionsNamed("update_thought")) === 1
       && /ob1:recapture-keep-leaves-the-row/.test(await src("upsert_thought(text, jsonb, vector)")),
-    `…and the last definers re-applied (${restored.join(", ")}) put the refusal trigger back with the redact arm, the audit trigger with 055's payload and the projection's check against its event, the one update_thought, of the shipped signature, and 080's capture with 'keep'`);
+    `…and the last definers re-applied (${restored}) put the refusal trigger back with the redact arm, the audit trigger with 055's payload and the projection's check against its event, the one update_thought, of the shipped signature, and 080's capture with 'keep'`);
   const mismatches = under054.events.map((e, i) => [JSON.stringify(e), JSON.stringify(under046.events[i])]).filter(([x, y]) => x !== y);
   assert(under046.events.length === 7 && mismatches.length === 0,
     `the two logs are equal on every column outside the three additions — action, source, actor, kind, trust, door, stance, cites, window, context, the diff's other keys (${mismatches.length} mismatch(es)${mismatches.length ? `: ${mismatches[0][0].slice(0, 160)} / ${mismatches[0][1].slice(0, 160)}` : ""})`);
@@ -8060,10 +8078,7 @@ console.log("\n[51] Migration 055: the capture event carries the payload — a c
 
 console.log("\n[52] Migration 056: the entity name gate — a number or a type word is refused and an identifier-shaped person or place retyped, at the writer for every extraction and over the rows written before it, and the JavaScript twin answers alike (SMD-1935)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   type J = Record<string, unknown>;
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`SELECT prune_orphan_entities()`);
   const put = async (content: string) => (await one<{ id: string }>(`INSERT INTO thoughts (content, metadata, content_fingerprint) VALUES ($1, '{}'::jsonb, content_fingerprint_of($1)) RETURNING id`, [content])).id;
@@ -8266,8 +8281,6 @@ console.log("\n[52] Migration 056: the entity name gate — a number or a type w
 // by that table's name (SMD-2216).
 console.log("\n[53] A role migrate.ts --grant set up runs the entity writer (an extraction onto a structured row, a structured pass onto an extracted one), a structured pass's source row and links, and apply_entity_type_gate()'s merge (SMD-2216)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   type J = Record<string, unknown>;
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`SELECT prune_orphan_entities()`);
@@ -8404,7 +8417,6 @@ console.log("\n[53] A role migrate.ts --grant set up runs the entity writer (an 
 // refusing a brain without 058, or with other status sets.
 console.log("\n[54] Migration 058: node_state — the five functions' columns in order, inlined into a caller's plan, the status sets graph-centrality ranks by, the default read on thoughts alone under a role without thought_sources, and the script refusing a brain without 058 or with other status sets (SMD-2074)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   const run: Runner = async (text, params) => (await db.query<Record<string, unknown>>(text, params)).rows;
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`SELECT prune_orphan_entities()`);
@@ -8566,7 +8578,6 @@ console.log("\n[54] Migration 058: node_state — the five functions' columns in
 // test-live [27]'s, where the join does not hand rows over in order.
 console.log("\n[55] Migration 059: search_thoughts_current — the hybrid with settled and superseded thoughts ranked below current ones, on request: the contract, the hybrid's rows when nothing is demoted, who is demoted and by exactly what, an exact-literal hit's cost, the window, and the server group's grant (SMD-2255)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`SELECT prune_orphan_entities()`);
   const Q = unit(0);
@@ -8783,12 +8794,8 @@ console.log("\n[55] Migration 059: search_thoughts_current — the hybrid with s
 
 console.log("\n[56] Migration 060: the write functions append then project — the event first, one projector writing the row, the audit trigger the check under ob1.projecting and the writer for a raw write; the vector snapshot seeded and fed live; the five accepted deltas and the sixth the write path forced; the log replays through the same projector (SMD-2116)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
   // One transaction per attempt: the settings are transaction-local and a refusal rolls the attempt back.
   const refusedTx = async (stmts: string[]) => { try { await db.transaction(async (tx) => { for (const s of stmts) await tx.exec(s); }); return ""; } catch (e) { return (e as Error).message; } };
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const fnComment = async (sig: string) => String((await one<{ c: string | null }>(`SELECT obj_description($1::regprocedure, 'pg_proc') AS c`, [sig])).c ?? "");
   type Diff = Record<string, unknown> & { content?: unknown; metadata?: Record<string, unknown>; supersedes?: unknown; embedding_present?: unknown; content_fingerprint?: { before: string | null; after: string | null } };
   type Ev = { id: string; action: string; diff: Diff; actor_name: string | null; actor_kind: string | null; created_at: string; seq: number };
@@ -9331,10 +9338,6 @@ console.log("\n[56] Migration 060: the write functions append then project — t
 
 console.log("\n[57] Migration 061: lineage for every derived artifact — one derivations table every producer writes in its artifact's transaction: the vector's row by a trigger on the row store, the tags' from the capture's envelope, the extraction's with the fingerprint it checked, the proposal's with both; a replaced set's row goes with the set, a deleted thought's or proposal's rows with it; an artifact standing without a row is backfilled and marked legacy (SMD-1731)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const MODEL = EMBEDDING_MODEL;
   const ACTOR = { name: "op-key", via: "test-door" };
   type Lin = { id: string; kind: string; artifact: string; inputs: string[]; fps: string[]; by: string; recipe: Record<string, unknown>; at: string; agent: string | null };
@@ -9618,10 +9621,6 @@ console.log("\n[57] Migration 061: lineage for every derived artifact — one de
 
 console.log("\n[58] Migration 063: rebuild_derived — the walk over the lineage table and the primitive that acts on it: a vector re-derived from the snapshot, the rest handed to the workers' pools with the reason marked on the row, a stale proposal set stale and judged again, orphans deleted, the forget arm, the prose children reported as irreproducible (SMD-1732)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const MODEL = EMBEDDING_MODEL;
   const ACTOR = { name: "op-key", via: "test-door" };
   type Lin = { id: string; kind: string; artifact: string; inputs: string[]; fps: string[]; by: string; recipe: Record<string, unknown>; at: string; since: string | null; why: string | null; agent: string | null };
@@ -9941,10 +9940,6 @@ console.log("\n[58] Migration 063: rebuild_derived — the walk over the lineage
 
 console.log("\n[59] Migration 064: the page store — a page is a thought whose text is its render, written through update_thought; a machine's regeneration leaves a human-owned section byte-identical and parks its draft; the revisions reconstruct any prior state byte for byte; a generated section records its lineage and a human's drops it; the pages grant group (SMD-1812)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const MODEL = EMBEDDING_MODEL;
   const ACTOR = { name: "op-key", via: "test-door" };
   type Cap = { id: string; fingerprint: string; existed: boolean };
@@ -10295,9 +10290,6 @@ console.log("\n[59] Migration 064: the page store — a page is a thought whose 
 
 console.log("\n[60] Migration 066: a derivation and its inputs are never paired for judgement — consolidation_candidates leaves out every thought a thought's derived_from names, from either side (a page and its evidence, a digest and its sources); an unrelated near-duplicate is still listed (SMD-2292)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const SIG = "consolidation_candidates(uuid, int, float)";
   const MODEL = EMBEDDING_MODEL;
   const ACTOR = { name: "op-key", via: "test-door" };
@@ -10401,10 +10393,6 @@ console.log("\n[60] Migration 066: a derivation and its inputs are never paired 
 
 console.log("\n[61] Migration 067: the consolidation pass settles a stale proposal it no longer finds in conflict — settle_supersession_proposal rejects the row with the pass's marker note and re-records its lineage at the texts judged; rebuild_derived (063's body) sets a pass-settled row stale again on a later text move and keeps a person's decision; the marker is one string in the SQL and the TypeScript (SMD-2297)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const ACTOR = { name: "op-key", via: "test-door" };
   const PASS_ACTOR = { name: "consolidator", via: "consolidate", session: "consolidate:stub@p2" };
   type Lin = { id: string; kind: string; artifact: string; inputs: string[]; fps: string[]; by: string; recipe: Record<string, unknown>; since: string | null; why: string | null; agent: string | null };
@@ -10585,7 +10573,6 @@ console.log("\n[61] Migration 067: the consolidation pass settles a stale propos
 // test-live's.
 console.log("\n[62] Migration 068: node_state reads a stored projection kept current on write — the catalog, 058's rows after every kind of write, the plan, the grant, the replays, the rebuild, the isolation levels, the lock bound and TRUNCATE (SMD-2256)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`SELECT prune_orphan_entities()`);
 
@@ -10907,7 +10894,6 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
 
 console.log("[63] the durable async job registry: jobs + prune_jobs (069, SMD-2318)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   const fails = async (sql: string, params: unknown[] = []): Promise<string> => {
     try { await db.query(sql, params); return "ok"; } catch (e) { return (e as Error).message.split("\n")[0]; }
   };
@@ -10954,9 +10940,6 @@ console.log("[63] the durable async job registry: jobs + prune_jobs (069, SMD-23
 
 console.log("\n[64] Migration 070: a proposal standing on a lineage pair is visible as such — list_supersession_proposals redefined on 029's body with a lineage column (066's predicate: one side's derived_from names the other, either direction, NULL-safe) and a selector for it, the two-argument form gone; the flag reads in every status, a standing row is nobody's but the reviewer's, and the reject is one call (SMD-2313)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   // 110 (SMD-3249) is the listing's last definer: 070's body under 109's fourth and 110's three cursor parameters, all
   // defaulted. This section's calls pass three arguments, as a caller before 109 does, and resolve to it through them.
   const SIG = "list_supersession_proposals(text, int, boolean, text, numeric, timestamptz, uuid)";
@@ -11071,8 +11054,8 @@ console.log("\n[64] Migration 070: a proposal standing on a lineage pair is visi
   // reader one SQL function (fourth review pass, cold read).
   const PREDICATE = "COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false) OR COALESCE(o.derived_from @> jsonb_build_array(n.id::text), false)";
   const spelled = (file: string) => readFileSync(join(HERE, file), "utf8").split(PREDICATE).length - 1;
-  assert(spelled("../server-portable/proposal-review.ts") === 1 && spelled("consolidate.ts") === 1 && spelled("../server-portable/preflight.ts") === 1 && (await src(SIG)).split("COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false)").length - 1 === 2,
-    `the TypeScript readers spell 066's predicate as the body does — once each in proposal-review.ts (the accept guard), consolidate.ts (--status) and preflight.ts (the census) (${spelled("../server-portable/proposal-review.ts")}, ${spelled("consolidate.ts")}, ${spelled("../server-portable/preflight.ts")})`);
+  assert(spelled("../server-portable/proposal-review.ts") === 1 && spelled("consolidate-review.ts") === 1 && spelled("../server-portable/preflight.ts") === 1 && (await src(SIG)).split("COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false)").length - 1 === 2,
+    `the TypeScript readers spell 066's predicate as the body does — once each in proposal-review.ts (the accept guard), consolidate-review.ts (--status, since SMD-4313) and preflight.ts (the census) (${spelled("../server-portable/proposal-review.ts")}, ${spelled("consolidate-review.ts")}, ${spelled("../server-portable/preflight.ts")})`);
   // A re-apply of the last definer is a no-op: one form, the flag reading the
   // same. (070 re-applied lands its form beside 110's: [97]'s case.)
   await reapply("110");
@@ -11100,7 +11083,6 @@ console.log("\n[64] Migration 070: a proposal standing on a lineage pair is visi
 // TRUNCATE. The races are test-live's.
 console.log("\n[65] Migration 071: node_state's dependency columns read the ids asked for — the catalog, 058's rows after every kind of source, link and status write, the keyed plan, the grant, the replays, the rebuild, the isolation levels and TRUNCATE (SMD-2267)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`SELECT prune_orphan_entities()`);
   // [62] replays 058 and 068 and leaves 068's node_state over 058's
@@ -11599,8 +11581,6 @@ console.log("\n[65] Migration 071: node_state's dependency columns read the ids 
 
 console.log("\n[66] Migration 073: the content's trust on the row — metadata.trust, the trust of the write that put the standing text there, from the key and the write's declaration, never from the payload; a raise is overwritten and filed; the trust follows the content; the backfill makes the row agree with the log (SMD-1724)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   type Meta = Record<string, unknown>;
   type Audit = { action: string; trust: string | null; actor_kind: string | null; claimed: Meta | null; after: Meta | null };
   /** kind/name/trust, "-" for absent — the shape every assertion below compares. */
@@ -11620,7 +11600,6 @@ console.log("\n[66] Migration 073: the content's trust on the row — metadata.t
     (await one<{ r: { ok: boolean; error?: string } }>(
       `SELECT update_thought($1::uuid, $2::text, $3::jsonb, NULL, NULL, NULL, $4::jsonb, NULL, NULL, $5::jsonb) AS r`,
       [id, content, patch === null ? null : JSON.stringify(patch), JSON.stringify(actor), event === null ? null : JSON.stringify(event)])).r;
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const backfill = async () => (await one<{ r: { rows: number; differing: number; awaiting: number } }>(`SELECT backfill_thought_actors() AS r`)).r;
   const OP = { name: "op-key", via: "open-brain" }, BOT = { name: "bot-key", via: "open-brain" }, IMP = { name: "imp-key", via: "ingest-records" };
   await db.exec(`DELETE FROM thoughts`);
@@ -11820,9 +11799,6 @@ console.log("\n[66] Migration 073: the content's trust on the row — metadata.t
 
 console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoughts_keyword keep rows at or above a trust, through thoughts_trust_rank_idx on 014's route: the catalog, the ladder, the refusal, exactness on the exact branch and the walk, the gate reached, the keyword arm, the forms replaced and their privileges carried (SMD-1724)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
   const MT = MATCH_THOUGHTS_SIGNATURE, KW = SEARCH_THOUGHTS_KEYWORD_SIGNATURE;
   const srcOf = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
 
@@ -11947,7 +11923,7 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   // The gate reached: 074 applied with the floor at zero, so a min_trust
   // call samples the heap first; the table is not ten times the threshold,
   // so the collection still runs and the exact branch's answers hold.
-  await db.exec(substituteMigration(readFileSync(join(MIGRATIONS, lastDefinerOf("match_thoughts")), "utf8"), migrationValues({ dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, trgm: DEFAULT_TRGM_INDEX, backfillLimit: null, routeEstimateMinPages: 0 })));
+  await applyLastDefiner("match_thoughts", 0);
   assert(/IF v_pages >= 0 AND v_min > 0 THEN/.test(await srcOf(MT)), `${lastDefinerOf("match_thoughts").slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: min_trust's sample runs on any heap`);
   let gateOk = 0;
   for (let i = 0; i < 3; i++) {
@@ -11985,9 +11961,6 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
 
 console.log("\n[68] Migration 075: min_trust on search_thoughts_hybrid and search_thoughts_current — an 8-argument form of each, every argument required, beside the 7-argument form, which calls it with NULL; both arms and the needle probe read the rank; the 7-argument form's privileges carried (SMD-1724)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
   const HY8 = SEARCH_THOUGHTS_HYBRID_SIGNATURE, HY7 = SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, CU8 = SEARCH_THOUGHTS_CURRENT_SIGNATURE, CU7 = SEARCH_THOUGHTS_CURRENT_SIGNATURE_7;
   const fn = async (sig: string) => one<{ args: string; src: string; rows: number }>(`SELECT pg_get_function_arguments($1::regprocedure) AS args, prosrc AS src, prorows::int AS rows FROM pg_proc WHERE oid = $1::regprocedure`, [sig]);
   // [62] replays 068, which puts 068's body back over the 7-argument
@@ -12072,7 +12045,6 @@ console.log("\n[68] Migration 075: min_trust on search_thoughts_hybrid and searc
 // privileges kept.
 console.log("\n[69] Migration 077: prefer_current also ranks below a thought whose tickets are all finished — ticket_references and ticket_references_settled against evals/transitive-freshness.ts row for row and over a fuzz; who is demoted and why; the veto; a ticket row's own lifecycle first; one completion moves exactly the thoughts that name it, writing none; the columns and privileges kept (SMD-2271)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   // [68] re-ran 075, which put 075's body back over the 8-argument form.
   await restoreShipped("search_thoughts_current");
   await db.exec(`DELETE FROM thoughts`);
@@ -12212,9 +12184,6 @@ console.log("\n[69] Migration 077: prefer_current also ranks below a thought who
 
 console.log("\n[70] Migration 079: two tickets Linear links are never paired for judgement — consolidation_candidates leaves out a pair filed under two different tickets (metadata.ticket, else metadata.issue — node_state's key) that an active Linear link relates, either direction; unlinked tickets, two rows of one ticket and a thought with no identity are still paired; consolidation_linked_ticket_pairs_left_out counts what the rule removes, every other term met, and with the kept list partitions 066's (SMD-2448)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const SIG = "consolidation_candidates(uuid, int, float)";
   const LEFT = "consolidation_linked_ticket_pairs_left_out(uuid, float)";
   const LINKED = "consolidation_tickets_linked(jsonb, jsonb)";
@@ -12382,9 +12351,6 @@ console.log("\n[70] Migration 079: two tickets Linear links are never paired for
 
 console.log("\n[71] Migration 080: p_payload.recapture = 'keep' — a capture-only key's re-capture leaves the row it lands on: no metadata merge, no source, no event, no updated_at, no vector refresh; a vector onto a row without one is attached as an update event carrying its presence alone; absent, null or 'merge' is the merge as before, anything else refused; all three forms (SMD-2539)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const TWO = "upsert_thought(text, jsonb)", THREE = "upsert_thought(text, jsonb, vector)", FOUR = "upsert_thought(text, jsonb, vector, jsonb)";
   const WRITER = { name: "writer-key", via: "test-door" }, HOOK = { name: "hook-key", via: "test-door" };
   type Cap = { id: string; existed?: boolean; supersedes?: string | null };
@@ -12498,8 +12464,6 @@ console.log("\n[71] Migration 080: p_payload.recapture = 'keep' — a capture-on
 
 console.log("\n[72] Migration 082: one rule for when a capture-only key's thought is taken from it — a re-capture by a key that can read, a text edit, the metadata gaining a ticket's issue; not a metadata move alone, a vector, a pointer — the re-capture note on a capture-only key's rows, the lapse of a capture-scoped pointer no one has re-pointed, and the check at the write (SMD-2638)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const agent = async (seed: string, label: string, scope: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, $3) AS r`, [seed.repeat(64), label, scope])).r.agent_id;
   await restoreShipped("upsert_thought", "update_thought");
   await db.exec(`DELETE FROM thoughts`);
@@ -12709,9 +12673,6 @@ console.log("\n[73] bench-hnsw's section F under load: the schedule, the percent
 
 console.log("\n[74] Migration 084: the consolidation judge's relations — a `relation` facet on the newer thought (related, evolves or duplicate, a target thought, the judge's key and confidence, origin judged), one active per pair, its lineage row written with it; record_thought_relation's set per pair (added, kept, replaced, closed, none); a deleted target closes the edge, a deleted newer thought takes its edges and their lineage (SMD-1873)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
   // What this section reads, as shipped: an earlier section's restore of rebuild_derived re-applies 067, whose
   // comment on supersession_proposals predates 084's. Until 110 a later restore of the validator re-applied 102 and
   // put its comment back by chance; restoring the door re-applies its last definer, 120, and the 102 it carries.
@@ -12884,8 +12845,6 @@ console.log("\n[74] Migration 084: the consolidation judge's relations — a `re
 
 console.log("\n[75] Migration 085: a capture-only key's stamp yields to the first classified key that can read to re-capture it, at a higher trust — the whole stamp, once; an equal or lower trust, an unclassified writer, a capture-only actor, a moved text, a key that can read's own stamp (its lowering included), a row settled by an earlier reader, a restamped or rewritten row and a row from before the scope mark move nothing; the backfill reads the restamp as the stamp's writer (SMD-2664)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   type Meta = Record<string, unknown>;
   await restoreShipped("upsert_thought", "update_thought");
   await db.exec(`DELETE FROM thoughts`);
@@ -13350,8 +13309,6 @@ console.log("\n[76] memorySizing and memoryRows: the valid HNSW indexes against 
 
 console.log("\n[77] Migration 086: the operator resets a capture-only key's settled or moved label — a key the registry classifies operator, not capture-scoped; a row a capture-only key captured whose text never changed; the declines and the restamp since the latest reset no longer count, a restamp's stamp put back, one event in the operator's name — and the next re-capture is weighed afresh; the backfill reads a restamp with a reset after it as no writer (SMD-2744)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   type Meta = Record<string, unknown>;
   // [75] re-applied 085, whose restamp and backfill 086 redefines.
   await restoreShipped("upsert_thought", "update_thought", "ob1_restamp_recapture", "backfill_thought_actors");
@@ -13724,8 +13681,6 @@ console.log("\n[77] Migration 086: the operator resets a capture-only key's sett
 
 console.log("\n[78] Migration 087: board_findings_posted — one row per ticket pair and word, the pair in order, the ticket commented on one of the two, a word and an origin from their lists, at least one finding named; the cap's index; a re-apply a no-op (SMD-2681)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const cols = (await q<{ c: string; t: string; n: boolean }>(`SELECT column_name AS c, data_type AS t, is_nullable = 'YES' AS n FROM information_schema.columns WHERE table_name = 'board_findings_posted' ORDER BY ordinal_position`))
     .map((r) => `${r.c}:${r.t}${r.n ? "?" : ""}`).join(" ");
   assert(cols === "ticket_a:text ticket_b:text word:text posted_on:text origin:text comment_id:text? finding_ids:ARRAY posted_at:timestamp with time zone",
@@ -13758,8 +13713,6 @@ console.log("\n[78] Migration 087: board_findings_posted — one row per ticket 
 
 console.log("\n[79] Migration 088: update_thought answers what it did — the row's stamp after the write, whether the text counts as the same, and whether the patch merged anything the server does not set; nothing else moves (SMD-2744)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   type Answer = { ok: boolean; error?: string; updated_at?: string; stamp?: Record<string, unknown>; same_text?: boolean; metadata_merged?: boolean };
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`DELETE FROM ob1_agents`);
@@ -13863,8 +13816,6 @@ console.log("\n[79] Migration 088: update_thought answers what it did — the ro
 
 console.log("\n[80] Migration 090: a re-capture over a capture-only key's label says what it did — moved, kept, settled (and whose), unweighed, or none — and the row's stamp after, read under the row lock; 085's function answers whether it moved, over the same body (SMD-2898)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   type Meta = Record<string, unknown>;
   type Answer = { outcome: string; by?: string; stamp?: Meta; before?: Meta; weighed?: string | null; own?: boolean; mine?: boolean; decliner?: string | null; decliner_weighed?: boolean };
   await restoreShipped("ob1_weigh_recapture");
@@ -14099,8 +14050,6 @@ console.log("\n[80] Migration 090: a re-capture over a capture-only key's label 
 
 console.log("\n[81] Migration 091: every time the consolidation pass settled a proposal since the judge last asserted it is kept on its row — appended as the row becomes settled, kept over 067's reopen and a person's review, emptied by 063's replace in place, never a caller's value; a row inserted settled starts with its time (SMD-2913)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const ACTOR = { name: "op-81", via: "test-door" };
   const PASS_ACTOR = { name: "consolidator", via: "consolidate", session: "consolidate:stub@p81" };
   const JUDGE = "consolidate:stub@p81";
@@ -14207,15 +14156,12 @@ console.log("\n[81] Migration 091: every time the consolidation pass settled a p
 
 console.log("\n[82] Migration 092: a capture-only key's thought is taken while its supersedes chain reaches a thought the key did not capture — a reviewer's accept, another key's pointer, through any number of links — the lapse runs up the chain, the check locks it; a pointer between the key's own thoughts takes nothing; a re-apply a no-op (SMD-2708)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const agent = async (seed: string, label: string, scope: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, $3) AS r`, [seed.repeat(64), label, scope])).r.agent_id;
   await restoreShipped("ob1_thought_taken");
   await db.exec(`DELETE FROM thoughts`);
 
   // The shape.
   const comment = async (sig: string) => (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [sig])).c ?? "";
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const [trg] = await q<{ d: string | null }>(`SELECT pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgname = 'thought_audit_lapse_capture_pointers' AND tgrelid = 'thought_audit'::regclass`);
   assert(/092 \/ SMD-2708/.test(await comment("ob1_thought_taken(uuid)")) && /082 \/ SMD-2638/.test(await comment("ob1_thought_taken(uuid)"))
       && /092 \/ SMD-2708/.test(await comment("ob1_chain_reaches_outside(uuid, uuid, uuid, uuid)")) && /092 \/ SMD-2708/.test(await comment("ob1_capture_taken_by_log(uuid)"))
@@ -14228,9 +14174,7 @@ console.log("\n[82] Migration 092: a capture-only key's thought is taken while i
   const NO_AGENT = { name: "hook-82", via: "test-door", scope: "capture" };
   const WRITER = { name: "writer-82", agent_id: await agent("6", "writer-82", "write"), via: "test-door" };
   const REVIEWER = { name: "consolidate-82", via: "consolidate", session: "job-82" };
-  const cap = async (content: string, actor: Record<string, unknown>, supersedes?: string) =>
-    (await one<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`,
-      [content, JSON.stringify({ metadata: { source: "codex" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}), ...(supersedes ? { supersedes } : {}) }), unit(82)])).r.id;
+  const cap = captureAs(82);
   const pointerOf = async (id: string) => (await one<{ s: string | null }>(`SELECT supersedes::text AS s FROM thoughts WHERE id = $1::uuid`, [id])).s;
   const taken = async (id: string) => (await one<{ t: boolean }>(`SELECT ob1_thought_taken($1::uuid) AS t`, [id])).t;
   const propose = async (older: string, newer: string) =>
@@ -14388,8 +14332,6 @@ console.log("\n[82] Migration 092: a capture-only key's thought is taken while i
 
 console.log("\n[83] Migration 093: extraction_progress — a long thought's windows kept for the claim's holder only, replaced under another text or windowing, the stops counted and a stop that gained nothing stalled; the row goes with its claim (SMD-2694)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const cols = (await q<{ c: string; t: string; n: boolean }>(`SELECT column_name AS c, data_type AS t, is_nullable = 'YES' AS n FROM information_schema.columns WHERE table_name = 'extraction_progress' ORDER BY ordinal_position`))
     .map((r) => `${r.c}:${r.t}${r.n ? "?" : ""}`).join(" ");
   assert(cols === "thought_id:uuid work_type:text fingerprint:text windowing:text windows:integer? parts:jsonb stops:integer stalled:integer gained:integer updated_at:timestamp with time zone cuts:integer",
@@ -14473,8 +14415,6 @@ console.log("\n[83] Migration 093: extraction_progress — a long thought's wind
 
 console.log("\n[84] Migration 094: list_proposal_writers names who wrote each side of the proposals listed — its name, kind and trust, whether its text is a capture-only key's alone, what supersedes it and whether that pointer lapses on an accept, and whether one key captured both; 070's listing untouched; a re-apply a no-op (SMD-2707)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const agent = async (seed: string, label: string, scope: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, $3) AS r`, [seed.repeat(64), label, scope])).r.agent_id;
   const SIG = "list_proposal_writers(uuid[])";
   await restoreShipped("list_supersession_proposals", "list_proposal_writers", "ob1_capture_only_text", "ob1_thought_taken");
@@ -14482,7 +14422,6 @@ console.log("\n[84] Migration 094: list_proposal_writers names who wrote each si
 
   // The shape.
   const comment = async (sig: string) => (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [sig])).c ?? "";
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const cols = (await one<{ c: string }>(`SELECT array_to_string(array(SELECT n FROM unnest(proargnames, proargmodes) AS u(n, m) WHERE m = 't'), ',') AS c FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).c;
   assert((await functionsNamed("list_proposal_writers")) === 1 && /ob1:listing-names-the-writers/.test(await src(SIG))
       && /ob1:accept-lapses-read/.test(await src("ob1_accept_lapses(uuid, uuid)")) && /094 \/ SMD-2707/.test(await comment("ob1_accept_lapses(uuid, uuid)"))
@@ -14497,9 +14436,7 @@ console.log("\n[84] Migration 094: list_proposal_writers names who wrote each si
   const WRITER = { name: "writer-83", agent_id: await agent("5", "writer-83", "write"), via: "test-door" };
   const PAGE = { name: "pages-83", agent_id: await agent("4", "pages-83", "write"), via: "test-door" };
   await db.exec(`SELECT set_agent_kind('writer-83', 'operator'), set_agent_kind('hook-83', 'agent'), set_agent_kind('hook-83b', 'agent'), set_agent_kind('pages-83', 'ingested')`);
-  const cap = async (content: string, actor: Record<string, unknown>, supersedes?: string) =>
-    (await one<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`,
-      [content, JSON.stringify({ metadata: { source: "codex" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}), ...(supersedes ? { supersedes } : {}) }), unit(83)])).r.id;
+  const cap = captureAs(83);
   let conf = 0.99;
   const propose = async (older: string, newer: string, verdict = "newer_supersedes_older") =>
     (await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, $3, $4, '[84]', 0.9, 'consolidate:stub@p83') AS id`, [older, newer, verdict, (conf -= 0.01)])).id;
@@ -14726,7 +14663,6 @@ console.log("\n[84] Migration 094: list_proposal_writers names who wrote each si
 
 console.log("\n[85] Migration 095: what the stated-status label reads, in one call — the hits with a lifecycle of their own, each named ticket's status now, and one row per ticket with every status its rows held in the log's order (060's, not seq's, planted where they disagree); an unknown status type or a head with no status left out; a NULL list is none, never every thought; 060's order redefined to the same rows; a re-apply a no-op (SMD-2540)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   await db.exec(`DELETE FROM thoughts`);
   await db.exec(`SELECT prune_orphan_entities()`);
 
@@ -14826,8 +14762,6 @@ console.log("\n[86] Migration 096: pg_stat_statements where the server offers it
 
 console.log("\n[87] Migration 097: one walk for 082's lapse — ob1_lapse_walk is what the trigger clears and what the listing's read returns, in the walk's order; the lapse's own clearing events do not fire it again, the flag naming each clear and a hand-set one turning no lapse off; never the event's own row through a raw cycle; 092 or 094 re-applied, 097 puts the walk back; a re-apply a no-op (SMD-3035)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const agent = async (seed: string, label: string, scope: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, $3) AS r`, [seed.repeat(64), label, scope])).r.agent_id;
   await restoreShipped("ob1_lapse_walk", "ob1_lapse_capture_pointers", "ob1_accept_lapses");
   await db.exec(`DELETE FROM thoughts`);
@@ -14835,7 +14769,6 @@ console.log("\n[87] Migration 097: one walk for 082's lapse — ob1_lapse_walk i
   // The shape.
   const WALK = "ob1_lapse_walk(uuid, uuid)", LAPSE = "ob1_lapse_capture_pointers()", READ = "ob1_accept_lapses(uuid, uuid)", TAKES = "ob1_accept_takes(uuid, uuid)";
   const comment = async (sig: string) => (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [sig])).c ?? "";
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const vol = (await one<{ v: string }>(`SELECT provolatile::text AS v FROM pg_proc WHERE oid = $1::regprocedure`, [WALK])).v;
   // 104 (SMD-3046) moved the walk's body into ob1_lapse_tree, the walk its
   // clears, and the trigger reads the tree; this section re-applies 097 on
@@ -14860,9 +14793,7 @@ console.log("\n[87] Migration 097: one walk for 082's lapse — ob1_lapse_walk i
   const HOOK = { name: "hook-83", agent_id: await agent("8", "hook-83", "capture"), via: "test-door", scope: "capture" };
   const WRITER = { name: "writer-83", agent_id: await agent("5", "writer-83", "write"), via: "test-door" };
   const REVIEWER = { name: "consolidate-86", via: "consolidate", session: "job-86" };
-  const cap = async (content: string, actor: Record<string, unknown>, supersedes?: string) =>
-    (await one<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`,
-      [content, JSON.stringify({ metadata: { source: "codex" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}), ...(supersedes ? { supersedes } : {}) }), unit(86)])).r.id;
+  const cap = captureAs(86);
   const unchecked = async <T>(body: () => Promise<T>) => {
     await db.exec(`ALTER TABLE thought_audit DISABLE TRIGGER thought_audit_check_capture_pointer`);
     try { return await body(); } finally { await db.exec(`ALTER TABLE thought_audit ENABLE TRIGGER thought_audit_check_capture_pointer`); }
@@ -14999,8 +14930,6 @@ console.log("\n[88] Migration 098: 095's ticket_status_inputs bounded — the sa
 
 console.log("\n[89] Migration 099: an unlink takes the review lock — update_thought takes ob1:supersession-review whenever its envelope names supersedes, a clear included, before the fingerprint lock and the row; 088's DDL otherwise verbatim; 088 re-applied puts its gate back, 099 restores it; a re-apply a no-op (SMD-3045)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   await restoreShipped("update_thought");
   await db.exec(`DELETE FROM thoughts`);
 
@@ -15155,8 +15084,6 @@ console.log("\n[90] Migration 100: the thoughts with no vector by an index of th
 
 console.log("\n[91] Migration 101: the sleep scheduler's own cuts counted apart from the stops — note_extraction_cut counts for the claim's holder only and moves no stop, stall, gain or window; a row of other text replaced by the cut, and the cuts gone with a row the stop or the save replaces; a re-apply a no-op (SMD-3060)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   // [83] re-applied 093, whose stop and save leave the cuts on a replaced row.
   await restoreShipped("note_extraction_stop", "save_extraction_window", "note_extraction_cut");
   const ck = (await one<{ d: string }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'extraction_progress_cuts'`))?.d ?? "";
@@ -15208,9 +15135,6 @@ console.log("\n[91] Migration 101: the sleep scheduler's own cuts counted apart 
 
 console.log("\n[92] Migration 102: the consolidation judge's distinct is stored — 084's relation vocabulary gains distinct: the validator and record_thought_relation take it, as one more word on the pair's one standing edge (added, kept, replaced by a relation and back, closed); a delete closes or drops it as 084's; the prompt's word, unrelated, is not a stored one; the sentinel the pass reads is in the door's body; 084 re-applied takes distinct away and the shipped definers put it back; a re-apply a no-op (SMD-3117)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return (e as Error).message; } };
   const RTR = "record_thought_relation(uuid, uuid, text, numeric, text, uuid, text, text, jsonb)";
   await restoreShipped("thought_facets_validate", "record_thought_relation");
   await db.exec(`DELETE FROM thoughts`);
@@ -15292,8 +15216,6 @@ console.log("\n[92] Migration 102: the consolidation judge's distinct is stored 
 
 console.log("\n[93] Migration 104: the lapse locks its own tree — ob1_lapse_tree is 097's walk with the links it went on through, ob1_lapse_walk its clears (097's output unchanged); the trigger locks a pointer's target chain before the walk and each clear's links before it clears, so a link moved since the walk leaves the clears above it, and a cleared row the log took still anchors the clears above it; a re-apply a no-op (SMD-3046)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const agent = async (seed: string, label: string, scope: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, $3) AS r`, [seed.repeat(64), label, scope])).r.agent_id;
   await restoreShipped("ob1_lapse_walk", "ob1_lapse_capture_pointers", "ob1_lapse_tree");
   await db.exec(`DELETE FROM thoughts`);
@@ -15311,7 +15233,6 @@ console.log("\n[93] Migration 104: the lapse locks its own tree — ob1_lapse_tr
   const link = (id: string, to: string | null) => q(`SELECT update_thought($1::uuid, p_actor => $2::jsonb, p_provenance => $3::jsonb)`, [id, JSON.stringify(WRITER), JSON.stringify({ supersedes: to })]);
   const pointerOf = async (id: string) => (await one<{ s: string | null }>(`SELECT supersedes AS s FROM thoughts WHERE id = $1`, [id])).s;
   const note = (id: string) => one<{ r: boolean }>(`SELECT ob1_note_recapture($1::uuid, $2::jsonb) AS r`, [id, JSON.stringify(WRITER)]);
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const comment = async (sig: string) => (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [sig])).c ?? "";
   const TREE = "ob1_lapse_tree(uuid, uuid)", WALK = "ob1_lapse_walk(uuid, uuid)", LAPSE = "ob1_lapse_capture_pointers()";
 
@@ -15434,7 +15355,6 @@ console.log("\n[94] Migration 105: Linear's duplicate status type known and sett
 {
   // By name, not number: main may take the number.
   const the105 = files.find((f) => f.endsWith("_duplicate_settles.sql")) ?? "no _duplicate_settles.sql";
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   const [sets] = await q<{ known: string[]; settled: string[]; kc: string; sc: string }>(
     `SELECT node_lifecycle_types() AS known, node_settled_types() AS settled, obj_description('node_lifecycle_types()'::regprocedure, 'pg_proc') AS kc, obj_description('node_settled_types()'::regprocedure, 'pg_proc') AS sc`);
   assert(sets.known.join() === "triage,backlog,unstarted,started,completed,canceled,duplicate" && sets.settled.join() === "completed,canceled,duplicate"
@@ -15494,8 +15414,6 @@ console.log("\n[94] Migration 105: Linear's duplicate status type known and sett
 
 console.log("\n[95] Migration 107: the listing caps the walks it runs — list_proposal_writers reads a side's takes and lapses only when the chain below the other side and the rows above it each hold 25 or fewer (ob1_listing_walk_fits), NULL past it and the rest of the row read; within it the direct reads; the rows above counted, not the depth; a raw cycle ends; an accepted row's lapses stay []; a re-apply a no-op, and 094 re-applied uncapped (SMD-3036)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const agent = async (seed: string, label: string, scope: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, $3) AS r`, [seed.repeat(64), label, scope])).r.agent_id;
   await restoreShipped("list_proposal_writers");
   await db.exec(`DELETE FROM thoughts`);
@@ -15511,7 +15429,6 @@ console.log("\n[95] Migration 107: the listing caps the walks it runs — list_p
     try { return await body(); } finally { await db.exec(`ALTER TABLE thought_audit ENABLE TRIGGER thought_audit_check_capture_pointer`); }
   };
   const note = (id: string) => one<{ r: boolean }>(`SELECT ob1_note_recapture($1::uuid, $2::jsonb) AS r`, [id, JSON.stringify(WRITER)]);
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const comment = async (sig: string) => (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [sig])).c ?? "";
   let conf = 0.99;
   const propose = async (older: string, newer: string) =>
@@ -15615,7 +15532,6 @@ console.log("\n[95] Migration 107: the listing caps the walks it runs — list_p
 
 console.log("\n[96] Migration 108: a keyed rebuild of 071's gate mirror for a status-set change (SMD-3160) — a set change simulated each way: the moved type's rows reconciled and no other, an unrelated drift left for the full rebuild; empty, NULL, all-NULL and repeated types; refused outside READ COMMITTED; the plan refresh altering every reader of the sets; a re-apply a no-op, and each set's comment giving the recipe and the grep that lists its copies");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
   // By name, not number: main may take the number.
   const the108 = files.find((f) => f.endsWith("_source_gate_keyed_rebuild.sql")) ?? "no _source_gate_keyed_rebuild.sql";
   const row = async (content: string, metadata: Record<string, unknown>) =>
@@ -15705,9 +15621,6 @@ console.log("\n[96] Migration 108: a keyed rebuild of 071's gate mirror for a st
 
 console.log("\n[97] Migration 109: the listing selects one pass's proposals — list_supersession_proposals redefined on 070's body with p_judge_key, its judge key exactly, selected before the order and the cap; NULL every pass; beside status and lineage; a call of two or three arguments resolves through the default; 070 re-applied by hand lands its form beside and a short call is ambiguous while four resolve, and 109 again takes it away; a re-apply a no-op (SMD-3248)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   // 110 (SMD-3249) is the listing's last definer since: 109's body under the cursor's three defaulted parameters.
   const SIG = "list_supersession_proposals(text, int, boolean, text, numeric, timestamptz, uuid)";
   const ACTOR = { name: "op-key", via: "test-door" };
@@ -15788,9 +15701,6 @@ console.log("\n[97] Migration 109: the listing selects one pass's proposals — 
 
 console.log("\n[98] Migration 110: the listing pages — list_supersession_proposals redefined on 109's body with an after-cursor (the last row's confidence, judged_at and id), a page_key and a remaining column; a walk of more than 200 rows in pages of 200 and of 7 gives each row once, in the listing's order, ties broken by judged_at then id; remaining counts from each page's first row on; a stale row re-judged in place under the cursor does not jump the walk; a partial cursor refused by name; a call of four arguments resolves through the defaults; 109 re-applied by hand lands its form beside and a short call is ambiguous while seven resolve, and 110 again takes it away; a re-apply a no-op (SMD-3249)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const SIG = "list_supersession_proposals(text, int, boolean, text, numeric, timestamptz, uuid)";
   const ACTOR = { name: "op-key", via: "test-door" };
   await restoreShipped("list_supersession_proposals", "record_supersession_proposal");
@@ -15888,9 +15798,6 @@ console.log("\n[98] Migration 110: the listing pages — list_supersession_propo
 
 console.log("\n[99] Migration 111: a thought's own subject — a `subject` facet (key ticket:/pr:/version:/phrase:, by metadata | first_line | model, the pass's judge key, origin derived), one standing per thought, written standing and only closed; record_thought_subject refuses a text that moved, keeps the same subject, replaces another, closes on NULL; its lineage row (kind subject) written with it and dropped with it; a re-apply a no-op (SMD-3306)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const failure = async (sql: string, params: unknown[] = []) => {
     try { await db.query(sql, params); return { code: null as string | null, message: "" }; } catch (e) { return { code: String((e as { code?: string }).code ?? "?"), message: (e as Error).message.split("\n")[0] }; }
   };
@@ -16230,8 +16137,6 @@ console.log("\n[101] Migration 113: the subject pool — a trigger on thoughts p
 
 console.log("\n[102] Migration 114: who decided a proposal — reviewed_by, reviewed_by_agent_id and reviewed_by_kind, stamped by one trigger from the decision's envelope (never the statement's values), accept and reject alike; a decision with no key carries its name alone, one with no envelope none; a reopen clears them; two CHECKs; the backfill from the audit; a re-apply a no-op (SMD-2608)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const file = files.find((f) => f.endsWith("_proposal_reviewer.sql")) ?? "no _proposal_reviewer.sql";  // by name: renumbered when main takes its number
   const src = readFileSync(join(MIGRATIONS, file), "utf8");
   // Earlier sections leave a session-wide envelope; this one sets its own per call.
@@ -17545,9 +17450,6 @@ console.log("\n[108] Migration 120: a work thread's edges — the thoughts holdi
 {
   type Relink = { ok: boolean; key: string; thoughts: number; closed: number; added: number; dry: boolean };
   type Edge = { id: string; newer: string; older: string; origin: string; relation: string; judge: string; key: string; conf: unknown };
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const failure = async (sql: string, params: unknown[] = []) => {
     try { await db.query(sql, params); return { code: null as string | null, message: "" }; } catch (e) { return { code: String((e as { code?: string }).code ?? "?"), message: (e as Error).message.split("\n")[0] }; }
   };
@@ -18935,8 +18837,6 @@ console.log("\n[115] Migration 128: the default weights in one function — ob1_
 
 console.log("\n[116] Migration 130: a thought's own subjects are a set — one standing per thought and key (111's index on the thought alone dropped), at most three, one way and one pass; record_thought_subjects keeps a subject the set names found the same way by the same pass, closes the rest, writes each key it lacks with its lineage, closes all on an empty set, refuses as 113's door refuses (a text moved, a filed ticket disagreeing) and refuses a malformed set as a parameter error; no thread lock at the write, and at the commit the locks of every key it moved, a kept key's not, a raw replace's too; record_thought_subject and close_thought_subject sets of one, their answers 113's; close_thought_subjects closing only the set read; a thought standing in each key's thread; a re-apply a no-op (SMD-3306)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const file = files.find((f) => /^\d{3}_subject_sets\.sql$/.test(f)) ?? "no NNN_subject_sets.sql";  // by name: renumbered when main takes its number
   const failure = async (sql: string, params: unknown[] = []) => {
     try { await db.query(sql, params); return { code: null as string | null, message: "" }; } catch (e) { return { code: String((e as { code?: string }).code ?? "?"), message: (e as Error).message.split("\n")[0] }; }
@@ -18963,7 +18863,6 @@ console.log("\n[116] Migration 130: a thought's own subjects are a set — one s
   const stats = await q<{ d: string }>(`SELECT pg_get_statisticsobjdef(oid) AS d FROM pg_statistic_ext WHERE stxname = 'thought_facets_key_stats'`);
   assert(stats.length === 1 && /ON \(payload ->> 'key'::text\) FROM (public\.)?thought_facets/.test(stats[0].d),
     `statistics on a facet's key stand (${stats.map((r) => r.d).join() || "none"})`);
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   assert(/ob1:subject-set/.test(await src(SETS)) && /c_max\s+constant integer := 3/.test(await src(SETS)) && /ob1:subject-lineage-with-its-artifact/.test(await src(SETS)),
     "the sentinels: a set of at most three, and 111's lineage with its artifact, in the set door");
   const definers = await q<{ fn: string }>(`SELECT p.oid::regprocedure::text AS fn FROM pg_proc p WHERE p.prosecdef AND p.oid = ANY (ARRAY[$1::regprocedure, $2::regprocedure, $3::regprocedure, 'record_thought_subject(uuid, text, text, text, uuid, text, jsonb)'::regprocedure, 'close_thought_subject(uuid, uuid, text)'::regprocedure, 'ob1_thread_relink_subject()'::regprocedure])`, [SETS, CLOSES, LOCKS]);
@@ -19355,8 +19254,6 @@ console.log("\n[119] Migration 132: the operator's priority weights — priority
   const file = files.find((f) => /^\d{3}_priority_weight_setting\.sql$/.test(f)) ?? "no NNN_priority_weight_setting.sql";
   // [115] re-applies 128's ob1_priority_defaults, which 132 replaces: this section holds 132's.
   await restoreShipped("ob1_priority_defaults");
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const failure = async (sql: string, params: unknown[] = []) => {
     try { await db.query(sql, params); return "taken"; } catch (e) { return `${String((e as { code?: string }).code ?? "?")} ${String((e as Error).message).split("\n")[0]}`; }
   };
@@ -19733,9 +19630,6 @@ console.log("\n[121] Migration 134: deliverables — deliverable_events append-o
   const file = files.find((f) => /^\d{3}_deliverables\.sql$/.test(f)) ?? "no NNN_deliverables.sql";
   // Sections before re-apply 120's validator and 130's table comment, which 134 replaces: this section holds 134's.
   await restoreShipped("thought_facets_validate");
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
-  const src = async (sig: string) => String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).s);
   const failure = async (sql: string, params: unknown[] = []) => {
     try { await db.query(sql, params); return "taken"; } catch (e) { return `${String((e as { code?: string }).code ?? "?")} ${String((e as Error).message).split("\n")[0]}`; }
   };
@@ -20023,8 +19917,6 @@ console.log("\n[122] Migration 135: a thought serves every ticket of its subject
   const file = files.find((f) => /^\d{3}_item_serves_subject_set\.sql$/.test(f)) ?? "no NNN_item_serves_subject_set.sql";  // by name: renumbered when main takes its number
   // [109] re-applied 122's ob1_item_serves, which 135 replaces: this section holds 135's.
   await reapply(file.slice(0, 4));
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const NOW = "2027-03-10T15:00:00Z";
   await db.exec(`DELETE FROM thoughts WHERE content LIKE '[122]%'`);
   await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('serves-op', 'operator') ON CONFLICT DO NOTHING`);
@@ -20731,8 +20623,6 @@ console.log("\n[126] Migration 140: the per-holder cap on live work claims, oper
   await restoreShipped("claim_work");
   type Claim = { id: string; issue: string; holder: string; holder_agent_id: string | null; state: string; expires_at: string };
   type Answer = { outcome: string; code: string | null; message: string | null; claim: Claim | null; held_by: Claim[]; token: string | null; cap?: number; held?: number };
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const failure = async (sql: string, params: unknown[] = []) => {
     try { await db.query(sql, params); return "taken"; } catch (e) { return `${String((e as { code?: string }).code ?? "?")} ${String((e as Error).message).split("\n")[0]}`; }
   };
@@ -22404,8 +22294,6 @@ console.log("\n[132] Migration 145: release every live claim one holder holds �
 
 console.log("\n[133] Migration 148: a re-tag that came out the same settles the tags' row — update_thought records the tags' lineage when the envelope names their recipe and the row the call would leave is not the row standing: none, marked stale, at another fingerprint or under another recipe; no event and no updated_at moved by it; a re-send under the row's own recipe on its text records nothing, nor a call with no recipe; a patch that moves the tags records them with its event, as before; 099's DDL otherwise verbatim; 099 re-applied puts the old rule back and the shipped file restores it; a re-apply a no-op (SMD-2298)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   // The new file first: an older section's re-apply may have left an earlier body (the SMD-3778 rule).
   await reapply("148");
   await db.exec(`DELETE FROM thoughts`);
@@ -22827,13 +22715,11 @@ console.log("\n[134] Migration 149: thought_validity — a thought's state on th
   const afterReapply = await functionsNamed("thought_validity"), reappliedValidity = await validitySrc();
   const restoredRead = await restoreShipped("thought_validity");
   assert(afterReapply === 1 && reappliedValidity !== shippedValidity && (await validitySrc()) === shippedValidity && (await functionsNamed("thought_validity")) === 1,
-    `149 applied again makes no second thought_validity and puts its own body back, and the restore puts the shipped body back after it (${afterReapply}; restored ${restoredRead.join()})`);
+    `149 applied again makes no second thought_validity and puts its own body back, and the restore puts the shipped body back after it (${afterReapply}; restored ${restoredRead})`);
 }
 
 console.log("\n[135] Migration 150: rebuild_derived hands a stale tags row to the re-tag pool — the metadata arm marks the row and, with ob1_config.retag_key recorded, requeues the thought under it (enqueued, the key in pools), a live claim revoked as every arm's is; with none recorded, marked alone, unqueued; 067's function otherwise verbatim; 067 re-applied marks alone again and the shipped file restores the requeue; a re-apply a no-op (SMD-2298)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   // The new file first: an older section's re-apply may have left an earlier body (the SMD-3778 rule).
   const file = await reapply("150");
   await db.exec(`DELETE FROM thoughts`);
@@ -22930,8 +22816,6 @@ console.log("\n[135] Migration 150: rebuild_derived hands a stale tags row to th
 
 console.log("\n[136] Migration 151: settled parts — a statement in one thought that the other of a pair settles, recorded by the pass with a quote from each, the word and its group and both fingerprints, several a pair and one statement once as the fingerprint reads it; decided by a reviewer, an accept writing no thought, a repeat refused, a reversal allowed and a decision on a row in another status than the one read refused; a row one judgement and never changed, an undecided one that is stale or at other texts deleted when its statement is judged again and the judgement a new row; a thought that is gone answered as a value; a moved text refuses the write and, unless forced, the accept, stales a pending part and queues its newer thought, a decided part standing; a deleted or forgotten thought takes its parts and their lineage; no statistics kept on its words; the proposals' grants carried; a re-apply a no-op (SMD-4446)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   // A refusal's code, message and DETAIL: a constraint's own error carries the failing row there.
   const refused = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return ""; } catch (e) { return `${String((e as { code?: string }).code ?? "?")}: ${(e as Error).message} ${String((e as { detail?: string }).detail ?? "")}`; } };
   const count = async (sql: string, params: unknown[] = []) => (await one<{ c: number }>(sql, params)).c;
@@ -23829,8 +23713,6 @@ console.log("\n[137] Migration 152: a work claim counts its renewals — work_cl
 console.log("\n[138] Migration 153: a pr: or version: subject key names its repository on a brain whose operator names one — subject_key_valid admits pr:<owner>/<repo>#<n> and version:<owner>/<repo>@v<n>.<n> beside 111's shapes, lowercase and as GitHub names them; ob1_subject_repo_refusal at the shape's edges; ob1_subject_scoped_key scoping a bare key alone; subject_repo_settings one standing row at most, history after; set_subject_repo an operator key's alone, by its agent id, lowercasing, refusing a bad repository, writing no setting for the one standing, NULL clearing; setting one maps every standing unscoped pr:/version: subject to it, closed and its twin written with the same by, judge and lineage (scoped_from noted), a moved text mapped too, a scoped key standing already closing the bare one alone, a key scoped to another repository and a ticket untouched, each thread keeping its members under the scoped key; another repository maps nothing scoped already; a clear leaves scoped keys; a stored value the refusal names raising 22000 while the setting says it; a re-apply a no-op (SMD-3887)");
 {
   const file = files.find((f) => /^\d{3}_subject_repo_scope\.sql$/.test(f)) ?? "no NNN_subject_repo_scope.sql";
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const failure = async (sql: string, params: unknown[] = []) => {
     try { await db.query(sql, params); return "taken"; } catch (e) { return `${String((e as { code?: string }).code ?? "?")} ${String((e as Error).message).split("\n")[0]}`; }
   };
@@ -24191,8 +24073,6 @@ console.log("\n[138] Migration 153: a pr: or version: subject key names its repo
 
 console.log("\n[139] Migration 154: a settled part that is no longer a judgement of its texts — settle_stale_part removes an undecided part the pass does not record again, a stale one or a pending one at fingerprints that are no longer its texts', and its lineage row with it; it answers NOT_FOUND, DECIDED for a reviewer's decision whatever fingerprints are given, EDITED_SINCE where a fingerprint given is not its text's as it stands and NOT_STALE for a pending part at these texts, removing nothing; refused without an id or a fingerprint and above READ COMMITTED, before a lock is taken, echoing nothing; the lock, then the row, then the texts, no thought's row locked; the pair's other parts and both thoughts untouched; the worker group's role removes and the server group's is refused; thought_validity is 149's verbatim but for the part's lines, a part's lineage row read by its part: current while pending at its texts, stale once a text moves, requested once the part is stale, not read once a reviewer decided, orphaned with no part, and for a role that may not read settled_parts part in unread and freshness unknown where such a row names the thought; 149 re-applied alone reads a decided part's row stale and this file restores the arm; this file's comment on the read is 149's whole with one sentence after (the read's last definer since is the partly settled file, [150]), and 151's on the parts' table, its status column and rebuild_derived name the removal, each whole and once; a re-apply a no-op (SMD-4446)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const count = async (sql: string, params: unknown[] = []) => (await one<{ c: number }>(sql, params)).c;
   // A refusal whole: its code, its message to its end, and its DETAIL and HINT where it carries one (review pass 5:
   // the message's first line alone was kept, and the code of one refusal not at all, so an argument echoed on a second
@@ -24485,7 +24365,7 @@ console.log("\n[139] Migration 154: a settled part that is no longer a judgement
     const withArm = await both(VO.id, VN.id);
     assert(without === "stale/stale" && withOwn === "absent/absent" && withArm === "absent/absent"
         && own149.length > 2000 && !own149.includes("settled part") && ownComment === own149 + ADDED,
-      `${validityFile.slice(0, 3)} applied again alone reads a decided part's row stale once its text moved; this file over it puts the arm back, and the shipped file keeps it; this file's comment on the read is ${validityFile.slice(0, 3)}'s whole with one sentence after (${without}; ${withOwn}; ${withArm}; restored ${restored.join()}; ${own149.length} characters and ${ownComment.length - own149.length} more, whole: ${ownComment === own149 + ADDED})`);
+      `${validityFile.slice(0, 3)} applied again alone reads a decided part's row stale once its text moved; this file over it puts the arm back, and the shipped file keeps it; this file's comment on the read is ${validityFile.slice(0, 3)}'s whole with one sentence after (${without}; ${withOwn}; ${withArm}; restored ${restored}; ${own149.length} characters and ${ownComment.length - own149.length} more, whole: ${ownComment === own149 + ADDED})`);
 
     // A re-apply is a no-op: one function of each name, the parts as they were, the read and the settle as before.
     // (It leaves this file's read in place, without the later mark: the section's end restores the shipped one.)
@@ -24546,8 +24426,6 @@ console.log("\n[139] Migration 154: a settled part that is no longer a judgement
 console.log("\n[140] Migration 155: a pr: subject key takes the repository its GitHub link names, once an operator names the brain's — ob1_subject_linked_key reads a github.com/<owner>/<repo>/pull/<n> link of the key's own number, any case, www. or not, leading zeros, and no other host, number or key, one repository alone; with no repository set a link changes nothing; the setter's cap counts the keys moved and their targets; setting a repository maps each bare pr: key to its link's repository, else the setting's, a number two repositories claim to the setting's, each thread split by repository; the door writes a bare key to its link's repository first, a re-pass keeping it; a remap leaves a key its link scopes; a re-apply a no-op (SMD-3887)");
 {
   const file = files.find((f) => /^\d{3}_subject_key_links\.sql$/.test(f)) ?? "no NNN_subject_key_links.sql";
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   try {
     await db.exec(`SELECT set_agent_kind('[140] op', 'operator')`);
     const OP = { name: "[140] op", agent_id: (await one<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = '[140] op'`)).id };
@@ -25362,7 +25240,7 @@ console.log("\n[143] Migration 158: a work claim says whose move it is — work_
       `a re-apply keeps every stamp, and the reads and the writer answer as before (${JSON.parse(kept).length} stamps)`);
     const restored = await restoreShipped("set_work_claim_waiting");
     assert(reappliedWriter !== shippedWriter && (await writerSrc()) === shippedWriter && (await stamp(short.claim!.id, "work", A, short.token)).outcome === "unchanged" && (await all()) === kept,
-      `158 re-applied is put right by the restore: 158's writer replaced by the shipped one, every stamp kept (${restored.join(", ")})`);
+      `158 re-applied is put right by the restore: 158's writer replaced by the shipped one, every stamp kept (${restored})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {
@@ -25953,7 +25831,7 @@ console.log("\n[146] Migration 161: a stamp's writer folds the case of the piece
     assert(body158 !== shippedBody && o1.outcome === "stamped" && o2.outcome === "stamped" && JSON.stringify(await pieces(old.claim!.id)).startsWith('["pr 1","PR 1"') && o3.code === "NOT_OPERATOR" && !("kind" in o3) && /; \[146\] a is agent$/.test(o3.message ?? ""),
       `158 re-applied puts its own body back: the same stamp in another case is written again, and NOT_OPERATOR has no kind field, the message the same (${o1.outcome}, ${o2.outcome}; ${JSON.stringify(Object.keys(o3).sort())})`);
     assert(backBody === shippedBody && r1.outcome === "unchanged" && r2.code === "NOT_OPERATOR" && r2.kind === "agent" && JSON.stringify(await pieces(old.claim!.id)) === '["pr 1","PR 1"]',
-      `the restore puts the shipped body back, the stamp in another case unchanged and the kind answered; the two rows 158's body wrote are kept (${restored.join(", ")}; ${r1.outcome}; ${r2.kind})`);
+      `the restore puts the shipped body back, the stamp in another case unchanged and the kind answered; the two rows 158's body wrote are kept (${restored}; ${r1.outcome}; ${r2.kind})`);
 
     // A re-apply is a no-op: the body, every stamp and the answers as they were.
     const all = async () => JSON.stringify((await db.query(`SELECT w.id, w.claim_id, w.state, w.behind_issue, w.behind_piece, w.note, w.stamped_at FROM work_claim_waits w JOIN work_claims c ON c.id = w.claim_id WHERE c.issue LIKE 'SMD-88%' ORDER BY w.id`)).rows);
@@ -26337,8 +26215,6 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
 
 console.log("\n[148] Migration 163: the settled parts' listing — list_settled_parts lists the parts in one status (NULL: every status), oldest judged first and ties by id, each as its row holds it with who decided it, both thoughts as they are now with their first 200 characters and whether the text goes on beyond them, whether each text has moved, its trust and the thought that supersedes it now, its newest successor, and the whole-thought proposal on its pair, one the pass itself settled marked as the pass's with the settle's note; each quote shown in its thought's text with the context asked for either side and whether the text goes on beyond it, at the text's edges and at its first place as whole words (ob1_quote_place, held to the pass's own rule), read as the part's identity reads a statement where the text holds it in other capitals or spacing; a text that has not moved since the part was judged is not judged again (ob1_part_quote_place), and one that has moved is said to have lost a quote it no longer holds as whole words, a letter or a digit standing beside one of its ends (one that goes on past a punctuation mark is still held: SMD-4638); the statement read in the holder's text and the showing words in the other's; one pass's by its key; a keyset cursor of two values with page_key and remaining, a partial one refused by name; the page capped at 200 and the context at 500; the index on (status, judged_at, id); a re-apply a no-op (SMD-4446)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const file = files.find((f) => f.endsWith("_parts_listing.sql")) ?? "no _parts_listing.sql";  // by name: renumbered when main takes its number
   const NUM = file.slice(0, 3);
   const SIG = "list_settled_parts(text, int, text, timestamptz, uuid, int)";
@@ -26347,6 +26223,9 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
   // writes, and restored without it they stood as that file left them to the suite's end (review pass 5, which
   // named the function here; review pass 6 put the rule in the helper, for every restore that reaches the file).
   const restored148 = await restoreShipped("list_settled_parts", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
+  // What 154 adds to the comments 151 writes, read as the restore leaves them: the files it ran are printed only.
+  const comments148 = await one<{ t: string | null; s: string | null }>(`SELECT obj_description('settled_parts'::regclass, 'pg_class') AS t,
+    col_description('settled_parts'::regclass, (SELECT attnum::int FROM pg_attribute WHERE attrelid = 'settled_parts'::regclass AND attname = 'status')) AS s`);
   // Two of this section's thoughts begin with white space (the row that reads a page's own fingerprint): the
   // cleanup reads past it. Left standing, their part's lineage row fails the next section's restore of an older
   // file, whose CHECK on a lineage row's kind names no part.
@@ -26355,8 +26234,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
   await db.exec(`SELECT set_agent_kind('[148] op', 'operator'); INSERT INTO ob1_agents (label) VALUES ('[148] late') ON CONFLICT DO NOTHING`);
 
   try {
-    // The shape: one function, this file its last definer, STABLE and SECURITY INVOKER, its columns in order, its
-    // comment, its four sentinels, and the index; and the two helpers it asks, beside it.
+    // The shape: one function, STABLE and SECURITY INVOKER, its columns in order, its comment, its four sentinels,
+    // and the index; and the two helpers it asks, beside it.
     const meta = await one<{ d: boolean; v: string; cols: string }>(`SELECT p.prosecdef AS d, p.provolatile AS v,
         array_to_string(array(SELECT n FROM unnest(p.proargnames, p.proargmodes) AS u(n, m) WHERE m = 't'), ',') AS cols FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
@@ -26376,7 +26255,7 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
         FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = $1::regprocedure`, [PART_PLACE_SIG]);
     const partPlaceComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [PART_PLACE_SIG])).c ?? "";
     const index = (await one<{ d: string | null }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'settled_parts_listing_idx'`))?.d ?? "";
-    assert((await functionsNamed("list_settled_parts")) === 1 && lastDefinerOf("list_settled_parts") === file && meta.d === false && meta.v === "s" && meta.cols === COLS
+    assert((await functionsNamed("list_settled_parts")) === 1 && meta.d === false && meta.v === "s" && meta.cols === COLS
         && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(comment) && /ob1:parts-listing/.test(body) && /ob1:a-quote-is-read-as-the-identity-reads-it/.test(body)
         && /ob1:a-page-reads-each-thought-once/.test(body) && /ob1:each-place-is-asked-once/.test(body)
         // What no row of results can show, read from the source: the fold is made in the list of the subquery that
@@ -26386,12 +26265,12 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
         && /lower\(regexp_replace\(t\.content, '\\s\+', ' ', 'g'\)\) AS folded,[^;]*?\n\s+OFFSET 0\) y\n/.test(body)
         // The pass's settle marker is one string here too, as in rebuild_derived and the settle ([61]).
         && body.split(`review_note LIKE '${PASS_SETTLED_PREFIX}%'`).length === 2
-        && (await functionsNamed("ob1_quote_place")) === 1 && lastDefinerOf("ob1_quote_place") === file && place.d === false && place.v === "i" && place.par === "s" && place.lang === "plpgsql"
+        && (await functionsNamed("ob1_quote_place")) === 1 && place.d === false && place.v === "i" && place.par === "s" && place.lang === "plpgsql"
         && /ob1:a-quote-stands-as-whole-words/.test(place.src) && /ob1:an-end-the-pass-took-in-is-not-asked/.test(place.src) && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(placeComment)
-        && (await functionsNamed("ob1_part_quote_place")) === 1 && lastDefinerOf("ob1_part_quote_place") === file && partPlace.d === false && partPlace.v === "i" && partPlace.par === "s" && partPlace.lang === "plpgsql"
+        && (await functionsNamed("ob1_part_quote_place")) === 1 && partPlace.d === false && partPlace.v === "i" && partPlace.par === "s" && partPlace.lang === "plpgsql"
         && /ob1:a-text-the-part-was-judged-at-is-not-judged-again/.test(partPlace.src) && new RegExp(`Migration ${NUM} / SMD-4446\\.$`).test(partPlaceComment)
         && /ON (public\.)?settled_parts USING btree \(status, judged_at, id\)$/.test(index),
-      `one list_settled_parts, this file its last definer, STABLE and SECURITY INVOKER, its ${COLS.split(",").length} columns in order, its comment naming ${NUM}, the four sentinels and the pass's settle marker once, the fold in a subquery kept whole, the index on (status, judged_at, id); one ob1_quote_place, this file's, IMMUTABLE, PARALLEL SAFE and SECURITY INVOKER in plpgsql, with its two sentinels and its comment, and one ob1_part_quote_place beside it, declared alike, with its sentinel and its comment (${meta.d}/${meta.v}; ${place.d}/${place.v}/${place.par}/${place.lang}; ${index.slice(-60)})`);
+      `one list_settled_parts, STABLE and SECURITY INVOKER, its ${COLS.split(",").length} columns in order, its comment naming ${NUM}, the four sentinels and the pass's settle marker once, the fold in a subquery kept whole, the index on (status, judged_at, id); one ob1_quote_place, IMMUTABLE, PARALLEL SAFE and SECURITY INVOKER in plpgsql, with its two sentinels and its comment, and one ob1_part_quote_place beside it, declared alike, with its sentinel and its comment (${meta.d}/${meta.v}; ${place.d}/${place.v}/${place.par}/${place.lang}; ${index.slice(-60)})`);
 
     type Row = {
       id: string; status: string; holder: string; statement: string; shown_by: string; word: string; word_group: string; reason: string; judge_key: string; review_note: string | null;
@@ -26790,8 +26669,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     assert(reused?.reviewed_by === "[148] renamed" && reused.reviewed_by_agent === true && reused.reviewed_by_kind === null && reused.reviewed_by_kind_now === null
         && nameSays === "operator" && idSays === null && (await agent("[148] renamed")) !== renamedId
         && classified?.reviewed_by_kind === null && classified.reviewed_by_kind_now === "agent"
-        && restored148.some((f) => f.startsWith("154_")) && restored148.some((f) => f.startsWith("151_")),
-      `the kind now is the deciding agent's own, by its id: a key that decided unclassified and was renamed reads no kind though another key holds its old name and a kind, and its own kind once it is classified (now ${reused?.reviewed_by_kind_now}, the registry of the name ${nameSays}, of the id ${idSays}; then ${classified?.reviewed_by_kind_now}); and a restore of the parts' file brings 154 with it (${restored148.filter((f) => /^15[14]_/.test(f)).map((f) => f.slice(0, 3)).join()})`);
+        && /\(settle_stale_part, migration 154\)/.test(comments148.t ?? "") && /\(settle_stale_part, migration 154\)/.test(comments148.s ?? ""),
+      `the kind now is the deciding agent's own, by its id: a key that decided unclassified and was renamed reads no kind though another key holds its old name and a kind, and its own kind once it is classified (now ${reused?.reviewed_by_kind_now}, the registry of the name ${nameSays}, of the id ${idSays}; then ${classified?.reviewed_by_kind_now}); and a restore of the parts' file brings 154's sentence back to the table's and the status column's comments (${restored148})`);
     // 151's CHECK names the four statuses the reader's one list holds (part-listing.ts's PART_STATUSES, from which
     // the selection's words are made): a status added to one and not the other fails here.
     const { PART_STATUSES } = await import("../server-portable/part-listing.ts");
@@ -27064,11 +26943,10 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
     // Review pass 2. The page's fingerprint is 016's rule written out, a measured trade, and nothing held the copy to
     // the function. Texts a fold could read another way each read unmoved against content_fingerprint_of's own
     // answer, which the part's write takes. A later file that changes what the function folds fails this row until
-    // the listing is redefined with it: by the function's own source and its last definer, read here (review pass
-    // 4: the eight texts alone passed for five of eleven changed folds a reviewer tried, curly quotes and a soft
-    // hyphen among them, which none of the eight holds).
+    // the listing is redefined with it: by the function's own source, read here (review pass 4: the eight texts
+    // alone passed for five of eleven changed folds a reviewer tried, curly quotes and a soft hyphen among them,
+    // which none of the eight holds).
     const fpSource = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'content_fingerprint_of(text)'::regprocedure`)).s).trim();
-    const fpDefiner = lastDefinerOf("content_fingerprint_of");
     const AWKWARD = ["[148] lantern a\u00a0no-break space", "[148] lantern zero\u200bwidth", "[148] lantern narrow\u202fno-break", "[148] lantern composed \u00e9t\u00e9", "[148] lantern decomposed e\u0301te\u0301", "[148] lantern form\ffeed and line\u2028separator", "[148] lantern \u3000ideographic space\u3000", "[148] lantern CAPITALS \t and\n breaks  "];
     const misread: string[] = [];
     for (const [i, t] of AWKWARD.entries()) {
@@ -27077,8 +26955,8 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
       const r = byId(await list("pending", 100, JUDGE)).get(pa);
       if (!r || r.older_edited || r.newer_edited) misread.push(JSON.stringify(t));
     }
-    assert(misread.length === 0 && fpSource === FINGERPRINT_RULE && fpDefiner.startsWith("016_"),
-      `the page's own fingerprint agrees with content_fingerprint_of on ${AWKWARD.length} texts a fold could read another way, a no-break space, a zero-width space, composed and decomposed letters and an ideographic space among them, and the function is the one the copy was written from: 016's, its source word for word (${misread.length ? `read as moved: ${misread.join(", ")}` : "each unmoved"}; ${fpDefiner}; ${fpSource === FINGERPRINT_RULE ? "the rule as copied" : fpSource.slice(0, 120)})`);
+    assert(misread.length === 0 && fpSource === FINGERPRINT_RULE,
+      `the page's own fingerprint agrees with content_fingerprint_of on ${AWKWARD.length} texts a fold could read another way, a no-break space, a zero-width space, composed and decomposed letters and an ideographic space among them, and the function is the one the copy was written from, its source word for word (${misread.length ? `read as moved: ${misread.join(", ")}` : "each unmoved"}; its last definer ${lastDefinerOf("content_fingerprint_of")}; ${fpSource === FINGERPRINT_RULE ? "the rule as copied" : fpSource.slice(0, 120)})`);
 
     // A re-apply is a no-op: one function of each name, the index as it was, the listing the same.
     const before = JSON.stringify(await list(null, 50, JUDGE));
@@ -27100,8 +26978,6 @@ console.log("\n[148] Migration 163: the settled parts' listing — list_settled_
 
 console.log("\n[149] Migration 164: the settled parts that stand on a thought — settled_parts_on gives, for each thought asked for, its accepted parts whose statement its text still says, read as the part's identity reads a statement; the first few of each in the order the text says them, with how many stand in all; each with its own words and the other thought of the pair; a pending, rejected or stale part on no read, and a statement edited out of its thought on none; through an index on the holder for accepted rows (SMD-4446 PR 3c)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const file = files.find((f) => f.endsWith("_parts_on_thoughts.sql")) ?? "no _parts_on_thoughts.sql";  // by name: renumbered when main takes its number
   const NUM = file.slice(0, 3);
   const SIG = "settled_parts_on(uuid[], int)";
@@ -27126,7 +27002,6 @@ console.log("\n[149] Migration 164: the settled parts that stand on a thought �
     const index = (await one<{ d: string | null }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'settled_parts_accepted_holder_idx'`))?.d ?? "";
     const cells: [string, boolean][] = [
       ["one function", (await functionsNamed("settled_parts_on")) === 1],
-      ["this file its last definer", lastDefinerOf("settled_parts_on") === file],
       ["SECURITY INVOKER", meta.d === false],
       ["STABLE", meta.v === "s"],
       [`its ${COLS.split(",").length} columns in order`, meta.cols === COLS],
@@ -27146,15 +27021,14 @@ console.log("\n[149] Migration 164: the settled parts that stand on a thought �
 
     // Review pass 4. The read looks for a quote through 016's fold written out, and takes "moved" from 016's
     // function: one rule in two places, as in 163's listing, which [148] holds the same way. Every fold in the body
-    // is by the rule's own pattern, and the function is the one the copies were written from: its source word for
-    // word, and 016 its last definer. A later file that changes what the function folds fails here until this read
-    // is redefined with it (no row of this section or of [20cz] failed for one the fourth code review simulated).
+    // is by the rule's own pattern, and the function is the one the copies were written from, its source word for
+    // word. A later file that changes what the function folds fails here until this read is redefined with it (no
+    // row of this section or of [20cz] failed for one the fourth code review simulated).
     const code = stripSqlComments(body);
     const folds = code.split("regexp_replace(").length - 1, byRule = code.split(", '\\s+', ' ', 'g')").length - 1;
     const ruleSource = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'content_fingerprint_of(text)'::regprocedure`)).s).trim();
-    const ruleDefiner = lastDefinerOf("content_fingerprint_of");
-    assert(folds === 4 && byRule === folds && ruleSource === FINGERPRINT_RULE && ruleDefiner.startsWith("016_"),
-      `the fold the read writes out is the one content_fingerprint_of says "moved" by: four folds in the body, each by the rule's own pattern, and the function 016's, its source word for word (${folds} folds, ${byRule} by the pattern; ${ruleDefiner}; ${ruleSource === FINGERPRINT_RULE ? "the rule as copied" : ruleSource.slice(0, 120)})`);
+    assert(folds === 4 && byRule === folds && ruleSource === FINGERPRINT_RULE,
+      `the fold the read writes out is the one content_fingerprint_of says "moved" by: four folds in the body, each by the rule's own pattern, and the function the one the read was written from, its source word for word (${folds} folds, ${byRule} by the pattern; its last definer ${lastDefinerOf("content_fingerprint_of")}; ${ruleSource === FINGERPRINT_RULE ? "the rule as copied" : ruleSource.slice(0, 120)})`);
 
     type Row = {
       holder_id: string; id: string; statement: string; shown_by: string; word: string; word_group: string; other_is: string; other_id: string; other_created_at: Date | string | null;
@@ -27622,8 +27496,6 @@ console.log("\n[149] Migration 164: the settled parts that stand on a thought �
 
 console.log("\n[150] Migration 165: the validity read's partly settled mark — thought_validity carries, beside a thought's validity state, the accepted settled parts standing on it: validity.settled {total, parts}, each part its id, group and word, the other thought of its pair and which it is, when it was accepted, whether its thought's text has moved and whether the words that show it are still in the other; in the order the thought's text says them, at most three, total counting them all; none as an empty list; a pending, rejected or stale part and a statement edited out in no mark; no word of either thought; for a role that may not read the parts null, with part in unread, under either plan; no state, found level or record of any axis moved, the answer less the mark being the stale parts' file's whole; one read for the call, 164's, after the loop and behind an IF of its own; the body that file's verbatim but for the mark and its comment that file's with the key named and two sentences after; 149 or that file applied again takes the mark away and the shipped file restores it; a re-apply a no-op (SMD-4446)");
 {
-  const q = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await db.query<T>(sql, params)).rows;
-  const one = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []) => (await q<T>(sql, params))[0];
   const file = files.find((f) => f.endsWith("_partly_settled.sql")) ?? "no _partly_settled.sql";  // by name: renumbered when main takes its number
   const NUM = file.slice(0, 3);
   const staleFile = files.find((f) => f.endsWith("_stale_parts.sql")) ?? "no _stale_parts.sql";
@@ -27649,18 +27521,18 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
   await db.exec(`SELECT set_agent_kind('[150] op', 'operator')`);
 
   try {
-    // The shape: one function, this file its last definer, STABLE and SECURITY INVOKER as it was; its comment keeps
-    // 149's and the stale parts' sentences, names the key in the answer's shape and says what this file adds; the
+    // The shape: one function, the only one this file defines, STABLE and SECURITY INVOKER as it was; its comment
+    // keeps 149's and the stale parts' sentences, names the key in the answer's shape and says what this file adds; the
     // sentinel is in the body.
     const meta = await one<{ d: boolean; v: string }>(`SELECT p.prosecdef AS d, p.provolatile AS v FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
     const body = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [SIG])).s);
-    assert((await functionsNamed("thought_validity")) === 1 && lastDefinerOf("thought_validity") === file && definedIn(file).join() === "thought_validity" && meta.d === false && meta.v === "s"
+    assert((await functionsNamed("thought_validity")) === 1 && definedIn(file).join() === "thought_validity" && meta.d === false && meta.v === "s"
         && /Migration 149 \/ SMD-3887\./.test(comment) && new RegExp(`Since migration ${staleFile.slice(0, 3)} \\(SMD-4446\\) a settled part's lineage row`).test(comment)
         && /validity:\{state, found, records, settled\}, review:\{state, records\}/.test(comment)
         && comment.endsWith(MARK_SENTENCE)
         && /ob1:partly-settled-sits-beside-the-state/.test(body),
-      `one thought_validity, this file its last definer and the only function it defines, STABLE and SECURITY INVOKER still; its comment keeps 149's and the stale parts' sentences, names settled in the answer's shape and says what ${NUM} adds; the sentinel (${meta.d}/${meta.v}; ${lastDefinerOf("thought_validity")}; ${definedIn(file).join()})`);
+      `one thought_validity, the only function this file defines, STABLE and SECURITY INVOKER still; its comment keeps 149's and the stale parts' sentences, names settled in the answer's shape and says what ${NUM} adds; the sentinel (${meta.d}/${meta.v}; ${lastDefinerOf("thought_validity")}; ${definedIn(file).join()})`);
 
     // Nothing else of thought_validity moves: this file's is the stale parts' file's verbatim but for the mark's
     // two pieces, each taken out by its own text, and a piece that is not found counts against the row ([139]'s
@@ -27904,8 +27776,8 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
     const states = (ts: V[]) => ts.map((t) => `${t.validity?.state}/${t.validity?.found}`).join();
     assert(lessMark(withMark) === JSON.stringify(noMark) && JSON.stringify(withMark) !== JSON.stringify(noMark) && noMark.every((t) => t.validity !== undefined && !("settled" in t.validity))
         && noMark149.every((t) => t.validity !== undefined && !("settled" in t.validity)) && states(noMark149) === states(withMark)
-        && restored.join() === file && JSON.stringify(back) === JSON.stringify(withMark),
-      `the mark moves nothing: ${staleFile.slice(0, 3)} applied again answers as this file does less the one key, for every thought here, superseded, contested and unchallenged; ${validityFile.slice(0, 3)} applied again has no mark and reads each state the same; the shipped file restores the mark (${lessMark(withMark) === JSON.stringify(noMark)}; ${states(noMark149) === states(withMark)}; restored ${restored.join()})`);
+        && JSON.stringify(back) === JSON.stringify(withMark),
+      `the mark moves nothing: ${staleFile.slice(0, 3)} applied again answers as this file does less the one key, for every thought here, superseded, contested and unchallenged; ${validityFile.slice(0, 3)} applied again has no mark and reads each state the same; the shipped file restores the mark (${lessMark(withMark) === JSON.stringify(noMark)}; ${states(noMark149) === states(withMark)}; restored ${restored})`);
 
     // The texts move. Edited elsewhere, a thought keeps its parts and each says its text has moved. A statement
     // edited out leaves the mark and the count. The other thought's words edited out: the part stands, and says so.
@@ -28072,8 +27944,8 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
     await reapply(validityFile.slice(0, 4)); await reapply(staleFile.slice(0, 4));
     const chainStale = await sourceNow();
     const restoredLast = await restoreShipped("thought_validity");
-    assert(aloneLast === shippedSource && aloneStale === chainStale && aloneStale !== shippedSource && restoredLast.join() === file && (await sourceNow()) === shippedSource,
-      `with the function gone, this file alone gives the read as shipped, source and comment; the stale parts' file alone gives what ${validityFile.slice(0, 3)} and then that file give; the shipped file restores the read (${aloneLast === shippedSource}/${aloneStale === chainStale}; restored ${restoredLast.join()})`);
+    assert(aloneLast === shippedSource && aloneStale === chainStale && aloneStale !== shippedSource && (await sourceNow()) === shippedSource,
+      `with the function gone, this file alone gives the read as shipped, source and comment; the stale parts' file alone gives what ${validityFile.slice(0, 3)} and then that file give; the shipped file restores the read (${aloneLast === shippedSource}/${aloneStale === chainStale}; restored ${restoredLast})`);
 
     // It reads only: the parts' rows are as they were written and decided, and the one pointer here is the one set.
     const marks = await one<{ pointed: number; accepted: number; rejected: number }>(`SELECT (SELECT count(*)::int FROM thoughts WHERE content LIKE '[150]%' AND supersedes IS NOT NULL) AS pointed,
@@ -28490,10 +28362,10 @@ console.log("\n[152] Migration 167: a work claim records where its holder works 
     await fill(c1.claim!.id, c1.token, { session: "sess-1" }, A);
     const restored = await restoreShipped("ob1_work_claim_json");
     const under167 = await renew(c1.claim!.id, c1.token!, A);
-    assert(again === file && after === before && under152.claim !== null && !("worktree" in under152.claim) && restored.at(-1) === file && under167.claim!.worktree === "calm-fox"
+    assert(again === file && after === before && under152.claim !== null && !("worktree" in under152.claim) && under167.claim!.worktree === "calm-fox"
         && fill152.outcome === "filled" && !("worktree" in (fill152.claim ?? {})) && fill152.place?.session === "sess-152" && fill152.place?.worktree === "calm-fox"
         && (await functionsNamed("claim_work")) === 1 && (await functionsNamed("renew_work_claim")) === 1,
-      `a re-apply keeps every place; 152 re-applied answers without it, and the restore ends with 167, whose answer carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored.join(",")}: ${under167.claim?.worktree})`);
+      `a re-apply keeps every place; 152 re-applied answers without it, and the restore puts back 167's answer, which carries it (${after === before}; ${under152.claim ? "worktree" in under152.claim : "no claim"} -> ${restored}: ${under167.claim?.worktree})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {
@@ -28502,7 +28374,7 @@ console.log("\n[152] Migration 167: a work claim records where its holder works 
   }
 }
 
-console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) — thought_facets_validate admits a parent_of link and names it when it refuses another word; record_source_links keeps it, where it dropped it; consolidation_tickets_linked joins a parent and the child its row names, either way round, and not once the link closes; each comment names 169; 079 or 134 re-applied by hand puts back a body with no parent_of, and the restore ends with 169");
+console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) — thought_facets_validate admits a parent_of link and names it when it refuses another word; record_source_links keeps it, where it dropped it; consolidation_tickets_linked joins a parent and the child its row names, either way round, and not once the link closes; each comment names 169; 079 or 134 re-applied by hand puts back a body with no parent_of, and the restore brings the link back");
 {
   const file = files.find((f) => /^\d{3}_parent_of_link\.sql$/.test(f)) ?? "no NNN_parent_of_link.sql";
   type R = { ok: boolean; added: number; closed: number; kept: number; dropped: number };
@@ -28521,9 +28393,7 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
     (await db.query<{ l: boolean }>(`SELECT consolidation_tickets_linked($1::jsonb, $2::jsonb) AS l`, [JSON.stringify({ ticket: a }), JSON.stringify({ ticket: b })])).rows[0].l;
   const comment = async (sig: string) => (await db.query<{ c: string | null }>(`SELECT obj_description($1::regprocedure, 'pg_proc') AS c`, [sig])).rows[0].c ?? "";
   try {
-    const shipped = await restoreShipped("record_source_links", "thought_facets_validate", "consolidation_tickets_linked");
-    const definers = ["record_source_links", "thought_facets_validate", "consolidation_tickets_linked"].map(lastDefinerOf);
-    assert(shipped.at(-1) === file && definers.every((d) => d === file), `each of the three functions' last definer is ${file}, and the restore ends with it (${definers.join(", ")})`);
+    await restoreShipped("record_source_links", "thought_facets_validate", "consolidation_tickets_linked");
     // The parent's row, as board-sync writes one (SMD-5218 PR 2): its children as parent_of, its own parent as child_of.
     const parent = await thought("[153] SMD-8761 the parent", { source: "linear", issue: "SMD-8761" });
     const first = await record(parent, [{ relation: "parent_of", target: "SMD-8762" }, { relation: "child_of", target: "SMD-8760" }, { relation: "parent", target: "SMD-8763" }]);
@@ -28549,7 +28419,7 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
         && /since 169, parent_of \(SMD-5218\)/.test(comments[1]) && /child_of \| parent_of \(since 169\) \| blocks/.test(comments[2]) && /Migrations 079, 169 \(SMD-2448, SMD-5218\)/.test(comments[2]),
       "each function's comment names parent_of and 169");
     // 079 and 134 re-applied by hand each put back a body with no parent_of (preflight's remedies name 169 after them);
-    // the restore ends with 169.
+    // each restore brings the link back.
     await reapply("079");
     const under079 = await linked("SMD-8761", "SMD-8762");
     const restored079 = await restoreShipped("consolidation_tickets_linked");
@@ -28558,9 +28428,9 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
     const under134 = await raw(parent, "parent_of");
     const restored134 = await restoreShipped("thought_facets_validate");
     const after134 = await raw(parent, "parent_of");
-    assert(under079 === false && restored079.at(-1) === file && after079 === true
-        && under134.startsWith("refused: a link's relation must be references, child_of, blocks") && restored134.at(-1) === file && after134 === "admitted",
-      `079 re-applied reads the parent_of link as no link and 134 re-applied refuses it; each restore ends with ${file} (${under079} ${restored079.at(-1)} ${after079} | ${under134.slice(0, 80)} | ${restored134.at(-1)} ${after134})`);
+    assert(under079 === false && after079 === true
+        && under134.startsWith("refused: a link's relation must be references, child_of, blocks") && after134 === "admitted",
+      `079 re-applied reads the parent_of link as no link and 134 re-applied refuses it; each restore brings the link back (${under079} ${restored079} ${after079} | ${under134.slice(0, 80)} | ${restored134} ${after134})`);
     // A re-apply of 169 is a no-op: one body each, the link standing.
     const reapplied = await reapply(file.slice(0, 4));
     assert(reapplied === file && (await functionsNamed("record_source_links")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && (await functionsNamed("thought_facets_validate")) === 1

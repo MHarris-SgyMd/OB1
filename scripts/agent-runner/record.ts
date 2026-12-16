@@ -70,7 +70,18 @@ export type SessionCost = {
    * count.
    */
   refusedEdits?: number;
+  /**
+   * The Claude Code version and the model the session's start event named (session.ts `InitSummary`), shown as text and
+   * capped (CLAUDE_CODE_CAP), so runs on different versions can be told apart (SMD-5250). Null for a session that never
+   * started (no start event). A session whose start event named another version or model than the pinned ones was
+   * ended at once, and its entry keeps what it named. An entry written before, or one whose end the run never recorded
+   * (`SESSION_UNENDED`: still running, or the session's call threw), has no such field.
+   */
+  claudeCode?: { version: string; model: string } | null;
 };
+
+/** The longest a version or a model the record keeps from a session's start event is shown, in characters. */
+export const CLAUDE_CODE_CAP = 80;
 
 /**
  * A review as the record keeps it (SMD-4091): `read` is how the first report read (`unfinished`: the review session did
@@ -289,6 +300,13 @@ export type RunRecord = {
    */
   ceilings?: { workerUsd: number; reviewUsd: number };
   /**
+   * What the run ran on (SMD-5250): the commit of the runner's own install, read when the run started (null when it
+   * couldn't be read, which live-run.ts says in its output), and the pinned Claude Code version the run was started
+   * with. The install moves with each runner change merged, so a change in how runs fare can be put down to the
+   * runner's code or to Claude Code. A record written before has none.
+   */
+  runner?: { commit: string | null; pinned: string };
+  /**
    * What the review came to, as counts (SMD-4091, run.ts): how its first report read, its findings, those its second
    * read found a taken resume addressed, the problems that read found new, everything listed open on the PR (the
    * findings not addressed, the new ones, and a report or line the runner couldn't read), and what became of the
@@ -375,8 +393,8 @@ export function branchFor(ticket: string, title: string): string {
 // (SMD-4325: the two were written out here as well), handed on to this module's importers.
 export { readNoFollow, writeNoFollow } from "./session.ts";
 
-/** A fresh record for a run, with only what the first steps know, and the ceilings its sessions get when given; the directory is made 0700. */
-export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string; ceilings?: { workerUsd: number; reviewUsd: number } }): RunRecord {
+/** A fresh record for a run, with only what the first steps know, and the ceilings its sessions get and what it runs on when given; the directory is made 0700. */
+export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string; ceilings?: { workerUsd: number; reviewUsd: number }; runner?: { commit: string | null; pinned: string } }): RunRecord {
   const dir = runDir(state, fields.run);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const record: RunRecord = {
@@ -396,6 +414,7 @@ export function startRecord(state: string, fields: { run: string; ticket: string
     workEndedAt: null,
     sessions: [],
     ...(fields.ceilings ? { ceilings: { workerUsd: fields.ceilings.workerUsd, reviewUsd: fields.ceilings.reviewUsd } } : {}),
+    ...(fields.runner ? { runner: { commit: fields.runner.commit, pinned: fields.runner.pinned } } : {}),
     gate: null,
     bound: null,
     notes: [],
