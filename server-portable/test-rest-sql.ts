@@ -3279,7 +3279,7 @@ console.log("\n[17b] plan_context through both doors (migration 126, SMD-2684): 
   const whole = await rest("GET", `/v1/thoughts/${String(longNote.body.id)}`);
   assert(longNote.status === 201 && cutR.status === 200 && cutHit !== undefined && cutHit.contentChars === longText.length && cutHit.content.length < longText.length
       && longText.startsWith(cutHit.content) && (trimmed?.hitText ?? 0) >= 1
-      && cutM.text.includes(`… cut at ${cutHit.content.length} of ${longText.length} characters: fetch ${String(longNote.body.id)} for the whole text.`)
+      && cutM.text.includes(`… cut at ${cutHit.content.length} of ${longText.length} characters (${longText.length - cutHit.content.length} more): fetch ${String(longNote.body.id)} for the whole text.`)
       && whole.status === 200 && whole.body.text === longText,
     `a long note's text is cut to its head (${cutHit?.content.length} of ${longText.length}), the trimmed gap counts it, the MCP text says how to read the whole, and fetch returns it all (${JSON.stringify(trimmed)})`);
 }

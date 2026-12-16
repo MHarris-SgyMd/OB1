@@ -4110,6 +4110,82 @@ console.log("\n[16m] The stated-status label in words and fields: every moved ti
     "resultLabel: the compat answer's fields only where a ticket moved, in status types, the count only when keys went unread — no empty field and no zero for an older MCP server to pass through");
 }
 
+console.log("\n[16n] A page's hits each held to HIT_TEXT_MAX characters, the head or the window around the first match, in the reply and its value; the cut said with how much more and fetch named; fetch whole (SMD-3251)");
+{
+  const { renderSearchThoughts, renderSearchThoughtsKeyword, renderListThoughts, renderFetch } = await import("./render.ts");
+  const { cutText, firstMatch, heldPage, HIT_TEXT_MAX, HIT_TEXT_LEAD } = await import("./hit-text.ts");
+  // The bound's rules on a text: whole when it fits; a head, or the window around the first match ending past it, never
+  // through a surrogate pair at either end; a match found case aside, and where it stands in the text itself.
+  const head = cutText("y".repeat(HIT_TEXT_MAX + 5));
+  const fits = cutText("y".repeat(HIT_TEXT_MAX));
+  const inHead = cutText(`${"y".repeat(100)}NEEDLE${"y".repeat(HIT_TEXT_MAX)}`, ["NEEDLE"]);
+  const deep = cutText(`${"y".repeat(10_000)}NEEDLE${"z".repeat(10_000)}`, ["needle"]);
+  const atEnd = cutText(`${"y".repeat(10_000)}NEEDLE`, ["NEEDLE"]);
+  const missing = cutText("y".repeat(HIT_TEXT_MAX * 2), ["NEEDLE"]);
+  assert(head.content.length === HIT_TEXT_MAX && head.contentChars === HIT_TEXT_MAX + 5 && head.contentFrom === 0 && head.contentMore === 5
+      && fits.content.length === HIT_TEXT_MAX && !("contentMore" in fits) && !("contentFrom" in fits)
+      && inHead.contentFrom === 0 && inHead.content.includes("NEEDLE")
+      && deep.contentFrom === 10_000 - HIT_TEXT_LEAD && deep.content.startsWith("y".repeat(HIT_TEXT_LEAD) + "NEEDLE") && deep.contentMore === 20_006 - HIT_TEXT_MAX
+      && atEnd.contentFrom === 10_006 - HIT_TEXT_MAX && atEnd.content.endsWith("NEEDLE") && missing.contentFrom === 0,
+    "cutText: whole at the bound; past it the head, or, for a match ending past the head, the window that starts HIT_TEXT_LEAD before it (none past the text's end), the match found case aside; no match, the head");
+  const pairs = cutText(`a${"😀".repeat(1_500)}`);
+  const pairWindow = cutText(`${"😀".repeat(3_000)}xNEEDLE${"z".repeat(3_000)}`, ["NEEDLE"]);
+  assert(pairs.content.length === HIT_TEXT_MAX - 1 && !/[\uD800-\uDBFF]$/.test(pairs.content) && pairWindow.contentFrom === 6_001 - HIT_TEXT_LEAD + 1 && !/^[\uDC00-\uDFFF]/.test(pairWindow.content) && pairWindow.content.includes("xNEEDLE")
+      && firstMatch("aİb NEEDLE", ["needle"])?.at === 4 && firstMatch("x", ["", "y"]) === null && firstMatch("a.b a*b", ["a*b", "a.b"])?.at === 0,
+    `cutText never cuts a surrogate pair at either end; firstMatch's place is in the text itself, a lower-casing that changes its length aside, and the needle's characters are literal (${pairs.content.length}, ${pairWindow.contentFrom})`);
+
+  // A 600 KB thought (SMD-2493's month row), its one exact match deep inside, past its head; beside it a short thought
+  // and one of exactly the bound, each to come back whole.
+  const DEEP = "SMD-9999";
+  const big = `${"tweet ".repeat(50_000)}${DEEP} said here${" more".repeat(60_000)}`;
+  const from = big.indexOf(DEEP) - HIT_TEXT_LEAD;
+  const id = (n: number) => `${String(n).repeat(8)}-2222-4222-8222-222222222222`;
+  const AT = "2026-12-16T00:00:00.000Z";
+  const rows = [[1, big], [2, "a short note"], [3, "x".repeat(HIT_TEXT_MAX)]] as const;
+  const thought = ([n, content]: readonly [number, string]) => ({ id: id(n), content, metadata: { type: "note" }, created_at: AT });
+  const facts = { needles: [DEEP], needleCounts: [1], commonNeedles: [], literalOnly: false };
+  const searched = { query: `what ${DEEP} said`, preferCurrent: false, hits: rows.map((row, i) => ({ ...thought(row), similarity: 0.9, matchedNeedles: i === 0 ? [DEEP] : [], score: 0.01, fused: 0.01, demoted: [], supersededBy: null })), facts, window: null, priority: null };
+  const keyworded = { query: DEEP.toLowerCase(), offset: 0, total: 3, hits: rows.map((row) => ({ ...thought(row), occurrences: 1 })) };
+  const listed = { thoughts: rows.map((row) => ({ ...thought(row), supersededBy: null })), sort: "newest", cursor: null };
+  // Each value as a REST core older than this server sends it, whole, and as this one's answers it, held (rest/app.ts).
+  const heldBy = (name: string, v: object) => heldPage(name, v, (i) => `/v1/thoughts/${i}`);
+  const replies = {
+    search_thoughts: [searched, heldBy("search_thoughts", searched)].map((v) => renderSearchThoughts({ ok: true, value: v } as never, false)),
+    search_thoughts_keyword: [keyworded, heldBy("search_thoughts_keyword", keyworded)].map((v) => renderSearchThoughtsKeyword({ ok: true, value: v } as never)),
+    list_thoughts: [listed, heldBy("list_thoughts", listed)].map((v) => renderListThoughts({ ok: true, value: v } as never)),
+  };
+  const windowLine = `… shown from character ${from + 1} to ${from + HIT_TEXT_MAX} of ${big.length}, around the first match (${big.length - HIT_TEXT_MAX} more): fetch ${id(1)} for the whole text.`;
+  const headLine = `… cut at ${HIT_TEXT_MAX} of ${big.length} characters (${big.length - HIT_TEXT_MAX} more): fetch ${id(1)} for the whole text.`;
+  for (const [tool, [whole, held]] of Object.entries(replies)) {
+    const text = whole.content[0].text;
+    const list = tool === "list_thoughts";
+    // Per hit: a block of at most the bound and its labels; the whole reply under three of them.
+    const blocks = list ? text.split(/\n\n(?=\d+\. \[)/) : text.split(/\n\n(?=--- Result )/);
+    const value = whole.structuredContent[list ? "thoughts" : "hits"] as Record<string, unknown>[];
+    assert(text.length < 3 * (HIT_TEXT_MAX + 1_000) && JSON.stringify(whole.structuredContent).length < 2 * 3 * (HIT_TEXT_MAX + 1_000) && blocks.length === 4 && blocks.every((b) => b.length < HIT_TEXT_MAX + 1_000),
+      `${tool}: the reply ${text.length} characters and its value ${JSON.stringify(whole.structuredContent).length} for a page holding ${big.length}, each hit's block under ${HIT_TEXT_MAX + 1_000} (${blocks.map((b) => b.length).join(", ")})`);
+    assert(text.includes(list ? headLine : windowLine) && text.includes(`│ ${big.slice(list ? 0 : from, (list ? 0 : from) + 60)}`) && (list || text.includes(DEEP))
+        && text.includes("│ a short note") && text.includes(`│ ${"x".repeat(HIT_TEXT_MAX)}`) && !text.includes(`fetch ${id(2)}`) && !text.includes(`fetch ${id(3)}`)
+        && (!list || text.includes(`   ID: ${id(1)}\n   ${headLine}`)),
+      `${tool}: the long hit's ${list ? "head" : "window around its match"} and the line naming the rest and fetch; the short one and the one of the bound whole, with no such line${list ? "; the line after the id, the text still meeting its ID: line" : ""}`);
+    assert(value.length === 3 && value[0].contentChars === big.length && value[0].contentMore === big.length - HIT_TEXT_MAX && value[0].contentFrom === (list ? 0 : from)
+        && value.slice(1).every((h) => !("contentChars" in h) && !("contentFrom" in h) && !("contentMore" in h)) && !value.some((h) => "content" in h),
+      `${tool}: the value says the long hit's whole length, start and remainder, the two shown whole none of them, with no copy of any text (${JSON.stringify(value.map((h) => [h.contentChars, h.contentFrom, h.contentMore]))})`);
+    assert(held.content[0].text === text && JSON.stringify(held.structuredContent) === JSON.stringify(whole.structuredContent),
+      `${tool}: the reply and its value are the same from the REST core's held page as from a whole one`);
+  }
+  // search_thoughts' exact matches: the window is around the first in the text, which is said as shown, and one only
+  // outside the window is said as in the whole text; one in the head keeps the head.
+  const matched = (content: string) => renderSearchThoughts({ ok: true, value: { ...searched, hits: [{ ...searched.hits[0], content, matchedNeedles: ["SMD-1", DEEP] }] } } as never, false).content[0].text;
+  const last = matched(`${big} and SMD-1 last.`), first = matched(`SMD-1 first. ${big}`);
+  assert(/\nContains: SMD-9999\nContains \(in the whole text, outside what is shown\): SMD-1\n/.test(last) && /\nContains: SMD-1\nContains \(in the whole text, past what is shown\): SMD-9999\n/.test(first)
+      && first.includes(`… cut at ${HIT_TEXT_MAX} of ${big.length + 13} characters`),
+    `the window around the first match in the text, a match outside it said as in the whole text; a match in the head keeps the head (${last.match(/Contains.*\n.*/)?.[0]} / ${first.match(/Contains.*\n.*/)?.[0]})`);
+  // fetch gives the whole text.
+  const fetched = renderFetch({ ok: true, value: { id: id(1), title: "12/16/2026 - tweet tweet", text: big, url: "u", metadata: { type: "note" } } } as never);
+  assert((JSON.parse(fetched.content[0].text) as { text: string }).text === big && (fetched.structuredContent as { text: string }).text === big, `fetch: the whole ${big.length} characters, text and value`);
+}
+
 console.log("\n[17] A tool call outlives the runtime's idle timeout, and a client that leaves is logged (SMD-1864)");
 {
   const { withSseKeepalive, requestLabel, abandonedRequestLine, stalledRequestLine, SSE_KEEPALIVE_MS } = await import("./sse.ts") as {
@@ -11525,7 +11601,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
         && h0.priority?.length === HIT_LABELS.priority && h0.priorityMore === 2
         && v.board.available && v.board.tickets.length === BOARD_SHOWN && v.board.tickets[0].title.length === BOARD_TITLE && v.board.others.filter((o) => o.title !== "").length === OTHERS_TITLED
         && JSON.stringify(g) === JSON.stringify({ gap: "trimmed", hitText: 8, labels: 8 * (3 + 2), boardLabels: 0, tickets: 3, titles: BOARD_SHOWN + 33, unlisted: 0 })
-        && t.includes(`… cut at ${share} of 3000 characters: fetch ${id(0)} for the whole text.`) && /\n- and 28 more: SMD-4005 \("Done"\), SMD-4006/.test(t)
+        && t.includes(`… cut at ${share} of 3000 characters (${3000 - share} more): fetch ${id(0)} for the whole text.`) && /\n- and 28 more: SMD-4005 \("Done"\), SMD-4006/.test(t)
         && /- Cut to keep this reply readable: 8 hits' text to its head .*3 open tickets past the board's first 15, listed by key alone/.test(t) && /- and 3 more open, in agenda order: SMD-3015, SMD-3016, SMD-3017\./.test(t) && !/"relation":"related"/.test(sc) && !/"holder"/.test(sc) && /"contentChars":3000,"moved":0,"claimed":0,"relations":6,"priority":5/.test(sc)
         && /"settled":\["SMD-4000","SMD-4001"/.test(sc),
       `a canary-sized answer held to its budget: ${size(before)} → ${size(r)} characters, ${withClaimsSize} with claims and metadata; the cuts its gap counts (${JSON.stringify(g)})`);

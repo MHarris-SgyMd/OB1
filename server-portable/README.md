@@ -111,6 +111,24 @@ search as arm `literal` (migration 106). The provider's other answers refuse
 the search `EMBEDDING_PROVIDER_ERROR`, final, as a capture's do (SMD-2892) —
 `search_thoughts`, `search` and `plan_context` alike.
 
+**A page holds each hit's text to 2,000 characters (SMD-3251).** Nothing bounds a
+thought's size, and one long thought made a `search_thoughts`,
+`search_thoughts_keyword` or `list_thoughts` page too large for a client's
+tool-output cap, which lost the page's other hits with it. Each hit's text is now
+cut past 2,000 characters (`hit-text.ts`'s `HIT_TEXT_MAX`), never through a
+surrogate pair: to its head, or, for the two searches, where the first exact
+match (the hit's matched literal, the keyword search's query) ends past the head,
+to the window around it, 400 characters before it. Over MCP a line under the
+text says where it stands in the whole, how many characters more there are, and
+that `fetch` with the id returns it whole; the structured value gives a cut hit's
+`contentChars`, `contentFrom` and `contentMore`. The REST core's answer holds the
+same: a cut hit carries those three and `fetch`, the thought read's URL, and a
+hit without them is the core's value as it was. `fetch` returns the whole text
+through both doors. The bound is the transports': the core's operations keep
+every text whole, so a plugin's `ctx.call` still reads a hit whole, and the MCP
+server holds the REST core's answer once more, so one from an older REST core is
+held too.
+
 The **vector mender** (`core/mend.ts`, SMD-2889) is what gives a thought with
 no vector its vector, by itself — one the provider did not answer for, one the
 gate refused, or one an import wrote bare. The REST core runs one (`api.ts`;

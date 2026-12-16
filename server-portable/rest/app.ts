@@ -25,6 +25,7 @@ export { REFUSAL_STATUS } from "./routes.ts";
 import { openApiDocument } from "./openapi.ts";
 import { beginRequest, endsWithStream, knowTools, logRequest, outcomeOf, requestLine, toolOutcome, traceOf, withToolSpan, type RequestRecord } from "../telemetry.ts";
 import { isRecord } from "../is-record.ts";
+import { heldPage } from "../hit-text.ts";
 
 /** The codes the REST core answers on its own, before or around an operation. */
 export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | "REFUSED_INPUT" | "NO_ROUTE" | "METHOD_NOT_ALLOWED" | "FAILED" | "STORE_UNAVAILABLE";
@@ -997,7 +998,7 @@ export function linkBase(c: Context): string {
   return /^(?:\/[A-Za-z0-9_-]+){1,4}$/.test(prefix) ? prefix : "";
 }
 
-/** A success as JSON: the operation's value, with a creation's Location, and a job's links on this server's own routes. */
+/** A success as JSON: the operation's value, with a creation's Location, a job's links on this server's own routes, and a page's hits held to their bound. */
 function answered(c: Context, name: ToolName, status: 200 | 201 | 202, value: object, p: Principal): Response {
   if (name === "capture_thought") {
     const v = value as Captured;
@@ -1021,5 +1022,12 @@ function answered(c: Context, name: ToolName, status: 200 | 201 | 202, value: ob
   }
   // claim_work's answer can carry its token, a secret: no cache keeps it (RFC 6749's rule for a token's answer, SMD-3598).
   if (name === "claim_work") return c.json(value, status, { "Cache-Control": "no-store" });
+  // A page's hits each held to HIT_TEXT_MAX characters (SMD-3251): one long thought made the page too large for its
+  // reader, and the other hits were lost with it. A cut hit says how much more there is and links the thought read,
+  // fetch, which returns it whole. The core's value keeps every text whole, for a plugin's call.
+  if (name === "search_thoughts" || name === "search_thoughts_keyword" || name === "list_thoughts") {
+    const base = linkBase(c);
+    return c.json(heldPage(name, value, (id) => `${base}/v1/thoughts/${encodeURIComponent(id)}`), status);
+  }
   return c.json(value, status);
 }

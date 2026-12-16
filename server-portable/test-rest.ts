@@ -1235,6 +1235,62 @@ console.log("\n[7e] The door hands the core why a key has no agent id, which a c
   identity = { status: "ok", agentId: "agent-1" };
 }
 
+console.log("\n[7f] A search's and a list's hits each held to HIT_TEXT_MAX characters, the cut's remainder and fetch's URL given; fetch whole (SMD-3251)");
+{
+  const { HIT_TEXT_MAX, HIT_TEXT_LEAD } = await import("./hit-text.ts");
+  // A 600 KB thought (SMD-2493's month row), its one exact match deep inside, past its head; beside it a short thought
+  // and one of exactly the bound, each to come back whole.
+  const DEEP = "SMD-9999";
+  const big = `${"tweet ".repeat(50_000)}${DEEP} said here${" more".repeat(60_000)}`;
+  const at = big.indexOf(DEEP);
+  const id = (n: number) => `${String(n).repeat(8)}-2222-4222-8222-222222222222`;
+  const AT = "2026-12-16T00:00:00.000Z";
+  const rows = [[1, big], [2, "a short note"], [3, "x".repeat(HIT_TEXT_MAX)]] as const;
+  const thought = ([n, content]: readonly [number, string]) => ({ id: id(n), content, metadata: { type: "note" }, created_at: AT });
+  type Held = { id: string; content: string; contentChars: number; contentFrom?: number; contentMore?: number; fetch?: string };
+  // A page of three held as the bound says: the long one cut (from `from`) with its length, remainder and fetch's URL;
+  // the two others whole and as the operation gave them, with none of those fields.
+  const plain = (h: Held) => ["contentChars", "contentFrom", "contentMore", "fetch"].every((k) => !(k in h));
+  const heldAsSaid = (hits: Held[], from: number, prefix = "") => {
+    const [a, b, c] = hits;
+    return hits.length === 3 && a.content === big.slice(from, from + HIT_TEXT_MAX) && a.contentChars === big.length && a.contentFrom === from && a.contentMore === big.length - HIT_TEXT_MAX
+      && a.fetch === `${prefix}/v1/thoughts/${id(1)}` && b.content === "a short note" && plain(b) && c.content === "x".repeat(HIT_TEXT_MAX) && plain(c);
+  };
+  // Each hit under the bound with room for its fields: the answer no longer grows with the thought.
+  const small = (body: unknown) => JSON.stringify(body).length < 3 * (HIT_TEXT_MAX + 1_000);
+
+  const facts = { needles: [DEEP], needleCounts: [1], commonNeedles: [], literalOnly: false };
+  answer = async () => ok({ query: `what ${DEEP} said`, preferCurrent: false, hits: rows.map((row, i) => ({ ...thought(row), similarity: 0.9, matchedNeedles: i === 0 ? [DEEP] : [], score: 0.01, fused: 0.01, demoted: [], supersededBy: null })), facts, window: null, priority: null });
+  let r = await json(await hit("/v1/search", { key: "read-raw", method: "POST", body: JSON.stringify({ query: `what ${DEEP} said` }) }));
+  let hits = r.body.hits as Held[];
+  assert(r.status === 200 && small(r.body) && heldAsSaid(hits, at - HIT_TEXT_LEAD) && hits[0].content.includes(DEEP) && same(r.body.facts, facts),
+    `search_thoughts: the 600 KB hit held to ${HIT_TEXT_MAX} characters around its exact match, with its remainder and fetch's URL; the other two whole; the answer ${JSON.stringify(r.body).length} characters (${r.status}; ${JSON.stringify(hits.map((h) => [h.contentChars, h.contentFrom, h.contentMore, h.fetch]))})`);
+
+  answer = async () => ok({ query: DEEP.toLowerCase(), offset: 0, total: 3, hits: rows.map((row) => ({ ...thought(row), occurrences: 1 })) });
+  r = await json(await hit("/v1/search/keyword", { key: "read-raw", method: "POST", body: JSON.stringify({ query: DEEP.toLowerCase() }) }));
+  hits = r.body.hits as Held[];
+  assert(r.status === 200 && small(r.body) && heldAsSaid(hits, at - HIT_TEXT_LEAD) && hits[0].content.includes(DEEP) && r.body.total === 3,
+    `search_thoughts_keyword: held the same way, around the query's first match, case aside (${r.status}; ${JSON.stringify(r.body).length} characters)`);
+
+  answer = async () => ok({ thoughts: rows.map((row) => ({ ...thought(row), supersededBy: null })), sort: "newest", cursor: null });
+  const listed = async (prefix?: string) => json(await app.fetch(new Request("http://api/v1/thoughts?limit=3", { headers: { "x-brain-key": "read-raw", ...(prefix ? { "x-forwarded-prefix": prefix } : {}) } })));
+  r = await listed();
+  const viaApi = await listed("/api");
+  assert(r.status === 200 && small(r.body) && heldAsSaid(r.body.thoughts as Held[], 0) && r.body.sort === "newest" && r.body.cursor === null && heldAsSaid(viaApi.body.thoughts as Held[], 0, "/api"),
+    `list_thoughts: each thought's head held to the bound, with its remainder and fetch's URL under the base the caller reached (${r.status}; ${JSON.stringify(r.body).length} characters)`);
+
+  // fetch, the thought read, answers the whole text.
+  answer = async () => ok({ id: id(1), title: "12/16/2026 - tweet tweet", text: big, url: `https://openbrain.local/thoughts/${id(1)}`, metadata: { type: "note" } });
+  r = await json(await hit(`/v1/thoughts/${id(1)}`, { key: "read-raw" }));
+  assert(r.status === 200 && r.body.text === big && big.length > 600_000, `fetch: the whole text, ${big.length} characters (${r.status}; ${(r.body.text as string | undefined)?.length})`);
+
+  // A page of another shape is answered as the operation gave it, not read as hits.
+  answer = async () => ok({ query: "q", preferCurrent: false, hits: [{ id: id(1) }], facts: null, window: null, priority: null });
+  r = await json(await hit("/v1/search", { key: "read-raw", method: "POST", body: JSON.stringify({ query: "q" }) }));
+  assert(r.status === 200 && same(r.body.hits, [{ id: id(1) }]), `a hit with no text is answered as given (${JSON.stringify(r.body.hits)})`);
+  answer = async () => ok({});
+}
+
 console.log("\n[8] One JSON line per request (telemetry.ts, SMD-1849): method, route, operation, key name, status, time — no query, key, id or content");
 {
   lines.length = 0;
