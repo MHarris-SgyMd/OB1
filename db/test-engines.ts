@@ -499,6 +499,51 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
      "consolidate's reviewProblem admits a decision beside --list or --stale, and --status or --dry-run alone");
   ok(reviewProblem({ accept: ID, status: true, dryRun: true })?.startsWith("--dry-run writes nothing, and --accept writes a decision") === true && reviewProblem({ reject: ID, list: "all", status: true })?.startsWith("--status writes nothing, and --reject") === true,
      "…refuses the pass's report beside a decision first — before a listing beside it");
+  // SMD-4446 PR 3b-3: a settled part's decision, on the read its reviewer made. Admitted: a part's id with the
+  // status read, and for a decided status its time; a note, force on an accept, a listing beside it.
+  const AT_READ = "2026-12-14T05:00:52.419Z";
+  ok(reviewProblem({ acceptPart: ID, was: "pending" }) === null && reviewProblem({ rejectPart: ID, was: "stale", note: "not so" }) === null
+      && reviewProblem({ acceptPart: ID, was: "rejected", wasAt: AT_READ, force: true, note: "read both" }) === null && reviewProblem({ rejectPart: ID, was: "accepted", wasAt: "2026-12-14 05:00:52.419+00" }) === null
+      && reviewProblem({ acceptPart: ID, was: "pending", parts: "accepted" }) === null && reviewProblem({ acceptPart: ID, was: "pending", note: "settled by the pass: a part's note takes it" }) === null
+      && reviewProblem({ acceptPart: null, rejectPart: null, was: null, wasAt: null } as never) === null
+      && reviewProblem({ acceptPart: ID, was: "pending", retryFailed: false, limit: undefined, follow: undefined, dump: undefined }) === null
+      && reviewProblem({ accept: ID, limit: 5, follow: 15, retryFailed: true }) === null,
+     "consolidate's reviewProblem admits a part's decision on its read: the status, and with a decided one its time; a note, the pass's marker in it too, force on an accept, a listing beside it; null as absent; the pass's flags absent beside a part's decision, and present beside a proposal's (SMD-5308's to refuse)");
+  // Refused, each in its own words: an id that is none, two decisions, no read, a read that is no status, a decided
+  // read with no time, a time with an undecided read or one that is no time, the read with no part's decision, the
+  // pass's report beside it, and force or a direction that is a proposal's.
+  const refusals: [Record<string, unknown>, string][] = [
+    [{ acceptPart: "not-a-uuid", was: "pending" }, "--accept-part needs a part id (a UUID from --parts or the list_settled_parts tool)."],
+    [{ rejectPart: "not-a-uuid", was: "pending" }, "--reject-part needs a part id (a UUID from --parts or the list_settled_parts tool)."],
+    [{ acceptPart: ID, rejectPart: ID, was: "pending" }, "--accept, --reject, --accept-part and --reject-part are one decision each; pass one."],
+    [{ accept: ID, rejectPart: ID, was: "pending" }, "--accept, --reject, --accept-part and --reject-part are one decision each; pass one."],
+    [{ acceptPart: ID }, "--accept-part takes --was <status>: the part's status as --parts showed it (pending, accepted, rejected, stale). The decision is refused if the part's is another by then."],
+    [{ rejectPart: ID }, "--reject-part takes --was <status>: the part's status as --parts showed it (pending, accepted, rejected, stale). The decision is refused if the part's is another by then."],
+    [{ acceptPart: ID, was: "open" }, "--was takes a part's status: pending, accepted, rejected or stale."],
+    [{ rejectPart: ID, was: "accepted" }, "--was accepted takes --was-at <time>: the part's `decided at:` time as --parts accepted printed it. The decision is refused if the part was decided again since."],
+    [{ acceptPart: ID, was: "rejected" }, "--was rejected takes --was-at <time>: the part's `decided at:` time as --parts rejected printed it. The decision is refused if the part was decided again since."],
+    [{ acceptPart: ID, was: "pending", wasAt: AT_READ }, "--was-at goes with --was accepted or rejected: a pending part has no decision."],
+    [{ rejectPart: ID, was: "stale", wasAt: AT_READ }, "--was-at goes with --was accepted or rejected: a stale part has no decision."],
+    [{ rejectPart: ID, was: "accepted", wasAt: "yesterday" }, "--was-at takes an ISO-8601 time with its zone, as --parts prints a part's `decided at:` (2026-01-01T12:00:00.000Z)."],
+    [{ was: "pending" }, "--was goes with --accept-part or --reject-part: it is the part's read the decision is made on."],
+    [{ wasAt: AT_READ }, "--was-at goes with --accept-part or --reject-part: it is the part's read the decision is made on."],
+    [{ accept: ID, was: "pending" }, "--was goes with --accept-part or --reject-part: it is the part's read the decision is made on."],
+    [{ acceptPart: ID, was: "pending", dryRun: true }, "--dry-run writes nothing, and --accept-part writes a decision; pass one (--parts shows the part without deciding it)."],
+    [{ rejectPart: ID, was: "pending", status: true }, "--status writes nothing, and --reject-part writes a decision; pass one (--parts shows the part without deciding it)."],
+    // Review pass 1: --force beside a part's reject is answered in the part's words, and the pass's own flags
+    // beside a part's decision are refused where they were dropped without a word.
+    [{ rejectPart: ID, was: "pending", force: true }, "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive."],
+    [{ reject: ID, force: true }, "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust)."],
+    [{ acceptPart: ID, was: "pending", limit: 5 }, "--limit goes with a run of the pass, and --accept-part takes the pass's place, so --limit would be dropped without a word; pass one."],
+    [{ rejectPart: ID, was: "pending", follow: 15 }, "--follow goes with a run of the pass, and --reject-part takes the pass's place, so --follow would be dropped without a word; pass one."],
+    [{ acceptPart: ID, was: "pending", retryFailed: true }, "--retry-failed goes with a run of the pass, and --accept-part takes the pass's place, so --retry-failed would be dropped without a word; pass one."],
+    [{ rejectPart: ID, was: "stale", dump: "/tmp/pairs.jsonl" }, "--dump goes with a run of the pass, and --reject-part takes the pass's place, so --dump would be dropped without a word; pass one."],
+    [{ acceptPart: ID, was: "pending", limit: 5, parts: "pending" }, "--limit goes with a run of the pass, and --accept-part takes the pass's place, so --limit would be dropped without a word; pass one."],
+    [{ acceptPart: ID, was: "pending", direction: "newer" }, "--direction takes newer or older, and only with --accept."],
+    [{ note: "alone" }, "--note goes with --accept, --reject, --accept-part or --reject-part: it is recorded with the decision."],
+  ];
+  const wrong = refusals.filter(([o, said]) => reviewProblem(o as never) !== said).map(([o]) => `${JSON.stringify(o)} → ${reviewProblem(o as never)}`);
+  ok(wrong.length === 0, `…and refuses, each in its own words: an id that is none, a second decision, no read or one that is no status, a decided read with no time, a time with an undecided read or that is no time, the read with no part's decision, the pass's report beside one, and force or a direction that is not its own (${refusals.length} cases${wrong.length ? `; ${wrong.join(" | ").slice(0, 400)}` : ""})`);
   // SMD-4446 PR 3a-2, review pass 4: --list takes each of a proposal's statuses, from the store's one list of them,
   // and its own three; its refusal names every word it takes. (The words were typed in the flag's hint, its list and
   // its refusal: a status added to the store's list was taken by the tool and refused here.)
@@ -556,7 +601,8 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
   ok([checkedParts, checkedList].every((r) => r.code === 2 && /check is a follower run's start/.test(r.err) && r.seen === 0),
      `…and refuses check beside --parts as beside --list, before connecting (exit ${checkedParts.code}, ${checkedList.code}; ${checkedParts.seen + checkedList.seen} connection(s))`);
   ok(takesThePassPlace({ parts: "pending" }, 0) && takesThePassPlace({ list: "all" }, 0) && takesThePassPlace({ accept: ID }, 0) && takesThePassPlace({ reject: ID }, 0) && takesThePassPlace({}, 1)
-      && !takesThePassPlace({}, 0) && !takesThePassPlace({ parts: null, list: null, accept: null, reject: null } as never, 0),
+      && takesThePassPlace({ acceptPart: ID }, 0) && takesThePassPlace({ rejectPart: ID }, 0)
+      && !takesThePassPlace({}, 0) && !takesThePassPlace({ parts: null, list: null, accept: null, reject: null, acceptPart: null, rejectPart: null } as never, 0),
      "…by one rule: a listing of either kind, a decision or --stale takes the pass's place, and none of them given, or each null, does not");
   // A null after is none, as every other option reads null: each listing reads on to its query.
   const nullAfterParts = await reads({ parts: "pending", after: null }), nullAfterList = await reads({ list: "pending", after: null });

@@ -885,7 +885,8 @@ export function partBlock(p: SettledPart, n: number, o: { indent?: string; day?:
     // The reviewer's name is a key's, written as its holder chose: its guillemets are shown as single ones too
     // (review pass 3 of PR 3a-2: pass 2 mapped the reason, the note and the head, and left this line).
     // A part's decision is said in the parts' own words (reviewerText's "part"): one that names nobody adds no cause
-    // a part cannot have, and one under a name with no agent names no CLI and no worker, which decide no part (PR
+    // a part cannot have, and one under a name with no agent gives no cause: no worker decides a part, and the CLI,
+    // which decides one since SMD-4446 PR 3b-3, records `consolidate` with no agent where it ran with no key (PR
     // 3d-1's review pass 4 for the first, pass 5 for the second, and for the two arms that stood here saying one thing).
     ...(decided ? [`${indent}   decided by: ${ownMarks(reviewerText(p.reviewer, undefined, "part"))}`] : []),
     // The decision's time whole, under the day the first line gives: a later decision of the part passes it back
@@ -3223,7 +3224,8 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   // Two readers (PR 2 review pass 2): the decision's reply, which passes its caller — a decision through this server,
   // always under a key's name — and the listing, which reaches rows the CLI and the workers decided and rows from
   // before 114, and passes none. Each says what can be true of its own rows. And a third since the settled parts'
-  // listing (`of`): no part predates 114, and no CLI and no worker decides one.
+  // listing (`of`): no part predates 114, and no worker decides one (the CLI does since SMD-4446 PR 3b-3, under the
+  // run's name or its key's).
   const decision = caller !== undefined;
   // The listing's reviewer says whether an agent was recorded, not which (review pass 3).
   const id = r && "agentId" in r ? r.agentId : null;
@@ -3253,8 +3255,9 @@ export function reviewerText(r: Reviewer | ListedReviewer | null, caller?: strin
   if (!said && !agent) return listed ? `${NO_ACTOR} (a raw call)` : NO_ACTOR;
   const kind = r.kind ?? (r.kindNow ? `${r.kindNow} — classified after it decided` : "a key the registry has not classified");
   const name = said ? `${said}${caller !== undefined && (r.name ?? "").trim() === caller.trim() ? " (your key)" : ""}` : null;
-  // A name with no agent: why, where the listing can say. No CLI and no worker decides a part (review pass 5: a
-  // part's line named both), so a part's says no more than the row does.
+  // A name with no agent: why, where the listing can say. No worker decides a part, and until SMD-4446 PR 3b-3 no
+  // CLI did (review pass 5: a part's line named both), so a part's says no more than the row does. The CLI's own
+  // decision says its cause on its own line (db/consolidate.ts).
   const noAgent = decision ? " (the key did not resolve in the registry)" : of === "part" ? "" : " (run with no key — the CLI's or a worker's — or a key that did not resolve)";
   return name && agent ? `${name}, ${kind}` : name ? `${name}, no agent id recorded${noAgent}` : id ? `agent ${id}, ${kind}, no name` : `an agent with no name, ${kind}`;
 }
@@ -3363,10 +3366,14 @@ const partRead = (status: string, at: string | null): string => `was: "${snipTex
  * check and what the caller does next. One for a part that is no longer as read gives its status and not the
  * time of its decision: the caller reads the part again before deciding over another reviewer.
  */
+/** Why a part is flagged WRITER, in words: one wording for the refusal, the reply of a forced accept and the CLI's lines (PR 3b-5). */
+export const partWriterWhy = (w: { captureOnly: boolean; lowerTrust: boolean }): string =>
+  [w.captureOnly && "its text is a capture-only key's", w.lowerTrust && "its trust is below that of the thought that holds the statement"].filter(Boolean).join(" and ");
+
 export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply {
   return render(o, (v) => {
     const head = v.decision === "accept"
-      ? `Accepted part ${v.id}${v.previousStatus === "rejected" ? ", which was rejected" : v.previousStatus === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it, and the search and list pages mark that thought. No thought was written: no supersedes pointer is set and nothing is demoted.${v.forced ? " The accept was forced over a text edited since the part was judged, and the part records that, with each text's fingerprint as accepted." : ""}`
+      ? `Accepted part ${v.id}${v.previousStatus === "rejected" ? ", which was rejected" : v.previousStatus === "stale" ? ", which was stale" : ""}: fetch shows it on the thought that holds its statement, while that text says it, and the search and list pages mark that thought. No thought was written: no supersedes pointer is set and nothing is demoted.${v.forced ? " The accept was forced over a text edited since the part was judged, and the part records that, with each text's fingerprint as accepted." : ""}${v.decision === "accept" && v.writerForced ? ` The accept was forced over who wrote the ${v.writerForced.shownBy} thought, whose words show the part settled (${partWriterWhy(v.writerForced)}); the part's row does not record that.` : ""}`
       : v.previousStatus === "accepted"
         ? `Rejected part ${v.id}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared. No thought was written.`
         : `Rejected part ${v.id}${v.previousStatus === "stale" ? ", which was stale" : ""}: the statement stands, and the pass does not propose it for this pair again.`;
@@ -3414,6 +3421,11 @@ export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply 
       // moved, which is not to say they are gone from it.
       case "REFUSED_EDITED_SINCE":
         return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the part was judged, so it was judged at a text that has since changed. list_settled_parts, with the status you read, shows each quote in its thought's text as the text stands, and says where one is no longer there (fetch takes the thoughts' ids). Then: accept it with force: true if the part still holds; reject it if it does not and it is not rejected already; or leave an undecided part as it is, which the listing marks WAITS: a decide-mode run of the pass takes a waiting part up where it can.${PAGED}`;
+      // SMD-4446 PR 3b-5: the proposals' WRITER rule read for a part. The thought an accept believes is the one whose
+      // words show the part settled; the listing shows both thoughts, an outside one under its notice, and fetch
+      // names who wrote each. Force waives it, and a moved text with it where there is one.
+      case "REFUSED_PART_WRITER":
+        return `Refused: an accept would settle this statement on the word of the ${r.shownBy} thought, and ${partWriterWhy(r)}. Read both thoughts (${listing(r.status)} shows them, outside text under its notice; fetch names who wrote each on its \`By:\` line), then accept it with force: true if the part still holds${r.edited ? " (force also accepts over a text edited since the part was judged)" : ""}${r.status === "rejected" ? "; left as it is, it stays rejected" : ", or reject it"}.${PAGED}`;
       case "REFUSED_REVIEW_ARGUMENT":
         return r.problem === "force_on_reject" ? "Refused: force goes with an accept — it waives an accept's check; a reject has none to waive."
           : r.problem === "was_at_missing" ? "Refused: a `was` of accepted or rejected comes with `was_at`, the time on the part's `decided at:` line in list_settled_parts (`reviewedAt` in its value) — the time of the decision you are deciding over."
@@ -3423,6 +3435,8 @@ export function renderReviewPart(o: Outcome<PartReview, PartReviewCode>): Reply 
     }
   }, (v) => ({
     id: v.id, decision: v.decision, status: v.status, previousStatus: oneOf(PART_STATUSES, v.previousStatus), previousReviewedAt: v.previousReviewedAt, reviewedAt: v.reviewedAt, forced: v.forced,
+    // PR 3b-5: the WRITER flag force waived, or null: two words and two booleans.
+    writerForced: v.writerForced ? { shownBy: v.writerForced.shownBy, captureOnly: v.writerForced.captureOnly, lowerTrust: v.writerForced.lowerTrust } : null,
     reviewer: v.reviewer ? { agentId: v.reviewer.agentId, kind: oneOf(SAID_BY, v.reviewer.kind), kindNow: oneOf(SAID_BY, v.reviewer.kindNow) } : null,
   }));
 }
