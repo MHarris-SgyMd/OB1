@@ -58,14 +58,17 @@ const META_KEY_RE = /^[a-z][a-z0-9_]{1,39}$/;
  */
 const IMPORTER_SOURCES: ReadonlySet<string> = new Set<string>(["linear"]);
 /**
- * The plugin owning a label (SMD-5384), when it is not `caller`, the plugin whose ctx.call this is (CallOptions.plugin,
- * set by the core from the manifest, never by the caller). Each plugin of the tree (`plugins`, Ctx.pluginNames: the
- * registry's, whether or not this brain runs it) owns its name as a capture's `source`, and its name with hyphens made
- * underscores, then `_`, as a metadata key's prefix (`agent_memory_provenance`): a reader takes either as that
- * plugin's word, so no other caller writes one. The longest prefix wins, so one plugin's name starting another's
- * takes nothing of it. The plugin's bare name is its too (review pass 2: `{agent_memory: {provenance: …}}` read as the
- * plugin's). Each side is compared folded (`labelFold`): a patch's keys are held to no shape (review pass 1), and a
- * reader takes `Agent-Memory-Provenance`, or one with a zero-width space in it, as the plugin's.
+ * A plugin's labels on a thought (SMD-5384). Each plugin of the tree (`plugins`, Ctx.pluginNames: the registry's,
+ * whether or not this brain runs it) owns:
+ * - its name as a source: a capture's `source`, a patch's, or the text of any other key a reader takes for `source`
+ *   (`Source`, `source_`, a nested `source`), a string or a list of them;
+ * - its name with hyphens made underscores as a metadata key, alone or before `_` (`agent_memory`,
+ *   `agent_memory_provenance`), at any depth.
+ * A reader takes either as that plugin's word, so only that plugin's own ctx.call writes one (`caller`:
+ * CallOptions.plugin, set by the core from the manifest, never by the caller). Each function here answers the owning
+ * plugin, or undefined when none owns the label or the owner is the caller. The longest name wins, so one plugin's
+ * name starting another's takes nothing of it. Labels are compared folded (`labelFold`), since a patch's keys are held
+ * to no shape. Review passes 1 to 5 widened the rule to each of these shapes as one was found getting through.
  */
 function sourceOwner(plugins: readonly string[], source: string, caller: string | undefined): string | undefined {
   const folded = labelFold(source);
@@ -88,17 +91,28 @@ function foldedNames(plugins: readonly string[]): { name: string; own: string }[
   return folded;
 }
 /**
- * The plugin owning the label one key and its value make, not `caller` (review pass 4): a key under a plugin's name,
- * or a key a reader takes for `source` (`Source`, `SOURCE`, a nested `source`) whose text names a plugin. The top-level
- * `source` of a patch is held to its alphabet before this; anywhere else it is a key like another.
+ * The label one key and its value make: a key under a plugin's name, or a key a reader takes for `source` whose text,
+ * or any text in a list it holds, names a plugin (review passes 4 and 5). A patch's own top-level `source` is held to
+ * its alphabet before this; anywhere else it is a key like another.
  */
 function labelOwner(plugins: readonly string[], key: string, value: unknown, caller: string | undefined): string | undefined {
-  return keyOwner(plugins, key, caller) ?? (typeof value === "string" && labelFold(key) === "source" ? sourceOwner(plugins, value, caller) : undefined);
+  return keyOwner(plugins, key, caller) ?? (labelFold(key) === "source" ? sourceTextOwner(plugins, value, caller) : undefined);
+}
+/** The plugin a source's value names: the text itself, or any text in a list, lists in lists included; an object's keys are walked as keys. */
+function sourceTextOwner(plugins: readonly string[], value: unknown, caller: string | undefined): string | undefined {
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (typeof v === "string") {
+      const owner = sourceOwner(plugins, v, caller);
+      if (owner !== undefined) return owner;
+    } else if (Array.isArray(v)) for (const x of v) stack.push(x); // a loop, not a spread: a long list would pass too many arguments
+  }
+  return undefined;
 }
 /**
- * The plugin owning a key at any depth of a metadata value, not `caller` (review pass 2): a nested object's keys are
- * shown to a reader as a top-level key's are. Walked without recursion, as patchTextProblem walks, a patch's depth
- * being the caller's.
+ * The label at any depth of a metadata value: a nested object's keys are shown to a reader as a top-level key's are.
+ * Walked without recursion, as patchTextProblem walks, a patch's depth being the caller's.
  */
 function nestedKeyOwner(plugins: readonly string[], value: unknown, caller: string | undefined): string | undefined {
   const stack: unknown[] = [value];
@@ -114,13 +128,12 @@ function nestedKeyOwner(plugins: readonly string[], value: unknown, caller: stri
   return undefined;
 }
 /**
- * A label as a reader takes it (SMD-5384 review passes 1 and 2): compatibility forms made one (NFKC); characters
- * that show nothing dropped (format characters and default-ignorable ones: a zero-width space, a soft hyphen, a
- * variation selector, a combining grapheme joiner, a Hangul filler); a word break in camel case made a separator, a run
- * of capitals before a word's included (`AGENTMemory`, review pass 3);
- * case ignored; every run of anything but letters and digits one `_` (a dash, a minus sign, a dot, a colon, a space);
- * and separators at either end dropped. A capture's keys already have this shape; a patch's need not. A letter from
- * another script that looks like a Latin one is not folded: no list of those is complete.
+ * A label as a reader takes it: compatibility forms made one (NFKC); characters that show nothing dropped (format and
+ * default-ignorable characters: a zero-width space, a soft hyphen, a variation selector, a combining grapheme joiner,
+ * a Hangul filler); a camel-case word break made a separator, a run of capitals before a word's included
+ * (`AGENTMemory`); case ignored; every run of anything but letters and digits one `_` (a dash, a minus sign, a dot, a
+ * colon, a space); separators at either end dropped. A letter from another script that looks like a Latin one is not
+ * folded: no list of those is complete.
  */
 function labelFold(label: string): string {
   return label.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1_$2").replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1_$2")
@@ -199,7 +212,7 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
     if (!META_KEY_RE.test(k)) return at("bad_key", { key: k });
     if (RESERVED_META.has(k)) return at("reserved_key", { key: k });
     if (!reader && TICKET_META.has(k)) return at("ticket_key", { key: k });
-    const owner = keyOwner(plugins, k, plugin);
+    const owner = labelOwner(plugins, k, metadata[k], plugin);
     if (owner !== undefined) return at("plugin_key", { key: k, plugin: owner });
     const v = metadata[k];
     if (SCALAR_META.has(k)) {

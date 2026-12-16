@@ -2236,7 +2236,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
   // Review pass 2: the plugin's bare name as a key, and a key under its name nested in an object or a list.
   // Review pass 3: a capture's nested keys are walked once its size is held, so an oversized one is told its size.
   const oversized = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label, oversized", metadata: { notes: { agent_memory_provenance: "x".repeat(40_000) } } });
-  const deepKeys = await Promise.all([{ agent_memory: { provenance: "user_confirmed" } }, { notes: { agent_memory_provenance: "user_confirmed" } }, { items: [{ readwise_book_id: 3 }] }, { origin: { source: "agent-memory" } }].map((metadata) =>
+  const deepKeys = await Promise.all([{ agent_memory: { provenance: "user_confirmed" } }, { notes: { agent_memory_provenance: "user_confirmed" } }, { items: [{ readwise_book_id: 3 }] }, { origin: { source: "agent-memory" } }, { source_: "agent-memory" }, { info: { source: ["agent-memory"] } }].map((metadata) =>
     rest("POST", "/v1/thoughts", { content: `[13] a forged plugin label, nested ${JSON.stringify(metadata)}`, metadata })));
   assert(amRest.status === 400 && amRest.body.code === "REFUSED_SOURCE_RESERVED" && amRest.body.source === "agent-memory" && amRest.body.plugin === "agent-memory"
       && amMcp.isError && amMcp.sc.code === "REFUSED_SOURCE_RESERVED" && amMcp.sc.plugin === "agent-memory"
@@ -2245,7 +2245,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && amKey.isError && amKey.sc.code === "REFUSED_METADATA_SHAPE" && amKey.sc.problem === "plugin_key" && amKey.sc.key === "agent_memory_provenance" && amKey.sc.plugin === "agent-memory"
       && amKey.text === "Refused: `metadata.agent_memory_provenance` is, or holds, a label of the agent-memory plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it."
       && amKeyRest.status === 400 && amKeyRest.body.code === "REFUSED_METADATA_SHAPE" && amKeyRest.body.problem === "plugin_key" && amKeyRest.body.key === "smart_ingest_job" && amKeyRest.body.plugin === "smart-ingest"
-      && JSON.stringify(deepKeys.map((d) => [d.status, d.body.problem, d.body.key, d.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent_memory", "agent-memory"], [400, "plugin_key", "notes", "agent-memory"], [400, "plugin_key", "items", "readwise"], [400, "plugin_key", "origin", "agent-memory"]])
+      && JSON.stringify(deepKeys.map((d) => [d.status, d.body.problem, d.body.key, d.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent_memory", "agent-memory"], [400, "plugin_key", "notes", "agent-memory"], [400, "plugin_key", "items", "readwise"], [400, "plugin_key", "origin", "agent-memory"], [400, "plugin_key", "source_", "agent-memory"], [400, "plugin_key", "info", "agent-memory"]])
       && oversized.status === 400 && oversized.body.problem === "too_large"
       && near.status === 201 && (await plugCount()) === 0,
     `a plugin's name as a source, and a key under its name, bare or nested, are refused to a write key and a capture key through REST (400) and MCP, naming the plugin and the top-level key, nothing written; a label only starting so is taken (${amRest.status} ${JSON.stringify(amRest.body)} | ${JSON.stringify(amMcp.sc)} | ${rwRest.status} ${JSON.stringify(rwRest.body)} | ${JSON.stringify(amKey.sc)} ${amKey.text} | ${amKeyRest.status} ${JSON.stringify(amKeyRest.body)} | ${JSON.stringify(deepKeys.map((d) => d.body))} | ${oversized.status} ${oversized.body.problem} | ${near.status} | ${await plugCount()})`);
@@ -2269,7 +2269,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
     rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source } })));
   const badSourceMcp = await mcp("update_thought", { id: nearId, metadata_patch: { source: "agent-memory (user confirmed)" } });
   // Review pass 4: a key a reader takes for `source` naming a plugin, at the top or nested; and the source stored as held.
-  const sourceKeys = await Promise.all([{ Source: "agent-memory" }, { SOURCE: "readwise" }, { info: { source: "agent-memory" } }].map((metadata_patch) =>
+  const sourceKeys = await Promise.all([{ Source: "agent-memory" }, { SOURCE: "readwise" }, { info: { source: "agent-memory" } }, { Source: ["agent-memory"] }, { info: { source: [["readwise"]] } }].map((metadata_patch) =>
     rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch })));
   const tidied = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source: " Agent-Memory-Notes " } });
   const [nearRow] = await sql`SELECT metadata->>'source' AS source, metadata ? 'agent_memory_type' AS typed FROM thoughts WHERE id = ${nearId}::uuid`;
@@ -2284,7 +2284,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && nestedPatch.status === 400 && nestedPatch.body.problem === "plugin_key" && nestedPatch.body.key === "notes" && nestedPatch.body.plugin === "agent-memory"
       && badSources.every((b) => b.status === 400 && b.body.code === "REFUSED_METADATA_SHAPE" && b.body.problem === "bad_source" && b.body.key === "source")
       && badSourceMcp.isError && badSourceMcp.sc.problem === "bad_source"
-      && JSON.stringify(sourceKeys.map((k) => [k.status, k.body.problem, k.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent-memory"], [400, "plugin_key", "readwise"], [400, "plugin_key", "agent-memory"]])
+      && JSON.stringify(sourceKeys.map((k) => [k.status, k.body.problem, k.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent-memory"], [400, "plugin_key", "readwise"], [400, "plugin_key", "agent-memory"], [400, "plugin_key", "agent-memory"], [400, "plugin_key", "readwise"]])
       && tidied.status === 200
       && badSourceMcp.text === "Refused: `metadata_patch.source` is the origin label, as capture_thought's `source` is: lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit, or null to clear it."
       && nearRow?.source === "agent-memory-notes" && nearRow.typed === false,
