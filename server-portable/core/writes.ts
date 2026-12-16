@@ -75,8 +75,7 @@ function sourceOwner(plugins: readonly string[], source: string, caller: string 
   const owner = foldedNames(plugins).find((p) => p.own === folded)?.name;
   return owner === caller ? undefined : owner;
 }
-function keyOwner(plugins: readonly string[], key: string, caller: string | undefined): string | undefined {
-  const folded = labelFold(key);
+function keyOwner(plugins: readonly string[], folded: string, caller: string | undefined): string | undefined {
   let owner: string | undefined;
   for (const { name, own } of foldedNames(plugins)) {
     if ((folded === own || folded.startsWith(`${own}_`)) && name.length > (owner?.length ?? 0)) owner = name;
@@ -96,7 +95,8 @@ function foldedNames(plugins: readonly string[]): { name: string; own: string }[
  * its alphabet before this; anywhere else it is a key like another.
  */
 function labelOwner(plugins: readonly string[], key: string, value: unknown, caller: string | undefined): string | undefined {
-  return keyOwner(plugins, key, caller) ?? (labelFold(key) === "source" ? sourceTextOwner(plugins, value, caller) : undefined);
+  const folded = labelFold(key); // once (review pass 6): keyOwner and the `source` test read the same fold
+  return keyOwner(plugins, folded, caller) ?? (folded === "source" ? sourceTextOwner(plugins, value, caller) : undefined);
 }
 /** The plugin a source's value names: the text itself, or any text in a list, lists in lists included; an object's keys are walked as keys. */
 function sourceTextOwner(plugins: readonly string[], value: unknown, caller: string | undefined): string | undefined {
@@ -973,6 +973,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   const patchPlugin = patchSource !== undefined ? sourceOwner(ctx.pluginNames, patchSource, opts.plugin) : undefined;
   if (patchSource !== undefined && patchPlugin !== undefined) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource, plugin: patchPlugin });
   for (const [key, value] of metadata_patch !== undefined ? Object.entries(metadata_patch) : []) {
+    if (key === "source") continue; // answered above: a string, by its owner; anything else but null, bad_source
     const owner = labelOwner(ctx.pluginNames, key, value, opts.plugin) ?? nestedKeyOwner(ctx.pluginNames, value, opts.plugin);
     if (owner !== undefined) return refuse({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "plugin_key", plugin: owner, ...(META_KEY_RE.test(key) ? { key } : {}) });
   }
