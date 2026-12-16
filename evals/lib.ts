@@ -131,3 +131,27 @@ export function median(xs: readonly number[]): number {
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
+
+/** A LongMemEval turn, as longmemeval_s.json holds it (SMD-5391). */
+export type LmeTurn = { role: string; content: string };
+/**
+ * A LongMemEval question, as longmemeval_s.json holds it: the record each harness that reads the file casts it to,
+ * one shape rather than one per harness (SMD-5391). A harness reads the fields it needs.
+ */
+export type LmeQuestion = {
+  question_id: string;
+  question_type: string;
+  question: string;
+  answer: string;
+  question_date: string;
+  haystack_dates: string[];
+  haystack_session_ids: string[];
+  haystack_sessions: LmeTurn[][];
+  answer_session_ids: string[];
+};
+
+/**
+ * fixtures/longdoc-grades.json, as the harnesses that score against it read it: each graded mention's thought and
+ * entity, its adjudicated validity, and its type's index. finalize-grades.ts writes it, each grader's call beside (SMD-5391).
+ */
+export type LongdocGrades = { mentions: { thought: string; entity: string; valid: 0 | 1; type: number }[] };

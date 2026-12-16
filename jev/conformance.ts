@@ -58,8 +58,11 @@ export type Report = { temperature: number; calibrated: { accuracy: number; ece_
 export type ArmMetrics = { rows: number; accuracy: number; abstentionRecall: number; abstentionPrecision: number; ece: number; brier: number; ms: number };
 export type ReceiptArm = ArmMetrics & { agree: number; maxConfidenceDelta: number; disagreements: string[] };
 
+/** One row's answer in an arm: the option ids and their probabilities, beside the row asked (SMD-5391). */
+type ArmOutput = { probs: number[]; ids: string[]; row: Row };
+
 /** Top-1 ECE over ten equal-width bins, as the report's `ece_equal_width`; Brier summed over the options, averaged over rows. */
-function metricsOf(outs: { probs: number[]; ids: string[]; row: Row }[], ms: number): ArmMetrics {
+function metricsOf(outs: ArmOutput[], ms: number): ArmMetrics {
   let correct = 0, predAbst = 0, trueAbst = 0, brier = 0;
   const tops: { conf: number; correct: boolean }[] = [];
   for (const { probs, ids, row } of outs) {
@@ -97,7 +100,7 @@ export async function loadConformance(modelDir: string, opts: { threads?: number
 /** The receipt arm: the evaluator's prompt and temperature, compared row by row. */
 export async function receiptArm(l: Loaded): Promise<ReceiptArm> {
   const t0 = performance.now();
-  const outs: { probs: number[]; ids: string[]; row: Row }[] = [];
+  const outs: ArmOutput[] = [];
   let agree = 0, maxConfidenceDelta = 0;
   const disagreements: string[] = [];
   for (const row of l.rows) {
@@ -125,7 +128,7 @@ export async function receiptArm(l: Loaded): Promise<ReceiptArm> {
 export async function servedArm(l: Loaded): Promise<ArmMetrics & { differsFromReceipt: number }> {
   const engine = createEngine(l.encoder, l.run, l.cal);
   const t0 = performance.now();
-  const outs: { probs: number[]; ids: string[]; row: Row }[] = [];
+  const outs: ArmOutput[] = [];
   let differs = 0;
   for (const row of l.rows) {
     const options = row.candidates.filter((c) => c.id !== INSUFFICIENT_EVIDENCE);

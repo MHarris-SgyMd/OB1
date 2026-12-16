@@ -136,6 +136,7 @@ import { loadEnv } from "./env.ts";
 import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
 import { chunkContent, DEFAULT_MAX_TOKENS, estimateTokens } from "../server-portable/chunk.ts";
 import { resolveChunkTokens } from "../db/config.mjs";
+import type { LmeQuestion as Question, LmeTurn as Turn } from "./lib.ts";
 
 loadEnv();
 
@@ -157,18 +158,6 @@ if (!["load", "score", "both", "windows"].includes(PHASE)) { console.error(`OB1_
 const CHUNKS = process.env.OB1_EVAL_LME_CHUNKS ?? "thought_chunks";
 if (!/^[a-z_][a-z0-9_]{0,62}$/.test(CHUNKS)) { console.error(`OB1_EVAL_LME_CHUNKS must be a plain lower-case identifier, not ${CHUNKS}.`); process.exit(2); }
 
-type Turn = { role: string; content: string };
-type Question = {
-  question_id: string;
-  question_type: string;
-  question: string;
-  answer: string;
-  question_date: string;
-  haystack_dates: string[];
-  haystack_session_ids: string[];
-  haystack_sessions: Turn[][];
-  answer_session_ids: string[];
-};
 
 /**
  * Only the fields scoring reads — the gold set, the question text and type, and

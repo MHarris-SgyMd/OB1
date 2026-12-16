@@ -384,6 +384,9 @@ function rrf(lists: Ranked[], k = 60): Ranked {
   return [...score.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id).slice(0, FETCH);
 }
 
+/** A thought the expansion returns: its issue id, its graph score and its cosine distance to the query (SMD-5391). */
+type ExpandRow = { issue: string; gs: number; dist: number };
+
 /**
  * SMD-1738 — the composed arm: the graph as an EXPANSION / rerank STAGE over vector
  * recall, not a substitute. Stage 1 is a coarse vector recall of K′ ≫ k thoughts;
@@ -411,7 +414,7 @@ function rrf(lists: Ranked[], k = 60): Ranked {
 // union of the candidates and the graph-reached thoughts with their graph score and
 // cosine distance. One statement, so its wall time is the bounded expansion cost the
 // scale run measures directly (with candidates picked, not vector-recalled).
-async function expandStage(candIds: string[], vecLit: string, hops: number): Promise<{ rows: { issue: string; gs: number; dist: number }[]; ms: number }> {
+async function expandStage(candIds: string[], vecLit: string, hops: number): Promise<{ rows: ExpandRow[]; ms: number }> {
   const t = Date.now();
   const rows = (await sql`
     WITH RECURSIVE
@@ -455,11 +458,11 @@ async function expandStage(candIds: string[], vecLit: string, hops: number): Pro
     -- keep every vector candidate before the LIMIT bites: they carry gs = 0 and would
     -- otherwise be the first rows dropped, silently starving the arm of its own recall
     ORDER BY (cc.id IS NOT NULL) DESC, s.gs DESC NULLS LAST
-    LIMIT 5000`) as { issue: string; gs: number; dist: number }[];
+    LIMIT 5000`) as ExpandRow[];
   return { rows, ms: Date.now() - t };
 }
 
-async function expandStageTyped(candIds: string[], vecLit: string, hops: number): Promise<{ rows: { issue: string; gs: number; dist: number }[]; ms: number }> {
+async function expandStageTyped(candIds: string[], vecLit: string, hops: number): Promise<{ rows: ExpandRow[]; ms: number }> {
   const t = Date.now();
   // sql.unsafe (not the tagged template) because REL_PRIOR is a raw SQL fragment; the
   // interpolated values are all our own (uuids from a prior query, an int, our vector).
@@ -507,7 +510,7 @@ async function expandStageTyped(candIds: string[], vecLit: string, hops: number)
     LEFT JOIN scored s ON s.thought_id = t.id
     LEFT JOIN cand cc ON cc.id = t.id
     ORDER BY (cc.id IS NOT NULL) DESC, s.gs DESC NULLS LAST
-    LIMIT 5000`)) as { issue: string; gs: number; dist: number }[];
+    LIMIT 5000`)) as ExpandRow[];
   return { rows, ms: Date.now() - t };
 }
 
@@ -523,7 +526,7 @@ async function coarseRecall(vecLit: string, kprime: number): Promise<{ ids: stri
 // the cosine rank and the graph-score rank (the composed arm), and the cosine-only order
 // (the comp-cos control). RRF is symmetric because a raw cosine added to a raw weight sum
 // is change 87's scale-mismatch trap; both sides go on the rank scale.
-function fuseUnion(rows: { issue: string; gs: number; dist: number }[]): { rrf: Ranked; cos: Ranked } {
+function fuseUnion(rows: ExpandRow[]): { rrf: Ranked; cos: Ranked } {
   const byVec = rows.slice().sort((a, b) => a.dist - b.dist).map((r) => r.issue);
   const byGraph = rows.slice().sort((a, b) => b.gs - a.gs || a.dist - b.dist).map((r) => r.issue);
   return { rrf: rrf([byVec, byGraph]), cos: byVec.slice(0, FETCH) };

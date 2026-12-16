@@ -58,7 +58,7 @@ import { forWriter, INFER_PROMPT_VERSION, INFERRED_CEILING, inferPriority, type 
 import {
   BAR, CAPTURES_SQL, CEILING, CONVENTIONS, DRAW, LEVEL_WORDS, MIN_CALLS, callOf, dayOffset, drawSample, dueCategory, dueRead, fromFixture, isCall, kappa,
   isSheet, levelCategory, levelRead, parseAnswers, parseSheet, readAnswer, registeredSection, renderAnswers, registrationDigits, registrationHash, renderSheet, score, toFixture, verdict,
-  utcDay, writerKey, type Call, type Fixture, type Item, type Label, type Score,
+  utcDay, writerKey, type Call, type Fixture, type Item, type Label, type Score, type Share,
 } from "./inferred-priority.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -348,7 +348,7 @@ function freeze(runPath: string, goldPath: string, secondPath: string, note: str
 
 // ── The report ────────────────────────────────────────────────────────────────
 
-const pct = (s: { n: number; hit: number; share: number | null }) => (s.share === null ? `— (0)` : `${s.share.toFixed(3)} (${s.hit} of ${s.n})`);
+const pct = (s: Share) => (s.share === null ? `— (0)` : `${s.share.toFixed(3)} (${s.hit} of ${s.n})`);
 
 /** The report's lines for a fixture, at the rules file's registration (`current`, its hash by default): pure, so the self-check reads them. */
 export function reportLines(f: Fixture, current: string = registrationHash()): string[] {

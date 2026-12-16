@@ -1236,6 +1236,8 @@ export function decideKeyModels(key: string): { decider: string; writer: string;
 export const PARTS_STORE_SQL = `SELECT to_regclass('public.settled_parts') IS NOT NULL AS has,
        COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads,
        to_regprocedure('public.list_settled_parts(text, integer, text, timestamptz, uuid, integer)') IS NOT NULL AS lists`;
+/** PARTS_STORE_SQL's one row: whether the store stands, whether the role may SELECT on it, and whether its listing's function does (SMD-5391). */
+export type PartsStoreRow = { has: boolean; reads: boolean; lists: boolean };
 /**
  * What a status line, or --parts itself, says on a brain that holds the parts' store and not their listing: the
  * file, and both ways to it. The listing's function is missing where the file is not applied, which a plain run

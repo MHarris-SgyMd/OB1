@@ -4954,7 +4954,7 @@ function checkFragments() {
   ] as const) if (got !== want) fail(SELF, `check 16 no longer marks a review table as written: ${why} is ${got}, not ${want} — every entry of REVIEW_TABLE_ENTRIES is such a mark (its own probe, SMD-5025)`);
   // …and the list itself: no entry that exempts nothing, or that need exempt nothing.
   const M = markOf(oldTable), OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
-  const listSays = (x: { name: string; problem: string; onDisk: boolean }) => [x.onDisk ? `changes/${x.name}` : "scripts/fragments.ts", `${x.onDisk ? "" : `\`${x.name}\`: `}${x.problem}`] as const; // where a problem of the list is filed, and its words
+  const listSays = (x: ReviewListProblem) => [x.onDisk ? `changes/${x.name}` : "scripts/fragments.ts", `${x.onDisk ? "" : `\`${x.name}\`: `}${x.problem}`] as const; // where a problem of the list is filed, and its words
   const listed = reviewTableListProblems(
     [frag(1, oldTable), frag(2, newTable), frag(3, T(OLD, "| 1 | another finding | cold read | a fix |")), frag(5, oldTable), frag(6, oldTable), frag(7, newTable), frag(8, oldTable)],
     [["smd-1.md", [M]], ["smd-2.md", [markOf(newTable)]], ["smd-3.md", [M]], ["smd-4.md", [M]], ["notes.md", []], ["smd-5.md", []], ["smd-6.md", ["0123abcg", M, M.toUpperCase(), M.slice(1), `${M}0`, M]], ["smd-1.md", [M]], ["smd-9.md", ["xyz"]], ["smd-10.md", []]],
@@ -4984,9 +4984,12 @@ function checkFragments() {
 }
 checkFragments();
 
+/** One problem with REVIEW_TABLE_ENTRIES: the fragment's name, what is wrong, and whether the fragment is on disk (SMD-5391). */
+type ReviewListProblem = { name: string; problem: string; onDisk: boolean };
+
 /** What is wrong with the list of the review tables that are not read (REVIEW_TABLE_ENTRIES), given the fragments on disk, in the list's order: a name that is no fragment's, which would be passed over as a file not there; a name given twice, of which a Map keeps the later alone; a name with no table's mark, with one that is not eight hex digits in lower case, or with one twice; and, where the name's file is there, a mark that no review table of it has (the table's header or first row has changed, or a later fragment has taken the name) or a mark whose table is as the page gives it. Each is an entry that exempts nothing, or need exempt nothing. A name with no file is passed over, once its shape is read: not merged yet, or numbered by a release. `onDisk` says whether the problem is of the fragment's file or of the list alone. */
-function reviewTableListProblems(fragments: { name: string; text: string }[], entries: readonly (readonly [string, readonly string[]])[]): { name: string; problem: string; onDisk: boolean }[] {
-  const out: { name: string; problem: string; onDisk: boolean }[] = [], OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
+function reviewTableListProblems(fragments: { name: string; text: string }[], entries: readonly (readonly [string, readonly string[]])[]): ReviewListProblem[] {
+  const out: ReviewListProblem[] = [], OFF = "take the mark off REVIEW_TABLE_ENTRIES (scripts/fragments.ts), and the name with its last mark";
   const seen = new Set<string>();
   for (const [name, marks] of entries) {
     const f = fragments.find((x) => x.name === name), say = (problem: string) => out.push({ name, problem, onDisk: f !== undefined });

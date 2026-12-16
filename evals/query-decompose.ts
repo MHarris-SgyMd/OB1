@@ -70,6 +70,7 @@ import { SQL } from "bun";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
 import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import type { LmeQuestion as Question } from "./lib.ts";
 
 loadEnv();
 const URL_ = process.env.DATABASE_URL;
@@ -91,9 +92,6 @@ const MAXQ = Number(process.env.OB1_DECOMP_MAXQ ?? 0);
 const SLICES = ["multi-session", "temporal-reasoning"];
 const MAX_SUBQ = 6; // bound cost: no question needs more than a handful of hops
 
-type Turn = { role: string; content: string };
-type Question = { question_id: string; question_type: string; question: string; question_date: string;
-  haystack_dates: string[]; haystack_session_ids: string[]; haystack_sessions: Turn[][]; answer_session_ids: string[] };
 const questions = (() => {
   const all = (JSON.parse(readFileSync(DATA, "utf8")) as Question[])
     .filter((q) => SLICES.includes(q.question_type) && !q.question_id.endsWith("_abs"));

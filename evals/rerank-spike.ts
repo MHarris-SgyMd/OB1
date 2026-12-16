@@ -48,6 +48,7 @@ import { SQL } from "bun";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
 import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import type { LmeQuestion as Question } from "./lib.ts";
 
 loadEnv();
 const URL_ = process.env.DATABASE_URL;
@@ -66,9 +67,6 @@ const ARMS = (process.env.OB1_RERANK_ARMS ?? "baseline,fanin,dateblend,bge,llm,o
 // slices are already saturated, so reranking cannot move them.
 const SLICES = ["multi-session", "temporal-reasoning"];
 
-type Turn = { role: string; content: string };
-type Question = { question_id: string; question_type: string; question: string; question_date: string;
-  haystack_dates: string[]; haystack_session_ids: string[]; haystack_sessions: Turn[][]; answer_session_ids: string[] };
 const MAXQ = Number(process.env.OB1_RERANK_MAXQ ?? 0); // cap questions per slice for a smoke run
 const questions = (() => {
   const all = (JSON.parse(readFileSync(DATA, "utf8")) as Question[])

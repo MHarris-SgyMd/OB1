@@ -31,6 +31,7 @@ import { SQL } from "bun";
 import { existsSync, readFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
 import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import type { LmeQuestion as Question } from "./lib.ts";
 
 loadEnv();
 
@@ -45,16 +46,6 @@ const BATCH = Number(process.env.OB1_EVAL_BATCH ?? 32);
 const MAXQ = Number(process.env.OB1_EVAL_MAX_QUESTIONS ?? 0);
 const MAP_PATH = process.env.OB1_EVAL_LME_MAP ?? `/tmp/lme-map-${EMBED_MODEL.replace(/[^A-Za-z0-9.-]+/g, "_")}.json`;
 
-type Turn = { role: string; content: string };
-type Question = {
-  question_id: string;
-  question_type: string;
-  question: string;
-  haystack_dates: string[];
-  haystack_session_ids: string[];
-  haystack_sessions: Turn[][];
-  answer_session_ids: string[];
-};
 const questions = JSON.parse(readFileSync(DATA, "utf8")) as Question[];
 
 // Session → token estimate, for the length buckets. The gold session's length is

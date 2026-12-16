@@ -40,7 +40,7 @@
 
 import type { EmbedConfig } from "../server-portable/embed.ts";
 import type { SQL } from "bun";
-import { isDecideKey, pairHoldsPartSql, PARTS_LISTING_HINT, PARTS_STORE_SQL, PARTS_UNREAD, partsClaimsFor, partsStanding, partsToPoolSql, repooled, type PartsStanding } from "../server-portable/consolidate-decide.ts";
+import { isDecideKey, pairHoldsPartSql, PARTS_LISTING_HINT, PARTS_STORE_SQL, type PartsStoreRow, PARTS_UNREAD, partsClaimsFor, partsStanding, partsToPoolSql, repooled, type PartsStanding } from "../server-portable/consolidate-decide.ts";
 import { type JevConfig } from "../server-portable/jev.ts";
 import { staleStandings, staleStandingsText, staleStandingText, PASS_SETTLED_PREFIX, STALE_STANDING_ROWS_SQL, type StaleStandingRow } from "../server-portable/consolidate.ts";
 import { actorPayload, isoDay, normaliseProposal, timeCastFailed, withWriters, WRITERS_MISSING, type ProposalSide } from "../server-portable/store.ts";
@@ -598,8 +598,8 @@ export async function repoolStale(ctx: ReviewContext): Promise<number> {
  * pass run where neither holds. And whether it holds their listing (163), which a status line asks before it names
  * --parts.
  */
-export async function partsStore({ sql }: ReviewContext): Promise<{ has: boolean; reads: boolean; lists: boolean }> {
-  const [s] = (await sql.unsafe(PARTS_STORE_SQL)) as { has: boolean; reads: boolean; lists: boolean }[];
+export async function partsStore({ sql }: ReviewContext): Promise<PartsStoreRow> {
+  const [s] = (await sql.unsafe(PARTS_STORE_SQL)) as PartsStoreRow[];
   return { has: Boolean(s.has), reads: Boolean(s.has) && Boolean(s.reads), lists: Boolean(s.lists) };
 }
 /**
