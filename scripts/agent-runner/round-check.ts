@@ -14,6 +14,7 @@ import { join } from "node:path";
 import commitlint from "../commitlint.config.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { botIdentity, realGitSpawn, type GitSpawn } from "./github.ts";
+import { gitEnv } from "./facts.ts";
 import { LOCAL_GIT } from "./live-run.ts";
 import type { ReworkRound, RunRecord } from "./record.ts";
 import { publishedRun } from "./rework-reads.ts";
@@ -161,17 +162,24 @@ export async function selfCheck(): Promise<number> {
       const fHead = flagged.commit(flagged.tree({ "f.txt": "work\n", "g.txt": "g\n" }), [flagged.base], "[core] work (SMD-9)", asBot);
       const fMain = flagged.commit(flagged.tree({ "f.txt": "base\n", "g.txt": "g\n", "m.txt": "m\n" }), [flagged.base], "[core] main (SMD-8)");
       const seen: string[][] = [];
+      const envs: Record<string, string>[] = [];
       const recording: GitSpawn = async (argv, env) => {
         seen.push(argv);
+        envs.push(env);
         return realGitSpawn(argv, env);
       };
       const r = await mergeMain(recording, flagged.bare, home, { head: fHead, main: fMain, bot: BOT, ticket: TICKET, round: 1 });
       ok("base" in r && r.merged, "the merge is made");
       ok(seen.length > 0 && seen.every((a) => a.slice(0, ROUND_GIT.length).join(" ") === ROUND_GIT.join(" ")), "every git call starts with the runner's flags");
       ok(ROUND_GIT.join(" ") === LOCAL_GIT.join(" ") && ROUND_GIT.includes("core.hooksPath=/dev/null") && ROUND_GIT.includes("core.fsmonitor=false"), "which are live-run.ts LOCAL_GIT's: hooks and fsmonitor off");
-      const asked: Record<string, string>[] = [];
-      await checkRunnerMerge(async (argv, env) => (asked.push(env), realGitSpawn(argv, env)), flagged.bare, home, "a".repeat(40), { head: fHead, main: fMain, bot: BOT, message });
-      ok(asked.length > 0 && asked.every((e) => e.GIT_CONFIG_GLOBAL === "/dev/null" && e.GIT_CONFIG_NOSYSTEM === "1" && e.HOME === home), "git runs with the runner's environment: no global or system config, git's own HOME");
+      // Every call mergeMain makes, commit-tree's and its own check's among them, has gitEnv's every setting; commit-tree's
+      // the bot's identity variables too, and no other call any (review pass 3).
+      const want = gitEnv(home);
+      const hasEnv = (e: Record<string, string>) => Object.entries(want).every(([k, v]) => e[k] === v);
+      const ident = { GIT_AUTHOR_NAME: BOT.name, GIT_AUTHOR_EMAIL: BOT.email, GIT_COMMITTER_NAME: BOT.name, GIT_COMMITTER_EMAIL: BOT.email };
+      const at = seen.findIndex((a) => a.includes("commit-tree"));
+      ok(at !== -1 && envs.length === seen.length && envs.every(hasEnv), `git runs with the runner's environment on every call (${envs.length}), commit-tree's included: no global or system config, git's own HOME`);
+      ok(Object.entries(ident).every(([k, v]) => envs[at]?.[k] === v) && envs.every((e, i) => i === at || !("GIT_AUTHOR_NAME" in e)), "commit-tree's carries the bot as author and committer, and no other call does");
       fx(flagged.bare, ["config", "i18n.commitEncoding", "ISO-8859-1"]);
       const enc = await mergeMain(git, flagged.bare, home, { head: fHead, main: fMain, bot: BOT, ticket: TICKET, round: 2 });
       ok("base" in enc && enc.merged && !/^encoding /m.test(objectOf(flagged.bare, enc.base).split("\n\n")[0]!), "a repository's commit encoding puts no encoding header on the merge");
@@ -266,10 +274,24 @@ export async function selfCheck(): Promise<number> {
       ok(noAfterYes.pushedHead === P1, "a later refused push leaves the earlier taken push's head");
       const unordered = publishedRun(rec({ rounds: [round(2, "2026-12-16T10:00:00Z", true, P2), round(1, "2026-12-15T10:00:00Z", true, P1)] }), "file", true);
       ok(unordered.lastReadAt === "2026-12-16T10:00:00Z" && unordered.pushedHead === P2 && unordered.rounds === 2, "rounds out of order in the list are read by their number");
+      // Review pass 3: the latest landed round's read time decides; one that doesn't parse holds the ticket, never an
+      // earlier round's, which would hand the next round feedback that push answered.
       const badRead = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), { ...round(2, "x", true, P2), readAt: null as unknown as string }] }), "file", true);
-      ok(badRead.lastReadAt === "2026-12-15T10:00:00Z" && badRead.rounds === 2, "a latest round that pushed with no read time leaves the latest one that has one, never null");
+      ok(badRead.readUnreadable === 2 && badRead.lastReadAt === null && badRead.rounds === 2, "a latest round that pushed with no read time is unreadable, not the earlier one's");
       const emptyRead = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "", true, P2)] }), "file", true);
-      ok(emptyRead.lastReadAt === "2026-12-15T10:00:00Z" && emptyRead.pushedHead === P2, "a latest round whose read time doesn't parse (\"\") leaves the earlier one that does (review pass 2)");
+      const emptyHeld = reworkFirstReasons(ticketFor(), [emptyRead], { ...RULES, rounds: 5 }).reasons;
+      ok(emptyRead.readUnreadable === 2 && emptyRead.lastReadAt === null && emptyRead.pushedHead === P2 && emptyHeld.length === 1 && emptyHeld[0]!.includes("round 2 pushed, but when it read its feedback can't be read"), `a latest round whose read time doesn't parse ("") holds the ticket for that alone (${JSON.stringify(emptyHeld)})`);
+      const refusedBad = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "", true, P2, "no")] }), "file", true);
+      ok(refusedBad.readUnreadable === undefined && refusedBad.lastReadAt === "2026-12-15T10:00:00Z", "a bad read time on a round whose push was refused holds nothing: that round moves no window");
+      // Review pass 3: a round killed between writing its head and its push's outcome may have pushed.
+      const killed = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1, "yes"), { n: 2, run: "round-2", readAt: "2026-12-16T10:00:00Z", sessionStarted: true, pushedHead: P2 }] }), "file", true);
+      const killedHeld = reworkFirstReasons(ticketFor(), [killed], { ...RULES, rounds: 5 }).reasons;
+      ok(killed.pushUnsettled === 2 && killed.pushedHead === "" && killedHeld.length === 1 && killedHeld[0]!.includes("round 2 may or may not have pushed"), `a round with a head, no push outcome and no end is held as unsettled, not as someone else's push (${JSON.stringify(killedHeld)})`);
+      const endedNoPush = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1, "yes"), { n: 2, run: "round-2", readAt: "2026-12-16T10:00:00Z", sessionStarted: true, pushedHead: P2, endedAt: "2026-12-16T11:00:00Z" }] }), "file", true);
+      ok(endedNoPush.pushUnsettled === undefined && endedNoPush.pushedHead === P1, "one with a head and no outcome that ended pushed nothing");
+      // Review pass 3: each round number once, the list's last entry for it.
+      const twice = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, null, "no"), round(1, "2026-12-15T12:00:00Z", true, P1, "yes")] }), "file", true);
+      ok(twice.rounds === 1 && twice.pushedHead === P1 && twice.lastReadAt === "2026-12-15T12:00:00Z", `two entries for round 1 count one round, the later entry's (${JSON.stringify(twice)})`);
     });
 
   } catch (e) {

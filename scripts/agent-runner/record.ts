@@ -111,13 +111,17 @@ export const SESSION_UNENDED = "unknown";
  *   - `run`, the round's own run id, whose record says the rest;
  *   - `readAt`, when the round read its feedback from the PR. Only a round whose push landed (`pushed` `yes`) moves the
  *     feedback's window to it, so feedback made after it is the next round's: a round that pushed nothing acted on
- *     nothing it read, and that feedback stays the next round's (SMD-5327 PR 1 review pass 2);
+ *     nothing it read, and that feedback stays the next round's (SMD-5327 PR 1 review pass 2). The latest such round's
+ *     time decides; one that doesn't parse holds the ticket rather than fall back to an earlier round's (review pass 3);
+ *   - each round number is read once, from the list's last entry for it (review pass 3);
  *   - `sessionStarted`, whether its worker session started. Only such a round counts toward `limits.reworkRounds`: a
  *     round that ended before its session (a conflict at the merge, a service not answering) doesn't;
  *   - `pushedHead`, the head the round would push to the PR, written before the push, or null while it has none;
  *   - `pushed`, what came of that push: `yes`, GitHub took it; `no`, it didn't land (GitHub refused it, or it never ran,
  *     `main`'s branch moved since); `maybe`, it ran and threw or failed in a way that leaves it unknown, until a read of
- *     the PR's head settles it. Absent while the round hasn't pushed. Only a `yes` makes `pushedHead` the head the
+ *     the PR's head settles it. Absent while the round hasn't pushed; absent with a `pushedHead` and no `endedAt`, the
+ *     round stopped between writing its head and its push's outcome, so the push may have run, read as a `maybe`
+ *     (review pass 3). Only a `yes` makes `pushedHead` the head the
  *     runner last pushed: the latest counted round's, by `n`, whose push is `yes`, else the record's `head`; a later
  *     `maybe` leaves that unknown (rework-reads.ts `publishedRun`);
  *   - `endedAt` and `ended`, when the round ended and how, in the runner's words; absent while it runs.
