@@ -108,6 +108,8 @@ export const TOOLS = [
   { name: "capture_deliverable", scope: "write" },
   { name: "verify_deliverable", scope: "write" },
   { name: "review_supersession_proposal", scope: "write" },
+  // SMD-4446 PR 3b-2 (migration 171): a reviewer's decision on a settled part, open to any write key as a proposal's is.
+  { name: "review_settled_part", scope: "write" },
   { name: "retry_failed", scope: "write" },
   { name: "release_stale_leases", scope: "write" },
   { name: "run_worker", scope: "write" },

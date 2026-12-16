@@ -74,6 +74,7 @@ export function createCore(deps: CoreDeps) {
     appendThoughtEvidence: bind(ctx, writes.appendThoughtEvidence),
     recordThoughtMentions: bind(ctx, mentions.recordThoughtMentions),
     reviewSupersessionProposal: bind(ctx, writes.reviewSupersessionProposal),
+    reviewSettledPart: bind(ctx, writes.reviewSettledPart),
     retryFailed: bind(ctx, workers.retryFailed),
     releaseStaleLeases: bind(ctx, workers.releaseStaleLeases),
     runWorker: bind(ctx, workers.runWorker),

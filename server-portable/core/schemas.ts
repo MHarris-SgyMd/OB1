@@ -19,6 +19,7 @@ import { MENTION_LIMITS, MENTION_ROLES, MENTION_SOURCE_RE, MENTION_TYPES, mentio
 import { isoTime } from "./since.ts";
 import { AGENDA_ORDERS, RELATION_WORDS, RELATIONS_FETCHED, RELATIONS_SHOWN, type PriorityWeights } from "../store.ts";
 import { PARTS_ON_FETCH, PARTS_ON_PAGE } from "../parts-on.ts";
+import { PART_STATUSES } from "../part-listing.ts";
 
 /** One tool's self-description: the fields an MCP `registerTool` config and an OpenAPI operation both draw on. */
 export type ToolSpec = {
@@ -142,6 +143,14 @@ const PRIORITY_WEIGHT_SHAPE = {
 /** The weight names, in the order the input lists them. */
 export const PRIORITY_WEIGHT_NAMES = Object.keys(PRIORITY_WEIGHT_SHAPE) as (keyof PriorityWeights)[];
 const PRIORITY_WEIGHTS = z.object(PRIORITY_WEIGHT_SHAPE).strict();
+
+/**
+ * A decision's note, a proposal's or a settled part's: up to 2000 characters, and no NUL, which Postgres cannot
+ * store in a text (SMD-4446 PR 3b-2, review pass 1: a note holding one was a 500 through both doors, of both tools).
+ */
+const REVIEW_NOTE = z.string().trim().min(1).max(2000)
+  .refine((s) => !s.includes(String.fromCharCode(0)), "must hold no NUL character (U+0000), which the database cannot store")
+  .optional().describe("Recorded with the decision, up to 2000 characters");
 
 export const SPECS = {
   search: {
@@ -501,7 +510,7 @@ export const SPECS = {
   list_settled_parts: {
     title: "List Settled Parts",
     description:
-      "List the SETTLED PARTS a decide-mode consolidation pass (db/consolidate.ts) recorded: a statement in one thought of a pair that the other thought shows is no longer true or no longer open, while both thoughts stand. Each part names which thought holds the statement, quotes it, quotes the words of the other thought that show it, and gives the reason, the writer's word and the group the word falls in — no longer holds (corrects, reverses, revises, withdraws) or done or settled (implements, resolves, updates, prioritizes) — and the pass that judged it. Each quote is shown in its thought's text as the text stands now, between « and », with the text either side, behind words that say how the text holds it: in its text; in other capitals or spacing than the part recorded; or no longer in its text, with the part's words alone. A text that has not moved since the part was judged is not judged again; one that has moved is asked whether it still says the quote as whole words. An edit of capitals or spacing alone moves no text. A side whose text has moved since the part was judged says so, a side whose thought is ingested carries the outside-text notice before its text, and a side another thought has superseded names that thought. A part is a proposal for review, and nothing decides one through this server yet; accepted, it writes no thought, sets no `supersedes` and demotes nothing; fetch shows it on the thought that holds the statement (`settled`), and search_thoughts, search_thoughts_keyword, list_thoughts, plan_context and validity mark it there, while that thought still says it. Pending by default; `status` lists accepted, rejected or stale ones (stale: a rebuild marked it), or all. An undecided part that is stale, or whose text has moved, is marked WAITS: it is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part (the reply says so once a page; consolidate.ts --status says how many a run takes up as things stand and what each of the others waits for). A part names the whole-thought proposal on the same pair, if one stands, and says when its rejection is the pass's own and no reviewer's, with the note the pass wrote for it (list_supersession_proposals lists those). `judge_key` lists one pass's parts alone. Oldest judged first; the reply says how many follow (`remaining`) and, while more do, carries a cursor: pass it as `after`, with the same filters (one made under others is refused, naming its own), for the next page, until no cursor is given (null). A part recorded during a walk lands past the cursor when its write began after that of the last part the walk has listed. The order is by when the write began, so a part that commits after a page was read is passed over by that walk only where it sorts at or before that page's last part, and is then listed by the next walk from the top. Under `pending`, a part decided, set stale or replaced during a walk leaves the selection; under another status, one that joins the selection behind the cursor is not listed by that walk (migration 163).",
+      "List the SETTLED PARTS a decide-mode consolidation pass (db/consolidate.ts) recorded: a statement in one thought of a pair that the other thought shows is no longer true or no longer open, while both thoughts stand. Each part names which thought holds the statement, quotes it, quotes the words of the other thought that show it, and gives the reason, the writer's word and the group the word falls in — no longer holds (corrects, reverses, revises, withdraws) or done or settled (implements, resolves, updates, prioritizes) — and the pass that judged it. Each quote is shown in its thought's text as the text stands now, between « and », with the text either side, behind words that say how the text holds it: in its text; in other capitals or spacing than the part recorded; or no longer in its text, with the part's words alone. A text that has not moved since the part was judged is not judged again; one that has moved is asked whether it still says the quote as whole words. An edit of capitals or spacing alone moves no text. A side whose text has moved since the part was judged says so, a side whose thought is ingested carries the outside-text notice before its text, and a side another thought has superseded names that thought. A part is a proposal for review, which review_settled_part decides; accepted, it writes no thought, sets no `supersedes` and demotes nothing; fetch shows it on the thought that holds the statement (`settled`), and search_thoughts, search_thoughts_keyword, list_thoughts, plan_context and validity mark it there, while that thought still says it. Pending by default; `status` lists accepted, rejected or stale ones (stale: a rebuild marked it), or all. An undecided part that is stale, or whose text has moved, is marked WAITS: it is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part (the reply says so once a page; consolidate.ts --status says how many a run takes up as things stand and what each of the others waits for). A part names the whole-thought proposal on the same pair, if one stands, and says when its rejection is the pass's own and no reviewer's, with the note the pass wrote for it (list_supersession_proposals lists those). `judge_key` lists one pass's parts alone. Oldest judged first; the reply says how many follow (`remaining`) and, while more do, carries a cursor: pass it as `after`, with the same filters (one made under others is refused, naming its own), for the next page, until no cursor is given (null). A part recorded during a walk lands past the cursor when its write began after that of the last part the walk has listed. The order is by when the write began, so a part that commits after a page was read is passed over by that walk only where it sorts at or before that page's last part, and is then listed by the next walk from the top. Under `pending`, a part decided, set stale or replaced during a walk leaves the selection; under another status, one that joins the selection behind the cursor is not listed by that walk (migration 163).",
     annotations: {
       readOnlyHint: true,
     },
@@ -804,6 +813,29 @@ export const SPECS = {
         .describe(`The whole set this source states for the thought, at most ${MENTION_LIMITS.mentions}; [] clears the source's mentions. A name given twice (by type) keeps the higher confidence, then the first role of author, recipient, cc, participant`),
     },
   },
+  // SMD-4446 PR 3b-2: a settled part's decision (migration 171) over the contract.
+  review_settled_part: {
+    title: "Review Settled Part",
+    description:
+      "Accept or reject a settled part list_settled_parts listed, by its id: the uuid on its block's `part <id>` line, not a thought's `ID:`. A part is a statement in one thought of a pair that the other thought shows is no longer true or no longer open, while both thoughts stand. Accepting it writes no thought, sets no `supersedes` and demotes nothing: fetch then shows the part on the thought that holds the statement (`settled`), and the search and list pages mark that thought. Rejecting it records that the statement stands, and the pass does not propose that statement for the pair again; a reject of an accepted part takes that mark away. Either decision can be reversed by the other. None returns a part to pending, and the part keeps its last decision alone, with that decision's note and reviewer. Say what you read: `was`, the part's status in the listing, and for an accepted or rejected part `was_at`, the time on its `decided at:` line (`reviewedAt` in the value), as given: it is compared to the millisecond. The decision is refused when the part is no longer as you read it — another reviewer decided it since, even to the same status, or a rebuild set it stale — and the refusal gives its status now: read the part again before deciding over another reviewer. An accept is refused when either thought's text was edited since the part was judged: read both, then pass `force: true` if the part still holds, reject it if it does not and it is not rejected already, or leave an undecided part to the pass, which takes a waiting part up where it can (the listing marks it WAITS). A forced accept is recorded as forced, with each text's fingerprint as accepted. A decided part stands whatever its texts do afterwards. A decision that repeats the part's status is refused. The part records your key as who decided. Requires a write key.",
+    annotations: {
+      readOnlyHint: false,
+      openWorldHint: false,
+      // A reject of an accepted part clears what the accept recorded on the part's own row; no thought is written either way.
+      destructiveHint: false,
+      idempotentHint: false,
+    },
+    inputSchema: {
+      id: z.string().describe("The part's id — the `part` id list_settled_parts gives, not a thought's"),
+      decision: z.enum(["accept", "reject"]).describe("accept: the other thought settles the statement; reject: it does not (and an accepted part is no longer shown on its thought)"),
+      was: z.enum(PART_STATUSES).describe("The part's status as you read it in list_settled_parts. The decision is refused if the part's is another now"),
+      // A time by since.ts's rule, a clock and its zone required, as update_thought's if_unchanged_since is.
+      was_at: z.string().refine((s) => isoTime(s, false) !== null, "must be an ISO-8601 time with its zone, as the part's `decided at:` line gives it (2026-01-01T12:00:00.000Z)").optional()
+        .describe("With a `was` of accepted or rejected, required: the time on the part's `decided at:` line (`reviewedAt` in the value), an ISO-8601 time with its zone, as given: it is compared to the millisecond. The decision is refused if the part was decided again since. With pending or stale, leave it out: such a part has no decision"),
+      note: REVIEW_NOTE,
+      force: z.boolean().optional().describe("Accept only: accept although a thought's text was edited since the part was judged — after reading both. Waives nothing else"),
+    },
+  },
   // SMD-3338: db/consolidate.ts --accept/--reject over the contract, its checks and its force.
   review_supersession_proposal: {
     title: "Review Supersession Proposal",
@@ -821,7 +853,7 @@ export const SPECS = {
       id: z.string().describe("The proposal's id — the `proposal` id list_supersession_proposals gives, not a thought's"),
       decision: z.enum(["accept", "reject"]).describe("accept: write the pointer the verdict proposes; reject: decline it (and clear the pointer an earlier accept of it wrote)"),
       direction: z.enum(["newer", "older"]).optional().describe("Accept only: which side stands as current — required when the verdict did not say (an undirected one), else it overrides the verdict's"),
-      note: z.string().trim().min(1).max(2000).optional().describe("Recorded with the decision, up to 2000 characters"),
+      note: REVIEW_NOTE,
       force: z.boolean().optional().describe("Accept only: accept although a text was edited since judged, the pair is a lineage pair, or the proposal is flagged WRITER — after reading both sides. Waives nothing else"),
     },
   },

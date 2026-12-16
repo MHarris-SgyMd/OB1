@@ -19772,8 +19772,11 @@ if (want("16")) {
     // 111's with the part kind (SMD-4446: [31], after this section in the rest shard, was refused its part's lineage row),
     // and the subject-repo file, whose key rule replaces 111's with a key scoped to its repository, and the subject-key
     // links file, whose door carries the subject-repo file's with a link's repository first (SMD-3887), and the
-    // parent_of file, whose validator carries 134's with the parent's side of child_of (SMD-5218).
-    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) || /^\d{3}_parent_of_link\.sql$/.test(f) });
+    // parent_of file, whose validator carries 134's with the parent's side of child_of (SMD-5218), and the part
+    // decisions' file, which drops the six-argument review_settled_part the settled parts' file makes again beside
+    // its seven-argument one (SMD-4446 PR 3b-1: a decision of six arguments later in this section was refused as not
+    // unique, and the rest shard ended there).
+    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_part_decisions\.sql$/.test(f) });
 
     // Review pass 4 (walkthrough): a thought this key judged before 084 was
     // applied is counted, with the statement that re-pools exactly those; an
@@ -20430,7 +20433,7 @@ if (want("16")) {
         } else if (/easel/.test(both)) {
           // From the second judgement the pair names no part, and a reviewer rejects its part while it is judged.
           if (called("easel") === 1) answer = { parts: [partOf("stand is wobbly", "stand was braced", "resolves", "the stand was braced")], a_falls: "no", b_falls: "no" };
-          else await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', NULL, false, 'pending') FROM settled_parts s WHERE s.newer_id = ${parts6.easelNew}::uuid`;
+          else await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') FROM settled_parts s WHERE s.newer_id = ${parts6.easelNew}::uuid`;
         } else if (/foundry/.test(both)) {
           // A part at the first judgement, and none after.
           if (called("foundry") === 1) answer = { parts: [partOf("crane is idle", "crane runs again", "resolves", "the crane runs")], a_falls: "no", b_falls: "no" };
@@ -21249,7 +21252,7 @@ if (want("16")) {
           // answers that the row already holds it, and nothing is written. One of the two a reviewer has rejected
           // meanwhile: it stands as rejected, and the summary says how many did.
           const rejectedId = byStatement(auditAgain, "The **audit export** is “broken” on Safari — see the board")?.id ?? null;
-          const [{ r: rejection }] = (await sql`SELECT review_settled_part(${rejectedId}::uuid, 'reject', 'a status line, not a statement of the thought', NULL, false, 'pending') AS r`) as { r: { ok: boolean; status?: string } }[];
+          const [{ r: rejection }] = (await sql`SELECT review_settled_part(${rejectedId}::uuid, 'reject', 'a status line, not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') AS r`) as { r: { ok: boolean; status?: string } }[];
           await sql`SELECT requeue_thought_work(${DKEY}, ${auditNew}::uuid)`;
           const held = await decide(denv, "--dump", pdump2);
           const auditHeld = await partsOf(auditOld, auditNew);
@@ -21632,8 +21635,10 @@ if (want("16")) {
               `        superseded by ${pagedThird}`,
               `     part ${acceptedPaged} — judged by ${PKEY} on 2026-10-01`,
               "     decided by: [16d] parts reviewer, operator",
+              // The decision's time whole (SMD-4446 PR 3b-2): what a later decision of the part passes back.
+              /^ {5}decided at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
               "     note: [16d] agreed",
-              "     MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read",
+              "     MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read",
               `     WHOLE: this pair also holds a whole-thought proposal, rejected by the pass's own settle, which no reviewer decided — proposal ${pagedWhole}`,
               `        the settle's note: ${passSettledNote("no conflict found again", PKEY)}`,
               "",
@@ -21903,7 +21908,7 @@ if (want("16")) {
           const grNew = await seed("[16d] The griffin vane was straightened in May.", 130, 0, ["griffin"]);
           await decide(denv);
           const [wyFirst, wyPropFirst] = [await partsOf(wyOld, wyNew), await proposalOf(wyOld, wyNew)];
-          const [{ r: grDecided }] = (await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', NULL, false, 'pending') AS r FROM settled_parts s WHERE s.older_id = ${grOld}::uuid AND s.newer_id = ${grNew}::uuid`) as { r: { ok: boolean } }[];
+          const [{ r: grDecided }] = (await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') AS r FROM settled_parts s WHERE s.older_id = ${grOld}::uuid AND s.newer_id = ${grNew}::uuid`) as { r: { ok: boolean } }[];
           await moveText(wyNew, "[16d] The wyvern arch was shored in May, in oak.");
           await moveText(grNew, "[16d] The griffin vane was straightened in May, by the smith.");
           const [{ r: wyRebuilt }] = (await sql`SELECT rebuild_derived(${wyNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
@@ -22568,7 +22573,7 @@ if (want("16")) {
           // The aumbry pair's part is rejected by a reviewer, and then the thought's text moves: the pair's proposal
           // goes stale beside a part that does not wait, and the piscina pair's part goes stale.
           const [aumbryFirst, piscinaFirst, amboFirst] = [await partsOf(aumbryOld, aumbryNew), await partsOf(piscinaOld, aumbryNew), await partsOf(aumbryOld, amboNew)];
-          await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', NULL, false, 'pending') FROM settled_parts s WHERE s.older_id = ${aumbryOld}::uuid AND s.newer_id = ${aumbryNew}::uuid`;
+          await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') FROM settled_parts s WHERE s.older_id = ${aumbryOld}::uuid AND s.newer_id = ${aumbryNew}::uuid`;
           await moveText(aumbryNew, "[16d] The aumbry door was planed. The piscina drain was rodded in May, by the mason.");
           await moveText(amboNew, "[16d] The ambo step was relaid in May, in stone.");
           const [{ r: aumbryRebuilt }] = (await sql`SELECT rebuild_derived(${aumbryNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
