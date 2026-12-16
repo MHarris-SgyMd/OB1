@@ -273,7 +273,7 @@ export interface RetagOptions {
 
 type Numbers = ClaimSizes<null> & ClaimEnds;
 
-/** The workers a run starts when --workers is not given: run()'s and the CLI's (db/claim-run.ts). Without --timeout there is none, on either door: the calls keep the configured timeout. */
+/** The workers a run starts when --workers is not given: run()'s and the CLI's (db/claim-run.ts). Without --timeout, from run() or the CLI, there is none: the calls keep the configured timeout. */
 const ABSENT_WORKERS = 1;
 
 /** The run's numbers from its options, or the refusal of the first that breaks its flag's rule, in the CLI's order. */

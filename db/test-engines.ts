@@ -265,10 +265,10 @@ const BOUND_WORDS: [RegExp, string][] = [
 ];
 const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re]) => re.test(what))?.[1];
 /**
- * The refusal that comes first where a case breaks two rules, or a rule the CLI
- * could reach past (SMD-5387): the comparison holds the two doors to each
- * other, and this holds both to the order the numbers are read in, so a change
- * made to both at once is seen.
+ * The refusal that comes first where a case breaks two rules, or one rule the
+ * CLI's scanner could let through (SMD-5387): the comparison holds run() and
+ * the CLI to each other, and this holds both to the order the numbers are read
+ * in, so a change made to both at once is seen.
  */
 const FIRST_REFUSAL: Record<string, string> = {
   "a short lease and --limit 0": "--ttl 3 s cannot cover two heartbeats",
@@ -372,8 +372,9 @@ const FIRST_REFUSAL: Record<string, string> = {
     ["a short lease and --limit 0", { url: AT, ttl: 3, heartbeat: 2, limit: 0 }, ["--url", AT, "--ttl", "3", "--heartbeat", "2", "--limit", "0"], {}],
     ["--timeout 0 and a short lease", { url: AT, timeout: 0, ttl: 1 }, ["--url", AT, "--timeout", "0", "--ttl", "1"], {}],
     ["--follow 0", { url: AT, follow: 0 }, ["--url", AT, "--follow", "0"], {}],
-    // The order the numbers are read in, one copy of it since SMD-5387 (db/claim-run.ts): --ttl before --heartbeat, the
-    // lease pair before --follow as before --limit, and --limit before --follow; --ttl 0 and --limit 0 refused as each.
+    // The order the numbers are read in, one copy since SMD-5387 (db/claim-run.ts): --ttl before --heartbeat, the
+    // lease pair before --limit and --follow, and --limit before --follow; --ttl 0 and --limit 0 each refused for its
+    // own rule.
     ["--ttl 0", { url: AT, ttl: 0 }, ["--url", AT, "--ttl", "0"], {}],
     ["--limit 0", { url: AT, limit: 0 }, ["--url", AT, "--limit", "0"], {}],
     ["--heartbeat 0 and --ttl 0", { url: AT, ttl: 0, heartbeat: 0 }, ["--url", AT, "--heartbeat", "0", "--ttl", "0"], {}],

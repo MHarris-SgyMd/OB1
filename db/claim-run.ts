@@ -3,10 +3,10 @@
  * consolidate.ts, extract-entities.ts and retag.ts each held a copy of around
  * their own work, once. Earlier tickets moved the worker loop and the run()
  * preamble (db/claim-loop.ts, SMD-4308 and SMD-4727) and the follower's outage
- * code (db/worker-bootstrap.ts, SMD-2636). What was left moves here a piece at
- * a time, by SMD-5387's pull requests; the first moved the numbers below (and
- * the CLI's door, to db/lease.ts's passDoor, beside the signal handlers it
- * installs).
+ * code (db/worker-bootstrap.ts, SMD-2636). What was left moves out a piece at
+ * a time, by SMD-5387's pull requests: the first moved the numbers here, and
+ * the CLI's door to db/lease.ts's passDoor, beside the signal handlers it
+ * installs.
  *
  * The numbers every claim pass reads: --workers, --batch, --ttl, --heartbeat
  * and --timeout, then the lease pair, --limit and --follow. run() reads them
@@ -29,7 +29,7 @@
  * it, and the CLI prints it and exits 2. On the command line, only the lease
  * pair is returned so: a value that is malformed or breaks its flag's rule
  * (`--workers 0`, `--limit 0`, past a bound) is refused by the scanner the CLI
- * hands in (cli.ts's commandLine), which exits on it itself, as it always has.
+ * hands in (cli.ts's commandLine), which exits itself, as it always has.
  */
 
 import { leaseRefusal, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS } from "./lease.ts";
@@ -60,11 +60,11 @@ export function claimSizes<T extends number | null>(read: Read, opts: SizeOption
   if (typeof workers === "string") return workers;
   // One thought per claim. A claim costs half a millisecond against an
   // engine's model calls for a thought — extraction's one of ten seconds or
-  // more, consolidation's up to --k, re-tag's one — so a bigger batch buys nothing, and a
-  // worker that dies holds fewer rows. (Until migration 031 there was a second
-  // reason: the lease was stamped per claim and could not be moved, so a batch
-  // of four at a 300 s timeout could outlive a 900 s lease and be worked
-  // twice. The heartbeat retires it.)
+  // more, consolidation's up to --k, re-tag's one — so a bigger batch buys
+  // nothing, and a worker that dies holds fewer rows. (Until migration 031
+  // there was a second reason: the lease was stamped per claim and could not
+  // be moved, so a batch of four at a 300 s timeout could outlive a 900 s
+  // lease and be worked twice. The heartbeat retires it.)
   const batch = read("--batch", opts.batch, 1, { min: 1, max: MAX_BATCH });
   if (typeof batch === "string") return batch;
   // The lease is renewed on a heartbeat while the worker holds rows, so it has
@@ -102,9 +102,8 @@ export function claimNumbers<T extends number | null>(read: Read, opts: SizeOpti
 // ── The numbers, from argv ───────────────────────────────────────────────────
 
 /**
- * The CLI's sizes, by the scanner's rules, in run()'s order. A value that is
- * malformed or breaks its flag's rule is refused by the scanner itself (its
- * exit 2). A heartbeat not given is
+ * The CLI's sizes, by the scanner's rules, in run()'s order (the scanner
+ * refuses a bad value itself, with exit 2). A heartbeat not given is
  * undefined, for run() to derive from the lease as claimSizes does; a timeout
  * not given is the engine's own, or undefined for none.
  */

@@ -727,11 +727,11 @@ function callText(text: string, from: number): string {
   ok(EXITS.test(planted) && /\}\)$/.test(planted) && !planted.includes("after"), `the call reader skips parentheses in strings and comments, finds the planted exit, and stops at the call's own parenthesis (${JSON.stringify(planted.slice(-20))})`);
 
   // A claim pass's door is db/lease.ts's passDoor (SMD-5387): its own closeThenExit is read above, but the body a
-  // script hands it is what ran inside the script's closeThenExit before, and is held to the same three rules here.
-  // It exits nothing and closes nothing. And the door's client is the one client it uses, as doorPools holds a
-  // closeThenExit body to the pools it is handed: the body opens none of its own, and uses none the script opened
-  // outside it, which passDoor would never close. (So a body's own parameter may not share a name with a pool its
-  // file opens.) The definition itself is not a call.
+  // script hands it is what ran inside the script's closeThenExit before, so it is held to the same three rules
+  // here: it exits nothing, closes nothing, and uses the door's client alone, as doorPools holds a closeThenExit
+  // body to the pools it is handed. It opens no pool of its own and uses none the script opened outside it, which
+  // passDoor would never close. (So a body's own parameter may not share a name with a pool its file opens.)
+  // PASS_DOOR skips passDoor's definition, which is not a call.
   const PASS_DOOR = /(?<!\bfunction\s+)\bpassDoor\(/g;
   const outsidePools = (text: string, call: string) => [...text.matchAll(/(?:const|let)\s+(\w+)\s*=\s*openSql\(/g)].map((m) => m[1]).filter((b) => new RegExp(`\\b${b}\\b`).test(call));
   const handsPassDoor = sources.filter((f) => [...read(f).matchAll(PASS_DOOR)].length > 0);
@@ -747,8 +747,8 @@ function callText(text: string, from: number): string {
       ok(!/\bopenSql\s*\(/.test(call) && outside.length === 0, `${f}: the body handed to passDoor uses the door's client alone — it opens none, and uses none opened outside it (${outside.join(", ") || "none"})`);
     }
   }
-  // …with teeth: an exit or a close appended to the body is seen, the call is read to its own close, and the
-  // definition is not taken for a call.
+  // …with teeth: an exit or a close appended to the body is seen, the call is read to its own close, the
+  // definition is not taken for a call, and a pool opened outside the body and used in it is seen.
   const plantedPass = `await passDoor(url, 2, (sql, onPass) => run({ sql, onPass }).then((c) => { process.exit(c); return c; })); after();`;
   const passCall = callText(plantedPass, [...plantedPass.matchAll(PASS_DOOR)][0]?.index ?? 0);
   ok(EXITS.test(passCall) && !passCall.includes("after"), `the passDoor census sees an exit appended to the body, and stops at the call's own parenthesis (${JSON.stringify(passCall.slice(-24))})`);
