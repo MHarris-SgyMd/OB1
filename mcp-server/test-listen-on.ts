@@ -5,7 +5,8 @@
 // listen-streams.ts says `HOLD_LISTEN_STREAMS = false`, and nothing an operator sets turns it on. test-mcp.ts needs
 // the real entry, in a process of its own with its signals and its stop, holding a stream; so it loads that one
 // module with the one word changed. If the line is not there to change, this throws and the entry does not start:
-// a suite that ran with the streams off would hold nothing.
+// a suite that ran with the streams off would hold nothing. Where the suite names them it changes five lines more,
+// each said below, and throws the same way for one that is not there.
 import { plugin } from "bun";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -18,6 +19,17 @@ const passMs = process.env.OB1_TEST_LISTEN_PASS_MS;
 // …and its deadline, ten seconds as it comes, so that a row can leave the entry's own request unanswered past it.
 const TEN_SECONDS = "export const LISTEN_PASS_DEADLINE_MS = 10_000;";
 const deadlineMs = process.env.OB1_TEST_LISTEN_PASS_DEADLINE_MS;
+// …and what the pass's second question reads as unanswered (listen-pass.ts, SMD-5037): the seconds a row gives, at
+// every reading, where a key caller's stream would have it read 0. So a row can see the entry's own guard, which
+// has that reading sent as 0 from the end of the stop's drain, and another can see that the entry sends it as read
+// with no stream held. As it comes it is above 0 only once a stream that names a grant has been held, for which the
+// suite has no authorization server to stand in.
+const GRANTS_READ = "    grantsUnansweredS: () => (grantsUnansweredSince === null ? 0 : Math.max(0, (now() - grantsUnansweredSince) / 1000)),";
+const grantsS = process.env.OB1_TEST_GRANTS_UNANSWERED_S;
+// …and how many held streams name a grant (listen-streams.ts, SMD-5037), for the same reason and the first of those
+// rows: the count a row gives, where a key caller's stream would have it 0.
+const GRANTED_READ = "    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,";
+const grantedN = process.env.OB1_TEST_GRANTED_STREAMS;
 // …and the metric reader's shortest interval (otel-setup.ts), a second as it comes, so that a row waiting on the
 // exports waits a few of the suite's intervals and not a few seconds (SMD-4715). The entry's
 // OTEL_METRIC_EXPORT_INTERVAL still names the interval, held to this floor.
@@ -36,9 +48,13 @@ plugin({
     build.onLoad({ filter: /[\\/]mcp-server[\\/]listen-streams\.ts$/ }, async (args) => {
       const source = await Bun.file(args.path).text();
       if (!source.includes(OFF)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${OFF}\` to turn on`);
-      return { contents: source.replace(OFF, "export const HOLD_LISTEN_STREAMS = true;"), loader: "ts" };
+      if (grantedN === undefined) return { contents: source.replace(OFF, "export const HOLD_LISTEN_STREAMS = true;"), loader: "ts" };
+      if (!/^[1-9]\d{0,2}$/.test(grantedN)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTED_STREAMS is ${JSON.stringify(grantedN)}, not a whole number from 1 to 999`);
+      if (!source.includes(GRANTED_READ)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${GRANTED_READ.trim()}\` to give a count`);
+      return { contents: source.replace(OFF, "export const HOLD_LISTEN_STREAMS = true;").replace(GRANTED_READ, `    granted: () => ${grantedN},`), loader: "ts" };
     });
-    if (passMs !== undefined || deadlineMs !== undefined) {
+    if (grantsS !== undefined && !/^[1-9]\d{0,5}$/.test(grantsS)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTS_UNANSWERED_S is ${JSON.stringify(grantsS)}, not a whole number of seconds from 1 to 999999`);
+    if (passMs !== undefined || deadlineMs !== undefined || grantsS !== undefined) {
       const interval = passMs === undefined ? undefined : whole("OB1_TEST_LISTEN_PASS_MS", passMs);
       const deadline = deadlineMs === undefined ? undefined : whole("OB1_TEST_LISTEN_PASS_DEADLINE_MS", deadlineMs);
       build.onLoad({ filter: /[\\/]mcp-server[\\/]listen-pass\.ts$/ }, async (args) => {
@@ -47,6 +63,10 @@ plugin({
           if (value === undefined) continue;
           if (!source.includes(line)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${line}\` to shorten`);
           source = source.replace(line, `export const ${name} = ${value};`);
+        }
+        if (grantsS !== undefined) {
+          if (!source.includes(GRANTS_READ)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${GRANTS_READ.trim()}\` to give a reading`);
+          source = source.replace(GRANTS_READ, `    grantsUnansweredS: () => ${grantsS},`);
         }
         return { contents: source, loader: "ts" };
       });
