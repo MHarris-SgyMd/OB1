@@ -25,7 +25,7 @@ import type { Change, Status } from "./stated-status.ts";
 import { PLUGIN_NAME_RE } from "../db/config.mjs";
 import { isRecord } from "./is-record.ts";
 import { sqlState } from "./sqlstate.ts";
-import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type PriorityKind } from "./priority-kinds.ts";
+import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, OVERRIDE_STEPS, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type OverrideStep, type PriorityKind } from "./priority-kinds.ts";
 import type { ItemAnswer, ItemListRow, ItemRecord, ItemStatus } from "./open-items.ts";
 import type { DeliverableAnswer, DeliverableRecord, VerifyStatus } from "./deliverables.ts";
 import type { ValidityAnswer } from "./validity.ts";
@@ -1940,7 +1940,15 @@ export type PriorityAnswer = {
   item: PriorityItem | null;
   /** Every statement the call closed, newest first (migration 138); null from a brain before 138, which named the newest alone. */
   closed: PriorityAssertion[] | null;
+  /**
+   * What the call's override step did (migration 172, SMD-5390): the override finding it opened, refreshed or left
+   * pending, the decided one holding it back (`suppressed`), or the one it made moot; null when there was nothing to say,
+   * the step was skipped, the key is capture-only (never shown it, as the winner), or the brain is before 172.
+   */
+  overrideFinding: OverrideFinding | null;
 };
+/** One override finding a writer's step names (172): its id, its status now, and what the step did. */
+export type OverrideFinding = { id: string; status: FindingStatus; step: OverrideStep };
 /**
  * One item's record, read in one statement: the rule's winner (ob1_priority_winner), its level, and every statement
  * in the order written (priority_history); `exists`, whether the brain holds the item now (116's own test) — a thought deleted since
@@ -2226,7 +2234,7 @@ export type FindingItem = { kind: PriorityKind | (string & {}); key: string };
  * `statements`, or a disagreement's operator and source (`role`). An overdue finding's evidence names a due time, not
  * statements, so it lists none. A field the evidence lacks is null.
  */
-export type FindingStatement = { id: string; level: number | null; maker: string | null; assertedAt: string | null; role: "operator" | "source" | null };
+export type FindingStatement = { id: string; level: number | null; maker: string | null; assertedAt: string | null; role: "operator" | "source" | "agent" | null };
 /**
  * One priority finding as the list reads it (migration 142's priority_findings row): its kind, its item (keyed by its
  * pool: a ticket and its own rows are one item), its status, the statements it is about, its evidence as the scan
@@ -2276,8 +2284,14 @@ function findingStatements(evidence: Record<string, unknown>): { statements: Fin
     const statements = listed.filter(isStatement);
     return { statements, read: statements.length === listed.length ? ["statements"] : [] };
   }
+  // An override's agents (172, SMD-5390), each its own statement, beside its source.
+  const agents = Array.isArray(evidence.agents) ? evidence.agents.map((s) => one(s, "agent")) : null;
+  const agentsRead = agents !== null && agents.every(isStatement);
   const op = one(evidence.operator, "operator"), src = one(evidence.source, "source");
-  return { statements: [op, src].filter(isStatement), read: [...(op ? ["operator"] : []), ...(src ? ["source"] : [])] };
+  return {
+    statements: [op, ...(agents ?? []), src].filter(isStatement),
+    read: [...(op ? ["operator"] : []), ...(agentsRead ? ["agents"] : []), ...(src ? ["source"] : [])],
+  };
 }
 
 /**
@@ -2921,6 +2935,12 @@ export function normalisePriorityAnswer(r: unknown, what: string): PriorityAnswe
   const item = o.item === undefined ? null : priorityItemOf(o.item);
   if (o.item !== undefined && !item) throw new Error(`${what} answered an item this server cannot read`);
   if (o.closed !== undefined && !Array.isArray(o.closed)) throw new Error(`${what} answered a closed list this server cannot read`);
+  // 172's key: absent from a brain before it, null for nothing to say; any other shape a fault.
+  const over = o.override_finding;
+  if (over != null && !(isRecord(over) && typeof over.id === "string" && UUID_RE.test(over.id) && isFindingStatus(over.status)
+      && (OVERRIDE_STEPS as readonly unknown[]).includes(over.step))) {
+    throw new Error(`${what} answered an override finding this server cannot read`);
+  }
   return {
     outcome: o.outcome as PriorityAnswer["outcome"],
     code: (o.code ?? null) as PriorityRefusalCode | null,
@@ -2928,6 +2948,7 @@ export function normalisePriorityAnswer(r: unknown, what: string): PriorityAnswe
     assertion: one(o.assertion), replaced: one(o.replaced), winner: one(o.winner),
     item,
     closed: o.closed === undefined ? null : (o.closed as unknown[]).map((a) => normalisePriorityAssertion(a, what)),
+    overrideFinding: over == null ? null : { id: over.id as string, status: over.status as FindingStatus, step: over.step as OverrideStep },
   };
 }
 

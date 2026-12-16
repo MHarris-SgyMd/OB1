@@ -314,7 +314,12 @@ class Restored {
  * re-ran 134 before; 169's other two bodies, 053's record_source_links and
  * 079's consolidation_tickets_linked, need no entry: a restore that names
  * either reaches 169 by its last definer, and re-running 053 or 079 by the
- * closure would bring back what later files replaced.
+ * closure would bring back what later files replaced. 172 is 138's
+ * assert_priority and clear_priority and 142's ob1_priority_review and
+ * review_priority_finding, each with the override step or kind (SMD-5390),
+ * and needs no entry: the one other function each file defines (138's
+ * ob1_priority_closed_json, 142's ob1_priority_activity) only that file
+ * holds, so no re-apply reverts it.
  */
 const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
 async function restoreShipped(...fns: string[]): Promise<Restored> {
@@ -28504,6 +28509,229 @@ console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_ent
       `an INVALID index in the shape: refused, naming it (${invalid.slice(0, 120)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
+  }
+}
+
+console.log("\n[155] Migration 172: priority override findings — on an unsettled item whose winner is a source's statement, an agent-tier maker's newest at another level (one apart is enough) is an override finding, naming the agents' statements and the source's; equal levels, an inferred statement, an operator's statement and a settled item raise none; the scan finds it, and set_priority by an agent key opens it at once, its reply naming it, the same call again none new; a statement at the source's level, or the agent's clear, moots it inline, and an operator's clear opens one; an operator accepting with a level makes its statement the winner (the decided finding accepted, not moot) and a later disagree is raised; a reject holds it back while the statements stand and a new statement raises it again; a role without the findings' grants still sets a priority, opening nothing; a capture key's reply names none; the scan and the step write alike; the shape; a re-apply a no-op (SMD-5390)");
+{
+  type J = Record<string, unknown>;
+  type Over = { id: string; status: string; step: string } | null;
+  type Ans = { outcome: string; code?: string | null; assertion?: { id: string } | null; override_finding?: Over; winner?: { id: string; tier: number; level: number } | null };
+  type Finding = { id: string; kind: string; item_kind: string; item_key: string; status: string; assertion_ids: string[]; evidence: J; moot_at: string | null; refreshed_at: string };
+  const file = files.find((f) => f.endsWith("_priority_override_findings.sql")) ?? "no _priority_override_findings.sql";
+  // Sections before re-apply 138's writers ([125]) and 142's scan and decision ([128]), which 172 carries: the shipped
+  // bodies put back for this section.
+  await restoreShipped("assert_priority", "clear_priority", "ob1_priority_review", "review_priority_finding");
+  try {
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[155] op', 'operator'), ('[155] bot', 'agent'), ('[155] bot2', 'agent'), ('[155] cap', 'agent')`);
+    await db.query(`SELECT declare_priority_source('[155] src')`);
+    const idOf = async (label: string) => (await db.query<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).rows[0].id;
+    const OP = { name: "[155] op", agent_id: await idOf("[155] op"), scope: "write" };
+    const BOT = { name: "[155] bot", agent_id: await idOf("[155] bot"), scope: "write" };
+    const BOT2 = { name: "[155] bot2", agent_id: await idOf("[155] bot2"), scope: "write" };
+    const SRC = { name: "[155] src", agent_id: await idOf("[155] src"), scope: "write" };
+    const CAP = { name: "[155] cap", agent_id: await idOf("[155] cap"), scope: "capture" };
+    const thought = async (content: string, by = "[155] op", agentId: string | null = null) => {
+      let id = "";
+      await db.transaction(async (tx) => {
+        await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [JSON.stringify({ name: by, ...(agentId ? { agent_id: agentId } : {}) })]);
+        id = (await tx.query<{ id: string }>(`INSERT INTO thoughts (content) VALUES ($1) RETURNING id`, [content])).rows[0].id;
+      });
+      return id;
+    };
+    const say = async (key: string, level: number, actor: object, o: { inferred?: boolean; kind?: string } = {}) =>
+      (await db.query<{ r: Ans }>(`SELECT assert_priority($1, $2, $3, NULL, NULL, NULL, NULL, NULL, $4, $5::jsonb) AS r`,
+        [o.kind ?? "thought", key, level, o.inferred ?? false, JSON.stringify(actor)])).rows[0].r;
+    const clear = async (key: string, actor: object) =>
+      (await db.query<{ r: Ans }>(`SELECT clear_priority('thought', $1, $2::jsonb) AS r`, [key, JSON.stringify(actor)])).rows[0].r;
+    // Raw statements, as a row written before 172 or by hand leaves them: no step runs.
+    const raw = async (kind: string, key: string, level: number, who: "agent" | "source" | "inferred") =>
+      (await db.query<{ id: string }>(`INSERT INTO priority_assertions (item_kind, item_key, level, inferred, maker_name, maker_kind, maker_trust, maker_scope, maker_source, tier, asserted_at)
+         VALUES ($1, $2, $3, $4, $5, 'agent', $6, 'write', $7, $8, clock_timestamp()) RETURNING id::text`,
+        [kind, key, level, who === "inferred", `[155] raw ${who}`, who === "source" ? "ingested" : "agent", who === "source", who === "source" ? 2 : who === "agent" ? 3 : 4])).rows[0].id;
+    const review = async () => (await db.query<{ r: J }>(`SELECT ob1_priority_review(60, now()) AS r`)).rows[0].r;
+    const findings = async (key: string, kind = "override") =>
+      (await db.query<Finding>(`SELECT id::text, kind, item_kind, item_key, status, assertion_ids::text[], evidence, moot_at::text, refreshed_at::text
+         FROM priority_findings WHERE item_key = $1 AND kind = $2 ORDER BY found_at, id`, [key, kind])).rows;
+    const pending = async (key: string, kind = "override") => (await findings(key, kind)).find((f) => f.status === "pending");
+    const decide = async (id: string, decision: string, o: { level?: number; clear?: boolean } = {}) =>
+      (await db.query<{ r: J }>(`SELECT review_priority_finding($1::uuid, $2, $3, NULL, $4, NULL, $5::jsonb) AS r`,
+        [id, decision, o.level ?? null, o.clear ?? false, JSON.stringify(OP)])).rows[0].r;
+
+    // The shape: the CHECK admits override, one CHECK on kind; three functions new and four replaced, each naming 172.
+    const checks = (await db.query<{ n: string; d: string }>(`SELECT conname AS n, pg_get_constraintdef(oid) AS d FROM pg_constraint
+       WHERE conrelid = 'priority_findings'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ '\\mkind\\M'`)).rows;
+    const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
+       WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ILIKE '%migration 172 / SMD-5390%' ORDER BY 1`)).rows.map((r) => r.n);
+    const tableNote = (await db.query<{ c: string }>(`SELECT obj_description('priority_findings'::regclass, 'pg_class') AS c`)).rows[0].c;
+    assert(checks.length === 1 && checks[0].n === "priority_findings_kind_check" && /'override'/.test(checks[0].d) && /'stale'/.test(checks[0].d)
+        && JSON.stringify(named) === JSON.stringify(["assert_priority", "clear_priority", "ob1_priority_finding_put", "ob1_priority_override_found", "ob1_priority_override_step", "ob1_priority_review", "review_priority_finding"])
+        && /override \(on an unsettled item the source''s statement wins|override \(on an unsettled item the source's statement wins/.test(tableNote),
+      `the kind's one CHECK admits override beside 142's four; three new functions and four replaced name 172; the table's comment says the kind (${checks.map((c) => c.d).join(" | ")}; ${named.join(", ")})`);
+
+    // The scan alone (statements written raw, no step): a source's 3 against an agent's 2 is an override; an agent at the
+    // source's level, an inferred statement one apart, and an operator's word beside a differing agent raise none.
+    const oneT = await thought("[155] a note an agent puts one below its source");
+    const srcOne = await raw("thought", oneT, 3, "source");
+    const botOne = await raw("thought", oneT, 2, "agent");
+    const eqT = await thought("[155] a note an agent and its source agree on");
+    await raw("thought", eqT, 3, "source");
+    await raw("thought", eqT, 3, "agent");
+    const infT = await thought("[155] a note an inference puts below its source");
+    await raw("thought", infT, 3, "source");
+    await raw("thought", infT, 1, "inferred");
+    const opT = await thought("[155] a note the operator has stated on");
+    await raw("thought", opT, 3, "source");
+    await raw("thought", opT, 1, "agent");
+    await say(opT, 2, OP);
+    const scan1 = await review();
+    const one = await pending(oneT);
+    assert(!!one && one.item_kind === "thought" && JSON.stringify(one.assertion_ids) === JSON.stringify([botOne, srcOne])
+        && JSON.stringify((one.evidence.agents as J[]).map((a) => [a.id, a.level])) === JSON.stringify([[botOne, 2]])
+        && (one.evidence.source as J).id === srcOne && (one.evidence.source as J).level === 3 && typeof (one.evidence.source as J).asserted_at === "string",
+      `the scan finds an agent's 2 under its source's 3, one level apart: one pending override naming the agent's statement and the source's (${JSON.stringify(scan1)})`);
+    assert((await findings(eqT)).length === 0 && (await findings(infT)).length === 0 && (await findings(opT)).length === 0,
+      `equal levels, an inferred statement two below, and an item the operator stated on (its word the winner) raise no override`);
+
+    // A settled item raises none: an open item, done, with a source's 3 and an agent's 1 on it.
+    const itemR = (await db.query<{ r: J }>(`SELECT open_item('[155] ship the fix', NULL, NULL, NULL, NULL, false, $1::jsonb) AS r`, [JSON.stringify(OP)])).rows[0].r;
+    const itemId = String((itemR.item as J).id);
+    await raw("item", itemId, 3, "source");
+    await raw("item", itemId, 1, "agent");
+    await review();
+    const beforeDone = !!(await pending(itemId));
+    await db.query(`SELECT set_item_status($1, 'done', NULL, $2::jsonb)`, [itemId, JSON.stringify(OP)]);
+    await review();
+    const doneRows = await findings(itemId);
+    // …and the writers' step reads it settled too: an agent's statement on the done item opens nothing.
+    const onDone = await say(itemId, 2, BOT, { kind: "item" });
+    assert(beforeDone && doneRows.every((f) => f.status !== "pending") && doneRows.some((f) => f.status === "moot")
+        && onDone.outcome === "asserted" && onDone.override_finding === null && !(await pending(itemId)),
+      `an open item's override, the item done since: no pending override, the one it had moot; an agent's statement on it then opens none (${doneRows.map((f) => f.status).join(", ")}; ${JSON.stringify(onDone.override_finding)})`);
+
+    // set_priority by an agent key opens it at once, the reply naming it; the same call again opens no second.
+    const liveT = await thought("[155] a note an agent states below its source");
+    await say(liveT, 3, SRC);
+    const first = await say(liveT, 2, BOT);
+    const live = await pending(liveT);
+    const again = await say(liveT, 2, BOT);
+    const liveRows = await findings(liveT);
+    assert(first.outcome === "asserted" && first.override_finding?.step === "found" && first.override_finding.status === "pending" && first.override_finding.id === live?.id
+        && JSON.stringify(live?.assertion_ids) === JSON.stringify([first.assertion!.id, (await db.query<{ id: string }>(`SELECT id::text FROM priority_assertions WHERE item_key = $1 AND tier = 2`, [liveT])).rows[0].id])
+        && again.outcome === "unchanged" && again.override_finding?.step === "unchanged" && again.override_finding.id === live?.id
+        && liveRows.length === 1,
+      `an agent key's set_priority under its source opens one pending override at once, its reply naming it; the same call again is unchanged, naming it, and opens no second (${JSON.stringify(first.override_finding)} → ${JSON.stringify(again.override_finding)}, ${liveRows.length})`);
+    // The scan and the step write alike: the scan after it refreshes nothing (its statements, evidence and window the same).
+    const scan2 = await review();
+    const liveAfter = await pending(liveT);
+    assert(liveAfter?.id === live?.id && liveAfter?.refreshed_at === live?.refreshed_at && JSON.stringify(liveAfter?.evidence) === JSON.stringify(live?.evidence),
+      `the scan after the step finds the same finding and rewrites nothing: the two write alike (${JSON.stringify(scan2)})`);
+    // A second agent at another level joins it: refreshed, both agents named, oldest first.
+    const second = await say(liveT, 1, BOT2);
+    const both = await pending(liveT);
+    assert(second.override_finding?.step === "refreshed" && both?.id === live?.id && (both?.evidence.agents as J[]).length === 2
+        && JSON.stringify((both?.evidence.agents as J[]).map((a) => a.maker)) === JSON.stringify(["[155] bot", "[155] bot2"]) && both?.assertion_ids.length === 3,
+      `a second agent's 1 refreshes the same finding, both agents named, oldest first, and the source's (${JSON.stringify(second.override_finding)})`);
+    // Each agent coming to the source's level, or clearing: the last one moots it inline.
+    const agree = await say(liveT, 3, BOT);
+    const stillOne = await pending(liveT);
+    const gone = await clear(liveT, BOT2);
+    const mooted = (await findings(liveT)).find((f) => f.id === live?.id);
+    assert(agree.override_finding?.step === "refreshed" && (stillOne?.evidence.agents as J[]).length === 1
+        && gone.outcome === "cleared" && gone.override_finding?.step === "moot" && gone.override_finding.id === live?.id && mooted?.status === "moot" && mooted.moot_at !== null,
+      `an agent's new statement at the source's level leaves one agent named; the other's clear moots the finding inline, its reply naming it (${JSON.stringify(agree.override_finding)}, ${JSON.stringify(gone.override_finding)})`);
+    // A statement at the source's level moots it inline too, from set_priority.
+    const mootT = await thought("[155] a note an agent comes round on");
+    await say(mootT, 3, SRC);
+    const opened = await say(mootT, 1, BOT);
+    const roundOn = await say(mootT, 3, BOT);
+    assert(opened.override_finding?.step === "found" && roundOn.override_finding?.step === "moot" && roundOn.override_finding.id === opened.override_finding.id
+        && (await findings(mootT))[0]?.status === "moot",
+      `a new agent statement at the source's level moots its finding inline (${JSON.stringify(roundOn.override_finding)})`);
+    // An operator's clear that leaves the source the winner over a differing agent opens one; the operator's word back closes it.
+    const opClearT = await thought("[155] a note the operator steps back from");
+    await say(opClearT, 3, SRC);
+    const quiet = await say(opClearT, 1, BOT);
+    const opWord = await say(opClearT, 2, OP);
+    const opGone = await clear(opClearT, OP);
+    assert(quiet.override_finding?.step === "found" && opWord.override_finding?.step === "moot" && opGone.override_finding?.step === "found" && !!(await pending(opClearT)),
+      `the operator stating moots the agent's override (its word the winner), and its clear opens a new one, the source the winner again (${JSON.stringify(opWord.override_finding)}, ${JSON.stringify(opGone.override_finding)})`);
+
+    // An operator accepting with a level: its statement the winner, the finding accepted (not moot, though its writer's
+    // step mooted it on the way); a later disagree (the operator's 1 against the source's 3) is raised, not held back.
+    const accT = await thought("[155] a note the operator decides on");
+    await say(accT, 3, SRC);
+    const accOpen = await say(accT, 1, BOT);
+    const acc = await decide(accOpen.override_finding!.id, "accept", { level: 1 });
+    const accRow = (await findings(accT)).find((f) => f.id === accOpen.override_finding!.id);
+    const winner = (await db.query<{ tier: number; level: number; maker_name: string }>(`SELECT tier, level, maker_name FROM ob1_priority_winner('thought', $1)`, [accT])).rows[0];
+    await review();
+    assert(acc.ok === true && acc.status === "accepted" && accRow?.status === "accepted" && accRow.moot_at === null && winner.tier === 1 && winner.level === 1 && winner.maker_name === "[155] op"
+        && !(await pending(accT)) && !!(await pending(accT, "disagree")),
+      `accepting the override with level 1 makes the operator's statement the winner, the finding accepted and not moot; a disagree (1 against the source's 3) follows (${JSON.stringify(acc).slice(0, 120)})`);
+
+    // A reject holds it back while the statements stand: the scan and the same call raise none; a new statement raises it.
+    const rejT = await thought("[155] a note the operator leaves to its source");
+    await say(rejT, 3, SRC);
+    const rejOpen = await say(rejT, 2, BOT);
+    const rej = await decide(rejOpen.override_finding!.id, "reject");
+    const scan3 = await review();
+    const restate = await say(rejT, 2, BOT);
+    const held = !(await pending(rejT));
+    const fresh = await say(rejT, 1, BOT);
+    assert(rej.ok === true && held && (scan3.suppressed as number) >= 1 && restate.outcome === "unchanged" && restate.override_finding?.step === "suppressed"
+        && restate.override_finding.id === rejOpen.override_finding!.id && restate.override_finding.status === "rejected"
+        && fresh.override_finding?.step === "found" && fresh.override_finding.id !== rejOpen.override_finding!.id,
+      `a rejected override is held back while its statements stand — the scan, and the same call (naming the decision) — and the agent's new statement raises it again (${JSON.stringify(restate.override_finding)}, ${JSON.stringify(fresh.override_finding)})`);
+
+    // The reply's key on every answer: null for a refusal, an inferred statement, a write with nothing to say.
+    const roT = await thought("[155] a note a read key tries");
+    const refused = await say(roT, 2, { ...BOT, scope: "read" });
+    const inferred = await say(infT, 1, BOT, { inferred: true });
+    const plain = await say(roT, 2, BOT);
+    const noneCleared = await clear(roT, BOT2);
+    assert(refused.outcome === "refused" && "override_finding" in refused && refused.override_finding === null && inferred.outcome === "asserted" && inferred.override_finding === null
+        && plain.override_finding === null && "override_finding" in plain && noneCleared.outcome === "nothing_to_clear" && noneCleared.override_finding === null && (await findings(infT)).length === 0,
+      `override_finding is on every answer, null for a refusal, an inferred statement one apart, a write with no source and a clear that closed nothing`);
+
+    // A capture key's own thought: the finding opens (the operator's business), the reply names none, as the winner.
+    const capT = await thought("[155] a note a capture key captured", "[155] cap", CAP.agent_id);
+    await raw("thought", capT, 3, "source");
+    const capSay = await say(capT, 1, CAP);
+    assert(capSay.outcome === "asserted" && capSay.override_finding === null && capSay.winner === null && !!(await pending(capT)),
+      `a capture key's statement under a source opens the finding, and its reply names none, as it names no winner (${capSay.outcome}, ${JSON.stringify(capSay.override_finding)})`);
+
+    // A role that may set a priority but holds no INSERT on the findings: its statement lands, nothing is opened, nothing raised.
+    const ROLE = "ob1_test_155_no_findings";
+    await db.exec(`CREATE ROLE ${ROLE} NOLOGIN`);
+    for (const st of [`GRANT USAGE ON SCHEMA public TO ${ROLE}`, ...grantStatements(ROLE, { groups: ["capture", "priority"] }), `REVOKE INSERT ON priority_findings FROM ${ROLE}`]) await db.exec(st);
+    const roleT = await thought("[155] a note a role without the findings' writes states on");
+    await say(roleT, 3, SRC);
+    let roleSay = "" as Ans | string;
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec(`SET LOCAL ROLE ${ROLE}`);
+        roleSay = (await tx.query<{ r: Ans }>(`SELECT assert_priority('thought', $1, 1, p_actor => $2::jsonb) AS r`, [roleT, JSON.stringify(BOT)])).rows[0].r;
+      });
+    } catch (e) { roleSay = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    const roleRows = await findings(roleT);
+    await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
+    await review();
+    assert(typeof roleSay === "object" && roleSay.outcome === "asserted" && roleSay.override_finding === null && roleRows.length === 0 && !!(await pending(roleT)),
+      `a role holding SELECT and UPDATE but no INSERT on priority_findings sets its priority, no finding opened and nothing raised; the scan finds it after (${typeof roleSay === "string" ? roleSay : JSON.stringify(roleSay.override_finding)})`);
+
+    // A re-apply is a no-op: the findings as they were, the one CHECK, each function's body the same.
+    const snapshot = async () => JSON.stringify((await db.query(`SELECT id, kind, status, assertion_ids, evidence, moot_at FROM priority_findings ORDER BY id`)).rows);
+    const bodies = async () => JSON.stringify((await db.query(`SELECT proname, md5(prosrc) AS h FROM pg_proc WHERE proname = ANY($1::text[]) ORDER BY 1`,
+      [["assert_priority", "clear_priority", "ob1_priority_finding_put", "ob1_priority_override_found", "ob1_priority_override_step", "ob1_priority_review", "review_priority_finding"]])).rows);
+    const [snap, body] = [await snapshot(), await bodies()];
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    const checksAfter = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'priority_findings'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ '\\mkind\\M'`)).rows[0].n;
+    assert(reapplied === file && (await snapshot()) === snap && (await bodies()) === body && checksAfter === 1,
+      `a re-apply is a no-op: every finding as it was, one CHECK on the kind, the seven bodies the same (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   }
 }
 
