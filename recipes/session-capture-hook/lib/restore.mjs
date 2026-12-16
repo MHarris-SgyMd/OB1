@@ -119,13 +119,27 @@ const BRANCH_TICKET_RE = /(?:^|[^A-Za-z0-9])([A-Za-z][A-Za-z0-9]{1,15})-([1-9][0
  * as `PR 1120` (review pass 6). A gh command's own number is ghPrsIn's.
  */
 const PR_RE = /github\.com\/([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/pull\/(\d{1,9})\b|\b[Pp][Rr] ?#? ?(\d{3,9})\b(?!-\d)|(?<![\w&])#(\d{3,5})\b(?!-\d)/g;
-/** One gh pr command, in one command of a line (cut at `;`, `&`, `|`): what comes before the verb, and its arguments. */
-const GH_PR_RE = /\bgh\b([^;&|\n]*?)\bpr\s+(?:view|checks|diff|merge|close|ready|reopen|edit|comment|review)\b([^;&|\n]*)/g;
+/** One gh pr command, in one command of a line (cut at `;`, `&`, `|`): what comes before the verb, the verb, and its arguments. */
+const GH_PR_RE = /\bgh\b([^;&|\n]*?)\bpr\s+(view|checks|diff|merge|close|ready|reopen|edit|comment|review)\b([^;&|\n]*)/g;
 /**
- * The gh pr flags that take no value. Every other flag takes the next word as its value, so `--interval 10` or
- * `--body "see 12"` is never read as the PR (review pass 7, where a value-shaped rule read both as PRs).
+ * Each gh pr verb's flags that take no value, as gh 2.100's help gives them. Every other flag not written
+ * `--flag=value` takes the next word as its value, so `--interval 10` or `--body "see 12"` is never read as the PR
+ * (review pass 7, where a value-shaped rule read both as PRs). One set for every verb read a flag wrong where verbs
+ * differ: `-c` takes a comment in `close` and `reopen` but none in `review` and `view`, `-m` a milestone in `edit` but
+ * none in `merge`, `-e` patterns in `diff` but none in `comment` (the boyscout's reader, found against gh's help).
  */
-const GH_BOOL_FLAGS = new Set(["--comments", "-c", "--web", "-w", "--watch", "--fail-fast", "--required", "--patch", "--name-only", "--admin", "--auto", "--delete-branch", "-d", "--disable-auto", "--merge", "-m", "--rebase", "-r", "--squash", "-s", "--undo", "--edit-last", "--approve", "-a", "--request-changes", "--comment", "--draft"]);
+const GH_BOOL_FLAGS = Object.freeze({
+  view: new Set(["-c", "--comments", "-w", "--web"]),
+  checks: new Set(["--fail-fast", "--required", "--watch", "-w", "--web"]),
+  diff: new Set(["--allow-escape-sequences", "--name-only", "--patch", "-w", "--web"]),
+  merge: new Set(["--admin", "--auto", "-d", "--delete-branch", "--disable-auto", "-m", "--merge", "-r", "--rebase", "-s", "--squash"]),
+  close: new Set(["-d", "--delete-branch"]),
+  ready: new Set(["--undo"]),
+  reopen: new Set(),
+  edit: new Set(["--remove-milestone"]),
+  comment: new Set(["--create-if-none", "--delete-last", "--edit-last", "-e", "--editor", "-w", "--web", "--yes"]),
+  review: new Set(["-a", "--approve", "-c", "--comment", "-r", "--request-changes"]),
+});
 /** A repository as `-R` takes it: `o/r`, or `github.com/o/r`. Another host (GitHub Enterprise) is no github.com repository (review pass 5). */
 const GH_REPO_VALUE_RE = /^(?:(?:www\.)?github\.com\/)?([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})$/;
 /** A PR's GitHub url as gh takes it in place of a number. */
@@ -152,13 +166,14 @@ export function ghPrsIn(text) {
       if (before[i] === "-R" || before[i] === "--repo") takeRepo(before[++i]);
       else if (before[i].startsWith("--repo=")) takeRepo(before[i].slice(7));
     }
-    const args = shellWords(m[2]);
+    const bools = GH_BOOL_FLAGS[m[2]];
+    const args = shellWords(m[3]);
     for (let i = 0; i < args.length; i++) {
       const w = args[i];
       if (w.length > 1 && w.startsWith("-")) {
         if (w === "-R" || w === "--repo") takeRepo(args[++i]);
         else if (w.startsWith("--repo=")) takeRepo(w.slice(7));
-        else if (!w.includes("=") && !GH_BOOL_FLAGS.has(w)) i++; // its value
+        else if (!w.includes("=") && !bools.has(w)) i++; // its value
         continue;
       }
       pos ??= w;

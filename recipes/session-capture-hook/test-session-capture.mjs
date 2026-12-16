@@ -7353,6 +7353,10 @@ try {
   // a command that writes a file names no PR outside a gh command.
   const valued = namesOf([JSON.stringify(assistant([{ type: "tool_use", id: "t8", name: "Bash", input: { command: "gh pr checks --interval 10 1320; gh pr comment --body \"see 12\" 1321; gh pr view https://github.com/o6/r6/pull/77; gh pr merge 1322 --merge --match-head-commit abc; sed -i 's|PR 101|https://github.com/o/r/pull/113|' test.mjs" } }]))]);
   assert([...valued.prs.keys()].sort().join() === "#1320,#1321,#1322,o6/r6#77", `a gh flag's value, a number or quoted words, is never its PR; a url stands for one; a sed writing a test names none (review pass 7) (${[...valued.prs.keys()].join()})`);
+  // The boyscout's reader: a flag's value is the verb's own — `-c` takes a comment in close and reopen, `-m` a milestone
+  // in edit, `-e` patterns in diff — and is a switch in review, view, merge and comment.
+  const perVerb = namesOf([JSON.stringify(assistant([{ type: "tool_use", id: "t9", name: "Bash", input: { command: "gh pr close -c 999 1330; gh pr close --comment \"superseded\" 1331; gh pr reopen --comment 42 1332; gh pr comment -e 1333; gh pr edit -m v2 1334; gh pr diff -e '*.lock' 1335; gh pr review -c -b ok 1336; gh pr merge -m 1337" } }]))]);
+  assert([...perVerb.prs.keys()].sort().join() === "#1330,#1331,#1332,#1333,#1334,#1335,#1336,#1337", `each gh pr verb's flags are its own: -c takes a value in close and reopen and none in review, -m one in edit and none in merge, -e one in diff and none in comment (tidy) (${[...perVerb.prs.keys()].join()})`);
   // Review pass 7: a partial compaction's kept segment, written above its boundary, is in the window.
   const TP = join(R15, "preserved.jsonl");
   writeFileSync(TP, jl([userText("old ask: SMD-1"), userText("continue SMD-4529", { uuid: "aaaa1111-0000-4000-8000-000000000001" }), userText("kept too", { uuid: "aaaa1111-0000-4000-8000-000000000002" }),
