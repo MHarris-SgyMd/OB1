@@ -75,8 +75,10 @@
 	{#if placed?.id}
 		<!-- Where the refusal is: the row's own line is the alert, and this one the way to it from the top of the page.
 		     Review pass 2: it said "refused, and nothing was written" of every decision that did not land, one the
-		     brain did not answer in time among them, which may have been made. -->
-		<p class="text-sm text-amber-300" data-testid="review-refused">{placed.unsure ? 'That decision may have been made, though the brain did not confirm it' : 'That decision was not made, and nothing was written'}: <a href="#part-{placed.id}" class="underline hover:text-primary-light">the row of part <span class="font-mono">{short(placed.id)}</span></a> says {placed.unsure ? 'what is known' : 'why'}.</p>
+		     brain did not answer in time among them, which may have been made. Review pass 3: and then "That decision
+		     was not made" of a second click's post, refused because the first click had made it. The line says what
+		     holds on every path to it, that this post changed nothing, and the row says the rest. -->
+		<p class="text-sm text-amber-300" data-testid="review-refused">{placed.unsure ? 'That decision may have been made, though the brain did not confirm it' : 'That post changed nothing'}: <a href="#part-{placed.id}" class="underline hover:text-primary-light">the row of part <span class="font-mono">{short(placed.id)}</span></a> says {placed.unsure ? 'what is known' : 'why'}.</p>
 	{/if}
 
 	<form method="GET" action="{base}/parts" onformdata={tidyForm} class="bg-bg-card border border-white/10 rounded-xl p-5 grid gap-3 sm:grid-cols-4 text-sm items-end" data-testid="filters" data-sveltekit-keepfocus data-sveltekit-noscroll>
@@ -193,7 +195,10 @@
 								{#if p.decidedBy !== null && p.reviewedAt}<input type="hidden" name="was_at" value={p.reviewedAt} />{/if}
 								<!-- The note before the decisions, so the keyboard's order is type, then decide. -->
 								<label class="flex flex-col gap-1 text-xs grow">Note (optional)
-									<input name="note" maxlength={PART_NOTE_MAX} class="field" value={refused?.note ?? ''} />
+									<!-- A refused decision's note comes back only where this row still offers that decision (review pass
+									     3): a part another reviewer accepted first lists as accepted, offering the reject alone, and a note
+									     typed for the accept stood in that form's field, a click from being recorded with the reject. -->
+									<input name="note" maxlength={PART_NOTE_MAX} class="field" value={refused?.decision && offers[refused.decision] ? refused.note : ''} />
 								</label>
 								{#if offers.accept}<button type="submit" formaction={actionOf('accept')} class="button text-xs" aria-label="{offers.accept}, part {short(p.id)}" aria-describedby={refused ? `refusal-${p.id}` : undefined}>{offers.accept}</button>{/if}
 								{#if offers.reject}<button type="submit" formaction={actionOf('reject')} class="button text-xs" aria-label="{offers.reject}, part {short(p.id)}" aria-describedby={refused ? `refusal-${p.id}` : undefined}>{offers.reject}</button>{/if}

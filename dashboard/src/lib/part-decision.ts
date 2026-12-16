@@ -19,8 +19,13 @@ export type PartWas = (typeof WAS)[number];
 const isWas = (v: string): v is PartWas => (WAS as readonly string[]).includes(v);
 const isDecided = (was: string): boolean => was === 'accepted' || was === 'rejected';
 
-/** A part's id as the listing gives one: a uuid. */
-const PART_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/**
+ * A part's id as the listing gives one: a uuid in lower case, as Postgres writes one. Review pass 3: capitals were
+ * taken too, and the page knows a refusal's row by the id's exact text, so a hand-made post of a listed part's id in
+ * capitals had its refusal said at the top as "not on this page", the row below it. The page's own forms post the
+ * listing's id.
+ */
+const PART_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /**
  * A decision's time as a form carries it: the listing's `reviewedAt`, an ISO-8601 time with its zone. The core
  * compares it to the millisecond and reads any such time; the page's forms carry the one the listing gave.
@@ -210,11 +215,11 @@ export function partNow(code: string | undefined, facts: Record<string, unknown>
 export const partUnsure = (code: string | undefined, status: number): boolean => status >= 500 && code !== 'GUI_UNREACHABLE';
 
 /**
- * What a decision that did not land hands the page: the part it named (null for none), the read and the note its
- * form carried, whether force would waive the refusal, whether the part is gone, what to say of the part's row
+ * What a decision that did not land hands the page: the part it named (null for none), which decision it was (null
+ * where no form was read), the read and the note its form carried, whether force would waive the refusal, whether the part is gone, what to say of the part's row
  * beside it (partReread), the status the part is in now where the refusal says (partNow), whether the decision may
  * have been made all the same (partUnsure), and the refusal's words. One shape, so the page reads each field of
  * every refusal.
  */
-export type PartRefused = { id: string | null; was: string | null; wasAt: string | null; note: string; forceable: boolean; gone: boolean; reread: string | null; now: PartWas | null; unsure: boolean; error: string };
-export const partRefused = (r: Partial<PartRefused> & { error: string }): PartRefused => ({ id: null, was: null, wasAt: null, note: '', forceable: false, gone: false, reread: null, now: null, unsure: false, ...r });
+export type PartRefused = { id: string | null; decision: PartDecision | null; was: string | null; wasAt: string | null; note: string; forceable: boolean; gone: boolean; reread: string | null; now: PartWas | null; unsure: boolean; error: string };
+export const partRefused = (r: Partial<PartRefused> & { error: string }): PartRefused => ({ id: null, decision: null, was: null, wasAt: null, note: '', forceable: false, gone: false, reread: null, now: null, unsure: false, ...r });

@@ -672,7 +672,7 @@ console.log('▸ a decision on a part');
 			&& inputOf({ id: P, was: 'pending', force: 'yes' }) === JSON.stringify({ id: P, decision: 'accept', was: 'pending' })
 			&& inputOf({ id: P, was: 'pending', note: 'n'.repeat(PART_NOTE_MAX) }).length > PART_NOTE_MAX,
 		`a form is read into what the core is asked: the part, the decision, the status the row showed and a decided part's time as the form carried it, a note trimmed with no NUL, and force with an accept alone, where its field says 1 (${inputOf({ id: P, was: 'rejected', was_at: AT, force: '1' })})`);
-	assert(['', 'not-a-part', `${P} `, P.slice(1)].every((id) => inputOf({ id, was: 'pending' }) === 'refused: Name the part to decide: its form carries it.')
+	assert(['', 'not-a-part', `${P} `, P.slice(1), P.toUpperCase(), `${P.slice(0, -1)}C`].every((id) => inputOf({ id, was: 'pending' }) === 'refused: Name the part to decide: its form carries it.') && P === P.toLowerCase() && P.toUpperCase() !== P
 			&& [{ id: P }, { id: P, was: 'all' }, { id: P, was: 'retired' }, { id: P, was: 'Pending' }, { id: P, was: 'accepted' }, { id: P, was: 'rejected', was_at: 'yesterday' }, { id: P, was: 'accepted', was_at: '2026-11-28' }, { id: P, was: 'accepted', was_at: '2026-11-28Z' },
 				{ id: P, was: 'accepted', was_at: '2026-11-28T09:00:00' }, { id: P, was: 'pending', was_at: AT }, { id: P, was: 'stale', was_at: AT }].every((f) => inputOf(f as Record<string, string>) === NO_READ)
 			&& inputOf({ id: P, was: 'pending', note: 'n'.repeat(PART_NOTE_MAX + 1) }, 'reject') === 'refused: A note is at most 2,000 characters; this one is 2,001.'
@@ -680,7 +680,7 @@ console.log('▸ a decision on a part');
 			&& JSON.stringify(read({ id: 'x', was: 'pending', note: ' kept ' }).posted) === JSON.stringify({ id: null, was: null, wasAt: null, note: 'kept', force: false })
 			&& JSON.stringify(read({ id: P, was: 'accepted', note: 'kept' }).posted) === JSON.stringify({ id: P, was: null, wasAt: null, note: 'kept', force: false })
 			&& JSON.stringify(read({ id: P, was: 'accepted', was_at: AT, force: '1' }).posted) === JSON.stringify({ id: P, was: 'accepted', wasAt: AT, note: '', force: true }),
-		'a form the page cannot read is refused by the page, in words, and nothing is asked of the core: one that names no part; one that does not say what the page showed, whether no status, a word that is none, a decided status with no time or with what is no time, or an undecided one with a time; and a note past its length, with both counts');
+		'a form the page cannot read is refused by the page, in words, and nothing is asked of the core: one that names no part, an id in capitals among them, which is not the listing\'s; one that does not say what the page showed, whether no status, a word that is none, a decided status with no time or with what is no time, or an undecided one with a time; and a note past its length, with both counts');
 
 	// What a decision that landed says: the cookie's value from the core's answer, and the page's words from the value.
 	const said = (decision: 'accept' | 'reject', body: unknown): string => partDone(partFlash(decision, P, body)) ?? 'nothing';
@@ -806,7 +806,7 @@ console.log('▸ a decision on a part');
 	// the row: the answer to a refused post opens at its top, where nothing was said of a refusal far down a list.
 	const anywayOf = (form: string): string => /<button type="submit" formaction="[^"]*" name="force" value="1" [^>]*>Accept anyway<\/button>/.exec(form)?.[0] ?? '';
 	const pointerOf = (html: string): string => { const m = /<p [^>]*data-testid="review-refused">([\s\S]*?)<\/p>/.exec(html); return m ? `${unescaped(m[1].replace(/<[^>]+>/g, ''))} → ${/<a href="([^"]*)"/.exec(m[1])?.[1] ?? 'no link'}` : 'none'; };
-	const POINTS = `That decision was not made, and nothing was written: the row of part ${P.slice(0, 8)} says why. → #part-${P}`;
+	const POINTS = `That post changed nothing: the row of part ${P.slice(0, 8)} says why. → #part-${P}`;
 	const POINTS_UNSURE = `That decision may have been made, though the brain did not confirm it: the row of part ${P.slice(0, 8)} says what is known. → #part-${P}`;
 	core.writes = { status: 409, ok: false, body: { code: 'REFUSED_EDITED_SINCE', retryable: false, id: P, olderEdited: true, newerEdited: false } };
 	const moved = await run('accept', ALL, { id: P, was: 'stale', note: 'still holds' });
@@ -815,7 +815,7 @@ console.log('▸ a decision on a part');
 	const [besideReview] = marked(beside, 'review');
 	const besideAnyway = anywayOf(besideReview ?? '');
 	assert(moved.status === 409 && moved.set.length === 0 && moved.wrote.length === 1
-			&& JSON.stringify(moved.data) === JSON.stringify(partRefused({ id: P, was: 'stale', note: 'still holds', forceable: true, error: MOVED_SAID })) && moved.data?.unsure === false && moved.data?.reread === null && moved.data?.now === null
+			&& JSON.stringify(moved.data) === JSON.stringify(partRefused({ id: P, decision: 'accept', was: 'stale', note: 'still holds', forceable: true, error: MOVED_SAID })) && moved.data?.unsure === false && moved.data?.reread === null && moved.data?.now === null
 			&& new RegExp(`<p [^>]*role="alert" data-testid="review-error" id="refusal-${P}">`).test(beside) && count(beside, 'data-testid="review-error"') === 1 && listed(beside).includes(MOVED_SAID)
 			&& beside.indexOf('data-testid="review-error"') > beside.indexOf('<ol') && beside.indexOf('data-testid="review-error"') < beside.indexOf('data-testid="review"')
 			&& count(besideReview ?? '', `aria-describedby="refusal-${P}"`) === 3 && /<input name="note" [^>]*value="still holds"/.test(besideReview ?? '')
@@ -853,8 +853,9 @@ console.log('▸ a decision on a part');
 	const afterGone = page([{ id: W }], ALL, {}, MAY, gone.data);
 	const unnamed = await run('accept', ALL, { id: 'x', was: 'pending', note: 'kept' });
 	// A form that names its part and not what the page showed of it: the note typed is handed back and kept in the
-	// row's field, and no force is offered, since nothing was asked of the core that force could waive.
-	const unread = await run('accept', ALL, { id: P, was: 'accepted', note: 'typed before the refusal', force: '1' });
+	// row's field, the row still offering the decision it was typed for, and no force is offered, since nothing was
+	// asked of the core that force could waive.
+	const unread = await run('reject', ALL, { id: P, was: 'accepted', note: 'typed before the refusal', force: '1' });
 	const afterUnread = page([{ ...DECIDED }], ALL, {}, MAY, unread.data);
 	assert(flagged.status === 409 && flagged.data?.forceable === true
 			&& topOf(elsewhere) === `${WRITER('newer', 'its trust is below that of the thought that holds the statement')}; left as it is, it stays rejected. (part ${P} is not on this page: it may be on another page of this list, or under another status; Status “all” lists every part, oldest judged first, a page at a time)`
@@ -866,7 +867,7 @@ console.log('▸ a decision on a part');
 			&& hiddenOf(marked(elsewhere, 'force')[0] ?? '') === `id=${P}&was=rejected&was_at=${AT}&note=&force=1` && elsewhere.indexOf('data-testid="force"') < elsewhere.indexOf('data-testid="filters"')
 			&& gone.status === 404 && gone.data?.gone === true && topOf(afterGone) === refusal('NOT_FOUND') && marked(afterGone, 'force').length === 0
 			&& unnamed.status === 400 && unnamed.wrote.length === 0 && topOf(page([{}], ALL, {}, MAY, unnamed.data)) === 'Name the part to decide: its form carries it.' && unnamed.data?.note === 'kept' && unnamed.data?.forceable === false
-			&& unread.status === 400 && unread.wrote.length === 0 && JSON.stringify(unread.data) === JSON.stringify(partRefused({ id: P, note: 'typed before the refusal', error: NO_READ.slice('refused: '.length) })) && unread.data?.forceable === false && unread.data?.was === null
+			&& unread.status === 400 && unread.wrote.length === 0 && JSON.stringify(unread.data) === JSON.stringify(partRefused({ id: P, decision: 'reject', note: 'typed before the refusal', error: NO_READ.slice('refused: '.length) })) && unread.data?.forceable === false && unread.data?.was === null
 			&& /<input name="note" [^>]*value="typed before the refusal"/.test(marked(afterUnread, 'review')[0] ?? '') && marked(afterUnread, 'force').length === 0 && count(afterUnread, `id="refusal-${P}"`) === 1 && anywayOf(afterUnread) === '' && pointerOf(afterUnread) === POINTS
 			&& notMine.data?.forceable === false,
 		`a refusal of a decision on a part this page does not list is said above the page's filter, once, with where to look and, where force waives it, "Accept anyway" with the read the form carried; a part that is gone is said so with nowhere to look and no force; and a form that names no part, or does not say what the page showed, is refused by the page, nothing asked of the core, the note typed handed back and no force offered (${topOf(elsewhere).slice(-90)})`);
@@ -880,7 +881,7 @@ console.log('▸ a decision on a part');
 	const staleBeside = page([{ ...DECIDED, status: 'rejected' }], ALL, {}, MAY, stale.data);
 	const staleGone = page([{ id: W }], 'status=pending&limit=5', {}, MAY, stale.data);
 	const whereOf = (html: string): string => { const m = /<a href="([^"]*)"[^>]*data-testid="review-where">([^<]*)<\/a>/.exec(html); return m ? `${unescaped(m[2])} → ${unescaped(m[1])}` : 'no link'; };
-	assert(stale.status === 409 && JSON.stringify(stale.data) === JSON.stringify(partRefused({ id: P, was: 'pending', reread: REREAD, now: 'rejected', error: STALE_SAID }))
+	assert(stale.status === 409 && JSON.stringify(stale.data) === JSON.stringify(partRefused({ id: P, decision: 'accept', was: 'pending', reread: REREAD, now: 'rejected', error: STALE_SAID }))
 			&& listed(staleBeside).includes(`${STALE_SAID} ${REREAD}`) && pointerOf(staleBeside) === POINTS && whereOf(staleBeside) === 'no link'
 			&& topOf(staleGone) === `${STALE_SAID} (part ${P} is not on this page: it is under Status “rejected” now, a list oldest judged first, a page at a time)` && !staleGone.includes('Its row shows')
 			&& whereOf(staleGone) === 'Status “rejected” → /dashboard/parts?status=rejected&limit=5' && pointerOf(staleGone) === 'none' && count(staleGone, 'data-testid="review-error"') === 1
@@ -894,7 +895,28 @@ console.log('▸ a decision on a part');
 	const unsent = await run('accept', ALL, { id: P, was: 'pending' });
 	assert(late.status === 504 && late.data?.unsure === true && pointerOf(page([{ ...DECIDED }], ALL, {}, MAY, late.data)) === POINTS_UNSURE
 			&& unsent.status === 502 && unsent.data?.unsure === false && pointerOf(page([{}], ALL, {}, MAY, unsent.data)) === POINTS,
-		`a decision the brain did not answer in time is pointed to as one that may have been made, with what is known on its row, and one that was never sent as one that was not made (${pointerOf(page([{ ...DECIDED }], ALL, {}, MAY, late.data)).slice(0, 80)})`);
+		`a decision the brain did not answer in time is pointed to as one that may have been made, with what is known on its row, and one that was never sent as a post that changed nothing (${pointerOf(page([{ ...DECIDED }], ALL, {}, MAY, late.data)).slice(0, 80)})`);
+	// Review pass 3. A note is typed for one decision. The row's field took a refused decision's note back whatever
+	// the row then offered: a part another reviewer accepted first lists as accepted, its form offering the reject
+	// alone, with a note typed for the accept in its field, a click from being recorded with the reject. It comes back
+	// only where the row still offers the decision it was typed for.
+	// And a second click's post, refused because the first click made the decision: the top said "That decision was
+	// not made, and nothing was written" of a decision the visitor had just made. It says the post changed nothing,
+	// which holds there too, and the row says the part already is what the decision asked.
+	const noteIn = (html: string): string => unescaped(/<input name="note" [^>]*value="([^"]*)"/.exec(marked(html, 'review')[0] ?? '')?.[1] ?? 'no field');
+	core.writes = { status: 409, ok: false, body: { code: 'REFUSED_PART_ALREADY_DECIDED', retryable: false, id: P, status: 'rejected', sinceRead: true } };
+	const again = await run('reject', ALL, { id: P, was: 'pending', note: 'does not follow from the newer thought' });
+	const afterAgain = page([{ ...DECIDED, status: 'rejected' }], ALL, {}, MAY, again.data);
+	const DONE_SINCE = 'This part is already rejected: a reviewer made that decision since this page showed it, so there is nothing to do. Its row shows who decided it and with what note.';
+	assert(again.status === 409 && again.data?.decision === 'reject' && again.data?.unsure === false && again.data?.now === 'rejected'
+			&& pointerOf(afterAgain) === POINTS && !pointerOf(afterAgain).includes('not made') && listed(afterAgain).includes(DONE_SINCE)
+			// The row is rejected and offers the accept alone: the reject's note does not stand in its field.
+			&& buttonsOf(marked(afterAgain, 'review')[0] ?? '').join() === `?/accept&${ALL} → Accept (reverse the reject)` && noteIn(afterAgain) === ''
+			// The moved text's refused accept, on a row that still takes an accept, keeps its note; on one that has been accepted since, not.
+			&& noteIn(page([{ status: 'stale', older_edited: true }], ALL, {}, MAY, moved.data)) === 'still holds' && noteIn(page([{ ...DECIDED }], ALL, {}, MAY, moved.data)) === ''
+			// A refusal that names no decision (a session that may not decide) fills no field, and a page nobody was refused on none.
+			&& noteIn(page([{}], ALL, {}, MAY, partRefused({ id: P, note: 'a note with no decision', error: 'refused' }))) === '' && noteIn(page([{}], ALL, {}, MAY)) === '',
+		`a second post of a decision the first post made is pointed to as a post that changed nothing, the row saying the part already is what was asked; and a refused decision's note comes back into the row's field only where the row still offers that decision, never under the other one (${pointerOf(afterAgain).slice(0, 60)}; a reject's note beside an accept: "${noteIn(afterAgain)}")`);
 	// The core's other answers: a fault, a refusal the page has no words for, a session that may no longer decide,
 	// and a core that did not answer, where the decision may have been made.
 	const answered = async (status: number, body: unknown, decision: 'accept' | 'reject' = 'accept'): Promise<string> => { core.writes = { status, ok: false, body }; const r = await run(decision, ALL, { id: P, was: 'pending' }); return `${r.status}: ${String(r.data?.error ?? r.threw)}`; };

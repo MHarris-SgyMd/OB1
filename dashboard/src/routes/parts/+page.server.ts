@@ -55,7 +55,7 @@ async function decide(event: RequestEvent, decision: PartDecision) {
 	const form = await event.request.formData();
 	const asked = partDecisionOf((name) => String(form.get(name) ?? ''), decision);
 	const { id, was, wasAt, note } = asked.posted;
-	if (!asked.ok) return refused(400, { id, was, wasAt, note, error: asked.error });
+	if (!asked.ok) return refused(400, { id, decision, was, wasAt, note, error: asked.error });
 	const answer = await write(event, session, 'review_settled_part', asked.input);
 	if (answer.ok) {
 		event.cookies.set(partsCookie(event.locals.sessionCookie), flashAs(session.id, partFlash(decision, asked.input.id, answer.body)), { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
@@ -66,6 +66,8 @@ async function decide(event: RequestEvent, decision: PartDecision) {
 	if (answer.status >= 500) console.error(`[dashboard] review_settled_part: ${answer.status} ${code ?? ''}`.trimEnd());
 	return refused(answer.status, {
 		id,
+		// Which decision the note was typed for: the row's field takes it back only where the row still offers that one.
+		decision,
 		was,
 		wasAt,
 		note,
