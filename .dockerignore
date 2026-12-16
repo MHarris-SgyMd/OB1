@@ -113,6 +113,7 @@ db/*.ts
 !db/consolidate.ts
 !db/consolidate-review.ts
 !db/claim-loop.ts
+!db/claim-run.ts
 !db/sync-linear.ts
 !db/board-findings.ts
 !db/linear-api.ts

@@ -109,7 +109,8 @@ const FORBIDDEN: [RegExp, string][] = [
   [new RegExp(String.raw`\bcommandLine\(|\bscriptArgv\(|${P}argv\b|\bBun\.argv\b`), "an argv read"],
   [/import\s*\{[^}]*\b(argv|exit|exitCode|kill|abort|stdout|stderr|on|once)\b[^}]*\}\s*from\s*["'](node:)?process["']/, "a name imported from node:process"],
   [/\bdatabaseUrl\(/, "databaseUrl (the CLI's resolver, which exits)"],
-  [/\bcloseThenExit\(/, "the door (it ends stdout and stderr, then exits)"],
+  // passDoor is a claim pass's door, through closeThenExit (db/lease.ts, SMD-5387).
+  [/\b(closeThenExit|passDoor)\(/, "the door (it ends stdout and stderr, then exits)"],
   [/\bconsole\s*(\??\.|\[)|\{[^}]*\}\s*=\s*console\b/, "a console call (the Writer is the engine's output)"],
   [/\bconsoleWriter\s*(\??\.|\[)/, "a line written to the console past the Writer (only `opts.writer ?? consoleWriter` may name it)"],
   [new RegExp(String.raw`${P}(stdout|stderr)\b|\bBun\.(stdout|stderr)\b|\{[^}]*\b(stdout|stderr|exit|exitCode|argv|on|once|kill)\b[^}]*\}\s*=\s*(globalThis\.)?process\b|\b(writeSync|writeFileSync|appendFileSync|Bun\.write)\s*\(\s*[12]\s*,|\bBun\.file\s*\(\s*[12]\s*\)|["'\x60]\/dev\/std(out|err)["'\x60]`), "a direct stream write or a destructured process"],
@@ -160,7 +161,7 @@ for (const engine of ENGINES) {
   // is held to this rule below).
   const throughPassRun = /\breturn passRun\(opts, \{/.test(noImports);
   ok(named === asDefault && (asDefault >= 1 || throughPassRun), `${engine} names consoleWriter only as the default writer (${named} use(s), ${asDefault} as the default${throughPassRun ? ", its start passRun's" : ""})`);
-  ok(main !== null && /closeThenExit\(/.test(main.block) && /\brun\(/.test(main.block), `${engine}'s CLI block exits through the door with run()'s code`);
+  ok(main !== null && /\b(closeThenExit|passDoor)\(/.test(main.block) && /\brun\(/.test(main.block), `${engine}'s CLI block exits through the door with run()'s code`);
   // lease.ts's reportLost writes to stderr unless given a writer; an engine
   // gives it the Writer's err (no suite loses a row in-process to see the line).
   const lostCalls = [...engineText.matchAll(/\breportLost\(([^()]*)\)/g)];
@@ -207,13 +208,14 @@ for (const [lib, entry] of [["subject-sweep.ts", "sweepSubjects"]] as const) {
 // Engine code moved out of an engine into a module of its own: migrate.ts's
 // plugin phase and --grant's helpers (SMD-4747), the status halves of
 // extract-entities.ts and reembed.ts, and consolidate.ts's review and status
-// half (SMD-4313). Each is held to the census over the whole file, as its
-// engine's code is. None names consoleWriter: the plugin phase and the
-// SMD-4313 modules write through the writer they are handed, and --grant's
-// helpers print nothing. That each one's import does nothing is read in a
+// half (SMD-4313), and the claim engines' run scaffolding (claim-run.ts,
+// SMD-5387). Each is held to the census over the whole file, as its engine's
+// code is. None names consoleWriter: the plugin phase and the SMD-4313
+// modules write through the writer they are handed, and --grant's helpers and
+// claim-run.ts print nothing. That each one's import does nothing is read in a
 // child process of its own: this process imported the engines above, and
 // with them these modules, so an import here would run none of them again.
-for (const [lib, entry] of [["migrate-plugins.ts", "migratePlugins"], ["migrate-grant.ts", "exactTransaction"], ["extract-status.ts", "printStatus"], ["reembed-status.ts", "printStatus"], ["consolidate-review.ts", "printStatus"]] as const) {
+for (const [lib, entry] of [["migrate-plugins.ts", "migratePlugins"], ["migrate-grant.ts", "exactTransaction"], ["extract-status.ts", "printStatus"], ["reembed-status.ts", "printStatus"], ["consolidate-review.ts", "printStatus"], ["claim-run.ts", "claimNumbers"]] as const) {
   const text = code(readFileSync(join(HERE, lib), "utf8"));
   ok(!text.includes("import.meta.main"), `${lib} is a library: no CLI block of its own`);
   for (const [re, what] of FORBIDDEN) {
@@ -238,7 +240,7 @@ for (const s of [
   "process.exitCode = 1", "Bun.exit(1)", `process.kill(process.pid, "SIGINT")`, "process.abort()",
   `process.on("SIGINT", stop)`, `process["on"]("SIGINT", stop)`, `process?.once("SIGTERM", stop)`, `process?.["on"]("SIGINT", stop)`, `process.prependListener("SIGINT", stop)`,
   `commandLine("x.ts", {})`, "process.argv.slice(2)", "Bun.argv", `import { argv, on } from "node:process"`,
-  "databaseUrl(flag)", "closeThenExit(sql, async () => { return 0; })",
+  "databaseUrl(flag)", "closeThenExit(sql, async () => { return 0; })", "passDoor(url, 2, (sql, onPass) => run({ sql, onPass }))",
   "console.error(line)", `console["log"](line)`, "console?.log(line)", "const { log } = console", "consoleWriter.err(line)",
   "process.stdout.write(s)", "process?.stdout.write(s)", "await Bun.write(Bun.stdout, s)", `await Bun.write("/dev/stdout", s)`, "await Bun.write(Bun.file(1), s)", "await Bun.write(1, s)", "writeSync(2, s)", "writeFileSync(2, s)", "appendFileSync(1, s)", "const { stdout } = process; stdout.write(s)",
 ]) ok(censusSees(s), `the engine census sees ${s}`);
@@ -262,6 +264,21 @@ const BOUND_WORDS: [RegExp, string][] = [
   [/^--workers past/, "--workers must be a decimal integer >= 1 and <= 2147483647"],
 ];
 const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re]) => re.test(what))?.[1];
+/**
+ * The refusal that comes first where a case breaks two rules, or one rule the
+ * CLI's scanner could let through (SMD-5387): the comparison holds run() and
+ * the CLI to each other, and this holds both to the order the numbers are read
+ * in, so a change made to both at once is seen.
+ */
+const FIRST_REFUSAL: Record<string, string> = {
+  "a short lease and --limit 0": "--ttl 3 s cannot cover two heartbeats",
+  "--ttl 0": "--ttl must be",
+  "--limit 0": "--limit must be",
+  "--heartbeat 0 and --ttl 0": "--ttl must be",
+  "a short lease and --follow 0": "--ttl 3 s cannot cover two heartbeats",
+  "--limit 0 and --follow 0": "--limit must be",
+  "--k 51 and a short lease": "--k must be",
+};
 
 // ---------------------------------------------------------------------------
 // run() refuses in the CLI's words, before connecting.
@@ -355,6 +372,14 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
     ["a short lease and --limit 0", { url: AT, ttl: 3, heartbeat: 2, limit: 0 }, ["--url", AT, "--ttl", "3", "--heartbeat", "2", "--limit", "0"], {}],
     ["--timeout 0 and a short lease", { url: AT, timeout: 0, ttl: 1 }, ["--url", AT, "--timeout", "0", "--ttl", "1"], {}],
     ["--follow 0", { url: AT, follow: 0 }, ["--url", AT, "--follow", "0"], {}],
+    // The order the numbers are read in, one copy since SMD-5387 (db/claim-run.ts): --ttl before --heartbeat, the
+    // lease pair before --limit and --follow, and --limit before --follow; --ttl 0 and --limit 0 each refused for its
+    // own rule.
+    ["--ttl 0", { url: AT, ttl: 0 }, ["--url", AT, "--ttl", "0"], {}],
+    ["--limit 0", { url: AT, limit: 0 }, ["--url", AT, "--limit", "0"], {}],
+    ["--heartbeat 0 and --ttl 0", { url: AT, ttl: 0, heartbeat: 0 }, ["--url", AT, "--heartbeat", "0", "--ttl", "0"], {}],
+    ["a short lease and --follow 0", { url: AT, ttl: 3, heartbeat: 2, follow: 0 }, ["--url", AT, "--ttl", "3", "--heartbeat", "2", "--follow", "0"], {}],
+    ["--limit 0 and --follow 0", { url: AT, limit: 0, follow: 0 }, ["--url", AT, "--follow", "0", "--limit", "0"], {}],
     // The bounds the CLI never had (SMD-2304 PR 5): claim_thoughts' int, Bun's pool max, and AbortSignal.timeout's range.
     ["--batch past claim_thoughts' int", { url: AT, batch: 2147483648 }, ["--url", AT, "--batch", "2147483648"], {}],
     ["--workers past the pool's max", { url: AT, workers: 2147483648 }, ["--url", AT, "--workers", "2147483648"], {}],
@@ -371,6 +396,8 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
     ["an egress policy that refuses every row", { url: AT }, ["--url", AT], {}],
     // …under a model named in the environment run() is given: its banner names it, as the CLI's does.
     ["the gate's refusal under OB1_METADATA_MODEL from env", { url: AT }, ["--url", AT], { OB1_METADATA_MODEL: "env-model" }],
+    // …past the CLI's door with four workers: its pool follows --workers, or run() refuses the client it is handed (SMD-5387).
+    ["--workers 4, then the gate's refusal", { url: AT, workers: 4 }, ["--url", AT, "--workers", "4"], {}],
   ];
   // Every bound case is checked for its refusal words: counted, so one renamed past BOUND_WORDS' patterns is seen (review pass 2).
   const boundCases = cases.filter(([w]) => boundWords(w) !== undefined).length;
@@ -380,6 +407,8 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
     const cli = await counted(["extract-entities.ts", ...argv], env);
     const words = boundWords(what);
     if (words) ok(cli.err.startsWith(words) && r.err.startsWith(words), `…refused for its bound, in the scanner's words (${JSON.stringify(cli.err.split("\n")[0].slice(0, 80))})`);
+    const first = FIRST_REFUSAL[what];
+    if (first) ok(cli.err.startsWith(first) && r.err.startsWith(first), `…refused first for ${JSON.stringify(first)}, on both doors: the order the numbers are read in (${JSON.stringify(cli.err.split("\n")[0].slice(0, 80))})`);
     ok(r.code === 2 && cli.code === 2, `extract run() with ${what}: exit 2, as the CLI (${r.code}, ${cli.code})`);
     ok(r.out === cli.out && r.err === cli.err && r.err !== "", `…in the CLI's words, the whole of both streams (${JSON.stringify(cli.err.trim().split("\n")[0].slice(0, 90))}${r.err === cli.err ? "" : ` — run() said ${JSON.stringify(r.err.slice(0, 90))}`})`);
     ok(r.seen === 0 && cli.seen === 0 && !(r.out + r.err + cli.out + cli.err).includes(MARK), `…before connecting, and without the password (${r.seen}, ${cli.seen})`);
@@ -438,6 +467,8 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
     ["a URL the readers split (?database=)", { url: `${AT}?database=other` }, ["--url", `${AT}?database=other`], {}],
     ["--workers 0", { url: AT, workers: 0 }, ["--url", AT, "--workers", "0"], {}],
     ["--k 51", { url: AT, k: 51 }, ["--url", AT, "--k", "51"], {}],
+    // The pass's own numbers sit between db/claim-run.ts's two halves, before the lease pair (SMD-5387).
+    ["--k 51 and a short lease", { url: AT, k: 51, ttl: 3, heartbeat: 2 }, ["--url", AT, "--k", "51", "--ttl", "3", "--heartbeat", "2"], {}],
     ["--min-sim 1.5", { url: AT, minSim: 1.5 }, ["--url", AT, "--min-sim", "1.5"], {}],
     ["--min-confidence -0.1", { url: AT, minConfidence: -0.1 }, ["--url", AT, "--min-confidence", "-0.1"], {}],
     ["a lease under two heartbeats", { url: AT, ttl: 3, heartbeat: 2 }, ["--url", AT, "--ttl", "3", "--heartbeat", "2"], {}],
@@ -477,6 +508,8 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
     ["a blank --note before --workers 0", { url: AT, workers: 0, reject: ID, note: " " }, ["--url", AT, "--workers", "0", "--reject", ID, "--note", " "], {}],
     // The banner on stdout, then the blanket gate (SMD-1903), under a judge model named in env.
     ["the egress gate's refusal under OB1_JUDGE_MODEL from env", { url: AT }, ["--url", AT], { OB1_JUDGE_MODEL: "env-judge" }],
+    // …past the CLI's door with four workers: its pool follows --workers, or run() refuses the client it is handed (SMD-5387).
+    ["--workers 4, then the egress gate's refusal", { url: AT, workers: 4 }, ["--url", AT, "--workers", "4"], { OB1_JUDGE_MODEL: "env-judge" }],
   ];
   // Every bound case is checked for its refusal words: counted, so one renamed past BOUND_WORDS' patterns is seen (review pass 2).
   const boundCases = cases.filter(([w]) => boundWords(w) !== undefined).length;
@@ -486,6 +519,8 @@ const boundWords = (what: string): string | undefined => BOUND_WORDS.find(([re])
     const cli = await counted(["consolidate.ts", ...argv], env);
     const words = boundWords(what);
     if (words) ok(cli.err.startsWith(words) && r.err.startsWith(words), `…refused for its bound, in the scanner's words (${JSON.stringify(cli.err.split("\n")[0].slice(0, 80))})`);
+    const first = FIRST_REFUSAL[what];
+    if (first) ok(cli.err.startsWith(first) && r.err.startsWith(first), `…refused first for ${JSON.stringify(first)}, on both doors: the order the numbers are read in (${JSON.stringify(cli.err.split("\n")[0].slice(0, 80))})`);
     ok(r.code === 2 && cli.code === 2, `consolidate run() with ${what}: exit 2, as the CLI (${r.code}, ${cli.code})`);
     ok(r.out === cli.out && r.err === cli.err && r.err !== "", `…in the CLI's words, the whole of both streams (${JSON.stringify(cli.err.trim().split("\n")[0].slice(0, 90))}${r.err === cli.err ? "" : ` — run() said ${JSON.stringify(r.err.slice(0, 90))}`})`);
     ok(r.seen === 0 && cli.seen === 0 && !(r.out + r.err + cli.out + cli.err).includes(MARK), `…before connecting, and without the password (${r.seen}, ${cli.seen})`);
@@ -1259,6 +1294,74 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   ok(early === 2 && exits.length === 3 && exits[2] === 130, `a release that never settles exits 130 after the grace (${early} → ${exits.length})`);
   uninstall();
   ok(listenerCounts() === before, `the uninstall takes both handlers off (${before} → ${listenerCounts()})`);
+}
+
+// ---------------------------------------------------------------------------
+// db/lease.ts's passDoor (SMD-5387): the CLI's door, in a child of its own, since
+// it exits. A body that installs the handlers through onPass after an await, as an
+// engine's run() does, and returns 7 after another: the pool is a connection per
+// worker and a spare, opened lazily (a body that queries nothing connects
+// nothing); the handlers are on while the body runs and off before the exit; and
+// the process exits with the body's code. A body that rejects leaves them off too.
+// ---------------------------------------------------------------------------
+{
+  const probe = `
+    import { passDoor } from "./lease.ts";
+    const n = () => ["SIGINT", "SIGTERM"].map((s) => process.listenerCount(s)).join(",");
+    const before = n();
+    let max = -1, during = "";
+    process.on("exit", (code) => { console.error(JSON.stringify({ code, before, during, after: n(), max })); });
+    await passDoor(${JSON.stringify(AT)}, 3, async (sql, onPass) => { max = sql.options.max; await Bun.sleep(1); onPass(() => null); during = n(); await Bun.sleep(1); return 7; });
+  `;
+  const door = await counted(["-e", probe]);
+  let seenDoor: { code?: number; before?: string; during?: string; after?: string; max?: number } = {};
+  try { seenDoor = JSON.parse(door.err.split("\n").filter((l) => l.startsWith(`{"code"`)).at(-1) ?? "{}"); } catch { /* read below as not seen */ }
+  const plusOne = (s?: string) => (s ?? "").split(",").map((x) => String(Number(x) + 1)).join(",");
+  ok(door.code === 7 && seenDoor.code === 7 && seenDoor.max === 4 && door.seen === 0,
+     `passDoor exits with the body's code, its pool a connection per worker and a spare, none opened by a body that queries nothing (exit ${door.code}, max ${seenDoor.max}, ${door.seen} connection(s))`);
+  ok(seenDoor.during === plusOne(seenDoor.before) && seenDoor.after === seenDoor.before,
+     `…the signal handlers on while the body runs, from its onPass, and off before the exit (SIGINT,SIGTERM listeners ${seenDoor.before} → ${seenDoor.during} → ${seenDoor.after})`);
+  const rejecting = probe.replace("await Bun.sleep(1); return 7;", "await Bun.sleep(1); throw new Error(\"body failed\");");
+  const failed = await counted(["-e", rejecting]);
+  let seenFailed: { before?: string; during?: string; after?: string } = {};
+  try { seenFailed = JSON.parse(failed.err.split("\n").filter((l) => l.startsWith(`{"code"`)).at(-1) ?? "{}"); } catch { /* read below as not seen */ }
+  ok(rejecting !== probe && failed.code !== 0 && failed.err.includes("body failed") && seenFailed.during === plusOne(seenFailed.before) && seenFailed.after === seenFailed.before,
+     `…and a body that rejects fails the process with its error, the handlers off before the exit (exit ${failed.code}, listeners ${seenFailed.before} → ${seenFailed.during} → ${seenFailed.after})`);
+}
+
+// ---------------------------------------------------------------------------
+// db/claim-run.ts's numbers (SMD-5387): the defaults the claim passes share, the
+// engine's own absent workers and timeout, and the lease pair refused before
+// --limit and --follow, from run()'s options and from argv alike.
+// ---------------------------------------------------------------------------
+{
+  const { claimEnds, claimNumbers, claimSizes, cliNumbers } = await import("./claim-run.ts");
+  const { commandLine, optionReader } = await import("./cli.ts");
+  const SPEC = { workers: "one", batch: "one", ttl: "one", heartbeat: "one", timeout: "one", limit: "one", follow: "optional" } as const;
+  const read = optionReader(SPEC);
+  const show = (v: unknown) => JSON.stringify(v, (_k, x) => (x === undefined ? "undefined" : x));
+  const none = claimNumbers(read, {}, { workers: 2, timeout: 300 });
+  ok(show(none) === show({ workers: 2, batch: 1, ttl: 900, heartbeat: 60, timeout: 300, limit: 0, follow: 0 }), `run()'s numbers with no option given: the engine's workers and timeout, one row a claim, a 900 s lease beaten every 60 s, no limit, no follow (${show(none)})`);
+  const noTimeout = claimNumbers(read, {}, { workers: 1, timeout: null });
+  const given = claimNumbers(read, { timeout: 30, workers: 4 }, { workers: 1, timeout: null });
+  ok(typeof noTimeout === "object" && noTimeout.timeout === null && noTimeout.workers === 1 && typeof given === "object" && given.timeout === 30 && given.workers === 4,
+     `an engine with no timeout of its own keeps none until --timeout is given, and a given number is read (${show(noTimeout)}, ${show(given)})`);
+  const derived = claimNumbers(read, { ttl: 10 }, { workers: 2, timeout: 300 });
+  ok(typeof derived === "object" && derived.heartbeat === 3, `a lease given alone beats every third of it (${show(derived)})`);
+  const order = claimNumbers(read, { ttl: 10, heartbeat: 60, limit: -1, follow: -1 }, { workers: 2, timeout: 300 });
+  ok(typeof order === "string" && /^--ttl 10 s cannot cover two heartbeats of --heartbeat 60 s/.test(order), `the lease pair is refused before --limit and --follow (${JSON.stringify(String(order).slice(0, 60))})`);
+  const first = claimSizes(read, { workers: 0, batch: 0 }, { workers: 2, timeout: 300 });
+  ok(typeof first === "string" && /^--workers/.test(first) && /flags:/.test(first), `the first broken rule is the one refused, with the flag list (${JSON.stringify(String(first).slice(0, 40))})`);
+  const endsAlone = claimEnds(read, { limit: 2, follow: 15 }, { ttl: 900, heartbeat: 60 });
+  ok(show(endsAlone) === show({ limit: 2, follow: 15 }), `claimEnds reads --limit and --follow once the pair stands (${show(endsAlone)})`);
+  const argv = (args: string[], timeout?: number) => cliNumbers(commandLine("x.ts", SPEC, {}, args), { workers: 2, timeout });
+  ok(show(argv([], 300)) === show({ workers: 2, batch: 1, ttl: 900, heartbeat: undefined, timeout: 300, limit: undefined, follow: undefined }),
+     `the CLI's numbers with no flag given: a heartbeat, a limit and a follow left for run() (${show(argv([], 300))})`);
+  const bare = argv(["--follow", "--timeout", "20"]);
+  ok(typeof bare === "object" && bare.follow === 15 && bare.timeout === 20 && typeof argv([]) === "object" && (argv([]) as { timeout?: number }).timeout === undefined,
+     `a bare --follow polls every 15 s, and a timeout is the one given or, with none of the engine's own, none (${show(bare)})`);
+  const pair = argv(["--ttl", "10", "--heartbeat", "60", "--limit", "2"], 300);
+  ok(typeof pair === "string" && /^--ttl 10 s cannot cover/.test(pair), `the CLI's lease pair is returned as its refusal, for the CLI to say (${JSON.stringify(String(pair).slice(0, 40))})`);
 }
 
 // ---------------------------------------------------------------------------
