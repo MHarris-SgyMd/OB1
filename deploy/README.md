@@ -2572,11 +2572,11 @@ In the profile's Prometheus the two are
 a last export leaves its last readings for Prometheus's lookback, five
 minutes (measured: a server killed in an outage, its gauge at 675 s and
 its count at 1, was read so until between 296 and 301 s after the kill). A
-server restarted while the authorization server is away reads 0 until a pass of
-its own has no answer, which needs a stream that names a grant: where it
-can trade no token, `auth` unreachable or refusing its secret, none opens,
-and it reads 0 for the rest of the outage. A pass that throws is said by
-its line and its record, and not by the gauge: one that throws before it has kept all of
+server restarted while the authorization server is away reads 0 until a pass
+of its own has no answer, which needs a stream that names a grant: where it
+can trade no token, `auth` unreachable or refusing its secret, none opens, and
+it reads 0 for the rest of the outage. A pass that throws is said by its line
+and its record, and not by the gauge: one that throws before it has kept all of
 its answers, or as it writes the line that says an outage is over, can
 leave an outage open by the gauge while passes throw, whatever the
 authorization server answered. With the machine's clock set back past the
@@ -2593,9 +2593,9 @@ stream was kept, and the line that ended it read 300 s (measured once,
 SMD-4493). Stopped for eight minutes with one stream held under a grant,
 the first pass with no answer began 23 s after the stop, `grants`'
 `unanswered_since` was that pass's start, the gauge read above 0 at the
-export after it, and the line that ended it read 480 s (measured once,
+export after it, and the line at the outage's end read 480 s (measured once,
 SMD-5037). With `auth` away no token is traded anew: one traded before is
-served until it lapses, and a listen under a token that had lapsed was
+served until it lapses; a listen under a token that had lapsed was
 answered 503, and no stream opened (measured once, 640 s into such an
 outage). With the list alone unreadable a sign-in went through, and its
 stream was counted.
@@ -3541,9 +3541,9 @@ folder, each evaluated every 30 s:
   at each reading for 2 minutes. No server holds a stream yet (SMD-4347's
   last pull request turns them on), so until then it reads normal.
   - **What it means.** Until the question is answered, no listen stream is
-    ended because its grant ended. The streams of revoked callers and an
-    operator's orders go on as ever: they are the first question's. What a
-    revocation on the page of grants does meanwhile is by the cause ("With
+    ended because its grant ended. Revoked callers' streams, and those under an
+    operator's order, are ended as ever: they are the first question's. What a
+    revocation on the page of grants does meanwhile depends on the cause ("With
     no answer from the authorization server", above). Where `mcp`'s secret
     is refused, the revocation is made, and the grant's streams are kept
     until the question is answered (measured once: kept through three
@@ -3552,13 +3552,13 @@ folder, each evaluated every 30 s:
     fails: make it again once the list is read. Where `auth` is stopped,
     there is no page of grants to make it on.
   - **What it does not see.** A stream under a token that names no grant is
-    not counted, so with an `auth` built before SMD-4493, whose tokens name
-    none, the count is 0 and this rule cannot fire, while no grant's end
+    not counted. So with an `auth` built before SMD-4493, whose tokens name
+    none, the count is 0 and this rule cannot fire, though no grant's end
     reaches those streams ("A stream whose token named no grant", above:
     rebuild `auth`).
   - **What to do.** Read the cause in `mcp`'s own line, `listen pass: the
-    authorization server did not say …`, and mend it by the table under
-    that heading: the alert clears once a pass is answered. To end a
+    authorization server did not say …`, and mend it by the table of causes
+    under that line, above: the alert clears once a pass is answered. To end a
     revoked grant's streams sooner, wait ten minutes after the revocation,
     so that no token of the grant is still good, then order them ended with
     `end_listen_streams`, by their caller's name as keyed `/health` gives
@@ -3566,17 +3566,17 @@ folder, each evaluated every 30 s:
     at the next pass that the REST core answers. Made sooner, it is
     answered by a client that is still there opening another stream under
     its token, and a second order on that name is refused for 20 minutes.
-    A restart of `mcp` ends every stream too and forgets the outage, at a
-    cost: where `auth` cannot be reached, or refuses `mcp`'s secret, the
+    A restart of `mcp` ends every stream too, and forgets the outage. It has
+    a cost where `auth` cannot be reached, or refuses `mcp`'s secret: the
     restarted server can trade no token, so every token caller is refused
     until that is mended, and with no stream naming a grant this alert
     clears while the cause stands.
   - **When it fires and clears.**
     - It fires 5 to about 7.5 minutes after the authorization server stops
-      answering, with such a stream held throughout: up to a minute to the
-      pass that first has no answer, 3 minutes of the gauge, an export and
-      an evaluation, and its 2 minutes. The summary's time is the gauge's,
-      counted from that pass.
+      answering, with a stream that names a grant held throughout: up to a
+      minute to the pass that first has no answer, 3 minutes of the gauge, an
+      export and an evaluation, and its 2 minutes. The summary's time is the
+      gauge's, counted from that pass.
     - It is normal within about an export and an evaluation of the end of
       the pass that is answered: 35 s where exports are 5 s apart, 90 s at
       a minute's. That pass is up to a minute after the authorization
@@ -3590,20 +3590,20 @@ folder, each evaluated every 30 s:
       it reads nothing, however long the gauge has read. A reading that
       catches the count at 0 starts the 2 minutes again.
     - A stream that names a grant, opened with the gauge already past 3
-      minutes, makes it pending within about an export and an evaluation,
-      and firing 2 minutes on.
+      minutes, makes the rule pending within about an export and an
+      evaluation, and firing 2 minutes on.
     - A server that ends without a last export, killed or stopped while the
       collector is away, leaves its last readings of both series for 5
-      minutes. With such a stream held and the gauge past 3 minutes, the
-      rule can fire, or go on firing, for a server that is gone. A server
-      started after it is read by its own two alone.
+      minutes. Where it held a stream that names a grant, and its gauge was
+      past 3 minutes, the rule can fire, or go on firing, for a server that is
+      gone. A server started after it is read by its own two series alone.
     - It reads both series as last exported, as the rule above reads its
-      gauge: those times hold for exports a minute apart or less, and what
-      that entry says of exports minutes apart holds of this rule too.
+      gauge: the times above hold for exports a minute apart or less, and what
+      that rule's entry says of exports minutes apart holds of this rule too.
   - **Measured** on scratch stacks, one stream held under a grant, seven
-    runs, each a single case of the times above. Exporting every 5 s, with
-    `auth` stopped, its list of ended grants unreadable, and `auth` holding
-    another secret for `mcp`, five runs: pending at a reading of the gauge
+    runs, each a single case of the times above. Exporting every 5 s, five
+    runs, each with `auth` stopped, or its list of ended grants unreadable, or
+    `auth` holding another secret for `mcp`: pending at a reading of the gauge
     between 185 and 196 s, firing between 305 and 316 s, which was 5.3 to
     6.1 minutes after the outage was made, and normal 7 to 18 s after the
     answered pass in the three that had one. Exporting every minute, as a
