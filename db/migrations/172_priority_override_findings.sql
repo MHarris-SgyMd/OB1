@@ -26,8 +26,8 @@
 --     operator's is then the winner, not the source's. Its evidence is
 --     {agents: [{id, level, maker, asserted_at}], source: {id, level, maker,
 --     asserted_at}}, its statements the differing agents' (oldest first) and the
---     source's. A decision holds it back while the source's statement and each
---     differing agent's level are those decided on (review pass 1).
+--     source's. A decision holds it back while the source's level and each
+--     differing agent's level are those decided on (review passes 1 and 2).
 --   * ob1_priority_override_found(kind, key): the condition, for one normalised
 --     item: zero rows, or one with the statements and the evidence. The one
 --     copy of the rule: the scan and the writers both read it.
@@ -35,9 +35,9 @@
 --     function — refresh the pending one when its statements, evidence or
 --     window moved; hold it back when a decision on the same statements does
 --     (within its window, or for a settled finding at all; an override, when
---     the decision was on the same source statement and every differing
---     agent's level, so an agent re-stating its level with a new reason
---     raises nothing, the maintainer's choice in review pass 1); else write it,
+--     the decision was on the source's level and every differing agent's
+--     level, so a level re-stated with a new reason or due time raises
+--     nothing, the maintainer's choice in review pass 1); else write it,
 --     ON CONFLICT on 142's one-pending index. Answers {id, status, step}: step
 --     found, refreshed, unchanged or suppressed. With nowait, a pending finding
 --     another transaction holds (a decision in flight) is left to it: NULL.
@@ -118,14 +118,22 @@ DECLARE
   v_need text[][] := ARRAY[
     ARRAY['ob1_work_claim_text(text, integer, text)', '115 (ob1_work_claim_text)'],
     ARRAY['ob1_priority_item(text, text)', '116 (ob1_priority_item)'],
+    ARRAY['ob1_priority_item_exists(text, text)', '116 (ob1_priority_item_exists)'],
+    ARRAY['ob1_priority_isolation(text)', '116 (ob1_priority_isolation)'],
+    ARRAY['ob1_priority_tier(boolean, boolean, text)', '116 (ob1_priority_tier)'],
+    ARRAY['ob1_priority_json(priority_assertions)', '116 (ob1_priority_json)'],
+    ARRAY['ob1_priority_is_maker(priority_assertions, text, uuid)', '116 (ob1_priority_is_maker)'],
     ARRAY['ob1_priority_actor(jsonb, text)', '116 (ob1_priority_actor)'],
     ARRAY['ob1_registry_kind(uuid, text)', '046 (ob1_registry_kind)'],
+    ARRAY['ob1_item_lock(uuid)', '117 (ob1_item_lock)'],
+    ARRAY['ob1_envelope_plugin(text)', '117 (ob1_envelope_plugin)'],
     ARRAY['ob1_priority_owns_item(text, text, uuid, text)', '117 (ob1_priority_owns_item)'],
     ARRAY['ob1_priority_subject(text, text)', '122 (ob1_priority_subject)'],
     ARRAY['ob1_item_settled(text, text)', '122 (ob1_item_settled)'],
     ARRAY['ob1_priority_open(text, text)', '122 (ob1_priority_open)'],
     ARRAY['effective_priority(jsonb, jsonb, timestamp with time zone)', '122 (effective_priority)'],
     ARRAY['ob1_priority_due(priority_assertions, text, text, boolean)', '125 (ob1_priority_due)'],
+    ARRAY['ob1_priority_lock_key(text, text)', '133 (ob1_priority_lock_key)'],
     ARRAY['ob1_priority_lock(text, text)', '133 (ob1_priority_lock)'],
     ARRAY['ob1_priority_winner(text, text)', '133 (ob1_priority_winner)'],
     ARRAY['ob1_priority_project(text, text)', '133 (ob1_priority_project)'],
@@ -259,16 +267,17 @@ BEGIN
   -- settled finding at all (142's review pass 1). A statement new since (a
   -- moved deadline, the source's new level) raises it at once (142's review
   -- pass 6). An override is held back by its levels instead (the maintainer,
-  -- SMD-5390 review pass 1): while the source's statement is the one decided
-  -- on and every differing agent states a level it stated then, an agent's
-  -- same level said again (a new reason, a new statement id) raises nothing;
-  -- an agent's new level, an agent not in the decision, or the source's new
-  -- statement raises it.
+  -- SMD-5390 review pass 1): while the source states the level decided on and
+  -- every differing agent states a level it stated then, a level said again
+  -- (a new reason, a new due time board-sync copies from Linear, a new
+  -- statement id) raises nothing; an agent's new level, an agent not in the
+  -- decision, or the source's new level raises it (review pass 2: the
+  -- source's statement id was compared, so its due time moving raised it).
   SELECT p.* INTO v_f FROM priority_findings p
    WHERE p.kind = p_kind AND p.item_kind = p_item_kind AND p.item_key = p_item_key
      AND p.suppressed_until IS NOT NULL
      AND CASE WHEN p_kind = 'override'
-              THEN (p_evidence->'source'->>'id') = (p.evidence->'source'->>'id')
+              THEN (p_evidence->'source'->'level') = (p.evidence->'source'->'level')
                    AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(p_evidence->'agents', '[]'::jsonb)) n
                                     WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(p.evidence->'agents', '[]'::jsonb)) o
                                                        WHERE o->>'maker' = n->>'maker' AND o->'level' = n->'level'))
@@ -294,7 +303,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_priority_finding_put(text, text, text, uuid[], jsonb, integer, timestamp with time zone, boolean) IS
-  'One priority finding of a kind on a normalised item, written as 142''s scan writes it: the pending one refreshed when its statements, evidence or window moved (step refreshed, else unchanged); none raised while a decision on the same statements holds it back (an override: on the same source statement, every differing agent at a level it stated then), within its window or for a settled finding at all (step suppressed, naming that decided finding and its status); else a new pending one (step found; ON CONFLICT on the one-pending index, a row written first answered unchanged). Answers {id, status, step}. With p_nowait, a pending finding another transaction holds is left to it: NULL. Called by ob1_priority_review and ob1_priority_override_step, so the two write alike. Migration 172 / SMD-5390.';
+  'One priority finding of a kind on a normalised item, written as 142''s scan writes it: the pending one refreshed when its statements, evidence or window moved (step refreshed, else unchanged); none raised while a decision on the same statements holds it back (an override: the source at the level decided on, every differing agent at a level it stated then), within its window or for a settled finding at all (step suppressed, naming that decided finding and its status); else a new pending one (step found; ON CONFLICT on the one-pending index, a row written first answered unchanged). Answers {id, status, step}. With p_nowait, a pending finding another transaction holds is left to it: NULL. Called by ob1_priority_review and ob1_priority_override_step, so the two write alike. Migration 172 / SMD-5390.';
 
 -- ---------------------------------------------------------------------------
 -- 4. ob1_priority_override_step — the writers' step for one item

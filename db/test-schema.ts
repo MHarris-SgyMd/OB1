@@ -28706,9 +28706,13 @@ console.log("\n[155] Migration 172: priority override findings — on an unsettl
     await say(srcT, 3, SRC);
     const srcOpen = await say(srcT, 1, BOT);
     await decide(srcOpen.override_finding!.id, "reject");
+    // The source's same level in a new statement (board-sync re-stating Linear's level with a new reason or due time)
+    // raises nothing: the hold reads its level, not its statement (review pass 2).
+    const srcSame = await say(srcT, 3, SRC, { reason: "[155] the board's same level, said again" });
     const srcMoved = await say(srcT, 4, SRC);
-    assert(srcMoved.outcome === "asserted" && srcMoved.override_finding?.step === "found" && srcMoved.override_finding.id !== srcOpen.override_finding!.id,
-      `a rejected override is raised again by the source's new level (${JSON.stringify(srcMoved.override_finding)})`);
+    assert(srcSame.outcome === "asserted" && srcSame.override_finding?.step === "suppressed" && srcSame.override_finding.status === "rejected"
+        && srcMoved.outcome === "asserted" && srcMoved.override_finding?.step === "found" && srcMoved.override_finding.id !== srcOpen.override_finding!.id,
+      `a rejected override is held back by the source's same level in a new statement, and raised again by the source's new level (${JSON.stringify(srcSame.override_finding)}, ${JSON.stringify(srcMoved.override_finding)})`);
     // …and another agent's level raises it again, the first agent's unchanged.
     const twoT = await thought("[155] a note a second agent states on after a reject");
     await say(twoT, 3, SRC);

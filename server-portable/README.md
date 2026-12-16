@@ -2005,8 +2005,8 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   there states another level, the brain opens an override finding at once for an
   operator to decide. `{id, status, step}`, step `found` (opened), `refreshed` or
   `unchanged` (pending already), `suppressed` (an operator decided it at these same
-  levels — the source's statement and each agent's level as they were — so an
-  agent's level said again raises nothing: `id` and `status` that decision's) or `moot` (this statement ended it);
+  levels — the source's level and each agent's level as they were — so a
+  level said again raises nothing: `id` and `status` that decision's) or `moot` (this statement ended it);
   null when there is nothing to say, the step was skipped (the scan running, or a
   role without the findings' grants), or the key is capture-only, which is never
   shown it, as the winner. The text says it, naming `review_priority_finding`.
