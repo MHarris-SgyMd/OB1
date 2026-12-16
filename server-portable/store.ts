@@ -1261,22 +1261,13 @@ export type EntityCounts = {
  */
 export type EntityPathLink = { relation: string; direction: "out" | "in" | "both"; support: number; confidence: number };
 /**
- * A bounded path between two entities (SMD-2993 PR 3): `found` with the entities in order and a link a hop; `none` when
- * no path of `maxHops` or fewer stands, `capReached` saying whether the cap ended the search (false: an end's entities
- * ran out, so none stands at any length; null for another outcome); `bound` when the search's next step would read
- * past its budget of edge rows (a path may still exist; `stoppedAt` says where); `changed` when a hop it found was gone by the time its links
- * were read, twice; `missing`, the ids no entity has (no search run). `read` counts the edge rows the search read, both
- * attempts' when it searched again.
+ * A bounded path between two entities (SMD-2993 PR 3), read in one snapshot: `found` with the entities in order and a
+ * link a hop; `none` when no path of `maxHops` or fewer stands, `capReached` saying whether the cap ended the search
+ * (false: an end's entities ran out, so none stands at any length; null for another outcome); `bound` when the search's
+ * next step would read past its budget of edge rows (a path may still exist); `missing`, the ids no entity has (no
+ * search run). `read` counts the edge rows of the steps the search took.
  */
-export type EntityPath = { outcome: "found" | "none" | "bound" | "changed"; entities: EntityRecord[]; links: EntityPathLink[]; read: number; missing: string[]; capReached: boolean | null; stoppedAt: EntityPathStop | null };
-/**
- * Where a bounded path's search stopped at its budget (SMD-2993 PR 3's review pass 3): `left`, the relation rows left
- * in that search's budget, and one side an end: how many hops it had gone from that end, how many entities its next
- * step held, whether their relation rows, counted together, passed the rows left, and, when that step was one entity
- * whose rows alone passed them, that entity's id.
- */
-export type EntityPathStopSide = { hops: number; entities: number; over: boolean; crowdedId: string | null };
-export type EntityPathStop = { left: number; from: EntityPathStopSide; to: EntityPathStopSide };
+export type EntityPath = { outcome: "found" | "none" | "bound"; entities: EntityRecord[]; links: EntityPathLink[]; read: number; missing: string[]; capReached: boolean | null };
 
 const numberOr = (v: unknown, fallback: number): number => {
   const n = Number(v);

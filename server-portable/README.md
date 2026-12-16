@@ -1610,24 +1610,18 @@ the same, slower.
   to-indexes no further than the rows left: a hub is one entity and hundreds of thousands
   of rows, so the frontier's size alone spent the budget on it), and reads at most 20,000
   edge rows (`ENTITY_PATH` in `store-sql.ts`), beside counting each side's rows to that
-  bound before a step (a side's count kept until it expands); a call that searches again
-  reads up to twice that. Each hop's link is read from
-  the end the search expanded, whose rows it read within the budget. `outcome` is `found` (the entities in
-  order, and a link a hop: the relation, with its direction, that the most thoughts state
-  between the two, its direction from the hop's first entity, its support and highest
-  confidence), `none` (no
-  path within the cap; `capReached` false when an end's entities ran out, so none at any
-  length, as each step read the relations: one written while the search ran can be
-  missed), `bound` (the next step would read past the budget, a write since its count
-  included: a path may still exist; `stoppedAt` gives the rows left, each end's hops and
-  next step, and the one entity whose rows alone passed the rows left; one on the way is
-  on every path, and the reply gives the two questions, each with its max_hops, whose
-  paths join into a shortest one) or
-  `changed` (a hop withdrawn between the search and the read of its links, twice; once,
-  it searches again). By id alone: an id no entity has is `ENTITY_NOT_FOUND` (404). Cost
+  bound before a step (a side's count kept until it expands). The whole read is one
+  `REPEATABLE READ READ ONLY` snapshot, so a write while it runs is not seen; each hop's
+  link is made from the rows its expanded end's step read. `outcome` is `found` (the
+  entities in order, and a link a hop: the relation, with its direction, that the most
+  thoughts state between the two, its direction from the hop's first entity, its support
+  and highest confidence), `none` (no path within the cap; `capReached` false when an
+  end's entities ran out, so none at any length) or `bound` (the next step would read past
+  the budget: a path may still exist). By id alone: an id no entity has is
+  `ENTITY_NOT_FOUND` (404). Cost
   (`changes/smd-2993-pr-3.md`): milliseconds at stable's size; at a million thoughts
-  (14.3 million edge rows) a p95 of tens of milliseconds and 124 ms at worst over five runs,
-  a random pair `bound` one time in fifty at three hops and one in eight at four. A* was weighed and declined: entities have no
+  (14.3 million edge rows) a p95 of tens of milliseconds with a warm cache and seconds on a
+  cold one, a random pair `bound` one time in thirty at three hops and one in seven at four. A* was weighed and declined: entities have no
   coordinates, and a landmark table's bounds are weak in a graph around a hub.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
   confidences, counts, times and pass keys; an entity's name and a thought's title are
