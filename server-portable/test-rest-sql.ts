@@ -5136,7 +5136,7 @@ console.log("\n[33] A capture's structured metadata (SMD-4769): a capture-only k
   ];
   const got = await Promise.all(cases.map(([, m]) => refused(m)));
   const wrong = cases.filter(([, , problem, key], i) => got[i].code !== "REFUSED_METADATA_SHAPE" || got[i].problem !== problem || got[i].key !== key);
-  assert(wrong.length === 0, `each over-bound or misshapen metadata is refused REFUSED_METADATA_SHAPE by its problem and key (${wrong.map(([what], i) => `${what}: ${JSON.stringify(got[cases.findIndex((c) => c[0] === what)])}`).join("; ") || `${cases.length} cases`})`);
+  assert(wrong.length === 0, `each over-bound or misshapen metadata is refused REFUSED_METADATA_SHAPE by its problem and key (${wrong.map(([what]) => `${what}: ${JSON.stringify(got[cases.findIndex((c) => c[0] === what)])}`).join("; ") || `${cases.length} cases`})`);
   const fourDeep = await rest("POST", "/v1/thoughts", { content: "[33] four deep", metadata: { nested: { a: [{ b: [1] }] } } }, KEYS.hook);
   assert(fourDeep.status === 201, `four arrays or objects deep is within the bound (${fourDeep.status} ${JSON.stringify(fourDeep.body).slice(0, 120)})`);
   // The size bound at its edge (review pass 1): exactly 32,768 bytes as JSON taken, one more refused.

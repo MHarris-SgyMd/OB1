@@ -5939,9 +5939,9 @@ if (want("10")) {
   const seed = async (content: string) =>
     ((await sql`SELECT upsert_thought(${content}, ${{ metadata: {} }}::jsonb) AS r`)[0].r as { id: string }).id;
   const t1 = await seed("Anita migrated Open Brain to PostgreSQL 16 last week.");
-  const t2 = await seed("Dev paired with Anita on the Open Brain search index.");
+  await seed("Dev paired with Anita on the Open Brain search index.");
   const t3 = await seed("Priya prefers Redis for the session cache.");
-  const poison = await seed("The hemlock note.");
+  await seed("The hemlock note.");
   for (let i = 0; i < 6; i++) await seed(`Filler ${i} about observability dashboards.`);
   // A thought over the extraction window (SMD-1879): six paragraphs of ~130
   // estimated tokens, each naming the ledger, against OB1_EXTRACT_CHUNK_TOKENS=300
@@ -12458,7 +12458,9 @@ if (want("10h")) {
         let loopEdits = 0;
         judgeMode = "503";
         onOwn = async (t) => {
-          if (t.includes("Gate note 20")) await sql`SELECT update_thought(${loopT}::uuid, ${`Gate note 20: sweep-pass-good work, edited at each call that fails, edit ${++loopEdits}.`})`;
+          if (!t.includes("Gate note 20")) return;
+          loopEdits += 1;
+          await sql`SELECT update_thought(${loopT}::uuid, ${`Gate note 20: sweep-pass-good work, edited at each call that fails, edit ${loopEdits}.`})`;
         };
         const loopAsked = ownCalls;
         const loopRun = await orHung(sweep({ signal: backstop() }), 20_000).finally(() => { judgeMode = "answer"; onOwn = null; });
@@ -18210,7 +18212,7 @@ if (want("16")) {
 
   // SMD-1803: the CLI's day() over a proposal thought with no ISO-form date.
   // Every --list above ran on real dates, where the pre-fix new Date().toISOString()
-  // and the fix agree — so a revert of db/consolidate.ts's null/infinity handling
+  // and the fix agree — so a revert of db/consolidate-review.ts's null/infinity handling
   // survives every assertion so far. Plant an infinity- and a NULL-dated thought,
   // propose the pair, and list it: pre-fix, day() throws on the infinity row and
   // the whole --list exits non-zero; the NULL row fabricates 1970-01-01.
@@ -23561,7 +23563,7 @@ if (want("18")) {
       assert(viewDenied === "", `…and reads the community view, the seven ops views and lint-sweep's seven through its own SELECT grants (${grantedViews([...ALL_GROUPS]).length} views; denied: ${viewDenied || "none"})`);
       const seqDenied: string[] = [];
       for (const s of grantedSequences(["community"])) {
-        try { await asRole.unsafe(`SELECT nextval('${s}')`); } catch (e) { seqDenied.push(s); }
+        try { await asRole.unsafe(`SELECT nextval('${s}')`); } catch { seqDenied.push(s); }
       }
       assert(seqDenied.length === 0, `…and takes a value from each of the ${grantedSequences(["community"]).length} listed sequences (denied: ${seqDenied.join(", ") || "none"})`);
       // (one call per function: Bun binds a JS array as a comma-joined string,
@@ -26665,9 +26667,8 @@ if (want("28")) {
   const connB = new SQL({ url: URL_, max: 1 });
   let releaseA: () => void = () => {};
   const held = new Promise<void>((resolve) => { releaseA = resolve; });
-  let aResult: Cap | undefined, aPid = 0;
+  let aResult: Cap | undefined;
   const aDone = connA.begin(async (tx: SQL) => {
-    aPid = Number((await tx`SELECT pg_backend_pid() AS pid`)[0].pid);
     aResult = ((await tx`SELECT upsert_thought('060 live: the same text twice', ${{ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: MODEL }}::jsonb, ${unit(5)}::vector) AS r`) as { r: Cap }[])[0].r;
     await held;
   });

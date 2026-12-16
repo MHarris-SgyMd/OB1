@@ -2548,10 +2548,42 @@ no stream names one, so that it ends when the authorization server answers
 again; `mcp` restarted holds no outage. A grant that ends meanwhile is listed
 all the same: its streams are ended at the first pass that is answered, and
 until then `end_listen_streams` ends them, by their caller's name.
-The two lines and their records are all that tell of this outage:
-the gauge above, `listen`'s `pass` on keyed `/health` and the
-alert read the REST core's question alone; the second question is
-to have its own (SMD-5037). With `auth` stopped for four
+Where the server sends metrics, two series of their own tell of this
+outage (SMD-5037). The first is a gauge of how long:
+`ob1.mcp.listen_pass.grants_unanswered`, in seconds with no label. It is
+this outage's age, counted from the pass that first had no answer. It
+reads 0 once this question is answered whole at a pass, and from the end
+of the stop's drain. Unlike the gauge above, it reads on whether or not a
+held stream names a grant (the maintainer's choice of 2026-12-15). Such an
+outage can only begin while one does; once the last has gone the server
+asks on, of no grant, and the gauge reads until that is answered. The
+second is a count of the streams that such an answer could end:
+`ob1.mcp.listen_streams.granted`, how many held streams name a grant, an
+up-down counter with no label, and a part of the count of all the streams
+(below). Two streams of one grant are two. A key caller's stream, and one
+under a token that names no grant, are none. The count reads 0 from the end
+of the stop's drain too. So this gauge, when it is above 0, says that the
+authorization server is not answering this server, and the count above 0
+beside it says that streams are kept meanwhile that an answer might end.
+By the rule the other series follow, the two are
+`ob1_mcp_listen_pass_grants_unanswered_seconds` and
+`ob1_mcp_listen_streams_granted` in the profile's Prometheus, and neither
+name is yet read on a stack. A server that ends without a last export
+leaves its last readings for Prometheus's lookback, five minutes. A server
+restarted while the authorization server is away reads 0 until a pass of
+its own has no answer. A pass that throws is said by its line and its
+record, and not by the gauge: one that throws before it has kept all of
+its answers, or as it writes the line that says an outage is over, can
+leave an outage open by the gauge while passes throw, whatever the
+authorization server answered. With the machine's clock set back past the
+outage's start, this gauge reads 0 until the clock passes that start
+again, as the gauge above does of its own. A server that trades no OAuth
+token has no such question, and sends neither series.
+`listen`'s `pass` on keyed `/health` says since when, under `grants`
+(below). No panel shows either series and no alert rule reads them yet:
+the dashboard's panel and the alert are of the REST core's question alone,
+and those for this one are SMD-5037's second pull request, which also
+reads the two names on a stack. With `auth` stopped for four
 and a half minutes on a scratch stack, the cause read `no answer within 10
 s`, every stream was kept, and the line that ended it read 300 s (measured
 once, SMD-4493).
@@ -2809,7 +2841,15 @@ answer, set until a pass is answered whole. `answered` is null until a pass
 has been answered, which a server that has held no stream has never had, and
 `unanswered_since` whenever no outage is open.
 It stands through a time with no stream held, the REST core still
-being asked then, of no caller. It rides on the brain's record,
+being asked then, of no caller. Where the server trades OAuth
+tokens, `pass` has `grants` too (SMD-5037): the same two, of the pass's
+second question ("The same pass asks a second question", above). There
+`answered` is when the authorization server last answered a request of that
+question, and `unanswered_since` when the pass was made that first had one
+with no answer. A pass with no grant to ask of and no such outage open asks
+nothing, and leaves both as they were, so `answered` is null on a server
+none of whose streams has named a grant. A server that trades none has no
+`grants`. `listen` rides on the brain's record,
 so where the route answers `ok` there is no count, and the metric is the only
 reading: with the REST core away (that request's line is `error`, `FAILED`),
 with the key not cleared within the deadline, and for a key that may not read
@@ -3255,13 +3295,17 @@ What it holds, from the servers (the workers send nothing, SMD-2910):
   a classic histogram (`_bucket`, `_count`, `_sum`), each label the attribute
   underscored (`ob1_tool`, `gen_ai_request_model`, `error_type`); `job` is the
   service's name, `instance` its `service.instance.id`, new at each start, and
-  a pipeline tier's `deployment_environment_name` its tier. Three more are
+  a pipeline tier's `deployment_environment_name` its tier. Five more are
   single series with no label of their own: `process_uptime_seconds`, which
   every server sends from its start; `ob1_mcp_listen_streams`, which a
   server sends only where it holds listen streams (none does yet;
-  SMD-4458); and `ob1_mcp_listen_pass_unanswered_seconds`, which such a
-  server sends too (SMD-4493), its name measured on a scratch stack. Such a
-  server also sends one more histogram (`ob1.mcp.listen_stream.duration`,
+  SMD-4458); `ob1_mcp_listen_pass_unanswered_seconds`, which such a
+  server sends too (SMD-4493), its name measured on a scratch stack; and
+  `ob1_mcp_listen_pass_grants_unanswered_seconds` and
+  `ob1_mcp_listen_streams_granted`, which such a server sends where it
+  trades OAuth tokens (SMD-5037), their names by the rule the others
+  follow and not yet read on a stack. A server that holds listen streams
+  also sends one more histogram (`ob1.mcp.listen_stream.duration`,
   SMD-4459), the seconds each stream was held, by how it ended. Neither its
   name here nor its label's was measured: by the rule the six above follow,
   and as check 37 reads the name, `ob1_mcp_listen_stream_duration_seconds`
