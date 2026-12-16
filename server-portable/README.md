@@ -2572,7 +2572,10 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   most 200 UTF-16 units (`bad_value`, `value_too_long` with its `length`), and
   `kind`, read too, only a word as a key is, 2–40 lower-case letters, digits and
   underscores starting with a letter (`bad_kind`); a key's own value is the
-  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`)), SMD-1978's pointer
+  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`); a key under a plugin's
+  prefix, its name with hyphens made underscores then `_`, is that plugin's own, refused to any other caller
+  and to an edit's patch alike (`plugin_key` with the `plugin`, SMD-5384)), `REFUSED_SOURCE_RESERVED` (with
+  the `source`: `linear`, the board's, SMD-3600, or a plugin's name, with the `plugin`, SMD-5384), SMD-1978's pointer
   codes (`DERIVED_FROM_MISSING` with a reader's `positions`, a reader's `REFUSED_SUPERSEDES_UNKNOWN`,
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync

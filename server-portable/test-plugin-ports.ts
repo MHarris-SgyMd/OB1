@@ -3183,9 +3183,15 @@ console.log("\n[readwise] its webhook: each highlight captured once, through the
   await old("An old highlight with a book id that is no number.", { source: "readwise", readwise_highlight_id: 8007, readwise_book_id: "b7" });
   await old("An old highlight whose tags are a string.", { source: "readwise", readwise_highlight_id: 8008, readwise_book_id: 7, tags: "a,b" });
   await old("A readwise thought whose id is not a number.", { source: "readwise", readwise_highlight_id: "x8004", readwise_book_id: 7 });
-  // Any capture key may label a capture readwise: the block copies only thoughts first captured by no key, as the old server's and readwise-import's were.
-  const keyed = await rest("POST", "/v1/thoughts", { content: "A capture key's thought labelled readwise.", source: "readwise", metadata: { readwise_highlight_id: 8006, readwise_book_id: 7 } }, KEYS.capture);
-  assert(keyed.status === 201, `a capture key may label a capture readwise (${keyed.status})`);
+  // A capture key may no longer label a capture readwise (SMD-5384: the plugin's key is refused first), but a brain may
+  // hold one captured before: the block copies only thoughts first captured by no key, as the old server's and
+  // readwise-import's were. One stands in, captured by the key under no plugin's labels and relabelled as before.
+  const keyedContent = "A capture key's thought labelled readwise.";
+  const refusedLabel = await rest("POST", "/v1/thoughts", { content: keyedContent, source: "readwise", metadata: { readwise_highlight_id: 8006, readwise_book_id: 7 } }, KEYS.capture);
+  const keyed = await rest("POST", "/v1/thoughts", { content: keyedContent }, KEYS.capture);
+  await sql`UPDATE thoughts SET metadata = metadata || (${JSON.stringify({ source: "readwise", readwise_highlight_id: 8006, readwise_book_id: 7 })}::text)::jsonb WHERE content = ${keyedContent}`;
+  assert(refusedLabel.status === 400 && refusedLabel.body.code === "REFUSED_METADATA_SHAPE" && refusedLabel.body.problem === "plugin_key" && refusedLabel.body.plugin === "readwise" && keyed.status === 201,
+    `a capture key is refused the readwise plugin's labels, and its capture under none stands in for one from before (${refusedLabel.status} ${JSON.stringify(refusedLabel.body)} | ${keyed.status})`);
   const copy = new SQL({ url: URL_, max: 1 });
   try {
     for (let run = 1; run <= 2; run++) await copy.unsafe(statements);

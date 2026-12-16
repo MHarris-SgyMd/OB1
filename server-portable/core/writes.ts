@@ -27,6 +27,7 @@ import { PASS_SETTLED_PREFIX } from "../consolidate.ts";
 import type { Reviewer } from "../proposal-review.ts";
 import { faultCode, sqlState } from "../sqlstate.ts";
 import { isRecord } from "../is-record.ts";
+import { PLUGINS } from "../../plugins/registry.ts";
 
 // A caller-set metadata key (SMD-2014): lower-case, starts with a letter, 2-40
 // characters — the shape a reader can filter on. The server owns some keys of
@@ -57,6 +58,23 @@ const META_KEY_RE = /^[a-z][a-z0-9_]{1,39}$/;
  * of a closed ticket's claims trusts (migration 118), so a key that could write one could end other keys' claims.
  */
 const IMPORTER_SOURCES: ReadonlySet<string> = new Set<string>(["linear"]);
+/**
+ * The plugin owning a label (SMD-5384), when it is not `caller`, the plugin whose ctx.call this is (CallOptions.plugin,
+ * set by the core from the manifest, never by the caller). Each plugin of the tree (plugins/registry.ts, whether or not
+ * this brain runs it) owns its name as a capture's `source`, and its name with hyphens made underscores, then `_`, as a
+ * metadata key's prefix (`agent_memory_provenance`): a reader takes either as that plugin's word, so no other caller
+ * writes one. The longest prefix wins, so one plugin's name starting another's takes nothing of it. The registry is
+ * read at call time, not at load: its plugins import the server's modules.
+ */
+function sourceOwner(source: string, caller: string | undefined): string | undefined {
+  const owner = PLUGINS.find((p) => p.name === source)?.name;
+  return owner === caller ? undefined : owner;
+}
+function keyOwner(key: string, caller: string | undefined): string | undefined {
+  let owner: string | undefined;
+  for (const { name } of PLUGINS) if (key.startsWith(`${name.replaceAll("-", "_")}_`) && name.length > (owner?.length ?? 0)) owner = name;
+  return owner === caller ? undefined : owner;
+}
 // `evidence` is append_thought_evidence's list (SMD-2690): with nested values a capture could otherwise plant entries
 // fetch shows as evidence, or fill the list so every append is refused (SMD-4769).
 export const RESERVED_META: ReadonlySet<string> = new Set<string>([...TAG_KEYS, "source", "actor_kind", "actor_name", "trust", "embedding_model", "metadata_extraction_failed", "client_key", "evidence"]);
@@ -121,15 +139,17 @@ function patchTextProblem(patch: Record<string, unknown>): Refusal | null {
  * write). The bound is this capture's: a write key's re-capture of a text merges these keys onto the row's (080), as
  * it always has.
  */
-function metadataProblem(metadata: Record<string, unknown> | undefined, reader: boolean): Refusal | null {
+function metadataProblem(metadata: Record<string, unknown> | undefined, reader: boolean, plugin: string | undefined): Refusal | null {
   if (metadata === undefined) return null;
-  const at = (problem: MetadataProblem, rest: { key?: string; count?: number; length?: number } = {}): Refusal => ({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem, ...rest });
+  const at = (problem: MetadataProblem, rest: { key?: string; count?: number; length?: number; plugin?: string } = {}): Refusal => ({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem, ...rest });
   const keys = Object.keys(metadata);
   if (keys.length > META_KEYS_MAX) return at("too_many_keys", { count: keys.length });
   for (const k of keys) {
     if (!META_KEY_RE.test(k)) return at("bad_key", { key: k });
     if (RESERVED_META.has(k)) return at("reserved_key", { key: k });
     if (!reader && TICKET_META.has(k)) return at("ticket_key", { key: k });
+    const owner = keyOwner(k, plugin);
+    if (owner !== undefined) return at("plugin_key", { key: k, plugin: owner });
     const v = metadata[k];
     if (SCALAR_META.has(k)) {
       // `kind`'s own rule first, over the type and the length: a kind is a word, so a number, a list or one of 41 to 200
@@ -248,7 +268,7 @@ export function captureCallSeconds(cfg: Pick<EmbedConfig, "timeoutMs" | "chunkCo
   return Math.max(rounds * cfg.timeoutMs, jev ? requestTimeoutMs(jev, 1) : 0) / 1000;
 }
 
-export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key }: Input<"capture_thought">): Promise<Outcome<Captured>> {
+export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
   // What a key that cannot read is told and allowed — decided once here
   // and read below, in the catch too (fifth review pass: six scattered
   // canRead tests; sixth: one survived in the catch).
@@ -269,10 +289,13 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // A caller `metadata` key that names a server-owned one, or a bad shape,
     // is refused BEFORE the two model calls are paid for (SMD-2014), as the
     // pointer shapes above are.
-    const badMetadata = metadataProblem(clientMetadata, reader);
+    const badMetadata = metadataProblem(clientMetadata, reader, opts.plugin);
     if (badMetadata) return refuse(badMetadata);
-    // The board's own label, which its importers write through the store (SMD-3600), after the metadata's refusals.
+    // The board's own label, which its importers write through the store (SMD-3600), after the metadata's refusals;
+    // and a plugin's name, which only its own ctx.call writes (SMD-5384).
     if (IMPORTER_SOURCES.has(origin)) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: origin });
+    const sourcePlugin = sourceOwner(origin, opts.plugin);
+    if (sourcePlugin !== undefined) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: origin, plugin: sourcePlugin });
     // The client's idempotency key (SMD-3314): a key that can read only, as
     // the reply to a key that names a thought already would tell a
     // capture-only key whether an id exists (SMD-1298's rule).
@@ -844,7 +867,7 @@ export async function targetNamed(ctx: Ctx, principal: Principal, name: string):
   return id && id !== name.toLowerCase() ? { id, byClientKey: name.toLowerCase() } : { id: name };
 }
 
-export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes }: Input<"update_thought">): Promise<Outcome<Updated>> {
+export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
   if (content === undefined && metadata_patch === undefined && supersedes === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
   // The shape here, as the two named refusals are; the function would raise on
   // it, and a raised message reads as a failure rather than a refusal. The
@@ -864,6 +887,15 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // ticket row board-sync's release trusts (review pass 2).
   const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source.trim().toLowerCase() : undefined;
   if (patchSource !== undefined && IMPORTER_SOURCES.has(patchSource)) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource });
+  // A plugin's labels are its own by a patch too (SMD-5384): its name as the source, and every key under its prefix,
+  // set or cleared, since clearing one strips the plugin's word from its own thought. A patch's keys are held to no
+  // shape, so one is named back only when it has a metadata key's (as patchTextProblem's are).
+  const patchPlugin = patchSource !== undefined ? sourceOwner(patchSource, opts.plugin) : undefined;
+  if (patchSource !== undefined && patchPlugin !== undefined) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource, plugin: patchPlugin });
+  for (const key of metadata_patch !== undefined ? Object.keys(metadata_patch) : []) {
+    const owner = keyOwner(key, opts.plugin);
+    if (owner !== undefined) return refuse({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "plugin_key", plugin: owner, ...(META_KEY_RE.test(key) ? { key } : {}) });
+  }
   // The thought and the pointer, each by id else by client_key (SMD-3314).
   const { id, byClientKey } = await targetNamed(ctx, principal, name);
   if (typeof supersedes === "string") supersedes = (await targetNamed(ctx, principal, supersedes)).id;

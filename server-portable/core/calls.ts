@@ -37,8 +37,9 @@ export const CALLS = {
   brain_info: async (c) => ok(await c.brainInfo("tool")),
   job_status: (c, p, i) => c.jobStatus(p, i),
   scan_thoughts: (c, p, i, o) => c.scanThoughts(p, i, { track: o.track }),
-  capture_thought: (c, p, i) => c.capture(p, i),
-  update_thought: (c, p, i) => c.updateThought(p, i),
+  // The plugin rides here too (SMD-5384): a plugin's name as a source, and its key prefix, are its own call's alone.
+  capture_thought: (c, p, i, o) => c.capture(p, i, { plugin: o.plugin }),
+  update_thought: (c, p, i, o) => c.updateThought(p, i, { plugin: o.plugin }),
   delete_thought: (c, p, i) => c.deleteThought(p, i),
   forget_thought: (c, p, i) => c.forgetThought(p, i),
   reset_capture_stamp: (c, p, i) => c.resetCaptureStamp(p, i),

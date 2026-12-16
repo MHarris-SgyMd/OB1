@@ -42,12 +42,13 @@ export type Refusal =
   // capture_thought's shapes, refused before any model call (032, SMD-2014).
   | { code: "REFUSED_SUPERSEDES_SHAPE"; retryable: false; value: string; orNull: boolean } // `supersedes` is not a thought id (update_thought's also takes null)
   | { code: "REFUSED_DERIVED_FROM_SHAPE"; retryable: false; value: string }               // a `derived_from` entry is not a thought id
-  | { code: "REFUSED_METADATA_SHAPE"; retryable: false; problem: MetadataProblem; key?: string; count?: number; length?: number } // a caller `metadata` key or value the boundary refuses (update_thought's `metadata_patch` naming `client_key` too)
+  | { code: "REFUSED_METADATA_SHAPE"; retryable: false; problem: MetadataProblem; key?: string; count?: number; length?: number; plugin?: string } // a caller `metadata` key or value the boundary refuses (update_thought's `metadata_patch` naming `client_key` too)
   // capture_thought's `client_key` (SMD-3314, migration 112).
   | { code: "REFUSED_CLIENT_KEY_SHAPE"; retryable: false; value: string } // not a UUID
   | { code: "REFUSED_CLIENT_KEY_SCOPE"; retryable: false }                // a capture-only key sent one: its dedup reply would say whether an id exists
-  // capture_thought's `source` and update_thought's metadata_patch (SMD-3600): a label the board's importers write directly, which a ticket row's closing release reads (migration 118).
-  | { code: "REFUSED_SOURCE_RESERVED"; retryable: false; source: string }
+  // capture_thought's `source` and update_thought's metadata_patch (SMD-3600): a label the board's importers write directly, which a ticket row's closing release reads (migration 118);
+  // or a plugin's name, which only that plugin's own ctx.call writes (`plugin`, SMD-5384).
+  | { code: "REFUSED_SOURCE_RESERVED"; retryable: false; source: string; plugin?: string }
   // capture_thought's pointers (SMD-1298, SMD-1978).
   | { code: "SUPERSEDES_UNJUDGED"; retryable: true; cause: "check_failed"; detail: string; noPrivilege: boolean } // the target's capture record, or whether it stands, could not be read
   | { code: "SUPERSEDES_UNJUDGED"; retryable: true; cause: "registry_away" }  // a capture key's id is not to hand while the registry may answer — whatever the target (SMD-2473)
@@ -185,7 +186,7 @@ export type EvidenceProblem = "full" | "not_list" | "metadata_not_object" | "uns
 export const EVIDENCE_LIMITS = { label: 200, excerpt: 2_000, source: 200, entries: 100, tries: 10 } as const;
 
 /** What is wrong with a caller's `metadata` argument (SMD-2014). */
-export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ticket_key" | "bad_value" | "value_too_long" | "bad_kind" | "bad_text" | "bad_number" | "too_deep" | "too_large";
+export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ticket_key" | "plugin_key" | "bad_value" | "value_too_long" | "bad_kind" | "bad_text" | "bad_number" | "too_deep" | "too_large";
 /**
  * The keys a ticket's lifecycle is read from (068's head and node_lifecycle,
  * 071's dependencies, 079's pairing, board-sync's plan), which a key that cannot
@@ -255,10 +256,11 @@ const FACTS: Facts = {
   // caller's raw input, and stays in the text.
   // The counts a client trims by (SMD-4769 review pass 2): how many keys, how long a value, how many bytes in all —
   // numbers, never the caller's words.
-  REFUSED_METADATA_SHAPE: (r) => ({ problem: r.problem, ...(r.key !== undefined && r.problem !== "bad_key" ? { key: r.key } : {}), ...(r.count !== undefined ? { count: r.count } : {}), ...(r.length !== undefined ? { length: r.length } : {}) }),
+  // The plugin a `plugin_key` is that plugin's (SMD-5384).
+  REFUSED_METADATA_SHAPE: (r) => ({ problem: r.problem, ...(r.key !== undefined && r.problem !== "bad_key" ? { key: r.key } : {}), ...(r.count !== undefined ? { count: r.count } : {}), ...(r.length !== undefined ? { length: r.length } : {}), ...(r.plugin !== undefined ? { plugin: r.plugin } : {}) }),
   REFUSED_CLIENT_KEY_SHAPE: none,
   REFUSED_CLIENT_KEY_SCOPE: none,
-  REFUSED_SOURCE_RESERVED: (r) => ({ source: r.source }),
+  REFUSED_SOURCE_RESERVED: (r) => ({ source: r.source, ...(r.plugin !== undefined ? { plugin: r.plugin } : {}) }),
   SUPERSEDES_UNJUDGED: none,
   REFUSED_SUPERSEDES_UNKNOWN: none,
   // The derived_from indices to drop — present only for a caller allowed to
