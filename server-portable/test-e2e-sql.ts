@@ -23,7 +23,7 @@
  */
 
 import { SQL } from "bun";
-import { answersHealth, applyMigrations, childPort, createAssert, guarded, guardedAwaited, migrationFiles, plantLedger, plantLegacyRow, requireDatabaseUrl, REST_HEALTH_BODY, runScript } from "../db/test-support.ts";
+import { answersHealth, applyMigrations, childPort, createAssert, guarded, guardedAwaited, migrationFiles, plantLedger, plantLegacyRow, requireDatabaseUrl, REST_HEALTH_BODY } from "../db/test-support.ts";
 import { readdirSync } from "node:fs";
 import { BRAIN_VERSION } from "../db/version.mjs";
 import { join, dirname } from "node:path";

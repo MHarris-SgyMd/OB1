@@ -18,6 +18,7 @@ import { classify, commentFor, diedComment, endStrays, parsePs, PUBLISH_STALL_GA
 import type { LivePublish } from "./live.ts";
 import type { PublishInput, PublishResult } from "./publish.ts";
 import { ticketNow } from "./board.ts";
+import { isPublished } from "./rework-reads.ts";
 import { readReading } from "./reading.ts";
 import { clonePath, isFinished, prBodyFile, readRecord, recordFile, reportFile, reviewCheckout, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
 import { keepReading, type ReportGitHub } from "./report.ts";
@@ -276,6 +277,9 @@ export async function selfCheck(): Promise<number> {
       ok(classify({ ...base, outcome: "work-failure", claimEnd: "released", owed: [{ kind: "move", why: "m", at: "t", to: "Backlog" }] }, "file") === "owed", "a record that says how its claim ended, a token still beside it: owed, never taken for a hand-back not begun");
       ok(classify({ ...base, outcome: null, claimId: null }, "none") === "unclaimed", "no outcome and no claim: it stopped before it claimed");
       ok(classify({ ...base, outcome: null }, "none") === "released", "no outcome, its token gone: its claim was released");
+      // rework-reads.ts reads "published" without importing this file (an import cycle through report.ts): the two agree (SMD-5325).
+      const shapes = [{ pr: 12, outcome: null }, { pr: null, outcome: null }, { pr: 12, outcome: "work-failure" }, { pr: null, outcome: "passed" }, { pr: 12, outcome: null, claimId: null }, { pr: 12, outcome: null, step: "publish" }, { pr: null, outcome: null, step: "publish" }];
+      ok(shapes.every((sh) => (["file", "none", "odd"] as const).every((t) => { const r = { ...base, ...sh } as typeof base; return isPublished(r) === (classify(r, t) === "published"); })), "rework-reads.ts isPublished answers as classify's published, whatever the token (SMD-5325)");
     });
 
     await section("the leftover processes of dead runs: sessions by their command line, and what they started", () => {

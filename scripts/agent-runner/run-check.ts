@@ -26,8 +26,10 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, fence, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
-import { branchFor, bundleFile, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED } from "./record.ts";
-import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { branchFor, bundleFile, CLAUDE_CODE_CAP, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED, type RunRecord } from "./record.ts";
+import { runSpend } from "./gates.ts";
+import { reportOf } from "./report.ts";
+import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, claudeCodeOf, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
@@ -41,11 +43,11 @@ import { REBASE_MESSAGE } from "./run.ts";
 type BashCall = { command: string; isError?: boolean; noResult?: boolean };
 
 /** A full SessionOutcome from a few fields; the rest are the empty defaults runSession would return. */
-function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turns?: number | null; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[]; refused?: string[] }): SessionOutcome {
+function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turns?: number | null; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[]; refused?: string[]; claude?: { version: string; model: string } }): SessionOutcome {
   const ended = p.ended ?? "result";
   const init: InitSummary | null = p.sessionId === null
     ? null
-    : { version: "x", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model: "m", cwd: "/", sessionId: p.sessionId ?? "sess-1", skills: [], slashCommands: [] };
+    : { version: p.claude?.version ?? "x", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model: p.claude?.model ?? "m", cwd: "/", sessionId: p.sessionId ?? "sess-1", skills: [], slashCommands: [] };
   return {
     ended,
     why: ended === "result" ? "its result: success" : `ended ${ended}`,
@@ -123,15 +125,23 @@ export async function selfCheck(): Promise<number> {
     type ActCtx = { root: string; branch: string; bundlePath: string };
     type Phase = { act?: (ctx: ActCtx) => void; report?: string; cost?: number | null; turns?: number | null; ended?: Ended; sessionId?: string | null; result?: Partial<ResultSummary>; calls?: number; bash?: BashCall[]; refused?: string[] };
 
+    /** The change's record a worker adds (SMD-5295): the gate fails a branch without one. */
+    const writeRecord = (root: string): void => {
+      mkdirSync(join(root, "changes"), { recursive: true });
+      writeFileSync(join(root, "changes", "smd-9.md"), "---\ntype: fixed\nbump: patch\ntickets: [SMD-9]\nmigrations: []\n---\n\n## Changelog\n\nThe thing changed (SMD-9).\n\n## Record\n\nThe thing changed (SMD-9)\n");
+    };
+
     // Act factories: what a stub worker does to the real clone before it returns.
     const commitAndBundle = (content: string, msg = "[core] work (SMD-9)") => ({ root, branch, bundlePath }: ActCtx): void => {
       writeFileSync(join(root, "f.txt"), content);
-      git(["-C", root, "add", "f.txt"]);
+      writeRecord(root);
+      git(["-C", root, "add", "f.txt", "changes/smd-9.md"]);
       if (git(["-C", root, "commit", "-q", "-m", msg]).code !== 0) throw new Error("commit failed");
       if (git(["-C", root, "bundle", "create", bundlePath, branch]).code !== 0) throw new Error("bundle create failed");
     };
     const commitFileAndBundle = (extra: string, content: string, msg = "[core] work (SMD-9)") => ({ root, branch, bundlePath }: ActCtx): void => {
       writeFileSync(join(root, "f.txt"), "the thing changed\n");
+      writeRecord(root);
       writeFileSync(join(root, extra), content);
       git(["-C", root, "add", "-A"]);
       if (git(["-C", root, "commit", "-q", "-m", msg]).code !== 0) throw new Error("commit failed");
@@ -187,6 +197,8 @@ export async function selfCheck(): Promise<number> {
       suites?: RunDeps["suites"];
       /** `main` as GitHub has it (SMD-5306), made over the scenario's bare repository and base; none by default, as a run not asked to publish. */
       mainNow?: (bare: string, base: string) => NonNullable<RunDeps["mainNow"]>;
+      /** What the run runs on, for its record (SMD-5250); none by default, as a run given none. */
+      runner?: { commit: string | null; pinned: string };
     };
 
     /**
@@ -232,7 +244,7 @@ export async function selfCheck(): Promise<number> {
         phase.act?.({ root: req.root, branch, bundlePath });
         workerPrompts.push(req.prompt);
         workerBudgets.push(req.maxBudgetUsd);
-        return outcome({ ended: phase.ended, report: phase.report, cost: phase.cost, turns: phase.turns, sessionId: phase.sessionId, result: phase.result, calls: phase.calls, bash: phase.bash, refused: phase.refused });
+        return outcome({ ended: phase.ended, report: phase.report, cost: phase.cost, turns: phase.turns, sessionId: phase.sessionId, result: phase.result, calls: phase.calls, bash: phase.bash, refused: phase.refused, claude: req.resume ? { version: "v-resume", model: "m-resume" } : { version: "v-worker", model: "m-worker" } });
       };
       // The clock runs, as the real one does, but the review's first read moves it on by its elapsedMs.
       let skewMs = 0;
@@ -244,13 +256,13 @@ export async function selfCheck(): Promise<number> {
         if (req.resume === undefined) {
           skewMs += opts.review.elapsedMs ?? 0;
           const code = /answer code for this read is (R[0-9a-f]{10})\b/.exec(req.prompt)?.[1] ?? "(no code)";
-          return outcome({ ended: opts.review.ended, report: firstReport(opts.review, code), cost: opts.review.cost ?? 0.5, result: opts.review.result, sessionId: opts.review.sessionId === null ? null : opts.review.sessionId ?? "review-1" });
+          return outcome({ ended: opts.review.ended, report: firstReport(opts.review, code), cost: opts.review.cost ?? 0.5, result: opts.review.result, sessionId: opts.review.sessionId === null ? null : opts.review.sessionId ?? "review-1", claude: { version: "v-review", model: "m-review" } });
         }
         const second = opts.review.second ?? {};
         second.act?.(req.root);
         const code = /answer code for this read is (R[0-9a-f]{10})\b/.exec(req.prompt)?.[1] ?? "(no code)";
         const allAddressed = [...req.prompt.matchAll(/^F(\d+)\. /gm)].map((m) => `${code} F${m[1]}: addressed`).join("\n");
-        return outcome({ ended: second.ended, report: second.report?.replaceAll("@@", code) ?? allAddressed, cost: second.cost ?? (opts.review.cost ?? 0.5) + 0.3, result: second.result, sessionId: "review-1" });
+        return outcome({ ended: second.ended, report: second.report?.replaceAll("@@", code) ?? allAddressed, cost: second.cost ?? (opts.review.cost ?? 0.5) + 0.3, result: second.result, sessionId: "review-1", claude: { version: "v-second", model: "m-second" } });
       };
 
       // The suites' requests the run made. The stand-in makes both checkouts, so the run's cleanup has them to delete.
@@ -276,7 +288,7 @@ export async function selfCheck(): Promise<number> {
         ...(opts.mainNow ? { mainNow: opts.mainNow(bare, base) } : {}),
         now: () => new Date(Date.now() + skewMs),
       };
-      const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps });
+      const result = await run({ state, ticket, base, claimId: "CLAIM-1", bareRepo: bare, bot, sizeCapBytes: 1_000_000, limits, deps, ...(opts.runner ? { runner: opts.runner } : {}) });
       return { result, record: result.record, dir: result.dir, bare, base, branch, reviewCalls, installs, workerPrompts, workerBudgets, suitesCalls };
     };
 
@@ -297,6 +309,50 @@ export async function selfCheck(): Promise<number> {
       const raised = await runScenario({ limits: { workerBudgetUsd: 20, reviewBudgetUsd: 5 }, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
       ok(raised.workerBudgets[0] === 20 && raised.reviewCalls[0]?.maxBudgetUsd === 5, `the config's: the worker starts with $20 and the review with $5 (${raised.workerBudgets[0]}, ${raised.reviewCalls[0]?.maxBudgetUsd})`);
       ok(readRecord(raised.dir).ceilings?.workerUsd === 20 && readRecord(raised.dir).ceilings?.reviewUsd === 5, "and the record on disk keeps the ceilings it ran under");
+    });
+
+    await section("a run's record says which Claude Code ran each session, and what the run ran on (SMD-5250)", async () => {
+      const install = "c".repeat(40);
+      const { result, record, dir } = await runScenario({ runner: { commit: install, pinned: "2.1.329" }, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
+      const onDisk = readRecord(dir);
+      // Each stub session's start event names a version and a model of its own read (`runScenario`).
+      const named = (r: RunRecord) => r.sessions.map((s) => `${s.role}:${s.claudeCode?.version}/${s.claudeCode?.model}`).join(" ");
+      ok(result.gatePassed === true && named(onDisk) === "worker:v-worker/m-worker review:v-review/m-review", `each session's entry keeps the version and the model its own start event named (${named(onDisk)})`);
+      const resumed = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2, sessionId: "worker-1" }, resume: { act: commitAndBundle("addressed\n"), report: `${WORKED} Addressed.`, cost: 1, sessionId: "worker-1" } }, review: { report: "Finding: do X." } });
+      ok(named(readRecord(resumed.dir)) === "worker:v-worker/m-worker review:v-review/m-review worker:v-resume/m-resume review:v-second/m-second", `a resumed worker and the review's second read each keep their own, not the first read's (${named(readRecord(resumed.dir))})`);
+      ok(onDisk.runner?.commit === install && onDisk.runner?.pinned === "2.1.329" && record.runner?.commit === install, "the record keeps the install's commit and the pinned version the run was given");
+      const unread = await runScenario({ runner: { commit: null, pinned: "2.1.329" }, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
+      ok(readRecord(unread.dir).runner?.commit === null && readRecord(unread.dir).runner?.pinned === "2.1.329", "an install whose commit couldn't be read is kept as null, the pinned version beside it");
+      const given = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
+      ok(!("runner" in readRecord(given.dir)), "a run given nothing of what it runs on keeps no `runner`");
+      const never = await runScenario({ worker: { first: { act: commitAndBundle("v1\n"), report: WORKED, cost: 2, sessionId: null } }, review: { report: "No issues found." } });
+      const worker = readRecord(never.dir).sessions.find((s) => s.role === "worker");
+      ok(worker !== undefined && worker.claudeCode === null && "claudeCode" in worker, `a session with no start event (it never started) keeps null (${JSON.stringify(worker?.claudeCode)})`);
+    });
+
+    await section("claudeCodeOf: a start event's version and model as the record keeps them (SMD-5250)", () => {
+      const init = (version: unknown, model: unknown): InitSummary => ({ version, permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model, cwd: "/", sessionId: "s", skills: [], slashCommands: [] });
+      ok(claudeCodeOf(null) === null, "no start event: null");
+      const plain = claudeCodeOf(init("2.1.329", "claude-opus-5-5"));
+      ok(plain?.version === "2.1.329" && plain?.model === "claude-opus-5-5", "strings kept as they are");
+      const odd = claudeCodeOf(init(2, { id: "m" }));
+      ok(odd?.version === "2" && odd?.model === '{"id":"m"}', `a value that isn't a string is written as JSON (${JSON.stringify(odd)})`);
+      ok(claudeCodeOf(init(undefined, null))?.version === "undefined" && claudeCodeOf(init(undefined, null))?.model === "null", "a missing version reads `undefined`, a null model `null`");
+      const long = claudeCodeOf(init("9".repeat(500), "a\nb\u001b[31mc"));
+      ok(long !== null && [...long.version].length === CLAUDE_CODE_CAP && long.version.endsWith("…") && !/[\n\u001b]/.test(long.model), `capped at ${CLAUDE_CODE_CAP} characters, on one line and printable (${JSON.stringify(long?.model)})`);
+    });
+
+    await section("a record written before SMD-5250 still reads: the new fields are optional", () => {
+      const old = mkdtempSync(join(fixture, "old-record-"));
+      writeFileSync(join(old, "record.json"), JSON.stringify({ run: "2026-12-14T15-15-14-903Z", ticket: "SMD-9", base: "b", branch: "agent/smd-9-x", claimId: null, pr: null, pgid: null, step: "gate", outcome: "gate-failed", owed: [], startedAt: "2026-12-14T15:15:14.903Z", endedAt: "2026-12-14T15:40:00.000Z", sessions: [{ role: "worker", turns: 3, costUsd: 1.5, ended: "result" }], gate: null, notes: [] }), { mode: 0o600 });
+      const r = readRecord(old);
+      ok(r.runner === undefined && r.sessions[0]?.claudeCode === undefined && r.sessions[0]?.costUsd === 1.5, "an old record reads, with no `runner` and no `claudeCode` on its session");
+      // The readers that matter, the day's spend and the report, give the same answer for it with and without the fields.
+      const now = new Date("2026-12-15T12:00:00.000Z");
+      const withFields: RunRecord = { ...r, runner: { commit: "c".repeat(40), pinned: "2.1.329" }, sessions: r.sessions.map((s) => ({ ...s, claudeCode: { version: "2.1.329", model: "claude-opus-5-5" } })) };
+      const spend = runSpend(r);
+      ok(Number.isFinite(spend) && spend === runSpend(withFields), `the day's spend reads it as it would a record with the fields ($${spend})`);
+      ok(JSON.stringify(reportOf(r, { trees: [], token: "none" }, null, now)) === JSON.stringify(reportOf(withFields, { trees: [], token: "none" }, null, now)), "and the run's report is the same, row for row");
     });
 
     await section("the review's first report in the form its brief asks for: a prose report resumes nothing and goes to a person (SMD-5130)", async () => {
@@ -343,7 +399,7 @@ export async function selfCheck(): Promise<number> {
       const { result, record, dir } = await runScenario({ worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 2 } }, review: { report: "No issues found." } });
       ok(result.gatePassed === true, `the gate passed${result.gatePassed ? "" : `: ${record.gate?.failed.join(", ")}`}`);
       ok(result.outcome === null, "the outcome is null — the branch is ready, and publishing it is the caller's (live.ts)");
-      ok(result.publishable?.resume === "none" && result.publishable?.resumeReport === null && /f\.txt \| 1 \+/.test(result.publishable?.diffStat ?? "") && /1 file changed/.test(result.publishable?.diffStat ?? ""), "it hands on no resume, and the diff's stat as the runner took it (cut 3b-2b)");
+      ok(result.publishable?.resume === "none" && result.publishable?.resumeReport === null && /f\.txt +\| +1 \+/.test(result.publishable?.diffStat ?? "") && /changes\/smd-9\.md +\| +14 \+/.test(result.publishable?.diffStat ?? "") && /2 files changed/.test(result.publishable?.diffStat ?? ""), "it hands on no resume, and the diff's stat as the runner took it (cut 3b-2b)");
       ok(record.step === "gate" && record.gate?.pass === true, "the record is at step gate with a passing verdict");
       ok(record.endedAt === null, "endedAt is null: a gate pass leaves the run open for publishing");
       ok(record.sessions.length === 2 && workerSessions(record) === 1, "two sessions recorded: one worker, one review");
@@ -387,7 +443,8 @@ export async function selfCheck(): Promise<number> {
       // The clone carries the tag too, so the stub bundles the branch by its full name.
       const actFull = ({ root, branch: b, bundlePath }: ActCtx): void => {
         writeFileSync(join(root, "f.txt"), "the thing changed\n");
-        git(["-C", root, "add", "f.txt"]);
+        writeRecord(root);
+        git(["-C", root, "add", "f.txt", "changes/smd-9.md"]);
         if (git(["-C", root, "commit", "-q", "-m", "[core] work (SMD-9)"]).code !== 0) throw new Error("commit failed");
         if (git(["-C", root, "bundle", "create", bundlePath, refOf(b)]).code !== 0) throw new Error("bundle create failed");
       };
@@ -1587,6 +1644,7 @@ export async function selfCheck(): Promise<number> {
       const touch = (path: string, content: string) => ({ root, branch, bundlePath }: ActCtx): void => {
         mkdirSync(dirname(join(root, path)), { recursive: true });
         writeFileSync(join(root, path), content);
+        writeRecord(root);
         git(["-C", root, "add", "-A"]);
         git(["-C", root, "commit", "-q", "-m", "[core] work (SMD-9)"]);
         git(["-C", root, "bundle", "create", bundlePath, branch]);

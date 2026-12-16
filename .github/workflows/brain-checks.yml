@@ -156,6 +156,8 @@ jobs:
           persist-credentials: false
           # The landing check below diffs a PR's base and head, so it needs the
           # history, not one tree.
+          # So does the migration-edits step, which reads origin/main and its
+          # merge base with HEAD (SMD-5347).
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -176,6 +178,18 @@ jobs:
           PR_TO: ${{ github.event.pull_request.head.sha }}
         run: bun scripts/check-landing.ts --from "$PR_FROM" --to "$PR_TO"
 
+      # A migration main has, the core's or a plugin's, is never edited
+      # (SMD-5347): a brain that runs main has applied it, both migrators refuse
+      # an applied file whose text changed, a deleted one stays applied there
+      # while a new brain never applies it, and a renamed one is applied a
+      # second time. Check 17c holds the frozen core ones; this holds the rest.
+      # It compares HEAD (and locally the index and the working tree) with
+      # HEAD's merge base with origin/main, not the event's base, so it runs on
+      # every event (on main the change is empty) and db/ci-parity.sh runs the
+      # same line.
+      - name: No migration main has is modified, deleted or renamed
+        run: bun scripts/check-migration-edits.ts
+
       # Applies the upstream gate's rules to the WHOLE repo, not just the
       # directories a PR happens to touch. The upstream gate only validates
       # changed dirs, so pre-existing violations never surface there. A Bun
@@ -190,7 +204,8 @@ jobs:
       # server's versions (check 18 holds the type-checked directories in step). They
       # import ../db/config.mjs, ../db/plan-config.mjs, ../db/sql-rules.mjs and
       # ../db/version.mjs through their .d.mts files and ../server-portable/tools.ts;
-      # none of that needs a package installed, so this job installs only the types.
+      # none of that needs a package installed, so this job installs only the types,
+      # and oxlint for the step after the typecheck.
       - name: Install the scripts' pinned packages
         working-directory: scripts
         run: bun install --frozen-lockfile
@@ -198,6 +213,12 @@ jobs:
       - name: Typecheck the scripts
         working-directory: scripts
         run: bunx tsc --noEmit
+
+      # Unused code (SMD-5379): oxlint's no-unused-vars, pinned in
+      # scripts/package.json, over every TS and JS file git tracks, after a probe
+      # that proves the rule and its options still read as the script's config says.
+      - name: Unused code — oxlint's no-unused-vars over every tracked TS and JS file
+        run: bun scripts/check-unused.ts
 
       # The session capture hook (SMD-1298, SMD-2012, SMD-2035, SMD-2013, SMD-2014, SMD-1978): both transcript parsers, the segmenter, the
       # summary's shape, every secret pattern's probe, the refusal, the opt-in
@@ -1234,7 +1255,9 @@ jobs:
       # libraries they call are held to the same census over their whole files:
       # subject-sweep.ts, claim-loop.ts, migrate.ts's plugin phase and
       # --grant's helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747), and
-      # extract-entities.ts's status half (extract-status.ts, SMD-4313).
+      # the status halves of extract-entities.ts and reembed.ts, with
+      # consolidate.ts's review and status half (extract-status.ts,
+      # reembed-status.ts, consolidate-review.ts, SMD-4313).
       - name: Engines (importable db/ scripts, no database)
         working-directory: db
         run: bun test-engines.ts

@@ -281,12 +281,12 @@ var writebackParameters = Type.Object({
     timestamp: optionalNullableString()
   }))),
   memory_payload: memoryPayloadSchema,
+  // A model writes what it observed, inferred or generated: user_confirmed and imported say a person stands behind a
+  // memory, which only a person's approval says (SMD-3982), so the tool does not offer them.
   provenance: Type.Optional(Type.Object({
     default_status: Type.Optional(Type.Union([
       Type.Literal("observed"),
       Type.Literal("inferred"),
-      Type.Literal("user_confirmed"),
-      Type.Literal("imported"),
       Type.Literal("generated")
     ])),
     confidence: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
@@ -372,7 +372,7 @@ var index_default = definePluginEntry({
     registerTool(api, {
       name: "openbrain_writeback",
       label: "NBJ OB1 write-back",
-      description: "Write compact, provenance-labeled Nate Jones OB1 Agent Memory after work finishes.",
+      description: "Write compact, provenance-labeled Nate Jones OB1 Agent Memory after work finishes. Each memory waits for a person's review, usable as evidence, until a person confirms it.",
       parameters: writebackParameters,
       run: (client, input) => client.writeback(input)
     });
@@ -413,7 +413,7 @@ var index_default = definePluginEntry({
     registerTool(api, {
       name: "openbrain_review_memory",
       label: "NBJ OB1 review memory",
-      description: "Confirm, edit, evidence-only, restrict, stale, dispute, merge, supersede, or reject a memory. An edit gives content, summary or both; merge and supersede name related_memory_id; restrict_scope narrows to visibility.",
+      description: "Confirm, edit, evidence-only, restrict, stale, dispute, merge, supersede, or reject a memory. An edit gives content, summary or both; merge and supersede name related_memory_id; restrict_scope narrows to visibility. Only a person's key (one the brain classifies operator) may confirm: a runtime's key is refused REFUSED_NOT_OPERATOR, so leave confirming to the person. An edit of a confirmed memory's text by a runtime's key sends it back for review. Who reviewed is recorded as the key; actor_label is kept as a note.",
       parameters: Type2.Object({
         memory_id: Type2.String(),
         action: Type2.Union([

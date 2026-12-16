@@ -304,7 +304,9 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps): 
     db: { tx: (fn) => core.pluginTx(plugin, fn) },
     caller: {
       name: principal.name, scope: principal.scope as PluginScope, ...(principal.agentId ? { agentId: principal.agentId } : {}),
+      ...(principal.agentId === undefined && principal.agentUnresolved ? { unattributed: principal.agentUnresolved } : {}),
       trust: (declared?: Trust | null) => core.trustOf(principal, declared ?? null) as Promise<Trust | null>,
+      kind: () => core.kindOf(principal) as Promise<Trust | null>,
     },
     // The brain's model, as the caller for this plugin (core/model.ts): the gate reads the caller's key and the plugin.
     model: { chat: (req) => core.pluginChat({ actor: principal.name, plugin }, req) },
