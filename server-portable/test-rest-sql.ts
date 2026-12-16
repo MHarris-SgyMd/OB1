@@ -4561,7 +4561,7 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
     const part28 = String(((await sql`SELECT record_settled_part(${older}::uuid, ${newer}::uuid, 'older', 'the deploy window is noon', 'the deploy window is nine', 'revises', 'made up for [28]',
                                                                  'consolidate:rest28+writer@p4d6', ${fp(older)}, ${fp(newer)}, '{"deterministic": false}'::jsonb) AS r`)[0].r as { id: string }).id);
     const pending28 = ((await rest("GET", q, undefined, KEYS.reader)).body.thoughts ?? []) as M28[];
-    await sql`SELECT review_settled_part(${part28}::uuid, 'accept')`;
+    await sql`SELECT review_settled_part(${part28}::uuid, 'accept', 'seeded', ${{ name: "rest-reviewer", via: "test" }}::jsonb)`;
     const markRest = await rest("GET", q, undefined, KEYS.reader);
     const mr = (markRest.body.thoughts ?? []) as M28[];
     const markMcp = await mcp("validity", { ids: [older, newer, older, ghost] }, KEYS.reader);
