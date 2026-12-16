@@ -30,7 +30,7 @@ import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
 import { SUITES, installsFor, type Suite, type SuitesOutcome } from "./suites.ts";
 import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
-import { branchFor, bundleFile, clonePath, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type ReviewCounts, type RunRecord, type SessionCost, type Step } from "./record.ts";
+import { branchFor, bundleFile, clonePath, CLAUDE_CODE_CAP, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type ReviewCounts, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
 import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, scrubPaths, type HostPath } from "./text.ts";
@@ -150,6 +150,8 @@ export type RunInput = {
   sizeCapBytes: number;
   limits: RunLimits;
   deps: RunDeps;
+  /** What the run runs on, for its record (record.ts `runner`, SMD-5250): the install's commit (null: unread) and the pinned Claude Code version. Absent, the record keeps none. */
+  runner?: { commit: string | null; pinned: string };
 };
 
 /**
@@ -787,6 +789,17 @@ function removeWorkTreesOrThrow(dir: string, timeoutMs: number): string | null {
 }
 
 /**
+ * The Claude Code version and the model a session's start event named, as its record entry keeps them (record.ts
+ * `claudeCode`, SMD-5250): each shown as text, capped, a value that isn't a string written as JSON (a missing one as
+ * `undefined`). Null when the session never started (no start event).
+ */
+export function claudeCodeOf(init: SessionOutcome["init"]): { version: string; model: string } | null {
+  if (init === null) return null;
+  const text = (v: unknown): string => shownText(typeof v === "string" ? v : JSON.stringify(v) ?? String(v), CLAUDE_CODE_CAP);
+  return { version: text(init.version), model: text(init.model) };
+}
+
+/**
  * Writes a session of `role` as started (record.ts `SESSION_UNENDED`) before it starts, so a run that stops during it
  * leaves a record saying so: the day's spend then counts its role at no less than its ceiling (gates.ts `runSpend`).
  * Throws as updateRecord does, and then the session never starts.
@@ -813,6 +826,7 @@ function recordSession(dir: string, role: "worker" | "review", out: SessionOutco
   updateRecord(dir, (r) => {
     const entry: SessionCost = { role, turns, costUsd, ended };
     if (out.refused.length) entry.refusedEdits = out.refused.length;
+    entry.claudeCode = claudeCodeOf(out.init);
     let started = r.sessions.length - 1;
     while (started >= 0 && !(r.sessions[started].role === role && r.sessions[started].ended === SESSION_UNENDED)) started--;
     if (started >= 0) r.sessions[started] = entry;
@@ -967,7 +981,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   const branch = branchFor(ticket.identifier, ticket.title);
   const runName = runId(deps.now());
   // The ceilings its sessions get, kept so the day's count and a report read the run by its own limits (SMD-4963).
-  startRecord(state, { run: runName, ticket: ticket.identifier, base, branch, ceilings: { workerUsd: limits.workerBudgetUsd, reviewUsd: limits.reviewBudgetUsd } });
+  // And what it runs on, so runs on another install or Claude Code can be told apart (SMD-5250).
+  startRecord(state, { run: runName, ticket: ticket.identifier, base, branch, ceilings: { workerUsd: limits.workerBudgetUsd, reviewUsd: limits.reviewBudgetUsd }, ...(input.runner ? { runner: input.runner } : {}) });
   const dir = runDir(state, runName);
   // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
   if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
