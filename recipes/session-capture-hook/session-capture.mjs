@@ -66,6 +66,8 @@
  *   bun session-capture.mjs --dry-run <transcript.jsonl> # print what WOULD be sent; sends nothing (--event PreCompact --trigger auto previews a checkpoint's)
  *   bun session-capture.mjs --print-hook claude-code --claims   # the claims hook: renews a worktree's work claims while a session works (SMD-3602), and stamps a worktree's one live claim in work at a prompt (SMD-4596)
  *   bun session-capture.mjs --renew-claims [--cwd <dir>] [--claim <id>] [--session <id>]  # renew the claims this worktree keeps tokens for, now, passing their place
+ *   bun session-capture.mjs --print-hook claude-code --restore  # the restore hook: after a compaction, what the claims and GitHub record now of what the session named (SMD-5217)
+ *   bun session-capture.mjs --preview-restore <transcript.jsonl> [--cwd <dir>] [--session <id>]  # what the restore hook would print after a compaction of that transcript, read now
  *   bun session-capture.mjs --copy-forget <id> --from <name> [--client-key <uuid>] [--brain <name>] [--yes]  # copy a forget the hook missed (SMD-4411); says what it would do until --yes
  *   bun session-capture.mjs                              # as the hook: hook JSON on stdin
  *
@@ -101,10 +103,13 @@ import { parseClaudeCode, parseCodex, sniffHarness, summariseTranscript } from "
 import { egressRefusalForModel, modelStatusLine, modelSummary } from "./lib/model.mjs";
 import { RUN_MAX, aheadOf, landedAfter, landedBefore, newerInFlight, pointerFor, postCapture, postPending, prepare } from "./lib/post.mjs";
 import { FANOUT_TOOLS, drainWrites, dropCopiesOf, enqueueWrite, fanOutPlan, lostForget, pendingWrites, postWrite, queueForget, resultIsError } from "./lib/writes.mjs";
-import { claimsHookJson, fanOutHookJson, hookJson, main } from "./lib/cli.mjs";
+import { claimsHookJson, fanOutHookJson, hookJson, main, restoreHookJson } from "./lib/cli.mjs";
+import { RESTORE_BUDGET_MS, RESTORE_LIMITS, RESTORE_TIMEOUT_S, WINDOW_MAX_BYTES, brainClaims, cleanText, ghPr, ghPrsIn, liveClaims, namesOf, repoOfCheckout, ticketClaims, renderRestore, restore, ticketOfBranch, whoseClaim, windowLines, worktreeOfLabel } from "./lib/restore.mjs";
 // The exports that moved to lib/ (SMD-4338), re-exported so every name this file exported before is still its own: the suite,
 // the agent runner, server-portable's suite and db/test-live.ts import from here.
 // SMD-5193's place helpers (PLACE_BOUNDS, branchOf, branchNamesTicket, placeOf) are new names here, for the suite.
+// SMD-5217's restore after a compaction (lib/restore.mjs, and restoreHookJson) is new here too, for the suite.
+export { RESTORE_BUDGET_MS, RESTORE_LIMITS, RESTORE_TIMEOUT_S, WINDOW_MAX_BYTES, brainClaims, cleanText, ghPr, ghPrsIn, liveClaims, namesOf, repoOfCheckout, ticketClaims, renderRestore, restore, restoreHookJson, ticketOfBranch, whoseClaim, windowLines, worktreeOfLabel };
 export { CLAIMS_DIRNAME, NO_STAMP_TOOL_MS, PLACE_BOUNDS, STAMP_BUDGET_MS, STAMP_EVERY_MS, STAMP_RETRY_MS, stampClaim, CONFIG_PATH, CaptureError, DEFAULT_EVENTS, EVENTS, FANOUT_TOOLS, HARNESS, HARNESSES, HOOK_EVENTS, HOOK_VERSION, INTERVAL_EVENTS, LIMITS, NOT_TICKETS, REFUSAL_RE, RUN_MAX, SDK_ERROR_RE, SECRET_MODES, SECRET_PATTERNS, STATE_BASE, STATE_DIR, TRIGGERS, TRIGGER_EVENTS, VERSION_RE, aheadOf, assistantExcerpt, branchNamesTicket, branchOf, checkpointOf, claimFiles, claimsHookJson, cleanEpisode, describeRedactions, drainWrites, dropCopiesOf, egressRefusalForModel, endpointOf, enqueueWrite, episodeChain, eventSpec, fanOutHookJson, fanOutPlan, gateFindings, headerTickets, hookJson, landedAfter, landedBefore, loadBrains, loadConfig, lostForget, main, modelStatusLine, modelSummary, newerInFlight, parseClaudeCode, parseCodex, parseRpcBody, pendingWrites, placeOf, pointerFor, postCapture, postPending, postWrite, prepare, provenanceOf, providerMends, queueForget, readState, redactEpisode, redactSecrets, redactionMarker, renderSummary, renewClaim, renewClaims, renewEveryMs, resultIsError, resultText, rpc, scanForSecrets, scanSummary, secretMode, segment, shellWord, shownUrl, sniffHarness, splitUserinfo, stripInjected, summariseTranscript, ticketsIn, useStateRoot, verdictOf, worktreeRoot };
 
 // This file, by its own url: the path its detached children re-run and its guard compares (lib/state.mjs, SELF).

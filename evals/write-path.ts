@@ -434,6 +434,9 @@ export function mcnemarExact(helped: number, hurt: number): number {
   return Math.min(1, (2 * tail) / 2 ** n);
 }
 
+/** One population's discordant counts and the McNemar p over them (SMD-5391). */
+export type McNemarCounts = { helped: number; hurt: number; p: number };
+
 export type Paired = {
   mechanism: Mechanism;
   /** Items right with the mechanism (the default arm) and wrong without it. */
@@ -443,8 +446,8 @@ export type Paired = {
   /** McNemar over every discordant item — a MIXED population (facts stated, errors not stated); two effects in opposite directions cancel here. Read the two below. */
   p: number;
   /** The same counts by what was planted — facts (survival's population) and errors (catch's) — each with its own McNemar p. */
-  facts: { helped: number; hurt: number; p: number };
-  errors: { helped: number; hurt: number; p: number };
+  facts: McNemarCounts;
+  errors: McNemarCounts;
   /** Items in one arm's population and not the other's (an error retrieved in one arm only): compared in neither direction. */
   unpaired: string[];
 };
@@ -515,7 +518,7 @@ export type WritePathBaseline = {
   floor: Floor;
   arms: Record<string, { survival: number | null; catch: number | null; coverage: number | null; contested: number; unseen_errors: number; returned: number; chars: number }>;
   /** Per mechanism: facts and errors each with their own McNemar p, and the mixed p over both (where opposite effects cancel). */
-  paired: Record<string, { facts: { helped: number; hurt: number; p: number }; errors: { helped: number; hurt: number; p: number }; mixed_p: number }>;
+  paired: Record<string, { facts: McNemarCounts; errors: McNemarCounts; mixed_p: number }>;
 };
 
 export const round3 = (x: number | null): number | null => (x === null ? null : Math.round(x * 1000) / 1000);

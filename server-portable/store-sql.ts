@@ -26,9 +26,11 @@ import { PLUGIN_NAME_RE, pluginIdents, pluginLoginUrl } from "../db/config.mjs";
 import { quoteIdent } from "../db/plan-config.mjs";
 import { HUNG_MARK, SUBJECT_POOL_PREFIX } from "../db/pass-keys.mjs";
 import type { Lineage } from "./lineage.ts";
+import type { EmbeddedChunk } from "./embed.ts";
 import type { FindingKind, FindingStatus } from "./priority-kinds.ts";
 import { reviewersOf, reviewProposal, type ReviewResult } from "./proposal-review.ts";
-import { listParts, type PartPage, type PartsQuery } from "./part-listing.ts";
+import { listParts, type PartPage, type PartsQuery, type PartStatus } from "./part-listing.ts";
+import { reviewPart, type PartReviewResult } from "./part-review.ts";
 import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
@@ -53,6 +55,7 @@ import type {
   ThoughtListPage,
   DeleteResult,
   ForgetResult,
+  RemoveThoughtOptions,
   ResetStampResult,
   SetWeightsResult,
   SetCapResult,
@@ -1014,7 +1017,7 @@ export class SqlStore implements ThoughtStore {
     content: string;
     payload: { metadata: Record<string, unknown> };
     embedding: number[] | null;
-    chunks?: { content: string; embedding: number[]; context?: string }[];
+    chunks?: EmbeddedChunk[];
     actor?: Actor;
     embeddingModel?: string;
     derivedFrom?: string[];
@@ -1123,7 +1126,7 @@ export class SqlStore implements ThoughtStore {
     content?: string;
     metadataPatch?: Record<string, unknown>;
     embedding?: number[];
-    chunks?: { content: string; embedding: number[]; context?: string }[];
+    chunks?: EmbeddedChunk[];
     ifUnchangedSince?: string;
     actor?: Actor;
     embeddingModel?: string;
@@ -1157,11 +1160,7 @@ export class SqlStore implements ThoughtStore {
     return normaliseMutation(rows[0]?.r as Record<string, unknown>);
   }
 
-  async deleteThought(opts: {
-    id: string;
-    actor?: Actor;
-    detach?: boolean;
-  }): Promise<DeleteResult> {
+  async deleteThought(opts: RemoveThoughtOptions): Promise<DeleteResult> {
     // 042's third argument, always sent: the function's default is false, and
     // spelling it keeps the call to one signature.
     const rows = await this.sql`
@@ -1169,7 +1168,7 @@ export class SqlStore implements ThoughtStore {
     return normaliseMutation(rows[0]?.r as Record<string, unknown>);
   }
 
-  async forgetThought(opts: { id: string; actor?: Actor; detach?: boolean }): Promise<ForgetResult> {
+  async forgetThought(opts: RemoveThoughtOptions): Promise<ForgetResult> {
     // 139's three arguments, always sent, as delete_thought's are. One
     // statement: the function is one transaction, and READ COMMITTED alone
     // (ob1_priority_isolation refuses any other).
@@ -2004,6 +2003,12 @@ export class SqlStore implements ThoughtStore {
     // SMD-3338: one transaction, under 029's lock — the CLI's own decision
     // (proposal-review.ts). The audit rows name the actor as its envelope does.
     return reviewProposal(this.sql, { id: opts.id, decision: opts.decision, note: opts.note ?? null, direction: opts.direction ?? null, force: opts.force === true, actor: actorPayload(opts.actor), actorName: opts.actor?.name ?? "" });
+  }
+
+  async reviewSettledPart(opts: { id: string; decision: "accept" | "reject"; note?: string; force?: boolean; was: PartStatus; wasAt?: string; actor?: Actor }): Promise<PartReviewResult> {
+    // SMD-4446 PR 3b-2: 171's decision and the reviewer it stamps, in one transaction (part-review.ts). The row names
+    // the actor as its envelope does, and 171 refuses a decision whose envelope names nobody.
+    return reviewPart(this.sql, { id: opts.id, decision: opts.decision, note: opts.note ?? null, force: opts.force === true, was: opts.was, wasAt: opts.wasAt ?? null, actor: actorPayload(opts.actor) });
   }
 
   async resolveAgent(opts: { keyHash: string; label: string; scope?: string }): Promise<AgentResolution> {
