@@ -18,6 +18,18 @@
  * database of its own, the helpers they share in db/test-schema/support.ts. This
  * file runs them in order and reports one total. Sections [44] on are still
  * here, on a freshBrain() of their own; each later cut moves the next range out.
+ *
+ * A new migration's section goes at this file's end, as before.
+ *
+ * To cut the next range out as part N:
+ * - its file is db/test-schema/part-N.ts: part-1.ts's head with `await freshBrain()`
+ *   for newBrain(), the imports its sections use, its sections as written, and
+ *   part-1.ts's tail (close the database, report alone as `part N`);
+ * - its `await import("./test-schema/part-N.ts");` goes on a line of its own
+ *   below part N-1's, above `freshBrain()` here: a dynamic import, so the order
+ *   is the lines', and check 34 holds them;
+ * - the checker's entries that name files move with the sections (checks 47
+ *   and 54 say which).
  */
 
 import { PGlite } from "@electric-sql/pglite";

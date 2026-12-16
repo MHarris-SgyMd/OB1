@@ -80,8 +80,9 @@ export function newBrain(): PGlite {
 /**
  * A database as [1] leaves one: every migration applied once, in order (SMD-4732). The parts after the first each take
  * one, so no part reads what another part's sections left in theirs. A file that fails to apply is a failed row, named,
- * and the rest still apply, as [1] does: a part run alone, with no [1], fails on it and ends on its tally. A file that
- * applies adds no row, so the count is [1]'s.
+ * and the rest still apply, as in [1]: a part run alone, with no [1], fails on that row rather than throwing here
+ * (whether its sections then reach the tally depends on what they call). A file that applies adds no row, so a run's
+ * total is the one-file suite's.
  */
 export async function freshBrain(): Promise<PGlite> {
   const db = newBrain();
@@ -128,7 +129,7 @@ export function definedIn(file: string): string[] {
  * that list, whatever the restore put back (SMD-5232). A row reads what the restore put back from the database.
  * Check 65 holds that restoreShipped answers one.
  */
-export class Restored {
+class Restored {
   constructor(private readonly files: readonly string[]) {}
   toString(): string { return this.files.join(", "); }
   toJSON(): string { return this.toString(); }
@@ -214,7 +215,7 @@ export class Restored {
  * either reaches 169 by its last definer, and re-running 053 or 079 by the
  * closure would bring back what later files replaced.
  */
-export const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
 /** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */
 export function lastDefinerText(fn: string): string {
   return readFileSync(join(MIGRATIONS, lastDefinerOf(fn)), "utf8");

@@ -461,7 +461,8 @@
  *      collects, is reported, since nothing reads its code (SMD-4722); a
  *      suite passed to a function that backgrounds it is not seen. A suite's
  *      parts run through its entry: db/test-schema.ts imports each
- *      db/test-schema/part-N.ts once, in order from 1 (SMD-4732)
+ *      db/test-schema/part-N.ts once, in order from 1, each as a line of top-level
+ *      code above its own freshBrain(), sections and report() (SMD-4732)
  *  35. db/ci-parity.sh runs what CI runs (SMD-2903): every script a
  *      brain-checks.yml step runs (check 34's reader) is a `run` line of
  *      ci-parity.sh where the step sets DATABASE_URL, or a `nodb` line where it
@@ -11235,11 +11236,34 @@ checkSuitesRun();
 // import would run in no step and pass unread. So the entry imports every part, once each, as
 // `await import("./test-schema/part-N.ts");` on a line of its own, in order from part 1 with none missed.
 const SCHEMA_ENTRY = "db/test-schema.ts";
-const SCHEMA_PART_IMPORT = /^await import\("\.\/test-schema\/(part-(\d+)\.ts)"\);$/gm;
+const SCHEMA_PART_IMPORT = /^await import\("\.\/test-schema\/(part-\d+\.ts)"\);\s*$/;
+/**
+ * The parts `entry` imports where they run: each line `await import("./test-schema/part-N.ts");` that is code (no
+ * comment's or template's text), at the top level (no block or function holds it), and above the entry's own
+ * `freshBrain()`, its first section and its first `report(` (which exits). Any other such line is `misplaced`, with
+ * its line number.
+ */
+function schemaPartImports(entry: string): { imported: string[]; misplaced: [number, string][] } {
+  const code = definerCode(entry).code.split("\n");
+  const imported: string[] = [], misplaced: [number, string][] = [];
+  let depth = 0, past = false;
+  entry.split("\n").forEach((line, i) => {
+    const c = code[i] ?? "";
+    if (depth === 0 && (/^console\.log\(/.test(c) && /^console\.log\((["'`])(?:\\n)?\[/.test(line) || /^\s*report\(/.test(c) || /\bfreshBrain\(/.test(c))) past = true;
+    const m = SCHEMA_PART_IMPORT.exec(line);
+    if (m) {
+      if (!past && depth === 0 && c.startsWith("await import(")) imported.push(m[1]);
+      else misplaced.push([i + 1, m[1]]);
+    }
+    for (const ch of c) { if (ch === "{") depth++; else if (ch === "}") depth = Math.max(0, depth - 1); }
+  });
+  return { imported, misplaced };
+}
 /** What is wrong with how `entry` imports `parts` (their file names), each as a sentence; none when it imports each once, in order, numbered from 1. */
 function schemaPartProblems(entry: string, parts: string[]): string[] {
-  const imported = [...entry.matchAll(SCHEMA_PART_IMPORT)].map((m) => m[1]);
+  const { imported, misplaced } = schemaPartImports(entry);
   const problems: string[] = [];
+  for (const [n, p] of misplaced) problems.push(`${SCHEMA_ENTRY}:${n} imports ./test-schema/${p} where it does not run first: inside a comment, a template, a block or a function, or below the entry's own freshBrain(), its first section or its report(); a part's import is a line of its own at the top, above those`);
   for (const p of parts) if (!imported.includes(p)) problems.push(`db/test-schema/${p} is imported by no \`await import("./test-schema/${p}");\` line of ${SCHEMA_ENTRY}, so it runs in no CI step`);
   for (const p of imported) if (!parts.includes(p)) problems.push(`${SCHEMA_ENTRY} imports ./test-schema/${p}, which is no part there`);
   const dup = imported.filter((p, i) => imported.indexOf(p) !== i);
@@ -11261,6 +11285,13 @@ function checkSchemaPartsRun() {
     ["a part imported twice", `${line(1)}\n${line(1)}\n`, ["part-1.ts"], 1],
     ["the parts imported out of order", `${line(2)}\n${line(1)}\n`, ["part-1.ts", "part-2.ts"], 1],
     ["a gap in the numbers", `${line(1)}\n${line(3)}\n`, ["part-1.ts", "part-3.ts"], 1],
+    ["ten parts, numbered as numbers", Array.from({ length: 10 }, (_, k) => line(k + 1)).join("\n"), Array.from({ length: 10 }, (_, k) => `part-${k + 1}.ts`), 0],
+    ["an import inside a block comment", `${line(1)}\n/*\n${line(2)}\n*/\n`, ["part-1.ts", "part-2.ts"], 2],
+    ["an import inside a template", `${line(1)}\nconst t = \`\n${line(2)}\n\`;\n`, ["part-1.ts", "part-2.ts"], 2],
+    ["an import inside a block", `${line(1)}\nif (false) {\n${line(2)}\n}\n`, ["part-1.ts", "part-2.ts"], 2],
+    ["an import after the report, which exits", `${line(1)}\nreport("x");\n${line(2)}\n`, ["part-1.ts", "part-2.ts"], 2],
+    ["an import below the entry's own freshBrain()", `${line(1)}\nconst db = await freshBrain();\n${line(2)}\n`, ["part-1.ts", "part-2.ts"], 2],
+    ["an import below the entry's first section", `${line(1)}\nconsole.log("\\n[44] x");\n${line(2)}\n`, ["part-1.ts", "part-2.ts"], 2],
   ];
   const wrong = probes.filter(([, entry, parts, n]) => schemaPartProblems(entry, parts).length !== n).map(([why]) => why);
   if (wrong.length) fail(SELF, `check 34's reading of the schema suite's parts no longer reads these probes as written: ${wrong.join("; ")} (SMD-4732)`);
@@ -16214,11 +16245,12 @@ function definerCode(text: string): { code: string; openAt: number } {
 }
 /**
  * Where a file of the suite starts to be read: after its shebang, comments and import declarations, the one place a
- * part or the entry names lastDefinerOf as code without calling it (SMD-4732). Read on the code view, so a comment
- * or a string holds nothing; a dynamic `import(…)` is code, and ends the prelude.
+ * part or the entry names lastDefinerOf as code without calling it (SMD-4732). Read on the code view, where a string
+ * keeps its quotes and a comment is blank: an import ends at its specifier's closing quote, its `;` optional, so one
+ * written without a `;` takes no line after it. A dynamic `import(…)` is code, and ends the prelude.
  */
 function definerPreludeEnd(code: string): number {
-  const m = /^(?:\s|import(?:\s+|(?=[{"']))(?:type\s+)?[^;(]*;)*/.exec(code);
+  const m = /^(?:\s|import\s*(?:[\w$*{][^;("'`]*?\bfrom\s*)?["'][^"'\n]*["'][ \t]*;?)*/.exec(code);
   return m ? m[0].length : 0;
 }
 /**
@@ -16239,6 +16271,8 @@ function definerPinProblems(text: string, allowed: Record<string, string> = DEFI
     const code = codeLines[i] ?? "";
     // A section's header: a console.log at the line's start, read as code, whose string opens with `[` or `\n[`.
     if (!header && code.startsWith("console.log(") && /^console\.log\((["'`])(?:\\n)?\[/.test(line)) header = i + 1;
+    // An import that names lastDefinerOf under another name: every use of the alias below would pass unread.
+    if (i < from && /\blastDefinerOf\s+as\b/.test(code)) { problems.push([i + 1, line.trim()]); return; }
     if (i < from || !/\blastDefinerOf\b/.test(code)) return;
     const t = line.trim();
     if (!Object.hasOwn(allowed, t) || used.has(t)) problems.push([i + 1, t]);
@@ -16264,6 +16298,10 @@ function definerPinsAcross(files: [string, string][], allowed: Record<string, st
   }
   return { problems, headers, openAt, found };
 }
+/** Whether `text` holds restoreShipped's signature as a line of code, a comment's copy aside. */
+function restoreSignatureIn(text: string): boolean {
+  return definerCode(text).code.split("\n").some((l) => l.trim() === RESTORE_SIGNATURE);
+}
 function checkDefinerPins() {
   const H = 'console.log("[1] the first");\n';
   const L = Object.keys(DEFINER_USES)[0];
@@ -16288,6 +16326,9 @@ function checkDefinerPins() {
     ["a docblock's line", `${H}/**\n * lastDefinerOf("f") reads the files\n */`, []],
     ["a comment after code", `${H}run(); // lastDefinerOf("f") === file`, []],
     ["an import of lastDefinerOf is no pin", `import { files, lastDefinerOf } from "./support.ts";\n${H}`, []],
+    ["an import that renames lastDefinerOf, whose alias a pin would use", `import { files, lastDefinerOf as ld } from "./support.ts";\n${H}assert(ld("f") === file, "x");`, [1]],
+    ["an import with no `;` takes no line after it", `import { a } from "./s.ts"\nconst ld = lastDefinerOf;\n${H}`, [2]],
+    ["an import with no `;`, then a pin with a call in it", `import { a } from "./s.ts"\nconst d = lastDefinerOf("f") === file;\nx();`, [2]],
     ["a pin between the imports and the first header (SMD-4732)", `import { lastDefinerOf, newBrain } from "./support.ts";\nconst db = newBrain();\nconst d = lastDefinerOf("f");\n${H}`, [3]],
     ["a pin below an import over several lines", 'import {\n  files,\n  lastDefinerOf,\n} from "./support.ts";\nconst d = lastDefinerOf("f");', [5]],
     ["the entry's shebang, docblock and imports, then a pin", '#!/usr/bin/env bun\n/**\n * lastDefinerOf("f") === file\n */\nimport { lastDefinerOf } from "./x.ts";\nawait import("./p.ts");\nconst d = lastDefinerOf("f");', [7]],
@@ -16313,7 +16354,8 @@ function checkDefinerPins() {
   if (JSON.stringify(across) !== '["b:2"]') fail(SELF, `check 65 no longer reads a listed line copied into a second file as that file's second copy (reported ${JSON.stringify(across)}; SMD-4732)`);
   // The suite's directory holds the helpers and the parts, nothing else: a part named otherwise would go unread here.
   const dir = join(ROOT, "db", "test-schema");
-  const others = existsSync(dir) ? readdirSync(dir).filter((f) => f !== "support.ts" && !/^part-\d+\.ts$/.test(f)) : [];
+  // A dotfile (Finder's .DS_Store, an editor's swap file) is no file of the suite's, and git ignores it.
+  const others = existsSync(dir) ? readdirSync(dir).filter((f) => !f.startsWith(".") && f !== "support.ts" && !/^part-\d+\.ts$/.test(f)) : [];
   for (const f of others) fail(`db/test-schema/${f}`, `is neither support.ts nor a part (part-N.ts), so check 65 reads it for no pin and the entry imports it as no part; name a part part-N.ts, or put a helper in support.ts (check 65, SMD-4732)`);
   const suiteFiles = definerSuiteFiles();
   if (suiteFiles.length < 2) fail(SELF, `check 65 finds no db/test-schema/part-N.ts beside ${DEFINER_SUITE}, so it reads only the entry; fix the reading (SMD-4732)`);
@@ -16321,7 +16363,7 @@ function checkDefinerPins() {
   for (const file of suiteFiles) {
     // The reading finds a part's first section header (the entry holds none once every range is a part) and ends
     // outside any template or `${`.
-    if (!read.headers.get(file) && file !== DEFINER_SUITE) fail(SELF, `check 65 finds no section header in ${file}, so it is no part as the suite's parts are; fix the reading (SMD-5232)`);
+    if (!read.headers.get(file) && file !== DEFINER_SUITE) fail(file, `holds no section header (a \`console.log("[N] …")\` at a line's start), so it is no part as the suite's parts are: a part holds a range of sections (check 65, SMD-4732)`);
     const open = read.openAt.get(file) ?? -1;
     if (open >= 0) fail(SELF, `check 65's reading of ${file} ends inside a template or \`\${\` opened near offset ${open}, so it read code as text somewhere; fix the reading (SMD-5232)`);
   }
@@ -16333,9 +16375,10 @@ function checkDefinerPins() {
   }
   // The restore's half rests on the type: restoreShipped answers a Restored. Read as code, so a copy of the line in a
   // comment holds nothing; and support.ts holds no section, which check 65 would not read for pins.
+  if (!restoreSignatureIn(`/** x */\n  ${RESTORE_SIGNATURE}\n}`) || restoreSignatureIn(`/*\n${RESTORE_SIGNATURE}\n*/`)) fail(SELF, "check 65 no longer finds restoreShipped's signature as code, and only as code (SMD-4732)");
   const helpers = existsSync(join(ROOT, DEFINER_HELPERS)) ? readFileSync(join(ROOT, DEFINER_HELPERS), "utf8") : "";
   const helperRead = definerPinProblems(helpers, {});
-  if (!definerCode(helpers).code.split("\n").some((l) => l.trim() === RESTORE_SIGNATURE)) fail(DEFINER_HELPERS, `restoreShipped no longer answers a Restored as \`${RESTORE_SIGNATURE}\`, in code. Its answer must offer nothing to compare, so the db typecheck refuses a row that holds a restore by the files it ran (SMD-5022); print it in a message as \`\${restored}\` (check 65, SMD-5232)`);
+  if (!restoreSignatureIn(helpers)) fail(DEFINER_HELPERS, `restoreShipped no longer answers a Restored as \`${RESTORE_SIGNATURE}\`, in code. Its answer must offer nothing to compare, so the db typecheck refuses a row that holds a restore by the files it ran (SMD-5022); print it in a message as \`\${restored}\` (check 65, SMD-5232)`);
   if (helperRead.header) fail(`${DEFINER_HELPERS}:${helperRead.header}`, `holds a section's header: a section belongs in a part (part-N.ts), where check 65 reads it for pins; support.ts holds the helpers (check 65, SMD-4732)`);
 }
 checkDefinerPins();
