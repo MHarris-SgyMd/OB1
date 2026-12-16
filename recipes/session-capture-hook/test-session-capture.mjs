@@ -7244,17 +7244,17 @@ try {
     JSON.stringify(assistant([{ type: "tool_use", id: "t3", name: "Bash", input: { command: "git commit -m \"[recipes] x\n\nSMD-90 and PR 1110\n#1113\"", options: [{ note: "nested\nSMD-93" }] } }])),
     JSON.stringify(userText("please look at smd-91 and pr 1120")),
     JSON.stringify(userText("a caveat naming SMD-92 and PR 1121", { isMeta: true })),
-    JSON.stringify(assistant([{ type: "tool_use", id: "t4", name: "Write", input: { file_path: "/w/test.mjs", content: "a fixture naming SMD-97 and PR 1122" } }])),
+    JSON.stringify(assistant([{ type: "tool_use", id: "t4", name: "Write", input: { file_path: "/w/test.mjs", content: "a fixture naming SMD-97, and gh pr view 1122" } }])),
   ]);
   const prKeys = [...names.prs.keys()].sort();
   assert(["SMD-12", "SMD-20", "SMD-21", "SMD-70", "SMD-30", "SMD-40"].every((k) => names.tickets.has(k)) && !names.tickets.has("SMD-50")
     && names.tickets.get("SMD-30").said === false && names.tickets.get("SMD-12").said === true && names.tickets.get("SMD-20").said === true && names.tickets.get("SMD-21").said === true,
-    `tickets are read from every source but a subagent's, a branch's and an ask's in either case; only a tool result's are marked unsaid (${[...names.tickets.keys()].join(",")})`);
+    `tickets are read from every source but a subagent's, a branch's and an ask's in either case; a tool result's, a written file's and the harness's output's are marked unsaid (${[...names.tickets.keys()].join(",")})`);
   // The commit message's `#1113` and `PR 1110` are in a tool's input, where a PR is a gh command's alone (review passes 2 and 7).
   assert(JSON.stringify(prKeys) === JSON.stringify(["#101", "#102", "#1120", "o/other#7", "o/r#106", "o2/r2#43", "o3/r3#44", "other/repo#42"]),
-    `PRs are read from the conversation alone (a url with its repo, PR N of three digits in either case, a tool's input, a PR link, gh's -R or --repo before or after the verb), never a tool result, a piece's PR 2, a short #N, a subagent's, the harness's own, or a gh whose repository flag can't be read (${prKeys.join(",")})`);
+    `PRs are read from the conversation alone (a url with its repo, PR N of three digits in either case, a PR link, a gh command in a tool's input with its -R or --repo before or after the verb), never a tool result, a commit message's PR N or #N, a piece's PR 2, a short #N, a subagent's, the harness's own, or a gh whose repository flag can't be read (${prKeys.join(",")})`);
   assert(names.tickets.get("SMD-90")?.said === true && names.tickets.has("SMD-93") && names.tickets.get("SMD-91")?.said === true && !names.tickets.has("SMD-92") && names.tickets.get("SMD-97")?.said === false,
-    "a key at the start of a line in a tool's input (a commit message), in a nested input, and in an ask in lower case is read; a harness entry's (isMeta) is not; a file the session wrote names its keys unsaid, as a tool result does, and its PRs not at all (review pass 1)");
+    "a key at the start of a line in a tool's input (a commit message), in a nested input, and in an ask in lower case is read; a harness entry's (isMeta) is not; a file the session wrote names its keys unsaid, as a tool result does, and no PR, its gh command included (review passes 1 and 7)");
   assert(ticketOfBranch("me/smd-20-words") === "SMD-20" && ticketOfBranch("main") === null && ticketOfBranch(null) === null, "a branch's first ticket-shaped word is its ticket");
 
   // ── Whose a claim is ──
@@ -7331,7 +7331,7 @@ try {
     `one line a PR, its url's repo named only when not the session's; a PR gh could not read is left out (${group("Pull requests named before the compaction").join(" | ")})`);
   const unheldNames = namesOf([JSON.stringify(userText("SMD-40 and SMD-41, UTF-8"))]);
   const unheld = renderRestore({ names: unheldNames, brains: [{ name: "stable", connector: "open-brain", claims, complete: true }], prs: [], root: RWT, session: null, tokens: [] });
-  assert(/^No live or lapsed claim on: SMD-41, SMD-40\.$|^No live or lapsed claim on: SMD-40, SMD-41\.$/m.test(unheld) && !unheld.includes("UTF-8"), `tickets the conversation named with no live claim are listed; a key of no team in use is none (${unheld})`);
+  assert(/^No live or lapsed claim on: SMD-41, SMD-40\.$|^No live or lapsed claim on: SMD-40, SMD-41\.$/m.test(unheld) && !unheld.includes("UTF-8"), `tickets the conversation named with no live or lapsed claim are listed; a key of no team in use is none (${unheld})`);
   assert(renderRestore({ names: namesOf([]), brains: [{ name: "stable", error: "away" }], prs: [{ ref: { n: 1 }, got: null }], root: RWT, session: null, tokens: [] }) === null,
     "with nothing read, the restore says nothing");
   const many = renderRestore({ names: namesOf([JSON.stringify(userText(Array.from({ length: 40 }, (_, i) => `SMD-${200 + i}`).join(" ")))]), brains: [{ name: "stable", connector: "open-brain", claims: Array.from({ length: 40 }, (_, i) => live(9200 + i, `SMD-${200 + i}`, { worktree: "other" })), complete: false }], prs: [], root: RWT, session: null, tokens: [] });
@@ -7381,7 +7381,7 @@ try {
     JSON.stringify(userText("a channel's message naming SMD-102 and PR 1306", { origin: { kind: "channel" } })),
   ]);
   assert([...harness.prs.keys()].sort().join() === "#1301,#1305" && harness.tickets.get("SMD-98")?.said === false && harness.tickets.get("SMD-99")?.said === false && harness.tickets.get("SMD-100")?.said === false && harness.tickets.get("SMD-101")?.said === true && harness.tickets.get("SMD-102")?.said === false,
-    `a ! command's output, a local command's and a task notification name tickets unsaid and no PR; the command typed and a real ask are the user's (review pass 3) (${[...harness.prs.keys()].join()}; ${[...harness.tickets].map(([k, v]) => `${k}:${v.said}`).join(",")})`);
+    `a ! command's output, a local command's and a task notification name tickets unsaid and no PR; a channel's message is output too; the command typed and a real ask are the user's, the typed command naming a PR only through gh (review passes 3 and 7) (${[...harness.prs.keys()].join()}; ${[...harness.tickets].map(([k, v]) => `${k}:${v.said}`).join(",")})`);
   // Review pass 3: the conversation's own tickets come before those a tool's result alone named, so the caps keep them.
   const crowd = namesOf([
     JSON.stringify(userText("work on SMD-500")),
@@ -7476,7 +7476,7 @@ try {
     const r1 = await runHook(hookIn, env, ["--restore"]);
     assert(r1.code === 0 && /^\[session-capture restore\] /.test(r1.out) && /- SMD-12: claim 00009101 by "claude-code", worktree "calm-fox"/.test(r1.out) && /- SMD-30: .*"eager-otter"/.test(r1.out)
       && /- SMD-20: claim 00009103, its token is in this worktree/.test(r1.out) && /- PR 101: merged/.test(r1.out) && /- PR 102: open, branch "me\/smd-91-y"/.test(r1.out) && listed.some((a) => a.limit === 1000 && !a.include_ended && !a.ticket) && listed.some((a) => a.ticket === "SMD-95" && a.include_ended === true) && !listed.some((a) => a.include_ended && !a.ticket),
-      `as a SessionStart(compact) hook it prints the restore on stdout, exit 0: another worktree's claims marked, this worktree's, and the PRs' states (${r1.code}; ${r1.out.split("\n").length} lines; ${r1.err.slice(0, 200)})`);
+      `as a SessionStart(compact) hook it prints the restore on stdout, exit 0: another worktree's claims marked, this worktree's, and the PRs' states; the live list read without include_ended, a named ticket read with it (review pass 2) (${r1.code}; ${r1.out.split("\n").length} lines; ${r1.err.slice(0, 200)})`);
     assert(r1.ms < 4000, `the restore returns well inside the printed hook's timeout (${r1.ms} ms)`);
     assert(/^- SMD-95: claim 00009107 .*lapsed 2026-12-14 08:00 UTC, never released$/m.test(r1.out) && /^No live or lapsed claim on: .*SMD-96/m.test(r1.out) && !/^- SMD-96:/m.test(r1.out),
       `the brain's lapsed claims are read and listed as work that may be paused; a released one is history, its ticket unclaimed (review pass 1) (${r1.out.split("\n").filter((l) => /SMD-9[56]/.test(l)).join(" | ")})`);
@@ -7533,7 +7533,7 @@ try {
     writeFileSync(join(R15, "gh-calls"), "");
     await restore({ ...hookIn, transcript_path: T4 }, [], { gh: join(GH, "gh") });
     const lookups = readFileSync(join(R15, "gh-calls"), "utf8").trim().split("\n").filter(Boolean);
-    assert(lookups.length === 1 && /-R o\/r/.test(lookups[0]), `a bare number a url of the session's own repository also names is looked up once (review passes 2 and 3) (${lookups.join(" | ")})`);
+    assert(lookups.length === 1 && /-R o\/r/.test(lookups[0]), `a bare number a url of the session's own repository also names is looked up once, by -R and the checkout's gh default (review passes 2 to 5) (${lookups.join(" | ")})`);
     // Review pass 3: another repository's PR of the same number is its own lookup, and the bare one stays the session's.
     const T5 = join(R15, "t5.jsonl");
     writeFileSync(T5, jl([BOUNDARY, userText("PR 101 here, and https://github.com/cli/cli/pull/101 there", { isCompactSummary: true })]));
@@ -7541,7 +7541,7 @@ try {
     await restore({ ...hookIn, transcript_path: T5 }, [], { gh: join(GH, "gh") });
     const lookups5 = readFileSync(join(R15, "gh-calls"), "utf8").trim().split("\n").filter(Boolean);
     assert(lookups5.length === 2 && lookups5.some((l) => /-R cli\/cli/.test(l)) && lookups5.some((l) => /^pr view 101 --json \S+ -R o\/r$/.test(l)),
-      `another repository's PR of the same number does not swallow the session's own (review pass 3) (${lookups5.join(" | ")})`);
+      `another repository's PR of the same number does not swallow the session's own, looked up by -R and the checkout's gh default (review passes 3 to 5) (${lookups5.join(" | ")})`);
     const { repoOfCheckout } = await import(SCRIPT);
     const PLAIN = join(R15, "plain-checkout");
     mkdirSync(join(PLAIN, ".git"), { recursive: true });

@@ -604,7 +604,7 @@ export function renderRestore({ names, brains, prs, root, session, tokens, now =
     if (paused.length) out.push(`Lapsed claims, never released, on tickets named before the compaction: work that may be paused elsewhere${tag}:`, ...capped(paused, RESTORE_LIMITS.foreign));
     if (unheld.length) out.push(`No live or lapsed claim${tag} on: ${listed(unheld)}.`);
     if (unread.length) out.push(`No live claim${tag}, its lapsed claims not read, on: ${listed(unread)}.`);
-    if (!b.complete) out.push(`(The brain's list of live claims${tag} was cut short, by its ${RESTORE_LIMITS.pages}-page cap, the deadline, or a page with no way on; tickets past the cut read as unclaimed.)`);
+    if (!b.complete) out.push(`(The brain's list of live claims${tag} was cut short, by its ${RESTORE_LIMITS.pages}-page cap, the deadline, or a page with no way on; a ticket past the cut and not read on its own may show no live claim.)`);
   }
   // One line a PR: a url and a bare number can name the same one, known as one by the url GitHub answers with. `prs`
   // come latest-named first, so the first of each is kept.
