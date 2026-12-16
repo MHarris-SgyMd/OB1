@@ -3550,7 +3550,7 @@ folder, each evaluated every 30 s:
     passes, and ended, `grant_ended`, at the first that was answered).
     Where the list of ended grants cannot be read, the revocation itself
     fails: make it again once the list is read. Where `auth` is stopped,
-    there is no page of grants to make it on.
+    the page of grants cannot reach it to make one.
   - **What it does not see.** A stream under a token that names no grant is
     not counted. So with an `auth` built before SMD-4493, whose tokens name
     none, the count is 0 and this rule cannot fire, though no grant's end
@@ -3569,8 +3569,9 @@ folder, each evaluated every 30 s:
     A restart of `mcp` ends every stream too, and forgets the outage. It has
     a cost where `auth` cannot be reached, or refuses `mcp`'s secret: the
     restarted server can trade no token, so every token caller is refused
-    until that is mended, and with no stream naming a grant this alert
-    clears while the cause stands.
+    at once and until that is mended, where without the restart each is
+    served until the trade kept for its token lapses; and with no stream
+    naming a grant this alert clears while the cause stands.
   - **When it fires and clears.**
     - It fires 5 to about 7.5 minutes after the authorization server stops
       answering, with a stream that names a grant held throughout: up to a
@@ -3618,10 +3619,10 @@ folder, each evaluated every 30 s:
     its gauge at 295 s and no such stream, and started at once with a new
     sign-in's stream: for the 4 minutes 45 s that the old server's readings
     stood beside the new one's, the rule read the new server's own gauge,
-    from 0, and was pending only when that passed 3 minutes; paired by
-    `job` alone it would have read 295 s throughout. Not run: an order in
-    an outage, a restart of `mcp` where no token trades, a server killed
-    before the rule fired, a rollback.
+    from 0, and was pending only when that passed 3 minutes; the same
+    query paired by `job` alone read 295 s throughout. Not run: an order
+    in an outage, a restart of `mcp` where no token trades, a server
+    killed before the rule fired, a rollback.
   - **Upgrade and rollback.** The release that adds this rule changes the
     dashboard and the rules' file, so the upgrade to it recreates `lgtm`.
     A rollback to the release before leaves the rule in Grafana, still

@@ -2231,7 +2231,7 @@ services:
     # (docker/compose#11900, as with the proxy's table), so an upgrade that
     # changes the dashboard or a rule reaches Grafana on its `up -d`.
     labels:
-      ob1.grafana-dashboard: "sha256:f7b941c9482f61a2994793d1cca46c493e5e8f662c114b0af883f4dc668409f2"
+      ob1.grafana-dashboard: "sha256:73ad86976dd7138280f8717a3e321e7a6bf4aeb357f416e91f472fa4e7ce57fc"
       ob1.grafana-alert-rules: "sha256:55bf716de1c10491f156fde874a6f2f5c46d4228f32df8ec85039a4ded636864"
       ob1.grafana-dashboard-provider: "sha256:386d684e6960c7b6d164558b23fcb7deda92aa548d557fa48c33922820976a5d"
     # `mesh` as lgtm.ob1.internal: the MCP server and the REST core send to it there, and
@@ -2729,7 +2729,7 @@ configs:
             "type": "timeseries",
             "id": 33,
             "title": "Listen pass unanswered by the authorization server",
-            "description": "How long the MCP server's pass has had no answer from the authorization server to its second question, which grants of its listen streams have ended (ob1.mcp.listen_pass.grants_unanswered, SMD-5037): the seconds since the pass that first had none, the most over the servers picked; 0 once it is answered, and from a server's stop. Unlike Listen pass unanswered it reads on with no stream held: Listen streams naming a grant, beside this, says how many streams an answer could end. Above 0, no listen stream is ended because its grant ended, so a grant revoked on the page of grants keeps its streams: the server's line, listen pass, names the cause. 0 where no server picked sends it: one does only where it trades OAuth tokens and holds listen streams, as none does yet (SMD-4347). No data where none sends metrics at all.",
+            "description": "How long the MCP server's pass has had no answer from the authorization server to its second question, which grants of its listen streams have ended (ob1.mcp.listen_pass.grants_unanswered, SMD-5037): the seconds since the pass that first had none, the most over the servers picked; 0 once it is answered, and from a server's stop. Unlike Listen pass unanswered it reads on with no stream held: Listen streams naming a grant, beside this, says how many streams an answer could end. Above 0, no listen stream is ended because its grant ended, so a grant that ends meanwhile keeps its streams: the server's line, listen pass, names the cause. 0 where no server picked sends it: one does only where it trades OAuth tokens and holds listen streams, as none does yet (SMD-4347). No data where none sends metrics at all.",
             "datasource": {"type": "prometheus", "uid": "prometheus"},
             "gridPos": {"x": 12, "y": 31, "w": 12, "h": 7},
             "targets": [
