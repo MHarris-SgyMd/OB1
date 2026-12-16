@@ -2003,7 +2003,8 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   `overrideFinding` (SMD-5390, migration 172) is what the write's override step did:
   where the winner is a declared source's statement and an agent-tier key's newest
   there states another level, the brain opens an override finding at once for an
-  operator to decide. `{id, status, step}`, step `found` (opened), `refreshed` or
+  operator to decide. `{id, status, step}`, step `found` (opened), `reopened` (the item's newest
+  moot override from within its window open again, one row while a level flaps), `refreshed` or
   `unchanged` (pending already), `suppressed` (an operator decided it at these same
   levels — the source's level and each agent's level as they were — so a
   level said again raises nothing: `id` and `status` that decision's) or `moot` (this statement ended it);

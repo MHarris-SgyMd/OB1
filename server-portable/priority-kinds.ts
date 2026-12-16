@@ -21,7 +21,8 @@ export const FINDING_INPUT_ERRORS = ["BAD_DECISION", "BAD_NOTE", "ACCEPT_NEEDS_O
 export type FindingInputError = (typeof FINDING_INPUT_ERRORS)[number];
 /**
  * What the priority writers' override step did (172's ob1_priority_override_step, SMD-5390): opened a finding, refreshed
- * or left the pending one, found it held back by a decision on the same statements, or made it moot.
+ * or left the pending one, reopened the item's newest moot one within the window (review pass 3), found it held back
+ * by a decision on the same statements, or made it moot.
  */
-export const OVERRIDE_STEPS = ["found", "refreshed", "unchanged", "suppressed", "moot"] as const;
+export const OVERRIDE_STEPS = ["found", "reopened", "refreshed", "unchanged", "suppressed", "moot"] as const;
 export type OverrideStep = (typeof OVERRIDE_STEPS)[number];

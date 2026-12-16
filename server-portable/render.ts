@@ -3661,7 +3661,7 @@ const overrideText = (f: OverrideFinding | null | undefined) =>
   : f.step === "moot" ? ` Override finding ${f.id} no longer holds (no agent's level is outvoted by the source's now), so it is moot.`
   : f.step === "suppressed"
     ? ` An agent's level here differs from the source's, which wins; an operator decided override finding ${f.id} (${f.status}) at these same levels, so it is not raised again until a level changes.`
-  : ` An agent's level here differs from the source's, which wins: override finding ${f.id} ${f.step === "found" ? "is open" : "stays pending"}, and an operator can accept it with review_priority_finding (stating the level), or reject it.`;
+  : ` An agent's level here differs from the source's, which wins: override finding ${f.id} ${f.step === "found" ? "is open" : f.step === "reopened" ? "is open again" : "stays pending"}, and an operator can accept it with review_priority_finding (stating the level), or reject it.`;
 /**
  * The statements a write closed, newest first: each its level, where it stood if not on the item named (a ticket and
  * its own rows are one item, migration 133), and its id. Every one, not the newest alone (SMD-4238). Its callers set
@@ -3733,8 +3733,12 @@ function findingWhat(f: PriorityFinding): string {
   if (f.kind === "settled") return `${said || "a statement"} left on it, though it has settled`;
   if (f.kind === "override") {
     const agents = f.statements.filter((s) => s.role === "agent"), src = f.statements.find((s) => s.role === "source");
+    // An agent entry the evidence holds but this server could not read is counted, not dropped from the words: the
+    // evidence keeps `agents` as written whenever one was not read.
+    const unread = Array.isArray(e.agents) ? Math.max(0, e.agents.length - agents.length) : 0;
+    const more = unread ? `, and ${unread} more agent statement${unread === 1 ? "" : "s"} this server could not read,` : "";
     return agents.length && src
-      ? `the agent${agents.length === 1 ? "'s" : "s'"} ${agents.map(findingStatementText).join("; ")} outvoted by the source's ${findingStatementText(src)}, which wins`
+      ? `the agent${agents.length === 1 && !unread ? "'s" : "s'"} ${agents.map(findingStatementText).join("; ")}${more} outvoted by the source's ${findingStatementText(src)}, which wins`
       : said || "an agent's level outvoted by the source's (the statements not read)";
   }
   return `a ${oneLine(snipText(f.kind, 40))} finding, a kind this server does not know${said ? `, about ${said}` : ""}`;

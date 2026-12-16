@@ -28648,14 +28648,33 @@ console.log("\n[155] Migration 172: priority override findings — on an unsettl
     assert(opened.override_finding?.step === "found" && roundOn.override_finding?.step === "moot" && roundOn.override_finding.id === opened.override_finding.id
         && (await findings(mootT))[0]?.status === "moot",
       `a new agent statement at the source's level moots its finding inline (${JSON.stringify(roundOn.override_finding)})`);
+    // Review pass 3, the maintainer's choice: a level flapping across the source's reopens the item's one moot finding
+    // within the window, the same id and found_at, one row for the item; a moot one past the window is left to the
+    // scan's prune, and a new row is written.
+    const foundAt = async (id: string) => (await db.query<{ f: string }>(`SELECT found_at::text AS f FROM priority_findings WHERE id = $1::uuid`, [id])).rows[0].f;
+    const firstFound = await foundAt(opened.override_finding!.id);
+    const flapped = await say(mootT, 1, BOT);
+    const flapRows = await findings(mootT);
+    assert(flapped.override_finding?.step === "reopened" && flapped.override_finding.id === opened.override_finding!.id && flapped.override_finding.status === "pending"
+        && flapRows.length === 1 && flapRows[0].status === "pending" && flapRows[0].moot_at === null && (await foundAt(flapped.override_finding.id)) === firstFound
+        && JSON.stringify(flapRows[0].assertion_ids) === JSON.stringify([flapped.assertion!.id, (await db.query<{ id: string }>(`SELECT id::text FROM priority_assertions WHERE item_key = $1 AND tier = 2 AND closed_at IS NULL`, [mootT])).rows[0].id]),
+      `the agent's level crossing the source's again reopens the same finding: pending, the same id and found_at, its statements the new ones, one row for the item (${JSON.stringify(flapped.override_finding)}, ${flapRows.length})`);
+    const scanFlap = await review();
+    await say(mootT, 3, BOT);
+    await db.query(`UPDATE priority_findings SET moot_at = now() - interval '61 days' WHERE id = $1::uuid`, [opened.override_finding!.id]);
+    const pastWindow = await say(mootT, 2, BOT);
+    assert((scanFlap.found as number) === 0 && pastWindow.override_finding?.step === "found" && pastWindow.override_finding.id !== opened.override_finding!.id
+        && (await findings(mootT)).length === 2,
+      `a moot finding past the window is not reopened: a new row is written (${JSON.stringify(pastWindow.override_finding)})`);
     // An operator's clear that leaves the source the winner over a differing agent opens one; the operator's word back closes it.
     const opClearT = await thought("[155] a note the operator steps back from");
     await say(opClearT, 3, SRC);
     const quiet = await say(opClearT, 1, BOT);
     const opWord = await say(opClearT, 2, OP);
     const opGone = await clear(opClearT, OP);
-    assert(quiet.override_finding?.step === "found" && opWord.override_finding?.step === "moot" && opGone.override_finding?.step === "found" && !!(await pending(opClearT)),
-      `the operator stating moots the agent's override (its word the winner), and its clear opens a new one, the source the winner again (${JSON.stringify(opWord.override_finding)}, ${JSON.stringify(opGone.override_finding)})`);
+    assert(quiet.override_finding?.step === "found" && opWord.override_finding?.step === "moot" && opGone.override_finding?.step === "reopened"
+        && opGone.override_finding.id === quiet.override_finding.id && !!(await pending(opClearT)),
+      `the operator stating moots the agent's override (its word the winner), and its clear opens it again, the same finding, the source the winner again (${JSON.stringify(opWord.override_finding)}, ${JSON.stringify(opGone.override_finding)})`);
 
     // An operator accepting with a level: its statement the winner, the finding accepted (not moot, though its writer's
     // step mooted it on the way); a later disagree (the operator's 1 against the source's 3) is raised, not held back.

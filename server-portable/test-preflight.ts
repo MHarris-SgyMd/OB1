@@ -4777,6 +4777,14 @@ else {
       assert(/priority_findings DELETE: .*the priority review's scan \(ob1_priority_review\) fails naming priority_findings \(migration 142\)/.test(priorityRowDeleteOnly)
              && !/priority_findings INSERT/.test(priorityRowDeleteOnly) && !/override finding/.test(priorityRowDeleteOnly),
         `…and without DELETE alone the priority row names the scan and says no skipped override step (${priorityRowDeleteOnly.trim().slice(-200)})`);
+      // A brain without 172's step has nothing to skip: the same missing grants, no skip said (SMD-5390 review pass 3).
+      await claims.unsafe("ALTER FUNCTION ob1_priority_override_step(text, text, timestamptz) RENAME TO ob1_priority_override_step_away_pf");
+      let noStep: Awaited<ReturnType<typeof run>>;
+      try { noStep = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); }
+      finally { await claims.unsafe("ALTER FUNCTION ob1_priority_override_step_away_pf(text, text, timestamptz) RENAME TO ob1_priority_override_step"); }
+      const priorityRowNoStep = noStep.out.split("\n").find((l) => /!  priority\s/.test(l)) ?? "";
+      assert(/priority_findings INSERT[^:]*: .*the priority review's scan \(ob1_priority_review\)/.test(priorityRowNoStep) && !/override finding/.test(priorityRowNoStep),
+        `…and on a brain without 172's override step the same missing grants say no skipped step (${priorityRowNoStep.trim().slice(-200)})`);
       const threadsRowOut = row(noFacets.out, "threads");
       assert(/^\s*!\s+threads\s+could not verify: permission denied for table thought_facets/.test(threadsRowOut) && /--grant <role> --groups capture,server/.test(noFacets.out),
         `…and without SELECT on thought_facets the threads row warns with the grant, not a skip (${threadsRowOut.trim().slice(0, 160)})`);

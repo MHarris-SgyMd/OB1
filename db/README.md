@@ -2743,7 +2743,8 @@ stated on, whose winner is then the operator's. Both paths open it, through one 
 the rule (`ob1_priority_override_found`) and one write (`ob1_priority_finding_put`):
 sleep's scan finds, refreshes and moots it as it does the other four, and a decision
 holds it back while the source's level and each agent's level are those decided
-on (a level said again, with a new reason or due time, raises nothing), and
+on (a level said again, with a new reason or due time, raises nothing); a condition
+that holds again reopens the item's moot override from within the window, and
 `assert_priority` (after a statement asserted or unchanged) and `clear_priority` (after
 a clear that closed something) run `ob1_priority_override_step` for the item at once,
 their answers gaining `override_finding` (`{id, status, step}`, shown to a write key

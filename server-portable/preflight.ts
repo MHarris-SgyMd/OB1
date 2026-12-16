@@ -266,7 +266,7 @@ const chatIsOwn = Boolean(env.OB1_CHAT_BASE_URL || env.OB1_CHAT_API_KEY);
  * operator's decision on a finding (UPDATE) (SMD-3671), and read by list_priority_findings, brain_info and preflight's
  * own priority findings row (PR 2): a clause of its own naming what the missing privilege fails, no board lost for it.
  */
-function priorityUngrantedWords(ungranted: readonly string[]): string {
+function priorityUngrantedWords(ungranted: readonly string[], hasOverrideStep = false): string {
   const weights = ungranted.filter((g) => g.startsWith("priority_weight_settings "));
   const sources = ungranted.filter((g) => g.startsWith("thought_sources "));
   const findings = ungranted.filter((g) => g.startsWith("priority_findings "));
@@ -300,8 +300,9 @@ function priorityUngrantedWords(ungranted: readonly string[]): string {
   }
   const board = rest.some((g) => g === "priority_assertions SELECT" || g === "open_items SELECT") || weights.includes("priority_weight_settings SELECT") || sources.length > 0;
   // 172's override step needs SELECT, INSERT and UPDATE on the findings: without one, set_priority and clear_priority
-  // still write and skip it, failing nothing, so it is said after what fails (SMD-5390 review pass 1).
-  const skips = findings.some((g) => g === "priority_findings SELECT" || g === "priority_findings INSERT" || g === "priority_findings UPDATE");
+  // still write and skip it, failing nothing, so it is said after what fails (SMD-5390 review pass 1) — on a brain whose
+  // writers have the step at all (review pass 3: before 172 there is nothing to skip).
+  const skips = hasOverrideStep && findings.some((g) => g === "priority_findings SELECT" || g === "priority_findings INSERT" || g === "priority_findings UPDATE");
   return `${clauses.join("; ")}${board ? "; plan_context answers with no board (SMD-2684)" : ", and nothing else does"}`
     + (skips ? "; set_priority and clear_priority quietly skip opening an override finding at once, which the scan still finds where its own role holds the grants (migration 172)" : "");
 }
@@ -3742,8 +3743,10 @@ if (configFailed) {
                                     -- table that is not there (review pass 1; the write-privileges row's guard). A table a
                                     -- later migration adds, absent, is no grant missing: 117's open_items on a brain at 116
                                     -- (SMD-3665 review pass 3); 116's own, absent, still are (pass 5).
-                                    WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN g.since <= '116' ELSE NOT has_table_privilege('public.' || g.t, g.p) END) END AS ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                                    WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN g.since <= '116' ELSE NOT has_table_privilege('public.' || g.t, g.p) END) END AS ungranted,
+                   -- 172's override step, which the writers skip without the findings' grants (SMD-5390 review pass 3).
+                   to_regprocedure('public.ob1_priority_override_step(text, text, timestamp with time zone)') IS NOT NULL AS has_override_step`)
+            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null; has_override_step: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const pr = Array.isArray(prRows) ? prRows[0] : null;
           if (!pr) {
             add("priority", "warn", `could not verify: ${(prRows as Error).message}`, "The check reads priority_assertions and 116's functions in public; the message says why it failed.");
@@ -3753,7 +3756,7 @@ if (configFailed) {
             add("priority", "fail", `migration 116's ${pr.missing.join(", ")} missing under 116's signature; set_priority, clear_priority and priority_history call them`,
                 ledgerRemedy("116", "Apply db/migrations/116_priority_assertions.sql."));
           } else if (pr.ungranted?.length) {
-            add("priority", "warn", `the server's role holds no ${pr.ungranted.join(", ")}: ${priorityUngrantedWords(pr.ungranted)}`,
+            add("priority", "warn", `the server's role holds no ${pr.ungranted.join(", ")}: ${priorityUngrantedWords(pr.ungranted, pr.has_override_step)}`,
                 PRIORITY_GRANT_FIX);
           } else {
             add("priority", "ok", "assert_priority, clear_priority, priority_history and their helpers present; the server's role holds the priority group");

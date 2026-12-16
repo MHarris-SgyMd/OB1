@@ -10209,6 +10209,13 @@ console.log("\n[36g] The priority review's findings in the core and the words (S
     `an override finding: its agents and source read out of the evidence with their roles, the evidence left empty, and said as the agents outvoted by the source (${overrideLine.split("\n")[1]?.slice(0, 200)})`);
   assert(JSON.stringify(halfRead.statements.map((x) => x.role)) === JSON.stringify(["source"]) && Array.isArray(halfRead.evidence.agents) && !("source" in halfRead.evidence),
     `an agent entry it cannot read leaves the agents in the evidence as written, the source read (${JSON.stringify(halfRead.evidence)})`);
+  // Review pass 3: an agent entry not read is counted in the words, not dropped.
+  const partRead = normalisePriorityFinding({ ...overrideRow, evidence: { ...overrideRow.evidence, agents: [overrideRow.evidence.agents[0], { level: 1 }, "x"] } });
+  const partLine = text(say.renderPriorityFindings({ ok: true, value: { status: "pending", kind: "override", total: 1, before: 0, findings: [partRead], cursor: null } }));
+  assert(/: the agents' medium \(2\) by claude-code [^,]*, and 2 more agent statements this server could not read, outvoted by the source's high \(3\)/.test(partLine)
+      && /: the agent's medium \(2\) by claude-code /.test(text(say.renderPriorityFindings({ ok: true, value: { status: "pending", kind: "override", total: 1, before: 0,
+        findings: [normalisePriorityFinding({ ...overrideRow, evidence: { ...overrideRow.evidence, agents: [overrideRow.evidence.agents[0]] } })], cursor: null } }))),
+    `an override's agent entries this server could not read are counted in its words, beside the ones it read (${partLine.split("\n")[1]?.slice(0, 220)})`);
   const listAsked: Record<string, unknown>[] = [];
   const NEXT = { grp: 1, sk: "-1763164800.000000", id: F };
   const listCore = { door: "test", store: async () => ({ listPriorityFindings: async (o: Record<string, unknown>) => { listAsked.push(o); return { total: 7, before: 0, findings: [staleRow, disagreeRow, overdueRow].map((r) => normalisePriorityFinding(r)), next: NEXT }; } }) };
