@@ -32,7 +32,7 @@ import { EGRESS_UNITS, KEYED_UNITS, hostOf, localKnob, type EgressTerm, type Egr
 import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
-import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding } from "./consolidate-decide.ts";
+import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding, type PartsStoreRow } from "./consolidate-decide.ts";
 import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, settledPartsCheck, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
 import { LATEST_MIGRATION } from "./version.ts";
@@ -790,8 +790,22 @@ const APPLY_067_RERUN = " (bun migrate.ts --reapply runs every file in order).";
 // without the mark (review pass 3 of PR 3c-3). The last sentence says which remedy is that brain's.
 const APPLY_067_PARTS = `${APPLY_067_CHAIN}${APPLY_067_WHY}and ${APPLY_067_COMMENTS}${APPLY_067_RERUN} Where the ledger records 165, 154 by hand leaves a validity read without the partly settled mark: take that re-run.`;
 const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/165_partly_settled.sql${APPLY_067_WHY}${APPLY_067_COMMENTS}; and 165 last defines thought_validity, which 154 also defines, so 154 applied by hand leaves a validity read without the partly settled mark until 165 follows it${APPLY_067_RERUN}`;
-/** 067's by-hand remedy, by what the schema holds: the parts' table (151), and 164's read of the parts standing on a thought. */
-const apply067 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_067 : hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS);
+/**
+ * The part decisions' file (SMD-4446 PR 3b-1) last defines review_settled_part, under one more argument, and drops
+ * the six-argument form 151 makes. 151 applied by hand, which the chain asks for, makes that form again beside it,
+ * and a call of six arguments or fewer is then refused as not unique (measured: test-schema's section for the file).
+ * So where the seven-argument form stands, the chain is followed by that file, which drops the older form. On a
+ * brain from before the file nothing is added: the migrator applies it in its turn, and its guard would refuse a
+ * hand apply ahead of 166's helpers. The file by the name the tree gives it: test-preflight reads the name from the
+ * tree, so a renumber fails its row until this follows.
+ */
+const PART_DECISIONS_FILE = "171_part_decisions.sql";
+const THEN_PART_DECISIONS = ` Then apply db/migrations/${PART_DECISIONS_FILE}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
+/** The settled parts row's remedy where the decision this server calls is missing, or an older form stands beside it (SMD-4446 PR 3b-2): the file makes the one and drops the other. */
+const APPLY_PART_DECISIONS = `Apply db/migrations/${PART_DECISIONS_FILE}: it makes the seven-argument review_settled_part and drops the six-argument form (cd db && bun migrate.ts --url <the owner's connection string> --reapply runs every file in order).`;
+/** 067's by-hand remedy, by what the schema holds: the parts' table (151), 164's read of the parts standing on a thought, and the part decisions' form of the decision. */
+const apply067 = (hasParts: boolean, hasPartsOn: boolean, hasPartDecisions: boolean): string =>
+  (!hasParts ? APPLY_067 : `${hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS}${hasPartDecisions ? THEN_PART_DECISIONS : ""}`);
 /**
  * 149's thought_validity has two later definers, each carrying the read
  * whole: the stale parts' file (SMD-4446), with an arm for a settled part's
@@ -1704,6 +1718,14 @@ const configFailed = results.some((r) => r.status === "fail");
 
 // ── Connectivity and schema ──────────────────────────────────────────────────
 // Only worth attempting once the configuration itself is coherent.
+
+/** One overload of a core function as pg_proc gives it: its argument count, its signature and its body (SMD-5391). */
+type ProcRow = { nargs: number; sig: string; src: string };
+/**
+ * A grant group's row, as each group's grants query reads it: whether its table stands, the group's functions that
+ * are absent, and the privileges on its tables and sequences the role lacks (null when the table is absent) (SMD-5391).
+ */
+type GrantsRow = { has_table: boolean; missing: string[]; ungranted: string[] | null };
 
 if (configFailed) {
   add("data layer", "skip", "skipped — fix the configuration above first");
@@ -3002,6 +3024,9 @@ if (configFailed) {
                      -- …and 164's read of the parts standing on a thought: where it stands, the partly settled file last
                      -- defines thought_validity, and 067's remedy ends at it (SMD-4446 PR 3c-3, review pass 1).
                      to_regprocedure('public.settled_parts_on(uuid[], int)') IS NOT NULL AS has_parts_on,
+                     -- …and the part decisions' form of the decision (SMD-4446 PR 3b-1): where it stands, 151 by hand makes the
+                     -- older form again beside it, and 067's remedy is followed by that file.
+                     to_regprocedure('public.review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)') IS NOT NULL AS has_part_decisions,
                      -- …and whether this role may read the parts' table: the server group's and the worker group's since 151. The census
                      -- reads the parts only then, and says so otherwise: unasked, a role without it lost the whole check.
                      COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads_parts,
@@ -3024,7 +3049,7 @@ if (configFailed) {
                 FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
                WHERE ns.nspname = 'public'
                  AND (p.proname IN ('update_thought', 'record_thought_entities', 'record_supersession_proposal', 'ob1_record_vector_lineage')
-                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; has_parts_on: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
+                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; has_parts_on: boolean; has_part_decisions: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
             const producersCurrent = bodies.records === true && Number(bodies.n) === 6 && bodies.trigger_on === true;
             const rebuildOlder = bodies.has_063 && [["ob1_record_derivation", bodies.marks_clear], ["record_supersession_proposal", bodies.replaces_stale], ["consolidation_candidates", bodies.yields_stale]].filter(([, ok]) => ok !== true).map(([name]) => name as string);
             const reopenOlder = bodies.has_067 && bodies.reopens_settled !== true;
@@ -3239,7 +3264,7 @@ if (configFailed) {
             } else if (reopenOlder) {
               add("lineage", "warn",
                   `every derived row has its lineage row, but rebuild_derived is from before 067 (063 re-applied by hand over it): a proposal the consolidation pass settled is kept as a person's decision on a later text move, so the pair is never judged again (SMD-2297). ${coverage}`,
-                  ledgerRemedy("067", apply067(bodies.has_parts, bodies.has_parts_on)));
+                  ledgerRemedy("067", apply067(bodies.has_parts, bodies.has_parts_on, bodies.has_part_decisions)));
             } else if (Number(c.lineage_pairs)) {
               // 070 (SMD-2313): a proposal standing on a lineage pair — judged
               // before 066, or recorded raw — is a reviewer's alone: a pending
@@ -3570,7 +3595,7 @@ if (configFailed) {
                    -- CASE, not OR: the text form raises for a table that is not there (a brain before 158).
                    CASE WHEN to_regclass('public.work_claim_waits') IS NULL THEN NULL
                         ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT']) x WHERE NOT has_table_privilege('public.work_claim_waits', x)) END AS waits_ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null; waits_ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as (GrantsRow & { waits_ungranted: string[] | null })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const tc = Array.isArray(tcRows) ? tcRows[0] : null;
           // The log settings, read apart: a role that may not read one says nothing here rather than failing the row.
           const LOG_SETTINGS = ["log_statement", "log_min_duration_statement", "log_min_duration_sample", "log_statement_sample_rate", "log_transaction_sample_rate",
@@ -3746,7 +3771,7 @@ if (configFailed) {
                                     WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN g.since <= '116' ELSE NOT has_table_privilege('public.' || g.t, g.p) END) END AS ungranted,
                    -- 172's override step, which the writers skip without the findings' grants (SMD-5390 review pass 3).
                    to_regprocedure('public.ob1_priority_override_step(text, text, timestamp with time zone)') IS NOT NULL AS has_override_step`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null; has_override_step: boolean }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as (GrantsRow & { has_override_step: boolean })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const pr = Array.isArray(prRows) ? prRows[0] : null;
           if (!pr) {
             add("priority", "warn", `could not verify: ${(prRows as Error).message}`, "The check reads priority_assertions and 116's functions in public; the message says why it failed.");
@@ -3780,7 +3805,7 @@ if (configFailed) {
                         ELSE ARRAY(SELECT g.t || ' ' || g.p FROM (VALUES ${ITEM_GRANTS.map(([t, p]) => `('${t}', '${p}')`).join(", ")}) g(t, p)
                                     -- CASE, not OR, as the priority row's: the text form raises for a table not there.
                                     WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.t, g.p) END) END AS ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const it = Array.isArray(itRows) ? itRows[0] : null;
           if (!it) {
             add("open items", "warn", `could not verify: ${(itRows as Error).message}`, "The check reads open_items and 117's functions in public; the message says why it failed.");
@@ -3825,7 +3850,7 @@ if (configFailed) {
                                     WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true
                                                WHEN g.k = 's' THEN NOT has_sequence_privilege('public.' || g.o, g.p)
                                                ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const dl = Array.isArray(dRows) ? dRows[0] : null;
           if (!dl) {
             add("deliverables", "warn", `could not verify: ${(dRows as Error).message}`, "The check reads deliverable_events and 134's functions in public; the message says why it failed.");
@@ -4230,7 +4255,7 @@ if (configFailed) {
           : ledgerRead ? { state: "pending" }
           : !ledgerPresent ? { state: "none" }
           : { state: ledgerUnread?.reason === "timeout" ? "locked" : "unread", why: whyUnread };
-        let catalog: { mt: Overload[]; hy: { nargs: number; sig: string; src: string }[]; kwRows: number | null; kwSig: string | null; ledger: Set<string> } | Error;
+        let catalog: { mt: Overload[]; hy: ProcRow[]; kwRows: number | null; kwSig: string | null; ledger: Set<string> } | Error;
         try {
           const { parseSetConfig } = await import("../db/plan-config.mjs");
           const mtRows = await sql`
@@ -4249,7 +4274,7 @@ if (configFailed) {
                                                       to_regprocedure('public.search_thoughts_keyword(text, integer, integer, jsonb)'))`;
           catalog = {
             mt: mtRows.map((r: { cfg: string[] | null; src: string; rows: number; nargs: number; sig: string }) => ({ cfg: (r.cfg ?? []).join(","), settings: parseSetConfig(r.cfg) as Record<string, string>, src: String(r.src ?? ""), rows: Number(r.rows ?? 0), nargs: Number(r.nargs), sig: String(r.sig) })),
-            hy: hyRows.map((r: { nargs: number; sig: string; src: string }) => ({ nargs: Number(r.nargs), sig: String(r.sig), src: String(r.src ?? "") })),
+            hy: hyRows.map((r: ProcRow) => ({ nargs: Number(r.nargs), sig: String(r.sig), src: String(r.src ?? "") })),
             kwRows: kw.length ? Number(kw[0].rows) : null,
             kwSig: kw.length ? String(kw[0].sig) : null,
             ledger,
@@ -4370,7 +4395,7 @@ if (configFailed) {
             SELECT p.pronargs AS nargs, p.oid::regprocedure::text AS sig, p.prosrc AS src
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE p.proname = 'update_thought' AND n.nspname = 'public'
-            ORDER BY (p.pronargs = ${ARITY}) DESC, p.oid`) as { nargs: number; sig: string; src: string }[];
+            ORDER BY (p.pronargs = ${ARITY}) DESC, p.oid`) as ProcRow[];
           // 046 (SMD-1730) gave update_thought a tenth argument, the write
           // event, by dropping the 9-argument form — 032's mechanism, one form
           // later; what a 9-argument form alone means under THIS server is
@@ -4453,7 +4478,7 @@ if (configFailed) {
             SELECT p.pronargs AS nargs, p.oid::regprocedure::text AS sig, p.prosrc AS src
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE p.proname = 'delete_thought' AND n.nspname = 'public'
-            ORDER BY (p.pronargs = 3) DESC, p.oid`) as { nargs: number; sig: string; src: string }[];
+            ORDER BY (p.pronargs = 3) DESC, p.oid`) as ProcRow[];
           const current = dt.filter((r) => Number(r.nargs) === 3);
           const extra = dt.filter((r) => Number(r.nargs) !== 3).map((r) => r.sig);
           // 042's file alone puts 042's body back over 060's (SMD-2116): the
@@ -5861,7 +5886,7 @@ if (configFailed) {
             let staleLeft = 0;
             if (p.stale > 0 && !resolvedEmbed.decider) {
               try {
-                const [store] = (await sql.unsafe(PARTS_STORE_SQL)) as { has: boolean; reads: boolean }[];
+                const [store] = (await sql.unsafe(PARTS_STORE_SQL)) as PartsStoreRow[];
                 if (store?.has && store.reads) {
                   const [l] = (await sql.unsafe(`SELECT count(*)::int AS n FROM (SELECT 1 FROM public.supersession_proposals p WHERE p.status = 'stale' AND ${pairHoldsPartSql("p")} LIMIT 10001) x`)) as { n: number }[];
                   staleLeft = Math.min(Number(l.n), p.stale);
@@ -5915,11 +5940,18 @@ if (configFailed) {
         {
           const stands = await sql.unsafe(`SELECT to_regclass('public.settled_parts') IS NOT NULL AS has_t`)
             .then((r): boolean | { error: string } => (r as { has_t: boolean }[])[0]?.has_t === true, (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
+          // The decision's forms (SMD-4446 PR 3b-2): the seven-argument one this server calls, and how many of the
+          // name stand in public. A question that fails leaves the row the queue's alone.
+          const decision = await sql.unsafe(`
+              SELECT to_regprocedure('public.review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)') IS NOT NULL AS current,
+                     (SELECT count(*)::int FROM pg_proc w JOIN pg_namespace wn ON wn.oid = w.pronamespace WHERE wn.nspname = 'public' AND w.proname = 'review_settled_part') AS forms`)
+            .then((r) => (r as { current: boolean; forms: number }[])[0], () => undefined);
           const r = settledPartsCheck({
             stands,
             recorded: ledger.has("151") ? true : ledgerPresent && !ledgerRead ? { unread: whyUnread } : false,
             queue: facts.settledParts, unread: facts.unread.settledParts,
             remedy: ledgerRemedy("151", APPLY_151),
+            ...(decision ? { decision: { current: decision.current === true, forms: Number(decision.forms), recorded: ledger.has(PART_DECISIONS_FILE.slice(0, 3)) ? true : ledgerPresent && !ledgerRead ? { unread: whyUnread } : false, remedy: APPLY_PART_DECISIONS } } : {}),
           });
           add("settled parts", r.status, r.detail, r.fix);
         }

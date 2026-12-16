@@ -101,8 +101,8 @@
 --   The writers read more (the item's settled state and pool, one findings
 --   row) and write a finding where one arises. No grant changes: the priority
 --   group holds the findings table since 142.
---   MINOR under FORK.md's version rules. test-schema [155], test-upgrade
---   [20dc].
+--   MINOR under FORK.md's version rules. test-schema [156], test-upgrade
+--   [20dd].
 --
 -- Prerequisites
 --   What the carried bodies call: 046 (ob1_registry_kind), 115

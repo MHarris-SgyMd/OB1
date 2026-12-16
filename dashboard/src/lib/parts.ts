@@ -82,9 +82,10 @@ export const PARTS_ARE = 'Each is a statement in one thought that the other thou
 /**
  * What the page says above its list: what a part is, who judged it, the order, and that the page decides nothing.
  * Review pass 3: the paragraph was typed in the markup, a reworded copy of the listing's sentence, and no suite read
- * it. Its last sentence turns false with the decision's controls (PR 3b), and test-parts-page.ts holds it by value.
+ * it. Its last sentence turns false with the decision's controls (PR 3d-2), and test-parts-page.ts holds it by value.
+ * Until SMD-4446 PR 3b-2 it said that nothing decides a part through a surface; the review_settled_part tool does now.
  */
-export const PARTS_INTRO = `${PARTS_ARE}. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them; nothing decides a part through a surface yet.`;
+export const PARTS_INTRO = `${PARTS_ARE}. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them and offers no decision; the review_settled_part tool decides one.`;
 /** Why an undecided part waits: the listing's WAITS line, which is this one clause since the listing's second review. */
 export const PART_WAITS = {
 	stale: 'a rebuild marked this part stale',
@@ -100,7 +101,7 @@ export const PART_WAITS = {
 export const PART_WAITS_KEY =
 	'A part marked Waits is no longer a judgement of its texts. A decide-mode run of the pass takes a waiting part up where it can, judging its pair again or, where nothing will judge the pair again, removing the part; consolidate.ts --status counts the waiting parts the pass sees, and says how many a run takes up as things stand and what each of the others waits for.';
 /** What an accepted part whose text has moved says, in the listing's words: what the row can know. */
-export const PART_MOVED = 'a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read';
+export const PART_MOVED = 'a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read';
 /**
  * What a whole-thought proposal the pass itself settled says, in the listing's words: no reviewer made that rejection.
  * Why is the settle's own note, which the row carries and the page shows under this (review pass 3: the words ended

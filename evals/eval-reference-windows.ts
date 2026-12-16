@@ -48,6 +48,7 @@ import { extractEntities, windowingFor, boundedWindows, type ExtractWindowObserv
 import { chunkContent, type Chunk } from "../server-portable/chunk.ts";
 import { normalizeEntityName } from "../server-portable/entity-gate.ts";
 import { readFileSync } from "node:fs";
+import type { LongdocGrades } from "./lib.ts";
 
 const URL_ = process.env.DATABASE_URL;
 if (!URL_) { console.error("DATABASE_URL required (built inside the container from $POSTGRES_PASSWORD)."); process.exit(2); }
@@ -207,8 +208,7 @@ async function budgetArms(diag: Paper[]) {
 
 async function bibliographyOnCorpus() {
   console.log(`\n══ C. Bibliography skip over the SMD-1961 long-doc corpus (candidate 2, no model) ══\n`);
-  const gold = JSON.parse(readFileSync(new URL("./fixtures/longdoc-grades.json", import.meta.url), "utf8")) as
-    { mentions: { thought: string; entity: string; valid: 0 | 1; type: number }[] };
+  const gold = JSON.parse(readFileSync(new URL("./fixtures/longdoc-grades.json", import.meta.url), "utf8")) as LongdocGrades;
   const thoughtIds = [...new Set(gold.mentions.map((m) => m.thought))];
   const entityIds = [...new Set(gold.mentions.map((m) => m.entity))];
   const contents = await contentOf(thoughtIds);

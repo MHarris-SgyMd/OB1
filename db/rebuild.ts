@@ -64,7 +64,7 @@ import { blankProblem, commandLine, consoleWriter, flagList, numberProblem, type
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql } from "./connect.ts";
 import { shellWord } from "../server-portable/brain-info.ts";
 import { staleStandings, staleStandingsText, STALE_STANDING_ROWS_SQL, type StaleStandingRow } from "../server-portable/consolidate.ts";
-import { decideKeyModels, PARTS_LISTING_HINT, PARTS_STORE_SQL, PARTS_UNREAD, partsStanding, type PartsStanding } from "../server-portable/consolidate-decide.ts";
+import { decideKeyModels, PARTS_LISTING_HINT, PARTS_STORE_SQL, type PartsStoreRow, PARTS_UNREAD, partsStanding, type PartsStanding } from "../server-portable/consolidate-decide.ts";
 
 // Every argument accounted for (db/cli.ts, SMD-2134): a flag this door does not
 // have is refused rather than ignored, and a blank --reason is refused as every
@@ -476,7 +476,7 @@ async function rebuildWith(sql: SQL, o: { INPUT: string | undefined; STATUS: boo
       // part, and its key is named, where a decide-mode pass's --status and preflight read the pass's key alone
       // (review pass 2; a judge-mode key's failed claim places none, since no decide run skips a thought for it:
       // review pass 3). A role that reads the proposals may not read the parts: it is told so, and the rest stands.
-      const [partsStore] = (await sql.unsafe(PARTS_STORE_SQL)) as { has: boolean; reads: boolean; lists: boolean }[];
+      const [partsStore] = (await sql.unsafe(PARTS_STORE_SQL)) as PartsStoreRow[];
       if (partsStore.has && !partsStore.reads) out(`  parts:       ${PARTS_UNREAD}`);
       else if (partsStore.has) {
         const standing = partsStanding("any");

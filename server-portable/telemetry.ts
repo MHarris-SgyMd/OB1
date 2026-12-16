@@ -28,6 +28,7 @@
 
 import * as otel from "@opentelemetry/api";
 import type { FlushResult } from "./shutdown.ts";
+import type { AdvisoryRow } from "./brain-info.ts";
 import { TOOLS } from "./tools.ts";
 import { labelPart } from "./sse.ts";
 import { useTracing, type HistogramSpec } from "./spans.ts";
@@ -773,7 +774,7 @@ export function startTelemetry(
  * among them), or no probe ran. A line that says where a signal goes, what is
  * not read, or what is off is no problem. Each line once, in a row's words.
  */
-export function telemetryRow(state: { started: boolean; said: readonly Said[]; urls: TelemetryPlan["urls"]; probes: number; sent?: FlushResult; boundMs: number }): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
+export function telemetryRow(state: { started: boolean; said: readonly Said[]; urls: TelemetryPlan["urls"]; probes: number; sent?: FlushResult; boundMs: number }): AdvisoryRow {
   // Judged by each line's kind, never its words (SMD-2909); the skips below come from what goes, not from a kind.
   const wrong = state.said.some(({ kind }) => kind !== "goes" && kind !== "unread" && kind !== "off");
   // The detail: no `telemetry:` before, no ticket after; one of each: the flush and the shutdown each send the metrics' reading, so a refused one is said twice.

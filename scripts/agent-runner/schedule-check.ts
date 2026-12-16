@@ -14,9 +14,10 @@ import { APP_KEY_FILE } from "./github.ts";
 import { TICK_LOCK, lockTick } from "./gates.ts";
 import { lockFile } from "./lock.ts";
 import { INSTALL_DIR, copyClaude } from "./install.ts";
+import { START_FLAGS } from "./guard.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { PROFILE_FILES, sha256Hex } from "./profile.ts";
-import { JOB_LABEL, SETTLE_MS, SETTLE_TRIES, SETUP_LOCK, TICK_MINUTES, TICK_SCRIPT, installPath, jobArgv, jobPlist, jobReport, logPath, plistPath, printedArgs, readJob, schedule, tempPathFor, unschedule, type Job, type Launchctl } from "./schedule.ts";
+import { DIFFERENCE_MAX, JOB_LABEL, SETTLE_MS, SETTLE_TRIES, SETUP_LOCK, TICK_MINUTES, TICK_SCRIPT, installPath, jobArgv, jobPlist, jobReport, logPath, plistPath, printedArgs, readJob, schedule, tempPathFor, unschedule, type Job, type Launchctl } from "./schedule.ts";
 
 const UID = 501;
 const MAINTAINER = "00000000-0000-4000-8000-000000000000";
@@ -179,7 +180,7 @@ export async function selfCheck(): Promise<number> {
     await section("the job's command line and plist (decision 1)", () => {
       const job: Job = { bun: "/u/.bun/bin/bun", install: "/s/install", state: "/s", claude: { path: "/s/claude/2.1.329", sha256: "a".repeat(64), version: "2.1.329" }, publish: false, log: "/u/Library/Logs/ob1-agent-runner.log" };
       const argv = jobArgv(job);
-      ok(JSON.stringify(argv) === JSON.stringify(["/u/.bun/bin/bun", "--no-env-file", "--config=/dev/null", "/s/install/scripts/agent-runner/tick.ts", "--claude", "/s/claude/2.1.329", "--sha256", "a".repeat(64), "--version", "2.1.329"]), "Bun with no env file and no bunfig, on the install's tick, with the stamp's Claude Code");
+      ok(JSON.stringify(argv) === JSON.stringify(["/u/.bun/bin/bun", "--no-env-file", "--config=/dev/null", "--no-install", "/s/install/scripts/agent-runner/tick.ts", "--claude", "/s/claude/2.1.329", "--sha256", "a".repeat(64), "--version", "2.1.329"]), "Bun with the three start flags, on the install's tick, with the stamp's Claude Code");
       ok(jobArgv({ ...job, publish: true }).at(-1) === "--publish" && !argv.includes("--publish"), "--publish only when asked");
       const plist = jobPlist(job);
       const minutes = [...plist.matchAll(/<dict><key>Minute<\/key><integer>(\d+)<\/integer><\/dict>/g)].map((m) => Number(m[1]));
@@ -192,7 +193,7 @@ export async function selfCheck(): Promise<number> {
       ok(comments.length === 1 && !comments[0].includes("--"), "its one comment holds no double hyphen, which XML refuses there");
       const odd: Job = { ...job, install: `/s/a&b<c>"d'e` };
       const back = readJob(jobPlist(odd));
-      ok(back !== null && back.argv[3] === `/s/a&b<c>"d'e/scripts/agent-runner/tick.ts` && !jobPlist(odd).includes(`a&b<`), "a path with &, <, >, quotes is escaped, and read back as it was");
+      ok(back !== null && back.argv[1 + START_FLAGS.length] === `/s/a&b<c>"d'e/scripts/agent-runner/tick.ts` && !jobPlist(odd).includes(`a&b<`), "a path with &, <, >, quotes is escaped, and read back as it was");
       ok(readJob("<plist/>") === null && readJob("not xml") === null, "a plist not as jobPlist writes it reads as none");
       ok(readJob(jobPlist(job).replace(/<key>StartCalendarInterval<\/key>\s*<array>[\s\S]*?<\/array>/, "")) === null, "so is one with no calendar interval");
       ok(readJob(jobPlist(job).replace(/<key>ProgramArguments<\/key>\s*<array>[\s\S]*?<\/array>/, "")) === null, "and one with no arguments");
@@ -444,7 +445,7 @@ export async function selfCheck(): Promise<number> {
       const viaLink: Home = { ...h, home: linkedHome, state: join(linkedHome, ".local", "share", "open-brain", "agent-runner"), runnerDir: join(linkedHome, ".config", "open-brain", "agent-runner") };
       const lc = fakeLaunchctl();
       const done = schedule(io(viaLink, lc.run), false);
-      ok(done.ok && installPath(viaLink.state) === h.install && lc.argv()?.[3] === join(h.install, TICK_SCRIPT), "a home reached through a link: the install by its real path, as the stamp has it");
+      ok(done.ok && installPath(viaLink.state) === h.install && lc.argv()?.[1 + START_FLAGS.length] === join(h.install, TICK_SCRIPT), "a home reached through a link: the install by its real path, as the stamp has it");
       ok(verifyOf(viaLink, lc.run).ok === true, "and verify, given the same home, reads it as good");
 
       const p = homeWithStamp();
@@ -455,6 +456,41 @@ export async function selfCheck(): Promise<number> {
       const pub = schedule(io(p, plc.run), true);
       ok(pub.ok && plc.argv()?.at(-1) === "--publish" && text(pub).includes("publishing (--publish)"), "with the App's config and key, --publish is written into the job");
       ok((statSync(logPath(p.home)).mode & 0o777) === 0o600 && readFileSync(logPath(p.home), "utf8") === "an earlier tick's line\n", "a log others could read is made 0600, its lines kept");
+      // schedule's own failure lines say how to run it again as it was run (review pass 3: each said `setup.ts schedule
+      // again` to a `schedule --publish` that failed, and followed, the job came back as one that doesn't publish).
+      const oldPub = plc.argv() ?? [];
+      const failsPub = (name: string, lc: Launchctl, says: string): void => {
+        const r = schedule(io(p, lc, []), true);
+        ok(!r.ok && text(r).includes(says) && !text(r).includes("setup.ts schedule again"), `a schedule --publish that fails (${name}) says to run it again with --publish: ${says}`);
+      };
+      failsPub("its bootout never finishes", fakeLaunchctl({ loaded: oldPub, lagging: 99 }).run, "launchd may yet unload it: wait a moment, then setup.ts schedule --publish again.");
+      failsPub("launchd shows other arguments after", fakeLaunchctl({ args: ["/another/job"] }).run, "setup.ts unschedule --now, then setup.ts schedule --publish again.");
+      failsPub("the bootstrap is refused", fakeLaunchctl({ loaded: oldPub, fail: { bootstrap: Infinity } }).run, "then setup.ts schedule --publish again");
+      failsPub("the job doesn't show after a bootstrap answered 0", fakeLaunchctl({ loaded: oldPub, loadsAfter: 99 }).run, "and if it shows no job, setup.ts schedule --publish again");
+      const base1 = fakeLaunchctl({ loaded: oldPub });
+      failsPub("the bootstrap exits 1", (a) => (a[0] === "bootstrap" ? { code: 1, out: "Bootstrap failed: 1: Operation not permitted" } : base1.run(a)), "Run setup.ts schedule --publish again");
+      const thrown = fakeLaunchctl({ loaded: oldPub, onBootout: () => { thrown.later.throws = "print"; } });
+      failsPub("a throw while the bootout is waited on", thrown.run, "wait a moment, then setup.ts schedule --publish again.");
+      // The two failures after the old job is gone, each on a home of its own: the plist that can't be deleted, and
+      // the log swapped under the bootout.
+      {
+        const q = homeWithStamp();
+        withApp(q);
+        const first = fakeLaunchctl();
+        schedule(io(q, first.run), true);
+        const agents = join(q.home, "Library", "LaunchAgents");
+        const pinned = fakeLaunchctl({ loaded: first.argv() ?? [], onBootout: () => chmodSync(agents, 0o500) });
+        const kept = schedule(io(q, pinned.run, []), true);
+        chmodSync(agents, 0o700);
+        ok(process.getuid?.() === 0 || (!kept.ok && text(kept).includes("setup.ts schedule --publish again once this is mended") && !text(kept).includes("setup.ts schedule again") && existsSync(plistPath(q.home))), "a schedule --publish that fails (the old plist can't be deleted) says to run it again with --publish");
+        const w = homeWithStamp();
+        withApp(w);
+        const firstW = fakeLaunchctl();
+        schedule(io(w, firstW.run), true);
+        const swapped = fakeLaunchctl({ loaded: firstW.argv() ?? [], onBootout: () => { const log = logPath(w.home); rmSync(log); writeFileSync(`${log}.notes`, "mine\n", { mode: 0o644 }); linkSync(`${log}.notes`, log); } });
+        const none = schedule(io(w, swapped.run, []), true);
+        ok(!none.ok && text(none).includes("no job is loaded, and none will start at the next login: setup.ts schedule --publish again once this is mended") && !text(none).includes("setup.ts schedule again"), "a schedule --publish that fails (the log swapped under the bootout) says to run it again with --publish");
+      }
       const off = schedule(io(p, plc.run), false);
       ok(off.ok && !plc.argv()?.includes("--publish") && verifyOf(p, plc.run).text.includes("not publishing"), "scheduled again without --publish: launchd runs it without, and verify says so");
     });
@@ -565,7 +601,7 @@ export async function selfCheck(): Promise<number> {
       const none = report();
       ok(none.ok === null && none.text.includes("setup.ts schedule installs it"), "no job: said, and no failure (it is optional)");
       const orphan = report(fakeLaunchctl({ loaded: ["/the/old/bun"] }).run);
-      ok(orphan.ok === false && orphan.text.includes("loaded with no plist"), "a job loaded with no plist: a failure");
+      ok(orphan.ok === false && orphan.text.includes("loaded with no plist") && orphan.text.endsWith("setup.ts unschedule, then schedule (with --publish if its runs were published)"), "a job loaded with no plist: a failure, sent to unschedule and schedule, with --publish if its runs were published");
       const blindNone = report(fakeLaunchctl({ printFails: 1 }).run);
       ok(blindNone.ok === false && blindNone.text.includes("can't be told"), "no plist and a print that fails: a failure, never read as no job");
       schedule(io(h, lc.run), false);
@@ -579,6 +615,13 @@ export async function selfCheck(): Promise<number> {
       schedule(io(h, lc.run), true);
       const publishing = report();
       ok(publishing.ok === true && publishing.text.endsWith(", publishing"), "a publishing job with its App: good");
+      // Each line that sends a publishing job to be written again says --publish (review pass 2: six of the eight
+      // there were then could say `setup.ts schedule again` and no row saw it). Verify has four such lines now: two
+      // have their rows here, and the difference and a Bun that is gone have theirs below.
+      const unloadedPublishing = report(fakeLaunchctl().run);
+      ok(unloadedPublishing.ok === false && unloadedPublishing.text.endsWith("is written but launchd hasn't loaded it: setup.ts schedule --publish again"), "a publishing job written but not loaded: a failure, sent to setup.ts schedule --publish");
+      const otherArgsPublishing = report(fakeLaunchctl({ loaded: jobArgv(jobOf(h)) }).run);
+      ok(otherArgsPublishing.ok === false && otherArgsPublishing.text.includes("launchd runs other arguments than") && otherArgsPublishing.text.endsWith(" names: setup.ts schedule --publish again"), "a publishing job loaded with other arguments: a failure, sent to setup.ts schedule --publish");
       rmSync(join(h.runnerDir, APP_KEY_FILE));
       const appGone = report();
       ok(appGone.ok === false && appGone.text.includes("every tick would be refused at its start") && appGone.text.includes("App"), "a publishing job whose App key is gone since: a failure, every tick would be refused");
@@ -595,19 +638,62 @@ export async function selfCheck(): Promise<number> {
         ok(edit(good0) !== good0 && r.ok === false && r.text.includes(says), `${name}: a failure (${says})`);
         writeFileSync(plist, good0);
       };
-      edited("another tick", (s) => s.replace(join(h.install, TICK_SCRIPT), join(h.home, "a-worktree", TICK_SCRIPT)), "not the install's tick");
-      edited("another Claude Code path", (s) => s.replace(`<string>${h.claude.path}</string>`, "<string>/elsewhere/claude</string>"), "not the probe stamp's");
-      edited("another Claude Code checksum", (s) => s.replace(`<string>${h.claude.sha256}</string>`, `<string>${"f".repeat(64)}</string>`), "not the probe stamp's");
-      edited("another Claude Code version", (s) => s.replace("<string>2.1.329</string>", "<string>2.1.330</string>"), "not the probe stamp's");
-      edited("an argument added", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--help</string>\n"), "isn't as setup.ts schedule writes it");
-      edited("another working directory", (s) => s.replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), "isn't as setup.ts schedule writes it");
-      edited("kept alive", (s) => s.replace("  <key>RunAtLoad</key>", "  <key>KeepAlive</key>\n  <true/>\n  <key>RunAtLoad</key>"), "isn't as setup.ts schedule writes it");
-      edited("an environment variable added", (s) => s.replace("    <key>PATH</key>", "    <key>DYLD_INSERT_LIBRARIES</key>\n    <string>/x.dylib</string>\n    <key>PATH</key>"), "isn't as setup.ts schedule writes it");
-      edited("no calendar interval", (s) => s.replace(/<key>StartCalendarInterval<\/key>\s*<array>[\s\S]*?<\/array>/, ""), "isn't as setup.ts schedule writes it");
+      // A plist that reads as a job and differs from what this checkout's schedule would write is said by one line,
+      // which shows the lines each has alone. Each row that expects `differs` holds the line whole, from its plist's
+      // path to its command; the row of two sides that show alike and the row of the cut hold its end.
+      const tickPath = join(h.install, TICK_SCRIPT);
+      /** A `<string>` line as the plist has it, without its indent: what the difference line shows of one. */
+      const str = (value: string): string => `<string>${value}</string>`;
+      const differs = (job: string, mine: string, publishing = false): string => `schedule: ${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${job}. Only this checkout's would have: ${mine}. To write the job as this checkout would: setup.ts schedule${publishing ? " --publish" : ""} again`;
+      const asPublishing = (s: string): string => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--publish</string>\n");
+      edited("another tick", (s) => s.replace(tickPath, join(h.home, "a-worktree", TICK_SCRIPT)), differs(str(join(h.home, "a-worktree", TICK_SCRIPT)), str(tickPath)));
+      edited("another Claude Code path", (s) => s.replace(`<string>${h.claude.path}</string>`, "<string>/elsewhere/claude</string>"), differs(str("/elsewhere/claude"), str(h.claude.path)));
+      edited("another Claude Code checksum", (s) => s.replace(`<string>${h.claude.sha256}</string>`, `<string>${"f".repeat(64)}</string>`), differs(str("f".repeat(64)), str(h.claude.sha256)));
+      edited("another Claude Code version", (s) => s.replace("<string>2.1.329</string>", "<string>2.1.330</string>"), differs(str("2.1.330"), str("2.1.329")));
+      edited("written before --no-install joined the start flags", (s) => s.replace("    <string>--no-install</string>\n", ""), differs("nothing", str("--no-install")));
+      // A job that publishes is sent to be written again with --publish, wherever --publish stands in it.
+      edited("a publishing job written before --no-install joined", (s) => asPublishing(s).replace("    <string>--no-install</string>\n", ""), differs("nothing", str("--no-install"), true));
+      edited("a publishing job with --publish moved before --claude", (s) => asPublishing(s).replace("    <string>--publish</string>\n", "").replace("    <string>--claude</string>\n", "    <string>--publish</string>\n    <string>--claude</string>\n"), differs("nothing", "nothing (the same lines: the file differs in indentation, trailing spaces, line ends, blank lines or order)", true));
+      edited("a flag this checkout doesn't write, as a newer checkout's job might hold", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>--fourth-flag</string>\n"), differs(str("--fourth-flag"), "nothing"));
+      // A difference that is no line of its own: said as that (review pass 4).
+      edited("a trailing space on one line", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string> \n"), differs("nothing", "nothing (the same lines: the file differs in indentation, trailing spaces, line ends, blank lines or order)"));
+      edited("two blank lines added", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n\n\n"), differs("nothing", "nothing (the same lines: the file differs in indentation, trailing spaces, line ends, blank lines or order)"));
+      // The lines are shown as the file has them: no tag taken off, no entity read back, no white space closed inside
+      // one (review pass 5: each of those made two different files show as one, or a difference show as none).
+      edited("an empty argument added", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string></string>\n"), differs(str(""), "nothing"));
+      edited("an argument with its tags taken off", (s) => s.replace("    <string>--no-install</string>\n", "    --no-install\n"), differs("--no-install", str("--no-install")));
+      edited("a no-break space after a flag, inside its tags", (s) => s.replace("<string>--no-install</string>", "<string>--no-install\u00a0</string>"), differs(str("--no-install\u00a0"), str("--no-install")));
+      edited("a no-break space for a space in the comment: the two sides show alike, and the line says so", (s) => s.replace("<!-- The agent", "<!--\u00a0The agent"), "(the two differ in characters that show alike, or past what is shown). To write the job as this checkout would: setup.ts schedule again");
+      // What a hand edit can hold is shown as text for a terminal, and no more of it than DIFFERENCE_MAX: the command
+      // at the line's end stays in sight (review pass 4: a line of added arguments was printed whole and raw).
+      edited("an escape sequence and an entity in an argument", (s) => s.replace("    <string>--no-install</string>\n", "    <string>--no-install</string>\n    <string>\u001b[2Ja&amp;b</string>\n"), differs(str("<U+001B>[2Ja&amp;b"), "nothing"));
+      {
+        const many = good0.replace("    <string>--no-install</string>\n", `    <string>--no-install</string>\n${"    <string>--padding</string>\n".repeat(10_000)}`);
+        writeFileSync(plist, many);
+        const r = report(fakeLaunchctl({ loaded: readJob(many)?.argv ?? ["?"] }).run);
+        const cut = `${`${str("--padding")} `.repeat(100).slice(0, 399)}…`;
+        ok(DIFFERENCE_MAX === 400 && r.ok === false && r.text.endsWith(`Only the job has: ${cut}. Only this checkout's would have: nothing. To write the job as this checkout would: setup.ts schedule again`), "10,000 arguments added: the difference is cut at 400 characters, its last an ellipsis, and the line still ends with the command");
+        writeFileSync(plist, good0);
+      }
+      edited("an argument added", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>--help</string>\n"), differs(str("--help"), "nothing"));
+      edited("an argument written twice", (s) => s.replace("    <string>2.1.329</string>\n", "    <string>2.1.329</string>\n    <string>2.1.329</string>\n"), differs(str("2.1.329"), "nothing"));
+      edited("another working directory", (s) => s.replace(`<key>WorkingDirectory</key>\n  <string>${h.state}</string>`, "<key>WorkingDirectory</key>\n  <string>/tmp</string>"), differs(str("/tmp"), str(h.state)));
+      edited("kept alive", (s) => s.replace("  <key>RunAtLoad</key>", "  <key>KeepAlive</key>\n  <true/>\n  <key>RunAtLoad</key>"), differs("<key>KeepAlive</key> <true/>", "nothing"));
+      edited("an environment variable added", (s) => s.replace("    <key>PATH</key>", "    <key>DYLD_INSERT_LIBRARIES</key>\n    <string>/x.dylib</string>\n    <key>PATH</key>"), differs(`<key>DYLD_INSERT_LIBRARIES</key> ${str("/x.dylib")}`, "nothing"));
+      edited("no calendar interval", (s) => s.replace(/<key>StartCalendarInterval<\/key>\s*<array>[\s\S]*?<\/array>/, ""), "isn't as setup.ts schedule writes it: write it again with that (with --publish if its runs were published)");
       const goneBun = join(h.home, "gone-bun");
       writeFileSync(plist, jobPlist({ ...jobOf(h), bun: goneBun }));
       const bunGone = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: goneBun }) }).run);
       ok(bunGone.ok === false && bunGone.text.includes("Bun is gone"), "a job whose Bun is gone: a failure");
+      // The job's Bun is the plist's own word: named for a terminal, as the difference is (review pass 5). Three lines
+      // of verify name it; the row is of the one for a Bun that is gone.
+      const oddBun = join(h.home, "gone\u001b[2Jbun");
+      writeFileSync(plist, jobPlist({ ...jobOf(h), bun: oddBun }));
+      const bunOdd = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: oddBun }) }).run);
+      ok(bunOdd.ok === false && bunOdd.text.includes("gone<U+001B>[2Jbun), so launchd can't start a tick") && !bunOdd.text.includes("\u001b"), "a job whose Bun's path holds an escape sequence: the path is named for a terminal, not printed raw");
+      writeFileSync(plist, jobPlist({ ...jobOf(h), bun: goneBun, publish: true }));
+      const bunGonePublishing = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: goneBun, publish: true }) }).run);
+      ok(bunGonePublishing.ok === false && bunGonePublishing.text.endsWith("so launchd can't start a tick: setup.ts schedule --publish again"), "a publishing job whose Bun is gone: a failure, sent to setup.ts schedule --publish");
       const otherBun = join(h.home, "other-bun");
       writeFileSync(otherBun, "#!/bin/sh\n# another Bun\n", { mode: 0o755 });
       writeFileSync(plist, jobPlist({ ...jobOf(h), bun: otherBun }));
