@@ -2,8 +2,8 @@
  * support.ts — what db/test-schema.ts's parts share (SMD-4732).
  *
  * The suite is cut into parts (part-N.ts beside this file), each its sections as they were written, on a database of
- * its own: part 1 builds its brain through [1]; each other part takes `freshBrain()`, every migration applied once, as
- * [1] leaves one. db/test-schema.ts runs the parts in order and reports one total, so CI and db/ci-parity.sh run it
+ * its own: each opens with partBrain(), which gives part 1 an empty database its [1] migrates and every other part a
+ * freshBrain(), every migration applied once, as [1] leaves one, and ends with partEnds(). db/test-schema.ts runs the parts in order and reports one total, so CI and db/ci-parity.sh run it
  * as before. Here are the helpers the sections share: those that read the migration files, and, from
  * `brainHelpers(db)`, those that work on a part's database.
  *
@@ -16,7 +16,7 @@ import { vector } from "@electric-sql/pglite/vector";
 // separate bundles that have to be handed in at construction — without this the
 // migration does not merely skip the index, it raises and [1] fails.
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -55,7 +55,19 @@ export function subst(sql: string, trgm = DEFAULT_TRGM_INDEX): string {
   );
 }
 
-export const { assert, report } = createAssert();
+const tally = createAssert();
+export const assert = tally.assert;
+/**
+ * createAssert's report, first failing a row for each part that opened (partBrain) and has not ended (partEnds): a
+ * part that called report() or exited of itself before the parts after it ran, or one the entry imported with no
+ * `await`, whose rows the report would otherwise leave out (SMD-4732). A row only then, so the total is the sections'.
+ */
+export function report(variant?: string): never {
+  for (const f of [...started].filter((f) => !ended.has(f)).sort()) {
+    assert(false, `db/test-schema/${f} ran to its end before the report: it opened and had not ended when the report came. A part ends with \`await partEnds(db, import.meta)\`, which reports only when it runs alone, and the entry imports it with \`await\``);
+  }
+  return tally.report(variant);
+}
 
 /** A unit vector of EMBEDDING_DIM width that is `1` at one position and 0 elsewhere. */
 export function unit(at: number): string {
@@ -73,15 +85,17 @@ export function blend(a: number, b: number, wa: number, wb: number): string {
 
 export const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
 
-/** The parts that have started in this process, by file name: partBrain marks each. */
-const started = new Set<string>();
+/** The parts that have opened in this process, and those that have ended, by file name (partBrain, partEnds). */
+const started = new Set<string>(), ended = new Set<string>();
 /**
- * The suite's files beside this one that have not run in this process: every `.ts` file in db/test-schema/ but
- * support.ts. A part runs when the entry imports it, so one the entry does not import, imports inside a branch or a
- * function that never runs, or imports after its report, is listed; so is a file a part's name was mistyped for.
+ * The suite's files beside this one that have not opened in this process: every `.ts` file in db/test-schema/ but
+ * support.ts, a declaration file, a dotfile (Finder's, an editor's) and anything not a file. Each is a part, which
+ * runs when the entry imports it, so one the entry does not import, imports inside a branch or a function that never
+ * runs, or imports after its report, is listed; so is a file a part's name was mistyped for.
  */
 export function partsNotRun(): string[] {
-  return readdirSync(dirname(fileURLToPath(import.meta.url))).filter((f) => f.endsWith(".ts") && f !== "support.ts" && !started.has(f)).sort();
+  const dir = dirname(fileURLToPath(import.meta.url));
+  return readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts") && !f.startsWith(".") && f !== "support.ts" && statSync(join(dir, f)).isFile() && !started.has(f)).sort();
 }
 
 /** An empty database with the extensions the migrations create: part 1's, which [1] migrates. */
@@ -110,7 +124,8 @@ export async function freshBrain(): Promise<PGlite> {
  * A part's database, the part marked as run in this process (SMD-4732): each part's first statement,
  * `const db = await partBrain(import.meta.url)`. Every migration applied once (freshBrain), or, for part 1, whose [1]
  * applies them and asserts each, an empty database (`{ migrated: false }`). The entry asks partsNotRun() before its
- * report, so a part it imports where it never runs, or not at all, fails a row.
+ * report, so a part it imports where it never runs, or not at all, fails a row; report() fails one for a part that
+ * opened and did not end.
  */
 export async function partBrain(url: string, { migrated = true } = {}): Promise<PGlite> {
   started.add(basename(fileURLToPath(url)));
@@ -121,6 +136,7 @@ export async function partBrain(url: string, { migrated = true } = {}): Promise<
  * its tally as its own variant, `part N, width W`, which sets the exit code; imported by the entry, the entry reports.
  */
 export async function partEnds(db: PGlite, meta: ImportMeta): Promise<void> {
+  ended.add(basename(fileURLToPath(meta.url)));
   await db.close();
   if (meta.main) report(`part ${basename(fileURLToPath(meta.url)).replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`);
 }
@@ -144,17 +160,20 @@ function lastDefinerFile(fn: string): string {
   return f;
 }
 /**
- * A function's last definer, for a row's message only: `${lastDefinerOf(fn)}` prints the file's name. It offers
- * nothing to compare, so no row can hold a function to the file that last defines it: that answer is the migration
- * files', not the database's, and a later migration that redefines the function changes it whatever the new body does
- * (SMD-5022, SMD-5232). The db typecheck refuses `lastDefinerOf(fn) === file`, a `.startsWith` on it and its use as a
- * string, under any name it is bound to (SMD-4732). A row reads the body from the database; to apply or read the file,
- * call applyLastDefiner or lastDefinerText. Check 65 holds that lastDefinerOf answers one.
+ * A function's last definer, for a row's message: `${lastDefinerOf(fn)}` prints the file's name. No row should hold a
+ * function to the file that last defines it: that answer is the migration files', not the database's, and a later
+ * migration that redefines the function changes it whatever the new body does (SMD-5022, SMD-5232). It is no string,
+ * so the db typecheck refuses `lastDefinerOf(fn) === file`, a `.startsWith` on it, its file read by name, and its use
+ * where a string is typed, under whatever name it is bound to (SMD-4732; `_refusals` below holds that). Not refused: a
+ * conversion to a string first (String(…), a template, `+ ""`, `.toString()`, JSON.stringify), a loose type (`any`,
+ * `unknown`, a cast), or two answers compared with each other; each says what it does. A row reads the body from the
+ * database; to apply or read the file, call applyLastDefiner or lastDefinerText. Check 65 holds the signature.
  */
 class LastDefiner {
-  constructor(private readonly file: string) {}
-  toString(): string { return this.file; }
-  toJSON(): string { return this.file; }
+  readonly #file: string;
+  constructor(file: string) { this.#file = file; }
+  toString(): string { return this.#file; }
+  toJSON(): string { return this.#file; }
 }
 /** The migration that last defines `fn`, for a message (LastDefiner has why). */
 export function lastDefinerOf(fn: string): LastDefiner {
@@ -171,15 +190,35 @@ export function definedIn(file: string): string[] {
   return [...readFileSync(join(MIGRATIONS, file), "utf8").matchAll(/^\s*CREATE(?: OR REPLACE)? FUNCTION (?:public\.)?(\w+)\(/gm)].map((m) => m[1]);
 }
 /**
- * The files a restore re-applied, for a row's message only: `${restored}` prints their names. It offers nothing to
- * compare, so no row can hold a restore by the files it ran: a later migration that redefines a function changes
- * that list, whatever the restore put back (SMD-5232). A row reads what the restore put back from the database.
+ * The files a restore re-applied, for a row's message: `${restored}` prints their names. No row should hold a restore
+ * by the files it ran: a later migration that redefines a function changes that list, whatever the restore put back
+ * (SMD-5232). It is no array, so the db typecheck refuses `restored.at(-1) === file` and their like; a conversion to a
+ * string first is not refused, as LastDefiner's is not. A row reads what the restore put back from the database.
  * Check 65 holds that restoreShipped answers one.
  */
 class Restored {
-  constructor(private readonly files: readonly string[]) {}
-  toString(): string { return this.files.join(", "); }
+  readonly #files: readonly string[];
+  constructor(files: readonly string[]) { this.#files = files; }
+  toString(): string { return this.#files.join(", "); }
   toJSON(): string { return this.toString(); }
+}
+/**
+ * The two types' teeth, held by the db typecheck itself (SMD-4732): each line below must fail it. Were LastDefiner or
+ * Restored made string-like (a `type LastDefiner = string`, a public field, `extends String`), a line would typecheck,
+ * its `@ts-expect-error` would then go unused, and the typecheck fails on that. Never called; check 65 holds that it is
+ * here.
+ */
+function _refusals(d: LastDefiner, r: Restored, file: string): void {
+  // @ts-expect-error a last definer compared with a file's name
+  void (d === file);
+  // @ts-expect-error a last definer read as a string
+  void d.startsWith(file);
+  // @ts-expect-error a last definer where a string is typed
+  void [file].includes(d);
+  // @ts-expect-error a last definer's file read by name
+  void d["file"];
+  // @ts-expect-error a restore's files read as an array
+  void (r.at(-1) === file);
 }
 /**
  * A file whose function is another file's body carried, beside it: restoring

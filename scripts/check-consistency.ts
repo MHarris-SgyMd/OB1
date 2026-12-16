@@ -461,7 +461,8 @@
  *      collects, is reported, since nothing reads its code (SMD-4722); a
  *      suite passed to a function that backgrounds it is not seen. A suite's
  *      parts are no `test-*` scripts and run through its entry: db/test-schema.ts
- *      fails a row for any db/test-schema/*.ts that did not run (SMD-4732)
+ *      fails a row for any db/test-schema/*.ts but support.ts that did not run
+ *      to its end (SMD-4732)
  *  35. db/ci-parity.sh runs what CI runs (SMD-2903): every script a
  *      brain-checks.yml step runs (check 34's reader) is a `run` line of
  *      ci-parity.sh where the step sets DATABASE_URL, or a `nodb` line where it
@@ -807,11 +808,13 @@
  *      migration redefines the function, whatever the body: SMD-5022
  *      took 139 such terms out, and five sections brought sixteen back
  *      within four days. restoreShipped answers a Restored and lastDefinerOf
- *      a LastDefiner (SMD-4732), which only print, so the db typecheck
- *      refuses a comparison of either; this check holds both signatures, as
- *      code, in db/test-schema/support.ts. Not held: `String(…)` of either
- *      compared, and a pin through definedIn, reapply's answer, `files` or
- *      ownedFunctionsIn
+ *      a LastDefiner (SMD-4732), each no string, so the db typecheck refuses
+ *      comparing either with a file; support.ts's `_refusals` holds that in
+ *      the typecheck, and this check holds both signatures and `_refusals`,
+ *      as code. Not held: a conversion to a string first (String(…), a
+ *      template, `+ ""`, `.toString()`, JSON.stringify), a loose type, two
+ *      answers compared, and a pin through definedIn, reapply's answer,
+ *      `files`, ownedFunctionsIn or lastDefinerText
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -16101,19 +16104,24 @@ checkHandAcl();
 // files restoreShipped re-applied. A row that compares either with a file name fails whenever a later migration
 // redefines the function, whatever the new body does, and says nothing of the body meanwhile. SMD-5022 took 139 such
 // terms out of the suite; five sections brought sixteen back within four days (SMD-5232).
-// Both halves are the type system's: restoreShipped answers a Restored (SMD-5232) and lastDefinerOf a LastDefiner
-// (SMD-4732), each of which prints its files in a message and offers nothing to compare. So `lastDefinerOf(fn) ===
-// file`, `.startsWith` on it, `restored.at(-1) === file` and their like fail the db typecheck, under whatever name the
-// function or its answer is bound to. This check holds both signatures in support.ts, read as code (a comment's copy
-// holds nothing). Until SMD-4732 the last definer's half was a reading of the suite's text, which three review
-// passes of that change found ways past (an alias imported under another name, a line an import without its `;`
-// swallowed). Not held: `String(…)` of either compared, which says what it does ([31] so compares two readers of
-// the files with each other); a pin through definedIn, reapply's answer, `files` or ownedFunctionsIn.
+// Both halves are held by types: restoreShipped answers a Restored (SMD-5232) and lastDefinerOf a LastDefiner
+// (SMD-4732), each of which prints its files in a message and is no string or array itself. So `lastDefinerOf(fn) ===
+// file`, `.startsWith` on it, its file read by name, its use where a string is typed, `restored.at(-1) === file` and
+// their like fail the db typecheck, under whatever name the function or its answer is bound to. support.ts's
+// `_refusals` holds that in the typecheck itself: each of its lines must fail it, so a type made string-like leaves a
+// `@ts-expect-error` unused, which fails it too. This check holds the two signatures and `_refusals`, read as code (a
+// comment's copy holds nothing). Until SMD-4732 the last definer's half was a reading of the suite's text, which three
+// review passes of that change found ways past (an alias imported under another name, a line an import without its
+// `;` swallowed). Not held: a conversion to a string first (String(…), a template, `+ ""`, `.toString()`,
+// `.toJSON()`, JSON.stringify), a loose type (`any`, `unknown`, a cast), and two answers compared with each other, each
+// of which says what it does ([31] converts on purpose, to compare two readers of the files with each other); and a
+// pin through definedIn, reapply's answer, `files`, ownedFunctionsIn, or lastDefinerText's text.
 const DEFINER_HELPERS = "db/test-schema/support.ts";
 /** The signatures check 65 holds, as code, with the function each belongs to: each answer only prints. */
 const DEFINER_SIGNATURES: [string, string][] = [
   ["restoreShipped", "async function restoreShipped(...fns: string[]): Promise<Restored> {"],
   ["lastDefinerOf", "export function lastDefinerOf(fn: string): LastDefiner {"],
+  ["_refusals", "function _refusals(d: LastDefiner, r: Restored, file: string): void {"],
 ];
 /** Whether `text` holds `signature` as a line of code: `blanked`'s reading, so a comment's copy holds nothing. */
 function signatureIn(text: string, signature: string): boolean {
@@ -16133,7 +16141,7 @@ function checkDefinerPins() {
   if (wrong.length) fail(SELF, `check 65 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4732)`);
   const helpers = existsSync(join(ROOT, DEFINER_HELPERS)) ? readFileSync(join(ROOT, DEFINER_HELPERS), "utf8") : "";
   for (const [fn, signature] of DEFINER_SIGNATURES) {
-    if (!signatureIn(helpers, signature)) fail(DEFINER_HELPERS, `${fn} no longer answers as \`${signature}\`, in code. Its answer reads the migration files, so it must offer nothing to compare: the db typecheck then refuses a row that holds a function, or a restore, to a file (SMD-5022). Print it in a message, \`\${…}\` (check 65, SMD-5232, SMD-4732)`);
+    if (!signatureIn(helpers, signature)) fail(DEFINER_HELPERS, `${fn} is no longer \`${signature}\`, in code. A last definer and a restore's files read the migration files, so their answers must be no string the typecheck lets a row compare with a file (SMD-5022), and _refusals holds that in the typecheck; print an answer in a message, \`\${…}\` (check 65, SMD-5232, SMD-4732)`);
   }
 }
 checkDefinerPins();

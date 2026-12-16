@@ -25,18 +25,22 @@
  * - its file is db/test-schema/part-N.ts, named so: a docblock naming its
  *   range; the imports its sections use, one directory deeper (`./x` becomes
  *   `../x`, `../x` becomes `../../x`, this file's support import
- *   `./support.ts`); `const db = await partBrain(import.meta.url);`; a
- *   `brainHelpers(db)` line naming the helpers its sections use; the sections;
- *   and `await partEnds(db, import.meta);` last.
+ *   `./support.ts`, partBrain and partEnds among its names);
+ *   `const db = await partBrain(import.meta.url);`; a `brainHelpers(db)` line
+ *   naming the helpers its sections use; the sections; and
+ *   `await partEnds(db, import.meta);` last.
  * - The sections move as written, but for a path read from this file's own
  *   place: `new URL("./migrations/…", import.meta.url)` becomes
  *   `join(MIGRATIONS, …)`, `import.meta.dir` becomes `HERE`, and a dynamic
  *   `import("../x")` becomes `import("../../x")`.
- * - Its `await import("./test-schema/part-N.ts");` goes on a line of its own
- *   below part N-1's, above `freshBrain()` here. A part that did not run fails
- *   a row before the report here.
- * - Here: drop the imports no section left uses (check-unused names them), and
- *   move the range in this header and above `freshBrain()` on.
+ * - Its `await import("./test-schema/part-N.ts");` goes below part N-1's,
+ *   above `freshBrain()` here, with its `await`. A part that did not open fails
+ *   a row before the report here, and one that opened and did not end fails
+ *   one at the report.
+ * - Here: drop the imports and the brainHelpers names no section left uses
+ *   (check-unused names them), and move the range in this header and above
+ *   `freshBrain()` on.
+ * - Run the new part alone (`bun test-schema/part-N.ts`) and the whole suite.
  * - The checker's entries that name files move with the sections (checks 47
  *   and 54 say which); stage the new file before running the checker, which
  *   reads git's index; and the pull request's record says what moved.
@@ -22775,9 +22779,9 @@ console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_ent
   }
 }
 
-// Every part ran (SMD-4732): one this file does not import, or imports where it never runs, ran nowhere, and fails
-// here. A row only when one did not, so the total stays the sections'.
-for (const f of partsNotRun()) assert(false, `db/test-schema/${f} ran: a part marks itself in partBrain() as it starts, and this process never ran this one — import it above, as a line of its own that runs`);
+// Every part opened (SMD-4732): one this file does not import, or imports where it never runs, ran nowhere, and fails
+// here; report() fails one that opened and did not end. A row only then, so the total stays the sections'.
+for (const f of partsNotRun()) assert(false, `db/test-schema/${f} ran: every .ts file there but support.ts is a part, which opens with partBrain(), and this process never opened this one — import it above, with \`await\`, where the import runs`);
 
 // The suite's total is published to the wiki's Test-counts page on a push to
 // main (SMD-3614), where db/README.md quoted it and a [doc] check held it to

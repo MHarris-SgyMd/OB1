@@ -2617,7 +2617,7 @@ hold:
   window is a third of the 486-row table, and at 100 results it *is* the
   table, so that cell can only agree with the oracle. The oracle ranks by
   `recency_score()`, the migration's own function, so this measures the window
-  and not the arithmetic; `db/test-schema.ts` [21] holds the arithmetic.
+  and not the arithmetic; test-schema [21] (`db/test-schema/part-1.ts`) holds the arithmetic.
 
 **What the task can and cannot show.** It is `eval-real`'s: each issue's title
 is the query, its body the document, so the right answer is the issue itself
@@ -5416,7 +5416,7 @@ is circular as gold; label by hand. With no action rows the report says `n/a`
 and asks whether the log is on, rather than printing 0%; on a brain without
 migration 034 it (and `export-queries.ts`) refuses in words, exit 2, rather
 than dying in the driver. Attribution is the
-export's rule, in `utilization.ts` (pure, tested by `db/test-schema.ts` [39]) —
+export's rule, in `utilization.ts` (pure, tested by test-schema [39], in `db/test-schema/part-1.ts`) —
 one implementation, which `export-queries.ts` calls as well.
 A read whose use ends in prose, with no write and no fetch, is invisible here,
 so utilization is a lower bound on use. No ranking changes on this number; if
