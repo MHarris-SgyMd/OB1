@@ -14706,7 +14706,10 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
     const o = await core.reviewSettledPart(deciding, parsed.data as never);
     if (o.ok) return decision.partDone(decision.partFlash(d, asked.input.id, o.value)) ?? "no words for the decision";
     const body = refusalValue(o.refusal);
-    return `${decision.partForceable(String(body.code), d, asked.posted.force) ? "force offered: " : ""}${decision.partRefusal(String(body.code), body, d, asked.posted.was) ?? `no words for ${String(body.code)}`}`;
+    // The refusal's own words, then what it says of the part's row, which the page says beside that row alone
+    // (review pass 2), and after a bar the status the page takes the part to be in now, for a refusal with no row.
+    const reread = decision.partReread(String(body.code), body), now = decision.partNow(String(body.code), body);
+    return `${decision.partForceable(String(body.code), d, asked.posted.force) ? "force offered: " : ""}${decision.partRefusal(String(body.code), body, d, asked.posted.was) ?? `no words for ${String(body.code)}`}${reread ? ` ${reread}` : ""}${now ? ` | ${now}` : ""}`;
   };
   const refusedBy = (error: string, more: Record<string, unknown> = {}) => ({ ok: false, error, id: P, ...more });
   const madeBy = (status: string, was: string, more: Record<string, unknown> = {}) => ({ ok: true, id: P, status, was, wasAt: was === "accepted" || was === "rejected" ? AT : null, reviewedAt: "2026-12-16T10:00:00.000Z", forced: false, reviewer: null, writerForced: null, ...more });
@@ -14724,10 +14727,12 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
   ];
   const READ_ROW = "Its row shows it as it is now: read it, then decide from there.";
   const ANYWAY = "accept anyway if the part still holds";
-  assert(saidOf[0].startsWith("No such part: ") && saidOf[1] === `This part is not as this page showed it: it is rejected now (a reviewer decided it since). ${READ_ROW}`
-      && saidOf[2] === `This part is not as this page showed it: it is stale now (a rebuild set it stale since). ${READ_ROW}`
-      && saidOf[3].startsWith("This part is accepted, as this page showed it, but it was decided again since.") && saidOf[4].startsWith("This part is already accepted: a reviewer made that decision since this page showed it")
-      && saidOf[5] === "This part is already rejected; the decision would change nothing."
+  assert(saidOf[0].startsWith("No such part: ") && saidOf[1] === `This part is not as this page showed it: it is rejected now (a reviewer decided it since). ${READ_ROW} | rejected`
+      && saidOf[2] === `This part is not as this page showed it: it is stale now (a rebuild set it stale since). ${READ_ROW} | stale`
+      && saidOf[3] === "This part is accepted, as this page showed it, but it was decided again since. Its row shows who decided it, when and with what note: read it, then decide from the row as it is now. | accepted"
+      && saidOf[4] === "This part is already accepted: a reviewer made that decision since this page showed it, so there is nothing to do. Its row shows who decided it and with what note. | accepted"
+      // A plain repeat says nothing of a row to read, and names the status the part is in; the other refusals name none.
+      && saidOf[5] === "This part is already rejected; the decision would change nothing. | rejected" && [0, 6, 7, 8, 9].every((i) => !saidOf[i].includes(" | ") && !saidOf[i].includes("Its row shows"))
       && saidOf[6].startsWith("force offered: The newer thought has been edited since this part was judged") && saidOf[6].endsWith(`${ANYWAY}, reject it if it does not, or leave it to the pass, which takes a waiting part up where it can.`)
       // A forced accept refused again is offered no second force, and a rejected part no reject.
       && saidOf[7].startsWith("The older and newer thoughts have been edited") && saidOf[7].endsWith(`${ANYWAY}; left as it is, it stays rejected.`)
@@ -14736,7 +14741,7 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && saidOf[9] === "no words for REFUSED"
       // No answer hands the page the time of the part's decision: the row, listed again, is the read.
       && saidOf.every((s) => !s.includes(AT) && !s.includes("2026-12-01")),
-    `the page reads the core's refusals of a decision by the facts their values carry: a part gone; one decided, or set stale, since the page showed it; one decided again to the same status; a decision another reviewer made first; a repeat; a moved text and a flagged writer, each with force offered, and not offered again on an accept already forced; and none hands over the time of the part's decision (${saidOf.map((s) => s.slice(0, 34)).join(" | ")})`);
+    `the page reads the core's refusals of a decision by the facts their values carry: a part gone; one decided, or set stale, since the page showed it; one decided again to the same status; a decision another reviewer made first; a repeat; a moved text and a flagged writer, each with force offered, and not offered again on an accept already forced; what a part no longer as read says of its row, and the status it is in now, are read off the same value, for those refusals alone; and none hands over the time of the part's decision (${saidOf.map((s) => s.slice(0, 34)).join(" | ")})`);
   const doneOf = [
     await pageSays(madeBy("accepted", "pending"), formOf("pending"), "accept"),
     await pageSays(madeBy("accepted", "stale", { forced: true, writerForced: { shownBy: "older", captureOnly: false, lowerTrust: true } }), formOf("stale", { force: "1" }), "accept"),

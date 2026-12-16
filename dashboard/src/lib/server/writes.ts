@@ -1,5 +1,6 @@
 // What the GUI's write pages share (SMD-3322).
 
+import { createHash } from 'node:crypto';
 import { base } from '$app/paths';
 
 /**
@@ -80,6 +81,20 @@ export const proposalsCookie = (sessionCookie: string) => `${sessionCookie}_prop
  * redirect (SMD-4446 PR 3d-2): part-decision.ts's partFlash, read and cleared by the page, as the proposals' is.
  */
 export const partsCookie = (sessionCookie: string) => `${sessionCookie}_parts`;
+
+/**
+ * Whose flash it is: a tag of the session that set it, the first 16 hex digits of its id's SHA-256, never the id.
+ * The settled parts page's flash carries it (SMD-4446 PR 3d-2, review pass 2), so a flash that outlives its session
+ * is said to no other; the older pages' flashes do not yet.
+ */
+const flashTag = (sessionId: string) => createHash('sha256').update(sessionId).digest('hex').slice(0, 16);
+/** A flash value as this session's: `<tag>.<value>`. */
+export const flashAs = (sessionId: string, value: string) => `${flashTag(sessionId)}.${value}`;
+/** A flash cookie's value where it is this session's, without its tag; null for another session's, or one with no tag. */
+export const flashOf = (sessionId: string, cookie: string): string | null => {
+	const at = cookie.indexOf('.');
+	return at > 0 && cookie.slice(0, at) === flashTag(sessionId) ? cookie.slice(at + 1) : null;
+};
 
 /** Each write's words for one that may have been made, and for one that was not (notAnswered). */
 const UNANSWERED = {

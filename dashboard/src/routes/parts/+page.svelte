@@ -2,7 +2,7 @@
 	import { base } from '$app/paths';
 	import { when } from '$lib/format';
 	import { PART_NOTE_MAX, partOffers } from '$lib/part-decision';
-	import { PART_INGESTED, PART_MOVED, PART_STATUSES, PART_WAITS_KEY, PARTS_FORM_DEFAULTS, PARTS_LIMIT_MAX, partsIntro, reasonSaid } from '$lib/parts';
+	import { firstPageOf, PART_INGESTED, PART_MOVED, PART_STATUSES, PART_WAITS_KEY, PARTS_FORM_DEFAULTS, PARTS_LIMIT_MAX, partsIntro, reasonSaid } from '$lib/parts';
 	import { tidy } from '$lib/tidy';
 	import type { ActionData, PageData } from './$types';
 
@@ -55,8 +55,10 @@
 		<p class="text-sm" role="status" data-testid="review-done">{data.done}</p>
 	{/if}
 	{#if unplaced}
-		<!-- Where to look, but for a part gone: no status lists that one. -->
-		<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error">{unplaced.error}{#if unplaced.id && !unplaced.gone}{' '}(part <span class="font-mono">{unplaced.id}</span> is not on this page: it may be on another page of this list, or under another status; Status “all” lists every part, oldest judged first, a page at a time){/if}</p>
+		<!-- Where to look, but for a part gone: no status lists that one. Where the refusal says the status the part
+		     is in now, that status's list, a link away (review pass 2: a part decided since has left the pending list,
+		     and the refusal's last words sent its reader to a row this page did not hold). -->
+		<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error">{unplaced.error}{#if unplaced.id && !unplaced.gone}{' '}(part <span class="font-mono">{unplaced.id}</span> is not on this page{#if unplaced.now}: it is under <a href={firstPageOf({ status: unplaced.now, limit: data.q.limit }, `${base}/parts`)} class="underline hover:text-primary-light" data-testid="review-where">Status “{unplaced.now}”</a> now, a list oldest judged first, a page at a time{:else}: it may be on another page of this list, or under another status; Status “all” lists every part, oldest judged first, a page at a time{/if}){/if}</p>
 		{#if unplaced.id && unplaced.forceable}
 			<!-- "Accept anyway" for a part this page does not list: no row's form can carry it, so the decision as it was
 			     posted, the read and the note with it, and force. No field beside it holds the note. -->
@@ -71,8 +73,10 @@
 		{/if}
 	{/if}
 	{#if placed?.id}
-		<!-- Where the refusal is: the row's own line is the alert, and this one the way to it from the top of the page. -->
-		<p class="text-sm text-amber-300" data-testid="review-refused">That decision was refused, and nothing was written: <a href="#part-{placed.id}" class="underline hover:text-primary-light">the row of part <span class="font-mono">{short(placed.id)}</span></a> says why.</p>
+		<!-- Where the refusal is: the row's own line is the alert, and this one the way to it from the top of the page.
+		     Review pass 2: it said "refused, and nothing was written" of every decision that did not land, one the
+		     brain did not answer in time among them, which may have been made. -->
+		<p class="text-sm text-amber-300" data-testid="review-refused">{placed.unsure ? 'That decision may have been made, though the brain did not confirm it' : 'That decision was not made, and nothing was written'}: <a href="#part-{placed.id}" class="underline hover:text-primary-light">the row of part <span class="font-mono">{short(placed.id)}</span></a> says {placed.unsure ? 'what is known' : 'why'}.</p>
 	{/if}
 
 	<form method="GET" action="{base}/parts" onformdata={tidyForm} class="bg-bg-card border border-white/10 rounded-xl p-5 grid gap-3 sm:grid-cols-4 text-sm items-end" data-testid="filters" data-sveltekit-keepfocus data-sveltekit-noscroll>
@@ -173,7 +177,7 @@
 							<!-- Before the form, so the words are read before its buttons, and described on them too, so a reader
 							     Tabbing back hears why. The row above is the part as it is now: the load runs again after a refused
 							     decision. -->
-							<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error" id="refusal-{p.id}">{refused.error}</p>
+							<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error" id="refusal-{p.id}">{refused.error}{refused.reread ? ` ${refused.reread}` : ''}</p>
 						{/if}
 						{#if data.canReview && (offers.accept || offers.reject)}
 							<!-- One form, a button per decision the part's status takes (SMD-4446 PR 3d-2): the clicked button's

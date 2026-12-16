@@ -2,11 +2,11 @@ import { fail, redirect, type RequestEvent } from '@sveltejs/kit';
 import type { Actions, PageServerLoad } from './$types';
 import { base } from '$app/paths';
 import { addressOf } from '$lib/params';
-import { partDecisionOf, partDone, partFlash, partForceable, partRefusal, partRefused, type PartDecision, type PartRefused } from '$lib/part-decision';
+import { partDecisionOf, partDone, partFlash, partForceable, partNow, partRefusal, partRefused, partReread, partUnsure, type PartDecision, type PartRefused } from '$lib/part-decision';
 import { PARTS_DEFAULTS, partsInput, partsPage, readParts } from '$lib/parts';
 import { codeOf, may, read, write } from '$lib/server/rest';
 import { cookieOptions } from '$lib/server/session';
-import { FLASH_MAX_AGE, notAnswered, notYours, partsCookie } from '$lib/server/writes';
+import { FLASH_MAX_AGE, flashAs, flashOf, notAnswered, notYours, partsCookie } from '$lib/server/writes';
 import type { PartsResult } from '$lib/types';
 
 // Settled parts (SMD-4446 PR 3d-1): the statements the consolidation pass found settled, one a row, oldest judged
@@ -33,7 +33,11 @@ export const load: PageServerLoad = async (event) => {
 	// a list the core did not answer sent the error page with the cookie gone, and what the decision did, and what
 	// force waived, was never said). Kept past a failed load, it is said by the next page within its minute.
 	if (said !== undefined) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
-	return partsPage(v, q, `${base}/parts`, { canReview: may(session, 'review_settled_part'), done: said ? partDone(said) : null });
+	// The flash is the session's that made the decision (review pass 2): kept past a load that failed, or a session
+	// that ended there, it could be met by another key signed in on the same browser within its minute, and told it
+	// of a decision that key did not make. Another session's is cleared and not said.
+	const mine = said ? flashOf(session.id, said) : null;
+	return partsPage(v, q, `${base}/parts`, { canReview: may(session, 'review_settled_part'), done: mine ? partDone(mine) : null });
 };
 
 const refused = (status: number, r: Partial<PartRefused> & { error: string }) => fail(status, partRefused(r));
@@ -54,7 +58,7 @@ async function decide(event: RequestEvent, decision: PartDecision) {
 	if (!asked.ok) return refused(400, { id, was, wasAt, note, error: asked.error });
 	const answer = await write(event, session, 'review_settled_part', asked.input);
 	if (answer.ok) {
-		event.cookies.set(partsCookie(event.locals.sessionCookie), partFlash(decision, asked.input.id, answer.body), { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
+		event.cookies.set(partsCookie(event.locals.sessionCookie), flashAs(session.id, partFlash(decision, asked.input.id, answer.body)), { ...cookieOptions(event.url, event.locals.breakglass), maxAge: FLASH_MAX_AGE });
 		redirect(303, addressOf(`${base}/parts`, readParts(event.url.searchParams), PARTS_DEFAULTS));
 	}
 	const code = codeOf(answer.body);
@@ -69,6 +73,11 @@ async function decide(event: RequestEvent, decision: PartDecision) {
 		forceable: partForceable(code, decision, asked.posted.force),
 		// No such part: no status lists it, so the page says nothing of where to find it.
 		gone: code === 'NOT_FOUND',
+		// What a part no longer as the form read it says of its row, the status it is in now, and whether the
+		// decision may have been made though the brain did not confirm it: the page's to place (review pass 2).
+		reread: partReread(code, facts),
+		now: partNow(code, facts),
+		unsure: partUnsure(code, answer.status),
 		error: notAnswered(code, verb) ?? partRefusal(code, facts, decision, was) ?? (answer.status === 403 ? notYours(verb) : answer.status >= 500 ? `The brain could not ${decision} the part${code ? ` (${code})` : ''}.` : `The brain refused the ${decision}${code ? ` (${code})` : ''}.`),
 	});
 }

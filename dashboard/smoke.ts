@@ -90,7 +90,8 @@
  *     PR 3d-2) the write key decides the two parts CI plants, known by their judge's
  *     key, and no part of a brain's own: it rejects the pending one; posts the form
  *     that reject was made from again, as an accept, refused as no longer what the
- *     page showed; edits the older thought of the stale one on that thought's edit
+ *     page showed, beside the row and, from the pending list the part has left, at
+ *     the top with the status it is in now a link away; edits the older thought of the stale one on that thought's edit
  *     page, so its accept is refused as judged at a text that has changed, then
  *     accepts it through "Accept anyway", the row's own form's button, under a note
  *     changed after the refusal, and rejects it again, so no accepted part
@@ -112,7 +113,7 @@
 
 import { pageLinks, readBrowse, TRAIL_MAX } from "./src/lib/browse.ts";
 import { firstLine } from "./src/lib/format.ts";
-import { partDone, partRefusal } from "./src/lib/part-decision.ts";
+import { partDone, partRefusal, partReread } from "./src/lib/part-decision.ts";
 import { PART_INGESTED, PART_VERDICT_WORDS, PART_WAITS, PART_WAITS_KEY, partsIntro, partsPage, readParts, reasonSaid } from "./src/lib/parts.ts";
 
 const args = process.argv.slice(2);
@@ -1265,10 +1266,23 @@ async function writesArm() {
     // no longer what that page showed, so the core refuses it, and the page says so beside the row as it is now.
     const twice = await post(`/parts${partAction(firstForm, "accept")}`, fieldsOf(firstForm));
     const twiceRow = rowOf(twice.html, pendingPart.id);
-    assert(twice.status === 409 && saidIn(twiceRow, "review-error") === partRefusal("REFUSED_PART_STALE_READ", { status: "rejected", sameStatus: false }, "accept", "pending") && errors(twice.html) === 1
+    const STALE_NOW = { status: "rejected", sameStatus: false };
+    const STALE_SAID = partRefusal("REFUSED_PART_STALE_READ", STALE_NOW, "accept", "pending") ?? "no words";
+    assert(twice.status === 409 && saidIn(twiceRow, "review-error") === `${STALE_SAID} ${partReread("REFUSED_PART_STALE_READ", STALE_NOW)}` && errors(twice.html) === 1
         && partForm(twice.html, "force") === "" && !/name="force"/.test(twiceRow) && /· rejected /.test(twiceRow) && fieldsOf(partForm(twiceRow, "review")).was === "rejected"
         && pointsTo(twice.html) === pendingPart.id && twice.html.search(/<p [^<>]*data-testid="review-refused"/) < twice.html.search(/<form [^<>]*data-testid="filters"/) && pointsTo(rejected.html) === "",
       `an accept posted from the form the page showed before that reject is refused, the part no longer as that page showed it: said beside the row, which is rejected and carries that read now, with no force offered, and the top of the page points to that row, as it does after no decision that landed (${twice.status})`);
+    // Review pass 2: the same post from the pending list, which the part has left. That is where a reviewer's second
+    // tab stands by default. The refusal has no row to stand beside: it is said at the top, with the status the part
+    // is in now and that status's list a link away, and no word of a row (its last words sent the reader to "its
+    // row" on a page that held none).
+    const twiceGone = await post("/parts?/accept&status=pending&limit=200", fieldsOf(firstForm));
+    const goneSaid = saidIn(twiceGone.html, "review-error");
+    const whereNow = unhtml(/<a href="([^"]*)"[^<>]*data-testid="review-where"/.exec(twiceGone.html)?.[1] ?? "");
+    assert(twiceGone.status === 409 && errors(twiceGone.html) === 1 && rowOf(twiceGone.html, pendingPart.id) === "" && goneSaid.startsWith(`${STALE_SAID} (part ${pendingPart.id} is not on this page: it is under Status “rejected” now`)
+        && !goneSaid.includes("Its row") && whereNow === "/dashboard/parts?status=rejected&limit=200" && pointsTo(twiceGone.html) === ""
+        && twiceGone.html.search(/<p [^<>]*data-testid="review-error"/) < twiceGone.html.search(/<form [^<>]*data-testid="filters"/),
+      `…and posted from the pending list, which the part has left, it is refused at the top of the page with the status the part is in now and that status's list a link away, and no word of a row (${twiceGone.status}, ${whereNow || "no link"})`);
     // The stale part's older thought, edited on its own edit page: the part was judged at a text that has changed.
     const olderOfStale = /href="\/dashboard\/thoughts\/([0-9a-f-]{36})"/.exec(stalePart.html)?.[1] ?? "";
     const editOlder = await get(`/thoughts/${olderOfStale}/edit`);

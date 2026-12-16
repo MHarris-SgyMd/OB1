@@ -139,7 +139,8 @@ const statusSaid = (v: unknown): string => (typeof v === 'string' && isWas(v) ? 
  * render.ts's renderReviewPart, said for a page): undefined for a code this page has no words for. `was` is the
  * status the form carried, which says whether a reject is still a choice. A part that is no longer as the page
  * showed it is not given its decision's time here either: the row, listed again under the refusal, shows who decided
- * it and with what note, and its own form carries the read a decision is then made on.
+ * it and with what note, and its own form carries the read a decision is then made on. What such a refusal says of
+ * that row is partReread's, said only where the page lists the row (review pass 2).
  */
 export function partRefusal(code: string | undefined, facts: Record<string, unknown>, decision: PartDecision, was: string | null): string | undefined {
 	const rejectedNow = (status: unknown) => (status ?? was) === 'rejected';
@@ -148,15 +149,15 @@ export function partRefusal(code: string | undefined, facts: Record<string, unkn
 			return 'No such part: a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id. The list below is current.';
 		case 'REFUSED_PART_STALE_READ': {
 			const status = statusSaid(facts.status);
-			if (facts.sameStatus === true) return `This part is ${status}, as this page showed it, but it was decided again since. Its row shows who decided it, when and with what note: read it, then decide from the row as it is now.`;
+			if (facts.sameStatus === true) return `This part is ${status}, as this page showed it, but it was decided again since.`;
 			const cause = isDecided(String(facts.status)) ? ' (a reviewer decided it since)' : facts.status === 'stale' ? ' (a rebuild set it stale since)' : '';
-			return `This part is not as this page showed it: it is ${status} now${cause}. Its row shows it as it is now: read it, then decide from there.`;
+			return `This part is not as this page showed it: it is ${status} now${cause}.`;
 		}
 		case 'REFUSED_PART_ALREADY_DECIDED': {
 			// The status a repeat is refused at is the one its decision would make: said from the decision.
 			const status = decision === 'accept' ? 'accepted' : 'rejected';
 			return facts.sinceRead === true
-				? `This part is already ${status}: a reviewer made that decision since this page showed it, so there is nothing to do. Its row shows who decided it and with what note.`
+				? `This part is already ${status}: a reviewer made that decision since this page showed it, so there is nothing to do.`
 				: `This part is already ${status}; the decision would change nothing.`;
 		}
 		case 'REFUSED_EDITED_SINCE': {
@@ -176,9 +177,44 @@ export function partRefusal(code: string | undefined, facts: Record<string, unkn
 }
 
 /**
- * What a decision that did not land hands the page: the part it named (null for none), the read and the note its
- * form carried, whether force would waive the refusal, whether the part is gone, and the refusal's words. One shape,
- * so the page reads each field of every refusal.
+ * What a refusal for a part no longer as the page showed it says of the part's row, for the page to say beside that
+ * row and nowhere else; null for every other refusal. Review pass 2: these sentences were the refusal's own last
+ * words, so a refusal said at the top, of a part the list no longer holds, sent its reader to a row that was not
+ * there. That is the common case: the default list is the pending, and a part decided since has left it.
  */
-export type PartRefused = { id: string | null; was: string | null; wasAt: string | null; note: string; forceable: boolean; gone: boolean; error: string };
-export const partRefused = (r: Partial<PartRefused> & { error: string }): PartRefused => ({ id: null, was: null, wasAt: null, note: '', forceable: false, gone: false, ...r });
+export function partReread(code: string | undefined, facts: Record<string, unknown>): string | null {
+	if (code === 'REFUSED_PART_STALE_READ')
+		return facts.sameStatus === true ? 'Its row shows who decided it, when and with what note: read it, then decide from the row as it is now.' : 'Its row shows it as it is now: read it, then decide from there.';
+	if (code === 'REFUSED_PART_ALREADY_DECIDED' && facts.sinceRead === true) return 'Its row shows who decided it and with what note.';
+	return null;
+}
+
+/**
+ * The status a refusal says the part is in now, where it says one this page knows: what a refusal with no row to
+ * stand beside names, with that status's list, so its reader has somewhere to look (review pass 2). The two refusals
+ * of a part no longer as read carry it; null for every other.
+ */
+export function partNow(code: string | undefined, facts: Record<string, unknown>): PartWas | null {
+	if (code !== 'REFUSED_PART_STALE_READ' && code !== 'REFUSED_PART_ALREADY_DECIDED') return null;
+	return typeof facts.status === 'string' && isWas(facts.status) ? facts.status : null;
+}
+
+/**
+ * Whether a decision that did not land may have been made all the same: the brain did not answer in time, the
+ * connection was lost after the decision was sent, or the brain answered a fault. A refusal, a decision never sent
+ * and a form the page itself refused were not made. Review pass 2: the line at the top of the page said "refused,
+ * and nothing was written" of every decision that did not land, a timed-out one among them, whose row says the part
+ * may already be decided. Each of the three is a 5xx (rest.ts's write answers 504 for a timeout and 502 for a lost
+ * connection), and so is a decision never sent, which is the one told apart by its code.
+ */
+export const partUnsure = (code: string | undefined, status: number): boolean => status >= 500 && code !== 'GUI_UNREACHABLE';
+
+/**
+ * What a decision that did not land hands the page: the part it named (null for none), the read and the note its
+ * form carried, whether force would waive the refusal, whether the part is gone, what to say of the part's row
+ * beside it (partReread), the status the part is in now where the refusal says (partNow), whether the decision may
+ * have been made all the same (partUnsure), and the refusal's words. One shape, so the page reads each field of
+ * every refusal.
+ */
+export type PartRefused = { id: string | null; was: string | null; wasAt: string | null; note: string; forceable: boolean; gone: boolean; reread: string | null; now: PartWas | null; unsure: boolean; error: string };
+export const partRefused = (r: Partial<PartRefused> & { error: string }): PartRefused => ({ id: null, was: null, wasAt: null, note: '', forceable: false, gone: false, reread: null, now: null, unsure: false, ...r });
