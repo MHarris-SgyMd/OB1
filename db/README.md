@@ -23,7 +23,9 @@ declares HNSW settings that older pgvector rejects.
   schema and `public` holds no brain, or `public` cannot come first
   (test-upgrade [23]).
 - To run `test-schema.ts`: nothing else. It uses PGlite, which is real PostgreSQL
-  17 compiled to WASM — no daemon, no container.
+  17 compiled to WASM — no daemon, no container. Its sections are being cut
+  into parts in `test-schema/`, each on a database of its own (SMD-4732); it
+  runs them in order, and `bun test-schema/part-1.ts` runs one alone.
 - To run `test-live.ts`: podman or docker, for a throwaway container, and
   `bun install` in `../server-portable` as well as here: its [9], like
   `test-search-path.ts`, runs `server-portable/preflight.ts` from that
