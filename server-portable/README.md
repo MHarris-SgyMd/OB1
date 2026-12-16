@@ -1608,8 +1608,9 @@ the same, slower.
   round, of `max_hops` or fewer (1–4, default 3). It searches breadth-first from both
   ends. Each step expands the side whose frontier has fewer edge rows: a hub is one
   entity and hundreds of thousands of rows, so choosing by the frontier's size alone
-  spent the budget on it. A side's rows are counted from the from- and to-indexes no
-  further than the rows left, and its count is kept until it expands. The search reads
+  spent the budget on it. A side's rows are counted from the from- and to-indexes, each
+  read no further than one row past the rows left, and its count is kept until it
+  expands. The search reads
   at most 20,000 edge rows (`ENTITY_PATH` in `store-sql.ts`), beside counting each
   side's rows to that bound before a step. The whole read is one
   `REPEATABLE READ READ ONLY` snapshot, so a write while it runs is not seen, and each
@@ -1619,9 +1620,10 @@ the same, slower.
   and its support and highest confidence), `none` (no path within the cap; `capReached`
   false when an end's entities ran out, so none at any length) or `bound` (the next step
   would read past the budget: a path may still exist). By id alone: an id no entity has
-  is `ENTITY_NOT_FOUND` (404). Cost (`changes/smd-2993-pr-3.md`): milliseconds at
-  stable's size; at a million thoughts (14.3 million edge rows), a p95 of tens of
-  milliseconds with a warm cache and seconds on a cold one, and a random pair `bound`
+  is `ENTITY_NOT_FOUND` (404); one no thought holds any longer (a deleted thought's
+  residue) is answered by its id, as the `entity` tool answers it, until SMD-5348. Cost (`changes/smd-2993-pr-3.md`): milliseconds at
+  stable's size; at a million thoughts (14.3 million edge rows), a run's p95 of 23 to
+  331 ms with a warm cache and seconds on a cold one, and a random pair `bound`
   one time in thirty at three hops and one in seven at four. A* was weighed and
   declined: entities have no coordinates, and a landmark table's bounds are weak in a
   graph around a hub.

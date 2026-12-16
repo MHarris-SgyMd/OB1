@@ -6591,7 +6591,7 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
   }
 }
 
-console.log("\n[38] The bounded path between two entities through both doors (SMD-2993 PR 3): GET /v1/entity-path and MCP entity_path, one reply — the shortest path's entities in order and each hop's relation, direction and support (a superseded thought's counted), names in the text alone; a path of three hops found at the default cap, none at two, one of four found only at four, read from either end; one entity both ends, no hops; an entity with no relation, none; the search's budget reached, bound; from a hub to an entity on one of its relations within a small budget, the cheaper side expanded; a hop withdrawn between the search and its links searched again, and withdrawn twice, changed; an id no entity has, or none, refused 404 naming it; the schema's bounds; a read key reads it, a capture key is refused");
+console.log("\n[38] The bounded path between two entities through both doors (SMD-2993 PR 3): GET /v1/entity-path and MCP entity_path, one reply — the shortest path's entities in order and each hop's relation, direction and support (a superseded thought's counted), names in the text alone; a path of three hops found at the default cap, none at two, one of four found only at four, read from either end; one entity both ends, no hops; an entity with no relation, none; the search's budget reached, bound; from a hub to an entity on one of its relations within a small budget, the cheaper side expanded; a hop withdrawn, or a side grown, while the search runs, not seen (one snapshot); a connection lost mid-search rejecting that call alone; an id no entity has, or none, refused 404 naming it; the schema's bounds; a read key reads it, a capture key is refused");
 {
   const { ENTITY_PATH } = await import("./store-sql.ts");
   const q = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
@@ -6825,7 +6825,8 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
         `a search whose connection is lost between its steps rejects alone, no promise left rejected, and the next search answers (${lost} | ${stray} stray | ${again})`);
     }
 
-    // Review pass 3's whole-diff mutants (a reader's own, 108): each row below holds a mechanism no row held.
+    // Rows from review pass 3's whole-diff mutants (a reader's own, 108) and from later passes: each holds a mechanism no
+    // other row held.
     {
       // The `to` end's side runs out: none, the cap not what ended it.
       const toOut = page(await path({ from: ids.alan, to: ids.gale, max_hops: 4 }));

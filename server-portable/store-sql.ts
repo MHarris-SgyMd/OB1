@@ -336,8 +336,8 @@ export const ENTITY_LIST: { firstWindow: number; maxWindow: number; windows: num
  * cold cache took seconds. One snapshot (review pass 5) against the search before it, pair by pair in one session: the
  * same answers for 580 pairs, the median 1 to 13 ms higher, the p95 the same within noise. The first measurement, the
  * side chosen by edge rows: 50,000 rows cost up to 1.9 s; chosen by entity count, 200,000 up to 97 s.
- * Each step counts the rows of the side that last expanded (both sides at the first), no further than the rows left,
- * from the from- and to-indexes.
+ * Each step counts the rows of the side that last expanded (both sides at the first), from the from- and to-indexes,
+ * reading each no further than one row past the rows left.
  * `beforeExpand` is the suites': run before each frontier's neighbours are read, given the frontier.
  */
 export const ENTITY_PATH: { budget: number; beforeExpand: ((front: string[]) => Promise<void>) | null } = { budget: 20_000, beforeExpand: null };
