@@ -45,7 +45,8 @@
  *   bun db/consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163, SMD-4446)
  *   bun db/consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
  *   bun db/consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (171, SMD-4446): --was its status as --parts showed it; --was-at, for an accepted or rejected part, its `decided at:` time
- *                                                                                                                  # --force: accept though a thought was edited since the part was judged
+ *                                                                                                                  # --force: accept though a thought was edited since the part was judged, or though the
+ *                                                                                                                  # thought that shows it settled is a capture-only key's text or of lower trust
  *   bun db/consolidate.ts --url … --reject-part <part-id> --was <status> [--was-at <time>] [--note "…"]
  *   bun db/consolidate.ts --url … --stale [DAYS]          # entities nothing has mentioned within DAYS (90; at most 2000000, inside Postgres's timestamp range)
  *   await run({ url, dryRun: true })                      # a dry run, in-process: import { run } from "./consolidate.ts" (SMD-2304)
@@ -602,8 +603,8 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   }
   if (direction !== undefined && (!accept || !["newer", "older"].includes(direction))) return "--direction takes newer or older, and only with --accept.";
   // A part's case first where the decision is a part's (review pass 1: --force beside --reject-part read four of a proposal's cases before the one sentence that was its own).
-  if (opts.force === true && rejectPart !== undefined) return "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged; a reject has no check to waive.";
-  if (opts.force === true && !accept && !acceptPart) return "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged.";
+  if (opts.force === true && rejectPart !== undefined) return "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive.";
+  if (opts.force === true && !accept && !acceptPart) return "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust).";
   // The pass's thought cap: beside --list it would be dropped without a word (SMD-2015's kind) — the
   // listing prints up to 50 of a status and --status counts each status (adversarial re-run, third review pass), and,
   // since SMD-3248, the pending by pass.
@@ -1963,6 +1964,14 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
           if (typeof said.replaced === "string") {
             partRowsMet.add(said.replaced);
             recordedAgain.add(said.replaced);
+            // The row whose place was taken is gone from here on, whatever exit the pair or the thought then takes:
+            // it is named now, over whatever an earlier attempt of the run left it as. SMD-4446 PR 3b-4: such a row
+            // kept that attempt's outcome where the pair then ended on a refused part, so a row left where a write
+            // found the text moved, then recorded again by the next attempt, was still counted as left (run on
+            // Postgres: two parts counted where one waited). Review pass 1: the first fix named it at that one exit,
+            // and with it every waiting part the writes had met, replaced or not; the write's answer is where it is
+            // known, and it is known of the replaced row alone.
+            partEnds.set(said.replaced, "named");
           }
           if (told.known === "stands") {
             totals.partsStood++;
@@ -2102,6 +2111,12 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
               alsoLeft++;
             }
           }
+          // …and so is each row this judgement's writes made, which is at the text as it was, as where a write finds
+          // the move (above). SMD-4446 PR 3b-4: they were marked there and not here, so where the move was found by a
+          // removal at every attempt, past the bound on put-backs, the summary was short by the row the last attempt
+          // made (run on Postgres: one part counted left where two waited). Where the thought is put back, the next
+          // attempt meets the row as a waiting part and gives it its end.
+          for (const made of partRowsMade) partEnds.set(made, "moved");
           break;
         }
       }

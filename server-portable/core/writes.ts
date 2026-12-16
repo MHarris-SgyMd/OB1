@@ -25,6 +25,7 @@ import type { Input } from "./schemas.ts";
 import { isoTime } from "./since.ts";
 import { PASS_SETTLED_PREFIX } from "../consolidate.ts";
 import type { Reviewer } from "../proposal-review.ts";
+import type { PartWriterFlag } from "../part-review.ts";
 import { faultCode, sqlState } from "../sqlstate.ts";
 import { isRecord } from "../is-record.ts";
 
@@ -1320,9 +1321,11 @@ export async function reviewSupersessionProposal(ctx: Ctx, principal: Principal,
 export type PartReview = {
   id: string; decision: "accept" | "reject"; status: "accepted" | "rejected";
   previousStatus: string; previousReviewedAt: string | null; reviewedAt: string; forced: boolean;
+  /** The WRITER flag force waived on this accept, or none (PR 3b-5). `forced` is 171's, for a moved text alone: the part's row does not record this. */
+  writerForced: PartWriterFlag | null;
   reviewer: Reviewer | null; caller: string;
 };
-export type PartReviewCode = "NOT_FOUND" | "REFUSED_REVIEW_ARGUMENT" | "REFUSED_PART_STALE_READ" | "REFUSED_PART_ALREADY_DECIDED" | "REFUSED_EDITED_SINCE" | "REFUSED";
+export type PartReviewCode = "NOT_FOUND" | "REFUSED_REVIEW_ARGUMENT" | "REFUSED_PART_STALE_READ" | "REFUSED_PART_ALREADY_DECIDED" | "REFUSED_EDITED_SINCE" | "REFUSED_PART_WRITER" | "REFUSED";
 
 /**
  * Accept or reject a settled part (SMD-4446 PR 3b-2), open to any write key, the key that recorded the part included
@@ -1364,12 +1367,16 @@ export async function reviewSettledPart(ctx: Ctx, principal: Principal, { id, de
       case "ALREADY_ACCEPTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "accepted", sinceRead: false });
       case "ALREADY_REJECTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "rejected", sinceRead: false });
       case "EDITED_SINCE": return refuse({ code: "REFUSED_EDITED_SINCE", retryable: false, id, olderEdited: r.olderEdited === true, newerEdited: r.newerEdited === true });
+      // The store's own refusal (part-review.ts's guard), ahead of the function's: who wrote the showing thought.
+      case "WRITER": if (r.writer) return refuse({ code: "REFUSED_PART_WRITER", retryable: false, id, status: r.status ?? "pending", shownBy: r.writer.shownBy, captureOnly: r.writer.captureOnly, lowerTrust: r.writer.lowerTrust, edited: r.edited === true });
+        return refuse({ code: "REFUSED", retryable: false, error: "WRITER" });
       // ACTOR_REQUIRED among them: a key's name is the envelope's, so the function refusing it is this server's fault to show, not a rule the caller broke.
       default: return refuse({ code: "REFUSED", retryable: false, error: String(r.error) });
     }
   }
   return ok({
     id, decision, status: r.status, previousStatus: r.was, previousReviewedAt: r.wasAt, reviewedAt: r.reviewedAt, forced: r.forced,
+    writerForced: r.writerForced ?? null,
     reviewer: r.reviewer, caller: principal.name,
   });
 }
