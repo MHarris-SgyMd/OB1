@@ -39,10 +39,11 @@ import {
 } from "../../evals/utilization.ts";
 import { ENTITY_TYPES, RELATIONS } from "../../server-portable/entities.ts";
 import {
-  HERE, MIGRATIONS, subst, assert, report, unit, blend, files, newBrain, lastDefinerOf, lastDefinerText, brainHelpers,
+  HERE, MIGRATIONS, subst, assert, unit, blend, files, lastDefinerOf, lastDefinerText, brainHelpers, partBrain,
+  partEnds,
 } from "./support.ts";
 
-const db = newBrain();
+const db = await partBrain(import.meta.url, { migrated: false });
 const { q, one, src, refused, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, shippedWalkIndex } = brainHelpers(db);
 
 // ── 1. Migrations apply, in order ────────────────────────────────────────────
@@ -698,7 +699,7 @@ console.log("\n[8e] Migrations 037 and 038: the routing count is gated by a samp
   // skip — condition 1 needs the table at ten times the threshold, and 1,000
   // rows are not — so the collection still runs and the answers hold.
   await applyLastDefiner("match_thoughts", 0);
-  assert(/IF v_pages >= 0 AND v_min = 0 THEN/.test(await shipped()), `${lastDefinerOf("match_thoughts").slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: the sample runs on any heap`);
+  assert(/IF v_pages >= 0 AND v_min = 0 THEN/.test(await shipped()), `${String(lastDefinerOf("match_thoughts")).slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: the sample runs on any heap`);
   await agree("with the gate reached");
   // The gate's own input on this table, run as the body runs it: the sample
   // statement is read out of the installed body (pg_proc.prosrc) with the two
@@ -3362,9 +3363,11 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
     // listing file for the two helpers, then the read's own). The rows this cut had pinned them by went with the pins.
     "settled_parts_on", "ob1_part_quote_place", "ob1_quote_place"];
   const preflightSrc = readFileSync(join(MIGRATIONS, "..", "..", "server-portable", "preflight.ts"), "utf8");
-  const remedyOff = REMEDIED.filter((f) => owned.get(f) !== lastDefinerOf(f) || !preflightSrc.includes(lastDefinerOf(f)));
+  // Two readers of the files compared with each other and with preflight's text, never with a file name a row
+  // states: lastDefinerOf's answer as a string, on purpose (SMD-4732).
+  const remedyOff = REMEDIED.filter((f) => owned.get(f) !== String(lastDefinerOf(f)) || !preflightSrc.includes(String(lastDefinerOf(f))));
   assert(remedyOff.length === 0,
-    `…and the last definers of the ${REMEDIED.length} functions preflight's remedies name, as the reader and lastDefinerOf both read them, are files preflight names (${remedyOff.map((f) => `${f}: the reader ${owned.get(f)}, lastDefinerOf ${lastDefinerOf(f)}${preflightSrc.includes(lastDefinerOf(f)) ? "" : ", named nowhere in preflight"}`).join("; ") || "none off"})`);
+    `…and the last definers of the ${REMEDIED.length} functions preflight's remedies name, as the reader and lastDefinerOf both read them, are files preflight names (${remedyOff.map((f) => `${f}: the reader ${owned.get(f)}, lastDefinerOf ${lastDefinerOf(f)}${preflightSrc.includes(String(lastDefinerOf(f))) ? "" : ", named nowhere in preflight"}`).join("; ") || "none off"})`);
   const ownedCols = ownedColumnCommentsIn(files.map((f) => [f, readFileSync(join(MIGRATIONS, f), "utf8")] as const));
   assert(ownedCols.get("embedding_model") === "021_embedding_model_per_row.sql" && ownedCols.get("derived_from") === "025_thought_provenance.sql" && ownedCols.get("supersedes") === "025_thought_provenance.sql" && ownedCols.size >= 3,
     `the thoughts columns whose comments a migration writes are read the same way (${ownedCols.size}): embedding_model 021, derived_from and supersedes 025`);
@@ -5506,5 +5509,4 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
   await db.exec(`DELETE FROM ob1_agents`);
 }
 
-await db.close();
-if (import.meta.main) report(`part 1, width ${EMBEDDING_DIM}`);
+await partEnds(db, import.meta);

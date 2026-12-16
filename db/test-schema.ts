@@ -22,14 +22,24 @@
  * A new migration's section goes at this file's end, as before.
  *
  * To cut the next range out as part N:
- * - its file is db/test-schema/part-N.ts: part-1.ts's head with `await freshBrain()`
- *   for newBrain(), the imports its sections use, its sections as written, and
- *   part-1.ts's tail (close the database, report alone as `part N`);
- * - its `await import("./test-schema/part-N.ts");` goes on a line of its own
- *   below part N-1's, above `freshBrain()` here: a dynamic import, so the order
- *   is the lines', and check 34 holds them;
- * - the checker's entries that name files move with the sections (checks 47
- *   and 54 say which).
+ * - its file is db/test-schema/part-N.ts, named so: a docblock naming its
+ *   range; the imports its sections use, one directory deeper (`./x` becomes
+ *   `../x`, `../x` becomes `../../x`, this file's support import
+ *   `./support.ts`); `const db = await partBrain(import.meta.url);`; a
+ *   `brainHelpers(db)` line naming the helpers its sections use; the sections;
+ *   and `await partEnds(db, import.meta);` last.
+ * - The sections move as written, but for a path read from this file's own
+ *   place: `new URL("./migrations/…", import.meta.url)` becomes
+ *   `join(MIGRATIONS, …)`, `import.meta.dir` becomes `HERE`, and a dynamic
+ *   `import("../x")` becomes `import("../../x")`.
+ * - Its `await import("./test-schema/part-N.ts");` goes on a line of its own
+ *   below part N-1's, above `freshBrain()` here. A part that did not run fails
+ *   a row before the report here.
+ * - Here: drop the imports no section left uses (check-unused names them), and
+ *   move the range in this header and above `freshBrain()` on.
+ * - The checker's entries that name files move with the sections (checks 47
+ *   and 54 say which); stage the new file before running the checker, which
+ *   reads git's index; and the pull request's record says what moved.
  */
 
 import { PGlite } from "@electric-sql/pglite";
@@ -76,7 +86,7 @@ import { linearAdapter, SAMPLE_ISSUE } from "./ingest-linear.ts";
 import { LINK_RELATIONS } from "./ingest-contract.ts";
 import {
   HERE, MIGRATIONS, subst, assert, report, unit, files, freshBrain, lastDefinerOf, FINGERPRINT_RULE, definedIn,
-  brainHelpers,
+  brainHelpers, partsNotRun,
 } from "./test-schema/support.ts";
 
 // Sections [1]–[43]: part 1, on the brain its [1] builds.
@@ -6182,7 +6192,7 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   // call samples the heap first; the table is not ten times the threshold,
   // so the collection still runs and the exact branch's answers hold.
   await applyLastDefiner("match_thoughts", 0);
-  assert(/IF v_pages >= 0 AND v_min > 0 THEN/.test(await srcOf(MT)), `${lastDefinerOf("match_thoughts").slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: min_trust's sample runs on any heap`);
+  assert(/IF v_pages >= 0 AND v_min > 0 THEN/.test(await srcOf(MT)), `${String(lastDefinerOf("match_thoughts")).slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: min_trust's sample runs on any heap`);
   let gateOk = 0;
   for (let i = 0; i < 3; i++) {
     const qv = `[${unitVector(EMBEDDING_DIM).join(",")}]`;
@@ -22764,6 +22774,10 @@ console.log("\n[154] Migration 170: the entity listing's two indexes — ob1_ent
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   }
 }
+
+// Every part ran (SMD-4732): one this file does not import, or imports where it never runs, ran nowhere, and fails
+// here. A row only when one did not, so the total stays the sections'.
+for (const f of partsNotRun()) assert(false, `db/test-schema/${f} ran: a part marks itself in partBrain() as it starts, and this process never ran this one — import it above, as a line of its own that runs`);
 
 // The suite's total is published to the wiki's Test-counts page on a push to
 // main (SMD-3614), where db/README.md quoted it and a [doc] check held it to

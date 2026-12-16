@@ -17,7 +17,7 @@ import { vector } from "@electric-sql/pglite/vector";
 // migration does not merely skip the index, it raises and [1] fails.
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   DEFAULT_CHUNK_CONTEXT,
@@ -73,8 +73,19 @@ export function blend(a: number, b: number, wa: number, wb: number): string {
 
 export const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
 
+/** The parts that have started in this process, by file name: partBrain marks each. */
+const started = new Set<string>();
+/**
+ * The suite's files beside this one that have not run in this process: every `.ts` file in db/test-schema/ but
+ * support.ts. A part runs when the entry imports it, so one the entry does not import, imports inside a branch or a
+ * function that never runs, or imports after its report, is listed; so is a file a part's name was mistyped for.
+ */
+export function partsNotRun(): string[] {
+  return readdirSync(dirname(fileURLToPath(import.meta.url))).filter((f) => f.endsWith(".ts") && f !== "support.ts" && !started.has(f)).sort();
+}
+
 /** An empty database with the extensions the migrations create: part 1's, which [1] migrates. */
-export function newBrain(): PGlite {
+function newBrain(): PGlite {
   return new PGlite({ extensions: { vector, pg_trgm } });
 }
 /**
@@ -95,6 +106,24 @@ export async function freshBrain(): Promise<PGlite> {
   }
   return db;
 }
+/**
+ * A part's database, the part marked as run in this process (SMD-4732): each part's first statement,
+ * `const db = await partBrain(import.meta.url)`. Every migration applied once (freshBrain), or, for part 1, whose [1]
+ * applies them and asserts each, an empty database (`{ migrated: false }`). The entry asks partsNotRun() before its
+ * report, so a part it imports where it never runs, or not at all, fails a row.
+ */
+export async function partBrain(url: string, { migrated = true } = {}): Promise<PGlite> {
+  started.add(basename(fileURLToPath(url)));
+  return migrated ? await freshBrain() : newBrain();
+}
+/**
+ * A part's last statement, `await partEnds(db, import.meta)`: close its database, and when the part runs alone, report
+ * its tally as its own variant, `part N, width W`, which sets the exit code; imported by the entry, the entry reports.
+ */
+export async function partEnds(db: PGlite, meta: ImportMeta): Promise<void> {
+  await db.close();
+  if (meta.main) report(`part ${basename(fileURLToPath(meta.url)).replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`);
+}
 
 /**
  * The migration that last defines a function, by reading the files rather
@@ -104,8 +133,9 @@ export async function freshBrain(): Promise<PGlite> {
  * must restore the shipped one for the sections after it. A hard-coded "019"
  * would keep reinstalling 019's function the day 020 redefines it, and every
  * later section would pass against a superseded body (first review pass).
+ * The helpers here read it as a file's name; a section gets lastDefinerOf's.
  */
-export function lastDefinerOf(fn: string): string {
+function lastDefinerFile(fn: string): string {
   // A statement at the start of a line, optionally schema-qualified — not a
   // header comment quoting one (those lines begin with `--`).
   const re = new RegExp(`^\\s*CREATE(?: OR REPLACE)? FUNCTION (?:public\\.)?${fn}\\(`, "m");
@@ -114,12 +144,29 @@ export function lastDefinerOf(fn: string): string {
   return f;
 }
 /**
+ * A function's last definer, for a row's message only: `${lastDefinerOf(fn)}` prints the file's name. It offers
+ * nothing to compare, so no row can hold a function to the file that last defines it: that answer is the migration
+ * files', not the database's, and a later migration that redefines the function changes it whatever the new body does
+ * (SMD-5022, SMD-5232). The db typecheck refuses `lastDefinerOf(fn) === file`, a `.startsWith` on it and its use as a
+ * string, under any name it is bound to (SMD-4732). A row reads the body from the database; to apply or read the file,
+ * call applyLastDefiner or lastDefinerText. Check 65 holds that lastDefinerOf answers one.
+ */
+class LastDefiner {
+  constructor(private readonly file: string) {}
+  toString(): string { return this.file; }
+  toJSON(): string { return this.file; }
+}
+/** The migration that last defines `fn`, for a message (LastDefiner has why). */
+export function lastDefinerOf(fn: string): LastDefiner {
+  return new LastDefiner(lastDefinerFile(fn));
+}
+/**
  * content_fingerprint_of's body as 016 wrote it. 163's listing and 164's read each write its fold out and take
  * "moved" from the function, so [148] and [149] hold the function to this text: a later file that changes what it
  * folds fails both until each read is redefined with it.
  */
 export const FINGERPRINT_RULE = "SELECT encode(sha256(convert_to(lower(trim(regexp_replace(p_content, '\\s+', ' ', 'g'))), 'UTF8')), 'hex')";
-/** Every function a migration file defines, by the same reading lastDefinerOf makes. */
+/** Every function a migration file defines, by the same reading lastDefinerFile makes. */
 export function definedIn(file: string): string[] {
   return [...readFileSync(join(MIGRATIONS, file), "utf8").matchAll(/^\s*CREATE(?: OR REPLACE)? FUNCTION (?:public\.)?(\w+)\(/gm)].map((m) => m[1]);
 }
@@ -218,7 +265,7 @@ class Restored {
 const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
 /** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */
 export function lastDefinerText(fn: string): string {
-  return readFileSync(join(MIGRATIONS, lastDefinerOf(fn)), "utf8");
+  return readFileSync(join(MIGRATIONS, lastDefinerFile(fn)), "utf8");
 }
 
 /**
@@ -272,7 +319,7 @@ export function brainHelpers(db: PGlite) {
    * along (CARRIES).
    */
   async function restoreShipped(...fns: string[]): Promise<Restored> {
-    const latest = new Set(fns.map(lastDefinerOf));
+    const latest = new Set(fns.map(lastDefinerFile));
     for (let grew = true; grew;) {
       grew = false;
       for (const f of [...latest]) {
@@ -280,7 +327,7 @@ export function brainHelpers(db: PGlite) {
           const base = readdirSync(MIGRATIONS).find((m) => m.startsWith(`${carried}_`));
           if (base && !latest.has(base)) { latest.add(base); grew = true; }
         }
-        for (const g of definedIn(f)) { const d = lastDefinerOf(g); if (!latest.has(d)) { latest.add(d); grew = true; } }
+        for (const g of definedIn(f)) { const d = lastDefinerFile(g); if (!latest.has(d)) { latest.add(d); grew = true; } }
       }
     }
     const files = [...latest].sort();
@@ -293,7 +340,7 @@ export function brainHelpers(db: PGlite) {
    * `lastDefinerOf(fn)` in its message.
    */
   async function applyLastDefiner(fn: string, routeEstimateMinPages: number): Promise<void> {
-    await db.exec(substituteMigration(readFileSync(join(MIGRATIONS, lastDefinerOf(fn)), "utf8"), migrationValues({ dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, trgm: DEFAULT_TRGM_INDEX, backfillLimit: null, routeEstimateMinPages })));
+    await db.exec(substituteMigration(readFileSync(join(MIGRATIONS, lastDefinerFile(fn)), "utf8"), migrationValues({ dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, trgm: DEFAULT_TRGM_INDEX, backfillLimit: null, routeEstimateMinPages })));
   }
   /** thoughts_embedding_idx as the migrations built it, read by the first withoutWalkIndex call on this database. */
   let walkIndexAsShipped: string | null = null;
