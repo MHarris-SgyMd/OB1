@@ -2583,19 +2583,19 @@ again, as the gauge above does of its own. A server that trades no OAuth
 token has no such question, and sends neither series.
 `listen`'s `pass` on keyed `/health` says since when, under `grants`
 (below). An alert rule reads the two together ("Alerts", below), and the
-dashboard shows each in its Requests row: the gauge as **Listen pass
-unanswered by the authorization server**, and the count as the second line
-of **Listen streams open**. With `auth` stopped for four and a half
+dashboard shows each in its Requests row: the count as **Listen streams
+naming a grant**, and the gauge beside it as **Listen pass unanswered by
+the authorization server**. With `auth` stopped for four and a half
 minutes on a scratch stack, the cause read `no answer within 10 s`, every
 stream was kept, and the line that ended it read 300 s (measured once,
 SMD-4493). Stopped for eight minutes with one stream held under a grant,
 the first pass with no answer began 23 s after the stop, `grants`'
 `unanswered_since` was that pass's start, the gauge's first reading above 0
 came 5 s after it, and the line that ended it read 480 s (measured once,
-SMD-5037). With `auth` away a caller's token cannot be traded, so a listen
-under a token whose kept trade has lapsed is refused, 503, until it is back
-(measured: 11 minutes into such an outage); with the list alone unreadable a
-sign-in went through, and its stream was counted.
+SMD-5037). With `auth` away no token can be checked: a listen under a token
+that had lapsed was answered 503, and no stream opened (measured once, 11
+minutes into such an outage). With the list alone unreadable a sign-in went
+through, and its stream was counted.
 
 **Ended grants that no listing reaches.** For each of these the question is
 answered, "not listed": the streams are kept, and no line says so.
@@ -3405,10 +3405,10 @@ panel saying what it counts:
   Beside it, how long that server's pass has had no answer
   (`ob1_mcp_listen_pass_unanswered_seconds`, the most over the servers
   picked; SMD-4493), which reads 0 and no data in the same cases. And, since
-  SMD-5037, the pass's second question: a second line on the count's panel,
-  how many of the open streams name a grant (`ob1_mcp_listen_streams_granted`),
-  and a third panel, how long the authorization server has left that
-  question without an answer
+  SMD-5037, a line of two more under those, for the pass's second question:
+  how many of the open streams name a grant
+  (`ob1_mcp_listen_streams_granted`), and how long the authorization server
+  has left that question without an answer
   (`ob1_mcp_listen_pass_grants_unanswered_seconds`, the most over the
   servers picked). Each reads 0 where no server picked sends it, which one
   does only where it trades OAuth tokens and holds streams.
@@ -3535,40 +3535,60 @@ folder, each evaluated every 30 s:
 - **The listen pass's question of ended grants is not answered**
   (SMD-5037): a server's pass has had no answer from the authorization
   server for more than 3 minutes while it holds a stream that names a grant,
-  at each reading for 2 minutes. No stream is ended for its grant meanwhile:
-  a grant revoked on the page of grants keeps its streams until the question
-  is answered, `end_listen_streams` ends them by their caller's name, and
-  the server's own line names the cause ("The same pass asks a second
-  question", above). The rule reads two series of one server together, by
-  its `job` and `instance`: the gauge of how long, which reads on whatever
-  is held, and the count of held streams that name a grant, which must be
-  above 0 (the maintainer's choice of 2026-12-15). So it fires about 5
-  minutes into an outage with such a stream held throughout. With none
-  held it reads nothing and is normal, however long the gauge has read: it
-  is normal at its next evaluation after the last such stream goes, and a
-  stream that names a grant, opened in an outage already past 3 minutes,
-  makes it pending at its next evaluation and firing 2 minutes on. It is
-  normal at the first reading after the pass that is answered. It reads
-  both series as last exported, as the rule above reads its gauge, and a
-  server killed in an outage leaves its last readings of both for 5
-  minutes: killed with such a stream held, the rule fires on for a server
-  that is gone. Measured on a scratch stack that exported every 5 s, one
-  stream held under a grant, in five runs. With the authorization server
-  stopped, with its list of ended grants made unreadable, and with `auth`
-  recreated holding another secret for `mcp` than the MCP server's: pending
-  when the gauge read between 185 and 196 s, firing between 305 and 316 s,
-  and normal within 18 s of the pass that was answered. The stream closed
-  by its client in an outage: normal within 7 s once and between 24 and
-  30 s once, the gauge reading on, to 875 s. A new sign-in's stream opened
-  466 s into an outage of the list alone: pending between 23 and 29 s after
-  it opened, and firing 119 s after that. The MCP server killed while the
-  rule fired: firing until between 324 and 330 s after the kill; killed
-  with no stream that names a grant, normal throughout. At a minute's
-  export each can come a minute later. No server holds a stream yet, and
-  with none sending either series the rule reads normal. A rollback to the
-  release before this rule leaves it in Grafana, as any rule taken out of
-  the file is left (below); this release changes the dashboard and the
-  rules' file, so its `up -d` recreates `lgtm`.
+  at each reading for 2 minutes. The rule reads two series of one server
+  together (the maintainer's choice of 2026-12-15): the gauge of how long,
+  which reads on whatever is held, and the count of held streams that name a
+  grant, which must be above 0. It pairs them by the server's `job` and
+  `instance`. No stream is ended for its grant meanwhile: a grant revoked on
+  the page of grants keeps its streams until the question is answered
+  (measured: revoked in an outage, its stream was kept through two passes,
+  and ended, `grant_ended`, at the first pass that was answered). The
+  server's own line names the cause ("The same pass asks a second question",
+  above). Until then `end_listen_streams` ends them by their caller's name,
+  and so does a restart of `mcp`; an order does nothing lasting against a
+  client that is still there, which can open another stream while its token
+  is good, ten minutes at most after the revocation, and a second order on
+  that name is refused for 20 minutes: order it once those ten have passed.
+  The rule fires between 5 and about 7.5 minutes into an outage with such a
+  stream held throughout: up to a minute to the pass that first has no
+  answer, 3 minutes of the gauge, an export and an evaluation, and its 2
+  minutes. With no such stream held it reads nothing and is normal, however
+  long the gauge has read. So an alert that is firing also clears when the
+  last such stream goes, the question still unanswered, within an export and
+  an evaluation; a reading that catches the count at 0 starts the 2 minutes
+  again; and a stream that names a grant, opened in an outage already past 3
+  minutes, makes it pending within an export and an evaluation, and firing 2
+  minutes on. It is normal within an export and an evaluation of the pass
+  that is answered: 35 s at most where exports are 5 s apart, 90 s at a
+  minute's. It reads both series as last exported, as the rule above reads
+  its gauge, and a server killed in an outage leaves its last readings of
+  both for 5 minutes: killed with such a stream held and the gauge past 3
+  minutes, the rule can fire, or go on firing, for a server that is gone.
+  Measured on scratch stacks, one stream held under a grant. Exporting every
+  5 s, five runs, with the authorization server stopped, its list of ended
+  grants made unreadable, and `auth` recreated holding another secret for
+  `mcp` than the MCP server's: pending at a reading of the gauge between 185
+  and 196 s, firing between 305 and 316 s, and normal between 7 and 18 s
+  after the pass that was answered. The five happened to share one phase,
+  their evaluations 13 to 15 s after a pass, so those are one case of the
+  bounds above and not their spread. In them the rule fired between 5.3 and
+  6.1 minutes after the outage was made. The stream closed by its client in
+  an outage: normal within 7 s once and between 24 and 30 s once, the gauge
+  reading on, to 875 s. A new sign-in's stream opened with the gauge at
+  466 s, in an outage of the list alone: pending between 23 and 29 s after it
+  opened, and firing about 2 minutes after that. The MCP server killed while
+  the rule fired: firing until between 324 and 330 s after the kill; killed
+  with no stream that names a grant, normal throughout. Exporting every
+  minute, as a server does unless set otherwise, one run with another
+  secret: pending at the gauge's first reading past 3 minutes, 180.1 s,
+  firing at 300.1 s, which was 5 minutes 32 s after `auth` was recreated,
+  its summary "… has had no answer for 5m 0s", and normal 61 to 67 s after
+  the pass that was answered. No run had two MCP servers, or killed one
+  before the rule fired. No server holds a stream yet, and with none sending
+  either series the rule reads normal. A rollback to the release before this
+  rule leaves it in Grafana, as any rule taken out of the file is left
+  (below); the release that adds it changes the dashboard and the rules'
+  file, so the upgrade to it recreates `lgtm`.
 
 No contact point ships, so nothing leaves the machine: Grafana 13's default
 notification policy sends to `empty`, which has none, and a rule that fires

@@ -210,21 +210,15 @@
       "type": "timeseries",
       "id": 31,
       "title": "Listen streams open",
-      "description": "The listen streams the MCP server holds open (ob1.mcp.listen_streams), summed over the servers picked: a sample at each metric export (a minute apart unless set otherwise), not each open and close, so a server just started is not counted until its first. 0 where no server picked sends the count, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A stream is counted until its connection ends or the server ends it, read or not. A stopped server ends on 0; one killed, or stopped while the collector did not answer, stays counted at its last for five minutes, beside the server started after it. The bounds are each server's own, so a sum over two servers is not to be read against one: keyed /health's listen has them, with each caller's share. Naming a grant (ob1.mcp.listen_streams.granted, SMD-5037): how many of the open streams name a grant, each stream and not each grant, a part of the count of all. They are the streams kept while the pass's question to the authorization server has no answer (Listen pass unanswered by the authorization server, beside this). A server sends it only where it trades OAuth tokens: 0 where none picked does.",
+      "description": "The listen streams the MCP server holds open (ob1.mcp.listen_streams), summed over the servers picked: a sample at each metric export (a minute apart unless set otherwise), not each open and close, so a server just started is not counted until its first. 0 where no server picked sends the count, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A stream is counted until its connection ends or the server ends it, read or not. A stopped server ends on 0; one killed, or stopped while the collector did not answer, stays counted at its last for five minutes, beside the server started after it. The bounds are each server's own, so a sum over two servers is not to be read against one: keyed /health's listen has them, with each caller's share. How many of them name a grant is Listen streams naming a grant, below this.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 0, "y": 24, "w": 8, "h": 7},
+      "gridPos": {"x": 0, "y": 24, "w": 12, "h": 7},
       "targets": [
         {
           "refId": "A",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "expr": "(sum(ob1_mcp_listen_streams{service_name=~\"$service\", deployment_environment_name=~\"$tier\"}) or vector(0)) and on () sum(process_uptime_seconds{service_name=~\"$service\", deployment_environment_name=~\"$tier\"})",
           "legendFormat": "open"
-        },
-        {
-          "refId": "B",
-          "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "expr": "(sum(ob1_mcp_listen_streams_granted{service_name=~\"$service\", deployment_environment_name=~\"$tier\"}) or vector(0)) and on () sum(process_uptime_seconds{service_name=~\"$service\", deployment_environment_name=~\"$tier\"})",
-          "legendFormat": "naming a grant"
         }
       ],
       "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "min": 0, "custom": {"axisSoftMax": 1}}, "overrides": []},
@@ -237,9 +231,9 @@
       "type": "timeseries",
       "id": 32,
       "title": "Listen pass unanswered",
-      "description": "How long the MCP server's pass has had no answer (ob1.mcp.listen_pass.unanswered): once a minute, while a listen stream is held, it asks the REST core which callers that hold one still stand, and ends the streams of those that do not; left without an answer, it asks on until it has one, a stream held or not. The seconds since the pass that first had no answer, the most over the servers picked; 0 once a pass is answered, while no caller holds a stream, and from the end of the drain of a server's stop. A server that ends without a last export leaves its last reading for five minutes, beside the server started after it. Above 0, no listen stream is ended as a revoked caller's or under an operator's order meanwhile, though a listed grant's streams still are, and those whose token named no grant: the server's line, listen pass, names the cause. 0 where no server picked sends it, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
+      "description": "How long the MCP server's pass has had no answer (ob1.mcp.listen_pass.unanswered): once a minute, while a listen stream is held, it asks the REST core which callers that hold one still stand, and ends the streams of those that do not; left without an answer, it asks on until it has one, a stream held or not. The seconds since the pass that first had no answer, the most over the servers picked; 0 once a pass is answered, while no caller holds a stream, and from the end of the drain of a server's stop. A server that ends without a last export leaves its last reading for five minutes, beside the server started after it. Above 0, the listen streams of the callers it had no answer for are not ended as a revoked caller's or under an operator's order meanwhile, though a listed grant's streams still are, and those whose token named no grant: the server's line, listen pass, names the cause. 0 where no server picked sends it, as none does yet (SMD-4347; the REST core never will); no data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 8, "y": 24, "w": 8, "h": 7},
+      "gridPos": {"x": 12, "y": 24, "w": 12, "h": 7},
       "targets": [
         {
           "refId": "A",
@@ -256,11 +250,32 @@
     },
     {
       "type": "timeseries",
+      "id": 34,
+      "title": "Listen streams naming a grant",
+      "description": "How many of the open listen streams name a grant (ob1.mcp.listen_streams.granted, SMD-5037), summed over the servers picked: each stream and not each grant, a part of Listen streams open, above this. They are the streams an answer to the pass's question to the authorization server could end, and the ones kept while it has none (Listen pass unanswered by the authorization server, beside this). A key caller's stream is not counted, nor one under a token that names no grant. A stopped server ends on 0; one killed, or stopped while the collector did not answer, stays counted at its last for five minutes, beside the server started after it. 0 where no server picked sends it: one sends it only where it trades OAuth tokens and holds listen streams, as none does yet (SMD-4347). No data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "gridPos": {"x": 0, "y": 31, "w": 12, "h": 7},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "expr": "(sum(ob1_mcp_listen_streams_granted{service_name=~\"$service\", deployment_environment_name=~\"$tier\"}) or vector(0)) and on () sum(process_uptime_seconds{service_name=~\"$service\", deployment_environment_name=~\"$tier\"})",
+          "legendFormat": "naming a grant"
+        }
+      ],
+      "fieldConfig": {"defaults": {"unit": "short", "decimals": 0, "min": 0, "custom": {"axisSoftMax": 1}}, "overrides": []},
+      "options": {
+        "legend": {"displayMode": "table", "placement": "right", "calcs": ["mean", "max"]},
+        "tooltip": {"mode": "multi", "sort": "desc"}
+      }
+    },
+    {
+      "type": "timeseries",
       "id": 33,
       "title": "Listen pass unanswered by the authorization server",
-      "description": "How long the MCP server's pass has had no answer to its second question (ob1.mcp.listen_pass.grants_unanswered, SMD-5037): once a minute it asks the authorization server which of the grants its listen streams name have ended, and ends the streams of those that have; left without an answer, it asks on until it has one, of no grant where no stream names one. The seconds since the pass that first had no answer, the most over the servers picked; 0 once the question is answered whole at a pass, and from the end of the drain of a server's stop. Unlike Listen pass unanswered it reads on with no stream held: Listen streams open's naming a grant says how many streams an answer could end. Above 0, no listen stream is ended for its grant meanwhile, so a grant revoked on the page of grants keeps its streams: end_listen_streams ends them by their caller's name, and the server's line, listen pass, names the cause. A server that ends without a last export leaves its last reading for five minutes, beside the server started after it. 0 where no server picked sends it: one sends it only where it trades OAuth tokens and holds listen streams, as none does yet (SMD-4347). No data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
+      "description": "How long the MCP server's pass has had no answer to its second question (ob1.mcp.listen_pass.grants_unanswered, SMD-5037): once a minute it asks the authorization server which of the grants its listen streams name have ended, and ends the streams of those that have; left without an answer, it asks on until it has one, of no grant where no stream names one. The seconds since the pass that first had no answer, the most over the servers picked; 0 once the question is answered whole at a pass, and from the end of the drain of a server's stop. Unlike Listen pass unanswered it reads on with no stream held: Listen streams naming a grant, beside this, says how many streams an answer could end. Above 0, no listen stream is ended for its grant meanwhile, so a grant revoked on the page of grants keeps its streams. end_listen_streams ends them by their caller's name, though a client that is still there can open another while its token is good. The server's line, listen pass, names the cause. A server that ends without a last export leaves its last reading for five minutes, beside the server started after it. 0 where no server picked sends it: one sends it only where it trades OAuth tokens and holds listen streams, as none does yet (SMD-4347). No data where none sends metrics at all. A sample at each metric export, a minute apart unless set otherwise.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 16, "y": 24, "w": 8, "h": 7},
+      "gridPos": {"x": 12, "y": 31, "w": 12, "h": 7},
       "targets": [
         {
           "refId": "A",
@@ -280,7 +295,7 @@
       "id": 8,
       "title": "Model provider — each embedding and chat call past the egress gate (gen_ai_client_operation_duration_seconds)",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 31, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 38, "w": 24, "h": 1},
       "panels": []
     },
     {
@@ -289,7 +304,7 @@
       "title": "Provider calls per second",
       "description": "Embedding and chat calls the REST core made, by model; the workers' are not sent (SMD-2910).",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 0, "y": 32, "w": 8, "h": 8},
+      "gridPos": {"x": 0, "y": 39, "w": 8, "h": 8},
       "targets": [
         {
           "refId": "A",
@@ -310,7 +325,7 @@
       "title": "Provider latency p50 and p99",
       "description": "Each call's time to its answer, by operation.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 8, "y": 32, "w": 8, "h": 8},
+      "gridPos": {"x": 8, "y": 39, "w": 8, "h": 8},
       "targets": [
         {
           "refId": "A",
@@ -337,7 +352,7 @@
       "title": "Provider failures, by error type",
       "description": "Calls that failed, by operation: the provider's status (404, 503 …), timeout, invalid_body or the runtime's code.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 16, "y": 32, "w": 8, "h": 8},
+      "gridPos": {"x": 16, "y": 39, "w": 8, "h": 8},
       "targets": [
         {
           "refId": "A",
@@ -357,7 +372,7 @@
       "id": 12,
       "title": "Store — each store operation the core calls (db_client_operation_duration_seconds)",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 40, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 47, "w": 24, "h": 1},
       "panels": []
     },
     {
@@ -366,7 +381,7 @@
       "title": "Store operations per second",
       "description": "By the store's method name (matchThoughts, captureThought …), one point per operation, not per SQL statement.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 0, "y": 41, "w": 8, "h": 8},
+      "gridPos": {"x": 0, "y": 48, "w": 8, "h": 8},
       "targets": [
         {
           "refId": "A",
@@ -387,7 +402,7 @@
       "title": "Store latency p99, by operation",
       "description": "The 99th percentile operation's time; the statements under it are in the Postgres row below.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 8, "y": 41, "w": 8, "h": 8},
+      "gridPos": {"x": 8, "y": 48, "w": 8, "h": 8},
       "targets": [
         {
           "refId": "A",
@@ -408,7 +423,7 @@
       "title": "Store errors: refusals, faults and stops",
       "description": "Refusals are the data's: a SQLSTATE of class 22 (a value the brain's functions refuse), 23 (a constraint), P0 (a function's RAISE) or OB (the brain's own codes). Faults are everything else — the database's (08 connection, 53 resources, 57 shut down, XX internal, a bug's 42), and a database the store cannot reach, whose code is the driver's or the network's (ERR_POSTGRES_…, ECONNREFUSED). Stops are operations a server's stop cut.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 16, "y": 41, "w": 8, "h": 8},
+      "gridPos": {"x": 16, "y": 48, "w": 8, "h": 8},
       "targets": [
         {
           "refId": "A",
@@ -440,7 +455,7 @@
       "id": 16,
       "title": "Jobs — each async job's body (ob1_job_duration_seconds)",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 49, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 56, "w": 24, "h": 1},
       "panels": []
     },
     {
@@ -449,7 +464,7 @@
       "title": "Jobs per second, by kind and error type",
       "description": "Each job that ended, by kind; error_type is set on one that failed (JOB_TIMEOUT …).",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 0, "y": 50, "w": 12, "h": 7},
+      "gridPos": {"x": 0, "y": 57, "w": 12, "h": 7},
       "targets": [
         {
           "refId": "A",
@@ -470,7 +485,7 @@
       "title": "Job time p99, by kind",
       "description": "The 99th percentile job's time, by kind.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 12, "y": 50, "w": 12, "h": 7},
+      "gridPos": {"x": 12, "y": 57, "w": 12, "h": 7},
       "targets": [
         {
           "refId": "A",
@@ -490,7 +505,7 @@
       "id": 19,
       "title": "Postgres — this stack's own, pg-exporter every 30 s (pg_stat_statements, pg_stat_activity); the Tier variable does not apply",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 57, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 64, "w": 24, "h": 1},
       "panels": []
     },
     {
@@ -499,7 +514,7 @@
       "title": "Statements by total time over the range",
       "description": "The statements that took the most time in the dashboard's range, each by its normalized text (cut to 120 characters; constants are $1, $2): total seconds, calls and the mean per call. Only among the 100 the exporter reads — those with the most time since Postgres's statistics were reset, above the tenth percentile — so one that grew costly today but is not among them is missing. Every role's statements but the exporter's own.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 0, "y": 58, "w": 24, "h": 9},
+      "gridPos": {"x": 0, "y": 65, "w": 24, "h": 9},
       "targets": [
         {
           "refId": "A",
@@ -571,7 +586,7 @@
       "title": "The brain's SQL functions, mean time per call",
       "description": "Statements calling one of the brain's own functions (match_thoughts, search_thoughts_[a-z]+, upsert_thought, update_thought, delete_thought, thought_stats_summary, claim_thoughts), each by its text, among the 100 the exporter reads: match_thoughts' next to the bench numbers.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 0, "y": 67, "w": 16, "h": 9},
+      "gridPos": {"x": 0, "y": 74, "w": 16, "h": 9},
       "targets": [
         {
           "refId": "A",
@@ -592,7 +607,7 @@
       "title": "Connections, by role and state",
       "description": "Postgres's client connections in the databases picked above (the brain's is openbrain): the servers' pools among them, which their client cannot count, and the exporter's own.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 16, "y": 67, "w": 8, "h": 9},
+      "gridPos": {"x": 16, "y": 74, "w": 8, "h": 9},
       "targets": [
         {
           "refId": "A",
@@ -616,7 +631,7 @@
       "title": "Buffer cache hit ratio",
       "description": "Blocks found in Postgres's shared buffers, as a share of blocks read, in the databases picked above.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 0, "y": 76, "w": 8, "h": 7},
+      "gridPos": {"x": 0, "y": 83, "w": 8, "h": 7},
       "targets": [
         {
           "refId": "A",
@@ -637,7 +652,7 @@
       "title": "Database size",
       "description": "Each database picked above, on disk (the brain's is openbrain).",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 8, "y": 76, "w": 8, "h": 7},
+      "gridPos": {"x": 8, "y": 83, "w": 8, "h": 7},
       "targets": [
         {
           "refId": "A",
@@ -658,7 +673,7 @@
       "title": "Exporter reaching Postgres",
       "description": "up while the collector scrapes pg-exporter and pg-exporter reads Postgres; down when either fails (pg-exporter stopped or unhealthy, a wrong OB1_MONITOR_DB_PASSWORD, Postgres down); no data before the collector's first scrape of it (lgtm just started).",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 16, "y": 76, "w": 8, "h": 7},
+      "gridPos": {"x": 16, "y": 83, "w": 8, "h": 7},
       "targets": [
         {
           "refId": "A",
@@ -691,7 +706,7 @@
       "id": 26,
       "title": "Requests not ok, and the telemetry itself",
       "collapsed": false,
-      "gridPos": {"x": 0, "y": 83, "w": 24, "h": 1},
+      "gridPos": {"x": 0, "y": 90, "w": 24, "h": 1},
       "panels": []
     },
     {
@@ -700,7 +715,7 @@
       "title": "Request records whose outcome was not ok",
       "description": "Each request's log record (the line's fields: no key, URL, argument or thought text), newest first, each with its trace id (trace_id), which Tempo's search finds. By server alone: a path-mode canary sending here under the same service.name is among them whatever the Tier.",
       "datasource": {"type": "loki", "uid": "loki"},
-      "gridPos": {"x": 0, "y": 84, "w": 12, "h": 10},
+      "gridPos": {"x": 0, "y": 91, "w": 12, "h": 10},
       "targets": [
         {
           "refId": "A",
@@ -723,7 +738,7 @@
       "title": "Traces with an error",
       "description": "Requests, tool calls, provider calls, store operations and job bodies whose span ended in error, newest first. By server alone, as the records beside it.",
       "datasource": {"type": "tempo", "uid": "tempo"},
-      "gridPos": {"x": 12, "y": 84, "w": 12, "h": 10},
+      "gridPos": {"x": 12, "y": 91, "w": 12, "h": 10},
       "targets": [
         {
           "refId": "A",
@@ -741,7 +756,7 @@
       "title": "Telemetry the collector could not store, per second",
       "description": "Spans, metric points and log records lgtm's collector refused, failed to queue (its sending queue full) or failed to hand its own backends: none in a healthy stack. A loss's counter is born at its first count, which a rate does not see, so a single lost batch shows only in the totals beside this. Loki refused every record with the disk under lgtm-data 92% full (measured; its write-ahead log's threshold is 90%), which only lgtm's own log and these two panels say.",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 0, "y": 94, "w": 16, "h": 6},
+      "gridPos": {"x": 0, "y": 101, "w": 16, "h": 6},
       "targets": [
         {
           "refId": "A",
@@ -774,7 +789,7 @@
       "title": "Telemetry lost since lgtm started",
       "description": "The collector's counts of what it refused, failed to queue or could not store, from its start: any above 0 is data a panel here is missing. For five minutes after lgtm restarts, the run before's counts are added to these (its series are still the latest of theirs).",
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "gridPos": {"x": 16, "y": 94, "w": 8, "h": 6},
+      "gridPos": {"x": 16, "y": 101, "w": 8, "h": 6},
       "targets": [
         {
           "refId": "A",

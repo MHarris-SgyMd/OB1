@@ -154,7 +154,7 @@ groups:
         for: 2m
         annotations:
           summary: "{{ $labels.service_name }} asked the REST core which callers of its listen streams stand and has had no answer for {{ humanizeDuration $values.A.Value }}"
-          description: "No listen stream is ended as a revoked caller's or under an operator's order meanwhile, though a listed grant's streams still are, and those whose token named no grant. The dashboard's Listen pass unanswered shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
+          description: "The listen streams of the callers it had no answer for are not ended as a revoked caller's or under an operator's order meanwhile, though a listed grant's streams still are, and those whose token named no grant. The dashboard's Listen pass unanswered shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
       - uid: ob1-listen-pass-grants-unanswered
         title: The listen pass's question of ended grants is not answered
         condition: B
@@ -179,4 +179,4 @@ groups:
         for: 2m
         annotations:
           summary: "{{ $labels.service_name }} asked the authorization server which grants of its listen streams have ended and has had no answer for {{ humanizeDuration $values.A.Value }}"
-          description: "No listen stream is ended for its grant meanwhile: a grant revoked on the page of grants keeps its streams until the question is answered, and end_listen_streams ends them by their caller's name. The dashboard's Listen pass unanswered by the authorization server shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
+          description: "No listen stream is ended for its grant meanwhile: a grant revoked on the page of grants keeps its streams until the question is answered. end_listen_streams ends them by their caller's name, though a client that is still there can open another while its token is good. This alert also clears when the last stream that names a grant goes, the question still unanswered. The dashboard's Listen pass unanswered by the authorization server shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
