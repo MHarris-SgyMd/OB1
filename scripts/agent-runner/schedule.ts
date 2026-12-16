@@ -172,7 +172,10 @@ function linesLacking(a: string, b: string): string[] {
   });
 }
 
-/** Lines of a plist on one line for a terminal: blank ones left out, hidden characters named, cut at DIFFERENCE_MAX (the plist is the user's own file, and a hand edit can hold anything). */
+/**
+ * Lines of a plist on one line for a terminal: blank ones left out, hidden characters named, cut at DIFFERENCE_MAX (the
+ * plist is the user's own file, and a hand edit can hold anything).
+ */
 function shownLines(lines: string[]): string {
   const cps = [...printable(lines.filter((l) => l !== "").join(" "))];
   return cps.length > DIFFERENCE_MAX ? `${cps.slice(0, DIFFERENCE_MAX - 1).join("")}…` : cps.join("");
@@ -389,7 +392,7 @@ export function startProblem(home: string, runnerDir: string, publish: boolean):
  */
 export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines: string[] } {
   const no = (why: string): { ok: boolean; lines: string[] } => ({ ok: false, lines: [`✗ ${why}`] });
-  // How this same command is run again, as each failure below says it: with --publish when it was given, since
+  // How this same command is run again, as the failures below say it: with --publish when it was given, since
   // `setup.ts schedule` alone writes a job that doesn't publish (review pass 3).
   const again = `setup.ts schedule${publish ? " --publish" : ""} again`;
   // Refused before anything is changed: a job loaded now runs on as it was.
@@ -595,10 +598,10 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
     if (stamp.claude === null) return bad("the probe stamp names no Claude Code: run the probes again");
     const tick = join(installPath(io.state), TICK_SCRIPT);
     // A job that holds --publish anywhere is written again with it: `setup.ts schedule` alone writes one that doesn't
-    // publish. Every line below that sends the job to be written again ends with this one command; the two above, which
-    // can't read the job, say "with --publish if its runs were published".
+    // publish. Every line below that sends the job to be written again ends with the one command, `again`; the two
+    // above, which can't read the job, say "with --publish if its runs were published".
     const publish = job.argv.includes("--publish");
-    // The job's Bun as each line below names it: the plist's own word, for a terminal (review pass 5).
+    // The job's Bun as the lines below name it: the plist's own word, for a terminal (review pass 5).
     const bunShown = shown(job.argv[0], 200);
     const again = `setup.ts schedule${publish ? " --publish" : ""} again`;
     const rewrite = (why: string): { ok: boolean; text: string } => bad(`${why}: ${again}`);
@@ -610,8 +613,10 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
     const want = jobPlist({ bun: job.argv[0], install: installPath(io.state), state: io.state, claude: stamp.claude, publish, log: logPath(io.home) });
     if (text !== want) {
       const [mine, theirs] = [shownLines(linesLacking(text, want)), shownLines(linesLacking(want, text))];
-      // Neither side has a line of its own: what differs is what a line is compared without. Both show the same: the
-      // lines differ in characters a terminal draws alike, or past the cut.
+      // Two cases. Neither side shows a line of its own: what differs is what a line is compared without (its indent,
+      // the spaces, tabs and carriage return at its end), blank lines, or the lines' order. Or both show the same once
+      // each run of white space is read as one space: the lines differ in characters a terminal draws alike, or past
+      // the cut.
       const note = !mine && !theirs ? " (the same lines: the file differs in indentation, trailing spaces, line ends, blank lines or order)" : mine.replace(/\s+/gu, " ") === theirs.replace(/\s+/gu, " ") ? " (the two differ in characters that show alike, or past what is shown)" : "";
       return rewrite(`${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${mine || "nothing"}. Only this checkout's would have: ${theirs || "nothing"}${note}. To write the job as this checkout would`);
     }

@@ -8,7 +8,9 @@
  *     a fetch at all;
  *   - with the runner's flags: the import fails naming the package, and the registry is asked nothing.
  * The child's exit and words are the same both times, which a row holds too: without a registry that records, the
- * flag's work can't be seen.
+ * flag's work can't be seen. Three more children, each on a home of its own, start with a flag that asks for the
+ * fetch beside the runner's (`-i` or `--install=force` after them, `--install=fallback` before): none brings a
+ * fetch back, which one row holds.
  *
  * What it measures is an import Bun can't resolve. The runner also fetches by its own asking, which no start flag
  * governs: the gate's commitlint through `bunx` (live-run.ts), the clone's packages before the worker (packages.ts)
@@ -17,8 +19,10 @@
  * Before that, the one check every refusing command makes (guard.ts `startFlagsProblem`), its words written out here;
  * and how the flags are written down: no file of the runner's, nor its design page, writes the first two out, one
  * after the other, without the rest. A usage line, a refusal or a README command with two flags is one a reader pastes
- * and the command refuses. That reader sees one form alone, the flags in START_FLAGS' order with a space between:
- * another order, a line break between them or a list in code is not read.
+ * and the command refuses. The reader of written flags (`shortForms`) sees one form alone, the flags in START_FLAGS'
+ * order with a space between: another order, a line break between them or a list in code is not read. Under "none
+ * found" is a floor (`writtenProblems`): the README, the design page and the files of `WRITTEN_IN_CODE` must be
+ * among those read and write the three out, or the row fails.
  *
  * A check of its own because it needs a loopback socket. A sandbox that denies loopback, as a worker's does, can't
  * run it, and the dry run's self-check stays one such a sandbox can. CI runs it. Nothing here reaches the real
@@ -39,7 +43,7 @@ const NO_INSTALL = "--no-install";
 /** How long a child may take before it is killed. */
 const CHILD_MS = 120_000;
 
-/** The `node_modules` directories above `dir`: any one of them keeps Bun from fetching for a module under `dir`. */
+/** The `node_modules` directories in `dir` or above it: any one keeps Bun from fetching for a module under `dir`. */
 function nodeModulesAbove(dir: string): string[] {
   const found: string[] = [];
   for (let at = dir; ; at = dirname(at)) {
@@ -50,9 +54,15 @@ function nodeModulesAbove(dir: string): string[] {
 
 /** The runner's README, from this file. */
 const RUNNER_README = join(import.meta.dir, "README.md");
-/** The files whose code writes the flags out in a string (a usage line, a `--help`, a refusal's command): read, or the reading read no code. */
+/**
+ * The files whose code writes the flags out in a string (a usage line, a `--help`, a refusal's command): they must be
+ * among the files read, or the reading read no code.
+ */
 const WRITTEN_IN_CODE = ["tick.ts", "live-run.ts", "probes.ts", "suites.ts"].map((f) => join(import.meta.dir, f));
-/** The runner's design page, from this file: written as one path, so the checker's reading of which code names a document sees it (check 47). */
+/**
+ * The runner's design page, from this file: written as one path, so the checker's reading of which code names a
+ * document sees it (check 47).
+ */
 const DESIGN_PAGE = join(import.meta.dir, "../../docs/agent-runner.md");
 
 /**
@@ -171,7 +181,7 @@ export async function selfCheck(): Promise<number> {
     ok(control.asked.includes(`/${MISSING_PACKAGE}`), `the control: started with the two older flags, Bun asks the registry for a package it can't find, so this check can see a fetch (asked ${JSON.stringify(control.asked)}${control.late})${control.asked.length ? "" : ": nothing was asked, so the measure below shows nothing. Can a process here connect to 127.0.0.1?"}`);
     ok(control.cache, "the control's Bun made its cache under the home this check named for it, so the children run on no home but the check's");
     ok(held.asked.length === 0 && held.code === 1 && held.said.includes("Cannot find package") && held.said.includes(MISSING_PACKAGE), `started with the runner's flags, it fails naming the package and the registry is asked nothing (asked ${JSON.stringify(held.asked)}, exit ${held.code}${held.late})`);
-    // The check asks for the flag's presence, so its effect must not depend on its neighbours: on this Bun a flag
+    // The one check asks for the flag's presence, so its effect must not depend on its neighbours: on this Bun a flag
     // that asks for the fetch, before it or after, does not bring it back (review pass 4: measured by three readers,
     // held by no row).
     const beside: string[] = [];

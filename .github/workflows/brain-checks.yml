@@ -283,12 +283,15 @@ jobs:
       # that records what it is asked. The control, with the two older flags,
       # must ask it for the package, or the check could not see a fetch; with
       # the runner's three flags the import fails naming the package and the
-      # registry is asked nothing. Not by the child's exit and words, which
-      # are the same both times. Needs a loopback socket, so it is a check of
+      # registry is asked nothing, which the child's exit and words, the same
+      # both times, don't show. Needs a loopback socket, so it is a check of
       # its own. No key, and nothing reaches the real registry. It measures an
       # import Bun can't resolve, not what the runner fetches by asking (the
       # gate's commitlint through bunx, the clone's packages before the worker,
-      # the suites' install).
+      # the suites' install). The same file holds the one check every command
+      # that refuses makes (guard.ts startFlagsProblem) and how the flags are
+      # written down: no file of the runner's, nor its design page, writes the
+      # two older flags without the third.
       - name: The agent runner's start flags keep Bun from fetching a package it can't find
         run: bun scripts/agent-runner/start-flags-check.ts --self-check
       # SMD-4088 (SMD-4087 cut 2a): the runner sessions' profile on fixtures —

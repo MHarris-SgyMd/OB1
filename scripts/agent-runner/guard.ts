@@ -57,12 +57,13 @@ export const REAL_FS: Fs = {
 
 /**
  * The flags the runner's commands are started with. Seven refuse a start without them: the dry run, the tick, the live
- * run, the report, the probes, the checks' probe and the guard. Each refusal is made in the command's entry function, after
- * Bun has resolved the file's static imports, so the flag is what stops a fetch and the refusal only makes a start
- * without it fail aloud. `setup.ts` and `suites.ts --probe` don't check (SMD-5376's second PR). The first two keep Bun from
- * reading a .env and a bunfig.toml where it starts, either of which can load code. The third keeps it from fetching a
- * package it can't find: with no `node_modules` above the importing file Bun asks the registry at import time, and
- * runs what it is served (SMD-5376; measured on Bun 1.4.3, where the two flags alone left the registry asked).
+ * run, the report, the probes, the checks' probe and the guard. Each refusal is made in the command's entry function,
+ * after Bun has resolved the file's static imports, so the third flag is what stops a fetch and the refusal only makes
+ * a start without it fail aloud. `setup.ts` and `suites.ts --probe` don't check (SMD-5376's second PR). The first two
+ * keep Bun from reading a .env and a bunfig.toml where it starts, either of which can load code. The third keeps it
+ * from fetching a package it can't find: with no `node_modules` above the importing file Bun asks the registry at
+ * import time, and runs what it is served (SMD-5376; measured on Bun 1.4.3, where the first two alone left the
+ * registry asked).
  */
 export const START_FLAGS = ["--no-env-file", "--config=/dev/null", "--no-install"];
 /** What Bun does without them, for a refusal's words. */

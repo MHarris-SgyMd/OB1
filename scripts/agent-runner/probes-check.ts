@@ -1018,7 +1018,8 @@ if (scenario === "turn-first") {
       // A --claude that doesn't resolve is a refused start (exit 2), not a probe failure (exit 1). On macOS this reaches
       // the path check; on Linux main returns 2 at the platform gate first, so the case is a macOS-only teeth check.
       await ok(async () => (await probesMain(["--claude", "/obr-nonexistent-xyz-probe", "--sha256", "x".repeat(64), "--version", "2.1.319", "--state", join(fixture, "exit2-state")], START_FLAGS)) === 2, "a --claude path that doesn't resolve exits 2 (a refused start), not 1");
-      // Each refuses a start without the flags: said on stderr, so the words are caught here.
+      // The probes and the checks' probe each refuse a start without the flags: said on stderr, so the words are
+      // caught here.
       const refusal = async (run: () => Promise<number>): Promise<{ code: number; said: string }> => {
         const saved = console.error;
         const said: string[] = [];

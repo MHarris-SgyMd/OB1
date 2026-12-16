@@ -615,8 +615,9 @@ export async function selfCheck(): Promise<number> {
       schedule(io(h, lc.run), true);
       const publishing = report();
       ok(publishing.ok === true && publishing.text.endsWith(", publishing"), "a publishing job with its App: good");
-      // Each line that sends a publishing job to be written again says --publish (review pass 2: six of them could
-      // say `setup.ts schedule again` and no row saw it).
+      // Each line that sends a publishing job to be written again says --publish (review pass 2: six of the eight
+      // there were then could say `setup.ts schedule again` and no row saw it). Verify has four such lines now: two
+      // have their rows here, and the difference and a Bun that is gone have theirs below.
       const unloadedPublishing = report(fakeLaunchctl().run);
       ok(unloadedPublishing.ok === false && unloadedPublishing.text.endsWith("is written but launchd hasn't loaded it: setup.ts schedule --publish again"), "a publishing job written but not loaded: a failure, sent to setup.ts schedule --publish");
       const otherArgsPublishing = report(fakeLaunchctl({ loaded: jobArgv(jobOf(h)) }).run);
@@ -637,8 +638,9 @@ export async function selfCheck(): Promise<number> {
         ok(edit(good0) !== good0 && r.ok === false && r.text.includes(says), `${name}: a failure (${says})`);
         writeFileSync(plist, good0);
       };
-      // Whatever differs from what this checkout's schedule would write is said by one line, which shows the lines each
-      // has alone; each row holds the line whole, from its plist's path to its command.
+      // A plist that reads as a job and differs from what this checkout's schedule would write is said by one line,
+      // which shows the lines each has alone. Each row that expects `differs` holds the line whole, from its plist's
+      // path to its command; the row of two sides that show alike and the row of the cut hold its end.
       const tickPath = join(h.install, TICK_SCRIPT);
       /** A `<string>` line as the plist has it, without its indent: what the difference line shows of one. */
       const str = (value: string): string => `<string>${value}</string>`;
@@ -683,7 +685,8 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(plist, jobPlist({ ...jobOf(h), bun: goneBun }));
       const bunGone = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: goneBun }) }).run);
       ok(bunGone.ok === false && bunGone.text.includes("Bun is gone"), "a job whose Bun is gone: a failure");
-      // The job's Bun is the plist's own word: named for a terminal, as the difference is (review pass 5).
+      // The job's Bun is the plist's own word: named for a terminal, as the difference is (review pass 5). Three lines
+      // of verify name it; the row is of the one for a Bun that is gone.
       const oddBun = join(h.home, "gone\u001b[2Jbun");
       writeFileSync(plist, jobPlist({ ...jobOf(h), bun: oddBun }));
       const bunOdd = report(fakeLaunchctl({ loaded: jobArgv({ ...jobOf(h), bun: oddBun }) }).run);
