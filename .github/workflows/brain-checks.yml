@@ -156,6 +156,8 @@ jobs:
           persist-credentials: false
           # The landing check below diffs a PR's base and head, so it needs the
           # history, not one tree.
+          # So does the migration-edits step, which reads origin/main and its
+          # merge base with HEAD (SMD-5347).
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -175,6 +177,18 @@ jobs:
           PR_FROM: ${{ github.event.pull_request.base.sha }}
           PR_TO: ${{ github.event.pull_request.head.sha }}
         run: bun scripts/check-landing.ts --from "$PR_FROM" --to "$PR_TO"
+
+      # A migration main has, the core's or a plugin's, is never edited
+      # (SMD-5347): a brain that runs main has applied it, both migrators refuse
+      # an applied file whose text changed, a deleted one stays applied there
+      # while a new brain never applies it, and a renamed one is applied a
+      # second time. Check 17c holds the frozen core ones; this holds the rest.
+      # It compares HEAD (and locally the index and the working tree) with
+      # HEAD's merge base with origin/main, not the event's base, so it runs on
+      # every event (on main the change is empty) and db/ci-parity.sh runs the
+      # same line.
+      - name: No migration main has is modified, deleted or renamed
+        run: bun scripts/check-migration-edits.ts
 
       # Applies the upstream gate's rules to the WHOLE repo, not just the
       # directories a PR happens to touch. The upstream gate only validates
