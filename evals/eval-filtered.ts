@@ -73,7 +73,7 @@ import { DEFAULT_EMBEDDING_MODEL } from "../db/config.mjs";
 import { BOUNDS_IN_FORCE_SQL } from "../db/plan-config.mjs";
 import { applyMigrations, assertThrowawayDatabase, requireDatabaseUrl, resetSchema, seededRandom } from "../db/test-support.ts";
 import { embed, cosine, parseSpec } from "./lib.ts";
-import type { CorpusItem as Item } from "./lib.ts";
+import type { CorpusItem as Item } from "./linear-corpus.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CORPUS = process.env.OB1_EVAL_CORPUS ?? "/tmp/linear-corpus-full.json";

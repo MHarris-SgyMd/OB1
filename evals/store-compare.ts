@@ -47,7 +47,7 @@ import {
   PgEngine, externalEngines, dedupTopK, recallAt, nowMs,
   type Point, type Filter, type Store, type ExternalEngine, type PgIndexKind,
 } from "./store-backends.ts";
-import type { CorpusItem as Item } from "./lib.ts";
+import type { CorpusItem as Item } from "./linear-corpus.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CORPUS = process.env.OB1_EVAL_CORPUS ?? "/tmp/linear-corpus-full.json";

@@ -84,7 +84,7 @@ import {
   usableChunkContext,
 } from "../db/config.mjs";
 import { embed, cosine, EVAL_BASE, EVAL_HEADERS } from "./lib.ts";
-import type { CorpusItem as Item } from "./lib.ts";
+import type { CorpusItem as Item } from "./linear-corpus.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 

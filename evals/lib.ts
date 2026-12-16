@@ -132,20 +132,17 @@ export function median(xs: readonly number[]): number {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
-/** An item of the Linear corpus build-linear-corpus.ts writes: its id, title, text and labels, and no comments (SMD-5391). */
-export type CorpusItem = { id: string; title: string; text: string; labels: string[] };
-
 /** A LongMemEval turn, as longmemeval_s.json holds it (SMD-5391). */
 export type LmeTurn = { role: string; content: string };
 /**
- * A LongMemEval question, as longmemeval_s.json holds it: the record each harness that reads the file casts it to,
- * one shape rather than one per harness (SMD-5391). A harness reads the fields it needs.
+ * A LongMemEval question, by the fields the harnesses read from longmemeval_s.json (SMD-5391). A harness that reads
+ * fewer takes a Pick of it, which a slim file (haystack_sessions dropped) also satisfies. `answer` is left out: no
+ * harness reads it.
  */
 export type LmeQuestion = {
   question_id: string;
   question_type: string;
   question: string;
-  answer: string;
   question_date: string;
   haystack_dates: string[];
   haystack_session_ids: string[];

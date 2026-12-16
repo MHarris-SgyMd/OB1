@@ -24,7 +24,7 @@
 const CORPUS = process.env.OB1_EVAL_CORPUS ?? "/tmp/linear-corpus.json";
 
 import { embed, cosine, EVAL_BASE, EVAL_HEADERS } from "./lib.ts";
-import type { CorpusItem as Item } from "./lib.ts";
+import type { CorpusItem as Item } from "./linear-corpus.ts";
 
 const ITEMS: Item[] = JSON.parse(await Bun.file(CORPUS).text());
 
