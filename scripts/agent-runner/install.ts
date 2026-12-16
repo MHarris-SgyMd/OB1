@@ -6,7 +6,8 @@
  *
  *   - copyClaude puts a Claude Code binary at <state>/claude/<version>, owner-only, and answers its checksum;
  *   - makeInstall makes <state>/install, holding main of the runner's bare repository alone, at one commit of it, or
- *     moves it to a newer commit, and names each probed file the move changed;
+ *     moves it to a newer commit, and names each probed file the move changed; with the commit's run-time packages
+ *     installed first and put in it after (install-packages.ts, SMD-5376);
  *   - stampReport says, before a run is tried, whether the stamp's binary and install are still there and still as
  *     probed, and whether the host is, and names what isn't. It is not every check a run makes: the flags a run is
  *     given and the stamp's own list of probes are stampProblem's alone (probes.ts).
@@ -18,6 +19,7 @@ import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, r
 import { join } from "node:path";
 import type { GitRun } from "./gate.ts";
 import { isObject, shownText } from "./guard.ts";
+import { PACKAGES_DIR, dropStaged, packagesHeld, pinsOf, putPackages, stagePackages, type PackagesInstall, type Pins, type Staged } from "./install-packages.ts";
 import { PROFILE_FILES, sha256Hex } from "./profile.ts";
 import { markerAt, writeNoFollow } from "./session.ts";
 import { STAMP_FILE, developerGit, hostStamp, type Host } from "./probes.ts";
@@ -77,8 +79,14 @@ export function copyClaude(state: string, source: string, version: string): Clau
   return { path, sha256, version, copied: true };
 }
 
+/**
+ * What a make did about the commit's run-time packages: its pins; whether they were installed now, were held as they
+ * were (no pin moved, the files as put), or the commit pins none; and why a put failed, the move made.
+ */
+export type InstallPackages = { pins: Pins; put: "installed" | "as they were" | "none"; problem: string | null };
+
 export type InstallResult =
-  | { ok: true; path: string; commit: string; from: string | null; changed: string[]; changedProblem: string | null; tidyRan: boolean; tidied: number; tidyProblem: string | null }
+  | { ok: true; path: string; commit: string; from: string | null; changed: string[]; changedProblem: string | null; tidyRan: boolean; tidied: number; tidyProblem: string | null; packages: InstallPackages }
   | { ok: false; problem: string };
 
 /**
@@ -112,8 +120,13 @@ export const TIDY_PENDING = "ob1-tidy-pending";
  * its own `.git`, is refused before anything is written: git looks upward, so one whose `.git` is gone or broken would
  * be read as the repository it sits in; and one whose `.git` is a file (a linked worktree, a `--separate-git-dir`
  * clone) shares refs or objects kept elsewhere, which the tidy would delete and prune.
+ * The commit's run-time packages (its `scripts/package.json`'s `dependencies`; install-packages.ts) are installed
+ * before the checkout, away from the install, from the commit's own package.json and bun.lock, by `packages.install`:
+ * one that fails leaves the install where it was. They are put in the install once it is at the commit. A move
+ * that changes no pin, the packages there as they were put, installs nothing and asks the network nothing. A commit
+ * that pins packages is refused when no `packages` is given.
  */
-export function makeInstall(git: GitRun, state: string, source: string, commit: string): InstallResult {
+export function makeInstall(git: GitRun, state: string, source: string, commit: string, packages?: { install: PackagesInstall; now: Date }): InstallResult {
   if (!/^[0-9a-f]{40}$/.test(commit)) return { ok: false, problem: `${shownText(commit, 60)} is not a full commit id` };
   const path = join(state, INSTALL_DIR);
   const fail = (what: string, stderr: string): InstallResult => ({ ok: false, problem: `${what}: ${shownText(stderr, 300)}` });
@@ -144,7 +157,10 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   }
   // An install being made and not put at its commit is removed, so the next try is a first make again. One that was
   // there before stays as it was.
+  let staged: Staged | null = null;
   const undo = (r: InstallResult): InstallResult => {
+    // Packages staged for a move that was then not made are no one's: the next make stages its own.
+    if (staged !== null) dropStaged(state);
     const left = from === null ? removed(work) : null;
     return left && !r.ok ? { ok: false, problem: `${r.problem}; and ${work} couldn't be removed: ${left}` } : r;
   };
@@ -159,6 +175,28 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   // one of those.
   const onMain = git(["-C", work, "merge-base", "--is-ancestor", commit, INSTALL_REF]);
   if (onMain.code !== 0) return undo({ ok: false, problem: `${commit} is not a commit of main in ${source}: the install is put only at one` });
+  // The commit's run-time packages, staged before anything moves (install-packages.ts). A commit with no package.json
+  // there, or one that pins nothing, has none: a commit from before SMD-5376.
+  let pins: Pins = {};
+  // Whether the commit has the file is asked first, so a read of it that fails is a failure and not a commit that pins nothing.
+  const listed = git(["-C", work, "ls-tree", "--name-only", commit, "--", `${PACKAGES_DIR}/package.json`]);
+  if (listed.code !== 0) return undo(fail(`${commit}'s tree couldn't be read for ${PACKAGES_DIR}/package.json: the install is left as it was`, listed.stderr));
+  if (listed.stdout.trim() !== "") {
+    const manifest = git(["-C", work, "show", `${commit}:${PACKAGES_DIR}/package.json`], { maxBytes: 1_000_000 });
+    if (manifest.code !== 0 || manifest.overflow) return undo(fail(`${commit}'s ${PACKAGES_DIR}/package.json couldn't be read${manifest.overflow ? " (it is over a megabyte)" : ""}: the install is left as it was`, manifest.stderr));
+    const want = pinsOf(manifest.stdout);
+    if (!want.ok) return undo({ ok: false, problem: `${commit}'s ${PACKAGES_DIR}/${want.problem}: the install is left as it was` });
+    pins = want.pins;
+    const names = Object.keys(pins).sort();
+    if (names.length > 0 && !(from !== null && packagesHeld(state, path, pins))) {
+      const lock = git(["-C", work, "show", `${commit}:${PACKAGES_DIR}/bun.lock`], { maxBytes: 4_000_000 });
+      if (lock.code !== 0 || lock.overflow) return undo(fail(`${commit} pins ${names.join(", ")} and its ${PACKAGES_DIR}/bun.lock couldn't be read: the install is left as it was`, lock.stderr));
+      if (packages === undefined) return undo({ ok: false, problem: `${commit} pins ${names.join(", ")}, and this make was given no way to install them: the install is left as it was` });
+      const made = stagePackages(state, manifest.stdout, lock.stdout, pins, packages.install, packages.now);
+      if (!made.ok) return undo({ ok: false, problem: `${made.problem}: the install is left as it was` });
+      staged = made.staged;
+    }
+  }
   const out = git(["-C", work, "checkout", "--quiet", "--detach", commit]);
   if (out.code !== 0) return undo(fail(`${work} couldn't be put at ${commit}`, out.stderr));
   const now = git(["-C", work, "rev-parse", "HEAD"]);
@@ -170,6 +208,9 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
       return undo({ ok: false, problem: `moving ${work} to ${path} failed: ${(e as Error).message}` });
     }
   }
+  // The install is at the commit: its packages go in now. A put that fails leaves the move made, and is said; a run is
+  // refused for it (packagesProblem) until a later make puts them.
+  const put: InstallPackages = Object.keys(pins).length === 0 ? { pins, put: "none", problem: null } : staged === null ? { pins, put: "as they were", problem: null } : { pins, put: "installed", problem: putPackages(state, path, staged) };
   let changed: string[] = [];
   let changedProblem: string | null = null;
   if (from !== null && from !== commit) {
@@ -182,7 +223,7 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   const tidied = tidyInstall(git, path, source);
   // A marker that is no plain file stays one, so the next move refuses again: its problem says what to do instead (SMD-4773).
   const tidyProblem = tidied.problem === null ? null : `${path} is at ${commit}, but ${tidied.problem}${tidied.stuck ? "" : ". The next `setup.ts checkout` finishes it"}`;
-  return { ok: true, path, commit, from, changed, changedProblem, tidyRan: tidied.ran, tidied: tidied.deleted, tidyProblem };
+  return { ok: true, path, commit, from, changed, changedProblem, tidyRan: tidied.ran, tidied: tidied.deleted, tidyProblem, packages: put };
 }
 
 /** `path` with its links resolved (macOS's `/var` is `/private/var`), or as given when it can't be. */

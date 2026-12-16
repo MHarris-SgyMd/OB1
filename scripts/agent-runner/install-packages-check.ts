@@ -1,0 +1,262 @@
+/**
+ * install-packages-check.ts — the install of the runner's run-time packages, measured on a real Bun (SMD-5376 PR 2a;
+ * install-packages.ts).
+ *
+ * setup.ts's self-check holds the staging, the put and the run's check on a stand-in for `bun install`. What only a
+ * real install shows is here: `bunPackagesInstall`, the one real spawn, run against a registry of this check's own on
+ * 127.0.0.1 that serves one made-up package and one made-up development tool, and writes down what it is asked.
+ *   - The lockfile is Bun's own: a plain install against that registry writes it, and it names each tarball by its
+ *     address there. Were it not to, the frozen install would ask the real registry, so the check stops instead.
+ *   - Staged by the real install, the package is there at its pin, its files the tarball's own, each a file of its
+ *     own and no link into the cache; the development tool is not fetched; and neither `preinstall` nor `postinstall`
+ *     of the package.json ran. Each of the three has its control: the same install without `--production` fetches the
+ *     tool, without `--ignore-scripts` runs both scripts.
+ *   - The install runs in an environment built from nothing. This process's own holds, while the real installs run,
+ *     a variable of Bun's that makes an install put nothing, and its HOME a `.bunfig.toml` that lays node_modules out
+ *     another way: neither reaches them, and a control shows each does what is said when it does.
+ *   - A tarball with one bit changed is refused by Bun's check of the lockfile's integrity, and nothing is staged.
+ *   - A second stage on the same state directory asks the registry nothing: the cache is the state directory's own.
+ *   - Put in an install, the package loads in a child started with the runner's flags, from a file where the runner's
+ *     are, and the registry is asked nothing: `--no-install` keeps Bun from fetching, not from reading node_modules.
+ *
+ * The registry is a child process: the real install is a synchronous spawn, and a registry in this process could not
+ * answer it. A check of its own because it needs a loopback socket, which a worker's sandbox denies; CI runs it.
+ * Nothing here reaches the real registry, and the names it serves say nothing of this repository.
+ *
+ *   bun scripts/agent-runner/install-packages-check.ts --self-check
+ */
+
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { START_FLAGS } from "./guard.ts";
+import { PACKAGES_CACHE, PACKAGES_DIR, PACKAGES_HOME, PACKAGES_INSTALL_ARGS, PACKAGES_MAKING, bunPackagesInstall, packagesInstallEnv, packagesProblem, putPackages, stagePackages, treeDigest } from "./install-packages.ts";
+
+/** The package and the development tool the registry serves: made-up names that no registry has a reason to hold. */
+const PACKAGE = "a-package-the-check-serves";
+const TOOL = "a-tool-the-check-serves";
+const VERSION = "1.0.0";
+/** How long a child may take before it is killed. */
+const CHILD_MS = 120_000;
+/** A variable of Bun's that makes an install put nothing and exit 0 (measured on 1.4.3): the caller's, which must not reach the runner's install. */
+const SKIP = "BUN_CONFIG_SKIP_INSTALL_PACKAGES";
+
+/**
+ * The registry, run as a child: it answers each path `routes.json` in its directory names with the file named there,
+ * anything else with a 404, and appends each path asked to `asked.log`. It prints its port once it listens.
+ */
+const REGISTRY = `
+import { appendFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const dir = process.argv[2];
+const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(r) {
+  const path = new URL(r.url).pathname;
+  appendFileSync(join(dir, "asked.log"), path + "\\n");
+  let routes = {};
+  try { routes = JSON.parse(readFileSync(join(dir, "routes.json"), "utf8")); } catch {}
+  const file = routes[path];
+  return typeof file === "string" ? new Response(readFileSync(join(dir, file))) : new Response("{}", { status: 404 });
+} });
+console.log(server.port);
+`;
+
+export async function selfCheck(): Promise<number> {
+  let passed = 0;
+  let failed = 0;
+  const ok = (cond: unknown, what: string): void => {
+    if (cond) passed++;
+    else failed++;
+    console.log(`  ${cond ? "✓" : "✗"} ${what}`);
+  };
+  const done = (): number => {
+    console.log(`${passed} passed, ${failed} failed`);
+    console.log(failed ? `${failed} failed` : "all passed");
+    return failed ? 1 : 0;
+  };
+
+  console.log("The install's run-time packages, installed by a real Bun from a frozen lockfile");
+  ok(JSON.stringify(PACKAGES_INSTALL_ARGS) === JSON.stringify(["install", "--frozen-lockfile", "--production", "--ignore-scripts", "--backend=copyfile", "--no-progress"]), "the install's arguments are the six measured below");
+  let root: string;
+  try {
+    root = realpathSync(mkdtempSync(join(tmpdir(), "install-packages-check-")));
+  } catch (e) {
+    ok(false, `a temp directory for the measure: none could be made (${String((e as Error)?.message ?? e).slice(0, 120)})`);
+    return done();
+  }
+  let registry: ReturnType<typeof Bun.spawn> | null = null;
+  try {
+    // The two tarballs: each a `package` directory, as npm packs one.
+    const served = join(root, "registry");
+    mkdirSync(served);
+    const pack = (name: string): { tgz: Buffer; source: string } => {
+      const source = join(root, "source", name, "package");
+      mkdirSync(join(source, "dist"), { recursive: true });
+      writeFileSync(join(source, "package.json"), JSON.stringify({ name, version: VERSION, type: "module", main: "dist/index.js" }));
+      writeFileSync(join(source, "dist", "index.js"), `export const version = ${JSON.stringify(VERSION)};\n`);
+      const tar = Bun.spawnSync(["tar", "-czf", join(served, `${name}.tgz`), "-C", dirname(source), "package"], { env: { PATH: "/usr/bin:/bin", COPYFILE_DISABLE: "1" }, stderr: "pipe" });
+      if (tar.exitCode !== 0) throw new Error(`tar exited ${tar.exitCode}: ${tar.stderr.toString().slice(0, 200)}`);
+      return { tgz: readFileSync(join(served, `${name}.tgz`)), source };
+    };
+    const packed = new Map([PACKAGE, TOOL].map((name) => [name, pack(name)]));
+    const packedOf = (name: string): { tgz: Buffer; source: string } => {
+      const p = packed.get(name);
+      if (p === undefined) throw new Error(`${name} was not packed`);
+      return p;
+    };
+
+    writeFileSync(join(served, "registry.ts"), REGISTRY);
+    writeFileSync(join(served, "asked.log"), "");
+    let port = 0;
+    try {
+      registry = Bun.spawn([process.execPath, ...START_FLAGS, join(served, "registry.ts"), served], { env: { PATH: process.env.PATH ?? "" }, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      const reader = (registry.stdout as ReadableStream<Uint8Array>).getReader();
+      const first = await Promise.race([reader.read(), new Promise<null>((r) => setTimeout(() => r(null), 30_000))]);
+      reader.releaseLock();
+      port = first?.value ? Number(new TextDecoder().decode(first.value).trim()) : 0;
+    } catch {
+      port = 0;
+    }
+    ok(port > 0, `a loopback socket for the stand-in registry${port > 0 ? "" : ": none could be made. This check can't run where loopback is denied, as in a worker's sandbox: CI runs it"}`);
+    if (!(port > 0)) return done();
+    const base = `http://127.0.0.1:${port}`;
+    const tarball = (name: string): string => `/${name}/-/${name}-${VERSION}.tgz`;
+    for (const name of [PACKAGE, TOOL]) {
+      const tgz = packedOf(name).tgz;
+      writeFileSync(join(served, `${name}.json`), JSON.stringify({ name, "dist-tags": { latest: VERSION }, versions: { [VERSION]: { name, version: VERSION, dist: { tarball: `${base}${tarball(name)}`, integrity: `sha512-${createHash("sha512").update(tgz).digest("base64")}`, shasum: createHash("sha1").update(tgz).digest("hex") } } } }));
+    }
+    const route = (tampered: boolean): void => {
+      // The tampered tarball: the package's own, its last bit changed.
+      const tgz = packedOf(PACKAGE).tgz;
+      writeFileSync(join(served, "tampered.tgz"), Buffer.concat([tgz.subarray(0, tgz.length - 1), Buffer.from([(tgz.at(-1) ?? 0) ^ 1])]));
+      writeFileSync(join(served, "routes.json"), JSON.stringify({ [`/${PACKAGE}`]: `${PACKAGE}.json`, [`/${TOOL}`]: `${TOOL}.json`, [tarball(PACKAGE)]: tampered ? "tampered.tgz" : `${PACKAGE}.tgz`, [tarball(TOOL)]: `${TOOL}.tgz` }));
+    };
+    route(false);
+    /** What the registry was asked since the last call. */
+    const asked = (): string[] => {
+      const lines = readFileSync(join(served, "asked.log"), "utf8").split("\n").filter((l) => l !== "");
+      writeFileSync(join(served, "asked.log"), "");
+      return lines;
+    };
+    /** A Bun child with an environment of this check's own, on a home and a cache it names. */
+    const bun = (name: string, args: readonly string[], cwd: string, registryNamed: boolean, more: Record<string, string> = {}): { code: number | null; said: string } => {
+      const r = Bun.spawnSync([process.execPath, ...args], { cwd, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(root, `home-${name}`), BUN_INSTALL_CACHE_DIR: join(root, `cache-${name}`), NO_COLOR: "1", ...(registryNamed ? { BUN_CONFIG_REGISTRY: `${base}/` } : {}), ...more }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: CHILD_MS });
+      return { code: r.exitCode, said: `${r.stdout.toString()}\n${r.stderr.toString()}`.trim() };
+    };
+
+    // The package.json a commit would hold, with a script of each kind Bun runs at an install, and its lockfile,
+    // written by Bun: a plain install against the registry.
+    const ran = { pre: join(root, "PREINSTALL-RAN"), post: join(root, "POSTINSTALL-RAN") };
+    const manifest = JSON.stringify({ name: "t", scripts: { preinstall: `touch ${ran.pre}`, postinstall: `touch ${ran.post}` }, dependencies: { [PACKAGE]: VERSION }, devDependencies: { [TOOL]: VERSION } });
+    const pins = { [PACKAGE]: VERSION };
+    const author = join(root, "author");
+    mkdirSync(author);
+    writeFileSync(join(author, "package.json"), manifest);
+    const wrote = bun("author", ["install", "--ignore-scripts", "--no-progress"], author, true);
+    let lock = "";
+    try {
+      lock = readFileSync(join(author, "bun.lock"), "utf8");
+    } catch {
+      // Said by the row below.
+    }
+    asked();
+    const named = lock.includes(`${base}${tarball(PACKAGE)}`) && lock.includes(`${base}${tarball(TOOL)}`);
+    ok(wrote.code === 0 && named, `the lockfile Bun writes against the registry names each tarball by its address there, so a frozen install asks no other registry${named ? "" : ` (exit ${wrote.code}: ${wrote.said.slice(-200)}). The measure below is not tried: without the address, the install would ask the real registry`}`);
+    if (!(wrote.code === 0 && named)) return done();
+    const at = new Date("2026-12-16T00:00:00.000Z");
+
+    // The real install, as `setup.ts checkout` runs it: from a caller whose environment holds a variable of Bun's
+    // that stops an install, and whose home holds a .bunfig.toml that lays node_modules out another way. Neither may
+    // reach it; the controls below show each does what is said when it does.
+    const callerHome = join(root, "home-control-home");
+    mkdirSync(callerHome);
+    writeFileSync(join(callerHome, ".bunfig.toml"), '[install]\nlinker = "isolated"\n');
+    const callers = { HOME: process.env.HOME, [SKIP]: process.env[SKIP] };
+    process.env.HOME = callerHome;
+    process.env[SKIP] = "1";
+    const state = join(root, "state");
+    mkdirSync(state);
+    const staged = stagePackages(state, manifest, lock, pins, bunPackagesInstall(process.execPath, state), at);
+    const stagedAsked = asked();
+    ok(JSON.stringify(packagesInstallEnv("/a/bin/bun", "/s")) === JSON.stringify({ PATH: "/a/bin:/usr/bin:/bin", HOME: `/s/${PACKAGES_HOME}`, BUN_INSTALL_CACHE_DIR: `/s/${PACKAGES_CACHE}`, NO_COLOR: "1" }), "the install's environment is four names, built from nothing: its path, a home and a cache under the state directory, and no colour");
+    ok(staged.ok, `the real install stages the package, from a caller whose environment and home would each spoil an install they reached${staged.ok ? "" : `: ${staged.problem.slice(0, 400)}`}`);
+    if (!staged.ok) return done();
+    const source = treeDigest(packedOf(PACKAGE).source);
+    ok(source.ok && staged.staged.record.packages[PACKAGE]?.version === VERSION && staged.staged.record.packages[PACKAGE]?.digest === source.digest && staged.staged.record.packages[PACKAGE]?.files === 2, "at its pin, its files the tarball's own, byte for byte, and no file more");
+    ok(JSON.stringify(stagedAsked) === JSON.stringify([tarball(PACKAGE)]), `the registry was asked for that one tarball and nothing else: not for the development tool, and not to resolve a name (asked ${JSON.stringify(stagedAsked)})`);
+    ok(!existsSync(ran.pre) && !existsSync(ran.post), "neither the package.json's preinstall nor its postinstall ran");
+    ok(readdirSync(join(state, PACKAGES_CACHE)).length > 0 && existsSync(join(state, PACKAGES_HOME)), "the install ran on the state directory's own cache and home");
+    const links = ["package.json", "dist/index.js"].map((f) => lstatSync(join(staged.staged.nodeModules, PACKAGE, f)).nlink);
+    ok(links.every((n) => n === 1), `each file staged is a file of its own, with one name: no link into the cache, which a write to either would change in both (link counts ${links.join(", ")})`);
+
+    // The controls: the same install without one flag does what that flag is there to stop.
+    const control = (name: string, without: string, more: Record<string, string> = {}): { code: number | null; asked: string[]; modules: string[]; hidden: string[] } => {
+      const dir = join(root, `control-${name}`);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "package.json"), manifest);
+      writeFileSync(join(dir, "bun.lock"), lock);
+      const r = bun(`control-${name}`, PACKAGES_INSTALL_ARGS.filter((a) => a !== without), dir, false, more);
+      const names = existsSync(join(dir, "node_modules")) ? readdirSync(join(dir, "node_modules")).sort() : [];
+      return { code: r.code, asked: asked(), modules: names.filter((n) => !n.startsWith(".")), hidden: names.filter((n) => n.startsWith(".")) };
+    };
+    const skipped = control("variable", "", { [SKIP]: "1" });
+    ok(skipped.code === 0 && skipped.modules.length === 0 && skipped.asked.length === 0, `the control: with ${SKIP} in its environment the same install puts nothing, asks nothing and exits 0, so this check can see a caller's variable reach an install (exit ${skipped.code}, node_modules ${JSON.stringify(skipped.modules)})`);
+    const laidOut = control("home", "");
+    ok(laidOut.code === 0 && laidOut.hidden.includes(".bun"), `the control: on a home whose .bunfig.toml asks for another layout the same install makes a .bun directory in node_modules, so this check can see a caller's home reach an install (node_modules ${JSON.stringify([...laidOut.hidden, ...laidOut.modules])})`);
+    const withTools = control("production", "--production");
+    ok(withTools.code === 0 && withTools.asked.includes(tarball(TOOL)) && withTools.modules.includes(TOOL), `the control: without --production the same install fetches the development tool, so this check can see one fetched (asked ${JSON.stringify(withTools.asked)})`);
+    ok(!existsSync(ran.pre) && !existsSync(ran.post), "and still runs no script");
+    const withScripts = control("scripts", "--ignore-scripts");
+    ok(withScripts.code === 0 && existsSync(ran.pre) && existsSync(ran.post), "the control: without --ignore-scripts the same install runs the package.json's preinstall and postinstall, as the one who ran it, so this check can see a script run");
+
+    // Bun's check of the lockfile's integrity: on a state directory of its own, so nothing is cached.
+    route(true);
+    const state2 = join(root, "state-tampered");
+    mkdirSync(state2);
+    const tampered = stagePackages(state2, manifest, lock, pins, bunPackagesInstall(process.execPath, state2), at);
+    const tamperedAsked = asked();
+    ok(!tampered.ok && tampered.problem.includes("Integrity check failed") && tamperedAsked.includes(tarball(PACKAGE)) && !existsSync(join(state2, PACKAGES_MAKING)), `a tarball with one bit changed is refused by Bun's check against the lockfile, in Bun's words, and nothing is left staged${tampered.ok ? " (IT WAS STAGED)" : ` (${tampered.problem.slice(0, 160)})`}`);
+    // The first state directory again, the registry still serving the tampered tarball: the cache answers.
+    const again = stagePackages(state, manifest, lock, pins, bunPackagesInstall(process.execPath, state), at);
+    const againAsked = asked();
+    // The caller's environment is put back: every real install is above.
+    for (const [name, value] of Object.entries(callers)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    ok(again.ok && againAsked.length === 0 && again.staged.record.packages[PACKAGE]?.digest === staged.staged.record.packages[PACKAGE]?.digest, `a second stage on the first state directory asks the registry nothing and stages the same files: the cache is the state directory's own (asked ${JSON.stringify(againAsked)})`);
+    route(false);
+    if (!again.ok) return done();
+
+    // Put in an install, and loaded by a child started as the runner starts: from a file where the runner's are.
+    const install = join(state, "install");
+    mkdirSync(join(install, PACKAGES_DIR, "agent-runner"), { recursive: true });
+    writeFileSync(join(install, PACKAGES_DIR, "package.json"), manifest);
+    const put = putPackages(state, install, again.staged);
+    ok(put === null && packagesProblem(state, install) === null, `put in an install, the packages hold, as a run reads them${put === null ? "" : ` (${put})`}`);
+    const probe = join(install, PACKAGES_DIR, "agent-runner", "probe.ts");
+    writeFileSync(probe, `import { version } from ${JSON.stringify(PACKAGE)};\nconsole.log(\`loaded \${version}\`);\n`);
+    const loaded = bun("load", [...START_FLAGS, probe], join(install, PACKAGES_DIR, "agent-runner"), true);
+    const loadAsked = asked();
+    ok(loaded.code === 0 && loaded.said === `loaded ${VERSION}` && loadAsked.length === 0, `a child started with the runner's flags loads it from the install's node_modules, and the registry is asked nothing (exit ${loaded.code}, ${JSON.stringify(loaded.said.slice(0, 120))}, asked ${JSON.stringify(loadAsked)})`);
+    // And with the package gone, the same child fails and still asks nothing: nothing is fetched in its place.
+    rmSync(join(install, PACKAGES_DIR, "node_modules"), { recursive: true });
+    const gone = bun("gone", [...START_FLAGS, probe], join(install, PACKAGES_DIR, "agent-runner"), true);
+    const goneAsked = asked();
+    ok(gone.code === 1 && gone.said.includes("Cannot find package") && goneAsked.length === 0 && (packagesProblem(state, install) ?? "").includes("is not in"), `with the package gone from the install, the child fails naming it, the registry is asked nothing, and a run is refused before it (exit ${gone.code}, asked ${JSON.stringify(goneAsked)})`);
+  } catch (e) {
+    ok(false, `the measure threw: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
+  } finally {
+    registry?.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
+  }
+  return done();
+}
+
+if (import.meta.main) {
+  if (!process.argv.includes("--self-check")) {
+    console.error("usage: bun scripts/agent-runner/install-packages-check.ts --self-check");
+    process.exit(2);
+  }
+  process.exit(await selfCheck());
+}

@@ -15,7 +15,7 @@
  *   bun scripts/agent-runner/setup.ts verify                    # each secret present, 0600, right shape, what the
  *                                                               # probe stamp says of its binary and install, and the job
  *   bun scripts/agent-runner/setup.ts claude <path>             # the runner's own copy of that Claude Code (SMD-4491)
- *   bun scripts/agent-runner/setup.ts checkout [--commit <sha>] # the runner's own checkout, made or moved (SMD-4491)
+ *   bun scripts/agent-runner/setup.ts checkout [--commit <sha>] # the runner's own checkout, made or moved (SMD-4491), its run-time packages installed (SMD-5376)
  *   bun scripts/agent-runner/setup.ts check-github-app          # the App as decision 13 needs it, and the rulesets
  *                                                               # its first publish waits on (network; gh for rulesets)
  *   bun scripts/agent-runner/setup.ts schedule [--publish]      # the launchd job, a tick every 15 minutes (cut 3c-3)
@@ -58,6 +58,7 @@ import { fixtureGit } from "./fixture-git.ts";
 import { isDefaultLimits, limitsText, limitsWarnings } from "./gates.ts";
 import type { GitRun } from "./gate.ts";
 import { CLAUDE_DIR, INSTALL_DIR, INSTALL_MAKING, INSTALL_REF, TIDY_PENDING, claudeVersion, copyClaude, hostNow, makeInstall, stampReport } from "./install.ts";
+import { PACKAGES_DIR, PACKAGES_MAKING, PACKAGES_RECORD, bunPackagesInstall, packagesHeld, packagesProblem, packagesReport, pinsOf, putPackages, readPackagesRecord, stagePackages, treeDigest, type PackagesInstall } from "./install-packages.ts";
 import { STATE_DIR, ensureBareRepo, gitRunner, installDir, lockBareRepo } from "./live-run.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { jobReport, schedule, unschedule, type Launchctl } from "./schedule.ts";
@@ -521,9 +522,12 @@ export async function checkGithubApp(cfg: Config, pem: string, fetchImpl: Fetch)
  * move, how many refs the install's tidy deleted, the probed files the move changed, a diff or a tidy that failed
  * (makeInstall), and what the probe stamp makes of the install as it now is. A diff or a tidy that failed leaves the
  * move made, and fails the command.
+ * The commit's run-time packages (install-packages.ts, SMD-5376) are installed by `packagesInstall` before the
+ * install moves, so one that fails moves nothing; the command says what it installed, or that they were held as they
+ * were, and then whether they hold, as a run reads it.
  * Every path is the caller's, so the self-check runs it whole on a temp directory.
  */
-export function checkout(io: { runnerDir: string; state: string; home: string; git: GitRun; commit: string | null }): { ok: boolean; lines: string[] } {
+export function checkout(io: { runnerDir: string; state: string; home: string; git: GitRun; commit: string | null; packagesInstall?: PackagesInstall; now?: Date }): { ok: boolean; lines: string[] } {
   const no = (why: string): { ok: boolean; lines: string[] } => ({ ok: false, lines: [`✗ ${why}`] });
   const configPath = join(io.runnerDir, "config.json");
   let text: string | null;
@@ -546,7 +550,7 @@ export function checkout(io: { runnerDir: string; state: string; home: string; g
     if (!bare.ok) return no(bare.problem);
     // Said before the install is made, so a sweep is reported even when the install is then refused.
     swept = bare.swept ? [`✓ ${bare.swept} stray ref(s) deleted from ${bareRepo}, and the objects only they reached pruned (SMD-4574)`] : [];
-    made = makeInstall(io.git, io.state, bareRepo, io.commit ?? bare.base);
+    made = makeInstall(io.git, io.state, bareRepo, io.commit ?? bare.base, io.packagesInstall ? { install: io.packagesInstall, now: io.now ?? new Date() } : undefined);
   } finally {
     lock.release();
   }
@@ -556,6 +560,11 @@ export function checkout(io: { runnerDir: string; state: string; home: string; g
   if (made.tidyRan && made.tidyProblem === null) lines.push(`  Tidied: ${made.tidied} other ref(s) deleted, and the objects no ref reaches pruned: it holds main alone (SMD-4513).`);
   else if (made.tidied) lines.push(`  ${made.tidied} other ref(s) deleted before the tidy stopped (SMD-4513).`);
   if (made.changed.length) lines.push(`  The move changed ${made.changed.length} probed file(s): ${made.changed.join(", ")}.`);
+  // The commit's run-time packages (SMD-5376): installed now, or held as they were. A put that failed leaves the move made.
+  const pinned = Object.keys(made.packages.pins).sort().map((n) => `${n} ${made.packages.pins[n]}`).join(", ");
+  if (made.packages.put === "installed" && made.packages.problem === null) lines.push(`  Packages: ${pinned} installed from the commit's lockfile.`);
+  else if (made.packages.put === "as they were") lines.push(`  Packages: ${pinned}, as they were put (no pin moved).`);
+  if (made.packages.problem !== null) lines.push(`✗ ${made.packages.problem}`);
   // A diff or a tidy that failed leaves the move made: said, and the stamp still read, so the probed files' news isn't lost.
   if (made.changedProblem !== null) lines.push(`✗ ${made.changedProblem}`);
   if (made.tidyProblem !== null) lines.push(`✗ ${made.tidyProblem}`);
@@ -563,14 +572,19 @@ export function checkout(io: { runnerDir: string; state: string; home: string; g
   const report = stampReport(io.state, made.path, null);
   for (const l of report.lines) lines.push(`  ${l.ok ? "✓" : "✗"} stamp: ${l.text}`);
   if (!report.ok) lines.push(`  Run the probes from ${made.path} before a run.`);
-  return { ok: made.changedProblem === null && made.tidyProblem === null, lines };
+  // Whether the packages hold is read from the files too, as a run reads it.
+  const held = packagesReport(io.state, made.path);
+  lines.push(`  ${held.ok ? "✓" : "✗"} packages: ${held.text}`);
+  return { ok: made.changedProblem === null && made.tidyProblem === null && made.packages.problem === null && held.ok, lines };
 }
 
 /**
  * Offline self-check, on a temp directory, with no clipboard and no network. The identities: the shape gate, the 0600
  * write, the no-symlink write, the owner-only read and the directory check. The install (SMD-4491): the copy of a
  * Claude Code binary, the checkout made and moved on git fixtures and the `checkout` command whole, and the probe
- * stamp's report.
+ * stamp's report. The install's run-time packages (SMD-5376): the pins, the digest, the stage on a stand-in for
+ * `bun install`, the put, each way they stop holding, and the install made and moved with them; the real install is
+ * install-packages-check.ts's.
  */
 export function selfCheck(): number {
   let passed = 0;
@@ -954,6 +968,298 @@ export function selfCheck(): number {
       ok(!noConfig.ok && noConfig.lines[0].startsWith("✗"), "with no config it says so and makes nothing");
     });
 
+    section("the install's run-time packages: pinned, staged, put and held (SMD-5376)", () => {
+      const base = join(root, "packages");
+      mkdirSync(base, { mode: 0o700 });
+      const manifestOf = (deps: Record<string, unknown> | null): string => JSON.stringify(deps === null ? { name: "t", devDependencies: { "a-tool": "9.9.9" } } : { name: "t", dependencies: deps, devDependencies: { "a-tool": "9.9.9" } });
+      const lockOf = (version: string): string => `{ "lockfileVersion": 1, "packages": { "a-package": ["a-package@${version}", "", {}, "sha512-none"] } }\n`;
+
+      // The pins a package.json gives.
+      const none = pinsOf(manifestOf(null));
+      const one = pinsOf(manifestOf({ "a-package": "1.0.0", "@a-scope/b-package": "2.3.4-rc.1" }));
+      ok(none.ok && Object.keys(none.pins).length === 0, "a package.json with no dependencies pins nothing, its devDependencies no part of it");
+      ok(one.ok && JSON.stringify(one.pins) === JSON.stringify({ "a-package": "1.0.0", "@a-scope/b-package": "2.3.4-rc.1" }), "its dependencies, each at one exact version, are the pins");
+      const notExact: unknown[] = ["^1.0.0", "~1.0.0", "1.0", "1.x", ">=1.0.0", "1.0.0 || 2.0.0", "latest", "*", "", "npm:other@1.0.0", "file:../x", "github:o/r", "https://x.invalid/a.tgz", "workspace:*", " 1.0.0", "1.0.0\n", "v1.0.0", 1, null, ["1.0.0"]];
+      const let_ = notExact.filter((v) => pinsOf(manifestOf({ "a-package": v })).ok);
+      ok(let_.length === 0, `a version that is not one exact version is refused: a range, a tag, an alias, a path, a URL, white space about it, and what is no string (${notExact.length} forms${let_.length ? `; let by: ${JSON.stringify(let_)}` : ""})`);
+      const badNames = ["../x", "a/b", "A-Package", "@scope", "a package", ".x", ""];
+      ok(badNames.every((n) => !pinsOf(manifestOf({ [n]: "1.0.0" })).ok), "a name that is no package name is refused, one with a path in it among them");
+      ok(!pinsOf("{").ok && !pinsOf("[]").ok && !pinsOf('{"dependencies":["a"]}').ok, "a text that is not JSON, not an object, or whose dependencies are no object is refused");
+
+      // A package's digest: of its files' paths and bytes.
+      const tree = (name: string, files: Record<string, string>): string => {
+        const dir = join(base, name);
+        for (const [rel, text] of Object.entries(files)) {
+          mkdirSync(join(dir, rel, ".."), { recursive: true });
+          writeFileSync(join(dir, rel), text);
+        }
+        return dir;
+      };
+      const digestOf = (dir: string): string => {
+        const d = treeDigest(dir);
+        return d.ok ? `${d.digest} ${d.files}` : `refused: ${d.problem}`;
+      };
+      const plain = { "package.json": '{"version":"1.0.0"}', "dist/index.js": "export const a = 1;\n", "dist/deep/b.js": "b\n" };
+      const d1 = digestOf(tree("d1", plain));
+      ok(/^[0-9a-f]{64} 3$/.test(d1) && d1 === digestOf(tree("d2", plain)), "two directories with the same files at the same paths have one digest, which counts the files");
+      ok(digestOf(tree("d3", { ...plain, "dist/index.js": "export const a = 2;\n" })) !== d1, "a byte changed in a file changes it");
+      ok(digestOf(tree("d4", { "package.json": plain["package.json"], "dist/main.js": plain["dist/index.js"], "dist/deep/b.js": "b\n" })) !== d1, "a file under another name changes it");
+      ok(digestOf(tree("d5", { ...plain, "dist/extra.js": "" })) !== d1, "a file more, an empty one, changes it");
+      // Two files' bytes exchanged for one another: the digest is of each path with its own bytes.
+      ok(digestOf(tree("d6", { ...plain, "dist/index.js": "b\n", "dist/deep/b.js": "export const a = 1;\n" })) !== d1, "two files' bytes exchanged change it");
+      const linked = tree("d7", plain);
+      symlinkSync(join(base, "d1", "dist", "index.js"), join(linked, "dist", "link.js"));
+      // A name with a line break and another file's digest in it: one file is not read as two.
+      const asTwo = digestOf(tree("d8", { x: "a\n", y: "b\n" })).split(" ")[0] ?? "";
+      const asOne = digestOf(tree("d9", { [`x\n${sha256Hex("b\n")}  y`]: "a\n" })).split(" ")[0] ?? "";
+      ok(/^[0-9a-f]{64}$/.test(asTwo) && /^[0-9a-f]{64}$/.test(asOne) && asTwo !== asOne, "a file whose name holds a line break and another file's digest has another digest than the two files it spells");
+      ok(digestOf(linked).startsWith("refused:") && digestOf(linked).includes("neither a file nor a directory"), "a link in it is refused, its target not read as the package's");
+      ok(digestOf(join(base, "no-such")).includes("is not there") && digestOf(join(base, "d1", "package.json")).includes("is not a directory"), "a directory that is not there, and a file where one should be, are refused");
+
+      // The stand-in for `bun install`: it puts each dependency of the package.json it finds, at the version given there
+      // or the one a test names, and says what it was given.
+      const given: { manifest: string; lock: string }[] = [];
+      const installer = (how: { version?: string; fail?: string; lock?: string; nothing?: boolean; link?: boolean } = {}): PackagesInstall => (dir) => {
+        const manifest = readFileSync(join(dir, "package.json"), "utf8");
+        given.push({ manifest, lock: readFileSync(join(dir, "bun.lock"), "utf8") });
+        if (how.fail !== undefined) {
+          // A failed install may leave a part: the stage removes it.
+          mkdirSync(join(dir, "node_modules", "half"), { recursive: true });
+          return { ok: false, problem: how.fail };
+        }
+        if (how.lock !== undefined) writeFileSync(join(dir, "bun.lock"), how.lock);
+        if (how.nothing) return { ok: true };
+        for (const [name, version] of Object.entries((JSON.parse(manifest) as { dependencies: Record<string, string> }).dependencies)) {
+          const at = join(dir, "node_modules", name);
+          mkdirSync(join(at, "dist"), { recursive: true });
+          writeFileSync(join(at, "package.json"), JSON.stringify({ name, version: how.version ?? version }));
+          writeFileSync(join(at, "dist", "index.js"), `export const version = ${JSON.stringify(version)};\n`);
+          if (how.link) symlinkSync("/etc/hosts", join(at, "dist", "hosts"));
+        }
+        return { ok: true };
+      };
+      const at = new Date("2026-12-16T00:00:00.000Z");
+      const pins1 = { "a-package": "1.0.0" };
+      const stageState = join(base, "stage-state");
+      mkdirSync(join(stageState, PACKAGES_MAKING), { recursive: true });
+      writeFileSync(join(stageState, PACKAGES_MAKING, "left-by-an-earlier-stage"), "x");
+      const making = join(stageState, PACKAGES_MAKING);
+      const stagedOk = stagePackages(stageState, manifestOf(pins1), lockOf("1.0.0"), pins1, installer(), at);
+      ok(stagedOk.ok && given.length === 1 && given[0].manifest === manifestOf(pins1) && given[0].lock === lockOf("1.0.0"), "a stage runs the install on the package.json and the bun.lock it was given, as given");
+      ok(stagedOk.ok && stagedOk.staged.nodeModules === join(making, "node_modules") && existsSync(join(making, "node_modules", "a-package", "dist", "index.js")) && !existsSync(join(making, "left-by-an-earlier-stage")), "away from the install, in the state directory's staging directory, what an earlier stage left there removed first");
+      ok(stagedOk.ok && stagedOk.staged.record.at === at.toISOString() && JSON.stringify(stagedOk.staged.record.pins) === JSON.stringify(pins1) && stagedOk.staged.record.packages["a-package"]?.version === "1.0.0" && stagedOk.staged.record.packages["a-package"]?.files === 2 && /^[0-9a-f]{64}$/.test(stagedOk.staged.record.packages["a-package"]?.digest ?? ""), "and answers the record a put would write: when, the pins, and each package's version, digest and count of files");
+      const refusedStage = (how: Parameters<typeof installer>[0], pins: Record<string, string> = pins1): string => {
+        const r = stagePackages(stageState, manifestOf(pins1), lockOf("1.0.0"), pins, installer(how), at);
+        return r.ok ? "" : `${r.problem}${existsSync(making) ? " (AND THE STAGING DIRECTORY IS LEFT)" : ""}`;
+      };
+      const failedStage = refusedStage({ fail: "error: lockfile had changes, but lockfile is frozen" });
+      ok(failedStage.includes("couldn't be installed") && failedStage.includes("lockfile is frozen") && !failedStage.includes("LEFT"), "an install that fails is said with its own words, and the staging directory, with the part it left, is removed");
+      const wrongVersion = refusedStage({ version: "1.0.1" });
+      ok(wrongVersion.includes("put a-package 1.0.1, not the 1.0.0 package.json pins") && !wrongVersion.includes("LEFT"), "an install that put another version than the pin is refused");
+      const lockMoved = refusedStage({ lock: lockOf("1.0.1") });
+      ok(lockMoved.includes("changed bun.lock") && !lockMoved.includes("LEFT"), "an install that wrote another bun.lock is refused: it did not install what the commit's lockfile names");
+      const put0 = refusedStage({ nothing: true });
+      ok(put0.includes("a-package is not in") && !put0.includes("LEFT"), "an install that passed and put no such package is refused");
+      const linkIn = refusedStage({ link: true });
+      ok(linkIn.includes("neither a file nor a directory") && !linkIn.includes("LEFT"), "an install that put a link in a package is refused");
+      const brought = stagePackages(stageState, manifestOf({ ...pins1, "b-package": "1.0.0", "@a-scope/c-package": "1.0.0" }), lockOf("1.0.0"), pins1, installer(), at);
+      ok(!brought.ok && brought.problem.includes("the install put @a-scope/c-package, b-package beside what package.json pins") && !existsSync(making), "an install that put a package more than the pins, in a scope or not, is refused: no digest would cover it");
+      const withBin = stagePackages(stageState, manifestOf({ ...pins1, ".bin": "1.0.0" }), lockOf("1.0.0"), pins1, installer(), at);
+      ok(!withBin.ok && withBin.problem.includes("the install put .bin beside") && !existsSync(making), "and so is one that put a .bin of commands");
+      // A name every object answers to: no pin, so a package under it is one more.
+      const inherited = stagePackages(stageState, manifestOf({ ...pins1, constructor: "1.0.0" }), lockOf("1.0.0"), pins1, installer(), at);
+      ok(!inherited.ok && inherited.problem.includes("the install put constructor beside"), "and so is one under a name every object answers to (`constructor`): only a pin's own name accounts for a package");
+      const threw = stagePackages(stageState, manifestOf(pins1), lockOf("1.0.0"), pins1, () => { throw new Error("spawn ENOENT (the test)"); }, at);
+      ok(!threw.ok && threw.problem.includes("the install couldn't be run: spawn ENOENT (the test)") && !existsSync(making), "an install that throws is a failed one: said, and the staging directory removed");
+      const unpinned = refusedStage({}, { "a-package": "1.0.0", "b-package": "1.0.0" });
+      ok(unpinned.includes("b-package is not in"), "each pin is read: one the install did not put is refused, another put or not");
+
+      // Put in an install, and the check a run makes of them.
+      const putState = join(base, "put-state");
+      const putInstall = join(putState, "install");
+      mkdirSync(join(putInstall, PACKAGES_DIR, "node_modules", "an-older-package"), { recursive: true });
+      writeFileSync(join(putInstall, PACKAGES_DIR, "package.json"), manifestOf(pins1));
+      const before = packagesProblem(putState, putInstall);
+      ok(before !== null && before.includes("there is no record of its packages") && before.endsWith("run setup.ts checkout again, which installs them"), "an install that pins a package, with no record of its packages, does not hold, and the problem says what mends it");
+      const toPut = stagePackages(putState, manifestOf(pins1), lockOf("1.0.0"), pins1, installer(), at);
+      const putProblem = toPut.ok ? putPackages(putState, putInstall, toPut.staged) : "the stage failed";
+      const putModules = join(putInstall, PACKAGES_DIR, "node_modules");
+      ok(putProblem === null && existsSync(join(putModules, "a-package", "dist", "index.js")) && !existsSync(join(putModules, "an-older-package")), "a put moves the staged node_modules into the install, in the place of the one there");
+      const record = readPackagesRecord(putState);
+      ok(toPut.ok && JSON.stringify(record) === JSON.stringify(toPut.staged.record) && (statSync(join(putState, PACKAGES_RECORD)).mode & 0o777) === 0o600, "and writes the record beside the probe stamp, owner-only");
+      ok(readdirSync(putState).sort().join(" ") === `install ${PACKAGES_RECORD}`, `and leaves nothing else in the state directory: no staging directory, none set aside (${readdirSync(putState).sort().join(" ")})`);
+      ok(packagesProblem(putState, putInstall) === null && packagesHeld(putState, putInstall, pins1), "the packages then hold: the record's pins are the install's, the package at its pin, its files as put");
+      const report = packagesReport(putState, putInstall);
+      ok(report.ok && report.text === "a-package 1.0.0 in the install, at its pin and as put", `said in one line (${report.text})`);
+      /**
+       * The problem after a change to the install or the record, the change then undone by `undo`. A change to the
+       * files or the record is one the move's own question (packagesHeld, of the pins it was put for) must see too; a
+       * change to what the install pins (`pinsAlone`) is not that question's.
+       */
+      const after = (change: () => void, undo: () => void, pinsAlone = false): string => {
+        change();
+        const problem = packagesProblem(putState, putInstall) ?? "";
+        const held = packagesHeld(putState, putInstall, pins1);
+        undo();
+        return `${problem}${held !== pinsAlone ? " (AND packagesHeld ANSWERS OTHERWISE)" : ""}${packagesProblem(putState, putInstall) === null ? "" : " (AND THE UNDO LEFT A PROBLEM)"}`;
+      };
+      const index = join(putModules, "a-package", "dist", "index.js");
+      const indexText = readFileSync(index, "utf8");
+      const edited = after(() => writeFileSync(index, `${indexText}// more\n`), () => writeFileSync(index, indexText));
+      ok(edited.includes("a-package 1.0.0 is not as it was put") && !edited.includes("AND"), "a byte more in a package's file, and they don't hold");
+      const added = after(() => writeFileSync(join(putModules, "a-package", "extra.js"), ""), () => rmSync(join(putModules, "a-package", "extra.js")));
+      ok(added.includes("is not as it was put") && !added.includes("AND"), "a file more in a package, and they don't hold");
+      const own = join(putModules, "a-package", "package.json");
+      const ownText = readFileSync(own, "utf8");
+      const otherVersion = after(() => writeFileSync(own, ownText.replace("1.0.0", "1.0.1")), () => writeFileSync(own, ownText));
+      ok(otherVersion.includes("holds a-package 1.0.1, not the 1.0.0 it pins") && !otherVersion.includes("AND"), "a package that names another version than the pin, and they don't hold");
+      const gone = after(() => renameSync(join(putModules, "a-package"), join(putState, "aside")), () => renameSync(join(putState, "aside"), join(putModules, "a-package")));
+      ok(gone.includes("a-package is not in") && !gone.includes("AND"), "a package gone from the install, and they don't hold");
+      const linkAt = join(putModules, "a-package", "dist", "link.js");
+      const withLink = after(() => symlinkSync(index, linkAt), () => rmSync(linkAt));
+      ok(withLink.includes("neither a file nor a directory") && !withLink.includes("AND"), "a link put in a package, and they don't hold");
+      const strayAt = join(putModules, "b-package");
+      const withStray = after(() => mkdirSync(strayAt), () => rmSync(strayAt, { recursive: true }));
+      ok(withStray.includes("the install's node_modules holds b-package, which it does not pin and no record covers") && !withStray.includes("AND"), "a package more in the install's node_modules, an empty directory even, and they don't hold");
+      const manifestPath = join(putInstall, PACKAGES_DIR, "package.json");
+      const moved = after(() => writeFileSync(manifestPath, manifestOf({ "a-package": "1.1.0" })), () => writeFileSync(manifestPath, manifestOf(pins1)), true);
+      ok(moved.includes("the install pins a-package 1.1.0 and its packages were put for a-package 1.0.0") && !moved.includes("AND"), "an install that pins another version than the record was written for does not hold, the files not asked");
+      const more = after(() => writeFileSync(manifestPath, manifestOf({ ...pins1, "b-package": "1.0.0" })), () => writeFileSync(manifestPath, manifestOf(pins1)), true);
+      ok(more.includes("the install pins a-package 1.0.0, b-package 1.0.0 and its packages were put for a-package 1.0.0") && !more.includes("AND"), "nor one that pins a package more");
+      const ranged = after(() => writeFileSync(manifestPath, manifestOf({ "a-package": "^1.0.0" })), () => writeFileSync(manifestPath, manifestOf(pins1)), true);
+      ok(ranged.includes("not one exact version") && !ranged.includes("AND"), "nor one whose package.json gives a range");
+      const recordPath = join(putState, PACKAGES_RECORD);
+      const recordText = readFileSync(recordPath, "utf8");
+      const noRecord = after(() => writeFileSync(recordPath, "{"), () => writeFileSync(recordPath, recordText));
+      ok(noRecord.includes("there is no record of its packages") && !noRecord.includes("AND"), "a record that is no record is none");
+      const otherDigest = after(() => writeFileSync(recordPath, recordText.replace(/"digest": "[0-9a-f]{8}/, '"digest": "00000000')), () => writeFileSync(recordPath, recordText));
+      ok(otherDigest.includes("is not as it was put") && !otherDigest.includes("AND"), "a record with another digest than the files', and they don't hold");
+      const pinless = after(() => writeFileSync(manifestPath, manifestOf(null)), () => writeFileSync(manifestPath, manifestOf(pins1)), true);
+      const noManifest = after(() => renameSync(manifestPath, `${manifestPath}.aside`), () => renameSync(`${manifestPath}.aside`, manifestPath), true);
+      ok(pinless === "" && noManifest === "", "an install that pins nothing, or has no package.json there, holds whatever is beside it: it has nothing to import");
+      writeFileSync(manifestPath, manifestOf(null));
+      ok(packagesReport(putState, putInstall).text === "the install pins no run-time package", "and its line says it pins none");
+
+      // The install made and moved with packages, on git fixtures: commits that pin nothing, a package, the same again,
+      // another version, and a range.
+      const GIT = fixtureGit();
+      const git: GitRun = (args) => {
+        const r = spawnSync(GIT, ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", ...args], { encoding: "utf8", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: root, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+        return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+      };
+      const src = join(base, "src");
+      mkdirSync(join(src, "scripts", "agent-runner"), { recursive: true });
+      git(["init", "--quiet", src]);
+      for (const f of PROFILE_FILES) writeFileSync(join(src, f), `// ${f}\n`);
+      // As this repository's own .gitignore has it: the install's node_modules is no change of its own.
+      writeFileSync(join(src, ".gitignore"), "node_modules/\n");
+      const commitOf = (deps: Record<string, unknown> | null, lock: string | null, note: string): string => {
+        writeFileSync(join(src, "notes.txt"), `${note}\n`);
+        if (deps === null) rmSync(join(src, PACKAGES_DIR, "package.json"), { force: true });
+        else writeFileSync(join(src, PACKAGES_DIR, "package.json"), manifestOf(deps));
+        if (lock === null) rmSync(join(src, PACKAGES_DIR, "bun.lock"), { force: true });
+        else writeFileSync(join(src, PACKAGES_DIR, "bun.lock"), lock);
+        git(["-C", src, "add", "-A"]);
+        git(["-C", src, "commit", "--quiet", "-m", note]);
+        return git(["-C", src, "rev-parse", "HEAD"]).stdout.trim();
+      };
+      const p0 = commitOf(null, null, "no package.json");
+      const p1 = commitOf(pins1, lockOf("1.0.0"), "a pin");
+      const p2 = commitOf(pins1, lockOf("1.0.0"), "the same pin, a note changed");
+      const p3 = commitOf({ "a-package": "1.1.0" }, lockOf("1.1.0"), "the pin moved");
+      const p4 = commitOf({ "a-package": "^1.1.0" }, lockOf("1.1.0"), "a range");
+      const p5 = commitOf({ "a-package": "1.1.0" }, null, "a pin and no lockfile");
+      const state = join(base, "state");
+      const path = join(state, INSTALL_DIR);
+      const modules = join(path, PACKAGES_DIR, "node_modules");
+      const headOf = (): string => git(["-C", path, "rev-parse", "HEAD"]).stdout.trim();
+      const versionIn = (): string => {
+        try {
+          return (JSON.parse(readFileSync(join(modules, "a-package", "package.json"), "utf8")) as { version: string }).version;
+        } catch {
+          return "none";
+        }
+      };
+      const using = (how?: Parameters<typeof installer>[0]): { install: PackagesInstall; now: Date } => ({ install: installer(how), now: at });
+      const calls = (): number => given.length;
+
+      const neverMade = makeInstall(git, state, src, p1, using({ fail: "no network (the test)" }));
+      ok(!neverMade.ok && neverMade.problem.includes("no network (the test)") && neverMade.problem.endsWith("the install is left as it was") && !existsSync(path) && !existsSync(join(state, INSTALL_MAKING)) && !existsSync(join(state, PACKAGES_MAKING)), "a first make whose packages can't be installed makes no install, and leaves nothing of the make or the stage");
+      const n0 = calls();
+      const made = makeInstall(git, state, src, p1, using());
+      ok(made.ok && made.packages.put === "installed" && made.packages.problem === null && JSON.stringify(made.packages.pins) === JSON.stringify(pins1) && headOf() === p1 && versionIn() === "1.0.0" && packagesProblem(state, path) === null, "a make at a commit that pins a package installs it and puts it in the install, where it holds");
+      ok(calls() === n0 + 1 && given[n0].manifest === manifestOf(pins1) && given[n0].lock === lockOf("1.0.0"), "from the commit's own package.json and bun.lock, read from git before the checkout");
+      ok(git(["-C", path, "status", "--porcelain"]).stdout.trim() === "" && !existsSync(join(state, PACKAGES_MAKING)), "the install has no change of its own for it, and no staging directory is left");
+      const n1 = calls();
+      const same = makeInstall(git, state, src, p2, using({ fail: "the install was run (the test)" }));
+      ok(same.ok && same.packages.put === "as they were" && calls() === n1 && headOf() === p2 && packagesProblem(state, path) === null, "a move that changes no pin runs no install: the packages are as they were put, and hold");
+      const bare = makeInstall(git, state, src, p1);
+      ok(bare.ok && bare.packages.put === "as they were" && headOf() === p1, "so such a move needs no way to install");
+      const refusedBare = makeInstall(git, state, src, p3);
+      ok(!refusedBare.ok && refusedBare.problem.includes("pins a-package, and this make was given no way to install them") && headOf() === p1 && versionIn() === "1.0.0", "a move to another pin with no way to install is refused, the install left where it was");
+      const refusedFail = makeInstall(git, state, src, p3, using({ fail: "error: lockfile had changes, but lockfile is frozen" }));
+      ok(!refusedFail.ok && refusedFail.problem.includes("lockfile is frozen") && refusedFail.problem.endsWith("the install is left as it was") && headOf() === p1 && versionIn() === "1.0.0" && packagesProblem(state, path) === null && !existsSync(join(state, PACKAGES_MAKING)), "a move whose install fails is refused: the install is at the commit it was on, its packages as they were, and they still hold");
+      const refusedWrong = makeInstall(git, state, src, p3, using({ version: "1.0.0" }));
+      ok(!refusedWrong.ok && refusedWrong.problem.includes("put a-package 1.0.0, not the 1.1.0") && headOf() === p1, "so is one whose install put another version than the commit pins");
+      const refusedRange = makeInstall(git, state, src, p4, using());
+      ok(!refusedRange.ok && refusedRange.problem.includes("not one exact version") && headOf() === p1, "a commit whose package.json gives a range is refused, before any install runs");
+      const refusedNoLock = makeInstall(git, state, src, p5, using());
+      ok(!refusedNoLock.ok && refusedNoLock.problem.includes("bun.lock couldn't be read") && headOf() === p1, "a commit that pins a package and has no bun.lock is refused");
+      const showFails: GitRun = (args, opts) => (args.includes("ls-tree") ? { code: 128, stdout: "", stderr: "ls-tree failed (the test)" } : git(args, opts));
+      const refusedTree = makeInstall(showFails, state, src, p3, using());
+      ok(!refusedTree.ok && refusedTree.problem.includes("ls-tree failed (the test)") && headOf() === p1, "a commit whose tree can't be read for its package.json is refused, not read as one that pins nothing");
+      const checkoutFails: GitRun = (args, opts) => (args.includes("checkout") ? { code: 1, stdout: "", stderr: "checkout failed (the test)" } : git(args, opts));
+      const refusedCheckout = makeInstall(checkoutFails, state, src, p3, using());
+      ok(!refusedCheckout.ok && refusedCheckout.problem.includes("checkout failed (the test)") && headOf() === p1 && versionIn() === "1.0.0" && !existsSync(join(state, PACKAGES_MAKING)) && packagesProblem(state, path) === null, "a checkout that fails after the stage leaves the install and its packages as they were, and the staged ones are removed");
+      const movedPin = makeInstall(git, state, src, p3, using());
+      ok(movedPin.ok && movedPin.packages.put === "installed" && movedPin.from === p1 && headOf() === p3 && versionIn() === "1.1.0" && packagesProblem(state, path) === null && readPackagesRecord(state)?.pins["a-package"] === "1.1.0", "a move to another pin installs it and puts it in the older one's place, the record written for it");
+      ok(readdirSync(state).filter((n) => n.startsWith(PACKAGES_MAKING)).length === 0, "with nothing staged or set aside left");
+      // A package changed in the install: the next make, at the commit it is on, installs again.
+      writeFileSync(join(modules, "a-package", "dist", "index.js"), "changed in place\n");
+      ok((packagesProblem(state, path) ?? "").includes("is not as it was put"), "a package changed in the install does not hold");
+      const mended = makeInstall(git, state, src, p3, using());
+      ok(mended.ok && mended.from === p3 && mended.packages.put === "installed" && packagesProblem(state, path) === null, "and a make at the commit it is on installs it again: `setup.ts checkout` mends what its problem names");
+      const back = makeInstall(git, state, src, p0);
+      ok(back.ok && back.packages.put === "none" && headOf() === p0 && packagesProblem(state, path) === null, "a move to a commit with no package.json installs nothing and holds: it pins nothing");
+      // A put that fails: the record's place is taken by a directory, so it can't be written.
+      rmSync(join(state, PACKAGES_RECORD));
+      mkdirSync(join(state, PACKAGES_RECORD));
+      const putFails = makeInstall(git, state, src, p1, using());
+      ok(putFails.ok && putFails.packages.put === "installed" && (putFails.packages.problem ?? "").includes("their record couldn't be written") && headOf() === p1 && (packagesProblem(state, path) ?? "").includes("no record"), "a put that can't write its record leaves the move made and says so, and the packages do not hold");
+      rmSync(join(state, PACKAGES_RECORD), { recursive: true });
+
+      // The command whole: what `checkout` says of the packages.
+      git(["-C", src, "checkout", "--quiet", "--detach"]);
+      git(["-C", src, "branch", "--quiet", "-f", "main", p0]);
+      git(["-C", src, "update-ref", "refs/remotes/origin/main", p1]);
+      const runnerDir = join(base, "runner-config");
+      mkdirSync(runnerDir, { mode: 0o700 });
+      writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ initiative: "I", maintainerLinearId: "00000000-0000-4000-8000-000000000000", mainCheckout: src }), { mode: 0o600 });
+      const cmdState = join(base, "state-command");
+      const cmdHead = (): string => git(["-C", join(cmdState, INSTALL_DIR), "rev-parse", "HEAD"]).stdout.trim();
+      const io = { runnerDir, state: cmdState, home: root, git, now: at };
+      const said = (r: { lines: string[] }): string => r.lines.join(" | ");
+      const first = checkout({ ...io, commit: null, packagesInstall: installer() });
+      ok(first.ok && said(first).includes("  Packages: a-package 1.0.0 installed from the commit's lockfile.") && said(first).includes("  ✓ packages: a-package 1.0.0 in the install, at its pin and as put"), `\`checkout\` says what it installed, and that the packages hold (${said(first).slice(0, 400)})`);
+      git(["-C", src, "update-ref", "refs/remotes/origin/main", p2]);
+      const second = checkout({ ...io, commit: null, packagesInstall: installer({ fail: "the install was run (the test)" }) });
+      ok(second.ok && said(second).includes("  Packages: a-package 1.0.0, as they were put (no pin moved).") && said(second).includes("  ✓ packages:"), "a move that changes no pin says they are as they were put");
+      git(["-C", src, "update-ref", "refs/remotes/origin/main", p3]);
+      const third = checkout({ ...io, commit: null, packagesInstall: installer({ fail: "no network (the test)" }) });
+      ok(!third.ok && third.lines.length === 1 && third.lines[0].startsWith("✗ ") && third.lines[0].includes("no network (the test)") && third.lines[0].includes("the install is left as it was") && cmdHead() === p2, "a move whose install fails fails the command with the one line, the install not moved");
+      const none5 = checkout({ ...io, commit: null });
+      ok(!none5.ok && none5.lines[0].includes("was given no way to install them") && cmdHead() === p2, "and so does one given no way to install");
+      const fourth = checkout({ ...io, commit: null, packagesInstall: installer() });
+      ok(fourth.ok && said(fourth).includes("  Packages: a-package 1.1.0 installed from the commit's lockfile.") && said(fourth).includes("  ✓ packages: a-package 1.1.0 in the install") && cmdHead() === p3, "the next one, its install passing, moves it and says so");
+      writeFileSync(join(cmdState, INSTALL_DIR, PACKAGES_DIR, "node_modules", "a-package", "dist", "index.js"), "changed in place\n");
+      rmSync(join(cmdState, PACKAGES_RECORD));
+      mkdirSync(join(cmdState, PACKAGES_RECORD));
+      const fifth = checkout({ ...io, commit: null, packagesInstall: installer() });
+      ok(!fifth.ok && said(fifth).includes("✗ the install's packages are in place, and their record couldn't be written") && said(fifth).includes("  ✗ packages: ") && said(fifth).includes("stamp:") && !said(fifth).includes("Packages: a-package 1.1.0 installed"), "a put that fails fails the command, which says so, still reads the stamp, and says the packages do not hold");
+      const back0 = checkout({ ...io, commit: p0 });
+      ok(back0.ok && !said(back0).includes("  Packages:") && said(back0).includes("  ✓ packages: the install pins no run-time package"), "at a commit that pins nothing it says the install pins none");
+    });
+
     section("verify's config line: whether it reads, and the limits a run and the day are held to (SMD-4963)", () => {
       const dir = join(root, "config-line");
       mkdirSync(dir, { mode: 0o700 });
@@ -1282,6 +1588,10 @@ if (import.meta.main) {
     const report = stampReport(STATE_DIR, installDir(), await hostNow());
     for (const line of report.lines) console.log(`${line.ok ? "✓" : "✗"} stamp: ${line.text}`);
     failed += report.lines.filter((l) => !l.ok).length;
+    // The run-time packages of the checkout a run would start from, against the record of what was put (SMD-5376).
+    const held = packagesReport(STATE_DIR, installDir());
+    console.log(`${held.ok ? "✓" : "✗"} packages: ${held.text}`);
+    if (!held.ok) failed++;
     // The host's automounter: no host map, live or in the map file, so no path a worker names sends a name out by DNS (SMD-5021).
     const listed = spawnSync(MOUNT, [], { encoding: "utf8", timeout: 10_000, killSignal: "SIGKILL", maxBuffer: 4 << 20 });
     let autoMaster: string | null = null;
@@ -1324,7 +1634,7 @@ if (import.meta.main) {
   if (cmd === "checkout") {
     const at = rest.indexOf("--commit");
     if (rest.length !== (at >= 0 ? 2 : 0) || (at >= 0 && at !== 0)) fail("usage: checkout [--commit <full commit id>]");
-    const done = checkout({ runnerDir: RUNNER_DIR, state: STATE_DIR, home: homedir(), git: gitRunner(homedir()), commit: at >= 0 ? (rest[1] as string) : null });
+    const done = checkout({ runnerDir: RUNNER_DIR, state: STATE_DIR, home: homedir(), git: gitRunner(homedir()), commit: at >= 0 ? (rest[1] as string) : null, packagesInstall: bunPackagesInstall(process.execPath, STATE_DIR) });
     for (const line of done.lines) (done.ok ? console.log : console.error)(line);
     process.exit(done.ok ? 0 : 1);
   }

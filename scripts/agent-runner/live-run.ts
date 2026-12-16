@@ -60,6 +60,7 @@ import { OBJECT_ID } from "./rebase.ts";
 import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
+import { packagesProblem, packagesReport } from "./install-packages.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
 import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
@@ -1060,6 +1061,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         runnerLine,
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
+        ((held) => `  packages: ${held.ok ? "" : "NO — "}${held.text}`)(packagesReport(state, installDir())),
         // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
         `  suites:   ${suitesLine}`,
         ...publishLines,
@@ -1309,11 +1311,16 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   let keyMode: number;
   try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
   if ((keyMode & 0o077) !== 0) return refuse(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
+  // The install's run-time packages, against the record of what `setup.ts checkout` put (SMD-5376): a run starts
+  // only on the packages its install pins, as they were put. Read from files alone, and before the checks below that
+  // are macOS's, so the self-check reaches it on Linux too.
+  const install = installDir();
+  const packagesProb = packagesProblem(state, install);
+  if (packagesProb) return refuse(`the install's packages don't hold: ${packagesProb}`);
   const devGit = developerGit();
   if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");
 
   // Any change to a profile file (probes.ts included) voids the stamp, so the maintainer re-runs the mock probes.
-  const install = installDir();
   const pinned: Pinned = { path: claudePath, sha256, version };
   let stamp: unknown;
   try { stamp = JSON.parse(readFileSync(join(state, STAMP_FILE), "utf8")); }

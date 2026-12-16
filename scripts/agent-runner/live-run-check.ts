@@ -21,6 +21,7 @@ import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
 import { prepareClone } from "./clone.ts";
 import { prepareReviewCheckout } from "./run.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import { PACKAGES_RECORD } from "./install-packages.ts";
 import { pathsProblem } from "./profile.ts";
 import { LinearRateLimited, type Gql, type GqlResult } from "../../db/linear-api.ts";
 import type { GitRun } from "./gate.ts";
@@ -854,6 +855,7 @@ export async function selfCheck(): Promise<number> {
     writeFileSync(join(runnerDir, "config.json"), configText, { mode: 0o600 });
     await ok(() => highPlan.code === 0 && highOut.join("\n").includes("limits:   high: limits.runsPerDay is 40, ten times its default (3) or more"), "a limit past ten times its default: the plan warns of it, and plans all the same");
     await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
+    await ok(() => planText.includes(`  packages: NO — the install pins `) && planText.includes(`there is no record of its packages at ${join(planState, PACKAGES_RECORD)}`), "the plan says what a run would make of the install's packages, read against the same state directory: here, this checkout's pin with no record of a put (SMD-5376)");
     const planFailOut: string[] = [];
     const planFailed = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planFailOut, lsCode: 128 });
     await ok(() => planFailed.code === 0 && planFailOut.join("\n").includes("publish:  NO — a read before the claim failed") && planFailOut.join("\n").includes("unable to access"), "--plan --publish with a read that fails: a NO line saying so, the rest of the plan printed");
@@ -1276,7 +1278,13 @@ export async function selfCheck(): Promise<number> {
           chmodSync(join(sharedRunner, "anthropic.key"), 0o644);
           const openKey = await runTaken(env, taken.taken, noZero);
           await ok(() => openKey.kind === "refused" && openKey.message.includes("owner-only"), "an Anthropic key others can read is refused");
-          // No case goes past the key: developerGit() runs /usr/bin/xcode-select, which Linux CI doesn't have.
+          // The install's run-time packages (SMD-5376). The install is this checkout, which pins one, and this state
+          // directory has no record of a put: refused, and by the state directory the run was given.
+          chmodSync(join(sharedRunner, "anthropic.key"), 0o600);
+          const unput = await runTaken(env, taken.taken, noZero);
+          await ok(() => unput.kind === "refused" && unput.code === 2 && unput.scope === "run" && unput.message.startsWith("the install's packages don't hold: the install pins ") && unput.message.includes(`there is no record of its packages at ${join(env.state, PACKAGES_RECORD)}`) && unput.message.endsWith("run setup.ts checkout again, which installs them"), "runTaken: an install whose packages no record covers is refused, code 2, a refusal about the run, naming what mends it (SMD-5376)");
+          chmodSync(join(sharedRunner, "anthropic.key"), 0o644);
+          // No case goes past the packages: developerGit() runs /usr/bin/xcode-select, which Linux CI doesn't have.
         }
       }
     }
