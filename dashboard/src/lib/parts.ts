@@ -16,8 +16,10 @@
 // holds the writer's printed).
 //
 // Pure, and shared by the server's load and the suites: nothing here reads the session or the environment. Beside the
-// dashboard's own pure modules it imports three of the server's, each of which imports nothing (the pass key's rule,
-// the listing's line cleaner and the core's notice for outside text), and the core's types, which are erased.
+// dashboard's own pure modules it imports three of the server's (the pass key's rule, the listing's line cleaner
+// and the core's notice for outside text), and the core's types, which are erased. The first two import nothing; the
+// notice's module imports the record guard (is-record.ts), which imports nothing (PR 3d-2's review pass 1: this said
+// each of the three imports nothing, from before that guard was a module of its own).
 
 import { cursorIn, TRUST_WORDS } from './browse';
 import { addressOf, wholeIn, wordIn, wordOf } from './params';

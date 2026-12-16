@@ -24,30 +24,27 @@
 	const actionOf = (name: 'accept' | 'reject') => `?/${name}${data.here ? `&${data.here}` : ''}`;
 	/** A part as a button's label names it: its id's first eight characters, enough to tell the page's rows apart. */
 	const short = (id: string) => id.slice(0, 8);
-	/** A refusal of a decision on this row: said beside it, with "Accept anyway" where force waives it. */
+	/**
+	 * A refusal of a decision on this row: said beside it, with "Accept anyway" where force waives it. That button is
+	 * the row's own form's (review pass 1: it was a form of its own, which posted the note of the refused decision
+	 * while the row's field beside it, filled with that note, could be changed: a reason typed after reading both
+	 * thoughts was dropped). It posts what the row shows now and the note as its field holds it, with force.
+	 */
 	const refusalOf = (p: Part) => (form?.id === p.id ? form : null);
 	/**
 	 * A refusal said beside no row (no part named, or one this page does not list: gone, on another page, or out of
 	 * the status since) is said at the top, with where to look and, where force waives it, "Accept anyway".
 	 */
 	const unplaced = $derived(form?.error && !data.parts.some((p) => p.id === form?.id) ? form : null);
+	/**
+	 * The part a refusal stands beside, for the line at the top that points to it (review pass 1). The answer to a
+	 * refused decision is a new document, which opens at its top: on a list of 25 to 200 parts a refusal beside a row
+	 * far down was out of view, and the page looked as if the decision had been made.
+	 */
+	const placed = $derived(form?.error && form.id && !unplaced ? form : null);
 </script>
 
 <svelte:head><title>Settled parts · Daemonic Brain</title></svelte:head>
-
-<!-- "Accept anyway" after a refusal force waives: the decision as it was posted, the read and the note with it, and force. -->
-{#snippet anyway(r: NonNullable<ActionData>, describedBy: string | undefined)}
-	{#if r.id && r.forceable}
-		<form method="POST" action={actionOf('accept')} data-testid="force">
-			<input type="hidden" name="id" value={r.id} />
-			<input type="hidden" name="was" value={r.was ?? ''} />
-			{#if r.wasAt}<input type="hidden" name="was_at" value={r.wasAt} />{/if}
-			<input type="hidden" name="note" value={r.note} />
-			<input type="hidden" name="force" value="1" />
-			<button type="submit" class="button text-xs" aria-label="Accept anyway, part {short(r.id)}" aria-describedby={describedBy}>Accept anyway</button>
-		</form>
-	{/if}
-{/snippet}
 
 <section class="space-y-6">
 	<h1 class="text-xl font-semibold">Settled parts</h1>
@@ -60,7 +57,22 @@
 	{#if unplaced}
 		<!-- Where to look, but for a part gone: no status lists that one. -->
 		<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error">{unplaced.error}{#if unplaced.id && !unplaced.gone}{' '}(part <span class="font-mono">{unplaced.id}</span> is not on this page: it may be on another page of this list, or under another status; Status “all” lists every part, oldest judged first, a page at a time){/if}</p>
-		{@render anyway(unplaced, undefined)}
+		{#if unplaced.id && unplaced.forceable}
+			<!-- "Accept anyway" for a part this page does not list: no row's form can carry it, so the decision as it was
+			     posted, the read and the note with it, and force. No field beside it holds the note. -->
+			<form method="POST" action={actionOf('accept')} data-testid="force">
+				<input type="hidden" name="id" value={unplaced.id} />
+				<input type="hidden" name="was" value={unplaced.was ?? ''} />
+				{#if unplaced.wasAt}<input type="hidden" name="was_at" value={unplaced.wasAt} />{/if}
+				<input type="hidden" name="note" value={unplaced.note} />
+				<input type="hidden" name="force" value="1" />
+				<button type="submit" class="button text-xs" aria-label="Accept anyway, part {short(unplaced.id)}">Accept anyway</button>
+			</form>
+		{/if}
+	{/if}
+	{#if placed?.id}
+		<!-- Where the refusal is: the row's own line is the alert, and this one the way to it from the top of the page. -->
+		<p class="text-sm text-amber-300" data-testid="review-refused">That decision was refused, and nothing was written: <a href="#part-{placed.id}" class="underline hover:text-primary-light">the row of part <span class="font-mono">{short(placed.id)}</span></a> says why.</p>
 	{/if}
 
 	<form method="GET" action="{base}/parts" onformdata={tidyForm} class="bg-bg-card border border-white/10 rounded-xl p-5 grid gap-3 sm:grid-cols-4 text-sm items-end" data-testid="filters" data-sveltekit-keepfocus data-sveltekit-noscroll>
@@ -157,6 +169,12 @@
 							<!-- Why the pass settled it, in the settle's own note, as the listing prints it under its WHOLE line (review pass 3). -->
 							{#if p.whole.settleNote !== null}<div class="others-text text-xs text-text-muted [overflow-wrap:anywhere]" data-testid="whole-note">The settle’s note: {p.whole.settleNote}</div>{/if}
 						{/if}
+						{#if refused}
+							<!-- Before the form, so the words are read before its buttons, and described on them too, so a reader
+							     Tabbing back hears why. The row above is the part as it is now: the load runs again after a refused
+							     decision. -->
+							<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error" id="refusal-{p.id}">{refused.error}</p>
+						{/if}
 						{#if data.canReview && (offers.accept || offers.reject)}
 							<!-- One form, a button per decision the part's status takes (SMD-4446 PR 3d-2): the clicked button's
 							     formaction, the page's place in it. The form carries the read: the part's status as this row shows
@@ -175,13 +193,10 @@
 								</label>
 								{#if offers.accept}<button type="submit" formaction={actionOf('accept')} class="button text-xs" aria-label="{offers.accept}, part {short(p.id)}" aria-describedby={refused ? `refusal-${p.id}` : undefined}>{offers.accept}</button>{/if}
 								{#if offers.reject}<button type="submit" formaction={actionOf('reject')} class="button text-xs" aria-label="{offers.reject}, part {short(p.id)}" aria-describedby={refused ? `refusal-${p.id}` : undefined}>{offers.reject}</button>{/if}
+								<!-- After a refusal force waives, where the row still takes an accept: the same form, so the read this
+								     row shows and the note as its field holds it now, and force by the button's own name. -->
+								{#if refused?.forceable && offers.accept}<button type="submit" formaction={actionOf('accept')} name="force" value="1" class="button text-xs" data-testid="anyway" aria-label="Accept anyway, part {short(p.id)}" aria-describedby="refusal-{p.id}">Accept anyway</button>{/if}
 							</form>
-						{/if}
-						{#if refused}
-							<!-- Described on the row's buttons too, so a reader Tabbing back to them hears why. The row above is the
-							     part as it is now: the load runs again after a refused decision. -->
-							<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error" id="refusal-{p.id}">{refused.error}</p>
-							{@render anyway(refused, `refusal-${p.id}`)}
 						{/if}
 					</li>
 				{/each}

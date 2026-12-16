@@ -27,9 +27,12 @@ export const load: PageServerLoad = async (event) => {
 	const session = event.locals.session!;
 	const flash = partsCookie(event.locals.sessionCookie);
 	const said = event.cookies.get(flash);
-	if (said !== undefined) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
 	const q = readParts(event.url.searchParams);
 	const v = (await read(event, session, 'list_settled_parts', partsInput(q))) as PartsResult;
+	// Cleared once the list has answered, on the page that says it (review pass 1: it was cleared before the read, so
+	// a list the core did not answer sent the error page with the cookie gone, and what the decision did, and what
+	// force waived, was never said). Kept past a failed load, it is said by the next page within its minute.
+	if (said !== undefined) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
 	return partsPage(v, q, `${base}/parts`, { canReview: may(session, 'review_settled_part'), done: said ? partDone(said) : null });
 };
 
