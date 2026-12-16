@@ -8,7 +8,7 @@
  *   bun scripts/agent-runner/round-check.ts --self-check
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import commitlint from "../commitlint.config.ts";
@@ -153,42 +153,28 @@ export async function selfCheck(): Promise<number> {
       ok("error" in histories && !("conflict" in histories), `unrelated histories are an error, not a conflict (${JSON.stringify(histories).slice(0, 200)})`);
     });
 
-    await section("mergeMain: no hook of the repository's runs, and every call carries the runner's flags", async () => {
-      const hooked = freshRepo();
-      const hHead = hooked.commit(hooked.tree({ "f.txt": "work\n", "g.txt": "g\n" }), [hooked.base], "[core] work (SMD-9)", asBot);
-      const hMain = hooked.commit(hooked.tree({ "f.txt": "base\n", "g.txt": "g\n", "m.txt": "m\n" }), [hooked.base], "[core] main (SMD-8)");
-      const marker = join(root, "hook-ran");
-      const plant = (dir: string) => {
-        mkdirSync(dir, { recursive: true });
-        for (const name of ["reference-transaction", "pre-commit", "commit-msg", "post-commit", "pre-merge-commit", "post-merge", "post-rewrite"]) {
-          writeFileSync(join(dir, name), `#!/bin/sh\ntouch '${marker}'\n`);
-          chmodSync(join(dir, name), 0o755);
-        }
-      };
-      plant(join(hooked.bare, "hooks"));
-      plant(join(root, "planted-hooks"));
-      fx(hooked.bare, ["config", "core.hooksPath", join(root, "planted-hooks")]);
-      // The positive control: the planted hooks run for a plain git that moves a ref.
-      fx(hooked.bare, ["update-ref", "refs/heads/probe", hHead]);
-      ok(existsSync(marker), "the planted hook runs for a plain git moving a ref (the control)");
-      rmSync(marker, { force: true });
-      fx(hooked.bare, ["-c", "core.hooksPath=/dev/null", "update-ref", "-d", "refs/heads/probe"]);
+    // No hook is planted here: mergeMain runs only plumbing that fires none (no ref moves, no index), so no hook could
+    // run whatever the flags said, and a "no hook ran" case could never fail (review pass 2). What holds the hooks and
+    // fsmonitor off is ROUND_GIT on every call, held equal to live-run.ts LOCAL_GIT, below.
+    await section("mergeMain: every call carries the runner's flags and its environment", async () => {
+      const flagged = freshRepo();
+      const fHead = flagged.commit(flagged.tree({ "f.txt": "work\n", "g.txt": "g\n" }), [flagged.base], "[core] work (SMD-9)", asBot);
+      const fMain = flagged.commit(flagged.tree({ "f.txt": "base\n", "g.txt": "g\n", "m.txt": "m\n" }), [flagged.base], "[core] main (SMD-8)");
       const seen: string[][] = [];
       const recording: GitSpawn = async (argv, env) => {
         seen.push(argv);
         return realGitSpawn(argv, env);
       };
-      const r = await mergeMain(recording, hooked.bare, home, { head: hHead, main: hMain, bot: BOT, ticket: TICKET, round: 1 });
+      const r = await mergeMain(recording, flagged.bare, home, { head: fHead, main: fMain, bot: BOT, ticket: TICKET, round: 1 });
       ok("base" in r && r.merged, "the merge is made");
-      ok(!existsSync(marker), "and no hook ran");
       ok(seen.length > 0 && seen.every((a) => a.slice(0, ROUND_GIT.length).join(" ") === ROUND_GIT.join(" ")), "every git call starts with the runner's flags");
       ok(ROUND_GIT.join(" ") === LOCAL_GIT.join(" ") && ROUND_GIT.includes("core.hooksPath=/dev/null") && ROUND_GIT.includes("core.fsmonitor=false"), "which are live-run.ts LOCAL_GIT's: hooks and fsmonitor off");
       const asked: Record<string, string>[] = [];
-      await checkRunnerMerge(async (argv, env) => (asked.push(env), realGitSpawn(argv, env)), hooked.bare, home, "a".repeat(40), { head: hHead, main: hMain, bot: BOT, message });
+      await checkRunnerMerge(async (argv, env) => (asked.push(env), realGitSpawn(argv, env)), flagged.bare, home, "a".repeat(40), { head: fHead, main: fMain, bot: BOT, message });
       ok(asked.length > 0 && asked.every((e) => e.GIT_CONFIG_GLOBAL === "/dev/null" && e.GIT_CONFIG_NOSYSTEM === "1" && e.HOME === home), "git runs with the runner's environment: no global or system config, git's own HOME");
-      fx(hooked.bare, ["config", "i18n.commitEncoding", "ISO-8859-1"]);
-      const enc = await mergeMain(git, hooked.bare, home, { head: hHead, main: hMain, bot: BOT, ticket: TICKET, round: 2 });
-      ok("base" in enc && enc.merged && !/^encoding /m.test(objectOf(hooked.bare, enc.base).split("\n\n")[0]!), "a repository's commit encoding puts no encoding header on the merge");
+      fx(flagged.bare, ["config", "i18n.commitEncoding", "ISO-8859-1"]);
+      const enc = await mergeMain(git, flagged.bare, home, { head: fHead, main: fMain, bot: BOT, ticket: TICKET, round: 2 });
+      ok("base" in enc && enc.merged && !/^encoding /m.test(objectOf(flagged.bare, enc.base).split("\n\n")[0]!), "a repository's commit encoding puts no encoding header on the merge");
     });
 
     await section("mergeMain: a repository's author and committer config can't make the merge another's (review pass 1)", async () => {
@@ -197,9 +183,11 @@ export async function selfCheck(): Promise<number> {
       const oMain = own.commit(own.tree({ "f.txt": "base\n", "g.txt": "g\n", "m.txt": "m\n" }), [own.base], "[core] main (SMD-8)");
       fx(own.bare, ["config", "author.name", "Someone Else"]);
       fx(own.bare, ["config", "committer.email", "someone@example.com"]);
-      // The control: git's user.* on the command line alone loses to the repository's author.* and committer.*.
-      const plain = Bun.spawnSync(["/usr/bin/git", "-C", own.bare, "-c", `user.name=${BOT.name}`, "-c", `user.email=${BOT.email}`, "commit-tree", "-m", "x", "-p", oHead, `${oHead}^{tree}`], { env: { PATH: "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdout: "pipe", stderr: "pipe" });
-      const plainHeader = objectOf(own.bare, plain.stdout.toString().trim());
+      // The control: git's user.* on the command line alone loses to the repository's author.* and committer.*. The
+      // fixtures' git, without fx's identity variables, which would outrank both.
+      const plain = Bun.spawnSync([GIT, "-C", own.bare, "-c", `user.name=${BOT.name}`, "-c", `user.email=${BOT.email}`, "commit-tree", "-m", "x", "-p", oHead, `${oHead}^{tree}`], { env: { PATH: "/usr/bin:/bin", HOME: home, LANG: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdout: "pipe", stderr: "pipe" });
+      ok(plain.exitCode === 0, `the control's commit is made (${plain.stderr.toString().trim().slice(0, 160)})`);
+      const plainHeader = plain.exitCode === 0 ? objectOf(own.bare, plain.stdout.toString().trim()) : "";
       ok(plainHeader.includes("author Someone Else <") && plainHeader.includes(" <someone@example.com> "), "the control: the repository's config wins over user.* on the command line");
       const r = await mergeMain(git, own.bare, home, { head: oHead, main: oMain, bot: BOT, ticket: TICKET, round: 1 });
       const header = "base" in r ? objectOf(own.bare, r.base).split("\n\n")[0]! : "";
@@ -257,7 +245,7 @@ export async function selfCheck(): Promise<number> {
       const two = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", true, P2)] }), "file", true);
       ok(two.rounds === 2 && two.lastReadAt === "2026-12-16T10:00:00Z" && two.pushedHead === P2, "two that pushed: two rounds, the last's read time and head");
       const short = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", true, null)] }), "file", true);
-      ok(short.rounds === 2 && short.lastReadAt === "2026-12-16T10:00:00Z" && short.pushedHead === P1, "a second that ended short after its session: it counts and read, but the head last pushed is the first's");
+      ok(short.rounds === 2 && short.lastReadAt === "2026-12-15T10:00:00Z" && short.pushedHead === P1, "a second that ended short after its session, pushing nothing: it counts, but neither the window nor the head moves (review pass 2)");
       const before = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", false, null)] }), "file", true);
       ok(before.rounds === 1 && before.lastReadAt === "2026-12-15T10:00:00Z" && before.pushedHead === P1, "a second that ended before its session counts for nothing: neither a round nor a read");
       const none = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, null)] }), "file", true);
@@ -265,7 +253,9 @@ export async function selfCheck(): Promise<number> {
       ok(publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1)], ci: { head: P1, failed: ["checks"] } }), "file", true).ciFailed && !publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1)], ci: { head: H, failed: ["checks"] } }), "file", true).ciFailed, "CI failed on the round's head is a failure of the head last pushed; on the publish's head, no longer");
       // Review pass 1: a push's outcome, and the rounds read by their number.
       const refused = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1, "no")] }), "file", true);
-      ok(refused.pushedHead === H && refused.pushUnsettled === undefined && refused.rounds === 1, "a round whose push didn't land leaves the record's head as the one last pushed");
+      ok(refused.pushedHead === H && refused.pushUnsettled === undefined && refused.rounds === 1 && refused.lastReadAt === null, "a round whose push didn't land leaves the record's head as the one last pushed, and the window at the PR's opening (review pass 2)");
+      const refusedAfter = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1, "yes"), round(2, "2026-12-16T10:00:00Z", true, P2, "no")] }), "file", true);
+      ok(refusedAfter.lastReadAt === "2026-12-15T10:00:00Z" && refusedAfter.rounds === 2, "a later round whose push was refused counts, and the feedback it read is still the next round's (review pass 2)");
       const maybe = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1, "maybe")] }), "file", true);
       ok(maybe.pushUnsettled === 1 && maybe.pushedHead === "", `a round whose push may have landed leaves the head unknown (${JSON.stringify(maybe)})`);
       const held = reworkFirstReasons(ticketFor(), [maybe], RULES).reasons;
@@ -276,8 +266,10 @@ export async function selfCheck(): Promise<number> {
       ok(noAfterYes.pushedHead === P1, "a later refused push leaves the earlier taken push's head");
       const unordered = publishedRun(rec({ rounds: [round(2, "2026-12-16T10:00:00Z", true, P2), round(1, "2026-12-15T10:00:00Z", true, P1)] }), "file", true);
       ok(unordered.lastReadAt === "2026-12-16T10:00:00Z" && unordered.pushedHead === P2 && unordered.rounds === 2, "rounds out of order in the list are read by their number");
-      const badRead = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), { ...round(2, "x", true, null), readAt: null as unknown as string }] }), "file", true);
-      ok(badRead.lastReadAt === "2026-12-15T10:00:00Z" && badRead.rounds === 2, "a latest round with no read time leaves the latest one that has one, never null");
+      const badRead = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), { ...round(2, "x", true, P2), readAt: null as unknown as string }] }), "file", true);
+      ok(badRead.lastReadAt === "2026-12-15T10:00:00Z" && badRead.rounds === 2, "a latest round that pushed with no read time leaves the latest one that has one, never null");
+      const emptyRead = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "", true, P2)] }), "file", true);
+      ok(emptyRead.lastReadAt === "2026-12-15T10:00:00Z" && emptyRead.pushedHead === P2, "a latest round whose read time doesn't parse (\"\") leaves the earlier one that does (review pass 2)");
     });
 
   } catch (e) {

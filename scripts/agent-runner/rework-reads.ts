@@ -34,7 +34,7 @@ export const isPublished = (r: RunRecord): boolean => r.pr !== null && r.outcome
 /**
  * A published run as the rework rule reads it, from its record (`isPublished`): its rounds are those whose worker
  * session started (record.ts `ReworkRound`; one that ended before it counts for nothing, SMD-5327), the latest of them
- * by number with a read time read the feedback then, and the commit the runner last pushed is the `pushedHead` of the
+ * by number whose push landed (`pushed` `yes`) and whose read time parses read the feedback then, and the commit the runner last pushed is the `pushedHead` of the
  * latest such round whose push GitHub took (`pushed` `yes`), else the record's `head`; a later push that may or may
  * not have landed (`maybe`) is `pushUnsettled` (a record with no `rounds` reads as before any round). Its claim's token
  * is kept when claims.ts `tokenState` finds a file at its path, and odd when it finds something else there (review
@@ -43,13 +43,15 @@ export const isPublished = (r: RunRecord): boolean => r.pr !== null && r.outcome
  * answer, or null.
  */
 export function publishedRun(r: RunRecord, token: "file" | "none" | "odd", prOpen: boolean | null): PublishedRun {
-  // The rounds that count: those whose worker session started, latest first by their number, not their place in the
-  // list. A round that ended before its session read feedback no session took, so its `readAt` leaves the window where
-  // it was (the PR's opening, before any round: rework.ts).
+  // The rounds that count toward the cap: those whose worker session started, latest first by their number, not their
+  // place in the list.
   const counted = (Array.isArray(r.rounds) ? r.rounds : [])
     .filter((x) => typeof x === "object" && x !== null && x.sessionStarted === true && Number.isFinite(x.n))
     .sort((a, b) => b.n - a.n);
-  const readAt = counted.find((x) => typeof x.readAt === "string")?.readAt ?? null;
+  // The feedback's window moves only for a round whose push landed: one that pushed nothing acted on nothing it read, so
+  // that feedback is still the next round's (the maintainer's call, review pass 2). A read time that doesn't parse moves
+  // nothing. Before any such round, the PR's opening stands in (rework.ts).
+  const readAt = counted.find((x) => x.pushed === "yes" && typeof x.readAt === "string" && Number.isFinite(Date.parse(x.readAt)))?.readAt ?? null;
   // The latest round whose push ran decides the head the runner last pushed: a `yes`, its head. A `maybe` may have
   // landed or not, and either guess can make the rule misread the PR's head as someone else's push, for good: the
   // ticket is held, saying so, until PR 2's read of GitHub settles it, as step 0 settles a publish's `maybe`. A `no`

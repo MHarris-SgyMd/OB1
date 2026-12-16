@@ -63,7 +63,9 @@ export function rebaseOnto(git: GitRun, repo: string, opts: { base: string; head
   // The bot as author and committer. `author.*` and `committer.*` outrank `user.*`, so a repository's own would win over
   // `user.*` alone; on the command line they are git's highest config scope, which no repository's file overrides, and
   // the runner's environment (gitEnv) sets no GIT_AUTHOR_* or GIT_COMMITTER_* above them (SMD-5327 PR 1 review pass 1).
-  const ident = ["-c", `user.name=${opts.bot.name}`, "-c", `user.email=${opts.bot.email}`, "-c", `author.name=${opts.bot.name}`, "-c", `author.email=${opts.bot.email}`, "-c", `committer.name=${opts.bot.name}`, "-c", `committer.email=${opts.bot.email}`];
+  // UTF-8 as the commit encoding, so a repository's `i18n.commitEncoding` puts no `encoding` header on a commit, which
+  // the gate refuses (review pass 2).
+  const ident = ["-c", "i18n.commitEncoding=UTF-8", "-c", `user.name=${opts.bot.name}`, "-c", `user.email=${opts.bot.email}`, "-c", `author.name=${opts.bot.name}`, "-c", `author.email=${opts.bot.email}`, "-c", `committer.name=${opts.bot.name}`, "-c", `committer.email=${opts.bot.email}`];
   let tip = opts.onto;
   try {
     for (const c of commits) {

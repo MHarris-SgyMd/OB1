@@ -98,10 +98,11 @@ export const SESSION_UNENDED = "unknown";
  * One rework round of a published run, as the published run's record keeps it (`RunRecord.rounds`, SMD-5327):
  *   - `n`, the round's number, from 1;
  *   - `run`, the round's own run id, whose record says the rest;
- *   - `readAt`, when the round read its feedback from the PR: feedback made after it is the next round's;
- *   - `sessionStarted`, whether its worker session started. Only such a round counts toward `limits.reworkRounds`, and
- *     only its `readAt` moves the feedback's window: a round that ended before its session (a conflict at the merge, a
- *     service not answering) counts neither, and its feedback is still unread;
+ *   - `readAt`, when the round read its feedback from the PR. Only a round whose push landed (`pushed` `yes`) moves the
+ *     feedback's window to it, so feedback made after it is the next round's: a round that pushed nothing acted on
+ *     nothing it read, and that feedback stays the next round's (SMD-5327 PR 1 review pass 2);
+ *   - `sessionStarted`, whether its worker session started. Only such a round counts toward `limits.reworkRounds`: a
+ *     round that ended before its session (a conflict at the merge, a service not answering) doesn't;
  *   - `pushedHead`, the head the round would push to the PR, written before the push, or null while it has none;
  *   - `pushed`, what came of that push: `yes`, GitHub took it; `no`, it didn't land (GitHub refused it, or it never ran,
  *     `main`'s branch moved since); `maybe`, it ran and threw or failed in a way that leaves it unknown, until a read of
