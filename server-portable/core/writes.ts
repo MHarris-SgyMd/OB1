@@ -88,6 +88,14 @@ function foldedNames(plugins: readonly string[]): { name: string; own: string }[
   return folded;
 }
 /**
+ * The plugin owning the label one key and its value make, not `caller` (review pass 4): a key under a plugin's name,
+ * or a key a reader takes for `source` (`Source`, `SOURCE`, a nested `source`) whose text names a plugin. The top-level
+ * `source` of a patch is held to its alphabet before this; anywhere else it is a key like another.
+ */
+function labelOwner(plugins: readonly string[], key: string, value: unknown, caller: string | undefined): string | undefined {
+  return keyOwner(plugins, key, caller) ?? (typeof value === "string" && labelFold(key) === "source" ? sourceOwner(plugins, value, caller) : undefined);
+}
+/**
  * The plugin owning a key at any depth of a metadata value, not `caller` (review pass 2): a nested object's keys are
  * shown to a reader as a top-level key's are. Walked without recursion, as patchTextProblem walks, a patch's depth
  * being the caller's.
@@ -98,7 +106,7 @@ function nestedKeyOwner(plugins: readonly string[], value: unknown, caller: stri
     const v = stack.pop();
     if (v === null || typeof v !== "object") continue;
     for (const [name, x] of Object.entries(v)) {
-      const owner = Array.isArray(v) ? undefined : keyOwner(plugins, name, caller);
+      const owner = Array.isArray(v) ? undefined : labelOwner(plugins, name, x, caller);
       if (owner !== undefined) return owner;
       stack.push(x);
     }
@@ -938,9 +946,12 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
       && (typeof metadata_patch.source !== "string" || !SOURCE_RE.test(metadata_patch.source.trim().toLowerCase()))) {
     return refuse({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "bad_source", key: "source" });
   }
+  // …and stored as it was held (review pass 4): ` MCP ` was checked as `mcp` and kept as sent, which an egress
+  // policy's `source:` term, reading it exactly, missed.
+  if (metadata_patch !== undefined && typeof metadata_patch.source === "string") metadata_patch = { ...metadata_patch, source: metadata_patch.source.trim().toLowerCase() };
   // The board's label is its importers' (SMD-3600), by a patch as by a capture: a key's own row relabelled so would be a
   // ticket row board-sync's release trusts (review pass 2).
-  const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source.trim().toLowerCase() : undefined;
+  const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source : undefined;
   if (patchSource !== undefined && IMPORTER_SOURCES.has(patchSource)) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource });
   // A plugin's labels are its own by a patch too (SMD-5384): its name as the source, and every key under its prefix,
   // whatever the value, null included, as a capture's keys are refused whatever theirs. A patch may still set another
@@ -949,7 +960,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   const patchPlugin = patchSource !== undefined ? sourceOwner(ctx.pluginNames, patchSource, opts.plugin) : undefined;
   if (patchSource !== undefined && patchPlugin !== undefined) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource, plugin: patchPlugin });
   for (const [key, value] of metadata_patch !== undefined ? Object.entries(metadata_patch) : []) {
-    const owner = keyOwner(ctx.pluginNames, key, opts.plugin) ?? nestedKeyOwner(ctx.pluginNames, value, opts.plugin);
+    const owner = labelOwner(ctx.pluginNames, key, value, opts.plugin) ?? nestedKeyOwner(ctx.pluginNames, value, opts.plugin);
     if (owner !== undefined) return refuse({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "plugin_key", plugin: owner, ...(META_KEY_RE.test(key) ? { key } : {}) });
   }
   // The thought and the pointer, each by id else by client_key (SMD-3314).

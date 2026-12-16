@@ -100,7 +100,7 @@ Held by the maintainer's review:
   - a forged source is refused `REFUSED_SOURCE_RESERVED`, naming the plugin;
   - a forged key is refused `REFUSED_METADATA_SHAPE` with problem `plugin_key`, naming the plugin. A patch that sets the key or clears it is refused the same way.
 
-  A patch's keys are compared as a reader takes them: case, camel case, a character that shows nothing (a zero-width space, a variation selector), and any run of punctuation or space in place of an underscore make no difference. A letter from another script that looks like a Latin one does. A patch's `source` is held to capture's alphabet, or null.
+  A patch's keys are compared as a reader takes them: case, camel case, a character that shows nothing (a zero-width space, a variation selector), and any run of punctuation or space in place of an underscore make no difference. A letter from another script that looks like a Latin one does. A key a reader takes for `source` (`Source`, a nested `source`) whose text names a plugin is refused as the plugin's label too. A patch's `source` is held to capture's alphabet once trimmed and lower-cased, and stored so, or null.
 
   Two limits:
   - **Only writes through the brain's tools are checked** (REST and MCP, and `ctx.call`). A writer with the database's own grants, such as a `db/` script or an importer that calls the store directly, is not checked, as for the board's `linear`.
