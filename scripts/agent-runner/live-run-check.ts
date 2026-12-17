@@ -150,7 +150,7 @@ export async function selfCheck(): Promise<number> {
     }
   }, "gitRunner counts stdout's bytes as git wrote them: ten 0xFF bytes are ten, not the thirty they decode to");
 
-  console.log("a session is started with the turns and budget its request carries, which its brief names (SMD-5313)");
+  console.log("sessionLimitsFor builds a session's limits from its request's turns and budget, which its brief names (SMD-5313)");
   await ok(() => {
     const l = sessionLimitsFor({ maxBudgetUsd: 7.5, maxTurns: 150 });
     return l.maxTurns === 150 && l.maxBudgetUsd === 7.5 && l.model === "claude-opus-5-5" && l.effort === "xhigh";

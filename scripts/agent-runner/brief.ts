@@ -133,7 +133,7 @@ export function limitsSection(limits: SessionBriefLimits, branch: string, checkp
     "# Your limits",
     `- This session stops at the first of these: ${minutesOf(limits.timeMs)}, ${turnsOf(limits.turns)}, or ${dollarsOf(limits.budgetUsd)} of spend. A session stopped by one hands back no report and no reason.`,
     "- Pace the work to fit: prefer the checks the directories you touched need over long suites, and leave to CI what your sandbox can't run. If the work won't fit, stop and say why (the way out) before a limit stops you.",
-    `- After each commit, write a checkpoint bundle of the branch to ${checkpointPath} (\`git bundle create ${checkpointPath} ${branch}\`), replacing the last one. It is not the done condition's bundle: write that one only when the work is done, and none when you take the way out. A checkpoint is no reason to run on past what fits: when the work won't fit, the way out is still how you end with your reason.`,
+    `- After each commit, write a checkpoint bundle of the branch to ${checkpointPath} (\`git bundle create ${checkpointPath} ${branch}\`), replacing the last one. It is not the done condition's bundle: write that one when you end with your report, and none when you take the way out. A checkpoint is no reason to run on past what fits: when the work won't fit, the way out is still how you end with your reason.`,
   ];
 }
 
@@ -246,7 +246,7 @@ export function buildBrief(input: BriefInput): string {
     "# What the runner has done, and does for you",
     "- It confirmed the ticket is eligible and unheld, and claimed it. Do not re-check or re-claim.",
     '- It stands in for "the user". Wherever CLAUDE.md or a house rule says to ask the user, ask by stopping with your question (the way out). You will get no answer mid-run.',
-    "- It, not you, pushes commits and writes any comment. You only commit on your branch and write the bundles named below.",
+    `- It, not you, pushes commits and writes any comment. You only commit on your branch and write the ${pacing ? "bundles" : "bundle"} named below.`,
     "",
     ...neighboursSection(neighbours),
     "# What you may and may not do",
@@ -271,7 +271,7 @@ export function buildBrief(input: BriefInput): string {
     "- A short final message as your report: what changed, each Verify item quoted with how you checked it (the bar's last part), and anything left undone.",
     "",
     "# The way out",
-    "- If the ticket is unclear, unsafe, needs a decision, needs a container or a service you don't have, needs a line the gate's secret scan would flag (the bar, above), or is bigger than one PR: stop and say why. That is an expected, clean end, not a failure — the runner hands the ticket back to a person with your reason.",
+    `- If the ticket is unclear, unsafe, needs a decision, needs a container or a service you don't have, needs a line the gate's secret scan would flag (the bar, above), ${pacing ? "won't fit within your limits (above), " : ""}or is bigger than one PR: stop and say why. That is an expected, clean end, not a failure — the runner hands the ticket back to a person with your reason.`,
   ].join("\n");
 }
 
@@ -395,7 +395,7 @@ export function buildResumeBrief(input: ResumeBriefInput): string {
     "- An updated short report, whole in itself: when your changes are taken it takes your first one's place, at the gate and on the PR. Say what the branch changes, what you changed for the findings, each of the ticket's Verify items again (quote it, then say how you checked it or why you couldn't), and anything left undone.",
     "",
     "# The way out",
-    "- If addressing a finding needs a decision, is unsafe, needs a container or service you don't have, or is bigger than this ticket: stop and say why, writing no new done bundle. That is a clean end, not a failure — the runner keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them, for a person to decide.",
+    "- If addressing a finding needs a decision, is unsafe, needs a container or service you don't have, won't fit within your limits (above), or is bigger than this ticket: stop and say why, writing no new done bundle. That is a clean end, not a failure — the runner keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them, for a person to decide.",
   ].join("\n");
 }
 
