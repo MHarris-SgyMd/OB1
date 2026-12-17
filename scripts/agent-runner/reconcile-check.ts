@@ -287,6 +287,7 @@ export async function selfCheck(): Promise<number> {
       const ROUND = { n: 1, published: "run-0", pr: 12, claimId: "claim-1", startHead: "c".repeat(40), main: null, merged: null };
       ok((["file", "none", "odd"] as const).every((t) => classify({ ...base, outcome: null, claimId: null, round: ROUND }, t) === "round" && classify({ ...base, outcome: null, pr: 12, round: ROUND }, t) === "round"), "a round's record with no outcome: a round, never published, died or released, whatever the token and even with a PR written in it");
       ok(classify({ ...base, outcome: "work-failure", claimId: null, round: ROUND }, "none") === "finished", "a round's record settled with nothing owed: finished");
+      ok(classify({ ...base, outcome: "work-failure", owed: [], round: ROUND }, "file") === "finished", "a settled round's record naming a claim whose token is there: finished, never stranded, so no release of the published run's claim is owed (review pass 2)");
       // rework-reads.ts reads "published" without importing this file (an import cycle through report.ts): the two agree (SMD-5325).
       const shapes = [{ pr: 12, outcome: null }, { pr: null, outcome: null }, { pr: 12, outcome: "work-failure" }, { pr: null, outcome: "passed" }, { pr: 12, outcome: null, claimId: null }, { pr: 12, outcome: null, step: "publish" }, { pr: null, outcome: null, step: "publish" }, { pr: null, outcome: null, claimId: null, round: ROUND }, { pr: 12, outcome: null, round: ROUND }, { pr: null, outcome: "work-failure", claimId: null, round: ROUND }];
       ok(shapes.every((sh) => (["file", "none", "odd"] as const).every((t) => { const r = { ...base, ...sh } as typeof base; return isPublished(r) === (classify(r, t) === "published"); })), "rework-reads.ts isPublished answers as classify's published, whatever the token (SMD-5325)");
@@ -924,7 +925,7 @@ export async function selfCheck(): Promise<number> {
         const rdir = runDir(w.state, rr.run);
         updateRecord(rdir, (r) => {
           r.step = o.step ?? "gate";
-          r.round = { n: 1, published: o.published ?? w.run, pr: 12, claimId: "claim-1", startHead: H, main: null, merged: null };
+          r.round = { n: 1, published: o.published === "self" ? rr.run : (o.published ?? w.run), pr: 12, claimId: "claim-1", startHead: H, main: null, merged: null };
           if (o.worker !== false) r.sessions = [{ role: "worker", turns: 3, costUsd: 1, ended: "finished" }];
         });
         return { ...w, rdir };
@@ -974,6 +975,9 @@ export async function selfCheck(): Promise<number> {
       const odd = roundWorld({}, { published: "../x" });
       const oddRes = await reconcile(pubDeps(odd, {}, {}, { pr: "open", head: X }).d);
       ok(readRecord(odd.rdir).outcome === "work-failure" && readRecord(odd.rdir).notes.some((t) => t.includes("isn't named as a run")) && readRecord(odd.dir).rounds?.[0]?.endedAt === undefined && oddRes.reports.length > 0, "a published run named by a path: the round settles, and no other record is written");
+      const self = roundWorld({}, { published: "self" });
+      await reconcile(pubDeps(self, {}, {}, { pr: "open", head: X }).d);
+      ok(readRecord(self.rdir).notes.some((t) => t.includes("isn't named as a run")) && !readRecord(self.rdir).notes.some((t) => t.includes("holds no open entry")), "a round naming its own record as the published run's: not taken as one (review pass 2)");
       const other = roundWorld({}, { ticket: "SMD-10" });
       await reconcile(pubDeps(other, {}, {}, { pr: "open", head: X }).d);
       ok(readRecord(other.rdir).notes.some((t) => t.includes("is of SMD-9, not SMD-10")) && readRecord(other.dir).rounds?.[0]?.endedAt === undefined, "a published record of another ticket: no round entry ended there");
@@ -997,6 +1001,19 @@ export async function selfCheck(): Promise<number> {
       ok((await settled({ head: H, commits: { shas: [H], more: true } })).pushed === "maybe", "as many commits as GitHub lists, the head not among them: left a maybe");
       ok((await settled({ head: X }, { pushed: undefined, endedAt: undefined })).pushed === "yes", "a head written with no outcome and no end (killed mid-push) is settled the same way");
       ok((await settled({ pr: "merged", head: X })).pushed === "yes" && (await settled({ pr: "closed", head: H, commits: { shas: [H] } })).pushed === "no", "the PR merged or closed meanwhile: settled all the same, before its end is settled, landed or not (review pass 1)");
+      // Merged with its commits unread: the PR's end waits a tick, since it is settled once and a read again may settle the
+      // push; a list cut short won't read otherwise, so the end is settled and the push left unknown (review pass 2).
+      const held = maybe();
+      const hx = pubDeps(held, {}, {}, { pr: "merged", head: H, commits: "fail" });
+      const hres = await reconcile(hx.d);
+      const hrec = readRecord(held.dir);
+      ok(hrec.outcome === null && hrec.rounds?.[0]?.pushed === "maybe" && !hx.fetchCalls.some((c) => c.url.includes("/release")) && comments(hx.gqlCalls) === 0 && reconcileLines(hres).some((l) => l.includes("its end is settled next tick")), "merged, the commits unread: nothing settled, released or said, its end left for the next tick");
+      const hy = pubDeps(held, {}, {}, { pr: "merged", head: H, commits: { shas: [H, X] } });
+      await reconcile(hy.d);
+      ok(readRecord(held.dir).rounds?.[0]?.pushed === "yes" && readRecord(held.dir).prEnd?.state === "merged", "the next tick reads the commits: the push settled, then the PR's end");
+      const cut = maybe();
+      await reconcile(pubDeps(cut, {}, {}, { pr: "closed", head: H, commits: { shas: [H], more: true } }).d);
+      ok(readRecord(cut.dir).prEnd?.state === "closed" && readRecord(cut.dir).rounds?.[0]?.pushed === "maybe", "closed, its commits cut short: the end settled, the push left unknown, since a read again would read the same");
       const pr = await settled({ pr: "fail" as const });
       ok(pr.pushed === "maybe" && !pr.seq.includes("gh:commits"), "the PR can't be read: nothing settled");
     });
@@ -1033,6 +1050,9 @@ export async function selfCheck(): Promise<number> {
       await reconcile(pubDeps(red2, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: ["Brain Checks"] } }).d);
       const ro = readRecord(red2.dir).owed;
       ok(ro.filter((o) => o.kind === "comment" && o.about === "ci").length === 1 && ro.filter((o) => o.kind === "label").length === 1, "CI failed on the round's head too: still one CI comment and one relabel owed");
+      const fresh = pubWorld((r) => { r.ci = { head: H, failed: [] }; r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "yes", endedAt: "2026-12-01T01:00:00.000Z" }]; });
+      await reconcile(pubDeps(fresh, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: ["Brain Checks"] } }).d);
+      ok(readRecord(fresh.dir).owed.some((o) => o.kind === "label" && o.about === "ci"), "the relabel step 0 owes for a CI failure is marked as CI's, so a later pass can drop it (review pass 2)");
       const otherLabel = owedFrom("other");
       await reconcile(pubDeps(otherLabel, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: [] } }).d);
       ok(readRecord(otherLabel.dir).owed.some((o) => o.kind === "label" && o.why === "taken"), "a relabel owed for another reason stays, whatever CI says");

@@ -147,7 +147,9 @@ export type Kind = "published" | "publishing" | "died" | "stranded" | "unclaimed
 
 /** A record's kind (see Kind), with `token` what is at its claim's token path (`none` for a record with no claim). */
 export function classify(r: RunRecord, token: "file" | "none" | "odd"): Kind {
-  if (r.round !== undefined && (r.outcome === null || (Array.isArray(r.owed) && r.owed.length > 0))) return "round";
+  // A round's record is never read as a first run's: settled with nothing owed it is finished, whatever claim or token
+  // it names, so no release of the published run's claim is ever owed for it (review pass 2).
+  if (r.round !== undefined) return r.outcome === null || (Array.isArray(r.owed) && r.owed.length > 0) ? "round" : "finished";
   // A record that says how its claim ended (`claimEnd`) holds it no more, whatever token is left: deleting it may have
   // failed after the write that said so (cut 3b-3b review pass 4).
   const held = r.claimId !== null && token !== "none" && r.claimEnd === undefined;
@@ -1360,23 +1362,28 @@ const LEASE_DAY = 86400;
  * written with no outcome and no end), settled from the PR as GitHub has it now, open, merged or closed (SMD-5327 PR 2a): landed when the
  * round's head is the PR's head, or among the PR's commits (someone pushed over it since); not landed when it is
  * neither. A list of the PR's commits that couldn't be read, or as long as GitHub lists, settles nothing, said, and the
- * rework rule goes on holding the ticket. The record as it stands after.
+ * rework rule goes on holding the ticket. The record as it stands after, and `retry` when a read failed, so a read
+ * again may settle it (review pass 2).
  */
-async function settleRoundPush(gh: PublishedGitHub, dir: string, r: RunRecord, prHead: string, did: string[]): Promise<RunRecord> {
+async function settleRoundPush(gh: PublishedGitHub, dir: string, r: RunRecord, prHead: string, did: string[]): Promise<{ record: RunRecord; retry: boolean }> {
   const n = readRounds(r).unsettled;
-  if (n === null) return r;
+  if (n === null) return { record: r, retry: false };
   const x = (r.rounds ?? []).filter((y) => typeof y === "object" && y !== null && y.n === n).at(-1);
   const head = typeof x?.pushedHead === "string" ? x.pushedHead : "";
   let landed: "yes" | "no" | null = null;
+  let retry = false;
   if (head !== "" && head === prHead) landed = "yes";
   else if (head !== "") {
     const c = await gh.commits(r.pr as number);
-    if (!c.ok) did.push(`whether rework round ${n}'s push landed couldn't be read (${c.detail}): read again next tick`);
+    if (!c.ok) {
+      retry = true;
+      did.push(`whether rework round ${n}'s push landed couldn't be read (${c.detail}): read again next tick`);
+    }
     else if (c.commits.some((k) => k.sha === head)) landed = "yes";
     else if (c.more) did.push(`whether rework round ${n}'s push landed can't be told: PR #${r.pr} has as many commits as GitHub lists`);
     else landed = "no";
   } else landed = "no";
-  if (landed === null) return r;
+  if (landed === null) return { record: r, retry };
   const got = landed;
   updateRecord(dir, (rec) => {
     const y = (rec.rounds ?? []).filter((z) => typeof z === "object" && z !== null && z.n === n).at(-1);
@@ -1385,7 +1392,7 @@ async function settleRoundPush(gh: PublishedGitHub, dir: string, r: RunRecord, p
     rec.notes.push(`step 0: rework round ${n}'s push ${got === "yes" ? "landed" : "didn't land"}, as PR #${rec.pr} shows`);
   });
   did.push(`rework round ${n}'s push ${got === "yes" ? "landed" : "didn't land"}, as its PR shows`);
-  return readRecord(dir);
+  return { record: readRecord(dir), retry: false };
 }
 
 /** Read and settle a published run; `hold` when whether its claim is still the runner's isn't yet known (its claim lost with its PR unread, or past the lease's end with the check unfinished), so nothing is written to its ticket yet. */
@@ -1449,7 +1456,15 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
   const pr = await gh.pr(n, r.branch);
   // A round's push not known to have landed is settled first, from the PR's head and commits as they stand, merged or
   // closed too: a settle of the PR's end comes once, and would leave it unknown for good (review pass 1).
-  if (pr.ok) r = await settleRoundPush(gh, dir, r, pr.head, did);
+  const pushRead = pr.ok ? await settleRoundPush(gh, dir, r, pr.head, did) : null;
+  if (pushRead) r = pushRead.record;
+  // Its end is settled once, after which the record is read no more: while a read again may still settle the round's
+  // push, the end waits for the next tick, nothing written to the ticket meanwhile (review pass 2). A list cut short
+  // won't read otherwise next time: the end is settled, the push left unknown, said.
+  if (pr.ok && pr.state !== "open" && pushRead?.retry) {
+    did.push(`PR #${n} ${pr.state}, but whether a rework round's push landed couldn't be read: its end is settled next tick`);
+    return "hold";
+  }
   if (pr.ok && pr.state !== "open") return closedPr(pr.state, pr.head);
   if (!pr.ok) did.push(`its PR couldn't be read (${pr.detail}): read again next tick, its claim renewed meanwhile`);
 

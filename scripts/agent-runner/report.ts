@@ -113,10 +113,9 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
   const pr = await gh.pr(r.pr, r.branch);
   if (!pr.ok) return { pr, commits: null, ci: null };
   const commits = await gh.commits(r.pr);
-  // CI's first go at the commit the runner last pushed: a rework round's, once its push landed (record.ts
-  // `lastPushedHead`, SMD-5327 PR 2a); none asked while a round's push is unsettled.
-  const head = lastPushedHead(r);
-  const ci = head !== null && COMMIT_ID.test(head) ? await gh.ciFirst(head) : null;
+  // CI's first go at the first run's commit, the pilot's share, whatever rounds pushed after it: a round's CI is step
+  // 0's to say, never a first time (the maintainer's call, SMD-5327 PR 2a review pass 2).
+  const ci = typeof r.head === "string" && COMMIT_ID.test(r.head) ? await gh.ciFirst(r.head) : null;
   return { pr, commits, ci };
 }
 
@@ -339,14 +338,14 @@ function ciOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): CiReport 
   if (typeof r.pr !== "number") return null;
   // The record's own word, once step 0 said CI's result on the ticket for the commit the runner pushed: its first
   // finished read of it, made while the PR's head was still that commit (reconcile.ts), a cancelled run counted failed.
-  const head = lastPushedHead(r);
-  const recorded = r.ci && typeof r.ci.head === "string" && head !== null && r.ci.head === head ? { failed: strings(r.ci.failed) } : null;
+  // On the first run's commit, as `githubFacts` asks (review pass 2): step 0's word for a round's head is no first go.
+  const recorded = r.ci && typeof r.ci.head === "string" && r.ci.head === r.head ? { failed: strings(r.ci.failed) } : null;
   if (gh?.ci?.ok) {
     const c = gh.ci;
     if (c.runs === 0) return { result: "none", failed: [], from: "github" };
     // A cancelled first go was cut short by a later push unless something shows none did it: the head hasn't moved,
     // the run was re-run, or step 0 had already recorded CI finished on this commit (`CiReport`).
-    const moved = gh.pr.ok && gh.pr.head !== head;
+    const moved = gh.pr.ok && gh.pr.head !== r.head;
     const cutShort = (f: { rerun: boolean }): boolean => moved && !f.rerun && recorded === null;
     const failed = c.first.filter((f) => f.result === "failed" || (f.result === "cancelled" && !cutShort(f))).map((f) => shown(f.name, 120));
     // A first go that failed is no first-time pass whatever else is still going: it comes before `unfinished`.

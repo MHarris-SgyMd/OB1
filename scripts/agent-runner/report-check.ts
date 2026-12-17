@@ -421,27 +421,25 @@ export async function selfCheck(): Promise<number> {
       calls.length = 0;
       const noHead = await githubFacts(gh(), rec({ pr: 12, head: "main" }));
       ok(noHead?.ci === null && !calls.some((c) => c.startsWith("ci")), "a record whose commit isn't a full id: CI isn't asked for");
-      // A rework round's push (SMD-5327 PR 2a): CI's first go at the commit the runner last pushed, the round's once it landed.
+      // A rework round's push (SMD-5327 PR 2a): what was made after the runner's own commit is judged from its last push, a
+      // round's once it landed; CI's first go, the pilot's share, stays on the first run's commit (review pass 2).
       const round = (pushed: "yes" | "maybe" | "no"): NonNullable<RunRecord["rounds"]> => [{ n: 1, run: "rr", readAt: "2026-12-15T00:00:00.000Z", sessionStarted: true, pushedHead: THIRD, pushed, endedAt: "2026-12-15T01:00:00.000Z" }];
-      calls.length = 0;
-      await githubFacts(gh(), rec({ pr: 12, rounds: round("yes") }));
-      ok(calls.includes("ci cccc") && !calls.includes("ci aaaa"), "a round whose push landed: CI asked for on the round's head, not the first run's");
-      calls.length = 0;
-      await githubFacts(gh(), rec({ pr: 12, rounds: round("no") }));
-      ok(calls.includes("ci aaaa"), "a round whose push didn't land: CI on the head before it");
-      calls.length = 0;
-      await githubFacts(gh(), rec({ pr: 12, rounds: round("maybe") }));
-      ok(!calls.some((c) => c.startsWith("ci")), "a round's push unsettled: the head isn't known, so CI isn't asked for");
+      for (const pushed of ["yes", "no", "maybe"] as const) {
+        calls.length = 0;
+        await githubFacts(gh(), rec({ pr: 12, rounds: round(pushed) }));
+        ok(calls.includes("ci aaaa") && !calls.includes("ci cccc"), `a round whose push is ${pushed}: CI's first go asked for on the first run's commit, never the round's`);
+      }
       const after = reportAt(rec({ pr: 12, rounds: round("yes") }), NOTHING, facts({ head: THIRD, commits: { ok: true, commits: [commit(HEAD), commit(THIRD)], more: false } }));
       ok(after.fate === "merged unchanged" && after.pr?.commitsAfter === 0, "merged with nothing after the round's push: merged unchanged, the round's commit the runner's own");
       const unsettled = reportAt(rec({ pr: 12, rounds: round("maybe") }), NOTHING, facts());
       ok(unsettled.pr?.changes === "unread" && unsettled.unread.some((u) => u.includes("whether a rework round's push landed isn't settled")), "a round's push unsettled: its changes unread, saying why");
-      // CI's first go judged on the round's head (review pass 1): a cancelled first go there, with the PR's head still it,
-      // is no push's doing, so a failure; and the record's word of CI on that head stands in when GitHub isn't read.
+      // The first run's first go cancelled, and a round's push since: the push cut it short, no failure of the first run's.
       const cancelled = reportAt(rec({ pr: 12, rounds: round("yes") }), NOTHING, facts({ head: THIRD, commits: { ok: true, commits: [commit(HEAD), commit(THIRD)], more: false }, ci: ciFirst({ "Brain Checks": "cancelled" }, false) }));
-      ok(cancelled.ci?.result === "failed" && cancelled.ci.failed.join() === "Brain Checks", "a cancelled first go on the round's head, the PR's head unmoved from it: failed, not cut short");
-      const byRecordWord = reportAt(rec({ pr: 12, rounds: round("yes"), ci: { head: THIRD, failed: ["Brain Checks"] } }), NOTHING, null);
-      ok(byRecordWord.ci?.result === "failed" && byRecordWord.ci.from === "record", "GitHub not read: step 0's word of CI on the round's head stands, from the record");
+      ok(cancelled.ci?.result === "cut short", "a cancelled first go on the first run's commit, a round's push on the PR since: cut short, as any later push's");
+      // GitHub not read: step 0's word stands for the first run's commit, never for a round's head (no first go).
+      const byRecordWord = reportAt(rec({ pr: 12, rounds: round("yes"), ci: { head: HEAD, failed: ["Brain Checks"] } }), NOTHING, null);
+      const roundWord = reportAt(rec({ pr: 12, rounds: round("yes"), ci: { head: THIRD, failed: ["Brain Checks"] } }), NOTHING, null);
+      ok(byRecordWord.ci?.result === "failed" && byRecordWord.ci.from === "record" && roundWord.ci?.result === "unread", "GitHub not read: step 0's word of CI on the first run's commit stands; its word on a round's head is no first go, so unread");
       const own = reportAt(rec({ outcome: "work-failure", claimId: null, round: { n: 2, published: "r0", pr: 12, claimId: CLAIM, startHead: HEAD, main: null, merged: null } }), NOTHING, null);
       ok(own.round?.n === 2 && own.round.pr === 12 && own.pr === null && render([own], summaryOf([own])).includes("round 2 on #12"), "a round's own record: its report names the round and the PR it worked, in the PR's column");
       const opened = reportAt(rec({ pr: 12 }), NOTHING, facts({ state: "open" }));
