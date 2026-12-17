@@ -18,7 +18,7 @@
 import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { GitRun } from "./gate.ts";
-import { isObject, shownText } from "./guard.ts";
+import { START_FLAGS, isObject, shownText } from "./guard.ts";
 import { PACKAGES_DIR, clearPackages, dropStaged, packagesHeld, packagesProblem, packagesReport, pinsOf, putPackages, stagePackages, type PackagesInstall, type Pins, type Staged } from "./install-packages.ts";
 import { PROFILE_FILES, sha256Hex } from "./profile.ts";
 import { markerAt, writeNoFollow } from "./session.ts";
@@ -123,7 +123,8 @@ export const TIDY_PENDING = "ob1-tidy-pending";
  * clone) shares refs or objects kept elsewhere, which the tidy would delete and prune.
  * The commit's run-time packages (its `scripts/package.json`'s `dependencies`; install-packages.ts) are installed
  * before the checkout, away from the install, from the commit's own package.json and bun.lock, by `packages.install`:
- * one that fails leaves the install where it was. They are put in the install once it is at the commit. A move
+ * one that fails leaves the install where it was (on a first make, makes none). They are put in the install once it
+ * is at the commit, the lockfile there the commit's own text. A move
  * that changes neither a pin nor the lockfile, the packages there as they were put, installs nothing and asks the
  * network nothing; one that needs an install is refused when no `packages` is given. At a commit that pins nothing,
  * the install's node_modules and the record of it are removed.
@@ -146,7 +147,8 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
     from = head.stdout.trim();
     const status = git(["-C", path, "status", "--porcelain"]);
     if (status.code !== 0) return fail(`${path}'s status couldn't be read`, status.stderr);
-    if (status.stdout.trim() !== "") return { ok: false, problem: `${path} has changes of its own (${status.stdout.trim().split("\n").length} path(s)): it is left as it is` };
+    // Named, with how each is put back: this is also what answers the command a refused run was told to run (review pass 2).
+    if (status.stdout.trim() !== "") return { ok: false, problem: `${path} has changes of its own (${changesWords(status.stdout)}): it is left as it is. ${PUT_BACK(path)}` };
   } else {
     mkdirSync(state, { recursive: true, mode: 0o700 });
     work = join(state, INSTALL_MAKING);
@@ -177,28 +179,33 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   // one of those.
   const onMain = git(["-C", work, "merge-base", "--is-ancestor", commit, INSTALL_REF]);
   if (onMain.code !== 0) return undo({ ok: false, problem: `${commit} is not a commit of main in ${source}: the install is put only at one` });
+  // What a refusal leaves: nothing made, on a first make; else the install where it was.
+  const asItWas = (): string => (from === null ? "no install was made" : "the install is left as it was");
   // The commit's run-time packages, staged before anything moves (install-packages.ts). A commit with no package.json
   // there, or one that pins nothing, has none: a commit from before SMD-5376.
   let pins: Pins = {};
+  let lockText = "";
   // Whether the commit has the file is asked first, so a read of it that fails is a failure and not a commit that pins nothing.
   const listed = git(["-C", work, "ls-tree", "--name-only", commit, "--", `${PACKAGES_DIR}/package.json`]);
-  if (listed.code !== 0) return undo(fail(`${commit}'s tree couldn't be read for ${PACKAGES_DIR}/package.json: the install is left as it was`, listed.stderr));
+  if (listed.code !== 0) return undo(fail(`${commit}'s tree couldn't be read for ${PACKAGES_DIR}/package.json: ${asItWas()}`, listed.stderr));
   if (listed.stdout.trim() !== "") {
     const manifest = git(["-C", work, "show", `${commit}:${PACKAGES_DIR}/package.json`], { maxBytes: 1_000_000 });
-    if (manifest.code !== 0 || manifest.overflow) return undo(fail(`${commit}'s ${PACKAGES_DIR}/package.json couldn't be read: the install is left as it was`, manifest.overflow ? "it is over a megabyte" : manifest.stderr || "git said nothing"));
+    if (manifest.code !== 0 || manifest.overflow) return undo(fail(`${commit}'s ${PACKAGES_DIR}/package.json couldn't be read: ${asItWas()}`, manifest.overflow ? "it is over a megabyte" : manifest.stderr || "git said nothing"));
     const want = pinsOf(manifest.stdout);
-    if (!want.ok) return undo({ ok: false, problem: `${commit}'s ${PACKAGES_DIR}/${want.problem}: the install is left as it was` });
+    if (!want.ok) return undo({ ok: false, problem: `${commit}'s ${PACKAGES_DIR}/${want.problem}: ${asItWas()}` });
     pins = want.pins;
     const names = Object.keys(pins).sort();
     if (names.length > 0) {
       // The lockfile is read at every make that pins a package: packages put from another lockfile are not held,
       // whatever the pins say.
       const lock = git(["-C", work, "show", `${commit}:${PACKAGES_DIR}/bun.lock`], { maxBytes: 4_000_000 });
-      if (lock.code !== 0 || lock.overflow) return undo(fail(`${commit} pins ${names.join(", ")} and its ${PACKAGES_DIR}/bun.lock couldn't be read: the install is left as it was`, lock.overflow ? "it is over four megabytes" : lock.stderr || "git said nothing"));
+      if (lock.code !== 0 || lock.overflow) return undo(fail(`${commit} pins ${names.join(", ")} and its ${PACKAGES_DIR}/bun.lock couldn't be read: ${asItWas()}`, lock.overflow ? "it is over four megabytes" : lock.stderr || "git said nothing"));
+      lockText = lock.stdout;
       if (!(from !== null && packagesHeld(state, path, pins, lock.stdout))) {
-        if (packages === undefined) return undo({ ok: false, problem: `${commit} pins ${names.join(", ")}, and this make was given no way to install them: the install is left as it was` });
+        if (packages === undefined) return undo({ ok: false, problem: `${commit} pins ${names.join(", ")}, and this make was given no way to install them: ${asItWas()}` });
         const made = stagePackages(state, manifest.stdout, lock.stdout, pins, packages.install, packages.now);
-        if (!made.ok) return undo({ ok: false, problem: `${made.problem}: the install is left as it was` });
+        // Why an install was needed, and what it needs: an operator offline is refused a move back, too.
+        if (!made.ok) return undo({ ok: false, problem: `${made.problem}. This make needs the install (${from === null ? "it is the first" : "the commit's pins or its lockfile are not the ones the install's packages were put from"}), and the install needs the registry: ${asItWas()}` });
         staged = made.staged;
       }
     }
@@ -224,7 +231,17 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
   } else if (staged === null) {
     // Held as they were: what a make stopped partway left staged is no one's.
     put = { pins, put: "as they were", problem: dropStaged(state) };
-  } else put = { pins, put: "installed", problem: putPackages(state, path, staged) };
+  } else {
+    // The lockfile as git wrote it out is the one staged from: a line-ending rule would make it another, and a run
+    // could not tell that from an edit (it reads the file). Not so today: no such rule, and git's own config is not read.
+    let written: string | null;
+    try {
+      written = readFileSync(join(path, PACKAGES_DIR, "bun.lock"), "utf8");
+    } catch {
+      written = null;
+    }
+    put = { pins, put: "installed", problem: written === lockText ? putPackages(state, path, staged) : `the install's ${PACKAGES_DIR}/bun.lock, as git wrote it out, is not the commit's own text (a line-ending rule, say): the packages are staged at ${shownText(staged.nodeModules)} and were not put, since no run could tell that file from an edited one` };
+  }
   let changed: string[] = [];
   let changedProblem: string | null = null;
   if (from !== null && from !== commit) {
@@ -248,25 +265,60 @@ function isTheInstall(state: string, here: string): boolean {
   return realOf(here) === realOf(join(state, INSTALL_DIR));
 }
 
+/** The first five lines of git's status, and how many more: what a refusal names. */
+function changesWords(porcelain: string): string {
+  const lines = porcelain.split("\n").filter((l) => l.trim() !== "");
+  return `${lines.length} path(s): ${lines.slice(0, 5).map((l) => shownText(l.trim(), 120)).join("; ")}${lines.length > 5 ? `; and ${lines.length - 5} more` : ""}`;
+}
+/** How a change in the install is put back. */
+const PUT_BACK = (install: string): string => `Put a changed file back with \`git -C ${shownText(install)} checkout -- <its path>\`, and remove what was added (a line that begins ?? or !!)`;
+
 /**
- * The run's check of the install's run-time packages (install-packages.ts packagesProblem), from the checkout the run
- * starts from. From any checkout but the install it is null: no record covers that checkout's node_modules, no
- * `setup.ts checkout` could mend it, and whether a run may start from there at all is the probe stamp's to say (it
- * names the install it was made from).
+ * What under the install's scripts/ is other than its commit has it, or null: asked of git, the ignored shown too.
+ * One thing is expected there beside the commit's files, the node_modules that was put (its content is
+ * packagesProblem's to read), and Finder's files are let be. Anything else can turn a package's name away from
+ * what was put, or is a change to the runner's own code: a node_modules nearer the importing file wins; Bun reads a
+ * tsconfig's or a jsconfig's `paths`, and a package.json's own name and `exports`, from the importing file's
+ * directory upward; an edited bun.lock or package.json is not the one the packages were put from. Review pass 1
+ * listed three such names and pass 2 found a fourth, so this lists what may be there instead. An empty directory is
+ * not seen by git, and turns nothing. Bun's own resolver is not asked: within one process it answers from what it
+ * first saw (measured), so a check after a put would read the state before it.
  */
-export function runPackagesProblem(state: string, here: string): string | null {
-  return isTheInstall(state, here) ? packagesProblem(state, here) : null;
+export function scriptsProblem(git: GitRun, install: string): string | null {
+  const status = git(["--no-optional-locks", "-C", install, "status", "--porcelain", "--ignored", "--", PACKAGES_DIR]);
+  if (status.code !== 0) return `whether the install has changes of its own under ${PACKAGES_DIR}/ couldn't be read (${shownText(status.stderr.trim() || "git said nothing", 200)}): look at ${shownText(install)}`;
+  const other = status.stdout.split("\n").filter((line) => {
+    if (line.trim() === "") return false;
+    const path = line.slice(3);
+    return !(line.startsWith("!! ") && (path === `${PACKAGES_DIR}/node_modules/` || path === ".DS_Store" || path.endsWith("/.DS_Store")));
+  });
+  if (other.length === 0) return null;
+  return `the install has changes of its own under ${PACKAGES_DIR}/ (${changesWords(other.join("\n"))}), where one can turn a package's name away from what was put, or is a change to the runner's own code. ${PUT_BACK(install)}`;
 }
 
 /**
- * The same reading as one line, for `setup.ts verify` and `live-run.ts --plan`. From a checkout that is not the
- * install it says so and names where they are read, and is no failure of its own: the stamp's line already says the
- * checkout is not the install.
+ * The run's check of the install's run-time packages, from the checkout the run starts from: that the install's
+ * scripts/ is as committed (scriptsProblem), then that its packages are the record's (install-packages.ts
+ * packagesProblem). From any checkout but the install it is null: no record covers that checkout's node_modules, no
+ * `setup.ts checkout` could mend it, and whether a run may start from there at all is the probe stamp's to say (it
+ * names the checkout it was made from).
  */
-export function packagesLine(state: string, here: string): { ok: boolean; text: string } {
-  if (isTheInstall(state, here)) return packagesReport(state, here);
+export function runPackagesProblem(git: GitRun, state: string, here: string): string | null {
+  return isTheInstall(state, here) ? (scriptsProblem(git, here) ?? packagesProblem(state, here)) : null;
+}
+
+/**
+ * The same reading as one line, for `setup.ts verify`, `checkout` and `live-run.ts --plan`. From a checkout that is
+ * not the install it says so, names the command that reads them, and says what a run from there would load. It is
+ * no failure of its own there: nothing is known to be wrong, and nothing is checked.
+ */
+export function packagesLine(git: GitRun, state: string, here: string): { ok: boolean; text: string } {
+  if (isTheInstall(state, here)) {
+    const changed = scriptsProblem(git, here);
+    return changed === null ? packagesReport(state, here) : { ok: false, text: changed };
+  }
   const install = join(state, INSTALL_DIR);
-  return { ok: true, text: `not read here: this checkout (${shownText(here)}) is not the runner's install, and the record is of the install's packages alone. ${shownText(join(install, "scripts/agent-runner/setup.ts"))} verify reads them` };
+  return { ok: true, text: `not read here: this checkout (${shownText(here)}) is not the runner's install, and the record is of the install's packages alone. Run \`bun ${START_FLAGS.join(" ")} ${shownText(join(install, "scripts/agent-runner/setup.ts"))} verify\` to read them (an install from before SMD-5376 prints no such line: move it first). A run started from this checkout, where a probe stamp allows one, loads this checkout's own node_modules, which nothing checks` };
 }
 
 /** `path` with its links resolved (macOS's `/var` is `/private/var`), or as given when it can't be. */

@@ -856,7 +856,7 @@ export async function selfCheck(): Promise<number> {
     writeFileSync(join(runnerDir, "config.json"), configText, { mode: 0o600 });
     await ok(() => highPlan.code === 0 && highOut.join("\n").includes("limits:   high: limits.runsPerDay is 40, ten times its default (3) or more"), "a limit past ten times its default: the plan warns of it, and plans all the same");
     await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
-    await ok(() => planText.includes("  packages: not read here: this checkout (") && planText.includes(`is not the runner's install, and the record is of the install's packages alone. ${join(planState, INSTALL_DIR, "scripts/agent-runner/setup.ts")} verify reads them`) && !planText.includes("  packages: NO"), "the plan's line for the install's packages: from this checkout, which is not the state directory's install, it says they are not read here and names the install's own verify, by the state directory the plan was given (SMD-5376)");
+    await ok(() => planText.includes("  packages: not read here: this checkout (") && planText.includes(`is not the runner's install, and the record is of the install's packages alone. Run \`bun ${START_FLAGS.join(" ")} ${join(planState, INSTALL_DIR, "scripts/agent-runner/setup.ts")} verify\` to read them`) && planText.includes("loads this checkout's own node_modules, which nothing checks") && !planText.includes("  packages: NO"), "the plan's line for the install's packages: from this checkout, which is not the state directory's install, it says they are not read here, gives the install's own verify as a command, by the state directory the plan was given, and says what a run from here would load (SMD-5376)");
     const planFailOut: string[] = [];
     const planFailed = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planFailOut, lsCode: 128 });
     await ok(() => planFailed.code === 0 && planFailOut.join("\n").includes("publish:  NO — a read before the claim failed") && planFailOut.join("\n").includes("unable to access"), "--plan --publish with a read that fails: a NO line saying so, the rest of the plan printed");
@@ -1286,10 +1286,23 @@ export async function selfCheck(): Promise<number> {
           const fixtureInstall = join(env.state, INSTALL_DIR);
           mkdirSync(join(fixtureInstall, "scripts", "agent-runner"), { recursive: true });
           writeFileSync(join(fixtureInstall, "scripts", "package.json"), JSON.stringify({ name: "t", dependencies: { "a-package": "1.0.0" } }));
-          const unput = await runTaken({ ...env, install: fixtureInstall }, taken.taken, noZero);
-          await ok(() => unput.kind === "refused" && unput.code === 2 && unput.scope === "run" && unput.message.startsWith(`the install's packages don't hold: the install pins a-package and there is no record of its packages at ${join(env.state, PACKAGES_RECORD)}: run \`bun ${START_FLAGS.join(" ")} ${join(fixtureInstall, "scripts/agent-runner/setup.ts")} checkout\`, which installs them`), "runTaken: from the install, packages no record covers refuse the run, code 2, a refusal about the run, naming the install's own command that mends it (SMD-5376)");
-          const elsewhere = await runTaken(env, taken.taken, noZero);
-          await ok(() => elsewhere.kind === "refused" && !elsewhere.message.includes("packages don't hold"), "runTaken: from a checkout that is not the state directory's install, the packages are not what refuses: no record covers that checkout, and the checks after decide");
+          // A detached HEAD, as the install's is, and a git that finds no change of the install's own under scripts/.
+          const fixtureHead = "d".repeat(40);
+          mkdirSync(join(fixtureInstall, ".git"));
+          writeFileSync(join(fixtureInstall, ".git", "HEAD"), `${fixtureHead}\n`);
+          const cleanGit: GitRun = (args, opts) => (args.includes("status") ? { code: 0, stdout: "!! scripts/node_modules/\n", stderr: "" } : env.io.git(args, opts));
+          const unput = await runTaken({ ...env, install: fixtureInstall, io: { ...env.io, git: cleanGit } }, taken.taken, noZero);
+          await ok(() => unput.kind === "refused" && unput.code === 2 && unput.scope === "run" && unput.message.startsWith(`the install's packages don't hold: the install pins a-package and there is no record of its packages at ${join(env.state, PACKAGES_RECORD)}: run \`bun ${START_FLAGS.join(" ")} ${join(fixtureInstall, "scripts/agent-runner/setup.ts")} checkout --commit ${fixtureHead}\`, which puts the install's pinned packages afresh`), "runTaken: from the install, packages no record covers refuse the run, code 2, a refusal about the run, naming the install's own command that mends it and stays at the install's commit (SMD-5376)");
+          // What git says of the install's scripts/ comes first: a change there, or a status git can't give, refuses.
+          const dirtyGit: GitRun = (args, opts) => (args.includes("status") ? { code: 0, stdout: "!! scripts/node_modules/\n?? scripts/agent-runner/package.json\n", stderr: "" } : env.io.git(args, opts));
+          const dirtyScripts = await runTaken({ ...env, install: fixtureInstall, io: { ...env.io, git: dirtyGit } }, taken.taken, noZero);
+          const statusUnread = await runTaken({ ...env, install: fixtureInstall }, taken.taken, noZero);
+          await ok(() => dirtyScripts.kind === "refused" && dirtyScripts.message.startsWith("the install's packages don't hold: the install has changes of its own under scripts/ (1 path(s): ?? scripts/agent-runner/package.json)") && statusUnread.kind === "refused" && statusUnread.message.includes("under scripts/ couldn't be read (no git"), "runTaken: from the install, a path git finds added under scripts/ refuses the run before the packages are read, the put node_modules no such path; and so does a status git can't give (review pass 2)");
+          // From this checkout the run goes on past the packages to the developer directory's check, which is macOS's:
+          // on Linux it throws for want of xcode-select (the reason no other case here goes past the key). Either
+          // answer shows the packages did not refuse; a refusal that names them is the one thing this row forbids.
+          const elsewhere = await runTaken(env, taken.taken, noZero).then((r) => (r.kind === "refused" ? r.message : `ran: ${r.kind}`), (e: unknown) => `threw past the packages: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
+          await ok(() => !elsewhere.includes("packages don't hold") && !elsewhere.startsWith("ran: "), `runTaken: from a checkout that is not the state directory's install, the packages are not what refuses: no record covers that checkout, and the checks after decide (${elsewhere.slice(0, 100)})`);
           rmSync(fixtureInstall, { recursive: true, force: true });
           chmodSync(join(sharedRunner, "anthropic.key"), 0o644);
           // No case goes past the packages: developerGit() runs /usr/bin/xcode-select, which Linux CI doesn't have.

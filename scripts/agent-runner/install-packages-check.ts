@@ -21,6 +21,14 @@
  *   - Put in an install, the package loads in a child started with the runner's flags, from a file where the runner's
  *     are, and the registry is asked nothing: `--no-install` keeps Bun from fetching, not from reading node_modules.
  *
+ * Before that, with no registry: every file of the runner that can be started (it names import.meta.main), copied
+ * with what the runner's files reach into a directory that has no node_modules, loads in a child started with the
+ * runner's flags. A file that imports a package at a module's top
+ * level, by a plain import, by one written without its ending, or by an `await import()` there, loads the package
+ * with it: before a run's check of the install's packages, and not at all when the package is gone, which stops the
+ * tick and `setup.ts` at load. Check 66 refuses the plain forms by name; this holds the harm itself, whatever the
+ * form (review pass 2).
+ *
  * The registry is a child process: the real install is a synchronous spawn, and a registry in this process could not
  * answer it. A check of its own because it needs a loopback socket, which a worker's sandbox denies; CI runs it.
  * Nothing here reaches the real registry, and the names it serves say nothing of this repository.
@@ -29,9 +37,9 @@
  */
 
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { START_FLAGS } from "./guard.ts";
 import { PACKAGES_DIR, PACKAGES_INSTALL_ARGS, PACKAGES_MAKING, PACKAGES_RECORD, PACKAGES_RUNNER_DIR, STAGE_CACHE, STAGE_HOME, STAGE_WORK, bunPackagesInstall, packagesInstallEnv, packagesProblem, pinsOf, putPackages, stagePackages, treeDigest } from "./install-packages.ts";
 
@@ -88,6 +96,63 @@ export async function selfCheck(): Promise<number> {
   }
   let registry: ReturnType<typeof Bun.spawn> | null = null;
   try {
+    // Every file of the runner loads with no package beside it. The copy is of this checkout's files as they are, by
+    // their own imports: the runner's files, and each file one of them reaches by a relative import, however far.
+    const repo = resolve(import.meta.dir, "../..");
+    const tree = join(root, "tree");
+    const runnerFiles = readdirSync(import.meta.dir).filter((n) => n.endsWith(".ts")).sort().map((n) => join(import.meta.dir, n));
+    const copied = new Set<string>();
+    const queue = [...runnerFiles];
+    for (let at = 0; at < queue.length; at++) {
+      const file = queue[at] as string;
+      if (copied.has(file)) continue;
+      copied.add(file);
+      const to = join(tree, relative(repo, file));
+      mkdirSync(dirname(to), { recursive: true });
+      copyFileSync(file, to);
+      if (!/\.(?:[cm]?[jt]s|[jt]sx)$/.test(file)) continue;
+      const code = readFileSync(file, "utf8").replace(/^#![^\n]*/, "");
+      const transpiler = new Bun.Transpiler({ loader: /\.[cm]?js$/.test(file) ? "js" : "ts" });
+      for (const i of [...transpiler.scanImports(code), ...transpiler.scan(code).imports]) {
+        if (!i.path.startsWith(".")) continue;
+        const target = resolve(dirname(file), i.path.replace(/[?#].*$/, ""));
+        // As written, or with the ending Bun would put on.
+        const found = [target, `${target}.ts`, target.replace(/\.js$/, ".ts")].find((t) => t.startsWith(`${repo}/`) && existsSync(t) && lstatSync(t).isFile());
+        if (found !== undefined && !copied.has(found)) queue.push(found);
+      }
+    }
+    // The control: a file that imports a package no one has, at its top.
+    const controlFile = join(tree, "scripts", "agent-runner", "zz-the-check-s-controlFile.ts");
+    writeFileSync(controlFile, `import ${JSON.stringify(PACKAGE)};\n`);
+    const loader = join(root, "load-each.ts");
+    writeFileSync(loader, [
+      "const failed: string[] = [];",
+      "for (const file of JSON.parse(process.argv[2] as string) as string[]) {",
+      "  try {",
+      "    await import(file);",
+      "  } catch (e) {",
+      "    failed.push(file + ': ' + String((e as Error)?.message ?? e).split('\\n')[0]);",
+      "  }",
+      "}",
+      "// A promise a module made at its top and did not wait for: given a moment to fail.",
+      "await new Promise((r) => setTimeout(r, 200));",
+      "console.log(JSON.stringify(failed));",
+    ].join("\n") + "\n");
+    // The files that can be started: each names import.meta.main. A file that imports a package is none of them: it is
+    // loaded by an import() inside a function of one that is.
+    const startable = runnerFiles.filter((f) => readFileSync(f, "utf8").includes("import.meta.main"));
+    const inTree = [...startable.map((f) => join(tree, relative(repo, f))), controlFile];
+    const loadedAll = Bun.spawnSync([process.execPath, ...START_FLAGS, loader, JSON.stringify(inTree)], { cwd: tree, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(root, "home-loads"), TMPDIR: root, NO_COLOR: "1" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: CHILD_MS, killSignal: "SIGKILL" });
+    let notLoaded: string[] | null = null;
+    try {
+      notLoaded = JSON.parse(loadedAll.stdout.toString().trim().split("\n").at(-1) ?? "") as string[];
+    } catch {
+      notLoaded = null;
+    }
+    const others = (notLoaded ?? []).filter((l) => !l.startsWith(`${controlFile}: `));
+    ok(notLoaded !== null && notLoaded.length === others.length + 1 && (notLoaded.find((l) => l.startsWith(`${controlFile}: `)) ?? "").includes("Cannot find package"), `the control: in the copy, a file that imports at its top a package no one has fails to load, so this check can see one that does (${notLoaded === null ? `the child said ${JSON.stringify(loadedAll.stderr.toString().slice(-200))}` : `${notLoaded.length} of ${inTree.length} failed`})`);
+    ok(loadedAll.exitCode === 0 && others.length === 0 && startable.length >= 25 && ["tick.ts", "setup.ts", "live-run.ts", "report.ts", "probes.ts", "guard.ts"].every((n) => startable.includes(join(import.meta.dir, n))) && !existsSync(join(tree, "scripts", "node_modules")), `with no node_modules beside them, each of the ${startable.length} files of the runner that can be started loads in a child started with the runner's flags (${copied.size} files copied, with what they reach): none loads a package at a module's top level, in any form, so a run's check comes before any package's code, and the tick and setup.ts still start when one is gone${others.length ? ` (NOT LOADED: ${others.slice(0, 3).join(" | ").slice(0, 400)})` : ""}${loadedAll.exitCode === 0 ? "" : ` (exit ${loadedAll.exitCode}: ${loadedAll.stderr.toString().slice(-300)})`}`);
+
     // The two tarballs: each a `package` directory, as npm packs one.
     const served = join(root, "registry");
     mkdirSync(served);
@@ -150,14 +215,16 @@ export async function selfCheck(): Promise<number> {
     };
     /** A Bun child with an environment of this check's own, on a home and a cache it names. */
     const bun = (name: string, args: readonly string[], cwd: string, registryNamed: boolean, more: Record<string, string> = {}): { code: number | null; said: string } => {
-      const r = Bun.spawnSync([process.execPath, ...args], { cwd, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(root, `home-${name}`), BUN_INSTALL_CACHE_DIR: join(root, `cache-${name}`), NO_COLOR: "1", ...(registryNamed ? { BUN_CONFIG_REGISTRY: `${base}/` } : {}), ...more }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: CHILD_MS });
+      // A temp directory of the check's own: an install that runs scripts leaves a directory in the one it is given.
+      mkdirSync(join(root, "tmp"), { recursive: true });
+      const r = Bun.spawnSync([process.execPath, ...args], { cwd, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(root, `home-${name}`), BUN_INSTALL_CACHE_DIR: join(root, `cache-${name}`), TMPDIR: join(root, "tmp"), BUN_TMPDIR: join(root, "tmp"), NO_COLOR: "1", ...(registryNamed ? { BUN_CONFIG_REGISTRY: `${base}/` } : {}), ...more }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: CHILD_MS });
       return { code: r.exitCode, said: `${r.stdout.toString()}\n${r.stderr.toString()}`.trim() };
     };
 
     // The package.json a commit would hold, with a script of each kind Bun runs at an install, and its lockfile,
     // written by Bun: a plain install against the registry.
     const ran = { pre: join(root, "PREINSTALL-RAN"), post: join(root, "POSTINSTALL-RAN") };
-    const manifest = JSON.stringify({ name: "t", scripts: { preinstall: `touch ${ran.pre}`, postinstall: `touch ${ran.post}` }, dependencies: { [PACKAGE]: VERSION }, devDependencies: { [TOOL]: VERSION } });
+    const manifest = JSON.stringify({ name: "t", scripts: { preinstall: `touch "${ran.pre}"`, postinstall: `touch "${ran.post}"` }, dependencies: { [PACKAGE]: VERSION }, devDependencies: { [TOOL]: VERSION } });
     const pins = { [PACKAGE]: VERSION };
     // The same without its scripts, as an install's own package.json may be: the runner refuses one with a key beside
     // its six before any install runs, and the flag measured below is the second hold.
@@ -230,7 +297,7 @@ export async function selfCheck(): Promise<number> {
     mkdirSync(state2);
     const tampered = stagePackages(state2, manifest, lock, pins, bunPackagesInstall(process.execPath), at);
     const tamperedAsked = asked();
-    ok(!tampered.ok && tampered.problem.includes("Integrity check failed") && tamperedAsked.includes(tarball(PACKAGE)) && !existsSync(join(state2, PACKAGES_MAKING)), `a tarball with one bit changed is refused by Bun's check against the lockfile, in Bun's words, and nothing is left staged${tampered.ok ? " (IT WAS STAGED)" : ` (${tampered.problem.slice(0, 160)})`}`);
+    ok(!tampered.ok && tampered.problem.includes("exited 1: ") && tampered.problem.includes("Integrity check failed") && tamperedAsked.includes(tarball(PACKAGE)) && !existsSync(join(state2, PACKAGES_MAKING)), `a tarball with one bit changed is refused by Bun's check against the lockfile, in Bun's words, and nothing is left staged${tampered.ok ? " (IT WAS STAGED)" : ` (${tampered.problem.slice(0, 160)})`}`);
     // The first state directory again, where the true tarball was fetched and staged a moment ago, the registry now
     // serving the tampered one. A cache that outlived the first stage would answer this one, and Bun copies a cached
     // package with no check against the lockfile (review pass 1, measured): the stage's cache is its own, so the
@@ -259,6 +326,15 @@ export async function selfCheck(): Promise<number> {
     const t0 = performance.now();
     const limited = bunPackagesInstall(join(slow, "bin", "bun"), 700)(join(slow, "staging", "work"));
     const took = Math.round(performance.now() - t0);
+    const standIn = (name: string, script: string): string => {
+      mkdirSync(join(slow, name), { recursive: true });
+      writeFileSync(join(slow, name, "bun"), `#!/bin/sh\n${script}\n`);
+      chmodSync(join(slow, name, "bun"), 0o755);
+      const r = bunPackagesInstall(join(slow, name, "bun"))(join(slow, "staging", "work"));
+      return r.ok ? "TAKEN AS DONE" : r.problem;
+    };
+    const endings = [standIn("signalled", "kill -KILL $$"), standIn("silent", "exit 3"), standIn("wordy", `i=0; while [ $i -lt 100 ]; do echo "a line of an install's words, number $i"; i=$((i+1)); done; echo "the last words" >&2; exit 3`)];
+    ok(endings[0].includes("was stopped by SIGKILL: it said nothing") && endings[1].endsWith("exited 3: it said nothing") && endings[2].includes("exited 3: ") && endings[2].endsWith("the last words") && !endings[2].includes(" number 0") && endings[2].length < 900, `an install a signal ends, one that exits otherwise than 0 with no word, and one with many words are each a failed install, said by its ending and the last of its words (${endings.map((e) => e.slice(0, 60)).join(" | ")})`);
     ok(!limited.ok && limited.problem.includes("was killed at its limit of 0.7 seconds") && took < 10_000, `an install that outlasts its limit and ignores a polite stop is killed at the limit, and said as one that was (${took} ms${limited.ok ? "" : `: ${limited.problem.slice(0, 140)}`})`);
 
     // Put in an install, and loaded by a child started as the runner starts: from a file where the runner's are.

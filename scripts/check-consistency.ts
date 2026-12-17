@@ -16246,9 +16246,9 @@ checkDefinerPins();
 // may import which package is a list here, RUNNER_PACKAGES, and a pull
 // request that widens it shows the widening in this file.
 //
-// The files read are the code files git tracks or would track under
-// scripts/, by their ending or by a first line that starts Bun, so a new
-// file is read before its `git add`. Each one's imports are read by Bun's
+// The files read are the plain files git tracks or would track under
+// scripts/ that are code, by their ending or, whatever their name, by a
+// first line that starts Bun, so a new file is read before its `git add`. Each one's imports are read by Bun's
 // own parser (Bun.Transpiler's scanImports and scan, which between them
 // list an `import`, an `export … from`, an `import()` and a `require()` of
 // a written name, and a `require.resolve` of one; an import only a type
@@ -16261,13 +16261,20 @@ checkDefinerPins();
 //     under it, and each file listed is read and imports its package.
 //   - A listed file is in scripts/agent-runner/, the one directory the
 //     run's check looks in for what could turn a name elsewhere.
-//   - A listed file is imported by an `import()` alone, unless by another
-//     listed file. A file imported at the top loads with its importer,
-//     before the run's check of the install's packages has run: a walk
-//     with a prototype of the next stage showed a changed package's code
-//     running before the refusal, and with the package gone, the tick and
-//     `setup.ts` dying at load (review pass 1). An `import()` after the
-//     check is the one order that holds.
+//   - No file but another listed one imports a listed file by a plain
+//     `import`, an `export … from` or a `require`, whatever ending its
+//     name is written with (Bun loads `./m.ts` for `./m` and `./m.js`),
+//     and no file outside scripts/ that the scripts reach imports one at
+//     all. A file imported at the top loads with its importer, before the
+//     run's check of the install's packages has run: a walk with a
+//     prototype of the next stage showed a changed package's code running
+//     before the refusal, and with the package gone, the tick and
+//     `setup.ts` dying at load (review pass 1). This holds the form and
+//     not the order: an `import()` at a module's top level loads with its
+//     importer too, and passes here (review pass 2). The harm itself is
+//     held where it shows, in scripts/agent-runner/install-packages-check.ts:
+//     every file of the runner loads with no package beside it. The
+//     `import()` belongs inside the function that runs after the check.
 //   - No other file under scripts/ (this one aside, whose probes do)
 //     writes a listed package's name as a string in its code: the parser
 //     does not list `import.meta.require("x")`, `import.meta.resolve`,
@@ -16275,6 +16282,8 @@ checkDefinerPins();
 //     `new Worker`, and each takes the name written so. An `import type`
 //     from the package writes it too: another file takes the types it
 //     needs from the listed file, by an `import type`, which loads nothing.
+//     So does a message that quotes the name alone ('"xstate"'): a
+//     sentence that holds the word passes.
 //   - The files outside scripts/ that the scripts reach by a relative
 //     import, however far, import no package: they would resolve one from
 //     a directory no install of the runner's holds.
@@ -16293,11 +16302,21 @@ checkDefinerPins();
 //     entry in force, which Bun installed from (review pass 1).
 //   - scripts/tsconfig.json has no `paths`, `baseUrl`, `rootDirs` or
 //     `extends`, and is the one tsconfig or jsconfig under scripts/: Bun
-//     reads `paths` at run time, and one would turn a package's name.
+//     reads `paths` at run time, and one would turn a package's name. And
+//     scripts/package.json is the one package.json there: Bun resolves a
+//     package's own name by the nearest one that bears it, so one beside
+//     the runner's files named for a pin would turn the import to itself
+//     (review pass 2). A run asks git the same of the install, for what
+//     is not committed (install.ts scriptsProblem).
 //   - git ignores scripts/node_modules, where the install's packages are
 //     put: the install is refused a move when it has a change of its own.
-// Not held: a name computed at run time (`require("a" + "b")`), in any
-// form; a relative import written without its file's ending, which the
+//     And no git attribute applies to the package.json or the lockfile:
+//     one that rewrites a file as it is written out would make the
+//     install's lockfile another than the commit's.
+// Not held: a name computed at run time (`require("a" + "b")`), or
+// spelled with an escape where the string rule reads it (a letter of it
+// written as a backslash and its code),
+// in any form; a relative import written without its file's ending, which the
 // reach outside scripts/ does not follow; a load by one of the forms the parser does not list of a package
 // that is not pinned, which fails at its start for want of the package;
 // and this file's own code, for the string rule alone. A devDependency is
@@ -16331,7 +16350,8 @@ function importsRead(file: string, text: string): { path: string; kind: string }
   const code = text.replace(/^#![^\n]*/, "");
   try {
     const transpiler = new Bun.Transpiler({ loader });
-    return [...transpiler.scanImports(code), ...transpiler.scan(code).imports].map((i) => ({ path: i.path, kind: i.kind }));
+    const seen = new Set<string>();
+    return [...transpiler.scanImports(code), ...transpiler.scan(code).imports].map((i) => ({ path: i.path, kind: i.kind })).filter((i) => !seen.has(`${i.kind} ${i.path}`) && seen.add(`${i.kind} ${i.path}`));
   } catch {
     return null;
   }
@@ -16346,7 +16366,13 @@ function packagesImported(file: string, text: string): string[] | null {
 
 /** Where a relative import written in `file` leads, as a path from the repository's root; null for any other name. */
 function importTarget(file: string, spec: string): string | null {
-  return spec.startsWith(".") ? posix.normalize(posix.join(posix.dirname(file), spec)) : null;
+  // A `?query` or a `#fragment` after the name is the same file to Bun (measured: `./m.ts?x=1` loads m.ts).
+  return spec.startsWith(".") ? posix.normalize(posix.join(posix.dirname(file), spec.replace(/[?#].*$/, ""))) : null;
+}
+
+/** A code file's path with its ending cut: Bun loads `./m.ts` for an import written `./m`, `./m.js` or `./m.ts`. */
+function withoutEnding(path: string): string {
+  return path.replace(SCRIPT_CODE, "");
 }
 
 /** Whether `text`'s code, its comments cut and its strings kept, writes `name` or a path inside it as a string. */
@@ -16374,7 +16400,8 @@ function lockProblems(lock: string, pins: Record<string, string>): string[] {
     const asked = `"${name}": ["${name}@${version}", "", {}, "sha512-…"]`;
     const good = Array.isArray(entry) && entry.length === 4 && entry[0] === `${name}@${version}` && entry[1] === "" && typeof entry[2] === "object" && entry[2] !== null && !Array.isArray(entry[2]) && Object.keys(entry[2]).length === 0 && typeof entry[3] === "string" && /^sha512-[A-Za-z0-9+/]{86}==$/.test(entry[3]);
     if (!good) out.push(`does not name ${name} as \`${asked}\`: at the version ${SCRIPTS_MANIFEST} pins, from the default registry (the empty address; any other is fetched from as written), bringing no package of its own (the empty braces; setup.ts checkout refuses what a pin brings, since no record would cover it), with its checksum. It has ${JSON.stringify(entry ?? null).slice(0, 160)}`);
-    if (lock.split(`"${name}": [`).length !== 2) out.push(`writes \`"${name}": [\` ${lock.split(`"${name}": [`).length - 1} times, not once: a second entry is another package under the pin's name`);
+    const entries = lock.match(new RegExp(`"${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\s*:\\s*\\[`, "g"))?.length ?? 0;
+    if (entries !== 1) out.push(`opens an entry for "${name}" ${entries} times, not once: a second entry, however it is spaced, is another package under the pin's name (Bun refuses such a lockfile, and so no checkout could take the commit)`);
   }
   const workspaces = (typeof top.workspaces === "object" && top.workspaces !== null ? top.workspaces : {}) as Record<string, unknown>;
   const root = (typeof workspaces[""] === "object" && workspaces[""] !== null ? workspaces[""] : {}) as Record<string, unknown>;
@@ -16429,6 +16456,7 @@ function checkRunnerPackages() {
     ["a lockfile as Bun writes one", lockOf(entry()), 0],
     ["the asked line in a comment, another entry in force", lockOf(`    // ${entry().trim()}\n${entry("https://example.invalid/a.tgz")}`), 1],
     ["the entry twice, the second at another address", lockOf(`${entry()}\n${entry("https://example.invalid/a.tgz")}`), 2],
+    ["the entry twice, the first at another address and spaced otherwise", lockOf(`${entry("https://example.invalid/a.tgz").replace('": [', '" :[')}\n${entry()}`), 1],
     ["another address", lockOf(entry("https://example.invalid/a.tgz")), 1],
     ["a package of its own", lockOf(entry("", '{ "dependencies": { "b-package": "1.0.0" } }')), 1],
     ["another version", lockOf(entry("", "{}", "1.0.1")), 1],
@@ -16436,13 +16464,22 @@ function checkRunnerPackages() {
     ["no entry", lockOf('    "b-package": ["b-package@1.0.0", "", {}, "x"],'), 2],
     ["a key Bun does not write there", lockOf(entry(), '\n  "overrides": { "a-package": "npm:b-package@1.0.0" },'), 1],
     ["the workspace's dependencies at another version", lockOf(entry(), "", '"a-package": "1.0.1",'), 1],
+    ["an entry with a fifth part", lockOf(entry().replace('"],', '", "more"],')), 1],
+    ["a second workspace", lockOf(entry()).replace('  "packages": {', '  "packages": {').replace('    },\n  },\n  "packages"', '    },\n    "tools/x": { "name": "x" },\n  },\n  "packages"'), 1],
   ];
   const mislocked = locks.filter(([, text, want]) => lockProblems(text, { "a-package": "1.0.0" }).length !== want).map(([why, text]) => `${why} (${lockProblems(text, { "a-package": "1.0.0" }).length})`);
   if (mislocked.length) fail(SELF, `check 66's reading of a lockfile no longer finds as many problems as written in: ${mislocked.join("; ")} (SMD-5376)`);
 
   let tracked: string[];
   try {
-    tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "scripts"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter((rel) => rel !== "" && existsSync(join(ROOT, rel))).sort();
+    // Plain files alone: git lists a link too, and one to a directory can't be read as a file.
+    tracked = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "scripts"], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity }).split("\0").filter((rel) => {
+      try {
+        return rel !== "" && lstatSync(join(ROOT, rel)).isFile();
+      } catch {
+        return false;
+      }
+    }).sort();
   } catch (e) {
     return fail(SELF, `git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 66 cannot list the scripts' code (SMD-5376)`);
   }
@@ -16455,11 +16492,13 @@ function checkRunnerPackages() {
     }
     return text;
   };
-  // A code file by its ending, or, with none, by a first line that starts Bun.
-  const files = tracked.filter((rel) => SCRIPT_CODE.test(rel) || (!posix.basename(rel).includes(".") && /^#![^\n]*\bbun\b/.test(textOf(rel))));
+  // A code file by its ending, or, whatever its name, by a first line that starts Bun.
+  const files = tracked.filter((rel) => SCRIPT_CODE.test(rel) || /^#![^\n]*\bbun\b/.test(textOf(rel)));
   // The listing found the files this check is for: the runner's own, and this one.
   if (!files.includes(SELF) || !files.includes("scripts/agent-runner/install-packages.ts")) fail(SELF, `check 66's listing of scripts/ holds ${files.length} code file(s) and lacks this file or scripts/agent-runner/install-packages.ts, so it reads too little; fix the listing (SMD-5376)`);
   const listedFiles = new Set(Object.values(RUNNER_PACKAGES).flat());
+  const listedStems = new Set([...listedFiles].map(withoutEnding));
+  const loadsAtTop = (file: string, target: string, kind: string): string => `imports ${target} at its top (${kind}), and that file imports a package of the agent runner's. A file imported so loads with its importer, before a run has checked the install's packages: the package's code runs unchecked, and with the package gone every command that reaches ${file} dies at load. Load it by an \`import()\` inside the function that runs after the check (install.ts runPackagesProblem), never at a module's top level: a top-level \`await import()\` loads with its importer too. A self-check loads it the same way, inside its own function (check 66, SMD-5376)`;
   const importers = new Map<string, Set<string>>();
   const outside = new Map<string, string>();
   for (const file of files) {
@@ -16478,11 +16517,13 @@ function checkRunnerPackages() {
       const target = importTarget(file, i.path);
       if (target === null) continue;
       // A listed file loads only by an import() made after the run's check, or with another listed file.
-      if (listedFiles.has(target) && i.kind !== "dynamic-import" && !listedFiles.has(file)) fail(file, `imports ${target} at its top (${i.kind}), and that file imports a package of the agent runner's. A file imported so loads with its importer, before a run has checked the install's packages: the package's code runs unchecked, and with the package gone every command that reaches this file dies at load. Load it by an \`import()\` after the check (install-packages.ts packagesProblem), as its header says (check 66, SMD-5376)`);
-      if (!target.startsWith("scripts/") && !outside.has(target) && existsSync(join(ROOT, target))) outside.set(target, file);
+      if (listedStems.has(withoutEnding(target)) && i.kind !== "dynamic-import" && !listedFiles.has(file)) fail(file, loadsAtTop(file, target, i.kind));
+      // Followed where it is a code file: a JSON, a SQL or a markdown file a script imports is no code to read.
+      if (!target.startsWith("scripts/") && SCRIPT_CODE.test(target) && !outside.has(target) && existsSync(join(ROOT, target))) outside.set(target, file);
     }
     for (const name of Object.keys(RUNNER_PACKAGES)) {
-      if (file !== SELF && !RUNNER_PACKAGES[name].includes(file) && namesPackage(textOf(file), name)) fail(file, `writes the package ${name}'s name as a string in its code, and RUNNER_PACKAGES in ${SELF} does not list this file under it. A call Bun's parser does not list (import.meta.require, import.meta.resolve, a createRequire, Bun.resolveSync, a Worker) takes a name written so and loads the package: write the name some other way if this is no such call, or list the file (check 66, SMD-5376)`);
+      // Said where the import rule above has not already named this file for the same package.
+      if (file !== SELF && !RUNNER_PACKAGES[name].includes(file) && !importers.get(name)?.has(file) && namesPackage(textOf(file), name)) fail(file, `writes the package ${name}'s name as a string in its code, and RUNNER_PACKAGES in ${SELF} does not list this file under it. If this is an \`import type\` from the package, take the type from the listed file instead: re-export it there (\`export type { … } from "${name}"\`) and \`import type\` it from that file; a file of types alone imports nothing and cannot be listed. Otherwise a call Bun's parser does not list (import.meta.require, import.meta.resolve, a createRequire, Bun.resolveSync, a Worker) takes a name written so and loads the package: write the name some other way if this is no such call, or list the file (check 66, SMD-5376)`);
     }
   }
   for (const [name, listed] of Object.entries(RUNNER_PACKAGES)) {
@@ -16504,14 +16545,20 @@ function checkRunnerPackages() {
     if (packages.length) fail(file, `imports the package ${packages.join(", ")} and is reached from scripts/ by a relative import (through ${outside.get(file)}). The agent runner loads it from its install, where a package named here would resolve from a directory nothing installs into and nothing checks: do without the package, or keep the file out of the scripts' reach (check 66, SMD-5376)`);
     for (const i of read) {
       const target = importTarget(file, i.path);
-      if (target !== null && !target.startsWith("scripts/") && !outside.has(target) && existsSync(join(ROOT, target))) {
+      if (target === null) continue;
+      // From outside scripts/ a listed file is imported in no way: nothing there runs after a run's check.
+      if (listedStems.has(withoutEnding(target))) fail(file, `${loadsAtTop(file, target, i.kind)}. This file is outside scripts/, where no import of it is taken, an \`import()\` neither`);
+      if (!target.startsWith("scripts/") && SCRIPT_CODE.test(target) && !outside.has(target) && existsSync(join(ROOT, target))) {
         outside.set(target, file);
         queue.push(target);
       }
     }
   }
   // The reach found what the runner is known to load from elsewhere: its Linear client.
-  if (!outside.has("db/linear-api.ts")) fail(SELF, `check 66's reading of what the scripts reach outside scripts/ holds ${outside.size} file(s) and lacks db/linear-api.ts, which the agent runner imports, so it reads too little; fix the reading (SMD-5376)`);
+  // Each file found is read in its turn: one found and not read would hide what it reaches.
+  if (queue.length !== outside.size) fail(SELF, `check 66 found ${outside.size} file(s) outside scripts/ that the scripts reach and read ${queue.length} of them, so what the others import, and reach in turn, is unread; fix the reading (SMD-5376)`);
+  const REACHED = ["db/linear-api.ts", "recipes/session-capture-hook/lib/secrets.mjs"];
+  if (REACHED.some((f) => !outside.has(f))) fail(SELF, `check 66's reading of what the scripts reach outside scripts/ holds ${outside.size} file(s) and lacks one of ${REACHED.join(" and ")}: the agent runner imports the first, and reaches the second only through another file outside scripts/, so the reading reads too little or stops at its first step; fix it, or name here what the runner reaches now (SMD-5376)`);
 
   // The pins: a package.json `setup.ts checkout` takes, whose dependencies are the list's packages.
   let manifestText: string;
@@ -16550,6 +16597,17 @@ function checkRunnerPackages() {
     const options = (typeof config === "object" && config !== null ? (config as Record<string, unknown>).compilerOptions : null) as Record<string, unknown> | null;
     const turns = [...["paths", "baseUrl", "rootDirs"].filter((k) => typeof options === "object" && options !== null && Object.hasOwn(options, k)), ...(typeof config === "object" && config !== null && Object.hasOwn(config, "extends") ? ["extends"] : [])];
     if (turns.length) fail(rel, `has ${turns.join(", ")}. Bun reads a tsconfig's \`paths\` at run time, where it can turn a package's name to another file, and \`extends\` can bring one in: the agent runner's packages are the ones its install put, by their own names (check 66, SMD-5376)`);
+  }
+  for (const rel of tracked.filter((r) => posix.basename(r) === "package.json" && r !== SCRIPTS_MANIFEST)) {
+    fail(rel, `is a package.json under scripts/ beside ${SCRIPTS_MANIFEST}. Bun resolves a package's own name by the nearest package.json that bears it, so one here named for a pin turns an import of the pin to itself, past what the agent runner's install put: keep the one (check 66, SMD-5376)`);
+  }
+  // git writes the two files out as committed: a line-ending or an ident rule on either would make the install's
+  // file another than the commit's, and `setup.ts checkout` then stages the packages and refuses to put them.
+  try {
+    const attrs = execFileSync("git", ["check-attr", "-a", "--", SCRIPTS_LOCK, SCRIPTS_MANIFEST], { cwd: ROOT, encoding: "utf8" }).trim();
+    if (attrs !== "") fail(".gitattributes", `a git attribute applies to ${SCRIPTS_LOCK} or ${SCRIPTS_MANIFEST} (${attrs.split("\n").slice(0, 3).join("; ")}). One that rewrites a file as it is written out (text, eol, ident, a filter) makes the agent runner's install hold another lockfile than the commit's, and setup.ts checkout refuses to put packages under it: leave these two files out of the rule (check 66, SMD-5376)`);
+  } catch (e) {
+    fail(SELF, `git check-attr failed — ${(e as Error).message.split("\n")[0]} — so check 66 cannot tell whether git rewrites ${SCRIPTS_LOCK} (SMD-5376)`);
   }
   // The install's node_modules is no change of the install's own because git ignores it: a move is refused on one.
   try {

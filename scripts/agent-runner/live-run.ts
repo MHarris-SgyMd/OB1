@@ -1060,7 +1060,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         runnerLine,
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
-        ((held) => `  packages: ${held.ok ? "" : "NO — "}${held.text}`)(packagesLine(state, installDir())),
+        ((held) => `  packages: ${held.ok ? "" : "NO — "}${held.text}`)(packagesLine(io.git, state, installDir())),
         // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
         `  suites:   ${suitesLine}`,
         ...publishLines,
@@ -1312,12 +1312,12 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   let keyMode: number;
   try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
   if ((keyMode & 0o077) !== 0) return refuse(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
-  // The install's run-time packages, against the record of what `setup.ts checkout` put (SMD-5376): a run from the
-  // install starts only on the packages it pins, as they were put. From another checkout no record covers what it
+  // The install's run-time packages (SMD-5376): a run from the install starts only when git finds nothing under its
+  // scripts/ other than committed, and its packages are the record's of what `setup.ts checkout` put. From another checkout no record covers what it
   // holds, and the stamp below says whether a run may start there at all (install.ts runPackagesProblem). Read from
   // files alone, and before the checks below that are macOS's, so the self-check reaches it on Linux too.
   const install = env.install ?? installDir();
-  const packagesProb = runPackagesProblem(state, install);
+  const packagesProb = runPackagesProblem(io.git, state, install);
   if (packagesProb) return refuse(`the install's packages don't hold: ${packagesProb}`);
   const devGit = developerGit();
   if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");
