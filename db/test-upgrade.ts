@@ -8938,7 +8938,7 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20de] Migration 173: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; a re-apply is a no-op (SMD-4446 PR 4)");
+console.log("\n[20de] Migration 173: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row and then sets the replaced row stale; a re-apply is a no-op (SMD-4446 PR 4)");
 {
   const the173 = MIGRATIONS.find((f) => /^\d{3}_rejudge_proposal\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the173.slice(0, 3);
@@ -9055,6 +9055,38 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
     `a request sent while a reviewer's rejection of the proposal is uncommitted waits on the advisory lock, then is refused by the status the decision left, the rejection standing (waited on ${waitedOn}; ${JSON.stringify(lateSaid)})`);
   assert(lockOnly === "advisory" && lateFreeSaid.ok === true && lateFreeSaid.action === "requested" && (await statusOf(second.id)) === "stale",
     `…and a request for a proposal nothing else touches waits while another transaction holds that lock alone, then is made (waited on ${lockOnly}; ${JSON.stringify(lateFreeSaid)})`);
+
+  // The row's own lock (review pass 2). The pass's replacement of a stale row takes the row alone, no advisory lock
+  // (063's record_supersession_proposal). Held uncommitted, it makes a request for that proposal wait on the row,
+  // and once it commits the request reads the row as replaced: pending, and sets it stale in its turn. Read without
+  // the row's lock, the request saw the row still stale, answered that the request stands, and the proposal was
+  // pending a moment later with nobody asking.
+  const V6 = "consolidate:stub+writer@p4d6";
+  const fourth = new SQL({ url: URL_, max: 1 }), fifth = new SQL({ url: URL_, max: 1 });
+  const fifthPid = Number((await fifth`SELECT pg_backend_pid() AS p`)[0].p);
+  let replacedWait = "not asked", afterReplace: Promise<Ans> = Promise.resolve({ ok: true });
+  try {
+    await fourth.begin(async (held) => {
+      await held`SELECT record_supersession_proposal(${asked.older}::uuid, ${asked.newer}::uuid, 'newer_supersedes_older', 0.9, 'found again', 0.8, ${V6}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb)`;
+      afterReplace = rejudge(asked.id, fifth);
+      let done = false;
+      void afterReplace.then(() => { done = true; }, () => { done = true; });
+      replacedWait = "never seen waiting";
+      for (let i = 0; i < 600 && !done; i++) {
+        const w = (await sql`SELECT wait_event_type AS t, wait_event AS e FROM pg_stat_activity WHERE pid = ${fifthPid}`)[0] as { t: string | null; e: string | null } | undefined;
+        if (w?.t === "Lock") { replacedWait = String(w.e); break; }
+        await Bun.sleep(20);
+      }
+      if (done) replacedWait = "answered without waiting";
+    });
+  } catch (e) { replacedWait = `threw: ${(e as Error).message.slice(0, 100)}`; }
+  const afterReplaceSaid = await within(afterReplace);
+  const replacedRow = (await sql`SELECT status, judge_key FROM supersession_proposals WHERE id = ${asked.id}::uuid`)[0] as { status: string; judge_key: string };
+  await fourth.close();
+  await fifth.close();
+  assert(/^(transactionid|tuple)$/.test(replacedWait) && canon(afterReplaceSaid) === canon({ ok: true, action: "requested", id: asked.id, was: "pending", newer_id: asked.newer })
+      && replacedRow.status === "stale" && replacedRow.judge_key === V6,
+    `a request sent while the pass's replacement of the row is uncommitted waits on the row, which the replacement locks alone, then reads it as replaced and sets it stale in its turn (waited on ${replacedWait}; ${JSON.stringify(afterReplaceSaid)}; ${JSON.stringify(replacedRow)})`);
 
   // A re-apply is a no-op: the rows, the one form, the comment's one sentence.
   const [rowsNow, commentNow] = [await proposals(), await statusComment()];

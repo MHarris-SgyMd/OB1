@@ -40,7 +40,7 @@
  *   bun db/consolidate.ts --url … --list relations   # the judged relations standing (084): related, evolves, duplicate (a distinct, 102, is counted by --status, not listed)
  *   bun db/consolidate.ts --url … --list [<status>|relations] --key <judge key>   # one pass's alone: its judge key exactly, as each row names it (109, SMD-3248)
  *   bun db/consolidate.ts --url … --list <status> [--key <judge key>] --after <cursor>   # the next page: the line a capped page printed, its --list and --key with its cursor (110, SMD-3249)
- *   bun db/consolidate.ts --url … --accept <proposal-id> [--direction newer|older] [--note "…"] [--force]   # --force: a text edited since judged, a stale row, a lineage pair (070), or a WRITER flag (094)
+ *   bun db/consolidate.ts --url … --accept <proposal-id> [--direction newer|older] [--note "…"] [--force]   # --force: a text edited since judged (a pending row's or a stale one's), a lineage pair (070), or a WRITER flag (094)
  *   bun db/consolidate.ts --url … --reject <proposal-id> [--note "…"]
  *   bun db/consolidate.ts --url … --rejudge <proposal-id>   # a pending proposal set stale (173, SMD-4446): the next run judges its pair again under this pass, then replaces or settles it
  *   bun db/consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163, SMD-4446)
@@ -139,7 +139,9 @@
  * a pair that holds a proposal that is not stale is never a candidate, so a
  * pass that judges otherwise than the one that wrote the row, as decide
  * version 6 does in naming a pair's settled parts, reaches the pair no
- * other way. It queues nothing: the re-pool below takes the row up. A row
+ * other way. It queues nothing: the re-pool below takes the row up. A pair
+ * the candidate rule no longer admits is not asked for: its row would be
+ * settled with no judgement (below), so the request is refused. A row
  * the pass settles at the texts the row was judged at says in its note that
  * it was judged again on request, and one at a moved text that a text
  * moved. A stale row is
@@ -298,7 +300,7 @@ import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { databaseUrl, type SessionSettings } from "./connect.ts";
-import { cliSelection, counts, has084, linkedTickets, NO_102, partsFlags, partsSelection, partsStore, printCounts, printQueue, printStatus, relationsOff, repoolForParts, repoolStale, review, selectionFlags, ticketCallsSaved, type Counts, type ReviewContext } from "./consolidate-review.ts";
+import { cliSelection, counts, has084, NO_102, notCandidateWhy, partsFlags, partsSelection, partsStore, printCounts, printQueue, printStatus, relationsOff, repoolForParts, repoolStale, review, selectionFlags, STALE_PAIR_TERMS_SQL, ticketCallsSaved, type Counts, type ReviewContext, type StalePairTerms } from "./consolidate-review.ts";
 // test-live.ts imports these two from consolidate.ts, where they were before SMD-4313.
 export { capNote, pendingByPassLine } from "./consolidate-review.ts";
 
@@ -616,7 +618,7 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   if (direction !== undefined && (!accept || !["newer", "older"].includes(direction))) return "--direction takes newer or older, and only with --accept.";
   // A part's case first where the decision is a part's (review pass 1: --force beside --reject-part read four of a proposal's cases before the one sentence that was its own).
   if (opts.force === true && rejectPart !== undefined) return "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive.";
-  if (opts.force === true && !accept && !acceptPart) return "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust).";
+  if (opts.force === true && !accept && !acceptPart) return "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, pending or stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust).";
   // The pass's thought cap: beside --list it would be dropped without a word (SMD-2015's kind) — the
   // listing prints up to 50 of a status and --status counts each status (adversarial re-run, third review pass), and,
   // since SMD-3248, the pending by pass.
@@ -680,7 +682,9 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
     // its probe included (SMD-2752).
     refusal: (settled) => reviewProblem(opts) ?? (opts.check && (!settled.follow || reviewing(settled) || opts.status === true || opts.dryRun === true) ? "consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run." : null),
     writes,
-    workerKey: true,
+    // A --rejudge request resolves no key (it records nobody), so a caller's client with no URL beside a key is not
+    // refused for it (review pass 2 of SMD-4446 PR 4); it still writes, and stops under an aborted signal.
+    workerKey: opts.rejudge == null,
     // A decision stops as a run does, in its own words: they name the decision, not a pass (review pass 1).
     stopped: () => (opts.rejudge != null ? REQUEST_STOPPED : deciding ? DECISION_STOPPED : STOPPED_EARLY),
     // None for a run that takes the pass's place (review pass 2): a listing, a decision or --stale beside `follow`
@@ -1277,9 +1281,12 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     | { outcome: "moved"; putBack?: string }
     /** Its judge call in hand aborted by the pass's caller (abortInHand): set back in the queue, its proposals so far standing (SMD-3379 PR 1b-2); `gone`, found deleted or another's instead, and said so (reportLost). */
     | { outcome: "setBack"; gone?: "deleted" | "lost" };
-  /** 067: a stale proposal on the thought in hand (its newer side), with what the leftover rule needs of the older side. */
-  /** `judged_older`, `judged_newer`: the fingerprint of each text at the row's last judgement, from its lineage row (SMD-4446 PR 4); null where it has none. */
-  type StaleRow = { id: string; older_id: string; older_fingerprint: string; judged_older: string | null; judged_newer: string | null; older_vectorless: boolean; newer_vectorless: boolean; similarity: number | null; shared: number; superseded: boolean; lineage_pair: boolean };
+  /**
+   * 067: a stale proposal on the thought in hand (its newer side), with what the leftover rule needs of the pair
+   * (StalePairTerms). `judged_older`, `judged_newer`: the fingerprint of each text at the row's last judgement, from
+   * its lineage row, or the row's own where it has none (SMD-4446 PR 4); null where neither is known.
+   */
+  type StaleRow = StalePairTerms & { id: string; older_id: string; older_fingerprint: string; judged_older: string | null; judged_newer: string | null };
 
   /** Decide version 6 (SMD-4446 PR 2b-2): a settled part of the thought in hand (its newer side) that waits, with what the pass needs of its pair. */
   type WaitingPart = { id: string; older_id: string; holder: "older" | "newer"; older_fingerprint: string; older_vectorless: boolean; newer_vectorless: boolean; held: boolean };
@@ -1413,19 +1420,15 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // (see the header). Read before the candidates so a stale pair the top-k
     // leaves out is judged anyway when it still meets the candidate rule.
     const stale = (await sql`
-      SELECT p.id, p.older_id, content_fingerprint_of(o.content) AS older_fingerprint, (o.embedding IS NULL) AS older_vectorless, (me.embedding IS NULL) AS newer_vectorless,
+      SELECT p.id, p.older_id, content_fingerprint_of(o.content) AS older_fingerprint,
              -- The texts of the row's last judgement (SMD-4446 PR 4), for the settle's note: from its lineage row, as a rebuild
              -- reads them, since a settle records the texts it judged there and leaves the row's own two as first proposed (067).
-             lin.input_fingerprints[array_position(lin.input_ids, p.older_id)] AS judged_older, lin.input_fingerprints[array_position(lin.input_ids, p.newer_id)] AS judged_newer,
-             CASE WHEN o.embedding IS NOT NULL AND me.embedding IS NOT NULL THEN 1 - (o.embedding <=> me.embedding) END AS similarity,
-             -- The candidate rule's other terms, so a pair it no longer admits is settled with the reason named
-             -- (second review pass, cold read: the note listed three reasons with "or").
-             (SELECT count(DISTINCT a.entity_id)::int FROM thought_entities a JOIN thought_entities b ON b.entity_id = a.entity_id
-               WHERE a.thought_id = p.older_id AND b.thought_id = p.newer_id) AS shared,
-             (o.supersedes = p.newer_id OR me.supersedes = p.older_id
-              OR EXISTS (SELECT 1 FROM thoughts s WHERE s.supersedes IN (p.older_id, p.newer_id))) AS superseded,
-             -- 066 (SMD-2292): a derivation and its input are never paired — the rule's own predicate, NULL-safe.
-             (COALESCE(me.derived_from @> jsonb_build_array(o.id::text), false) OR COALESCE(o.derived_from @> jsonb_build_array(me.id::text), false)) AS lineage_pair
+             -- A row with no lineage row was never settled, and its own two are its last judgement's (review pass 2).
+             COALESCE(lin.input_fingerprints[array_position(lin.input_ids, p.older_id)], p.older_fingerprint) AS judged_older,
+             COALESCE(lin.input_fingerprints[array_position(lin.input_ids, p.newer_id)], p.newer_fingerprint) AS judged_newer,
+             -- Each side's vector and the candidate rule's terms (STALE_PAIR_TERMS_SQL), so a pair the rule no longer admits is
+             -- settled with the reason named (second review pass, cold read: the note listed three reasons with "or").
+             ${sql.unsafe(STALE_PAIR_TERMS_SQL)}
         FROM supersession_proposals p JOIN thoughts o ON o.id = p.older_id JOIN thoughts me ON me.id = p.newer_id
         LEFT JOIN LATERAL (SELECT d.input_ids, d.input_fingerprints FROM derivations d
                             WHERE d.artifact_kind = 'proposal' AND d.artifact_id = p.id ORDER BY d.produced_at DESC LIMIT 1) lin ON true
@@ -2327,13 +2330,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       // than the one the pair was proposed under settles it, for good until
       // a text moves — the flag is the rule); the day rule and a raw change
       // no write function makes are the remainder.
-      const why = s.superseded ? "a side superseded"
-        : s.lineage_pair ? "a lineage pair — one side derived from the other (066's rule)"
-        // 079 (SMD-2448): read through its own predicate, only where 079 stands — the function exists nowhere else.
-        : HAS_079 && await linkedTickets(ctx, s.older_id, row.id) ? "two tickets Linear links — each its own record (079's rule)"
-        : s.shared === 0 ? "no shared entity"
-        : s.similarity !== null && s.similarity < MIN_SIM ? `under the similarity floor ${MIN_SIM} (cosine ${s.similarity.toFixed(3)})`
-        : "outside the candidate rule (the day rule, or a change no write function makes)";
+      const why = await notCandidateWhy(ctx, s.older_id, row.id, s, HAS_079);
       if (await settleStale(s, `no longer a candidate pair — ${why}`, s.older_fingerprint, row.fingerprint, "not-a-candidate", why)) staleMet.settledOut.add(s.id);
     }
     if (problems.length || unsettled.length) return { outcome: "failed", error: failure() };

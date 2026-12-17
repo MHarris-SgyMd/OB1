@@ -112,9 +112,13 @@ BEGIN
   END IF;
 
   -- The locks in review_supersession_proposal's order (036): the supersession
-  -- advisory lock first, then the row. A rebuild takes the same lock before
-  -- it moves a proposal, the pass's replacement and its settle before they
-  -- write one, so the status read here is the one this call acts on.
+  -- advisory lock first, then the row. A reviewer's decision, a rebuild and
+  -- the pass's settle take the advisory lock before they move a proposal.
+  -- The pass's replacement of a stale row takes the row alone (063's
+  -- record_supersession_proposal), so the row's own lock is what holds this
+  -- call until a replacement has committed: read without it, a row being
+  -- replaced reads stale, and the answer would be that the request stands
+  -- for a proposal that is pending a moment later.
   PERFORM pg_advisory_xact_lock(hashtext('ob1:supersession-review'));
 
   SELECT * INTO r FROM supersession_proposals WHERE id = p_id FOR UPDATE;

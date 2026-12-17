@@ -667,6 +667,36 @@ export async function ticketCallsSaved({ sql, k: K, minSim: MIN_SIM }: ReviewCon
       FROM (${ids}) s CROSS JOIN LATERAL (SELECT count(*)::int AS n FROM consolidation_candidates(s.id, $2::int, $3::float)) k`, [param, K, MIN_SIM])) as { n: number; t: number }[];
   return { n: Number(r.n), t: Number(r.t) };
 }
+/**
+ * What the leftover rule reads of a stale proposal's pair, as a SELECT list over the proposal `p`, its older thought
+ * `o` and its newer one `me`: each side's vector, and the candidate rule's other terms. One text for the pass's
+ * read of a thought's stale rows and for a --rejudge request's read of its pair (SMD-4446 PR 4, review pass 2).
+ * `lineage_pair` is 066's own predicate (SMD-2292: a derivation and its input are never paired), NULL-safe.
+ */
+export const STALE_PAIR_TERMS_SQL = `(o.embedding IS NULL) AS older_vectorless, (me.embedding IS NULL) AS newer_vectorless,
+             CASE WHEN o.embedding IS NOT NULL AND me.embedding IS NOT NULL THEN 1 - (o.embedding <=> me.embedding) END AS similarity,
+             (SELECT count(DISTINCT a.entity_id)::int FROM thought_entities a JOIN thought_entities b ON b.entity_id = a.entity_id
+               WHERE a.thought_id = p.older_id AND b.thought_id = p.newer_id) AS shared,
+             (o.supersedes = p.newer_id OR me.supersedes = p.older_id
+              OR EXISTS (SELECT 1 FROM thoughts s WHERE s.supersedes IN (p.older_id, p.newer_id))) AS superseded,
+             (COALESCE(me.derived_from @> jsonb_build_array(o.id::text), false) OR COALESCE(o.derived_from @> jsonb_build_array(me.id::text), false)) AS lineage_pair`;
+export type StalePairTerms = { older_vectorless: boolean; newer_vectorless: boolean; similarity: number | null; shared: number; superseded: boolean; lineage_pair: boolean };
+/**
+ * Why a pair is no candidate, from the rule's own terms: a side superseded, a lineage pair, two tickets Linear
+ * links, no shared entity, or under this run's similarity floor (a stricter --min-sim than the one the pair was
+ * proposed under settles it, for good until a text moves: the flag is the rule); the day rule and a raw change no
+ * write function makes are the remainder. The words of the pass's settle of such a stale pair, and of a --rejudge
+ * request's refusal of one (review pass 2 of SMD-4446 PR 4).
+ */
+export async function notCandidateWhy(ctx: ReviewContext, olderId: string, newerId: string, t: StalePairTerms, has079: boolean): Promise<string> {
+  return t.superseded ? "a side superseded"
+    : t.lineage_pair ? "a lineage pair — one side derived from the other (066's rule)"
+    // 079 (SMD-2448): read through its own predicate, only where 079 stands — the function exists nowhere else.
+    : has079 && await linkedTickets(ctx, olderId, newerId) ? "two tickets Linear links — each its own record (079's rule)"
+    : t.shared === 0 ? "no shared entity"
+    : t.similarity !== null && t.similarity < ctx.minSim ? `under the similarity floor ${ctx.minSim} (cosine ${t.similarity.toFixed(3)})`
+    : "outside the candidate rule (the day rule, or a change no write function makes)";
+}
 /** 079's predicate on two thoughts by id — the reason a stale proposal no longer meets the candidate rule. */
 export async function linkedTickets({ sql }: ReviewContext, olderId: string, newerId: string): Promise<boolean> {
   const [r] = (await sql`SELECT consolidation_tickets_linked(o.metadata, n.metadata) AS l FROM thoughts o, thoughts n WHERE o.id = ${olderId}::uuid AND n.id = ${newerId}::uuid`) as { l: boolean }[];
@@ -731,7 +761,7 @@ const REJUDGE_MISSING = /rejudge_supersession_proposal\(uuid\) does not exist/;
  * missing, 2 for that --after, 130 for a caller's signal before a decision.
  */
 export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number> {
-  const { sql, out, err, after: AFTER, partsAfter: PARTS_AFTER } = ctx;
+  const { sql, out, err, after: AFTER, partsAfter: PARTS_AFTER, minSim: MIN_SIM } = ctx;
   const { list: LIST, parts: PARTS, accept: ACCEPT, reject: REJECT, rejudge: REJUDGE, acceptPart: ACCEPT_PART, rejectPart: REJECT_PART, was: WAS, wasAt: WAS_AT, direction: DIRECTION, force: FORCE, note: NOTE, staleDays: STALE_DAYS, passActor, actorName, stoppedEarly } = run;
   let code = 0;
   // A --after time Postgres cannot read — a year 0, past its range, which the cursor's shape admits — is the caller's,
@@ -792,21 +822,63 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
     }
   }
   if (REJUDGE) {
-    // The key resolved; the request is the next write.
+    // No key is resolved for a request, which records nobody; it is the next write.
     if (stoppedEarly()) return 130;
     // 173's request (SMD-4446 PR 4): a pending proposal set stale, under 029's lock, and nothing else written. A
     // brain short of 173 has no such function: the one error the request meets there, named with its file.
-    const res = await sql`SELECT rejudge_supersession_proposal(${REJUDGE}::uuid) AS r`
-      .then((rows: { r: Rejudged }[]) => rows[0].r, (e: unknown) => (REJUDGE_MISSING.test((e as Error).message) ? null : Promise.reject(e)));
-    if (res === null) {
-      err(`  --rejudge needs migration 173 (db/migrations/173_rejudge_proposal.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>`);
+    //
+    // Review pass 2. The request and a read of the pair are one transaction. A pair the candidate rule no longer
+    // admits is not judged again: the pass settles its stale proposal with no judgement of its texts (the leftover
+    // rule), a rejection no second request reopens, and records no part. The line said the pair would be judged
+    // again all the same. So such a request is taken back before it commits, and refused with the rule's reason, in
+    // the pass's own words (notCandidateWhy). The rule is asked itself, once the row is stale within the
+    // transaction: a pending row holds its pair out of consolidation_candidates. A pair a side of which has no vector
+    // is no candidate yet and waits, as the pass leaves it: asked for, with its standing said.
+    class NotACandidate extends Error {
+      constructor(readonly why: string) { super("not a candidate"); }
+    }
+    type Pair = StalePairTerms & { older_id: string; newer_id: string; candidate: boolean };
+    let asked: { res: Rejudged; unjudged: string | null } | null | { refused: string };
+    try {
+      asked = await sql.begin(async (tx) => {
+        const [{ r: res }] = (await tx`SELECT rejudge_supersession_proposal(${REJUDGE}::uuid) AS r`) as { r: Rejudged }[];
+        if (!res.ok) return { res, unjudged: null };
+        const [pair] = (await tx`
+          SELECT p.older_id::text AS older_id, p.newer_id::text AS newer_id, ${tx.unsafe(STALE_PAIR_TERMS_SQL)},
+                 EXISTS (SELECT 1 FROM consolidation_candidates(p.newer_id, 2147483647, ${MIN_SIM}::float) c WHERE c.older_id = p.older_id) AS candidate
+            FROM supersession_proposals p JOIN thoughts o ON o.id = p.older_id JOIN thoughts me ON me.id = p.newer_id
+           WHERE p.id = ${REJUDGE}::uuid`) as Pair[];
+        if (!pair || pair.candidate || pair.older_vectorless || pair.newer_vectorless) return { res, unjudged: null };
+        // 079's predicate is read only where it stands (the run's own read of that comes after a review's hand-over).
+        const [{ h: has079 }] = (await tx`SELECT to_regprocedure('consolidation_tickets_linked(jsonb, jsonb)') IS NOT NULL AS h`) as { h: boolean }[];
+        const why = await notCandidateWhy({ ...ctx, sql: tx as unknown as SQL }, pair.older_id, pair.newer_id, pair, has079);
+        if (res.action === "requested") throw new NotACandidate(why);
+        // Already stale, by a rebuild or an earlier request: nothing to take back, and said.
+        return { res, unjudged: why };
+      });
+    } catch (e) {
+      if (e instanceof NotACandidate) asked = { refused: e.why };
+      else if (REJUDGE_MISSING.test((e as Error).message)) asked = null;
+      else throw e;
+    }
+    if (asked === null) {
+      err(`  --rejudge needs migration 173 (db/migrations/173_rejudge_proposal.sql): it is not applied on this brain (cd db && bun migrate.ts --url <url>), or it is recorded and the function was dropped since (cd db && bun migrate.ts --url <url> --reapply runs every file again, with the server and every worker stopped)`);
       code = 1;
-    } else if (res.ok) {
-      out(res.action === "requested"
-        ? `  rejudge asked for ${REJUDGE}: the proposal is stale now, and the next run of the pass pools its newer thought ${res.newer_id} and judges the pair again, then replaces the proposal or settles it (--status places it; --list stale shows it)`
-        : `  ${REJUDGE} is stale already: the next run of the pass judges its pair again; nothing written`);
+    } else if ("refused" in asked) {
+      code = 1;
+      err(`  rejudge refused: its pair no longer meets the candidate rule — ${asked.refused}. A run would settle the proposal with no judgement of its texts and record no part, and that rejection is the pass's to reopen, not a request's. Nothing is written: the proposal stays pending (--reject decides it; --min-sim beside --rejudge reads the rule under the floor the pass runs with)`);
+    } else if (asked.res.ok) {
+      // Where the row stands against this pass's pool, in --list stale's words: which run takes it up.
+      const standing = staleStandingText((await readStaleStandings(ctx)).byId.get(REJUDGE) ?? { s: "waiting", keys: [] }, ctx.job);
+      const after = asked.unjudged === null
+        ? `the run that takes it up judges its pair again, its newer thought ${asked.res.newer_id} in hand, then replaces the proposal or settles it`
+        : `its pair no longer meets the candidate rule (${asked.unjudged}), so the run that takes it up settles it with no judgement of its texts`;
+      out(asked.res.action === "requested"
+        ? `  rejudge asked for ${REJUDGE}: the proposal is stale now (${standing}); ${after} (--status places it; --list stale shows it)`
+        : `  ${REJUDGE} is stale already (${standing}); ${after}; nothing written`);
     } else {
       code = 1;
+      const res = asked.res;
       const status = snipText(res.status ?? "unknown", 20);
       const why: Record<string, string> = {
         NOT_FOUND: "no such proposal (or the thought it names is gone)",

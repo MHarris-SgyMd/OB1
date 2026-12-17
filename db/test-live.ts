@@ -18035,7 +18035,7 @@ if (want("16")) {
              `a pair that holds a pending proposal is shown to no judge, whatever key wrote the row (exit ${unasked.code}; ${seen.length} pair(s) judged)`);
       const asked = await consolidate("--rejudge", delta);
       const deltaStale = await proposalRow(delta);
-      assert(asked.code === 0 && asked.out.includes(`  rejudge asked for ${delta}: the proposal is stale now, and the next run of the pass pools its newer thought ${deltaNew} and judges the pair again, then replaces the proposal or settles it (--status places it; --list stale shows it)`)
+      assert(asked.code === 0 && asked.out.includes(`  rejudge asked for ${delta}: the proposal is stale now (waiting for the next run to re-pool it); the run that takes it up judges its pair again, its newer thought ${deltaNew} in hand, then replaces the proposal or settles it (--status places it; --list stale shows it)`)
           && deltaStale.status === "stale" && deltaStale.judge_key === EARLIER && deltaStale.reviewed_at === null && deltaStale.review_note === null && (await lineageOf(delta)).length === 1 && (await lineageOf(delta))[0].by === EARLIER && (await lineageOf(delta))[0].why === null,
              `--rejudge sets the pending row stale and says what follows: its judge key and its lineage row as they were, no note, no reviewer (exit ${asked.code}: ${asked.out.trim().slice(0, 200)}; ${JSON.stringify(deltaStale)})`);
       const askedStatus = await consolidate("--status");
@@ -18046,12 +18046,14 @@ if (want("16")) {
              `--status counts it stale by either cause and places it, --list stale shows it with a reviewer's two commands, the accept with no --force since no text moved, and --dry-run counts its thought (${askedStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
       // Asked again, with no worker key: the request records nobody, so it resolves no key and warns of none.
       const askedAgain = await consolidateKeyless("--rejudge", delta);
-      assert(askedAgain.code === 0 && askedAgain.out.includes(`  ${delta} is stale already: the next run of the pass judges its pair again; nothing written`) && (await proposalRow(delta)).status === "stale"
+      assert(askedAgain.code === 0 && askedAgain.out.includes(`  ${delta} is stale already (waiting for the next run to re-pool it); the run that takes it up judges its pair again, its newer thought ${deltaNew} in hand, then replaces the proposal or settles it; nothing written`) && (await proposalRow(delta)).status === "stale"
           && !/OB1_WORKER_KEY/.test(askedAgain.out) && !/agent:/.test(askedAgain.out) && !/OB1_WORKER_KEY/.test(asked.out) && !/agent:/.test(asked.out),
              `asked again, the request stands and nothing is written; with a worker key or with none it resolves no agent and warns of no missing key (exit ${askedAgain.code}: ${askedAgain.out.trim().slice(0, 160)})`);
-      // Its lineage row taken away, as a row written before 061 has none: the texts of its last judgement are not
-      // known, and an unknown text counts as unmoved, as an accept reads one (review pass 1).
+      // Its lineage row taken away and its own two fingerprints with it, as a row written by hand may have neither:
+      // the texts of its last judgement are not known, and an unknown text counts as unmoved, as an accept reads
+      // one (review pass 1; pass 2: with no lineage row the row's own two are read, the inlet pair below).
       await sql`DELETE FROM derivations WHERE artifact_kind = 'proposal' AND artifact_id = ${delta}::uuid`;
+      await sql`UPDATE supersession_proposals SET older_fingerprint = NULL, newer_fingerprint = NULL WHERE id = ${delta}::uuid`;
       seen.length = 0;
       const rejudged = await consolidate();
       const deltaAfter = await proposalRow(delta);
@@ -18060,7 +18062,7 @@ if (want("16")) {
           && /stale proposals: 1 settled by the pass \(1 judged again with no proposal at the floor\)/.test(rejudged.out)
           && deltaAfter.status === "rejected" && deltaAfter.review_note === passSettledNote("judged again on request — unrelated", KEY)
           && deltaLin.length === 1 && deltaLin[0].by === KEY && deltaLin[0].recipe.settled === "unrelated",
-             `the next run pools the thought again, shows the pair to the judge and settles the row, its note saying the judgement was asked for, though no lineage row said what it was last judged at, and its lineage row written by the pass (exit ${rejudged.code}: ${staleLine(rejudged.out)}; ${JSON.stringify(deltaAfter)})`);
+             `the next run pools the thought again, shows the pair to the judge and settles the row, its note saying the judgement was asked for, though neither a lineage row nor the row itself said what it was last judged at, and its lineage row written by the pass (exit ${rejudged.code}: ${staleLine(rejudged.out)}; ${JSON.stringify(deltaAfter)})`);
       // The note reads both texts: a stale row whose OLDER text alone moved is settled as judged after a move. (The
       // rows above move a newer text, and this block none: a note that read the newer text alone passed them all.)
       const emberOld = await seed("Parking is assigned by the ember office.", 17, 12, ["ember"]);
@@ -18088,6 +18090,57 @@ if (want("16")) {
           && emberBack.stale_proposals === 1 && emberBackRun.code === 0 && emberBackAfter.status === "rejected" && emberBackAfter.review_note === passSettledNote("judged again after a text moved — unrelated", KEY),
              `the note reads the texts of the row's last judgement, from its lineage row: a row settled at a moved text and reopened by a rebuild's force is settled as asked for, and once its text is put back as first proposed, as judged after a move (${JSON.stringify(emberForcedAfter)}; ${JSON.stringify(emberBackAfter)})`);
       await sql`DELETE FROM thoughts WHERE id IN (${emberOld}::uuid, ${emberNew}::uuid)`;
+      // Review pass 2. A row with no lineage row is read by its own two fingerprints: the inlet pair's newer text is
+      // edited with no rebuild, its lineage row taken away, and asked for, it is settled as judged after a move.
+      // (Read as unknown, it was settled as asked for, though the judgement was of another text.)
+      const inletOld = await seed("Parking is assigned by the inlet office.", 19, 12, ["inlet"]);
+      const inletNew = await seed("The inlet office moved to the third floor.", 19, 0, ["inlet"]);
+      const [{ id: inlet }] = (await sql`SELECT record_supersession_proposal(${inletOld}::uuid, ${inletNew}::uuid, 'newer_supersedes_older', 0.9, 'the office moved', 0.9, ${EARLIER}, NULL) AS id`) as { id: string }[];
+      await consolidate();
+      await sql`DELETE FROM derivations WHERE artifact_kind = 'proposal' AND artifact_id = ${inlet}::uuid`;
+      await moveRaw(inletNew, "The inlet office moved to the fourth floor.");
+      const inletAsked = await consolidate("--rejudge", inlet);
+      const inletRun = await consolidate();
+      const inletAfter = await proposalRow(inlet);
+      assert(inletAsked.code === 0 && inletRun.code === 0 && inletAfter.status === "rejected" && inletAfter.review_note === passSettledNote("judged again after a text moved — unrelated", KEY),
+             `a row with no lineage row is read by its own fingerprints: its text edited with no rebuild, asked for, it is settled as judged after a move (${JSON.stringify(inletAfter)})`);
+      await sql`DELETE FROM thoughts WHERE id IN (${inletOld}::uuid, ${inletNew}::uuid)`;
+      // A pair the candidate rule no longer admits is not judged again: the pass would settle its stale proposal with
+      // no judgement and record no part. Asked for, it is refused with the rule's reason and stays pending. A pair a
+      // side of which has no vector is asked for, its standing said; and one already stale whose pair fell out of
+      // the rule since is told what the run will do with it.
+      const gorseOld = await seed("Parking is assigned by the gorse office.", 20, 12, ["gorse"]);
+      const gorseNew = await seed("The gorse office moved to the third floor.", 20, 0, ["gorse"]);
+      const [{ id: gorse }] = (await sql`SELECT record_supersession_proposal(${gorseOld}::uuid, ${gorseNew}::uuid, 'newer_supersedes_older', 0.9, 'the office moved', 0.9, ${EARLIER}, NULL) AS id`) as { id: string }[];
+      await consolidate();
+      // The rule's floor is this run's --min-sim: under one stricter than the pair's cosine the request is refused,
+      // the floor and the cosine named, and under the default it would be taken.
+      const gorseOff = new Array(EMBEDDING_DIM).fill(0); gorseOff[20] = 1; gorseOff[21] = 0.3;
+      await sql`UPDATE thoughts SET embedding = ${`[${gorseOff.join(",")}]`}::vector WHERE id = ${gorseOld}::uuid`;
+      const gorseFloor = await consolidate("--rejudge", gorse, "--min-sim", "0.99");
+      await sql`UPDATE thoughts SET embedding = ${unit(20)}::vector WHERE id = ${gorseOld}::uuid`;
+      assert(gorseFloor.code === 1 && /rejudge refused: its pair no longer meets the candidate rule — under the similarity floor 0\.99 \(cosine 0\.958\)\./.test(gorseFloor.out) && (await proposalRow(gorse)).status === "pending",
+             `the request reads the candidate rule under its own --min-sim: a pair under that floor is refused, the floor and the cosine named, and stays pending (exit ${gorseFloor.code}: ${gorseFloor.out.trim().slice(-300, -180)})`);
+      const gorseShared = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_entities a JOIN thought_entities b ON b.entity_id = a.entity_id WHERE a.thought_id = ${gorseOld}::uuid AND b.thought_id = ${gorseNew}::uuid`)[0].n);
+      const gorseSharedBefore = await gorseShared();
+      await sql`DELETE FROM thought_entities WHERE thought_id = ${gorseNew}::uuid`;
+      const gorseRefused = await consolidate("--rejudge", gorse);
+      const gorseLeft = await proposalRow(gorse);
+      await sql`SELECT record_thought_entities(${gorseNew}::uuid, ${EXTRACT}, ${[{ name: "gorse", type: "topic", confidence: 0.9 }]}::jsonb, '[]'::jsonb, NULL, NULL)`;
+      assert(gorseSharedBefore === 1 && (await gorseShared()) === 1 && gorseRefused.code === 1 && gorseLeft.status === "pending"
+          && gorseRefused.out.includes("  rejudge refused: its pair no longer meets the candidate rule — no shared entity. A run would settle the proposal with no judgement of its texts and record no part")
+          && gorseRefused.out.includes("Nothing is written: the proposal stays pending"),
+             `a pending proposal whose pair no longer meets the candidate rule is not set stale: the request is refused with the rule's reason, exit 1, and the row stays pending (exit ${gorseRefused.code}: ${gorseRefused.out.trim().slice(-260)}; ${JSON.stringify(gorseLeft)})`);
+      await sql`UPDATE thoughts SET embedding = NULL WHERE id = ${gorseOld}::uuid`;
+      const gorseVectorless = await consolidate("--rejudge", gorse);
+      await sql`UPDATE thoughts SET embedding = ${unit(20)}::vector WHERE id = ${gorseOld}::uuid`;
+      await sql`DELETE FROM thought_entities WHERE thought_id = ${gorseNew}::uuid`;
+      const gorseStands = await consolidate("--rejudge", gorse);
+      assert(gorseVectorless.code === 0 && gorseVectorless.out.includes(`  rejudge asked for ${gorse}: the proposal is stale now (waiting for a vector the reembed pool writes); the run that takes it up judges its pair again`)
+          && gorseStands.code === 0 && gorseStands.out.includes(`  ${gorse} is stale already (waiting for the next run to re-pool it); its pair no longer meets the candidate rule (no shared entity), so the run that takes it up settles it with no judgement of its texts; nothing written`)
+          && (await proposalRow(gorse)).status === "stale",
+             `a pair with a side that has no vector is asked for and told it waits for one; a row already stale whose pair has left the rule since is told the run will settle it unjudged (${gorseVectorless.out.trim().slice(-200)} | ${gorseStands.out.trim().slice(-240)})`);
+      await sql`DELETE FROM thoughts WHERE id IN (${gorseOld}::uuid, ${gorseNew}::uuid)`;
       // Refused, each as its own cause, and nothing moved.
       const ofDecided = await consolidate("--rejudge", delta);
       const ofAccepted = await consolidate("--rejudge", undirected.id);
@@ -18107,9 +18160,9 @@ if (want("16")) {
       await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: rejudgeFile });
       const rejudgeBack = await consolidate("--rejudge", delta);
       assert(rejudgeBoom.code !== 0 && /boom: an unrelated failure inside the request/.test(rejudgeBoom.out) && !/needs migration 173/.test(rejudgeBoom.out)
-          && rejudgeShort.code === 1 && /--rejudge needs migration 173 \(db\/migrations\/173_rejudge_proposal\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(rejudgeShort.out) && !/PostgresError/.test(rejudgeShort.out)
+          && rejudgeShort.code === 1 && /--rejudge needs migration 173 \(db\/migrations\/173_rejudge_proposal\.sql\): it is not applied on this brain \(cd db && bun migrate\.ts --url <url>\), or it is recorded and the function was dropped since \(cd db && bun migrate\.ts --url <url> --reapply runs every file again, with the server and every worker stopped\)/.test(rejudgeShort.out) && !/PostgresError/.test(rejudgeShort.out)
           && rejudgeBack.code === 1 && /rejudge refused: the proposal is rejected/.test(rejudgeBack.out),
-             `on a brain without 173 --rejudge names the file, an unrelated error inside it is shown as itself, and with the file back the request is answered (exit ${rejudgeShort.code}: ${rejudgeShort.out.trim().slice(0, 160)})`);
+             `on a brain without 173 --rejudge names the file and both runs that bring the function, the plain one and the re-apply, an unrelated error inside it is shown as itself, and with the file back the request is answered (exit ${rejudgeShort.code}: ${rejudgeShort.out.trim().slice(0, 160)})`);
       // The pair's thoughts go, and its proposal with them: the rows after this block count what they counted.
       await sql`DELETE FROM thoughts WHERE id IN (${deltaOld}::uuid, ${deltaNew}::uuid)`;
     }
@@ -22830,7 +22883,7 @@ if (want("16")) {
             const sleepAsked = await sleepSees();
             const c2 = callsNow();
             const weirStale = await weirRow();
-            assert(weirAsked.code === 0 && weirAsked.out.includes(`  rejudge asked for ${weirProp}: the proposal is stale now, and the next run of the pass pools its newer thought ${weirNew} and judges the pair again`)
+            assert(weirAsked.code === 0 && weirAsked.out.includes(`  rejudge asked for ${weirProp}: the proposal is stale now (waiting for the next run to re-pool it); the run that takes it up judges its pair again, its newer thought ${weirNew} in hand`)
                 && JSON.stringify(c2) === JSON.stringify(c1) && weirStale?.status === "stale" && weirStale.judge_key === V5KEY && weirStale.review_note === null,
               `--rejudge in decide mode sets the row stale, calls no model and leaves the row its earlier key (exit ${weirAsked.code}: ${last(weirAsked.out)}; ${JSON.stringify(weirStale)})`);
             assert(notPooled(sleepAsked) === notPooled(sleepHeld) + 1 && !/drained/.test(sleepAsked) && (await claim6(weirNew))?.status === "succeeded",

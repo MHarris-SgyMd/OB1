@@ -568,7 +568,7 @@ const FIRST_REFUSAL: Record<string, string> = {
     // Review pass 1: --force beside a part's reject is answered in the part's words, and the pass's own flags
     // beside a part's decision are refused where they were dropped without a word.
     [{ rejectPart: ID, was: "pending", force: true }, "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive."],
-    [{ reject: ID, force: true }, "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust)."],
+    [{ reject: ID, force: true }, "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, pending or stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust)."],
     [{ acceptPart: ID, was: "pending", limit: 5 }, "--limit goes with a run of the pass, and --accept-part takes the pass's place, so --limit would be dropped without a word; pass one."],
     [{ rejectPart: ID, was: "pending", follow: 15 }, "--follow goes with a run of the pass, and --reject-part takes the pass's place, so --follow would be dropped without a word; pass one."],
     [{ acceptPart: ID, was: "pending", retryFailed: true }, "--retry-failed goes with a run of the pass, and --accept-part takes the pass's place, so --retry-failed would be dropped without a word; pass one."],
@@ -656,6 +656,11 @@ const FIRST_REFUSAL: Record<string, string> = {
   const keyedParts = await reads({ parts: "pending", env: { ...BASE_ENV, OB1_WORKER_KEY: "k" } }), partsAborted = await reads({ parts: "pending", signal: AbortSignal.abort() });
   ok(keyedParts === "stub queried" && partsAborted === "stub queried",
      `consolidate run() takes --parts as a listing: beside a worker key and a client without a URL it resolves nothing and reads, and under an aborted signal it reads on (${keyedParts.slice(0, 30)}; ${partsAborted.slice(0, 30)})`);
+  // SMD-4446 PR 4, review pass 2: a --rejudge request resolves no key, so a caller's client with no URL beside a
+  // worker key is not refused for it, where a decision, which is audited under the key, is.
+  const keyedRequest = await reads({ rejudge: ID, env: { ...BASE_ENV, OB1_WORKER_KEY: "k" } });
+  ok(keyedRequest === "stub queried" && keyedDecision.code === 2,
+     `consolidate run() takes a --rejudge request beside a worker key and a client without a URL, and reads on, where a decision there is refused (${keyedRequest.slice(0, 30)}; a decision: exit ${keyedDecision.code})`);
   // A run that is not refused goes on to connect, to nothing: said as a row that fails, not as the suite's end.
   const checked = (o: Record<string, unknown>) => inProcess({ url: AT, check: true, follow: 60, ...o }).then((r) => r, (e: Error) => ({ code: -1, out: "", err: `threw: ${e.message}`, seen: -1 }));
   const checkedParts = await checked({ parts: "pending" }), checkedList = await checked({ list: "pending" });
