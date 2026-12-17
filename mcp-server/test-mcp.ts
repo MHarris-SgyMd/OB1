@@ -1071,16 +1071,60 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
       && shippedText.includes("notifications/subscriptions/acknowledged") && shippedText.includes('"resultType":"complete"') && !shippedText.startsWith("("),
       `the entry as it ships, with no preload, holds listen streams: it says tools.listChanged true, holds the stream asked of it, counts it on keyed /health under the bounds 256 and 32, and closes it with its frame at its stop, exit 0 (listChanged ${shippedSays}; ${shippedStream.status}; ${JSON.stringify(shippedHealth.listen)}; exit ${shippedStopped.code}; ${shippedStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")}; ${JSON.stringify(shippedText.slice(-120))})`);
 
-    // The preload's word to hold none is 1 and nothing else, and it holds with another of the suite's words beside it
-    // (review pass 1: neither was held by a row). Neither entry is sent a request.
-    const offWrong = await start(true, null, false, { OB1_TEST_LISTEN_OFF: "0" });
-    const offWrongStopped = await offWrong.stop();
+    // The preload's word to hold none is 1 and nothing else, and it is not dropped where another of the suite's words
+    // is given beside it (review pass 1: neither was held by a row; review pass 2: one value was tried where "any" was
+    // said, and the count given beside the word was never read, so the row says only what it reads). The refused
+    // entries are sent no request.
+    const offRefused: string[] = [];
+    for (const value of ["0", "true", ""]) {
+      const refused = await start(true, null, false, { OB1_TEST_LISTEN_OFF: value });
+      const stopped = await refused.stop();
+      offRefused.push(!refused.up && stopped.code !== 0 && stopped.err.includes(`test-listen-on.ts: OB1_TEST_LISTEN_OFF is ${JSON.stringify(value)}, not 1`) ? "refused" : `up ${refused.up}, exit ${stopped.code}, ${JSON.stringify(stopped.err.split("\n").find((l) => l.includes("OB1_TEST_LISTEN_OFF is"))?.slice(0, 100) ?? "no word of the preload's")}`);
+    }
     const offCounted = await start(false, null, true, { OB1_TEST_GRANTED_STREAMS: "3" });
     const offCountedSays = await capabilityOf(offCounted);
     const offCountedStopped = await offCounted.stop();
-    assert(!offWrong.up && offWrongStopped.code !== 0 && offWrongStopped.err.includes('test-listen-on.ts: OB1_TEST_LISTEN_OFF is "0", not 1')
-      && offCounted.up && offCountedSays === false && offCountedStopped.code === 0 && !/held open/.test(offCountedStopped.out),
-      `the preload's word to hold none: any value but 1 stops the entry at its start, in the preload's own words, and 1 holds with a count of the suite's given beside it (0: up ${offWrong.up}, exit ${offWrongStopped.code}, ${JSON.stringify(offWrongStopped.err.split("\n").find((l) => l.includes('OB1_TEST_LISTEN_OFF is "0"'))?.slice(0, 120) ?? "no word of the preload's")}; 1 with a count: listChanged ${offCountedSays}, exit ${offCountedStopped.code})`);
+    assert(offRefused.every((x) => x === "refused") && offCounted.up && offCountedSays === false && offCountedStopped.code === 0 && !/held open/.test(offCountedStopped.out),
+      `the preload's word to hold none: 0, true and the empty string each stop the entry at its start, in the preload's own words, and 1 still has the entry hold none where a count of the suite's is given beside it (${offRefused.join("; ")}; 1 beside a count: listChanged ${offCountedSays}, exit ${offCountedStopped.code})`);
+    // …and what the preload makes of a module, over modules of the suite's own in a directory of the system's, each
+    // under the path the preload looks for: it starts nothing whose word it cannot read as one line that says `true`,
+    // and its word to hold none changes that line (review passes 1 and 2: no row held any of it).
+    {
+      const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      const dir = mkdtempSync(join(tmpdir(), "ob1-test-mcp-preload-"));
+      const TRUE = "export const HOLD_LISTEN_STREAMS = true;";
+      const FALSE = "export const HOLD_LISTEN_STREAMS = false;";
+      const modules: [string, string, Record<string, string>, string][] = [
+        ["says true", `${TRUE}\n`, {}, "HOLD=true"],
+        ["says true, with the word to hold none", `${TRUE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "HOLD=false"],
+        ["says false", `${FALSE}\n`, {}, "has 1 line(s) that begin"],
+        ["has no such line", "export const OTHER = true;\n", {}, "has 0 line(s) that begin"],
+        ["says false under a line comment that quotes the line", `// ${TRUE}\n${FALSE}\n`, {}, "has 1 line(s) that begin"],
+        ["says false under a block comment whose line is the line", `/*\n${TRUE}\n*/\n${FALSE}\n`, {}, "has 2 line(s) that begin"],
+        ["says true under a block comment whose line is the line, with the word to hold none", `/*\n${TRUE}\n*/\n${TRUE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "has 2 line(s) that begin"],
+        ["says true with a space after it", `${TRUE} \n`, {}, "has 1 line(s) that begin"],
+      ];
+      const got: string[] = [];
+      try {
+        modules.forEach(([, source], i) => {
+          mkdirSync(join(dir, String(i), "mcp-server"), { recursive: true });
+          writeFileSync(join(dir, String(i), "mcp-server", "listen-streams.ts"), source);
+          writeFileSync(join(dir, String(i), "main.ts"), 'import * as m from "./mcp-server/listen-streams.ts";\nconsole.log(`HOLD=${String((m as Record<string, unknown>).HOLD_LISTEN_STREAMS)}`);\n');
+        });
+        for (const [i, [, , more, want]] of modules.entries()) {
+          const ran = Bun.spawnSync(["bun", "--preload", join(import.meta.dir, "test-listen-on.ts"), join(dir, String(i), "main.ts")], { cwd: join(dir, String(i)), env: { ...envOf, ...more }, stdout: "pipe", stderr: "pipe" });
+          const said = `${ran.stdout.toString()}\n${ran.stderr.toString()}`;
+          const loaded = want.startsWith("HOLD=");
+          got.push(said.includes(want) && (ran.exitCode === 0) === loaded && (loaded || !said.includes("HOLD=")) ? "as wanted" : `exit ${ran.exitCode}: ${JSON.stringify(said.split("\n").find((l) => l.includes("HOLD=") || l.includes("line(s) that begin"))?.slice(0, 140) ?? said.slice(0, 140))}`);
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      assert(got.length === modules.length && got.every((x) => x === "as wanted"),
+        `the preload over a module: it loads one whose one line of the name says \`true\`, and changes that line at its word to hold none; it stops, in its own words, at a module that says \`false\`, has no such line, has the line with anything after it, or has a second line that begins so, a quoted one in a block comment among them, whichever the real line says (${modules.map(([name], i) => `${name}: ${got[i]}`).join("; ")})`);
+    }
 
     // An entry made to hold none, by the preload's word, as every entry was until SMD-4347's last pull request: it
     // says it holds no stream, and its stop says nothing of one. Started as on a stack with the authorization
@@ -1271,7 +1315,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     // No run of sixteen digits of either caller's digest, which whoami gives this entry for each (SMD-4493), is in
     // anything the collector was sent, nor in the entry's own output, its lines, or an answer's headers.
     const everySent = [...exported, ...logged, ...metered, endingStopped.out, endingStopped.err, JSON.stringify(endingStopped.lines), JSON.stringify([...leavingStream.headers])].join("\n");
-    assert(exported.length > 0 && everySent.includes("subscriptions/listen") && everySent.includes("chatgpt") && ![hashKey("read-raw"), hashKey("write-raw")].some((digest) => runsOfDigest(digest).some((run) => everySent.includes(run))),
+    assert(ending.up && exported.length > 0 && everySent.includes("subscriptions/listen") && everySent.includes("chatgpt") && ![hashKey("read-raw"), hashKey("write-raw")].some((digest) => runsOfDigest(digest).some((run) => everySent.includes(run))),
       `…and nothing the collector was sent, in a span, a log record or a metric, nor the entry's own output, its lines or an answer's headers, has a run of sixteen digits of either caller's digest (${exported.length} export(s) of spans, ${logged.length} of log records, ${metered.length} of metrics)`);
 
     // The pass in the entry itself (SMD-4493 PR 2c-2), at a suite's interval of 150 ms where it is a minute: over
@@ -2441,8 +2485,11 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       // lost, every row passed).
       const unheld = await app.fetch(requestFor("subscriptions/listen", listenParams, "write-raw", { modern: true }));
       const unheldHeaders = JSON.stringify([...unheld.headers]);
-      await unheld.text();
-      assert(w1.headers === unheldHeaders && w3.headers === unheldHeaders && unheldHeaders.includes("no-transform"), `a held stream's answer has the headers of the same answer from a server that holds none (${w1.headers}; ${unheldHeaders})`);
+      // Read under a deadline, as [9b] reads its own: a server that held this stream would hold the suite here for good,
+      // with no row failed and no tally (review pass 2: an app that declares the capability whatever it holds did so,
+      // once this piece had bounded the read that used to stop that mutant sooner, in [8h]).
+      const unheldText = await Promise.race([unheld.text(), Bun.sleep(3_000).then(() => { void unheld.body?.cancel().catch(() => {}); return "(still open after 3 s)"; })]);
+      assert(w1.headers === unheldHeaders && w3.headers === unheldHeaders && unheldHeaders.includes("no-transform") && unheldText !== "(still open after 3 s)", `a held stream's answer has the headers of the same answer from a server that holds none, whose own answer ends (${w1.headers}; ${unheldHeaders}; ${unheldText.slice(0, 40)})`);
       await revStreams.close();
       const [r1End, w3End] = [await r1.read(500), await w3.read(500)];
       assert(r1End.ended && w3End.ended && lastFrame(w1End.text) === lastFrame(r1End.text) && lastFrame(w2End.text) === lastFrame(w3End.text) && lastFrame(w1End.text) !== lastFrame(w2End.text) && lastFrame(w1End.text).includes('"resultType":"complete"') && w1End.text === r1End.text && w2End.text === w3End.text,

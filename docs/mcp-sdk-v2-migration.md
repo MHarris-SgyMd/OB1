@@ -220,7 +220,7 @@ The stages above moved the servers onto the v2 packages while still serving the
 - The 2026-07-28 server declared `tools.listChanged: false` and held no connection
   open, as this was built. Claude Code 2.1.325 then opened no `subscriptions/listen`
   stream (`docs/mcp-client-refresh.md` has what it did otherwise). Since SMD-4347's
-  last pull request it declares `true` and holds each client's listen stream open
+  last pull request it declares `true` and holds open the listen stream of each client that asks for one
   (`docs/mcp-listen-streams.md`).
 - The SDK was moved to 2.4.0 first (SMD-4342).
 

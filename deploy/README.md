@@ -1215,12 +1215,14 @@ container for a changed inline config alone (docker/compose#11900, measured on
 5.5).
 
 **Upgrading a stack, and what a connected client sees of it** (SMD-4347). The
-MCP server holds each connected client's listen stream, and a stream's end is
-what has a client list its tools again. Claude Code asks for its stream again
+MCP server holds the listen stream of each connected client that asks for
+one, as Claude Code does, and a stream's end is what has a client list its
+tools again. Claude Code asks for its stream again
 6, 8 and 12 seconds after the end and then stops asking (measured): an MCP
 server that is back inside those seconds is listed again with no reconnect,
 and one that is not leaves the session with the list it had, its calls still
-served, until the session is started again. So the schema is migrated first,
+served, for as long as one was watched (160 seconds at the most); a new
+session lists afresh. So the schema is migrated first,
 and the servers are replaced once it is ready. From the new checkout, in
 `deploy/`, each command with the `-f` files, the profiles, the env file and
 the `-p` the stack was started with:
@@ -1238,8 +1240,12 @@ docker compose up -d --wait
    it, and the coordinator, which runs the passes. So no server of the old
    release meets the new schema. Where a profile adds a writer, name it on
    the same command: with `--profile orchestration`, `orchestration-runner`,
-   the import runner, which has a login of its own. And stop whatever is run
-   from the host against the database through the host-ports file.
+   the import runner, which has a login of its own. A one-off of the
+   coordinator (`compose run … coordinator …`, as this page starts a backlog's
+   extraction) writes too, and `stop` does not reach it: stop it by its
+   container's name. And end whatever is run against the database from the
+   host through the host-ports file, and any `psql` left open in the
+   `postgres` container: a lock it holds is what step 3's 10 seconds meet.
    `deploy/canary.sh` refuses to migrate the canary while such a service
    runs. The observability profile's `pg-exporter` only reads, and was left
    running in the upgrade measured below; no upgrade was run with the
@@ -1261,7 +1267,9 @@ docker compose up -d --wait
    of more than three minutes, with a stream held, can raise "The listen pass
    is not answered" (pending once its gauge has passed 180 s, firing two
    minutes on), and each failed call counts toward "The server failed
-   requests". Neither was seen: the migration measured took 21 s.
+   requests", as each keyed `/health` reading in that time may, its line
+   being `error` too. Neither rule's state was read in the upgrade measured,
+   whose migration took 21 s.
 3. `run --rm --no-deps migrate` applies the new migrations with the new
    migrator, which the `build` before it made: with no image built, `run`
    uses the old one. A migrator that fails leaves the REST core and the
@@ -1271,11 +1279,23 @@ docker compose up -d --wait
    being its own transaction, so starting the old servers again (`start api
    coordinator`) would put the old release on a schema part of the way to
    the new one, which nothing here has run. A failed migrator was not run.
+   The way back there is, is a dump taken before the `stop`, as
+   `deploy/canary-upgrade.sh` takes one of the canary before it migrates:
+   `docker compose exec -T postgres pg_dump -U postgres -Fc openbrain >
+   before-upgrade.dump`. Neither that dump nor a restore from one was run
+   here.
 4. `up -d --wait` recreates what the new images and the env file change: the
-   migrator, which runs again and finds nothing to apply, then the REST core,
-   the MCP server, the GUI and the coordinator. The MCP server's stop sends
-   each stream its closing frame, and the server is away for a few seconds.
-   No commit is named on this command: the image the `build` made carries it.
+   migrator, the REST core, the MCP server, the GUI and the coordinator. It
+   stops every one of them before it starts any. So the MCP server's stop,
+   which sends each stream its closing frame, comes first, and what follows
+   is inside the client's 12 seconds: the migrator's second run, which finds
+   nothing to apply, then the REST core's preflight and start, then the MCP
+   server's start, which waits for the REST core to be started and not for
+   it to be healthy. A listen that arrives before the REST core answers is
+   answered 500, and uses up one of the three attempts. No commit is named
+   on this command: the image the `build` made carries it.
+   Where the release changes a route, the same `up` recreates the proxy too;
+   what the three attempts meet then was not run.
    Where the upgrade also replaces the observability profile's collector, as
    one that changes the dashboard or a rule does, compose replaces it with
    the MCP server: that server's stop then waits out its flush, 5 seconds,
@@ -1284,11 +1304,14 @@ docker compose up -d --wait
    servers log").
 
 Measured once, with a migration that takes 20 seconds, on a scratch stack
+whose brain was empty and whose model endpoint was a stub, so that the REST
+core's preflight had little to do
 (SMD-4347, `docs/mcp-client-refresh.md`): the session's stream was held
 through the build and the migrator's 21 seconds, and ended with its closing
 frame as the `up` began; the new MCP process started 1.1 seconds after that
 end; and Claude Code opened its stream again 6.05 seconds after it, and
-listed.
+listed. When a keyed request was first served after that end was not timed,
+and the four commands were not run on a brain with rows.
 
 One command, `up -d --build`, upgrades the stack too, and takes the MCP
 server away for the whole of the migration: with a migration of 20 seconds it
@@ -3209,8 +3232,13 @@ server hold a stream.
 A stop writes a `stop` line for each stream that was open, in the log of the
 container that stopped; its own two lines count them too, as it began ("N
 streams held open, not waited on") and as it ended ("N held streams closed").
-That is a stop of `mcp` itself: `stop mcp`, a recreating, an upgrade's `up`.
-A stop or a `down` of the whole stack reads otherwise (measured, SMD-4347):
+That is a stop of `mcp` itself: `stop mcp`, a recreating (`up -d
+--force-recreate --no-deps mcp`, which is what "restarting `mcp`" means on
+this page), an upgrade's `up`. A `restart` of the container is another
+thing: under podman it was seen to end the held streams with no closing
+frame, and with no line of the stop in the log (SMD-5034). A stop of the
+whole stack reads otherwise too (measured, SMD-4347; a `down` stops in the
+same order, and was not run):
 compose stops the forwarder and the proxy before the MCP server, each
 stream is dropped with no closing frame within a second, and the server
 records each as `client`, with no stream left to count at its own stop. The
@@ -6105,7 +6133,7 @@ started with. It assumes the stack of step 1: compose reads the whole of
 #              COMPOSE_PROFILES=auth   (with any other profiles, comma-separated)
 bun deploy/auth/provision.ts --init   # once: the profile's secrets into deploy/.env (it keeps every value it finds)
 bun deploy/auth/provision.ts          # what the server would refuse, read from deploy/.env
-compose up -d --wait --wait-timeout 60 auth api mcp app proxy breakglass   # builds and starts it, recreates the REST core, the MCP server and the GUI on the new .env (each reads the switch; the GUI signs in through it, and its sessions start again; the MCP server's recreating ends every connected client's listen stream, and each lists again), starts the GUI's break-glass port on 127.0.0.1:${BREAKGLASS_PORT:-8001}, and waits
+compose up -d --wait --wait-timeout 60 auth api mcp app proxy breakglass   # builds and starts it, recreates the REST core, the MCP server and the GUI on the new .env (each reads the switch; the GUI signs in through it, and its sessions start again; the MCP server's recreating ends every listen stream it holds, and a client that finds it back within 12 seconds lists again; not run for this command), starts the GUI's break-glass port on 127.0.0.1:${BREAKGLASS_PORT:-8001}, and waits
 ```
 
 `COMPOSE_PROFILES=auth` in `deploy/.env` is the switch (ADR decision 16): the

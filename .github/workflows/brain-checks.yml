@@ -5590,6 +5590,8 @@ jobs:
             -d '{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"ci-dashboard","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}' \
             http://127.0.0.1:8010/mcp &
           listen_pid=$!
+          # Whatever ends the step ends the stream's client with it.
+          trap 'kill "$listen_pid" 2> /dev/null || true' EXIT
           for _ in $(seq 20); do grep -q 'notifications/subscriptions/acknowledged' /tmp/listen-stream 2> /dev/null && break; sleep 0.5; done
           if ! grep -q 'notifications/subscriptions/acknowledged' /tmp/listen-stream 2> /dev/null || ! kill -0 "$listen_pid" 2> /dev/null; then
             echo "the MCP server did not acknowledge a listen and hold its stream open: $(head -c 300 /tmp/listen-stream 2> /dev/null)" >&2
@@ -5726,16 +5728,19 @@ jobs:
           echo "$st"
           judged || said "the alert rules are not the provider rule pending (the stub's 404s) and the other six normal and healthy after 18 rounds: $(tr '\n' ';' <<<"$st"); Prometheus's failed provider calls over 10 m: $(prom 'sum by (gen_ai_operation_name, error_type) (increase(gen_ai_client_operation_duration_seconds_count{error_type!="", ob1_probe=""}[10m]))')"
           # The listen stream, held until here, is closed by its client: the
-          # MCP server's own line for a stream's end says `client`.
+          # MCP server's own line for a stream's end says `client`, one more
+          # such line than its log held before the client left.
+          ends() { docker compose -f compose.yaml logs --no-log-prefix mcp 2>&1 | grep -c '"event":"listen_end".*"end":"client"' || true; }
+          ends_before=$(ends)
           kill -0 "$listen_pid" 2> /dev/null || said "the listen stream ended before the alert rules were judged: $(tail -c 300 /tmp/listen-stream 2> /dev/null)"
           kill "$listen_pid" 2> /dev/null || true
           wait "$listen_pid" 2> /dev/null || true
           for _ in $(seq 10); do
-            ended=$(docker compose -f compose.yaml logs --no-log-prefix mcp 2>&1 | grep -c '"event":"listen_end".*"end":"client"' || true)
-            [ "$ended" -ge 1 ] && break
+            ended=$(ends)
+            [ "$ended" -gt "$ends_before" ] && break
             sleep 1
           done
-          [ "$ended" -ge 1 ] || said "the MCP server wrote no listen_end line with end client within 10 s of the listen's client leaving"
+          [ "$ended" -gt "$ends_before" ] || said "the MCP server's log has no new listen_end line with end client within 10 s of the listen's client leaving ($ends_before before, $ended after; 0 and 0 may be a log that could not be read)"
           # SMD-3023: pg-exporter's front. From telemetry (lgtm), the one path
           # answers pg_up 1; /probe (a wrong password for ob1_monitor, its
           # target without TLS, since a TLS attempt is refused before the
