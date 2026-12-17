@@ -583,7 +583,7 @@ export async function keepReading(a: { state: string; runnerDir: string; dir: st
 
 // ── The summary over the runs ───────────────────────────────────────────────────────────────────────────────────────
 
-/** One ticket over its runs: how many, their cost and time together, and how its latest run fared. */
+/** One ticket over its runs: how many, their cost and time together, and how its latest run fared: its latest that is no rework round's, since a round's row opens no PR and would hide how the PR it worked fared (SMD-5327 PR 2a review pass 1). */
 export type TicketRow = { ticket: string; runs: number; costUsd: number; costWhole: boolean; minutes: number | null; fate: Fate };
 
 /** The pilot's measures over a set of reports (docs, "The pilot"). */
@@ -642,7 +642,7 @@ export function summaryOf(reports: Report[]): Summary {
   for (const r of reports) byTicket.set(r.ticket, [...(byTicket.get(r.ticket) ?? []), r]);
   const perTicket: TicketRow[] = [...byTicket].map(([ticket, rs]) => {
     const timed = rs.map((r) => r.minutes).filter((m): m is number => m !== null);
-    return { ticket, runs: rs.length, costUsd: rs.reduce((a, r) => a + r.costUsd, 0), costWhole: rs.every((r) => r.costWhole), minutes: timed.length === rs.length ? timed.reduce((a, m) => a + m, 0) : null, fate: rs[rs.length - 1].fate };
+    return { ticket, runs: rs.length, costUsd: rs.reduce((a, r) => a + r.costUsd, 0), costWhole: rs.every((r) => r.costWhole), minutes: timed.length === rs.length ? timed.reduce((a, m) => a + m, 0) : null, fate: (rs.filter((r) => r.round === undefined).at(-1) ?? rs[rs.length - 1]).fate };
   });
   const stopped: Summary["stopped"] = [];
   for (const fate of FATES) {

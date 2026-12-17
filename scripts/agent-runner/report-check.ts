@@ -432,12 +432,20 @@ export async function selfCheck(): Promise<number> {
       calls.length = 0;
       await githubFacts(gh(), rec({ pr: 12, rounds: round("maybe") }));
       ok(!calls.some((c) => c.startsWith("ci")), "a round's push unsettled: the head isn't known, so CI isn't asked for");
-      const after = reportAt(rec({ pr: 12, rounds: round("yes") }), NOTHING, facts({ commits: { ok: true, commits: [commit(HEAD), commit(THIRD)], more: false } }));
+      const after = reportAt(rec({ pr: 12, rounds: round("yes") }), NOTHING, facts({ head: THIRD, commits: { ok: true, commits: [commit(HEAD), commit(THIRD)], more: false } }));
       ok(after.fate === "merged unchanged" && after.pr?.commitsAfter === 0, "merged with nothing after the round's push: merged unchanged, the round's commit the runner's own");
       const unsettled = reportAt(rec({ pr: 12, rounds: round("maybe") }), NOTHING, facts());
       ok(unsettled.pr?.changes === "unread" && unsettled.unread.some((u) => u.includes("whether a rework round's push landed isn't settled")), "a round's push unsettled: its changes unread, saying why");
+      // CI's first go judged on the round's head (review pass 1): a cancelled first go there, with the PR's head still it,
+      // is no push's doing, so a failure; and the record's word of CI on that head stands in when GitHub isn't read.
+      const cancelled = reportAt(rec({ pr: 12, rounds: round("yes") }), NOTHING, facts({ head: THIRD, commits: { ok: true, commits: [commit(HEAD), commit(THIRD)], more: false }, ci: ciFirst({ "Brain Checks": "cancelled" }, false) }));
+      ok(cancelled.ci?.result === "failed" && cancelled.ci.failed.join() === "Brain Checks", "a cancelled first go on the round's head, the PR's head unmoved from it: failed, not cut short");
+      const byRecordWord = reportAt(rec({ pr: 12, rounds: round("yes"), ci: { head: THIRD, failed: ["Brain Checks"] } }), NOTHING, null);
+      ok(byRecordWord.ci?.result === "failed" && byRecordWord.ci.from === "record", "GitHub not read: step 0's word of CI on the round's head stands, from the record");
       const own = reportAt(rec({ outcome: "work-failure", claimId: null, round: { n: 2, published: "r0", pr: 12, claimId: CLAIM, startHead: HEAD, main: null, merged: null } }), NOTHING, null);
       ok(own.round?.n === 2 && own.round.pr === 12 && own.pr === null && render([own], summaryOf([own])).includes("round 2 on #12"), "a round's own record: its report names the round and the PR it worked, in the PR's column");
+      const opened = reportAt(rec({ pr: 12 }), NOTHING, facts({ state: "open" }));
+      ok(summaryOf([opened, own]).perTicket[0]?.fate === "PR open" && summaryOf([own]).perTicket[0]?.fate === "work failure", "a ticket's latest run is its latest that is no round's: a round's row doesn't hide how its PR fared, and alone it stands (review pass 1)");
     });
 
     await section("the command: what it refuses, and --help", async () => {

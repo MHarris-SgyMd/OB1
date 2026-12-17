@@ -45,7 +45,7 @@ export type OwedStep = {
   stands?: true;
   /** For a `branch`: the run's branch on GitHub is deleted only while it is still at this commit, the PR's head when it closed (cut 3b-3b). */
   sha?: string;
-  /** For a `comment`: which comment it is (cut 3b-3b). A comment without it is the hand-back's, or, on a record from before cut 3b-3b, a published run's PR link. */
+  /** For a `comment`: which comment it is (cut 3b-3b). A comment without it is the hand-back's, or, on a record from before cut 3b-3b, a published run's PR link. For a `label`, `ci` when it is owed for a CI failure, which a pass on a later head drops (SMD-5327 PR 2a review pass 1). */
   about?: CommentAbout;
 };
 

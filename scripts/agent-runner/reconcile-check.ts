@@ -930,8 +930,10 @@ export async function selfCheck(): Promise<number> {
         return { ...w, rdir };
       };
       const w = roundWorld();
+      mkdirSync(clonePath(w.rdir), { recursive: true });
       const x = pubDeps(w, {}, {}, { pr: "open", head: X, ci: { finished: false, runs: 1, failed: [] } });
       const res = await reconcile(x.d);
+      ok(!existsSync(clonePath(w.rdir)), "its clone is deleted, its leftovers known to be ended (review pass 1)");
       const round = readRecord(w.rdir);
       const pub = readRecord(w.dir);
       ok(round.outcome === "work-failure" && round.died?.step === "gate" && round.owed.length === 0 && round.claimId === null && round.pr === null, "the round's own record settles a work failure, found dead at its step, owing nothing");
@@ -949,6 +951,18 @@ export async function selfCheck(): Promise<number> {
       await reconcile(pubDeps(early, {}, {}, { pr: "open" }).d);
       const ee = readRecord(early.dir).rounds?.[0];
       ok(readRecord(early.rdir).outcome === "env-failure" && ee?.sessionStarted === false && ee.pushed === undefined && ee.ended === "died at step prepare", "a round dead before its worker session: an environment failure, its entry ended uncounted and with no push");
+      // At step work, killed before its session's entry was written (run.ts sets the step before it builds the brief):
+      // not begun, as the day's count reads it (review pass 1).
+      const gap = roundWorld({ pushedHead: null }, { step: "work", worker: false });
+      await reconcile(pubDeps(gap, {}, {}, { pr: "open" }).d);
+      ok(readRecord(gap.rdir).outcome === "env-failure" && readRecord(gap.dir).rounds?.[0]?.sessionStarted === false, "a round at step work with no worker session written: an environment failure, uncounted, as the day counts it");
+
+      // Settled with steps still owed (none is written yet; SMD-5328's): left as they are, never retried as a first run's (review pass 1).
+      const owes = roundWorld();
+      updateRecord(owes.rdir, (r) => { r.outcome = "work-failure"; r.endedAt = "2026-12-01T02:00:00.000Z"; r.owed = [{ kind: "comment", why: "say the round", at: "t" }, { kind: "label", why: "relabel", at: "t" }]; });
+      const ox = pubDeps(owes, {}, {}, { pr: "open", head: X });
+      const ores = await reconcile(ox.d);
+      ok(readRecord(owes.rdir).owed.length === 2 && comments(ox.gqlCalls) === 0 && updates(ox.seq).length === 0 && ores.reports.find((rp) => rp.run === `${owes.run}r1`)?.kind === "round" && reconcileLines(ores).some((l) => l.includes("doesn't retry for a round yet")), "a settled round that owes steps: they are kept, nothing is written to Linear, and the log says they wait for SMD-5328");
 
       // Its processes not yet ended: left, as a first run's death is.
       const live = roundWorld();
@@ -982,6 +996,7 @@ export async function selfCheck(): Promise<number> {
       ok((await settled({ head: H, commits: "fail" })).pushed === "maybe", "the commits can't be read: left a maybe, read again next tick");
       ok((await settled({ head: H, commits: { shas: [H], more: true } })).pushed === "maybe", "as many commits as GitHub lists, the head not among them: left a maybe");
       ok((await settled({ head: X }, { pushed: undefined, endedAt: undefined })).pushed === "yes", "a head written with no outcome and no end (killed mid-push) is settled the same way");
+      ok((await settled({ pr: "merged", head: X })).pushed === "yes" && (await settled({ pr: "closed", head: H, commits: { shas: [H] } })).pushed === "no", "the PR merged or closed meanwhile: settled all the same, before its end is settled, landed or not (review pass 1)");
       const pr = await settled({ pr: "fail" as const });
       ok(pr.pushed === "maybe" && !pr.seq.includes("gh:commits"), "the PR can't be read: nothing settled");
     });
@@ -1001,6 +1016,26 @@ export async function selfCheck(): Promise<number> {
       const y = pubDeps(open, {}, {}, { pr: "open", head: H, commits: "fail", ci: { finished: true, runs: 1, failed: [] } });
       const yr = await reconcile(y.d);
       ok(!y.seq.includes("gh:ci") && reconcileLines(yr).some((l) => l.includes("CI waits")), "a round's push unsettled: the head isn't known, so CI waits, saying so");
+      // An earlier head's CI comment and relabel still owed (Linear refusing them), and CI then finishing on the round's head:
+      // one comment and at most one relabel owed, and a pass drops the relabel owed for the earlier failure (review pass 1).
+      const owedFrom = (label: "ci" | "other") => {
+        return pubWorld((r) => {
+          r.ci = { head: H, failed: ["Brain Checks"] };
+          r.owed = [{ kind: "comment", why: "ci", at: "t1", about: "ci" }, label === "ci" ? { kind: "label", why: "CI failed", at: "t1", about: "ci" } : { kind: "label", why: "taken", at: "t1" }];
+          r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "yes", endedAt: "2026-12-01T01:00:00.000Z" }];
+        });
+      };
+      const passed = owedFrom("ci");
+      await reconcile(pubDeps(passed, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: [] } }).d);
+      const po = readRecord(passed.dir).owed;
+      ok(readRecord(passed.dir).ci?.head === X && po.filter((o) => o.kind === "comment" && o.about === "ci").length === 1 && !po.some((o) => o.kind === "label"), "CI passed on the round's head: one CI comment owed, and the relabel owed for the earlier head's failure dropped");
+      const red2 = owedFrom("ci");
+      await reconcile(pubDeps(red2, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: ["Brain Checks"] } }).d);
+      const ro = readRecord(red2.dir).owed;
+      ok(ro.filter((o) => o.kind === "comment" && o.about === "ci").length === 1 && ro.filter((o) => o.kind === "label").length === 1, "CI failed on the round's head too: still one CI comment and one relabel owed");
+      const otherLabel = owedFrom("other");
+      await reconcile(pubDeps(otherLabel, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: [] } }).d);
+      ok(readRecord(otherLabel.dir).owed.some((o) => o.kind === "label" && o.why === "taken"), "a relabel owed for another reason stays, whatever CI says");
       const before = pubWorld((r) => { r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "no", endedAt: "2026-12-01T01:00:00.000Z" }]; });
       const z = pubDeps(before, {}, {}, { pr: "open", head: H, ci: { finished: true, runs: 1, failed: [] } });
       await reconcile(z.d);

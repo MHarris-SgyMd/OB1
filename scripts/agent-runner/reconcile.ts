@@ -138,14 +138,16 @@ export type ReconcileDeps = {
  *     ahead);
  *   - `owed`: it settled with steps still owed;
  *   - `finished`: nothing to do;
- *   - `round`: a rework round's own record (`round`, SMD-5327 PR 2a) with no outcome: it stopped without settling, as
- *     step 0 runs before any run. Read first, whatever else it holds: its claim and its PR are the published run's.
+ *   - `round`: a rework round's own record (`round`, SMD-5327 PR 2a) with no outcome, so it stopped without settling,
+ *     as step 0 runs before any run; or settled with steps still owed, which step 0 doesn't retry for a round yet
+ *     (SMD-5328), and never as a first run's. Read first, whatever else it holds: its claim and its PR are the
+ *     published run's.
  */
 export type Kind = "published" | "publishing" | "died" | "stranded" | "unclaimed" | "released" | "owed" | "finished" | "round";
 
 /** A record's kind (see Kind), with `token` what is at its claim's token path (`none` for a record with no claim). */
 export function classify(r: RunRecord, token: "file" | "none" | "odd"): Kind {
-  if (r.round !== undefined && r.outcome === null) return "round";
+  if (r.round !== undefined && (r.outcome === null || (Array.isArray(r.owed) && r.owed.length > 0))) return "round";
   // A record that says how its claim ended (`claimEnd`) holds it no more, whatever token is left: deleting it may have
   // failed after the write that said so (cut 3b-3b review pass 4).
   const held = r.claimId !== null && token !== "none" && r.claimEnd === undefined;
@@ -472,7 +474,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
         if (did.length) reports.push({ run, ticket: r.ticket, kind, did, owed: 0 });
         continue;
       }
-      const unsettled = kind === "died" || kind === "unclaimed" || kind === "released" || kind === "round";
+      const unsettled = kind === "died" || kind === "unclaimed" || kind === "released" || (kind === "round" && r.outcome === null);
       if (unsettled && !clear) {
         did.push("left for the next tick: its leftover processes couldn't be ended");
       } else if ((kind === "publishing" || kind === "published") && !d.github) {
@@ -494,6 +496,10 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
         // Its PR read first (docs): what it owed before (its PR link, its move to In Progress) is retried after, so a
         // PR that merged or was handed over meanwhile drops a move it no longer wants.
         await publishedRun(d, dir, r, brain, now, did);
+      } else if (kind === "round" && r.outcome !== null) {
+        // A round's owed steps (its comment, its label write, its stamp) are SMD-5328's to retry: a first run's retries
+        // would write to the ticket as a hand-back does (review pass 1).
+        did.push(`rework round ${r.round?.n ?? "?"} owes ${r.owed.length} step(s), which step 0 doesn't retry for a round yet (SMD-5328): left as they are`);
       } else if (kind === "round") {
         const left = (d.removeWorkTrees ?? removeWorkTrees)(dir);
         if (left !== null) did.push(left);
@@ -654,8 +660,8 @@ const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 /**
  * A rework round that stopped without settling (SMD-5327 PR 2a; docs, "Responding to review", "A round that died"),
  * once its leftover processes are ended and its clone deleted. Its own record settles as a first run's death does, a
- * work failure once its worker session began and an environment failure before, but owes nothing and releases
- * nothing: the published run's record goes on holding the claim, and the PR is still the work. In that record the
+ * work failure once its worker session began (its session's entry written) and an environment failure before, but owes
+ * nothing and releases nothing: the published run's record goes on holding the claim, and the PR is still the work. In that record the
  * round's entry ends too: its worker session counts once it began, and a head it wrote with no outcome of its push is
  * a `maybe`, which that record's read of the PR settles (`settleRoundPush`), this tick or the next (step 0 reads the
  * newest records first, so a round before its published run). What a round that pushed owes (its comment, its label
@@ -663,7 +669,9 @@ const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
  */
 function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, did: string[]): void {
   const at = now().toISOString();
-  const started = workerStarted(r);
+  // Its worker session began when run.ts wrote the session's entry, just before starting it: the day's count reads the
+  // same (gates.ts `dayUse`), where the step is set to `work` before the brief is even built (review pass 1).
+  const started = r.sessions.some((x) => x.role === "worker");
   const outcome: Outcome = started ? "work-failure" : "env-failure";
   const round = r.round as NonNullable<RunRecord["round"]>;
   const ended = `died at step ${r.step}`;
@@ -1349,7 +1357,7 @@ const LEASE_DAY = 86400;
 
 /**
  * A rework round's push that may or may not have landed (record.ts `readRounds` `unsettled`: a `maybe`, or a head
- * written with no outcome and no end), settled from the PR as GitHub has it now (SMD-5327 PR 2a): landed when the
+ * written with no outcome and no end), settled from the PR as GitHub has it now, open, merged or closed (SMD-5327 PR 2a): landed when the
  * round's head is the PR's head, or among the PR's commits (someone pushed over it since); not landed when it is
  * neither. A list of the PR's commits that couldn't be read, or as long as GitHub lists, settles nothing, said, and the
  * rework rule goes on holding the ticket. The record as it stands after.
@@ -1439,9 +1447,11 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
     ], `${why}: settled handed-over, the ticket labelled for a person`, (rec) => { if (claimEnd) rec.claimEnd = claimEnd; });
 
   const pr = await gh.pr(n, r.branch);
+  // A round's push not known to have landed is settled first, from the PR's head and commits as they stand, merged or
+  // closed too: a settle of the PR's end comes once, and would leave it unknown for good (review pass 1).
+  if (pr.ok) r = await settleRoundPush(gh, dir, r, pr.head, did);
   if (pr.ok && pr.state !== "open") return closedPr(pr.state, pr.head);
   if (!pr.ok) did.push(`its PR couldn't be read (${pr.detail}): read again next tick, its claim renewed meanwhile`);
-  if (pr.ok) r = await settleRoundPush(gh, dir, r, pr.head, did);
 
   // A claim a renewal while its PR wasn't found said was no longer the runner's (keepHeld): taken, now its PR is read,
   // and not renewed while it can't be (review pass 4).
@@ -1591,7 +1601,14 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
     rec.ci = { head, failed: ci.failed };
     // One CI comment owed at a time: one still owed for an earlier head says this head's, as it reads `ci` when sent.
     if (!rec.owed.some((o) => o.kind === "comment" && o.about === "ci")) rec.owed.push(owedStep("comment", `comment CI's result on ${r.ticket}`, { about: "ci" }));
-    if (ci.failed.length && !rec.owed.some((o) => o.kind === "label")) rec.owed.push(owedStep("label", `label ${r.ticket} for a person: CI failed`));
+    // A failure labels the ticket for a person, once (a label already owed does it). A pass on a later head drops the
+    // label still owed for an earlier head's failure, never another reason's (review pass 1).
+    const ciLabel = (o: OwedStep): boolean => o.kind === "label" && o.about === "ci";
+    if (ci.failed.length && !rec.owed.some((o) => o.kind === "label")) rec.owed.push(owedStep("label", `label ${r.ticket} for a person: CI failed`, { about: "ci" }));
+    if (!ci.failed.length && rec.owed.some(ciLabel)) {
+      rec.owed = rec.owed.filter((o) => !ciLabel(o));
+      rec.notes.push(`step 0: CI passed on ${head.slice(0, 12)}, so the label still owed for an earlier head's CI failure was dropped`);
+    }
   });
   did.push(ci.failed.length ? `CI failed on its head (${ci.failed.length} not passed)` : "CI passed on its head");
 }
