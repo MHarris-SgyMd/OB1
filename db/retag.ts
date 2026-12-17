@@ -161,9 +161,9 @@ import { metadataRecipe } from "../server-portable/lineage.ts";
 import { actorPayload } from "../server-portable/store.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { heartbeatKeyCarried } from "../server-portable/brain-info.ts";
-import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, lookupOutage, probeAtStart, probeChat, probeRefusal, ProviderOutage, regateMessage, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, probeChat, probeRefusal, ProviderOutage, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
 import { passDoor, AbortedInHand, admitted, callWaitsFor, describeHolder, inHandCalls, leaseHolders, sleepUnless, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { claimNumbers, cliNumbers, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
+import { chatStartRefusal, claimNumbers, cliNumbers, passStart, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
 import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, consoleWriter, flagList, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
@@ -342,28 +342,14 @@ type Backlog = { missing: number; marked: number; stale: number; recipe: number;
 async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach: AbortSignal): Promise<number> {
   const { out, err } = opts.writer ?? consoleWriter;
   const { workers: WORKERS, batch: BATCH, ttl: TTL, heartbeat: HEARTBEAT, limit: LIMIT, follow: FOLLOW } = settled;
-  const CHECK = opts.check === true;
   const env = opts.env ?? process.env;
   const STATUS_ONLY = opts.status === true;
   const DRY_RUN = opts.dryRun === true;
   const READ_ONLY = STATUS_ONLY || DRY_RUN;
-  const stoppedEarly = (): boolean => {
-    if (opts.signal?.aborted !== true) return false;
-    err(STOPPED_EARLY);
-    return true;
-  };
-
-  /** The start's banner, which a pass a scheduler drives leaves to its own start (SMD-2752). */
-  const say: Writer["out"] = opts.banner === false ? () => {} : out;
-  /** The end-of-run summary, which a pass a scheduler drives leaves out (SMD-2752). */
-  const SUMMARY = opts.summary !== false;
-  const ADMIT = opts.admit;
-  /** A start refusal: said, reported to `onStart` as which it is (SMD-2752), 2. */
-  const refuse = (kind: StartRefusal, line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: kind });
-    return 2;
-  };
+  // The start's helpers (db/claim-run.ts's passStart). Re-tag's start waits out no database outage: its lookups run
+  // once, a follower's as a one-shot run's.
+  const start = passStart(opts, { out, err }, { stopped: STOPPED_EARLY, waits: false });
+  const { stoppedEarly, check: CHECK, say, summary: SUMMARY, admit: ADMIT, refused: refuse } = start;
   const resolved = resolveEmbedConfig(env as EmbedEnv);
   // --timeout bounds each call as OB1_LLM_TIMEOUT does the capture's (embed.ts's providerCall reads timeoutMs).
   const cfg = settled.timeout === null ? resolved : { ...resolved, timeoutMs: settled.timeout * 1000 };
@@ -411,15 +397,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   const probe = (wake?: AbortSignal): Promise<Probe> => probeChat(cfg.chat, cfg.metadataModel, Math.min(cfg.timeoutMs, 60_000), wake);
   /** The start's refusal of what a probe found — the model unserved, or the endpoint refusing — or null (the other followers' words, SMD-2599). */
   function startRefusal(p: Probe): string | null {
-    if (p.state === "missing") {
-      return `\n  ${cfg.chat.base} does not serve ${cfg.metadataModel} at start (${p.why.slice(0, 300)}).\n` +
-        "  A --follow worker refuses this before it claims anything (SMD-2599): pull the model, or set OB1_METADATA_MODEL to one the provider serves. Once running, a model that goes missing is waited for.";
-    }
-    if (p.state === "refused") {
-      return `\n  ${cfg.chat.base} refuses a one-token call at start (${p.why.slice(0, 300)}).\n` +
-        "  A --follow worker refuses this before it claims anything (SMD-2599): check the chat endpoint's key (OB1_CHAT_API_KEY, else OB1_LLM_API_KEY) and its base URL (OB1_CHAT_BASE_URL, else OB1_LLM_BASE_URL — an OpenAI-compatible one ends in /v1).";
-    }
-    return null;
+    return chatStartRefusal(p, cfg.chat.base, { model: cfg.metadataModel, knob: "OB1_METADATA_MODEL" });
   }
   const refusalAtStart = async (p: Probe): Promise<FollowerRefusal | null> => {
     const line = startRefusal(p);
@@ -428,9 +406,8 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   /** Why the provider did not answer at start, when it did not: waited for as the run's first step, before the pool. */
   let startOut: string | null = null;
   if (FOLLOW && !READ_ONLY) {
-    if (stoppedEarly()) return 130;
-    const first = await probeAtStart({ probe, refusal: refusalAtStart, wake: opts.signal });
-    if ("refused" in first) return refuse(first.refused.kind, first.refused.line);
+    const first = await startProbe(start, { probe, refusal: refusalAtStart });
+    if ("code" in first) return first.code;
     startOut = first.out;
   }
 
@@ -439,24 +416,14 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   let agentId: string | null = null;
   let actorName: string | undefined;
   if (!READ_ONLY) {
-    if (stoppedEarly()) return 130;
-    // The agent line and the no-key warning are the banner's; a lookup that could not resolve is warned of whatever
-    // the banner (SMD-2752, as consolidate's; PR 4a-1 review pass 1).
-    const id = await workerIdentity(opts.url ?? "", env, {
-      noKeyWarning: opts.banner === false ? "" : "  ⚠  OB1_WORKER_KEY is not set: the re-tags carry the actor `retag` and no agent id. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.",
-      write: say,
-      warn: (l) => { if (l) err(l); },
-      // A follower's lookup outlasts the database going away, as the other followers' does (SMD-2752).
-      outage: FOLLOW ? lookupOutage : undefined,
+    const id = await startIdentity(start, {
+      env, follow: !!FOLLOW,
+      noKey: "  ⚠  OB1_WORKER_KEY is not set: the re-tags carry the actor `retag` and no agent id. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.",
+      regate: { verb: "re-tagged", refusal: () => egressRefusal(cfg.chat, cfg.egress, ROW_UNITS) },
     });
-    if (!id.ok) return refuse("identity", id.message);
-    agentId = id.identity.agentId;
-    actorName = id.identity.keyName;
-    // A key that was set but did not resolve is no actor: the gate credited one, so it is asked again without.
-    if (env.OB1_WORKER_KEY && actorName === undefined) {
-      const again = egressRefusal(cfg.chat, cfg.egress, ROW_UNITS);
-      if (again) return refuse("lookup", `\n  ${regateMessage("re-tagged", again)}`);
-    }
+    if ("code" in id) return id.code;
+    agentId = id.agentId;
+    actorName = id.keyName;
   }
   // A follower's writes are background work, as re-embed's are (SMD-2298 PR 4b-3): a re-tag that moves a thought's tags
   // is audited, and the sleep scheduler, which runs it, reads past a background write — counted live, each re-tag would
@@ -558,25 +525,10 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   // ── The run ─────────────────────────────────────────────────────────────────
 
   if (stoppedEarly()) return 130;
-  if (startOut !== null) {
-    // A follower whose first probe got no answer waits for the provider here, before it writes the key, the failed rows'
-    // return or the pool; said through a caller's stamper while it lasts (the sleep scheduler's, SMD-2752).
-    const waited = await waitAtStart({
-      who: "the provider",
-      why: startOut,
-      meanwhile: `claims nothing until it does; it calls ${cfg.metadataModel} at ${cfg.chat.base} for one token`,
-      probe,
-      refusal: refusalAtStart,
-      wake: opts.signal ?? new AbortController().signal,
-      writer: { out, err },
-      stamper: opts.stamper ?? null,
-    });
-    if (waited === null) {
-      err(STOPPED_EARLY);
-      return 130;
-    }
-    if (waited !== "up") return refuse(waited.refused.kind, waited.refused.line);
-  }
+  // A follower whose first probe got no answer waits for the provider here, before it writes the key, the failed rows'
+  // return or the pool (db/claim-run.ts's startWait).
+  const waited = await startWait(start, { why: startOut, model: cfg.metadataModel, base: cfg.chat.base, probe, refusal: refusalAtStart });
+  if (waited !== null) return waited;
   if (recordedKey !== JOB) {
     await sql`INSERT INTO ob1_config (key, value) VALUES (${RETAG_CONFIG_KEY}, ${JOB})
               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;

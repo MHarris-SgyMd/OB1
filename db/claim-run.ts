@@ -6,7 +6,7 @@
  * code (db/worker-bootstrap.ts, SMD-2636). What was left moves out a piece at
  * a time, by SMD-5387's pull requests: the first moved the numbers here, and
  * the CLI's door to db/lease.ts's passDoor, beside the signal handlers it
- * installs.
+ * installs; the second, the run's start (below the numbers).
  *
  * The numbers every claim pass reads: --workers, --batch, --ttl, --heartbeat
  * and --timeout, then the lease pair, --limit and --follow. run() reads them
@@ -32,9 +32,9 @@
  * hands in (cli.ts's commandLine), which exits itself, as it always has.
  */
 
-import { leaseRefusal, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS } from "./lease.ts";
-import { MAX_CALL_TIMEOUT_S } from "./worker-bootstrap.ts";
-import type { CommandLine, optionReader } from "./cli.ts";
+import { leaseRefusal, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS, type Admit } from "./lease.ts";
+import { lookupOutage, MAX_CALL_TIMEOUT_S, probeAtStart, regateMessage, throughOutage, waitAtStart, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
+import type { CommandLine, optionReader, Writer } from "./cli.ts";
 
 // ── The numbers, from run()'s options ───────────────────────────────────────
 
@@ -130,4 +130,184 @@ export function cliNumbers<T extends number | undefined>(cli: CommandLine<"worke
   const sizes = cliSizes(cli, absent);
   const ends = cliEnds(cli, sizes);
   return typeof ends === "string" ? ends : { ...sizes, ...ends };
+}
+
+// ── The start ────────────────────────────────────────────────────────────────
+
+/** A caller's stamper, as the start's wait says itself through it (the sleep scheduler's). */
+type StartStamper = { startWait?: (on: boolean) => Promise<void> | void } | null;
+
+/** What a claim pass's start reads of its run() options. */
+type StartOptions = { url?: string; signal?: AbortSignal; check?: boolean; banner?: boolean; summary?: boolean; admit?: Admit; onStart?: (r: StartResult) => void; stamper?: StartStamper };
+
+/** The start's helpers, which each engine's run builds once (passStart) and calls through its start and its run. */
+export type PassStart = {
+  /**
+   * A caller's signal aborted before the pass began: said (the engine's line) and true, so the run stops before
+   * its next write, returning 130, as a signal before the CLI's handlers ends the process where it stands.
+   */
+  stoppedEarly: () => boolean;
+  /**
+   * A statement of the start, before the first claim. A follower's outlasts the database going away
+   * (worker-bootstrap.ts's throughOutage), since the sleep scheduler starts a pass at every sleep and meets a
+   * restarting database there, where a follower meets it once (SMD-2752). Null when the caller's signal ends the
+   * wait: the CLI has no handlers yet, so a signal ends the process outside a container, and inside one bun as
+   * PID 1 ignores it until compose's grace runs out (SMD-2666). A run that waits out no outage (`waits` false: no
+   * --follow, or a read beside it) runs the statement once and rejects on its error.
+   */
+  atStart: <T>(run: () => Promise<T>) => Promise<T | null>;
+  /** An atStart wait the caller's signal ended (its null): a stop before the pass began, said, 130. */
+  stoppedWaiting: () => number;
+  /** The start alone, for the sleep scheduler's check (SMD-2752). */
+  check: boolean;
+  /** The start's banner, which a pass the scheduler drives leaves to its check (SMD-2752). */
+  say: Writer["out"];
+  /** The run's writer. */
+  writer: Writer;
+  /** The caller's signal, which ends the start's waits. */
+  signal: AbortSignal | undefined;
+  /** The database URL the worker key's lookup reads ("" without one: the lookup reads it only with a key). */
+  url: string;
+  /** Whether the start says its banner (the no-key warning is the banner's). */
+  banner: boolean;
+  /** A caller's stamper, through which the start's wait says itself. */
+  stamper: StartStamper | undefined;
+  /** The end-of-run summary's queries, which a pass the scheduler drives leaves out (SMD-2752). */
+  summary: boolean;
+  /** The scheduler's admit gate before each pass's writes (SMD-3379 PR 1b), when it drives the pass. */
+  admit: Admit | undefined;
+  /** A start refusal: said, reported to `onStart` as which it is (SMD-2752), 2. */
+  refused: (kind: StartRefusal, line: string) => number;
+};
+
+/**
+ * The start's helpers from run()'s options and writer. `stopped` is the engine's line for a stop before the pass
+ * (STOPPED_EARLY, or consolidate.ts's for a decision); `waits`, whether its start waits out a database outage: a
+ * follower's run, not a read beside it. re-tag's start waits out none: its lookups run once.
+ */
+export function passStart(opts: StartOptions, writer: Writer, o: { stopped: string; waits: boolean }): PassStart {
+  const { out, err } = writer;
+  const stoppedEarly = (): boolean => {
+    if (opts.signal?.aborted !== true) return false;
+    err(o.stopped);
+    return true;
+  };
+  const said = { down: false };
+  return {
+    stoppedEarly,
+    atStart: <T>(run: () => Promise<T>): Promise<T | null> =>
+      o.waits ? throughOutage(run, { wake: opts.signal ?? new AbortController().signal, said, out, err }) : run(),
+    stoppedWaiting: (): number => {
+      stoppedEarly();
+      return 130;
+    },
+    check: opts.check === true,
+    say: opts.banner === false ? () => {} : out,
+    writer,
+    signal: opts.signal,
+    url: opts.url ?? "",
+    banner: opts.banner !== false,
+    stamper: opts.stamper,
+    summary: opts.summary !== false,
+    admit: opts.admit,
+    refused: (kind, line) => {
+      err(line);
+      opts.onStart?.({ ok: false, refused: kind });
+      return 2;
+    },
+  };
+}
+
+/**
+ * The start's refusal of a chat probe that answered with the model unserved, or the endpoint refusing a one-token
+ * call; null otherwise (the followers' words, SMD-2599). `missing.model` names the model as the line says it, and
+ * `missing.knob` the knob that picks it; `missing.also`, any other remedy the engine has.
+ */
+export function chatStartRefusal(p: Probe, base: string, missing: { model: string; knob: string; also?: string }): string | null {
+  if (p.state === "missing") {
+    return `\n  ${base} does not serve ${missing.model} at start (${p.why.slice(0, 300)}).\n` +
+      `  A --follow worker refuses this before it claims anything (SMD-2599): pull the model, or set ${missing.knob} to one the provider serves${missing.also ?? ""}. Once running, a model that goes missing is waited for.`;
+  }
+  if (p.state === "refused") {
+    return `\n  ${base} refuses a one-token call at start (${p.why.slice(0, 300)}).\n` +
+      "  A --follow worker refuses this before it claims anything (SMD-2599): check the chat endpoint's key (OB1_CHAT_API_KEY, else OB1_LLM_API_KEY) and its base URL (OB1_CHAT_BASE_URL, else OB1_LLM_BASE_URL — an OpenAI-compatible one ends in /v1).";
+  }
+  return null;
+}
+
+/**
+ * A follower's first probe, before it writes anything (worker-bootstrap.ts's probeAtStart): the code to return — a
+ * stop before it, 130, or its refusal, 2 — or why the provider did not answer, waited for at the start (startWait),
+ * null when it did.
+ */
+export async function startProbe(start: PassStart, o: { probe: (wake?: AbortSignal) => Promise<Probe>; refusal: (p: Probe, wake?: AbortSignal) => Promise<FollowerRefusal | null> }): Promise<{ code: number } | { out: string | null }> {
+  if (start.stoppedEarly()) return { code: 130 };
+  const first = await probeAtStart({ probe: o.probe, refusal: o.refusal, wake: start.signal });
+  if ("refused" in first) return { code: start.refused(first.refused.kind, first.refused.line) };
+  return { out: first.out };
+}
+
+/**
+ * The worker key's identity, for a run that writes (worker-bootstrap.ts's workerIdentity): the code to return, or
+ * the agent id and the key's name. Resolution writes (first sight registers the agent), so a read resolves nothing:
+ * the engine calls this only for a run that writes. Without a key the URL is not read; with one, run() refused a
+ * missing URL. A follower's lookup waits a database outage out (atStart), rather than writing unattributed. The
+ * agent line and the no-key warning are the banner's; a lookup that could not resolve is warned of whatever the
+ * banner (SMD-2752). A key that was set but did not resolve to a name is no actor: the blanket gate credited one,
+ * so `regate` asks the egress policy again without, and its refusal is `lookup`, not `egress` — a lookup that did
+ * not name the key may name it next time, a database refusing connections (SMD-2752). `regate` is null where no
+ * row is sent to the provider (consolidate.ts's review).
+ */
+export async function startIdentity(start: PassStart, o: {
+  env: Record<string, string | undefined>;
+  follow: boolean;
+  /** The warning when OB1_WORKER_KEY is unset, which a pass whose banner is off does not say. */
+  noKey: string;
+  regate: { verb: string; refusal: () => string | null } | null;
+}): Promise<{ code: number } | { agentId: string | null; keyName: string | undefined }> {
+  if (start.stoppedEarly()) return { code: 130 };
+  const id = await start.atStart(() => workerIdentity(start.url, o.env, {
+    noKeyWarning: start.banner ? o.noKey : "",
+    write: start.say,
+    warn: (l) => { if (l) start.writer.err(l); },
+    outage: o.follow ? lookupOutage : undefined,
+  }));
+  if (id === null) return { code: start.stoppedWaiting() };
+  if (!id.ok) return { code: start.refused("identity", id.message) };
+  if (o.env.OB1_WORKER_KEY && id.identity.keyName === undefined && o.regate) {
+    const again = o.regate.refusal();
+    if (again) return { code: start.refused("lookup", `\n  ${regateMessage(o.regate.verb, again)}`) };
+  }
+  return id.identity;
+}
+
+/**
+ * A follower's wait at its start for a provider whose first probe got no answer (`why`, startProbe's; nothing to
+ * wait for when null): the code to return — a stop while it waits, 130, or the refusal of what answered, 2 — or
+ * null to go on. Before the CLI installs its handlers a signal ends the process; a caller's signal ends the wait.
+ * Said through a caller's stamper while it lasts — the sleep scheduler's, so heartbeat:sleep and preflight's row
+ * say a pass waits at its start for the provider, not that its passes run (SMD-2752).
+ */
+export async function startWait(start: PassStart, o: {
+  why: string | null;
+  /** The model the probe calls, and the endpoint, as the wait's line names them. */
+  model: string;
+  base: string;
+  probe: (wake: AbortSignal) => Promise<Probe>;
+  refusal: (p: Probe, wake: AbortSignal) => Promise<FollowerRefusal | null>;
+}): Promise<number | null> {
+  if (o.why === null) return null;
+  const waited = await waitAtStart({
+    who: "the provider",
+    why: o.why,
+    meanwhile: `claims nothing until it does; it calls ${o.model} at ${o.base} for one token`,
+    probe: o.probe,
+    refusal: o.refusal,
+    wake: start.signal ?? new AbortController().signal,
+    writer: start.writer,
+    stamper: start.stamper,
+  });
+  if (waited === null) return start.stoppedWaiting();
+  if (waited !== "up") return start.refused(waited.refused.kind, waited.refused.line);
+  return null;
 }

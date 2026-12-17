@@ -1365,6 +1365,90 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
 }
 
 // ---------------------------------------------------------------------------
+// db/claim-run.ts's start (SMD-5387 PR 2): the helpers each engine's run builds
+// once — a stop before the pass, the start's waits, its refusals — and the
+// follower's first probe, the worker key's lookup and the wait at the start.
+// ---------------------------------------------------------------------------
+{
+  const { passStart, chatStartRefusal, startProbe, startIdentity, startWait } = await import("./claim-run.ts");
+  const w = capture();
+  const started: unknown[] = [];
+  const quiet = passStart({ banner: false, summary: false, check: true, onStart: (r) => started.push(r) }, w, { stopped: "STOPPED", waits: false });
+  quiet.say("not said");
+  const refusedCode = quiet.refused("usage", "  refused line");
+  ok(!quiet.stoppedEarly() && quiet.check && !quiet.summary && quiet.admit === undefined && w.outs.length === 0 && refusedCode === 2 && w.errs.join("|") === "  refused line" && JSON.stringify(started) === JSON.stringify([{ ok: false, refused: "usage" }]),
+     `passStart: no signal, no stop; the banner off says nothing; a refusal is said, reported to onStart and 2 (${JSON.stringify({ outs: w.outs, errs: w.errs, started })})`);
+  const stopped = new AbortController();
+  stopped.abort();
+  const w2 = capture();
+  const early = passStart({ signal: stopped.signal }, w2, { stopped: "STOPPED", waits: true });
+  ok(early.stoppedEarly() && early.stoppedWaiting() === 130 && w2.errs.join("|") === "STOPPED|STOPPED" && early.summary && !early.check && early.url === "" && early.banner,
+     `…a caller's signal aborted stops the start in the engine's words, and a wait it ended is 130 (${JSON.stringify(w2.errs)})`);
+  // atStart: a run that waits out no outage runs the statement once and rejects on its error; a follower's outlasts
+  // the database going away, and a stop ends the wait with null.
+  const outage = () => Object.assign(new Error("connection closed"), { name: "PostgresError", code: "ERR_POSTGRES_CONNECTION_CLOSED" });
+  let tries = 0;
+  // A signal that would end a wait, so a start that waited where it should not fails this row rather than the suite's clock.
+  const late = new AbortController();
+  setTimeout(() => late.abort(), 200);
+  const once = passStart({ signal: late.signal }, capture(), { stopped: "STOPPED", waits: false });
+  const rejected = await once.atStart(async () => { tries++; throw outage(); }).then(() => "resolved", (e: Error) => e.message);
+  const waking = new AbortController();
+  const w3 = capture();
+  const follower = passStart({ signal: waking.signal }, w3, { stopped: "STOPPED", waits: true });
+  let calls = 0;
+  const waited = follower.atStart(async () => { calls++; throw outage(); });
+  setTimeout(() => waking.abort(), 30);
+  const waitedOut = await waited.catch((e: Error) => `threw ${e.message}`);
+  ok(rejected === "connection closed" && tries === 1 && waitedOut === null && calls === 1 && /the database is not answering \(connection closed\) — waiting for it/.test(w3.errs.join("|")),
+     `…atStart: without waits the statement runs once and rejects; a follower's waits the outage out, said once, and a stop ends it with null (${rejected}, ${tries} try; ${calls} call, ${JSON.stringify(w3.errs)})`);
+  const answers = passStart({}, capture(), { stopped: "STOPPED", waits: true });
+  ok((await answers.atStart(async () => 7)) === 7, "…and a statement that answers is its answer");
+  // chatStartRefusal: the model unserved and the endpoint refusing are each refused, in the engine's words; a probe that
+  // answered, or got no answer, is not.
+  const missing = chatStartRefusal({ state: "missing", why: "404" }, "http://b/v1", { model: "m", knob: "K", also: ", or else" });
+  const endpoint = chatStartRefusal({ state: "refused", why: "401" }, "http://b/v1", { model: "m", knob: "K" });
+  ok(missing === "\n  http://b/v1 does not serve m at start (404).\n  A --follow worker refuses this before it claims anything (SMD-2599): pull the model, or set K to one the provider serves, or else. Once running, a model that goes missing is waited for."
+     && endpoint?.startsWith("\n  http://b/v1 refuses a one-token call at start (401).\n  A --follow worker refuses this") === true
+     && chatStartRefusal({ state: "up" }, "b", { model: "m", knob: "K" }) === null && chatStartRefusal({ state: "out", why: "x" }, "b", { model: "m", knob: "K" }) === null,
+     `chatStartRefusal names the model, its knob and the engine's other remedy, and refuses the endpoint; up and out refuse nothing (${JSON.stringify(missing?.slice(0, 60))})`);
+  // startProbe: a stop before it, 130; no answer, why, for the wait; a refusal, said and 2; an answer, null.
+  const p = (state: "up" | "out" | "missing") => async () => (state === "up" ? { state } : { state, why: `${state} why` }) as never;
+  const refuseMissing = async (q: { state: string }) => (q.state === "missing" ? { kind: "model" as const, line: "  not served" } : null);
+  const w4 = capture();
+  const probing = passStart({}, w4, { stopped: "STOPPED", waits: true });
+  const out = await startProbe(probing, { probe: p("out"), refusal: refuseMissing });
+  const up = await startProbe(probing, { probe: p("up"), refusal: refuseMissing });
+  const refusedProbe = await startProbe(probing, { probe: p("missing"), refusal: refuseMissing });
+  const stoppedProbe = await startProbe(early, { probe: p("up"), refusal: refuseMissing });
+  ok(JSON.stringify(out) === JSON.stringify({ out: "out why" }) && JSON.stringify(up) === JSON.stringify({ out: null }) && JSON.stringify(refusedProbe) === JSON.stringify({ code: 2 }) && w4.errs.join("|") === "  not served" && JSON.stringify(stoppedProbe) === JSON.stringify({ code: 130 }),
+     `startProbe: no answer is why, an answer null, a refusal said and 2, a stop before it 130 (${JSON.stringify({ out, up, refusedProbe, stoppedProbe })})`);
+  // startIdentity, with no database: no key warns in the banner's words (none with the banner off) and resolves no one;
+  // a key without MCP_ACCESS_KEYS is refused as identity; a stop before it is 130.
+  const w5 = capture();
+  const none = await startIdentity(passStart({}, w5, { stopped: "STOPPED", waits: true }), { env: {}, follow: true, noKey: "  no key", regate: null });
+  const w6 = capture();
+  const unbannered = await startIdentity(passStart({ banner: false }, w6, { stopped: "STOPPED", waits: true }), { env: {}, follow: false, noKey: "  no key", regate: null });
+  const w7 = capture();
+  const kinds: unknown[] = [];
+  const unchecked = await startIdentity(passStart({ url: "postgres://u@127.0.0.1:1/x", onStart: (r) => kinds.push(r) }, w7, { stopped: "STOPPED", waits: false }), { env: { OB1_WORKER_KEY: "k" }, follow: false, noKey: "  no key", regate: null });
+  const stoppedId = await startIdentity(early, { env: {}, follow: false, noKey: "  no key", regate: null });
+  ok(JSON.stringify(none) === JSON.stringify({ agentId: null }) && w5.errs.join("|") === "  no key" && w6.errs.length === 0 && JSON.stringify(unbannered) === JSON.stringify({ agentId: null })
+     && JSON.stringify(unchecked) === JSON.stringify({ code: 2 }) && /MCP_ACCESS_KEYS is not/.test(w7.errs.join("|")) && JSON.stringify(kinds) === JSON.stringify([{ ok: false, refused: "identity" }]) && JSON.stringify(stoppedId) === JSON.stringify({ code: 130 }),
+     `startIdentity: no key warns (not with the banner off) and resolves no one; a key it cannot check is refused as identity; a stop is 130 (${JSON.stringify({ none, unchecked, stoppedId, errs: w7.errs.map((l) => l.slice(0, 40)) })})`);
+  // startWait: nothing to wait for, null; an answer, null and said; a refusal of what answered, 2; a stop, 130.
+  const w8 = capture();
+  const waitKit = passStart({}, w8, { stopped: "STOPPED", waits: true });
+  const nothing = await startWait(waitKit, { why: null, model: "m", base: "b", probe: p("up"), refusal: refuseMissing });
+  const answered = await startWait(waitKit, { why: "down", model: "m", base: "b", probe: p("up"), refusal: refuseMissing });
+  const refusedWait = await startWait(waitKit, { why: "down", model: "m", base: "b", probe: p("missing"), refusal: refuseMissing });
+  const stoppedWait = await startWait(early, { why: "down", model: "m", base: "b", probe: p("out"), refusal: refuseMissing });
+  ok(nothing === null && answered === null && refusedWait === 2 && stoppedWait === 130
+     && /the provider is not answering at start \(down\) — the follower claims nothing until it does; it calls m at b for one token/.test(w8.errs[0] ?? "") && /the provider answers after/.test(w8.outs.join("|")),
+     `startWait: nothing to wait for and an answer go on, a refusal is 2, a stop 130, each said in the follower's words (${JSON.stringify({ nothing, answered, refusedWait, stoppedWait })})`);
+}
+
+// ---------------------------------------------------------------------------
 // db/lease.ts's sleepUnless: a stop wakes it, and a follower's thousands of
 // polls keep nothing (review pass 3: a `.then` per sleep kept ~430 bytes each).
 // ---------------------------------------------------------------------------

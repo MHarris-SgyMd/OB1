@@ -274,7 +274,7 @@ import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
 import { consolidatePassKey, decidePair, movedWords, partAnswer, partHeldSql, partJudged, PARTS_MAX, partUndecidedSql, partWaitsSql, partWriteError, partWriteFault, PutBacks, refusedWords, repooled, settleAnswer, settleRefusal, unsettledWords, type DecideNote } from "../server-portable/consolidate-decide.ts";
 import { DecisionRefused, resolveDecideTier, type DecideTier, type JevConfig, type JevEnv } from "../server-portable/jev.ts";
-import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, isOut, lookupOutage, probeAtStart, probeChat, ProbeRefused, probeRefusal, probeTier, ProviderDown, ProviderOutage, JUDGE_REQUEST_FIELDS, regateMessage, requestShapeRefused, SUSPECT_WINDOW, throughOutage, timedOut, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, isOut, probeChat, ProbeRefused, probeRefusal, probeTier, ProviderDown, ProviderOutage, JUDGE_REQUEST_FIELDS, requestShapeRefused, SUSPECT_WINDOW, timedOut, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
 import { actorKindOf, judgedRecipe, CONSOLIDATE_PROMPT_VERSION, VERDICTS, judgePair, passSettledNote, proposalConfidence, proposalVerdict, relationConfidence, relationVerdict, JUDGE_LOGPROBS, DEFAULT_CANDIDATES, DEFAULT_MIN_CONFIDENCE, DEFAULT_MIN_SIMILARITY, PASS_SETTLED_PREFIX, type Judgement } from "../server-portable/consolidate.ts";
 import { actorPayload, PROPOSAL_STATUS_WORDS } from "../server-portable/store.ts";
 import { proposalRecipe } from "../server-portable/lineage.ts";
@@ -284,7 +284,7 @@ import { PART_STATUSES, type PartStatus } from "../server-portable/part-listing.
 import { isoTime } from "../server-portable/core/since.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { passDoor, reportLost, sleepUnless, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { claimEnds, claimSizes, cliEnds, cliSizes, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
+import { chatStartRefusal, claimEnds, claimSizes, cliEnds, cliSizes, passStart, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
 import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
@@ -695,47 +695,15 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   const DIRECTION = opts.direction ?? undefined;
   const FORCE = opts.force === true;
   const NOTE = opts.note ?? undefined;
-  /**
-   * A caller's signal aborted before the pass began stops the run before its
-   * next write — the agent's registration, the --retry-failed statement, the
-   * pool — returning 130, as a signal before the CLI's handlers ends the
-   * process where it stands.
-   */
-  const stoppedEarly = (): boolean => {
-    if (opts.signal?.aborted !== true) return false;
-    err(DECIDING ? DECISION_STOPPED : STOPPED_EARLY);
-    return true;
-  };
-  /**
-   * A statement of the start, before the first claim: a follower's outlasts
-   * the database going away, as extract-entities.ts's does (SMD-2752) — the
-   * sleep scheduler starts a pass at every sleep. Null when the caller's
-   * signal ends the wait (the CLI's, before its handlers: SMD-2666). A run
-   * without --follow, and a read or review beside it, still rejects on the
-   * error (review pass 3).
-   */
   const REVIEW_ONLY = takesThePassPlace(opts, STALE_DAYS);
-  const startSaid = { down: false };
-  const atStart = <T>(run: () => Promise<T>): Promise<T | null> =>
-    FOLLOW && !STATUS_ONLY && !DRY_RUN && !REVIEW_ONLY ? throughOutage(run, { wake: opts.signal ?? new AbortController().signal, said: startSaid, out, err }) : run();
-  /** An atStart wait the caller's signal ended (its null): a stop before the pass began. */
-  const stoppedWaiting = (): number => {
-    stoppedEarly();
-    return 130;
-  };
-  /** The start alone, for the sleep scheduler's check (SMD-2752): run() refused it beside anything but a follower run. */
-  const CHECK = opts.check === true;
-  /** The start's banner, which a pass the scheduler drives leaves to its check (SMD-2752). */
-  const say: Writer["out"] = opts.banner === false ? () => {} : out;
-  /** The end-of-run summary's queries, which a pass the scheduler drives leaves out (SMD-2752). */
-  const SUMMARY = opts.summary !== false;
-  const ADMIT = opts.admit;
-  /** A start refusal: said, reported to `onStart` as which it is (SMD-2752), 2. */
-  const refused = (kind: StartRefusal, line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: kind });
-    return 2;
-  };
+  /**
+   * The start's helpers (db/claim-run.ts's passStart). A stop before the pass — before its next write: the agent's
+   * registration, the --retry-failed statement, the pool — says a decision's line when it is one. A follower's
+   * start waits out a database outage, as extract-entities.ts's does; a read or review beside it does not (review
+   * pass 3). run() refused the check beside anything but a follower run.
+   */
+  const start = passStart(opts, { out, err }, { stopped: DECIDING ? DECISION_STOPPED : STOPPED_EARLY, waits: !!FOLLOW && !STATUS_ONLY && !DRY_RUN && !REVIEW_ONLY });
+  const { stoppedEarly, atStart, stoppedWaiting, check: CHECK, say, summary: SUMMARY, admit: ADMIT, refused } = start;
 
   const cfg = resolveEmbedConfig(env as EmbedEnv);
   // Decide mode (SMD-3115): the typed-decision tier's model gives each verdict, and the judge's model writes only
@@ -873,15 +841,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       return `\n  ${p.why.slice(0, 300)} at start.\n` +
         `  A --follow worker refuses this before it claims anything (SMD-2599, SMD-3115): ${p.state === "missing" ? `serve ${cfg.decider} at ${tierBaseKnob}, or set OB1_CONSOLIDATE_DECIDER to the model the tier serves (a new pass key). Once running, a decider that goes missing is waited for.` : `check ${tierBaseKnob}: it must be an ob1-jev/1 tier (jev/README.md).`}`;
     }
-    if (p.state === "missing") {
-      return `\n  ${cfg.chat.base} does not serve ${cfg.judgeModel} at start (${p.why.slice(0, 300)}).\n` +
-        "  A --follow worker refuses this before it claims anything (SMD-2599): pull the model, or set OB1_JUDGE_MODEL (else OB1_METADATA_MODEL) to one the provider serves. Once running, a model that goes missing is waited for.";
-    }
-    if (p.state === "refused") {
-      return `\n  ${cfg.chat.base} refuses a one-token call at start (${p.why.slice(0, 300)}).\n` +
-        "  A --follow worker refuses this before it claims anything (SMD-2599): check the chat endpoint's key (OB1_CHAT_API_KEY, else OB1_LLM_API_KEY) and its base URL (OB1_CHAT_BASE_URL, else OB1_LLM_BASE_URL — an OpenAI-compatible one ends in /v1).";
-    }
-    return null;
+    return chatStartRefusal(p, cfg.chat.base, { model: cfg.judgeModel, knob: "OB1_JUDGE_MODEL (else OB1_METADATA_MODEL)" });
   }
   /** The start's refusal of a probe that answered. */
   const refusalAtStart = async (p: Probe): Promise<FollowerRefusal | null> => {
@@ -891,9 +851,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /** Why the provider did not answer at start, when it did not: waited for below, before the pool. */
   let startOut: string | null = null;
   if (FOLLOW && !REVIEW_ONLY && !STATUS_ONLY && !DRY_RUN) {
-    if (stoppedEarly()) return 130;
-    const first = await probeAtStart({ probe: (wake) => probe(undefined, wake), refusal: refusalAtStart, wake: opts.signal });
-    if ("refused" in first) return refused(first.refused.kind, first.refused.line);
+    const first = await startProbe(start, { probe: (wake) => probe(undefined, wake), refusal: refusalAtStart });
+    if ("code" in first) return first.code;
     startOut = first.out;
   }
 
@@ -911,32 +870,18 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   let keyName: string | undefined;
   // A run, or a decision: both write and are attributed (run()'s `writes`, the one rule). --status, --dry-run, --list, --parts and --stale only read.
   if (writes) {
-    if (stoppedEarly()) return 130;
-    // Without a key the URL is not read; with one, run() refused a missing URL.
-    // A follower's lookup waits a database outage out, rather than writing its proposals unattributed.
-    // The agent line and the no-key warning are the banner's; a lookup that
-    // could not resolve is warned of whatever the banner (SMD-2752).
-    const id = await atStart(() => workerIdentity(opts.url ?? "", env, {
-      noKeyWarning: opts.banner === false ? "" : `  ⚠  OB1_WORKER_KEY is not set: ${ACCEPT || REJECT ? "the review is audited as 'consolidate' with no agent id" : ACCEPT_PART || REJECT_PART ? "the part records 'consolidate' as who decided, with no agent id" : "proposals will carry no agent id"}. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.`,
-      write: say,
-      warn: (l) => { if (l) err(l); },
-      outage: FOLLOW ? lookupOutage : undefined,
-    }));
-    if (id === null) return stoppedWaiting();
-    if (!id.ok) return refused("identity", id.message);
-    agentId = id.identity.agentId;
-    keyName = id.identity.keyName;
+    // A decision is audited as the key's too; a review sends no row to the provider, so it is not gated again.
+    const id = await startIdentity(start, {
+      env, follow: !!FOLLOW,
+      noKey: `  ⚠  OB1_WORKER_KEY is not set: ${ACCEPT || REJECT ? "the review is audited as 'consolidate' with no agent id" : ACCEPT_PART || REJECT_PART ? "the part records 'consolidate' as who decided, with no agent id" : "proposals will carry no agent id"}. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.`,
+      regate: REVIEW_ONLY ? null : { verb: "judged", refusal: () => egressRefusal(cfg.chat, cfg.egress, ROW_UNITS) },
+    });
+    if ("code" in id) return id.code;
+    agentId = id.agentId;
+    keyName = id.keyName;
     // The audit label above is not an actor; the resolved key's name, when there
     // is one, is (third review pass).
     if (keyName) actorName = keyName;
-    // A key that was set but did not resolve to a name is no actor: the blanket
-    // check above credited one, so it is asked again without (third review pass).
-    // A lookup that did not name the key may name it next time (a database
-    // refusing connections), so the refusal is `lookup`, not `egress` (SMD-2752).
-    if (env.OB1_WORKER_KEY && keyName === undefined && !REVIEW_ONLY) {
-      const again = egressRefusal(cfg.chat, cfg.egress, ROW_UNITS);
-      if (again) return refused("lookup", `\n  ${regateMessage("judged", again)}`);
-    }
   }
 
   /**
@@ -1096,22 +1041,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
 
   // ── The run ─────────────────────────────────────────────────────────────────
 
-  if (startOut !== null) {
-    // Before the CLI installs its handlers a signal ends the process; a caller's signal ends the wait. Said through a
-    // caller's stamper while it lasts — the sleep scheduler's, so heartbeat:sleep and preflight's row say a pass waits
-    // at its start for the provider, not that its passes run (SMD-2752).
-    const waited = await waitAtStart({
-      who: "the provider",
-      why: startOut,
-      meanwhile: `claims nothing until it does; it calls ${cfg.judgeModel} at ${cfg.chat.base} for one token`,
-      probe: (wake) => probe(undefined, wake),
-      refusal: refusalAtStart,
-      wake: opts.signal ?? new AbortController().signal,
-      writer: { out, err },
-      stamper: opts.stamper,
-    });
-    if (waited !== null && waited !== "up") return refused(waited.refused.kind, waited.refused.line);
-  }
+  // The provider the first probe found not answering, waited for here (db/claim-run.ts's startWait).
+  const waited = await startWait(start, { why: startOut, model: cfg.judgeModel, base: cfg.chat.base, probe: (wake) => probe(undefined, wake), refusal: refusalAtStart });
+  if (waited !== null) return waited;
   if (stoppedEarly()) return 130;
   if (RETRY_FAILED) {
     // An operator's flag, never the scheduler's: not under the start's wait,

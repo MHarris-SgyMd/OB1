@@ -229,7 +229,7 @@ import { appendFileSync } from "node:fs";
 import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
-import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, lookupOutage, MAX_CALL_TIMEOUT_S, missingModelIs, modelListed, probeAtStart, probeChat, probeRefusal, ProviderOutage, regateMessage, EXTRACT_REQUEST_FIELDS, requestShapeRefused, throughOutage, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, MAX_CALL_TIMEOUT_S, missingModelIs, modelListed, probeChat, probeRefusal, ProviderOutage, EXTRACT_REQUEST_FIELDS, requestShapeRefused, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
 import { callsMadeBy, callsOf, describeExtractWindow, extractEntities, extractionKey, MALFORMED_WINDOWS_MARK, OVER_BOUND_MARK, partialCaveat, StoppedBetweenWindows, windowingFor, windowList, type AbortedBy, type Extraction, type ExtractionWindow, type ExtractProgress } from "../server-portable/entities.ts";
 import { entityRecipe, subjectRecipe } from "../server-portable/lineage.ts";
 import { ruleSubject, subjectRuleKey } from "../server-portable/subject.ts";
@@ -238,7 +238,7 @@ import { decideEntities } from "../server-portable/hybrid-extract.ts";
 import { resolveJevConfig, type JevEnv } from "../server-portable/jev.ts";
 import { asPass, withCallWaits, type CallWaits } from "../server-portable/model-call.ts";
 import { passDoor, sleepUnless, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { claimNumbers, cliNumbers, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
+import { chatStartRefusal, claimNumbers, cliNumbers, passStart, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
 import { commandLine, flagList, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { databaseUrl, type SessionSettings } from "./connect.ts";
@@ -516,49 +516,13 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   // type), storing p_true as confidence. Opt-in and only with the tier configured.
   const DECIDE = opts.decide === true;
   /**
-   * A caller's signal aborted before the pass began stops the run before its
-   * next write — the agent's registration, the key, a --retry-* statement,
-   * the pool — returning 130, as a signal before the CLI's handlers ends the
-   * process where it stands; a retry's rows are not returned to a pool nothing
-   * will drain (review pass 1).
+   * The start's helpers (db/claim-run.ts's passStart). A stop before the pass comes before its next write — the
+   * agent's registration, the key, a --retry-* statement, the pool — so a retry's rows are not returned to a pool
+   * nothing will drain (review pass 1). A follower's start waits out a database outage; --status and --dry-run
+   * beside it do not (review pass 3). run() refused the check without follow.
    */
-  const stoppedEarly = (): boolean => {
-    if (opts.signal?.aborted !== true) return false;
-    err(STOPPED_EARLY);
-    return true;
-  };
-  /**
-   * A statement of the start, before the first claim: a follower's outlasts
-   * the database going away (worker-bootstrap.ts's throughOutage), since the
-   * sleep scheduler starts a pass at every sleep and meets a restarting
-   * database there, where a follower meets it once (SMD-2752). Null when the
-   * caller's signal ends the wait. The CLI has no handlers yet: a signal
-   * ends the process outside a container, and inside one bun as PID 1
-   * ignores it until compose's grace runs out (SMD-2666, the provider's
-   * start wait's too). A run without --follow, and --status or --dry-run
-   * beside it, still rejects on the error (review pass 3).
-   */
-  const startSaid = { down: false };
-  const atStart = <T>(run: () => Promise<T>): Promise<T | null> =>
-    FOLLOW && !STATUS_ONLY && !DRY_RUN ? throughOutage(run, { wake: opts.signal ?? new AbortController().signal, said: startSaid, out, err }) : run();
-  /** An atStart wait the caller's signal ended (its null): a stop before the pass began. */
-  const stoppedWaiting = (): number => {
-    stoppedEarly();
-    return 130;
-  };
-  /** The start alone, for the sleep scheduler's check (SMD-2752): run() refused it without follow. */
-  const CHECK = opts.check === true;
-  /** The start's banner, which a pass the scheduler drives leaves to its check (SMD-2752). */
-  const say: Writer["out"] = opts.banner === false ? () => {} : out;
-  /** The end-of-run summary's queries, which a pass the scheduler drives leaves out (SMD-2752). */
-  const SUMMARY = opts.summary !== false;
-  const ADMIT = opts.admit;
-  /** A start refusal: said, reported to `onStart` as which it is (SMD-2752), 2. */
-  const refused = (kind: StartRefusal, line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: kind });
-    return 2;
-  };
+  const start = passStart(opts, { out, err }, { stopped: STOPPED_EARLY, waits: !!FOLLOW && !STATUS_ONLY && !DRY_RUN });
+  const { stoppedEarly, atStart, stoppedWaiting, check: CHECK, say, summary: SUMMARY, admit: ADMIT, refused } = start;
 
   const cfg = resolveEmbedConfig(env as EmbedEnv);
   const jevCfg = DECIDE ? resolveJevConfig(env as unknown as JevEnv) : null;
@@ -665,15 +629,8 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   }
   /** The start's refusal of what a probe found — a model unserved, or the endpoint refusing — or null. */
   function startRefusal(p: Probe, model: string, knob: string): string | null {
-    if (p.state === "missing") {
-      return `\n  ${cfg.chat.base} does not serve ${model}, ${knob}, at start (${p.why.slice(0, 300)}).\n` +
-        `  A --follow worker refuses this before it claims anything (SMD-2599): pull the model, or set ${knob} to one the provider serves${knob === "OB1_EXTRACT_ESCALATE_MODEL" ? ", or unset it for the penalised retry" : ""}. Once running, a model that goes missing is waited for.`;
-    }
-    if (p.state === "refused") {
-      return `\n  ${cfg.chat.base} refuses a one-token call at start (${p.why.slice(0, 300)}).\n` +
-        "  A --follow worker refuses this before it claims anything (SMD-2599): check the chat endpoint's key (OB1_CHAT_API_KEY, else OB1_LLM_API_KEY) and its base URL (OB1_CHAT_BASE_URL, else OB1_LLM_BASE_URL — an OpenAI-compatible one ends in /v1).";
-    }
-    return null;
+    // The model named with its knob, which says which of the two is meant.
+    return chatStartRefusal(p, cfg.chat.base, { model: `${model}, ${knob},`, knob, also: knob === "OB1_EXTRACT_ESCALATE_MODEL" ? ", or unset it for the penalised retry" : "" });
   }
   /**
    * The escalation model's refusal, or null. Asked at start only (review
@@ -702,9 +659,8 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   /** Why the provider did not answer at start, when it did not: waited for below, before the pool. */
   let startOut: string | null = null;
   if (FOLLOW && !STATUS_ONLY && !DRY_RUN) {
-    if (stoppedEarly()) return 130;
-    const first = await probeAtStart({ probe: (wake) => probe(undefined, wake), refusal: refusalAtStart, wake: opts.signal });
-    if ("refused" in first) return refused(first.refused.kind, first.refused.line);
+    const first = await startProbe(start, { probe: (wake) => probe(undefined, wake), refusal: refusalAtStart });
+    if ("code" in first) return first.code;
     startOut = first.out;
   }
 
@@ -724,29 +680,14 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   /** The worker key's name, for the egress gate's `actor:` unit (SMD-1903); undefined without a key. */
   let actorName: string | undefined;
   if (!STATUS_ONLY && !DRY_RUN) {
-    if (stoppedEarly()) return 130;
-    // Without a key the URL is not read; with one, run() refused a missing URL.
-    // A follower's lookup waits a database outage out, rather than writing its rows unattributed.
-    // The agent line and the no-key warning are the banner's; a lookup that
-    // could not resolve is warned of whatever the banner (SMD-2752).
-    const id = await atStart(() => workerIdentity(opts.url ?? "", env, {
-      noKeyWarning: opts.banner === false ? "" : "  ⚠  OB1_WORKER_KEY is not set: mentions and edges will carry no agent id. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.",
-      write: say,
-      warn: (l) => { if (l) err(l); },
-      outage: FOLLOW ? lookupOutage : undefined,
-    }));
-    if (id === null) return stoppedWaiting();
-    if (!id.ok) return refused("identity", id.message);
-    agentId = id.identity.agentId;
-    actorName = id.identity.keyName;
-    // A key that was set but did not resolve to a name is no actor: the blanket
-    // check above credited one, so it is asked again without (third review pass).
-    // A lookup that did not name the key may name it next time (a database
-    // refusing connections), so the refusal is `lookup`, not `egress` (SMD-2752).
-    if (env.OB1_WORKER_KEY && id.identity.keyName === undefined) {
-      const again = egressRefusal(cfg.chat, cfg.egress, ROW_UNITS);
-      if (again) return refused("lookup", `\n  ${regateMessage("extracted", again)}`);
-    }
+    const id = await startIdentity(start, {
+      env, follow: !!FOLLOW,
+      noKey: "  ⚠  OB1_WORKER_KEY is not set: mentions and edges will carry no agent id. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.",
+      regate: { verb: "extracted", refusal: () => egressRefusal(cfg.chat, cfg.egress, ROW_UNITS) },
+    });
+    if ("code" in id) return id.code;
+    agentId = id.agentId;
+    actorName = id.keyName;
   }
 
   const recorded = await atStart(async () => ({ key: ((await sql`SELECT value AS key FROM ob1_config WHERE key = 'entity_extraction_key'`) as { key: string }[])[0]?.key }));
@@ -786,22 +727,9 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
 
   // ── The run ─────────────────────────────────────────────────────────────────
 
-  if (startOut !== null) {
-    // Before the CLI installs its handlers a signal ends the process; a caller's signal ends the wait. Said through a
-    // caller's stamper while it lasts — the sleep scheduler's, so heartbeat:sleep and preflight's row say a pass waits
-    // at its start for the provider, not that its passes run (SMD-2752).
-    const waited = await waitAtStart({
-      who: "the provider",
-      why: startOut,
-      meanwhile: `claims nothing until it does; it calls ${cfg.metadataModel} at ${cfg.chat.base} for one token`,
-      probe: (wake) => probe(undefined, wake),
-      refusal: refusalAtStart,
-      wake: opts.signal ?? new AbortController().signal,
-      writer: { out, err },
-      stamper: opts.stamper,
-    });
-    if (waited !== null && waited !== "up") return refused(waited.refused.kind, waited.refused.line);
-  }
+  // The provider the first probe found not answering, waited for here (db/claim-run.ts's startWait).
+  const waited = await startWait(start, { why: startOut, model: cfg.metadataModel, base: cfg.chat.base, probe: (wake) => probe(undefined, wake), refusal: refusalAtStart });
+  if (waited !== null) return waited;
   if (stoppedEarly()) return 130;
   /** Thoughts the switch's transaction pooled, for the first pass's `pool:` line. */
   let pooledAtSwitch = 0;
