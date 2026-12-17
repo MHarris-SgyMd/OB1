@@ -112,7 +112,7 @@ type Corpus = {
   docStream: () => Iterable<{ ref: string; content: string; createdAtDaysAgo: number }>;
 };
 
-/** A keyword string from a title: the first few word-shaped tokens (store-compare.ts:288). */
+/** A keyword string from a title: the first few word-shaped tokens (store-compare.ts's hybrid arm). */
 function keywordOf(title: string): string {
   return (title.match(/[A-Za-z][A-Za-z0-9]{3,}/g) ?? []).slice(0, 3).join(" ") || title;
 }
@@ -268,7 +268,7 @@ async function composed(
 }
 
 /** The single-store Postgres hybrid: vector top-N ⋈ keyword over docs, RRF-fused,
- *  over the WHOLE table (store-compare.ts:326-348). The incumbent-hybrid comparator. */
+ *  over the WHOLE table (store-compare.ts's pgHybridOneStatement). The incumbent-hybrid comparator. */
 async function pgHybrid(pg: PgEngine, q: Query): Promise<string[]> {
   const lit = litOf(q.vec);
   const kw = esc(q.kw);
