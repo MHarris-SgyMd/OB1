@@ -1220,7 +1220,7 @@ export interface StandingRelations {
 // duplicate_of out on purpose, for the judge — a duplicate pair stays a
 // candidate — but a pair Linear marks duplicate is linked as far as a reader
 // of this count is concerned (review pass 2). A link made after a verdict does
-// not move its row (only a text move makes one stale, 063), so the link is
+// not move its row (a text move makes one stale, 063, or a request, 173), so the link is
 // read here, not assumed. Before 079 the count is not taken (null): the rule
 // it applies is not there.
 //

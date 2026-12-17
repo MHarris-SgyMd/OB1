@@ -39,7 +39,9 @@
 --     Nothing else is written. No thought's work is queued: since 067 every
 --     run of the pass pools the newer thought of each stale row under its own
 --     key first, and a claim queued under the row's key, as a rebuild queues
---     one, would wait under a key no pass may hold any more. The lineage row
+--     one, would wait under a key no pass may hold any more. The sleep
+--     scheduler counts such a thought among the pass's work (db/sleep.ts), so
+--     a period begins for it on a brain with nothing else to do. The lineage row
 --     is left alone, as a rebuild leaves it (063): the row's status is its
 --     mark. Who asked is not recorded: the request decides nothing, and the
 --     judgement that follows is recorded under the pass that makes it.
@@ -132,12 +134,12 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'NOT_PENDING', 'id', p_id, 'status', r.status);
   END IF;
 
-  -- The status alone, as a rebuild sets it (063): the verdict, the reason,
-  -- the judge key and both fingerprints stay as judged until the pass
-  -- replaces or settles the row, and reviewed_at is NULL already (063's
-  -- unreviewed CHECK reads pending and stale alike). A stale row carries no
-  -- note.
-  UPDATE supersession_proposals SET status = 'stale', review_note = NULL WHERE id = p_id;
+  -- The status alone: the verdict, the reason, the judge key and both
+  -- fingerprints stay as judged until the pass replaces or settles the row,
+  -- and reviewed_at is NULL already (063's unreviewed CHECK reads pending
+  -- and stale alike). No path writes a note on a pending row; one put there
+  -- by hand is left too, where a rebuild clears it.
+  UPDATE supersession_proposals SET status = 'stale' WHERE id = p_id;
   RETURN jsonb_build_object('ok', true, 'action', 'requested', 'id', p_id, 'was', r.status, 'newer_id', r.newer_id);
 END;
 $$;

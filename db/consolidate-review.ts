@@ -41,7 +41,7 @@
 
 import type { EmbedConfig } from "../server-portable/embed.ts";
 import type { SQL } from "bun";
-import { isDecideKey, pairHoldsPartSql, PARTS_LISTING_HINT, PARTS_STORE_SQL, type PartsStoreRow, PARTS_UNREAD, partsClaimsFor, partsStanding, partsToPoolSql, repooled, type PartsStanding } from "../server-portable/consolidate-decide.ts";
+import { isDecideKey, pairHoldsPartSql, PARTS_LISTING_HINT, PARTS_STORE_SQL, type PartsStoreRow, PARTS_UNREAD, partsClaimsFor, partsStanding, partsToPoolSql, repooled, staleToPoolSql, type PartsStanding } from "../server-portable/consolidate-decide.ts";
 import { type JevConfig } from "../server-portable/jev.ts";
 import { staleStandings, staleStandingsText, staleStandingText, PASS_SETTLED_PREFIX, STALE_STANDING_ROWS_SQL, STALE_WHY, type StaleStandingRow } from "../server-portable/consolidate.ts";
 import { actorPayload, isoDay, normaliseProposal, timeCastFailed, withWriters, WRITERS_MISSING, type ProposalSide } from "../server-portable/store.ts";
@@ -323,12 +323,14 @@ export async function printList(ctx: ReviewContext, status: string | undefined, 
       // Commands as they run: a placeholder the shell cannot parse rather
       // than `newer|older`, which it would read as a pipe (review pass 3).
       // A stale row (063: a text moved under the verdict; 173: a rejudge was asked) is the next pass's
-      // to replace or settle (067), and a reviewer's to decide sooner — where its
-      // texts moved an accept takes --force, and the line gives it for every stale row.
+      // to replace or settle (067), and a reviewer's to decide sooner. Its accept takes --force where a
+      // text has moved, as a pending row's does, and not for being stale: the accept reads the texts.
+      // (Review pass 1 of SMD-4446 PR 4: the line gave --force for every stale row, so one set stale on
+      // request at its texts was offered a flag that also waives the lineage and WRITER checks.)
       const dir = p.verdict === "conflict_undirected" ? " --direction <newer|older>" : "";
       // SMD-2707: an undirected verdict a flag splits gets one accept per
       // direction, --force on the one that needs it (review pass 1).
-      const force = (d?: "newer" | "older") => (p.older_edited || p.newer_edited || p.status === "stale" || p.lineage || flags.some((f) => !d || f.stands === d) ? " --force" : "");
+      const force = (d?: "newer" | "older") => (p.older_edited || p.newer_edited || p.lineage || flags.some((f) => !d || f.stands === d) ? " --force" : "");
       out(p.verdict === "conflict_undirected" && flags.length
         ? `     --accept ${p.id} --direction newer${force("newer")}    --accept ${p.id} --direction older${force("older")}    --reject ${p.id}`
         : `     --accept ${p.id}${dir}${force()}    --reject ${p.id}`);
@@ -461,7 +463,7 @@ export function printCounts({ out }: ReviewContext, c: Counts, label: string): v
 export async function printQueue(ctx: ReviewContext, { statusOnly: STATUS_ONLY, dryRun: DRY_RUN, has102: HAS_102 }: { statusOnly: boolean; dryRun: boolean; has102: boolean }): Promise<void> {
   const { sql, job: JOB, out } = ctx;
   // 063 (SMD-1732): a stale row is a pending verdict whose texts moved under
-  // it; 067 (SMD-2297): the next pass judges the pair again and REPLACES the
+  // it, or since 173 one an operator asked to have judged again; 067 (SMD-2297): the next pass judges the pair again and REPLACES the
   // row when it proposes the pair again, and SETTLES it — a rejection with
   // the pass's note — when it does not. The rejected count says how many are
   // the pass's; each stale row is placed against the pools (see
@@ -581,14 +583,7 @@ export async function printQueue(ctx: ReviewContext, { statusOnly: STATUS_ONLY, 
  * so its read needs no such term. A function, so no reader takes the text
  * without it.
  */
-export const staleRepoolSql = async ({ leavesParts }: ReviewContext): Promise<string> => `SELECT DISTINCT p.newer_id AS id
-    FROM supersession_proposals p
-    JOIN thoughts t ON t.id = p.newer_id AND t.embedding IS NOT NULL
-    JOIN thoughts o ON o.id = p.older_id AND o.embedding IS NOT NULL
-    LEFT JOIN thought_work_claims c ON c.thought_id = p.newer_id AND c.work_type = $1
-   WHERE p.status = 'stale' AND (c.thought_id IS NULL OR c.status = 'succeeded')
-     AND p.newer_id NOT IN (SELECT consolidation_pool($1))${(await leavesParts()) ? `
-     AND NOT ${pairHoldsPartSql("p")}` : ""}`;
+export const staleRepoolSql = async ({ leavesParts }: ReviewContext): Promise<string> => staleToPoolSql(await leavesParts());
 export async function staleToRepool(ctx: ReviewContext): Promise<number> {
   const { sql, job: JOB } = ctx;
   return Number(((await sql.unsafe(`SELECT count(*)::int AS n FROM (${await staleRepoolSql(ctx)}) s`, [JOB])) as { n: number }[])[0].n);

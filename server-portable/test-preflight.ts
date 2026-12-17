@@ -2951,7 +2951,7 @@ else {
   // the clause had no tooth). The proposals row's since SMD-2680.
   await claims`UPDATE supersession_proposals SET status = 'stale' WHERE older_id = ${ids[0]}::uuid AND newer_id = ${ids[1]}::uuid`;
   const consStale = await run(SQL_ENV);
-  assert(/^\s*✓\s+proposals\s+none pending; 1 stale \(a text moved under the verdict, or a rejudge was asked; the next pass replaces one it finds in conflict again and settles one it does not\) — the next pass settles them; to decide one sooner, cd db && bun consolidate\.ts --url \$DATABASE_URL --list stale shows each with its --accept --force or --reject\s*$/m.test(consStale.out) && /consolidate pass\s+none unfinished\s*$/m.test(consStale.out),
+  assert(/^\s*✓\s+proposals\s+none pending; 1 stale \(a text moved under the verdict, or a rejudge was asked; the next pass replaces one it finds in conflict again and settles one it does not\) — the next pass settles them; to decide one sooner, cd db && bun consolidate\.ts --url \$DATABASE_URL --list stale shows each with its --accept or --reject\s*$/m.test(consStale.out) && /consolidate pass\s+none unfinished\s*$/m.test(consStale.out),
          `a stale proposal alone is counted with the pass's rule (067), ok (${row(consStale.out, "proposals").slice(0, 240)})`);
   // SMD-4446 PR 2b-2, review pass 5: a judge-mode server's pass leaves a stale proposal on a pair that holds an
   // undecided settled part to a decide-mode pass: it neither judges the pair nor settles the proposal. The row says
@@ -2967,7 +2967,7 @@ else {
     RETURNING id::text AS id`)) as { id: string }[];
   const LEFT_WORDS = "on a pair that holds an undecided settled part: this server's judge-mode pass leaves those to a decide-mode pass";
   const NEXT_WORDS = "replaces one it finds in conflict again and settles one it does not";
-  const SOONER = "to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept --force or --reject";
+  const SOONER = "to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept or --reject";
   const leftAll = row((await run(SQL_ENV)).out, "proposals").trimEnd();
   const leftDecideMode = row((await run({ ...SQL_ENV, OB1_CONSOLIDATE_DECIDER: "h2o-z", OB1_JUDGE_MODEL: "other-judge" })).out, "proposals").trimEnd();
   // …a second stale proposal, on a pair that holds no part…

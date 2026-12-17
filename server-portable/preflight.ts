@@ -5917,7 +5917,7 @@ if (configFailed) {
             // Stale alone: the next pass settles them, or a decide-mode pass those this server's pass leaves
             // (`settles`), and --list stale shows each with the decision it takes (review pass 5).
             else add("proposals", "ok", p.pending > 0 ? `${words} — review with ${review}`
-              : p.stale > 0 ? `${words} — ${settles}; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept --force or --reject`
+              : p.stale > 0 ? `${words} — ${settles}; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept or --reject`
               : words);
           }
         }

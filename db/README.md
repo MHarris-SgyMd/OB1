@@ -6561,11 +6561,13 @@ supersession lock, and writes nothing else.
 
 - **The status alone moves.** The verdict, the reason, the confidence, the
   judge key and both fingerprints stay as judged until the pass replaces or
-  settles the row. No note, no reviewer.
+  settles the row. No reviewer is recorded, and a note is left as it is.
 - **Nothing is queued and no lineage row is marked.** Every run of the pass
   pools the newer thought of each stale row under its own key (067), and a
   claim queued under the row's key, as a rebuild queues one, would wait
-  under a key no pass may hold any more.
+  under a key no pass may hold any more. The sleep scheduler counts such a
+  thought among consolidation's work, so a period begins for it on a brain
+  with nothing else to do.
 - **A decided row is refused as a value,** `NOT_PENDING` with its status: a
   person's decision, and the pass's own rejection too, which a text move
   reopens. `NOT_FOUND` for an id of no proposal. A row already stale answers
@@ -6697,7 +6699,9 @@ forget) and its newer thought requeued under the key that judged it.
 `--rejudge <id>` sets one pending proposal stale on request, its texts
 unmoved (173, above): the way a pass reaches a pair that an earlier pass's
 pending proposal holds. It queues nothing, calls no model and takes no
-`--note`; a decided proposal is refused, exit 1. A stale
+`--note`; a decided proposal is refused, exit 1. It resolves no worker key:
+the request records nobody. `--list stale` gives `--force` on a stale row's
+accept only where a text has moved, as on a pending row's. A stale
 row is the next pass's work whatever key wrote it, but for one on a pair that
 holds an undecided settled part, which a judge-mode pass leaves to a
 decide-mode pass (below): every run re-pools each

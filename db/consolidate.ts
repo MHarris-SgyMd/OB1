@@ -937,7 +937,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /** The worker key's name when it RESOLVED — the egress gate's `actor:` unit; the audit label above is not an actor (third review pass). */
   let keyName: string | undefined;
   // A run, or a decision: both write and are attributed (run()'s `writes`, the one rule). --status, --dry-run, --list, --parts and --stale only read.
-  if (writes) {
+  // A --rejudge request writes and is attributed to nobody (173 records no one), so it resolves no key (review pass 1
+  // of SMD-4446 PR 4: it was warned that proposals would carry no agent id, and refused under a key that did not resolve).
+  if (writes && REJUDGE === undefined) {
     if (stoppedEarly()) return 130;
     // Without a key the URL is not read; with one, run() refused a missing URL.
     // A follower's lookup waits a database outage out, rather than writing its proposals unattributed.
@@ -1344,8 +1346,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     /** Its judge call in hand aborted by the pass's caller (abortInHand): set back in the queue, its proposals so far standing (SMD-3379 PR 1b-2); `gone`, found deleted or another's instead, and said so (reportLost). */
     | { outcome: "setBack"; gone?: "deleted" | "lost" };
   /** 067: a stale proposal on the thought in hand (its newer side), with what the leftover rule needs of the older side. */
-  /** `moved`: a text of the pair is not the one the row was judged at (SMD-4446 PR 4): false for a row set stale on request, by --rejudge or a rebuild's force. */
-  type StaleRow = { id: string; older_id: string; older_fingerprint: string; moved: boolean; older_vectorless: boolean; newer_vectorless: boolean; similarity: number | null; shared: number; superseded: boolean; lineage_pair: boolean };
+  /** `judged_older`, `judged_newer`: the fingerprint of each text at the row's last judgement, from its lineage row (SMD-4446 PR 4); null where it has none. */
+  type StaleRow = { id: string; older_id: string; older_fingerprint: string; judged_older: string | null; judged_newer: string | null; older_vectorless: boolean; newer_vectorless: boolean; similarity: number | null; shared: number; superseded: boolean; lineage_pair: boolean };
 
   /** Decide version 6 (SMD-4446 PR 2b-2): a settled part of the thought in hand (its newer side) that waits, with what the pass needs of its pair. */
   type WaitingPart = { id: string; older_id: string; holder: "older" | "newer"; older_fingerprint: string; older_vectorless: boolean; newer_vectorless: boolean; held: boolean };
@@ -1423,11 +1425,18 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   };
 
   /**
-   * Why a stale row's pair was judged again, for the note of its settle (SMD-4446 PR 4). A row at a text that is not
-   * the one it was judged at: a text moved. One at the texts it was judged at was set stale on request, by --rejudge
-   * (173) or a rebuild's force: until this cut every settle said a text had moved.
+   * Why a stale row's pair was judged again, for the note of its settle (SMD-4446 PR 4). A text of this judgement
+   * that is not the one the row was last judged at: a text moved. Both the same: the row was set stale on request,
+   * by --rejudge (173) or a rebuild's force. Until this cut every settle said a text had moved.
+   *
+   * Review pass 1. The two texts are the ones this judgement was made of, the fingerprints the settle records, and
+   * not the texts as the thought's first read found them: an edit between that read and the judge's call was
+   * settled at the new text as asked for. The row's last judgement is read from its lineage row, not from the
+   * row's own two fingerprints, which a settle leaves as first proposed: a row settled at a moved text and reopened
+   * read against its first texts. A fingerprint that is not known counts as unmoved, as an accept reads one.
    */
-  const judgedAgain = (s: StaleRow): string => (s.moved ? "judged again after a text moved" : "judged again on request");
+  const judgedAgain = (s: StaleRow, olderFp: string, newerFp: string): string =>
+    ((s.judged_older !== null && s.judged_older !== olderFp) || (s.judged_newer !== null && s.judged_newer !== newerFp) ? "judged again after a text moved" : "judged again on request");
 
   /**
    * 067: the pass settles a stale row — rejected with the marker note, its
@@ -1468,13 +1477,14 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     /** Pairs of this thought the judge answered, this attempt (a retry after a pause starts again): whether its finish got past the provider. */
     let answered = 0;
     // 067: the stale rows on this thought — 063's rebuild set them stale when
-    // a text moved under the verdict, and this pass replaces or settles each
+    // a text moved under the verdict, or 173's request did, and this pass replaces or settles each
     // (see the header). Read before the candidates so a stale pair the top-k
     // leaves out is judged anyway when it still meets the candidate rule.
     const stale = (await sql`
       SELECT p.id, p.older_id, content_fingerprint_of(o.content) AS older_fingerprint, (o.embedding IS NULL) AS older_vectorless, (me.embedding IS NULL) AS newer_vectorless,
-             -- Whether a text is another than the row was judged at (SMD-4446 PR 4): the settle's note says why the pair was judged again.
-             (p.older_fingerprint IS DISTINCT FROM content_fingerprint_of(o.content) OR p.newer_fingerprint IS DISTINCT FROM content_fingerprint_of(me.content)) AS moved,
+             -- The texts of the row's last judgement (SMD-4446 PR 4), for the settle's note: from its lineage row, as a rebuild
+             -- reads them, since a settle records the texts it judged there and leaves the row's own two as first proposed (067).
+             lin.input_fingerprints[array_position(lin.input_ids, p.older_id)] AS judged_older, lin.input_fingerprints[array_position(lin.input_ids, p.newer_id)] AS judged_newer,
              CASE WHEN o.embedding IS NOT NULL AND me.embedding IS NOT NULL THEN 1 - (o.embedding <=> me.embedding) END AS similarity,
              -- The candidate rule's other terms, so a pair it no longer admits is settled with the reason named
              -- (second review pass, cold read: the note listed three reasons with "or").
@@ -1485,6 +1495,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
              -- 066 (SMD-2292): a derivation and its input are never paired — the rule's own predicate, NULL-safe.
              (COALESCE(me.derived_from @> jsonb_build_array(o.id::text), false) OR COALESCE(o.derived_from @> jsonb_build_array(me.id::text), false)) AS lineage_pair
         FROM supersession_proposals p JOIN thoughts o ON o.id = p.older_id JOIN thoughts me ON me.id = p.newer_id
+        LEFT JOIN LATERAL (SELECT d.input_ids, d.input_fingerprints FROM derivations d
+                            WHERE d.artifact_kind = 'proposal' AND d.artifact_id = p.id ORDER BY d.produced_at DESC LIMIT 1) lin ON true
        WHERE p.newer_id = ${row.id}::uuid AND p.status = 'stale'`) as StaleRow[];
     const staleByOlder = new Map(stale.map((s) => [s.older_id, s]));
     // Decide version 6 (SMD-4446 PR 2b-2): the settled parts of this thought that wait. An undecided part that is no
@@ -2158,7 +2170,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         // (The older's fingerprint from the read the judge was sent, not the
         // stale read before the candidates — a move between the two would
         // record a text the judge did not see; first review pass, cold read.)
-        if (staleRow && await settleStale(staleRow, !proposing ? `${judgedAgain(staleRow)} — ${j.verdict}${cappedBy}` : `${judgedAgain(staleRow)} — ${gated ? "outdates" : j.verdict} at confidence ${scored.confidence.toFixed(2)} (${scored.source === "token" ? "token probability" : "the number the model wrote"}), under the floor ${MIN_CONFIDENCE}${gated ? ", the writer not asked" : ""}${cappedBy}`, older.fingerprint, row.fingerprint, proposing ? "under-confidence" : j.verdict)) {
+        if (staleRow && await settleStale(staleRow, !proposing ? `${judgedAgain(staleRow, older.fingerprint, row.fingerprint)} — ${j.verdict}${cappedBy}` : `${judgedAgain(staleRow, older.fingerprint, row.fingerprint)} — ${gated ? "outdates" : j.verdict} at confidence ${scored.confidence.toFixed(2)} (${scored.source === "token" ? "token probability" : "the number the model wrote"}), under the floor ${MIN_CONFIDENCE}${gated ? ", the writer not asked" : ""}${cappedBy}`, older.fingerprint, row.fingerprint, proposing ? "under-confidence" : j.verdict)) {
           staleMet.settled.add(staleRow.id);
           recorded = "settled";
         }

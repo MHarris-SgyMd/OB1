@@ -18041,12 +18041,17 @@ if (want("16")) {
       const askedStatus = await consolidate("--status");
       const askedList = await consolidate("--list", "stale");
       assert(/1 stale \(a text moved under the verdict, or a rejudge was asked: 1 waiting for the next run; the pass replaces one it proposes again and settles one it does not\)/.test(askedStatus.out)
-          && /\(stale — waiting for the next run to re-pool it\)/.test(askedList.out) && askedList.out.includes(`--accept ${delta} --force    --reject ${delta}`)
+          && /\(stale — waiting for the next run to re-pool it\)/.test(askedList.out) && askedList.out.includes(`     --accept ${delta}    --reject ${delta}`)
           && /add 0 thoughts to the pool and re-pool 1 for stale proposals/.test((await consolidate("--dry-run")).out),
-             `--status counts it stale by either cause and places it, --list stale shows it with a reviewer's two commands, and --dry-run counts its thought (${askedStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
-      const askedAgain = await consolidate("--rejudge", delta);
-      assert(askedAgain.code === 0 && askedAgain.out.includes(`  ${delta} is stale already: the next run of the pass judges its pair again; nothing written`) && (await proposalRow(delta)).status === "stale",
-             `asked again, the request stands and nothing is written (exit ${askedAgain.code}: ${askedAgain.out.trim().slice(0, 160)})`);
+             `--status counts it stale by either cause and places it, --list stale shows it with a reviewer's two commands, the accept with no --force since no text moved, and --dry-run counts its thought (${askedStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
+      // Asked again, with no worker key: the request records nobody, so it resolves no key and warns of none.
+      const askedAgain = await consolidateKeyless("--rejudge", delta);
+      assert(askedAgain.code === 0 && askedAgain.out.includes(`  ${delta} is stale already: the next run of the pass judges its pair again; nothing written`) && (await proposalRow(delta)).status === "stale"
+          && !/OB1_WORKER_KEY/.test(askedAgain.out) && !/agent:/.test(askedAgain.out) && !/OB1_WORKER_KEY/.test(asked.out) && !/agent:/.test(asked.out),
+             `asked again, the request stands and nothing is written; with a worker key or with none it resolves no agent and warns of no missing key (exit ${askedAgain.code}: ${askedAgain.out.trim().slice(0, 160)})`);
+      // Its lineage row taken away, as a row written before 061 has none: the texts of its last judgement are not
+      // known, and an unknown text counts as unmoved, as an accept reads one (review pass 1).
+      await sql`DELETE FROM derivations WHERE artifact_kind = 'proposal' AND artifact_id = ${delta}::uuid`;
       seen.length = 0;
       const rejudged = await consolidate();
       const deltaAfter = await proposalRow(delta);
@@ -18055,7 +18060,7 @@ if (want("16")) {
           && /stale proposals: 1 settled by the pass \(1 judged again with no proposal at the floor\)/.test(rejudged.out)
           && deltaAfter.status === "rejected" && deltaAfter.review_note === passSettledNote("judged again on request — unrelated", KEY)
           && deltaLin.length === 1 && deltaLin[0].by === KEY && deltaLin[0].recipe.settled === "unrelated",
-             `the next run pools the thought again, shows the pair to the judge and settles the row, its note saying the judgement was asked for and its lineage row the pass's (exit ${rejudged.code}: ${staleLine(rejudged.out)}; ${JSON.stringify(deltaAfter)})`);
+             `the next run pools the thought again, shows the pair to the judge and settles the row, its note saying the judgement was asked for, though no lineage row said what it was last judged at, and its lineage row written by the pass (exit ${rejudged.code}: ${staleLine(rejudged.out)}; ${JSON.stringify(deltaAfter)})`);
       // The note reads both texts: a stale row whose OLDER text alone moved is settled as judged after a move. (The
       // rows above move a newer text, and this block none: a note that read the newer text alone passed them all.)
       const emberOld = await seed("Parking is assigned by the ember office.", 17, 12, ["ember"]);
@@ -18067,6 +18072,21 @@ if (want("16")) {
       const emberAfter = await proposalRow(ember);
       assert(emberRebuilt.stale_proposals === 1 && emberRun.code === 0 && emberAfter.status === "rejected" && emberAfter.review_note === passSettledNote("judged again after a text moved — unrelated", KEY),
              `a stale row whose older text alone moved is settled as judged again after a text moved, not as asked for (exit ${emberRun.code}: ${staleLine(emberRun.out)}; ${JSON.stringify(emberAfter)})`);
+      // …and the row's LAST judgement is the one read (review pass 1). The settle above recorded the moved text in the
+      // row's lineage row and left the row's own two fingerprints as first proposed (067). Reopened by a rebuild's
+      // force with no text moved since, it is settled as asked for; read from the row's own fingerprints, the note
+      // said a text had moved. Then its text is put back as first proposed, which IS a move since that judgement:
+      // settled as judged after a move, where the row's own fingerprints, equal to the text again, said asked for.
+      const [{ r: emberForced }] = (await sql`SELECT rebuild_derived(${emberOld}::uuid, 'live: force', false, NULL, true, false) AS r`) as { r: { stale_proposals: number } }[];
+      const emberForcedRun = await consolidate();
+      const emberForcedAfter = await proposalRow(ember);
+      await moveRaw(emberOld, "Parking is assigned by the ember office.");
+      const emberBack = await rebuild(emberOld);
+      const emberBackRun = await consolidate();
+      const emberBackAfter = await proposalRow(ember);
+      assert(emberForced.stale_proposals === 1 && emberForcedRun.code === 0 && emberForcedAfter.status === "rejected" && emberForcedAfter.review_note === passSettledNote("judged again on request — unrelated", KEY)
+          && emberBack.stale_proposals === 1 && emberBackRun.code === 0 && emberBackAfter.status === "rejected" && emberBackAfter.review_note === passSettledNote("judged again after a text moved — unrelated", KEY),
+             `the note reads the texts of the row's last judgement, from its lineage row: a row settled at a moved text and reopened by a rebuild's force is settled as asked for, and once its text is put back as first proposed, as judged after a move (${JSON.stringify(emberForcedAfter)}; ${JSON.stringify(emberBackAfter)})`);
       await sql`DELETE FROM thoughts WHERE id IN (${emberOld}::uuid, ${emberNew}::uuid)`;
       // Refused, each as its own cause, and nothing moved.
       const ofDecided = await consolidate("--rejudge", delta);
@@ -22801,12 +22821,20 @@ if (want("16")) {
             const c1 = callsNow();
             assert(V5KEY !== DKEY && JSON.stringify(c1) === JSON.stringify(c0) && (parts6.calls.weir ?? 0) === 0 && (await partsOf(weirOld, weirNew)).length === 0 && (await weirRow())?.status === "pending" && (await claim6(weirNew))?.status === "succeeded",
               `a pair that holds an earlier decide version's pending proposal is asked of no model by a version 6 run, and no part of it is recorded: its thought's claim succeeds with the pair unjudged (calls ${JSON.stringify(c0)} then ${JSON.stringify(c1)}; proposal ${JSON.stringify(await weirRow())})`);
+            // The sleep scheduler's read of consolidation's pool, before and after the request (review pass 1): the
+            // thought the pass would pool again for the stale proposal is counted with those not yet in the pool, so a
+            // period begins for it on an idle brain. The request queues no claim, and unread the pool read drained.
+            const notPooled = (line: string) => Number(/, (\d+) not yet in the pool/.exec(line)?.[1] ?? NaN);
+            const sleepHeld = await sleepSees();
             const weirAsked = await decide(denv, "--rejudge", weirProp);
+            const sleepAsked = await sleepSees();
             const c2 = callsNow();
             const weirStale = await weirRow();
             assert(weirAsked.code === 0 && weirAsked.out.includes(`  rejudge asked for ${weirProp}: the proposal is stale now, and the next run of the pass pools its newer thought ${weirNew} and judges the pair again`)
                 && JSON.stringify(c2) === JSON.stringify(c1) && weirStale?.status === "stale" && weirStale.judge_key === V5KEY && weirStale.review_note === null,
               `--rejudge in decide mode sets the row stale, calls no model and leaves the row its earlier key (exit ${weirAsked.code}: ${last(weirAsked.out)}; ${JSON.stringify(weirStale)})`);
+            assert(notPooled(sleepAsked) === notPooled(sleepHeld) + 1 && !/drained/.test(sleepAsked) && (await claim6(weirNew))?.status === "succeeded",
+              `the sleep scheduler counts the stale proposal's thought among consolidation's work though its claim has succeeded and none is queued: one more not yet in the pool, and not drained (before: ${sleepHeld}; after: ${sleepAsked})`);
             const weirRun = await decide(denv);
             const c3 = callsNow();
             const [weirParts, weirAfter] = [await partsOf(weirOld, weirNew), await weirRow()];
@@ -22820,6 +22848,9 @@ if (want("16")) {
             await decide(denv);
             assert(JSON.stringify(callsNow()) === JSON.stringify(c4before) && (await weirRow())?.status === "rejected" && (await partsOf(weirOld, weirNew)).length === 1,
               `…and a run after it asks nothing more of the pair: the pass's rejection holds it, and the part stands for a reviewer (calls ${JSON.stringify(callsNow())})`);
+            const sleepAfter = await sleepSees();
+            assert(notPooled(sleepAfter) === notPooled(sleepHeld),
+              `…and the scheduler counts the thought no more once the row is settled (${sleepAfter})`);
             await sql`DELETE FROM thoughts WHERE id IN (${weirOld}::uuid, ${weirNew}::uuid)`;
           }
 
@@ -22962,6 +22993,10 @@ if (want("16")) {
           // tier: the mode is read off the decider's knob, as the pass key is.)
           const decideList4 = await decide(denv, "--list", "stale");
           const judgeDry4 = await decide({ ...denv, OB1_CONSOLIDATE_DECIDER: "" }, "--dry-run");
+          // …and the sleep scheduler's read under the judge-mode key (SMD-4446 PR 4, review pass 1: it counts the thoughts a
+          // run would pool again for a stale proposal). The stale proposals here are on pairs the pass leaves, so it
+          // counts none: counted, they would hold every period open for a pass that never takes them up.
+          const sleepJudge4 = await sleepSees({ ...denv, OB1_CONSOLIDATE_DECIDER: "" }, judgeKey4);
           const askedBeforeAgain4 = writerCalls;
           const judgeAgain4 = await decide({ ...denv, OB1_CONSOLIDATE_DECIDER: "" });
           const judgeAskedAgain4 = writerCalls - askedBeforeAgain4;
@@ -23024,6 +23059,7 @@ if (want("16")) {
               && amboAfter.length === 1 && amboAfter[0].status === "pending" && amboAfter[0].nfp === amboAfter[0].nfp_now && parts6.calls.ambo === 2
               && staleWaits4 === "3" && staleNext4 === "none" && listTags4 === 3 && decideTags4 === "0 so tagged, 3 in the pass's pool"
               && /^would: add 0 thoughts to the pool; judge 0 thought\(s\) /.test(wouldLine(judgeDry4.out)) && /^tickets: \d+ judge call\(s\) fewer over the 0 thought\(s\) still to judge/.test(ticketsLine(judgeDry4.out))
+              && /, 0 not yet in the pool, /.test(sleepJudge4)
               && poolLine(judgeAgain4.out) === "pool: 0 thought(s) added" && /^ {2}0 thought\(s\) judged, 0 failed/m.test(judgeAgain4.out) && judgeAskedAgain4 === 0
               && piscinaAfter.length === 1 && piscinaAfter[0].status === "pending" && piscinaAfter[0].nfp === piscinaAfter[0].nfp_now && parts6.calls.piscina === 2 && aumbryClaim?.status === "succeeded",
             `…and its pool step pools a thought again for a stale proposal only where the pass judges that proposal's pair: for the one beside a part a reviewer rejected, which it asks its judge about and settles though a part waits on another pair of its newer thought and on another pair of its older one, and for none on a pair it leaves, at that run or the next; its dry run and its tickets line count none for those, and --status and --list stale say they wait for a decide-mode run, before the pass and after it, where a decide-mode listing places them in its own pool; the decide-mode run then takes the pair it left, and of the two whose thought's claim it fails the status says they wait for that claim's retry in decide mode (before: ${before4}; after the decide run, two behind a failed claim: ${failedLeft5}; ${poolLine(judgeRun4.out)}; ${judgedLine(judgeRun4.out)}; the aumbry proposal ${aumbryPropLeft?.status}, the piscina part ${piscinaLeft.map((r) => r.status).join() || "gone"}; status: ${staleWaits4} waiting for a decide-mode run, ${staleNext4} for the next run; --list stale tags ${listTags4}, in decide mode ${decideTags4}; ${wouldLine(judgeDry4.out).slice(0, 60)}; ${ticketsLine(judgeDry4.out)}; its next run: ${poolLine(judgeAgain4.out)}, ${judgedLine(judgeAgain4.out)}, judge calls ${judgeAskedAgain4}; after the decide run: the piscina part ${piscinaAfter.map((r) => `${r.status}${r.nfp === r.nfp_now ? " at the texts as they stand" : " at an earlier text"}`).join() || "gone"}, writer calls ${parts6.calls.piscina}, claim ${aumbryClaim?.status})`);

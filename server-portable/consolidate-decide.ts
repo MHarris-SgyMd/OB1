@@ -1075,6 +1075,26 @@ export function waitingPartsSql(pending?: string): string {
  * before the pass has pooled it (review pass 1). A thought the same step pools again for a stale proposal judged
  * under another key is not read here, and the scheduler does not see it (SMD-4561).
  */
+/**
+ * The newer thoughts of stale proposals a run pools again under its own key (067; `$1`, the pass's key): a pair both
+ * sides of which have a vector, the thought's claim under the key absent or succeeded, and the thought not one the
+ * pool rule adds itself. `leaves`: the reader is a judge-mode pass that reads the parts, and leaves a pair that
+ * holds an undecided one to a decide-mode pass (db/consolidate-review.ts's staleRepoolSql says why of each term).
+ * Here since SMD-4446 PR 4's review pass 1, for the sleep scheduler too: it read consolidation's pool as drained
+ * while a proposal waited stale with no claim, which a request (173's rejudge_supersession_proposal) leaves on an
+ * idle brain, as a rebuild's requeue under another judge's key always did.
+ */
+export function staleToPoolSql(leaves: boolean): string {
+  return `SELECT DISTINCT p.newer_id AS id
+    FROM supersession_proposals p
+    JOIN thoughts t ON t.id = p.newer_id AND t.embedding IS NOT NULL
+    JOIN thoughts o ON o.id = p.older_id AND o.embedding IS NOT NULL
+    LEFT JOIN thought_work_claims c ON c.thought_id = p.newer_id AND c.work_type = $1
+   WHERE p.status = 'stale' AND (c.thought_id IS NULL OR c.status = 'succeeded')
+     AND p.newer_id NOT IN (SELECT consolidation_pool($1))${leaves ? `
+     AND NOT ${pairHoldsPartSql("p")}` : ""}`;
+}
+
 export function partsToPoolSql(): string {
   return `SELECT DISTINCT w.newer_id AS id FROM (${waitingPartsSql()}) w
     LEFT JOIN public.thought_work_claims c ON c.thought_id = w.newer_id AND c.work_type = $1

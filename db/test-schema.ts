@@ -23448,7 +23448,7 @@ console.log("\n[156] Migration 172: priority override findings — on an unsettl
   }
 }
 
-console.log("\n[157] Migration 173: a pending proposal set stale on request — rejudge_supersession_proposal moves the status alone, under the supersession lock: the verdict, the judge key and both fingerprints as judged, no note, no lineage mark and no claim queued; the pair a candidate again, for the pass to replace the row or settle it; a second request writes nothing; a decided row, a person's or the pass's own, refused as a value and left as it was; a stale row at its texts accepted without force; a role without UPDATE on the table refused by it (SMD-4446 PR 4)");
+console.log("\n[157] Migration 173: a pending proposal set stale on request — rejudge_supersession_proposal moves the status alone, under the supersession lock: the verdict, the judge key and both fingerprints as judged, a note left as it was, no lineage mark and no claim queued; the pair a candidate again, for the pass to replace the row or settle it; a second request writes nothing; a decided row, a person's or the pass's own, refused as a value and left as it was; a stale row at its texts accepted without force; a role without UPDATE on the table refused by it (SMD-4446 PR 4)");
 {
   const file = files.find((f) => f.endsWith("_rejudge_proposal.sql")) ?? "no _rejudge_proposal.sql";  // by name: renumbered when main takes its number
   const NUM = file.slice(0, 3);
@@ -23508,6 +23508,8 @@ console.log("\n[157] Migration 173: a pending proposal set stale on request — 
     const by = await pair("[157] the quay importer's log is kept for a week", "[157] the quay importer's log is kept for a month since June", 78);
     const pidBy = (await propose(by.O, by.N))!;
     const byBefore = await row(pidBy);
+    // A note on the pending row, as only a hand puts one there: the request leaves it (review pass 1: it cleared it, where it says the status alone moves).
+    await db.query(`UPDATE supersession_proposals SET review_note = 'a note put there by hand' WHERE id = $1::uuid`, [pid]);
     const before = await row(pid), lineageBefore = await lineage(pid);
     assert(!!pid && before.status === "pending" && !(await isCand(a)) && JSON.parse(lineageBefore).length === 1,
       `the fixture: a pending proposal under ${V5} with its one lineage row, and its pair no candidate while it stands (${before.status}; a candidate: ${await isCand(a)})`);
@@ -23522,8 +23524,8 @@ console.log("\n[157] Migration 173: a pending proposal set stale on request — 
     const asked = await rejudge(pid);
     const after = await row(pid);
     assert(J(asked) === J({ ok: true, action: "requested", id: pid, was: "pending", newer_id: a.N.id }) && after.status === "stale"
-        && J({ ...after, status: "pending" }) === J(before) && after.reviewed === null && after.note === null && after.by === null && after.key === V5 && after.ofp === a.O.fingerprint && after.nfp === a.N.fingerprint,
-      `a pending proposal is set stale, the answer naming its newer thought: the verdict, the confidence, the reason, the judge key, the time judged and both fingerprints as they were, and no reviewer, time or note (${J(asked)}; ${after.status} under ${after.key})`);
+        && J({ ...after, status: "pending" }) === J(before) && after.reviewed === null && after.note === "a note put there by hand" && after.by === null && after.key === V5 && after.ofp === a.O.fingerprint && after.nfp === a.N.fingerprint,
+      `a pending proposal is set stale, the answer naming its newer thought: the verdict, the confidence, the reason, the judge key, the time judged and both fingerprints as they were, a note put there by hand too, and no reviewer or time (${J(asked)}; ${after.status} under ${after.key})`);
     assert((await lineage(pid)) === lineageBefore && (await claims(a.O.id, a.N.id)) === 0,
       `its lineage row is as it was, no mark on it, and no claim is queued for either thought: the pass pools a stale row's thought itself (${await claims(a.O.id, a.N.id)} claim(s))`);
     assert(byBefore.status === "pending" && J(await row(pidBy)) === J(byBefore) && !(await isCand(by)),
