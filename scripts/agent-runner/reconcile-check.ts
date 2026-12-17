@@ -151,6 +151,8 @@ type GhScenario = {
   ci?: { finished: boolean; runs: number; failed: string[] } | "fail";
   prs?: readonly { number: number; url: string; createdAt: string | null }[] | "fail";
   del?: "deleted" | "gone" | "left" | "fail";
+  /** The PR's commits (SMD-5327 PR 2a: a round's unsettled push), as their ids, or a read that fails; `more` when GitHub listed as many as it lists. */
+  commits?: { shas: readonly string[]; more?: boolean } | "fail";
 };
 const PR_HEAD = "c".repeat(40);
 function stubGh(s: GhScenario, seq: string[]): { gh: PublishedGitHub; deletes: { branch: string; expect: string }[] } {
@@ -168,6 +170,10 @@ function stubGh(s: GhScenario, seq: string[]): { gh: PublishedGitHub; deletes: {
     prsFrom: async () => {
       seq.push("gh:prsFrom");
       return s.prs === "fail" ? { ok: false, detail: "GitHub answered 403 (rate limit)" } : { ok: true, prs: [...(s.prs ?? [])] };
+    },
+    commits: async () => {
+      seq.push("gh:commits");
+      return s.commits === "fail" ? { ok: false, detail: "GitHub answered 502" } : { ok: true, commits: (s.commits?.shas ?? [s.head ?? PR_HEAD]).map((sha) => ({ sha, parents: 1 })), more: s.commits?.more === true };
     },
     changesRequested: async () => {
       seq.push("gh:reviews");
@@ -277,8 +283,12 @@ export async function selfCheck(): Promise<number> {
       ok(classify({ ...base, outcome: "work-failure", claimEnd: "released", owed: [{ kind: "move", why: "m", at: "t", to: "Backlog" }] }, "file") === "owed", "a record that says how its claim ended, a token still beside it: owed, never taken for a hand-back not begun");
       ok(classify({ ...base, outcome: null, claimId: null }, "none") === "unclaimed", "no outcome and no claim: it stopped before it claimed");
       ok(classify({ ...base, outcome: null }, "none") === "released", "no outcome, its token gone: its claim was released");
+      // A rework round's own record (SMD-5327 PR 2a): read as a round first, whatever else it holds; once settled, as any run.
+      const ROUND = { n: 1, published: "run-0", pr: 12, claimId: "claim-1", startHead: "c".repeat(40), main: null, merged: null };
+      ok((["file", "none", "odd"] as const).every((t) => classify({ ...base, outcome: null, claimId: null, round: ROUND }, t) === "round" && classify({ ...base, outcome: null, pr: 12, round: ROUND }, t) === "round"), "a round's record with no outcome: a round, never published, died or released, whatever the token and even with a PR written in it");
+      ok(classify({ ...base, outcome: "work-failure", claimId: null, round: ROUND }, "none") === "finished", "a round's record settled with nothing owed: finished");
       // rework-reads.ts reads "published" without importing this file (an import cycle through report.ts): the two agree (SMD-5325).
-      const shapes = [{ pr: 12, outcome: null }, { pr: null, outcome: null }, { pr: 12, outcome: "work-failure" }, { pr: null, outcome: "passed" }, { pr: 12, outcome: null, claimId: null }, { pr: 12, outcome: null, step: "publish" }, { pr: null, outcome: null, step: "publish" }];
+      const shapes = [{ pr: 12, outcome: null }, { pr: null, outcome: null }, { pr: 12, outcome: "work-failure" }, { pr: null, outcome: "passed" }, { pr: 12, outcome: null, claimId: null }, { pr: 12, outcome: null, step: "publish" }, { pr: null, outcome: null, step: "publish" }, { pr: null, outcome: null, claimId: null, round: ROUND }, { pr: 12, outcome: null, round: ROUND }, { pr: null, outcome: "work-failure", claimId: null, round: ROUND }];
       ok(shapes.every((sh) => (["file", "none", "odd"] as const).every((t) => { const r = { ...base, ...sh } as typeof base; return isPublished(r) === (classify(r, t) === "published"); })), "rework-reads.ts isPublished answers as classify's published, whatever the token (SMD-5325)");
     });
 
@@ -903,6 +913,98 @@ export async function selfCheck(): Promise<number> {
       const z = pubDeps(theirs, {}, {}, { pr: "open", head: "e".repeat(40), ci: { finished: true, runs: 1, failed: [] } });
       await reconcile(z.d);
       ok(z.seq.includes("renew") && !z.seq.includes("gh:ci") && readRecord(theirs.dir).ci === undefined, "a head someone else pushed since: its CI isn't the runner's to say");
+    });
+
+    await section("a rework round that died: settled with nothing released and nothing published, its push then read from the PR (SMD-5327 PR 2a)", async () => {
+      const X = "d".repeat(40);
+      /** A published run with a round entry (`entry` over a started round with head X and no outcome of its push), and the round's own record, at `step` with a worker session when `worker`. */
+      const roundWorld = (entry: Partial<NonNullable<RunRecord["rounds"]>[number]> = {}, o: { step?: RunRecord["step"]; worker?: boolean; published?: string; ticket?: string } = {}) => {
+        const w = pubWorld((r) => { r.rounds = [{ n: 1, run: `${r.run}r1`, readAt: "2026-12-01T00:00:00.000Z", sessionStarted: false, pushedHead: X, ...entry }]; });
+        const rr = startRecord(w.state, { run: `${w.run}r1`, ticket: o.ticket ?? "SMD-9", base: H, branch: "agent/smd-9-fix-it" });
+        const rdir = runDir(w.state, rr.run);
+        updateRecord(rdir, (r) => {
+          r.step = o.step ?? "gate";
+          r.round = { n: 1, published: o.published ?? w.run, pr: 12, claimId: "claim-1", startHead: H, main: null, merged: null };
+          if (o.worker !== false) r.sessions = [{ role: "worker", turns: 3, costUsd: 1, ended: "finished" }];
+        });
+        return { ...w, rdir };
+      };
+      const w = roundWorld();
+      const x = pubDeps(w, {}, {}, { pr: "open", head: X, ci: { finished: false, runs: 1, failed: [] } });
+      const res = await reconcile(x.d);
+      const round = readRecord(w.rdir);
+      const pub = readRecord(w.dir);
+      ok(round.outcome === "work-failure" && round.died?.step === "gate" && round.owed.length === 0 && round.claimId === null && round.pr === null, "the round's own record settles a work failure, found dead at its step, owing nothing");
+      ok(!x.fetchCalls.some((c) => c.url.includes("/release")) && hasToken(claimsDir(w.runnerDir), "claim-1") && pub.outcome === null && pub.claimEnd === undefined, "nothing is released: the published run's record keeps the claim and its token, still published");
+      ok(!x.seq.includes("gh:prsFrom") && comments(x.gqlCalls) === 0 && updates(x.seq).length === 0, "no publish is looked for or retried, and nothing is written to Linear");
+      const e = pub.rounds?.[0];
+      ok(e?.sessionStarted === true && e.pushed === "yes" && typeof e.endedAt === "string" && e.ended === "died at step gate", "its entry ends with its session counted; the head it wrote is the PR's head, so its push landed, read in the same tick");
+      ok(res.reports.find((rp) => rp.run === `${w.run}r1`)?.kind === "round" && res.reports.find((rp) => rp.run === w.run)?.did.some((t) => t.includes("rework round 1's push landed")) === true, "the tick's log names the round, and the published run's settling of its push");
+      const again = pubDeps(w, {}, {}, { pr: "open", head: X });
+      await reconcile(again.d);
+      ok(readRecord(w.rdir).outcome === "work-failure" && readRecord(w.dir).rounds?.length === 1 && !again.fetchCalls.some((c) => c.url.includes("/release")), "the next tick finds the round finished: nothing written twice, nothing released");
+
+      // Ended before its worker session: an environment failure, its entry not counted; a head never written stays no push.
+      const early = roundWorld({ pushedHead: null }, { step: "prepare", worker: false });
+      await reconcile(pubDeps(early, {}, {}, { pr: "open" }).d);
+      const ee = readRecord(early.dir).rounds?.[0];
+      ok(readRecord(early.rdir).outcome === "env-failure" && ee?.sessionStarted === false && ee.pushed === undefined && ee.ended === "died at step prepare", "a round dead before its worker session: an environment failure, its entry ended uncounted and with no push");
+
+      // Its processes not yet ended: left, as a first run's death is.
+      const live = roundWorld();
+      const lx = deps(live, {}, {}, { problem: "ps failed" }, {}, { pr: "open", head: X });
+      await reconcile(lx.d);
+      ok(readRecord(live.rdir).outcome === null && readRecord(live.dir).rounds?.[0]?.endedAt === undefined, "with its leftover processes unknown, the round is left for the next tick");
+
+      // A published run's name that is a path, or a record of another ticket: nothing is written there.
+      const odd = roundWorld({}, { published: "../x" });
+      const oddRes = await reconcile(pubDeps(odd, {}, {}, { pr: "open", head: X }).d);
+      ok(readRecord(odd.rdir).outcome === "work-failure" && readRecord(odd.rdir).notes.some((t) => t.includes("isn't named as a run")) && readRecord(odd.dir).rounds?.[0]?.endedAt === undefined && oddRes.reports.length > 0, "a published run named by a path: the round settles, and no other record is written");
+      const other = roundWorld({}, { ticket: "SMD-10" });
+      await reconcile(pubDeps(other, {}, {}, { pr: "open", head: X }).d);
+      ok(readRecord(other.rdir).notes.some((t) => t.includes("is of SMD-9, not SMD-10")) && readRecord(other.dir).rounds?.[0]?.endedAt === undefined, "a published record of another ticket: no round entry ended there");
+    });
+
+    await section("a round's push that may or may not have landed is settled from the PR: its head, then its commits (SMD-5327 PR 2a)", async () => {
+      const X = "d".repeat(40);
+      const Y = "e".repeat(40);
+      const maybe = (more: Partial<NonNullable<RunRecord["rounds"]>[number]> = {}) => pubWorld((r) => { r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "maybe", endedAt: "2026-12-01T01:00:00.000Z", ...more }]; });
+      const settled = async (gs: GhScenario, more = {}) => {
+        const w = maybe(more);
+        const x = pubDeps(w, {}, {}, { pr: "open", ci: { finished: false, runs: 1, failed: [] }, ...gs });
+        await reconcile(x.d);
+        return { pushed: readRecord(w.dir).rounds?.[0]?.pushed, seq: x.seq };
+      };
+      const atHead = await settled({ head: X });
+      ok(atHead.pushed === "yes" && !atHead.seq.includes("gh:commits"), "the round's head is the PR's head: landed, the PR's commits not read");
+      ok((await settled({ head: Y, commits: { shas: [H, X, Y] } })).pushed === "yes", "someone pushed over it since: its head among the PR's commits, landed");
+      ok((await settled({ head: H, commits: { shas: [H] } })).pushed === "no", "neither the head nor among the commits: it didn't land");
+      ok((await settled({ head: H, commits: "fail" })).pushed === "maybe", "the commits can't be read: left a maybe, read again next tick");
+      ok((await settled({ head: H, commits: { shas: [H], more: true } })).pushed === "maybe", "as many commits as GitHub lists, the head not among them: left a maybe");
+      ok((await settled({ head: X }, { pushed: undefined, endedAt: undefined })).pushed === "yes", "a head written with no outcome and no end (killed mid-push) is settled the same way");
+      const pr = await settled({ pr: "fail" as const });
+      ok(pr.pushed === "maybe" && !pr.seq.includes("gh:commits"), "the PR can't be read: nothing settled");
+    });
+
+    await section("CI is read and said on the head the runner last pushed, a round's once its push landed, once for each such head (SMD-5327 PR 2a)", async () => {
+      const X = "d".repeat(40);
+      const w = pubWorld((r) => { r.ci = { head: H, failed: [] }; r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "yes", endedAt: "2026-12-01T01:00:00.000Z" }]; });
+      const x = pubDeps(w, {}, {}, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: ["Brain Checks"] } });
+      await reconcile(x.d);
+      const rec = readRecord(w.dir);
+      ok(x.seq.includes("gh:ci") && rec.ci?.head === X && rec.ci.failed.join() === "Brain Checks", "CI said on the first run's head before; the round's head is read and recorded");
+      ok(comments(x.gqlCalls) === 1 && commentBody(x.gqlCalls).includes(X.slice(0, 12)) && updates(x.seq).join() === "update:-:labels", "its result commented, naming the round's head, and a failure labels the ticket for a person");
+      const again = pubDeps(w, {}, {}, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: [] } });
+      await reconcile(again.d);
+      ok(!again.seq.includes("gh:ci") && comments(again.gqlCalls) === 0, "said once for that head");
+      const open = pubWorld((r) => { r.ci = { head: H, failed: [] }; r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "maybe", endedAt: "2026-12-01T01:00:00.000Z" }]; });
+      const y = pubDeps(open, {}, {}, { pr: "open", head: H, commits: "fail", ci: { finished: true, runs: 1, failed: [] } });
+      const yr = await reconcile(y.d);
+      ok(!y.seq.includes("gh:ci") && reconcileLines(yr).some((l) => l.includes("CI waits")), "a round's push unsettled: the head isn't known, so CI waits, saying so");
+      const before = pubWorld((r) => { r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "no", endedAt: "2026-12-01T01:00:00.000Z" }]; });
+      const z = pubDeps(before, {}, {}, { pr: "open", head: H, ci: { finished: true, runs: 1, failed: [] } });
+      await reconcile(z.d);
+      ok(z.seq.includes("gh:ci") && readRecord(before.dir).ci?.head === H, "a round whose push didn't land leaves the head before it: CI on the first run's head");
     });
 
     await section("a run that stopped during its publish: the App's PR from its branch makes it published; none leaves it", async () => {

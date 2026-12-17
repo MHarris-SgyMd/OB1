@@ -329,6 +329,16 @@ export async function selfCheck(): Promise<number> {
       const use = dayUse(state, now);
       ok(use.ok && use.use.runs.slice().sort().join(",") === "r-today-1,r-today-2,r-tomorrow", "the runs started on the Central day count: 00:30 CST counts, 23:59 CST the day before doesn't, and one started later than now (a clock moved back) counts as today's");
       ok(use.ok && use.use.usd === 17, "their spend: reported costs ($6, $1), and a run killed during its worker session at the worker's ceiling ($10)");
+      // A rework round counts once its worker session started (SMD-5327 PR 2a): one that ended before it doesn't.
+      const ROUND = { n: 1, published: "r-today-1", pr: 12, claimId: "c", startHead: "c".repeat(40), main: null, merged: null };
+      addRun(state, "r-round-early", "2026-12-07T16:00:00.000Z", "prepare", []);
+      updateRecord(runDir(state, "r-round-early"), (r) => { r.round = ROUND; r.outcome = "env-failure"; });
+      addRun(state, "r-round-ran", "2026-12-07T17:00:00.000Z", "gate", [worker(2), review(1)]);
+      updateRecord(runDir(state, "r-round-ran"), (r) => { r.round = { ...ROUND, n: 2 }; });
+      const rounds = dayUse(state, now);
+      ok(rounds.ok && rounds.use.runs.includes("r-round-ran") && !rounds.use.runs.includes("r-round-early") && rounds.use.usd === 20, "a round whose worker session started counts, with its spend; one that ended before its session doesn't");
+      rmSync(runDir(state, "r-round-early"), { recursive: true });
+      rmSync(runDir(state, "r-round-ran"), { recursive: true });
       mkdirSync(join(runsDir(state), "no-record-yet"), { mode: 0o700 });
       writeFileSync(join(runsDir(state), ".DS_Store"), "x");
       ok(dayUse(state, now).ok, "a directory with no record yet, or a stray file, is no run (record.ts listRuns)");

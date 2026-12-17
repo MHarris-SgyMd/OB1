@@ -421,6 +421,23 @@ export async function selfCheck(): Promise<number> {
       calls.length = 0;
       const noHead = await githubFacts(gh(), rec({ pr: 12, head: "main" }));
       ok(noHead?.ci === null && !calls.some((c) => c.startsWith("ci")), "a record whose commit isn't a full id: CI isn't asked for");
+      // A rework round's push (SMD-5327 PR 2a): CI's first go at the commit the runner last pushed, the round's once it landed.
+      const round = (pushed: "yes" | "maybe" | "no"): NonNullable<RunRecord["rounds"]> => [{ n: 1, run: "rr", readAt: "2026-12-15T00:00:00.000Z", sessionStarted: true, pushedHead: THIRD, pushed, endedAt: "2026-12-15T01:00:00.000Z" }];
+      calls.length = 0;
+      await githubFacts(gh(), rec({ pr: 12, rounds: round("yes") }));
+      ok(calls.includes("ci cccc") && !calls.includes("ci aaaa"), "a round whose push landed: CI asked for on the round's head, not the first run's");
+      calls.length = 0;
+      await githubFacts(gh(), rec({ pr: 12, rounds: round("no") }));
+      ok(calls.includes("ci aaaa"), "a round whose push didn't land: CI on the head before it");
+      calls.length = 0;
+      await githubFacts(gh(), rec({ pr: 12, rounds: round("maybe") }));
+      ok(!calls.some((c) => c.startsWith("ci")), "a round's push unsettled: the head isn't known, so CI isn't asked for");
+      const after = reportAt(rec({ pr: 12, rounds: round("yes") }), NOTHING, facts({ commits: { ok: true, commits: [commit(HEAD), commit(THIRD)], more: false } }));
+      ok(after.fate === "merged unchanged" && after.pr?.commitsAfter === 0, "merged with nothing after the round's push: merged unchanged, the round's commit the runner's own");
+      const unsettled = reportAt(rec({ pr: 12, rounds: round("maybe") }), NOTHING, facts());
+      ok(unsettled.pr?.changes === "unread" && unsettled.unread.some((u) => u.includes("whether a rework round's push landed isn't settled")), "a round's push unsettled: its changes unread, saying why");
+      const own = reportAt(rec({ outcome: "work-failure", claimId: null, round: { n: 2, published: "r0", pr: 12, claimId: CLAIM, startHead: HEAD, main: null, merged: null } }), NOTHING, null);
+      ok(own.round?.n === 2 && own.round.pr === 12 && own.pr === null && render([own], summaryOf([own])).includes("round 2 on #12"), "a round's own record: its report names the round and the PR it worked, in the PR's column");
     });
 
     await section("the command: what it refuses, and --help", async () => {

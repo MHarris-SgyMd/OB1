@@ -43,7 +43,7 @@ import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
 import { RUN_LIMITS, parseOptions } from "./limits.ts";
 import { USAGE_NOTE, findingsTextOf, readReading, sameSaid, shownReading, usageOf, type Reading, type ShownReading } from "./reading.ts";
-import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, listRuns, readRecord, reportFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, updateRecord, writeJsonWhole, type ReviewCounts, type RunRecord } from "./record.ts";
+import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, lastPushedHead, listRuns, readRecord, readRounds, reportFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, updateRecord, writeJsonWhole, type ReviewCounts, type RunRecord } from "./record.ts";
 
 // ── What a report is read from ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -113,7 +113,10 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
   const pr = await gh.pr(r.pr, r.branch);
   if (!pr.ok) return { pr, commits: null, ci: null };
   const commits = await gh.commits(r.pr);
-  const ci = typeof r.head === "string" && COMMIT_ID.test(r.head) ? await gh.ciFirst(r.head) : null;
+  // CI's first go at the commit the runner last pushed: a rework round's, once its push landed (record.ts
+  // `lastPushedHead`, SMD-5327 PR 2a); none asked while a round's push is unsettled.
+  const head = lastPushedHead(r);
+  const ci = head !== null && COMMIT_ID.test(head) ? await gh.ciFirst(head) : null;
   return { pr, commits, ci };
 }
 
@@ -212,6 +215,8 @@ export type Report = {
   settling: boolean;
   /** What couldn't be read for this run, in the runner's words. */
   unread: string[];
+  /** A rework round's (SMD-5327 PR 2a): its number and the PR it worked, the published run's, which its record names (`RunRecord.round`); absent on any other run's. A round opens no PR, so it counts among the runs with none. */
+  round?: { n: number; pr: number };
 };
 
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
@@ -300,11 +305,12 @@ function prOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): PrReport 
   if (typeof r.pr !== "number") return null;
   const letGo = r.prEnd?.state === "handed" || r.prEnd?.state === "taken" ? r.prEnd.state : null;
   if (gh?.pr.ok) {
-    const head = typeof r.head === "string" ? r.head : null;
+    // What was made after the commit the runner last pushed (a round's, once its push landed: SMD-5327 PR 2a).
+    const head = lastPushedHead(r);
     let changes: ChangesAfter = { changes: "unread", commitsAfter: null, mergesAfter: null };
     if (gh.commits?.ok) {
       changes = changesAfter(head, gh.commits.commits, gh.commits.more);
-      if (changes.changes === "unread") unread.push(head === null ? `PR #${r.pr}: the record names no commit the runner pushed, so its changes can't be told` : `PR #${r.pr} has as many commits as GitHub lists, so its changes can't be told`);
+      if (changes.changes === "unread") unread.push(head === null ? (readRounds(r).unsettled !== null ? `PR #${r.pr}: whether a rework round's push landed isn't settled, so its changes can't be told` : `PR #${r.pr}: the record names no commit the runner pushed, so its changes can't be told`) : `PR #${r.pr} has as many commits as GitHub lists, so its changes can't be told`);
     } else if (gh.commits) {
       unread.push(shown(gh.commits.detail, DETAIL_MAX));
       // GitHub answers for the PR and not for its commits: what the record kept of them stands in, while the PR is
@@ -333,13 +339,14 @@ function ciOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): CiReport 
   if (typeof r.pr !== "number") return null;
   // The record's own word, once step 0 said CI's result on the ticket for the commit the runner pushed: its first
   // finished read of it, made while the PR's head was still that commit (reconcile.ts), a cancelled run counted failed.
-  const recorded = r.ci && typeof r.ci.head === "string" && r.ci.head === r.head ? { failed: strings(r.ci.failed) } : null;
+  const head = lastPushedHead(r);
+  const recorded = r.ci && typeof r.ci.head === "string" && head !== null && r.ci.head === head ? { failed: strings(r.ci.failed) } : null;
   if (gh?.ci?.ok) {
     const c = gh.ci;
     if (c.runs === 0) return { result: "none", failed: [], from: "github" };
     // A cancelled first go was cut short by a later push unless something shows none did it: the head hasn't moved,
     // the run was re-run, or step 0 had already recorded CI finished on this commit (`CiReport`).
-    const moved = gh.pr.ok && gh.pr.head !== r.head;
+    const moved = gh.pr.ok && gh.pr.head !== head;
     const cutShort = (f: { rerun: boolean }): boolean => moved && !f.rerun && recorded === null;
     const failed = c.first.filter((f) => f.result === "failed" || (f.result === "cancelled" && !cutShort(f))).map((f) => shown(f.name, 120));
     // A first go that failed is no first-time pass whatever else is still going: it comes before `unfinished`.
@@ -507,6 +514,7 @@ export function reportOf(r: RunRecord, beside: Beside, gh: GitHubFacts | null, n
     rules: left.rules,
     settling: left.settling,
     unread,
+    ...(r.round && isCount(r.round.n) && isCount(r.round.pr) ? { round: { n: r.round.n, pr: r.round.pr } } : {}),
   };
 }
 
@@ -696,7 +704,7 @@ function reviewWords(r: Report): string {
 
 /** A PR's cell: its number; the commits made on it after the runner's own (`+N`), `rewritten` when the runner's commit is no longer among them, `+?` when GitHub was read and they couldn't be; and how the runner let it go, if it did. */
 function prWords(r: Report): string {
-  if (r.pr === null) return "–";
+  if (r.pr === null) return r.round ? `round ${r.round.n} on #${r.round.pr}` : "–";
   const after = r.pr.commitsAfter !== null ? ` +${r.pr.commitsAfter}` : r.pr.changes === "some" ? " rewritten" : r.pr.from === "github" ? " +?" : "";
   return `#${r.pr.number}${after}${r.pr.letGo ? ` (${r.pr.letGo})` : ""}`;
 }

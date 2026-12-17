@@ -354,7 +354,7 @@ export type Deps = {
   keys: { brain: string | null; github: string | null };
   /**
    * Where the runner keeps its run records and its claims' tokens, for the rework reads (SMD-5325): the dry run's main
-   * gives it; the tick doesn't, so it reads nothing of rework (no tick takes a rework ticket until SMD-5327).
+   * gives it; the tick doesn't, so it reads nothing of rework (no tick takes a rework ticket until SMD-5328 wires the round in).
    */
   rework?: { state: string; runnerDir: string };
 };
@@ -1368,7 +1368,7 @@ async function selfCheck(): Promise<number> {
       const of = (t: string) => runs.find((x) => x.record.ticket === t);
       const r1 = of("SMD-31");
       const p1 = r1 ? publishedRun(r1.record, r1.token, true) : null;
-      await ok(() => JSON.stringify(p1) === JSON.stringify({ run: "R1", pr: 300, branch: "agent/smd-31-x", pushedHead: H, claimId: "c-SMD-31", tokenKept: true, rounds: 0, lastReadAt: null, ciFailed: false, relabelOwed: false, prOpen: true }), "a published record maps whole: its PR, branch, head as the commit last pushed, claim and kept token; no rounds and no read until SMD-5327; no CI failure and no relabel owed");
+      await ok(() => JSON.stringify(p1) === JSON.stringify({ run: "R1", pr: 300, branch: "agent/smd-31-x", pushedHead: H, claimId: "c-SMD-31", tokenKept: true, rounds: 0, lastReadAt: null, ciFailed: false, relabelOwed: false, prOpen: true }), "a published record maps whole: its PR, branch, head as the commit last pushed, claim and kept token; with no rounds kept, none counted and no read time; no CI failure and no relabel owed");
       await ok(() => { const r = of("SMD-32"); const p = r ? publishedRun(r.record, r.token, null) : null; return p !== null && p.ciFailed && p.relabelOwed && r?.token === "none" && !p.tokenKept && p.tokenOdd === undefined && p.prOpen === null; }, "CI's runs that failed on its head make ciFailed, an owed label step relabelOwed, a token not there tokenKept false, and a PR not read prOpen null");
       await ok(() => { const r = of("SMD-33"); const p = r ? publishedRun(r.record, r.token, null) : null; return r?.token === "odd" && p !== null && !p.tokenKept && p.tokenOdd === true; }, "a token path that is there but isn't a file is read as odd, not as gone: the run keeps no token it can read (review pass 8)");
       await ok(() => { const r = of("SMD-35"); return !!r && !publishedRun(r.record, r.token, true).ciFailed; }, "CI read on its head with nothing failed is no CI failure");

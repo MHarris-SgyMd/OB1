@@ -235,6 +235,9 @@ export async function selfCheck(): Promise<number> {
       await refused("a merge with a main that conflicts", repo.commit(tree, [head, clash], mergeMessage(head, clash, TICKET, 1).slice(0, -1), asBot), "conflict", { main: clash, message: mergeMessage(head, clash, TICKET, 1) });
       const notCommit = await check(tree);
       ok(notCommit.length > 0, "a tree's id is no merge");
+      // An annotated tag pointing at the very merge: `cat-file commit` would follow it to a passing merge (SMD-5327 PR 2a).
+      const tag = fx(repo.bare, ["mktag"], { stdin: `object ${made}\ntype commit\ntag round-1\ntagger Fixture <fixture@example.com> 1700000000 +0000\n\nthe merge, tagged\n` }).trim();
+      await refused("an annotated tag of the merge, in its place", tag, "resolves to another commit");
     });
 
     await section("publishedRun: the rounds a published run's record keeps", () => {

@@ -368,7 +368,7 @@ export type DayUse = { day: string; runs: string[]; usd: number };
 
 /**
  * The runs started on `now`'s Central day, by their records, and what they spent (`runSpend`). Every run record counts:
- * the live run writes one only once its claim is made. One started later than `now` counts too (a clock moved back),
+ * the live run writes one only once its claim is made. A rework round's counts once its worker session started. One started later than `now` counts too (a clock moved back),
  * and one more than a day later refuses, named. A record that can't be read, or whose start, sessions or step aren't
  * a record's, is a problem, not a run left out, and so is a runs directory that is there but can't be read: the caps
  * can't be checked without them. No runs directory yet is a day with no runs.
@@ -396,6 +396,9 @@ export function dayUse(state: string, now: Date): { ok: true; use: DayUse } | { 
     // than a day ahead would hold a run of every day until then, so it refuses, named, for a person (review pass 3).
     if (started > now.getTime() + FUTURE_SLACK_MS) return { ok: false, problem: `the run record ${shownText(name, 60)} started at ${r.startedAt}, more than a day after now: the clock was wrong when it was written, so mend its start or remove it before the day's runs can be counted` };
     if (started <= now.getTime() && central(new Date(started)).day !== day) continue;
+    // A rework round counts once its worker session started (run.ts writes the session's entry before it starts it):
+    // one that ended before, at a conflict or a service not answering, spent nothing (SMD-5327 PR 2a).
+    if (r.round !== undefined && !r.sessions.some((s) => s.role === "worker")) continue;
     runs.push(name);
     usd += runSpend(r);
   }
