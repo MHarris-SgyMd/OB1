@@ -24,10 +24,10 @@ The LLM call is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs
 - An LLM provider — one of:
   - OpenRouter API key (same one from your Open Brain setup) **recommended, default**
   - Anthropic API key (direct)
-  - Local `claude` CLI on PATH (must be run from a standalone terminal, not inside a Claude Code session; spawned without a shell, so `CLAUDE_CLI_PATH` must be a bare executable path — on Windows the `claude.exe` from Anthropic's native installer (`irm https://claude.ai/install.ps1 | iex`), since the npm install ships only a `.cmd` shim that cannot be run without a shell)
+  - Local `claude` CLI on PATH, for `atomize-packs.mjs` only (the Gmail re-atomizer refuses it: see the warning below; must be run from a standalone terminal, not inside a Claude Code session; spawned without a shell, so `CLAUDE_CLI_PATH` must be a bare executable path — on Windows the `claude.exe` from Anthropic's native installer (`irm https://claude.ai/install.ps1 | iex`), since the npm install ships only a `.cmd` shim that cannot be run without a shell)
 
 > [!WARNING]
-> The atomizer used to include a `codex` provider that ran `codex exec --dangerously-bypass-approvals-and-sandbox`. That path was **removed** before this PR. The atomizer feeds arbitrary user-controlled memory/email text into the LLM — running a sandbox-bypass agent on untrusted input is a prompt-injection → local-code-execution primitive. Use one of the three providers above; they only generate text. If you have an older checkout that still references `--provider=codex`, upgrade.
+> The atomizer used to include a `codex` provider that ran `codex exec --dangerously-bypass-approvals-and-sandbox`. That path was **removed** before this PR. The atomizer feeds arbitrary user-controlled memory/email text into the LLM — running a sandbox-bypass agent on untrusted input is a prompt-injection → local-code-execution primitive. Use one of the providers above. The two HTTP APIs (OpenRouter, Anthropic) only generate text. `claude -p` is an agent with tools, started with this process's environment and in its folder, where `.env.local` holds your keys: the Gmail re-atomizer does not offer it, since a mail's text is untrusted (the maintainer's choice of 2026-12-17); `atomize-packs.mjs` still does, for packs you trust. If you have an older checkout that still references `--provider=codex`, upgrade.
 
 ## Credentials You'll Need
 
@@ -185,7 +185,11 @@ bun re-atomize-gmail-thought.mjs --all --min-words=300 --provider=openrouter
 ```
 
 > [!NOTE]
-> `--all` walks the brain once and then chooses, oldest first. A whole-body thought an earlier run captured every atom of is finished (no model call, so outside the cap). One an earlier run stopped inside is left out, and named in one line. Of the rest it takes those with a prefix and enough body words, up to `--limit` (1000 when unset); a thought too short to split takes no place. If more follow, the script says so after the walk, with `--limit` or without — re-run until it stops saying it. A live run asks the brain first whether the key may write, and stops before anything is tried if not.
+> `--all` walks the brain once and then chooses, oldest first. A whole-body thought an earlier run captured every atom of is finished (no model call, so outside the cap). One an earlier run stopped inside is left out, and named in one line. A mail the model kept whole on an earlier run (it answered one atom) is left out too: the live run marked it, `atomize_kept_whole` in its metadata, and `--retry-kept` asks again. Of the rest it takes those with a prefix and enough body words, up to `--limit` (1000 when unset); a thought too short to split takes no place. If more follow, the script says so after the walk, with `--limit` or without — re-run until it stops saying it. A live run asks the brain first whether the key may write (and update a thought, for the mark), and stops before anything is tried if not. The model answering more than 50 atoms is taken as an answer gone wrong: nothing is captured and the mail is kept.
+>
+> Each atom records whose mail it was cut from (`re_atomized_from_actor`, the old thought's actor), since it is captured under your key. Only the re-atomizer's own atoms count as an earlier run's: each carries the client key the core recorded at its capture, which another key cannot set, so a thought that only names `re_atomized_from` is ignored.
+>
+> **Exit codes.** 0: every target was done, shown, too short or kept whole. 1: a setup fault (a flag, the key, the brain unreachable), nothing tried. 2: some target failed (the model, a capture, a delete), was left out with an incomplete set, or `--id` named no whole-body Gmail thought — the lines above the summary say which. The backfill exits 2 when some sets were not recorded, and 1 on a setup fault; the audit exits 1 when it could not finish. A count flag takes digits only, and `--since` a real ISO date: anything else is refused before the walk.
 
 **Partial-failure recovery.**
 
@@ -198,12 +202,13 @@ bun re-atomize-gmail-thought.mjs --all --min-words=300 --provider=openrouter
 >
 > A thought other thoughts cite is not deleted (the brain's citation rule): the run says so and keeps the atoms; `detach_citations` is yours to pass once you have looked.
 >
-> To delete an atom by its id, through the REST core with your write key (or `delete_thought` from an MCP client):
+> To delete an atom by its id, through the REST core with your write key (or `delete_thought` from an MCP client). From this folder, the key goes to curl on its standard input, not its command line, where other users of the machine could see it in `ps`:
 >
 > ```bash
-> curl -X DELETE -H "x-brain-key: $BRAIN_KEY" "$BRAIN_URL/v1/thoughts/<atom id>"
+> set -a; . ./.env.local; set +a          # BRAIN_URL and BRAIN_KEY into this shell
+> printf 'x-brain-key: %s\n' "$BRAIN_KEY" | curl -X DELETE -H @- "$BRAIN_URL/v1/thoughts/<atom id>"
 > # a cited whole-body thought, once you have looked at what cites it:
-> curl -X DELETE -H "x-brain-key: $BRAIN_KEY" "$BRAIN_URL/v1/thoughts/<thought id>?detach_citations=true"
+> printf 'x-brain-key: %s\n' "$BRAIN_KEY" | curl -X DELETE -H @- "$BRAIN_URL/v1/thoughts/<thought id>?detach_citations=true"
 > ```
 
 ### 5. Backfill correspondents
@@ -221,7 +226,7 @@ bun backfill-gmail-correspondents.mjs
 bun backfill-gmail-correspondents.mjs --since=2026-04-20
 ```
 
-For each Gmail thought the script states its From / To / Cc set through `record_thought_mentions` under the source `gmail-header`: each correspondent named by their address, lower-cased (by display name only when the header gives no address: the maintainer's decision of 2026-12-13, so one person stays whole and two namesakes with addresses stay apart; two display names with no address that differ only in `-`, `_` or `#` are one entity, as the brain folds those), in the first role stated, never an address in `SELF_EMAILS`, never a name the brain refuses (one with no letter, a control character, or over 200 characters), at most 200 a thought. The same set again writes nothing, so a re-run is safe and needs no pre-check; a smaller set withdraws the rest, and an empty one — mail to yourself once `SELF_EMAILS` names you — withdraws them all.
+For each Gmail thought the script states its From / To / Cc set through `record_thought_mentions` under the source `gmail-header`: each correspondent named by their address, lower-cased (by display name only when the header gives no address: the maintainer's decision of 2026-12-13, so one person stays whole and two namesakes with addresses stay apart; two display names with no address that differ only in `-`, `_` or `#` are one entity, as the brain folds those; and a display name with no address joins whatever entity of that name the brain holds already, someone else's included), in the first role stated, never an address in `SELF_EMAILS`, never a name the brain refuses (one with no letter, a control character, or over 200 characters), at most 200 a thought. The same set again writes nothing, so a re-run is safe and needs no pre-check; a smaller set withdraws the rest, and an empty one — mail to yourself once `SELF_EMAILS` names you — withdraws them all.
 
 A thought another write holds (`THOUGHT_MENTIONS_BUSY`) is asked once more after a second; one deleted while the run walks is counted as gone, not an error; a live run asks first whether the key may write, and a `403` stops it. The report counts the sets recorded and unchanged, the mentions added and removed, the names the brain's entity gate refused, and the thoughts sent back for re-extraction (one a withdrawal touched, once extraction had run on it). On 5,000 Gmail thoughts a live run took about 150 seconds, and a re-run 77–166.
 
@@ -256,7 +261,7 @@ After a Gmail re-atomization + audit cycle, an actual run over a 350-thought STA
 The Claude CLI refuses to run when it detects it's already inside a Claude Code session. Fix with one of:
 
 - Run the script from a separate terminal window (not via Claude Code's tool interface).
-- Use `--provider=openrouter` or `--provider=anthropic` — pure HTTP, no CLI at all. OpenRouter is the default.
+- Use `--provider=openrouter` or `--provider=anthropic` — pure HTTP, no CLI at all. OpenRouter is the default, and the only two the Gmail re-atomizer offers.
 
 > [!NOTE]
 > Earlier versions of this recipe supported `--provider=codex` as the nested-Claude-Code workaround. That provider was removed after code review flagged it as a prompt-injection → local-code-execution primitive: the atomizer feeds arbitrary user-controlled email/memory text into a sandbox-bypassed agent. Use `openrouter` or `anthropic` instead.
@@ -279,7 +284,7 @@ The model returned prose, markdown fences, or a refusal instead of a JSON array.
 
 ### A REST refusal (`401`, `403`, `REFUSED_…`)
 
-The Gmail tools say each refusal by its operation, status and code, never the key or `BRAIN_URL`. A live run with a read key stops before it tries anything, naming the operations the key may not call; a `403` later stops the run at once; `401` is a key the brain does not hold. A `404` with no code is a route the proxy does not serve: `/api` is off (Prerequisites), or `BRAIN_URL` does not end in `/api`. A refusal names its fixed words — the problem, the metadata key, an input's path — never a value. A capture refused for its metadata names the key it refused; the re-atomizer leaves out the server's own keys before it captures.
+The Gmail tools say each refusal by its operation, status and code, never the key or `BRAIN_URL`. A live run with a read key stops before it tries anything, naming the operations the key may not call; a `403` later stops the run at once; `401` is a key the brain does not hold. A `404` with no code, a `404 NO_ROUTE` or a `405` is a route nothing serves there: `/api` is off (Prerequisites), or `BRAIN_URL` does not end in `/api` (not `/api/v1`, not `/mcp`); the line says so. `BRAIN_URL` over plain `http` to a host that is not this machine draws a warning on stderr: the key would cross the network unencrypted. A refusal names its fixed words — the problem, the metadata key, an input's path — never a value. A capture refused for its metadata names the key it refused; the re-atomizer leaves out the server's own keys before it captures.
 
 ### Failure rate halted the run
 

@@ -32,7 +32,8 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { brainFromEnv, gmailOf, thoughts, value, wholeSet } from "./lib/brain.mjs";
+import { brainFromEnv, gmailOf, ownAtom, thoughts, value, wholeSet } from "./lib/brain.mjs";
+import { KEPT_WHOLE, splittable } from "./re-atomize-gmail-thought.mjs";
 import { KEY, loadEnv } from "./lib/entity-resolver.mjs";
 
 const present = (v) => v !== undefined && v !== null && v !== "";
@@ -78,11 +79,12 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   for await (const t of thoughts(brain)) {
     walked++;
     const from = t.metadata?.re_atomized_from;
-    if (typeof from === "string") cutFrom.set(from, [...(cutFrom.get(from) ?? []), { metadata: { gmail: t.metadata?.gmail } }]);
+    // The re-atomizer's own atoms alone (ownAtom), as its walk counts them (review pass 3: another key's plant counted).
+    if (typeof from === "string" && ownAtom(from, t)) cutFrom.set(from, [...(cutFrom.get(from) ?? []), { metadata: { gmail: t.metadata?.gmail } }]);
     const g = gmailOf(t);
     if (!g) continue;
     const atom = atomOf(g);
-    gmail.push({ id: t.id, created_at: t.created_at, g, meta: t.metadata ?? {}, atom });
+    gmail.push({ id: t.id, created_at: t.created_at, g, meta: t.metadata ?? {}, atom, splits: !atom && splittable(t, 150) });
     if (atom && atom.count > 1) { samples.push({ id: t.id, atom, content: t.content ?? "" }); if (samples.length > 15) samples.shift(); }
     if (walked % 10_000 === 0) log(`  walked ${walked} thoughts, ${gmail.length} gmail`);
   }
@@ -92,7 +94,10 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   const halfDone = gmail.filter((t) => !t.atom && cutFrom.has(t.id)).map((t) => t.id);
   const wholeCut = halfDone.filter((id) => wholeSet(cutFrom.get(id)));
   const partCut = halfDone.filter((id) => !wholeSet(cutFrom.get(id)));
-  const wholeBodyIds = gmail.filter((t) => !t.atom && !cutFrom.has(t.id)).map((t) => t.id);
+  // The whole-body mails --id would split at the default --min-words, the model not having kept them whole (review pass
+  // 3: the list held mails too short to split).
+  const keptWhole = gmail.filter((t) => !t.atom && t.meta[KEPT_WHOLE]).length;
+  const wholeBodyIds = gmail.filter((t) => t.splits && !cutFrom.has(t.id) && !t.meta[KEPT_WHOLE]).map((t) => t.id);
 
   // ── A. Scale & coverage ──
   const atomized = gmail.filter((t) => t.atom).length;
@@ -106,6 +111,7 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
     atomized_thoughts: atomized,
     whole_body_thoughts: gmail.length - atomized,
     whole_body_sample: wholeBodyIds.slice(0, 10),
+    kept_whole_marked: keptWhole,
     re_atomizations_not_finished: halfDone.length,
     re_atomizations_whole_set: wholeCut.length,
     re_atomizations_whole_set_sample: wholeCut.slice(0, 10),
@@ -195,6 +201,12 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   return report;
 }
 
+/**
+ * A value from a mail or another key, as markdown prints it: one line, in a code span, so it carries no markdown of its
+ * own (review pass 3: a display name's line breaks forged a section, an address and a body each an image).
+ */
+const code = (v) => `\`${String(v).replace(/\s+/g, " ").replace(/`/g, "'")}\``;
+
 /** The report as markdown. */
 export function markdown(report) {
   const s = report.sections;
@@ -203,13 +215,14 @@ export function markdown(report) {
   lines.push(`- Gmail thoughts: **${s.scale.total_gmail_thoughts}**`);
   lines.push(`- Atomized: **${s.scale.atomized_thoughts}**`);
   lines.push(`- Whole-body: **${s.scale.whole_body_thoughts}**`);
-  if (s.scale.whole_body_sample.length) lines.push(`  - Whole-body, the oldest (for --id): ${s.scale.whole_body_sample.join(", ")}`);
+  if (s.scale.whole_body_sample.length) lines.push(`  - Whole-body, the oldest --id would split: ${s.scale.whole_body_sample.join(", ")}`);
+  if (s.scale.kept_whole_marked) lines.push(`  - Kept whole by the model, marked (--all leaves them out; --retry-kept asks again): **${s.scale.kept_whole_marked}**`);
   lines.push(`- Re-atomizations not finished (atoms captured, the whole-body thought still there): **${s.scale.re_atomizations_not_finished}**`);
   if (s.scale.re_atomizations_whole_set) lines.push(`  - Every atom captured — re-run to finish (a cited thought needs detach_citations; README, Partial-failure recovery): **${s.scale.re_atomizations_whole_set}** — ${s.scale.re_atomizations_whole_set_sample.join(", ")}`);
   if (s.scale.re_atomizations_incomplete) lines.push(`  - An incomplete set — delete its atoms, then re-run (README, Partial-failure recovery): **${s.scale.re_atomizations_incomplete}** — ${s.scale.re_atomizations_incomplete_sample.join(", ")}`);
   lines.push(`- Unique thread_ids: **${s.scale.unique_thread_ids_seen}**`);
   lines.push(`- Labels (top 8):`);
-  for (const [k, v] of Object.entries(s.scale.label_counts).sort((a, b) => b[1] - a[1]).slice(0, 8)) lines.push(`  - ${k}: ${v}`);
+  for (const [k, v] of Object.entries(s.scale.label_counts).sort((a, b) => b[1] - a[1]).slice(0, 8)) lines.push(`  - ${code(k)}: ${v}`);
   lines.push(`\n## B. Metadata completeness\n`);
   for (const [k, v] of Object.entries(s.metadata)) lines.push(`- ${k}: **${v}**`);
   lines.push(`\n## C. Entity graph (as recorded)\n`);
@@ -226,16 +239,16 @@ export function markdown(report) {
   const none = (list) => { if (!list.length) lines.push("- none"); };
   lines.push(`\n## E. Thread grouping (five threads)\n`);
   const threadRows = Object.entries(s.threads_sample);
-  for (const [tid, t] of threadRows) lines.push(`- ${tid}: ${t.msgs_in_db} thought(s)`);
+  for (const [tid, t] of threadRows) lines.push(`- ${code(tid)}: ${t.msgs_in_db} thought(s)`);
   none(threadRows);
   lines.push(`\n## F. Top correspondents\n`);
-  for (const t of s.top_correspondents) lines.push(`- ${t.name} → ${t.authored} authored thoughts`);
+  for (const t of s.top_correspondents) lines.push(`- ${code(t.name)} → ${t.authored} authored thoughts`);
   none(s.top_correspondents);
   lines.push(`\n## G. Atom samples (up to 15)\n`);
-  for (const a of s.atom_samples) lines.push(`- ${a.id} atom ${a.atom_index + 1}/${a.atom_count} (${a.word_count}w): ${a.content_preview.replace(/\s+/g, " ")}`);
+  for (const a of s.atom_samples) lines.push(`- ${a.id} atom ${a.atom_index + 1}/${a.atom_count} (${a.word_count}w): ${code(a.content_preview)}`);
   none(s.atom_samples);
   lines.push(`\n## H. Retrieval probes\n`);
-  for (const p of s.retrieval_probes) lines.push(`- ${p.probe}: found ${p.found_count}/${p.expected_count} ${p.match}`);
+  for (const p of s.retrieval_probes) lines.push(`- ${code(p.probe)}: found ${p.found_count}/${p.expected_count} ${p.match}`);
   none(s.retrieval_probes);
   return lines.join("\n");
 }
@@ -244,7 +257,7 @@ if (import.meta.main) {
   const env = loadEnv(path.join(path.dirname(fileURLToPath(import.meta.url)), ".env.local"));
   try {
     const args = process.argv.slice(2);
-    if (args.includes("--help")) { console.log("bun audit-gmail-pipeline.mjs [--md]\n  Env: BRAIN_URL, BRAIN_KEY (read scope)."); process.exit(0); }
+    if (args.includes("--help") || args.includes("-h")) { console.log("bun audit-gmail-pipeline.mjs [--md]\n  --md  markdown in place of JSON\n  Env: BRAIN_URL, BRAIN_KEY (read scope).\n  Exit: 0 the report printed; 1 a fault, no report."); process.exit(0); }
     for (const a of args) if (a !== "--md") throw new Error(`unknown argument: ${a.slice(0, 40)}`);
     const report = await auditGmail(brainFromEnv(env));
     console.log(args.includes("--md") ? markdown(report) : JSON.stringify(report, null, 2));

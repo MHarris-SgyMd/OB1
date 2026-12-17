@@ -24,33 +24,25 @@
  * Usage (Bun):
  *   bun re-atomize-gmail-thought.mjs --id=<thought id> --dry-run
  *   bun re-atomize-gmail-thought.mjs --id=<thought id>
- *   bun re-atomize-gmail-thought.mjs --all [--limit=5] [--min-words=300]
+ *   bun re-atomize-gmail-thought.mjs --all [--limit=5] [--min-words=300] [--retry-kept]
  *   bun re-atomize-gmail-thought.mjs --help
  *
  * Env (from .env.local beside this script, or the process's):
- *   BRAIN_URL           required: the brain's REST core (http://127.0.0.1:8000/api through the stack's proxy route)
+ *   BRAIN_URL           required: the brain's REST core (http://127.0.0.1:8000/api, once deploy/compose.api-public.yaml opens it)
  *   BRAIN_KEY           required: a key of write scope (capture, delete and mentions)
- *   OPENROUTER_API_KEY  required for --provider openrouter (the default)
- *   ANTHROPIC_API_KEY   required for --provider anthropic
+ *   OPENROUTER_API_KEY  required for --provider=openrouter (the default)
+ *   ANTHROPIC_API_KEY   required for --provider=anthropic (claude-cli is not offered for mail: an agent with tools)
  *   SELF_EMAILS         optional comma list of your own addresses, left out of each atom's correspondents
  */
 
-import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomizeText } from "../_shared/atomize-text.mjs";
-import { brainFromEnv, gmailOf, notCallable, thoughts, value, wholeSet } from "./lib/brain.mjs";
+import { atomKey, brainFromEnv, gmailOf, notCallable, ownAtom, thoughts, value, wholeNumber, wholeSet } from "./lib/brain.mjs";
 import { correspondentMentions, loadEnv, recordCorrespondents, selfEmailsOf } from "./lib/entity-resolver.mjs";
 
-/**
- * An atom's client_key: a UUID, as the core requires, derived from the old thought's id and the atom's index — the
- * SHA-1 of `re-atomize:<old id>#<index>` shaped as a version-5 UUID — so a re-run asks for the same key.
- */
-export function atomKey(oldId, index) {
-  const h = createHash("sha1").update(`re-atomize:${oldId}#${index}`).digest("hex");
-  const variant = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
+/** An atom's client_key (lib/brain.mjs, where the audit and the walk's ownAtom read it too). */
+export { atomKey };
 
 /**
  * The content format gmail-smart-pull writes: `[Email from <FROM> to <TO> | Subject: <SUBJ> | <ISO_DATE>] <body>`. The
@@ -85,6 +77,8 @@ export const RESERVED_META = ["people", "action_items", "dates_mentioned", "topi
  * so each atom is classified on its own text, not the whole mail's (review pass 2).
  */
 const CLASSIFIED = ["genre"];
+/** This tool's own marker on a mail the model kept whole (KEPT_WHOLE, below): the mail's, never an atom's. */
+const OWN = ["atomize_kept_whole"];
 /** A metadata key capture takes: 2–40 lower-case letters, digits and underscores, a letter first. */
 const META_KEY = /^[a-z][a-z0-9_]{1,39}$/;
 /** capture_thought's `source`: lower-case letters, digits and hyphens, 2–40, a letter or digit first. */
@@ -100,71 +94,93 @@ export function carried(metadata) {
   const source = typeof metadata?.source === "string" && SOURCE.test(metadata.source) ? metadata.source : undefined;
   for (const [k, v] of Object.entries(metadata ?? {})) {
     if (k === "source" && source) continue;
-    if (k === "source" || RESERVED_META.includes(k) || CLASSIFIED.includes(k) || !META_KEY.test(k)) dropped.push(k);
+    if (k === "source" || RESERVED_META.includes(k) || CLASSIFIED.includes(k) || OWN.includes(k) || !META_KEY.test(k)) dropped.push(k);
     else kept[k] = v;
   }
   return { kept, source, dropped };
 }
 
-/** The --all run's cap when --limit is not given: a run takes at most this many targets and says when more follow. */
+/** The --all run's cap when --limit is not given: a run asks the model of at most this many mails and says when more follow. */
 const DEFAULT_CAP = 1000;
+/** The most atoms a mail may come back as: more is the model's answer gone wrong, or a mail's text steering it (review pass 3). */
+export const MAX_ATOMS = 50;
+
+/**
+ * The marker a live run writes on a mail the model kept whole (one atom), through update_thought's metadata patch: the
+ * provider asked and when. `--all` leaves a marked mail out unless `--retry-kept` is given, so a mail already atomic
+ * does not hold a place and a model call on every run (review pass 3; the maintainer's choice of 2026-12-17). It is
+ * never carried into an atom.
+ */
+export const KEPT_WHOLE = "atomize_kept_whole";
 
 /** A target that can be split: an `[Email …]` prefix and a body of at least `minWords` words. */
-const splittable = (t, minWords) => {
+export const splittable = (t, minWords) => {
   const { prefix, body } = parsePrefixAndBody(t.content);
   return Boolean(prefix) && words(body) >= minWords;
 };
 
 /**
- * The targets and the atoms earlier runs captured. One walk of every thought, whichever the mode: it gathers each
- * atom by the thought it was cut from (`metadata.re_atomized_from`), so a thought whose earlier run stopped before its
- * delete is finished from those atoms, not asked of the model again (review pass 1: a re-run mixed two answers). With
- * --id the one thought, read by fetch, must be a whole-body Gmail thought. With --all the choice is made after the
- * walk, when every earlier atom is known (an atom comes after the thought it was cut from), over the whole-body Gmail
- * thoughts, oldest first: one with an earlier whole set is finished, with no model call, so it takes no place in the
- * cap; one with an incomplete set is named and left out, so it does not hold a place on every run (review pass 2); of
- * the rest, those with a prefix and at least `minWords` words in the body, at most `limit` (DEFAULT_CAP when unset).
- * A thought skipped for its words takes no place in the cap (review pass 1: a thousand short ones held it).
+ * The targets and the atoms earlier runs captured. One walk of every thought, whichever the mode: it gathers each of
+ * the re-atomizer's own atoms (ownAtom: its recorded client_key) by the thought it was cut from, so a thought whose
+ * earlier run stopped before its delete is finished from those atoms, not asked of the model again (review pass 1: a
+ * re-run mixed two answers). With --id the one thought, read by fetch, must be a whole-body Gmail thought. With --all
+ * the choice is made after the walk, when every earlier atom is known (an atom comes after the thought it was cut
+ * from), over the whole-body Gmail thoughts, oldest first: one with an earlier whole set is finished, with no model
+ * call, so it takes no place in the cap; one with an incomplete set is named and left out, so it does not hold a place
+ * on every run (review pass 2); one the model kept whole is left out unless `retryKept` (review pass 3); of the rest,
+ * those with a prefix and at least `minWords` words in the body, at most `limit` (DEFAULT_CAP when unset). A thought
+ * skipped for its words takes no place in the cap (review pass 1: a thousand short ones held it). Returns, beside the
+ * list, the thoughts left out (`stuck`) and the count past the cap (`more`).
  */
-async function targets(brain, { id, all, limit, minWords }, log) {
+async function targets(brain, { id, all, limit, minWords, retryKept, dryRun }, log) {
   const atomsOf = new Map();
   const list = [];
-  if (!id && !all) return { list, atomsOf };
+  const out = { list, atomsOf, stuck: [], more: 0, kept: 0, refused: 0 };
+  if (!id && !all) return out;
   const wholeBodied = [];
   let named = null;
   if (id) {
-    const t = await value(brain, "fetch", { id });
+    let t;
+    try {
+      t = await value(brain, "fetch", { id });
+    } catch (err) {
+      if (err.code !== "NOT_FOUND") throw err;
+      log(`  [${String(id).slice(0, 80)}] not found: no thought has that id (deleted, or finished by an earlier run)`);
+      out.refused++;
+      return out;
+    }
     // fetch gives the thought's times inside its metadata: not the thought's own keys, so no atom carries them (review pass 1).
     const { created_at: _c, updated_at: _u, ...metadata } = t.metadata ?? {};
     named = { id: t.id, content: t.text, metadata };
     const g = gmailOf(named);
-    if (!g) { log(`  [${t.id}] not a Gmail thought (no gmail object in its metadata): skipped`); return { list, atomsOf }; }
-    if (!wholeBody(g)) { log(`  [${t.id}] an atom already (atom ${Number(g.atom_index) + 1} of ${g.atom_count}): skipped`); return { list, atomsOf }; }
+    if (!g) { log(`  [${t.id}] not a Gmail thought (no gmail object in its metadata): refused`); out.refused++; return out; }
+    if (!wholeBody(g)) { log(`  [${t.id}] an atom already (atom ${Number(g.atom_index) + 1} of ${g.atom_count}): refused`); out.refused++; return out; }
   }
   for await (const t of thoughts(brain)) {
     const from = t.metadata?.re_atomized_from;
-    if (typeof from === "string") atomsOf.set(from, [...(atomsOf.get(from) ?? []), t]);
+    if (typeof from === "string" && ownAtom(from, t)) atomsOf.set(from, [...(atomsOf.get(from) ?? []), t]);
     if (named) continue;
     const g = gmailOf(t);
     if (g && wholeBody(g)) wholeBodied.push(t);
   }
-  if (named) { list.push(named); return { list, atomsOf }; }
+  if (named) { list.push(named); return out; }
   const cap = limit > 0 ? limit : DEFAULT_CAP;
-  const stuck = [];
-  let fresh = 0, more = 0;
+  let fresh = 0;
   for (const t of wholeBodied) {
     const earlier = atomsOf.get(t.id);
-    if (earlier?.length) { if (wholeSet(earlier)) list.push(t); else stuck.push(t.id); continue; }
+    if (earlier?.length) { if (wholeSet(earlier)) list.push(t); else out.stuck.push(t.id); continue; }
     if (!splittable(t, minWords)) continue;
-    if (fresh < cap) { fresh++; list.push(t); } else more++;
+    if (t.metadata?.[KEPT_WHOLE] && !retryKept) { out.kept++; continue; }
+    if (fresh < cap) { fresh++; list.push(t); } else out.more++;
   }
-  if (stuck.length) log(`[re-atomize] ${stuck.length} thought(s) an earlier run stopped inside, an incomplete set of atoms standing, left out: ${stuck.slice(0, 20).join(", ")}${stuck.length > 20 ? ", ..." : ""}; run --id=<id> on one to see its atoms, delete them (README, Partial-failure recovery), then re-run`);
-  if (more) log(`[re-atomize] ${more} more whole-body Gmail thought(s) follow past the cap of ${cap}: re-run${limit > 0 ? "" : ", or pass --limit=N"}`);
-  return { list, atomsOf };
+  if (out.stuck.length) log(`[re-atomize] ${out.stuck.length} thought(s) an earlier run stopped inside, an incomplete set of atoms standing, left out: ${out.stuck.slice(0, 20).join(", ")}${out.stuck.length > 20 ? ", ..." : ""}; run --id=<id> --dry-run on one to see its atoms, delete them (README, Partial-failure recovery), then re-run`);
+  if (out.kept) log(`[re-atomize] ${out.kept} mail(s) the model kept whole on an earlier run, left out (--retry-kept asks again)`);
+  if (out.more) log(`[re-atomize] ${out.more} more whole-body Gmail thought(s) follow past the cap of ${cap}${dryRun ? "" : `: re-run${limit > 0 ? "" : ", or pass --limit=N"}`}`);
+  return out;
 }
 
 /** The operations a live run calls: the key is asked for them before the walk. */
-const WRITES = ["capture_thought", "record_thought_mentions", "delete_thought"];
+const WRITES = ["capture_thought", "record_thought_mentions", "delete_thought", "update_thought"];
 
 /** A refusal that ends the run rather than one target: the key may not write (every target would be refused alike). */
 const fatal = (err) => err?.status === 403;
@@ -196,7 +212,8 @@ async function finish(brain, old, ids, missed, say) {
     // Gone already: another run finished it meanwhile, its atoms the set (review pass 2: said a failure).
     if (err.code === "NOT_FOUND") say("the whole-body thought was deleted already (another run finished it)");
     else {
-      say(`not deleted, the atoms kept: ${err.message}`);
+      const cited = err.code === "REFUSED_CITED" ? "; other thoughts cite it: once you have looked, delete it with detach_citations (README, Partial-failure recovery)" : "";
+      say(`not deleted, the atoms kept: ${err.message}${cited}`);
       return { status: "partial_delete_failed", ids };
     }
   }
@@ -208,7 +225,7 @@ async function finish(brain, old, ids, missed, say) {
 }
 
 /** One target re-atomized: its status and, live, the atoms' ids. */
-async function processOne(brain, old, earlier, { dryRun, minWords, atomize, selfEmails }, log) {
+async function processOne(brain, old, earlier, { dryRun, minWords, atomize, provider, selfEmails }, log) {
   const say = (msg) => log(`  [${old.id}] ${msg}`);
   const oldGmail = gmailOf(old) ?? {};
 
@@ -216,10 +233,12 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, self
   if (earlier?.length) {
     const set = wholeSet(earlier);
     if (!set) {
-      say(`an earlier run stopped after capturing ${earlier.length} atom(s) of an incomplete set (${earlier.map((a) => a.id).join(", ")}): the whole-body thought kept; delete those atoms (delete_thought takes their ids) and re-run`);
+      const counts = new Set(earlier.map((a) => Number(a.metadata?.gmail?.atom_count)));
+      const what = counts.size > 1 ? `atoms of more than one run (${earlier.length})` : `${earlier.length} atom(s) of an incomplete set`;
+      say(`an earlier run left ${what} (${earlier.map((a) => a.id).join(", ")}): the whole-body thought kept; delete those atoms (delete_thought takes their ids) and re-run`);
       return { status: "partial_earlier_run" };
     }
-    say(`an earlier run captured its ${set.length} atoms: finishing it, the model not asked`);
+    say(`an earlier run captured its ${set.length} atoms: ${dryRun ? "a live run finishes it" : "finishing it"}, the model not asked`);
     if (dryRun) return { status: "dry_ok" };
     const ids = set.map((a) => a.id);
     return finish(brain, old, ids, await recordAll(brain, ids, oldGmail, selfEmails, say), say);
@@ -233,10 +252,17 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, self
   try {
     atoms = await atomize(body);
   } catch (err) {
+    // The model not answered is a failure, not a skip: a run where nothing could be split exits as one (review pass 3).
     say(`atomize failed: ${String(err.message).slice(0, 200)}`);
-    return { status: "skip_atomize_failed" };
+    return { status: "failed_atomize" };
   }
-  if (atoms.length < 2) { say("one atom: skipped (already atomic)"); return { status: "skip_single_atom" }; }
+  if (atoms.length > MAX_ATOMS) { say(`the model returned ${atoms.length} atoms, over ${MAX_ATOMS}: nothing captured, the mail kept`); return { status: "failed_too_many" }; }
+  if (atoms.length < 2) {
+    if (dryRun) { say("one atom: a live run marks it kept whole"); return { status: "skip_single_atom" }; }
+    await value(brain, "update_thought", { id: old.id, metadata_patch: { [KEPT_WHOLE]: { at: new Date().toISOString(), provider } } });
+    say(`one atom: kept whole, marked (${KEPT_WHOLE}); --all leaves it out from now on`);
+    return { status: "kept_whole" };
+  }
   say(`${atoms.length} atoms`);
   if (dryRun) {
     // The mail's own line, so a dry run shows whose mail it is (review pass 2: ids and atom text alone).
@@ -249,6 +275,9 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, self
   const { kept, source, dropped } = carried(old.metadata);
   if (dropped.length) say(`left out of the atoms' metadata (the server writes these itself, or capture refuses their shape): ${dropped.join(", ")}`);
   const at = new Date().toISOString();
+  // Who captured the mail: the atoms are captured under this run's key, so the old thought's actor is kept beside them
+  // (review pass 3: another key's mail became the operator's).
+  const fromActor = typeof old.metadata?.actor_name === "string" ? { re_atomized_from_actor: old.metadata.actor_name } : {};
   const ids = [];
   for (const [i, atom] of atoms.entries()) {
     const captured = await value(brain, "capture_thought", {
@@ -262,6 +291,7 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, self
         run_id: `re-atomize-${at.slice(0, 10)}`,
         re_atomized_from: old.id,
         re_atomized_at: at,
+        ...fromActor,
       },
     });
     // A capture that landed on another thought: its key matched one (`keyed: "matched"`, an atom another run captured
@@ -281,24 +311,31 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, self
 /**
  * Re-atomize the targets. `atomize` turns a body into atoms (the model provider's, by default; the suites' stub);
  * returns the run's counts. A 403 (a key that may not write) ends the run at once, the counts as they stood.
+ *   ok, dry_ok   targets done (live) or shown (dry)
+ *   skipped      too short, no prefix, or (a dry run) one atom
+ *   kept_whole   mails the model kept whole, marked
+ *   failed       the model failed or overran, a capture, mention or delete refused, or an incomplete earlier set
+ *   left_out     incomplete earlier sets --all left out; refused: an --id that names no whole-body Gmail thought
+ *   more         fresh mails past the cap
  */
-export async function reAtomize(brain, { id = null, all = false, dryRun = false, limit = 0, minWords = 150, atomize, selfEmails = new Set() }, log = console.log) {
+export async function reAtomize(brain, { id = null, all = false, dryRun = false, limit = 0, minWords = 150, retryKept = false, atomize, provider = "openrouter", selfEmails = new Set() }, log = console.log) {
   if (!dryRun && (id || all)) {
     const missing = await notCallable(brain, WRITES);
     if (missing?.length) throw new Error(`the key may not call ${missing.join(", ")}: a live run needs a write key; nothing was tried (use --dry-run with a read key)`);
   }
-  const { list, atomsOf } = await targets(brain, { id, all, limit, minWords }, log);
+  const { list, atomsOf, stuck, more, refused } = await targets(brain, { id, all, limit, minWords, retryKept, dryRun }, log);
   log(`[re-atomize] ${dryRun ? "DRY-RUN " : ""}targets: ${list.length}`);
-  const stats = { ok: 0, dry_ok: 0, skipped: 0, failed: 0 };
+  const stats = { ok: 0, dry_ok: 0, skipped: 0, kept_whole: 0, failed: 0, left_out: stuck.length, refused, more };
   for (const t of list) {
     try {
-      const r = await processOne(brain, t, atomsOf.get(t.id), { dryRun, minWords, atomize, selfEmails }, log);
+      const r = await processOne(brain, t, atomsOf.get(t.id), { dryRun, minWords, atomize, provider, selfEmails }, log);
       if (r.status === "ok") stats.ok++;
       else if (r.status === "dry_ok") stats.dry_ok++;
+      else if (r.status === "kept_whole") stats.kept_whole++;
       else if (r.status.startsWith("skip")) stats.skipped++;
       else stats.failed++;
     } catch (err) {
-      log(`  [${t.id}] FATAL: ${err.message}`);
+      log(`  [${t.id}] failed: ${err.message}`);
       stats.failed++;
       if (fatal(err)) { log("[re-atomize] stopped: the key may not write (403); nothing more is tried"); break; }
     }
@@ -306,37 +343,61 @@ export async function reAtomize(brain, { id = null, all = false, dryRun = false,
   return stats;
 }
 
+/**
+ * The run's exit code: 0 when every target was done, shown, skipped for its words or kept whole; 2 when some target
+ * failed, was left out or named nothing a run can split (re-run, or act on what was said); a setup fault exits 1
+ * before any target (review pass 3: a run where the model failed for every mail exited 0).
+ */
+export const exitCodeOf = (stats) => (stats.failed || stats.left_out || stats.refused ? 2 : 0);
+
+/**
+ * The providers the re-atomizer offers mail to: the two HTTP APIs, which only generate text. `claude-cli` is not one:
+ * `claude -p` is an agent with tools, run beside this run's keys, and a mail's text is untrusted (review pass 3; the
+ * maintainer's choice of 2026-12-17). atomize-packs keeps it.
+ */
+export const PROVIDERS = ["openrouter", "anthropic"];
+
 /** The provider's atomizer with the keys the run needs, refused before any call when a key is missing. */
 function providerAtomizer(env, provider) {
-  const opts = { timeoutMs: 180_000, minAtoms: 1 };
-  if (provider) opts.provider = provider;
-  const effective = provider || "openrouter";
-  if (effective === "anthropic") {
+  const opts = { timeoutMs: 180_000, minAtoms: 1, provider };
+  if (provider === "anthropic") {
     opts.anthropicApiKey = env.ANTHROPIC_API_KEY;
-    if (!opts.anthropicApiKey) throw new Error("--provider anthropic needs ANTHROPIC_API_KEY in .env.local or the process's env");
-  } else if (effective === "openrouter") {
+    if (!opts.anthropicApiKey) throw new Error("--provider=anthropic needs ANTHROPIC_API_KEY in .env.local or the process's env");
+  } else {
     opts.openrouterApiKey = env.OPENROUTER_API_KEY;
-    if (!opts.openrouterApiKey) throw new Error("--provider openrouter (the default) needs OPENROUTER_API_KEY in .env.local or the process's env");
+    if (!opts.openrouterApiKey) throw new Error("--provider=openrouter (the default) needs OPENROUTER_API_KEY in .env.local or the process's env");
   }
   return (body) => atomizeText(body, opts);
 }
 
-const USAGE = `bun re-atomize-gmail-thought.mjs --id=<thought id> | --all [--limit=N] [--min-words=N] [--dry-run] [--provider=openrouter|anthropic|claude-cli]
-  Env: BRAIN_URL, BRAIN_KEY (write scope; read for --dry-run), OPENROUTER_API_KEY or ANTHROPIC_API_KEY, SELF_EMAILS (optional).`;
+const USAGE = `bun re-atomize-gmail-thought.mjs --id=<thought id> | --all [--limit=N] [--min-words=N] [--retry-kept] [--dry-run] [--provider=openrouter|anthropic]
+  --limit       --all asks the model of at most N mails a run (default ${DEFAULT_CAP})
+  --min-words   a body shorter than this is not split (default 150)
+  --retry-kept  --all asks again of mails the model kept whole on an earlier run (marked ${KEPT_WHOLE})
+  --provider    openrouter (default) or anthropic; claude-cli is not offered for mail
+  Env: BRAIN_URL, BRAIN_KEY (write scope; read for --dry-run), OPENROUTER_API_KEY or ANTHROPIC_API_KEY, SELF_EMAILS (optional).
+  Exit: 0 done; 1 a setup fault, nothing tried; 2 some targets failed or were left out (the lines above say which).`;
 
-function parseArgs(argv) {
-  const args = { id: null, all: false, dryRun: false, limit: 0, minWords: 150, provider: null, help: false };
+export function parseArgs(argv) {
+  const args = { id: null, all: false, dryRun: false, limit: 0, minWords: 150, retryKept: false, provider: "openrouter", help: false };
   for (const a of argv) {
-    if (a.startsWith("--id=")) args.id = a.slice("--id=".length).trim() || null;
+    if (a.startsWith("--id=")) { args.id = a.slice("--id=".length).trim(); if (!args.id) throw new Error("--id takes a thought's id"); }
     else if (a === "--all") args.all = true;
     else if (a === "--dry-run") args.dryRun = true;
-    else if (a.startsWith("--limit=")) args.limit = parseInt(a.slice("--limit=".length), 10) || 0;
-    else if (a.startsWith("--min-words=")) { const n = parseInt(a.slice("--min-words=".length), 10); args.minWords = Number.isFinite(n) && n >= 0 ? n : 150; }
-    else if (a === "--help") args.help = true;
-    else if (a.startsWith("--provider=")) args.provider = a.slice("--provider=".length);
+    else if (a === "--retry-kept") args.retryKept = true;
+    else if (a.startsWith("--limit=")) args.limit = wholeNumber("--limit", a.slice("--limit=".length));
+    else if (a.startsWith("--min-words=")) args.minWords = wholeNumber("--min-words", a.slice("--min-words=".length));
+    else if (a === "--help" || a === "-h") args.help = true;
+    else if (a.startsWith("--provider=")) {
+      args.provider = a.slice("--provider=".length);
+      if (args.provider === "claude-cli") throw new Error("--provider=claude-cli is not offered for mail: claude -p is an agent with tools, run beside this run's keys, and a mail's text is untrusted; use openrouter or anthropic");
+      if (!PROVIDERS.includes(args.provider)) throw new Error(`--provider takes ${PROVIDERS.join(" or ")}, not ${JSON.stringify(args.provider.slice(0, 20))}`);
+    }
     else throw new Error(`unknown argument: ${a.slice(0, 40)}`);
   }
-  if (!args.help && !args.id && !args.all) throw new Error("pass --id=<thought id> or --all (or --help)");
+  if (args.help) return args;
+  if (args.id && args.all) throw new Error("pass --id=<thought id> or --all, not both");
+  if (!args.id && !args.all) throw new Error("pass --id=<thought id> or --all (or --help)");
   return args;
 }
 
@@ -345,10 +406,11 @@ if (import.meta.main) {
   try {
     const args = parseArgs(process.argv.slice(2));
     if (args.help) { console.log(USAGE); process.exit(0); }
+    const atomize = providerAtomizer(env, args.provider);
     const brain = brainFromEnv(env);
-    const stats = await reAtomize(brain, { ...args, atomize: providerAtomizer(env, args.provider), selfEmails: selfEmailsOf(env) });
-    console.log(`\n[re-atomize] done. ok=${stats.ok} dry=${stats.dry_ok} skipped=${stats.skipped} failed=${stats.failed}`);
-    if (stats.failed) process.exit(1);
+    const stats = await reAtomize(brain, { ...args, atomize, selfEmails: selfEmailsOf(env) });
+    console.log(`\n[re-atomize] done. ok=${stats.ok} dry=${stats.dry_ok} skipped=${stats.skipped} kept_whole=${stats.kept_whole} failed=${stats.failed} left_out=${stats.left_out} refused=${stats.refused} more=${stats.more}`);
+    process.exit(exitCodeOf(stats));
   } catch (err) {
     console.error(`[re-atomize] FATAL: ${err.message}`);
     process.exit(1);

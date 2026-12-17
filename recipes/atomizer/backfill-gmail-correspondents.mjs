@@ -23,7 +23,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { brainFromEnv, gmailOf, notCallable, thoughts } from "./lib/brain.mjs";
+import { brainFromEnv, gmailOf, isoDate, notCallable, thoughts, wholeNumber } from "./lib/brain.mjs";
 import { correspondentMentions, loadEnv, recordCorrespondents, selfEmailsOf } from "./lib/entity-resolver.mjs";
 
 /** The counters a run reports, each summed over the thoughts it recorded (the core's own words for what it did). */
@@ -92,18 +92,25 @@ export async function backfillCorrespondents(brain, { dryRun = false, since = nu
   return run;
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const args = { dryRun: false, since: null, limit: 0, sleepMs: 0 };
   for (const a of argv) {
     if (a === "--dry-run") args.dryRun = true;
-    else if (a.startsWith("--since=")) args.since = a.slice("--since=".length);
-    else if (a.startsWith("--limit=")) args.limit = parseInt(a.slice("--limit=".length), 10) || 0;
-    else if (a.startsWith("--sleep-ms=")) args.sleepMs = parseInt(a.slice("--sleep-ms=".length), 10) || 0;
-    else if (a === "--help") args.help = true;
+    else if (a.startsWith("--since=")) args.since = isoDate("--since", a.slice("--since=".length));
+    else if (a.startsWith("--limit=")) args.limit = wholeNumber("--limit", a.slice("--limit=".length));
+    else if (a.startsWith("--sleep-ms=")) args.sleepMs = wholeNumber("--sleep-ms", a.slice("--sleep-ms=".length));
+    else if (a === "--help" || a === "-h") args.help = true;
     else throw new Error(`unknown argument: ${a.slice(0, 40)}`);
   }
   return args;
 }
+
+const USAGE = `bun backfill-gmail-correspondents.mjs [--dry-run] [--since=<ISO date>] [--limit=N] [--sleep-ms=N]
+  --since     only thoughts captured on or after this date (the brain's created_at, not the mail's date)
+  --limit     stop after N Gmail thoughts (default: all)
+  --sleep-ms  wait this long between thoughts (default 0)
+  Env: BRAIN_URL, BRAIN_KEY (write scope; read for --dry-run), SELF_EMAILS (optional).
+  Exit: 0 done; 1 a setup fault, nothing more tried; 2 some sets not recorded (the [err] lines say which).`;
 
 /** The run said: what was walked and stated, and, live, what the core did with it. */
 export function report(run, dryRun) {
@@ -136,13 +143,14 @@ if (import.meta.main) {
   const env = loadEnv(path.join(path.dirname(fileURLToPath(import.meta.url)), ".env.local"));
   try {
     const args = parseArgs(process.argv.slice(2));
-    if (args.help) { console.log("bun backfill-gmail-correspondents.mjs [--dry-run] [--since=<date the thought was captured>] [--limit=N] [--sleep-ms=N]\n  Env: BRAIN_URL, BRAIN_KEY (write scope; read for --dry-run), SELF_EMAILS (optional)."); process.exit(0); }
+    if (args.help) { console.log(USAGE); process.exit(0); }
     const brain = brainFromEnv(env);
     const selfEmails = selfEmailsOf(env);
     console.log(`[backfill-correspondents] start${args.dryRun ? " (DRY-RUN)" : ""}${args.since ? ` since=${args.since}` : ""}${args.limit ? ` limit=${args.limit}` : ""} self_emails=${selfEmails.size}`);
     const run = await backfillCorrespondents(brain, { ...args, selfEmails });
     console.log(`\n[backfill-correspondents] done${args.dryRun ? " (DRY-RUN)" : ""}\n${report(run, args.dryRun)}`);
-    if (run.errors) process.exit(1);
+    // 2: some thoughts' sets were not recorded (re-run); 1: a setup fault, below (review pass 3: one code for both).
+    if (run.errors) process.exit(2);
   } catch (err) {
     console.error(`[backfill-correspondents] FAILED: ${err.message}`);
     process.exit(1);

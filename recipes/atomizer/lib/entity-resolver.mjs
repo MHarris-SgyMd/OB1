@@ -71,7 +71,8 @@ export function correspondentMentions(gmail, selfEmails = new Set()) {
     for (const { name, email } of header[role]) {
       const address = normalizeEmail(email);
       if (address && selfEmails.has(address)) { left.self++; continue; }
-      const named = address || name.trim();
+      // White space folded to one space: a display name holding a line break printed as a line of its own (review pass 3).
+      const named = address || String(name ?? "").replace(/\s+/g, " ").trim();
       if (!named) continue;
       if (!takes(named)) { left.refused++; continue; }
       const k = named.toLowerCase();

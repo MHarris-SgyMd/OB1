@@ -6,6 +6,7 @@
  * Run under Bun: rest-client is TypeScript, which Bun imports as it is.
  */
 
+import { createHash } from "node:crypto";
 import { createRestClient } from "../../../rest-client/index.ts";
 
 /** How long one call may take before it is said unanswered. */
@@ -21,12 +22,15 @@ export function brainFromEnv(env, { fetch } = {}) {
   const url = env.BRAIN_URL ?? "";
   const key = env.BRAIN_KEY ?? "";
   if (!url || !key) throw new Error("BRAIN_URL and BRAIN_KEY must be set: the brain's REST core, and a key for it");
+  // A key no header can carry is said here, once, for every call alike (review pass 3: whoami said a TypeError).
+  if (!/^[\x21-\x7e]+$/.test(key)) throw new Error("BRAIN_KEY holds a character no header can carry (not shown): spaces, line breaks or non-ASCII");
   let rest;
   try {
     rest = createRestClient({ baseUrl: url, timeoutMs: TIMEOUT_MS, ...(fetch ? { fetch } : {}) });
   } catch {
     throw new Error("BRAIN_URL is not a usable URL (not shown): an http or https origin, or an origin and a path, with no query, fragment or credentials");
   }
+  if (unencrypted(url)) warn("warning: BRAIN_URL is plain http to a host that is not this machine, so the key travels unencrypted; use https, or a tunnel");
   return {
     /** One operation's answer, refused or not; a call that got no answer throws, naming the operation alone. */
     async call(name, input) {
@@ -40,7 +44,8 @@ export function brainFromEnv(env, { fetch } = {}) {
     async operations() {
       let r;
       try {
-        r = await rest.raw.GET("/v1/whoami", { headers: { "x-brain-key": key } });
+        // The calls' own bound (review pass 3: whoami had none, and a stalled core held a live run before its first write).
+        r = await rest.raw.GET("/v1/whoami", { headers: { "x-brain-key": key }, signal: AbortSignal.timeout(TIMEOUT_MS) });
       } catch (e) {
         throw new Error(`whoami: the brain's REST core at BRAIN_URL (not shown) did not answer (${e?.name ?? "error"})`);
       }
@@ -48,6 +53,38 @@ export function brainFromEnv(env, { fetch } = {}) {
       return Array.isArray(r.data?.operations) ? r.data.operations : [];
     },
   };
+}
+
+/** A count flag's value: digits only (review pass 3: `--limit=five` ran with no limit, `--limit=-1` with none). */
+export function wholeNumber(flag, raw) {
+  if (!/^\d+$/.test(raw)) throw new Error(`${flag} takes a whole number, not ${JSON.stringify(String(raw).slice(0, 20))}`);
+  return Number(raw);
+}
+
+/**
+ * A date flag's value: an ISO date, or a date and time, that names a real day (review pass 3: `2026-02-30` ran as
+ * March 2nd, `1` as 2001).
+ */
+export function isoDate(flag, raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/.exec(raw);
+  const day = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+  if (!m || !day || day.toISOString().slice(0, 10) !== raw.slice(0, 10) || Number.isNaN(Date.parse(raw))) {
+    throw new Error(`${flag} takes an ISO date such as 2026-04-20 (or a date and time), not ${JSON.stringify(String(raw).slice(0, 30))}`);
+  }
+  return raw;
+}
+
+/** Where a warning goes: stderr, so a report piped from stdout stays clean. The suites replace it. */
+export const WARN = { to: (line) => console.error(line) };
+const warn = (line) => WARN.to(line);
+
+/** Plain http to a host that is not this machine (a loopback name or address): the key would cross a network in clear. */
+export function unencrypted(url) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== "http:") return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return !(host === "localhost" || host.endsWith(".localhost") || /^127\./.test(host) || host === "::1");
 }
 
 /**
@@ -64,8 +101,9 @@ export async function notCallable(brain, names) {
  * An answer's words for a refusal or a fault: its status and code, and a refusal's fixed words — its `problem`, the
  * metadata `key` it names, its issues' paths (a joined string from the REST core, review pass 2) — never a value (review
  * pass 1: a REST refusal carries those, not a message, and the line said only its code). No message is said, a fault's
- * neither: one can quote the input (review pass 2); the brain's log holds it. A 404 with no code is a route the proxy
- * does not serve, said so. Never the key or the URL.
+ * neither: one can quote the input (review pass 2); the brain's log holds it. A route no one serves — a 404 with no code
+ * (the proxy's), the core's NO_ROUTE, or a 405 (a BRAIN_URL naming /mcp, review pass 3) — says where to look. Never
+ * the key or the URL.
  */
 export function said(name, answer) {
   const body = answer?.body && typeof answer.body === "object" ? answer.body : {};
@@ -77,7 +115,8 @@ export function said(name, answer) {
   const paths = Array.isArray(body.issues) ? body.issues.map(pathOf).filter((p) => p && word(p)).slice(0, 5) : [];
   if (paths.length) parts.push(`at ${paths.join(", ")}`);
   const code = word(body.code);
-  const route = answer?.status === 404 && !code ? " (no such route: is the brain's /api on, and does BRAIN_URL end in /api?)" : "";
+  const unserved = (answer?.status === 404 && (!code || code === "NO_ROUTE")) || answer?.status === 405;
+  const route = unserved ? " (no such route: is the brain's /api on, and does BRAIN_URL end in /api, not /api/v1 or /mcp?)" : "";
   return `${name}: ${answer?.status ?? "no status"}${code ? ` ${code}` : ""}${parts.length ? ` (${parts.join("; ")})` : ""}${route}`;
 }
 
@@ -89,9 +128,34 @@ export async function value(brain, name, input) {
 }
 
 /**
+ * An atom's client_key: a UUID, as the core requires, derived from the old thought's id and the atom's index — the
+ * SHA-1 of `re-atomize:<old id>#<index>` shaped as a version-5 UUID — so a re-run asks for the same key.
+ */
+export function atomKey(oldId, index) {
+  const h = createHash("sha1").update(`re-atomize:${oldId}#${index}`).digest("hex");
+  const variant = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
+}
+
+/**
+ * Whether a thought naming `oldId` in `re_atomized_from` is the re-atomizer's own atom of it: two atoms or more, its
+ * index one of them, and the client_key the core recorded at its capture the one atomKey gives for that index. The
+ * core sets a client_key only through capture's own argument, and refuses one from a key that cannot read; so a
+ * thought another key planted with `re_atomized_from` is not taken for an atom (review pass 3: a capture-only key's
+ * one-atom "set" had the operator's run delete the mail it named).
+ */
+export function ownAtom(oldId, t) {
+  const g = t?.metadata?.gmail;
+  const index = Number(g?.atom_index), count = Number(g?.atom_count);
+  if (!Number.isInteger(index) || !Number.isInteger(count) || count < 2 || index < 0 || index >= count) return false;
+  return t.metadata?.client_key === atomKey(oldId, index);
+}
+
+/**
  * An earlier run's atoms of one thought (each with `metadata.gmail.atom_index` / `atom_count`), in their order, when
  * they are its whole set: one atom of each index, all of one count. Null when they are not: a run stopped between its
- * captures, or atoms of two runs. The re-atomizer finishes a whole set; the audit counts both kinds.
+ * captures, or atoms of two runs. The re-atomizer finishes a whole set; the audit counts both kinds. The callers pass
+ * only ownAtom's atoms.
  */
 export function wholeSet(atoms) {
   if (!atoms?.length) return null;
