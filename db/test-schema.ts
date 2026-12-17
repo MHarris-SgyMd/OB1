@@ -37,7 +37,8 @@
  *   `join(MIGRATIONS, …)`, `import.meta.dir` becomes `HERE`, and a dynamic
  *   `import("../x")` becomes `import("../../x")`.
  * - Its `await import("./test-schema/part-N.ts");` goes below part N-1's,
- *   above `freshBrain()` here, with its `await`. suiteEnds() fails a row for a
+ *   under a `// Sections [a]–[b]: part N, …` comment as theirs are, above
+ *   `freshBrain()` here, with its `await`. suiteEnds() fails a row for a
  *   part that did not open, and for one that opened and did not end.
  * - Here: drop the imports and the brainHelpers names no section left uses
  *   (check-unused names them), and update the range stated in this header and
