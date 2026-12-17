@@ -3355,7 +3355,7 @@ console.log("\n[17b] plan_context through both doors (migration 126, SMD-2684): 
       && /\n## Board: the tickets the hits name\n/.test(m.text) && /ticket SMD-9952 \("started"\)/.test(m.text) && /- ticket SMD-9953 \("completed"\) .* — settled/.test(m.text),
     `MCP's reply is the REST answer rendered, text and value (${m.text.split("\n")[0]})`);
   // SMD-5392: the board carries the agenda's own first rows, whatever the request: the same keys, places and scores as
-  // the agenda tool's answer with no argument, a row the hits name marked, over both doors (the MCP text under its own
+  // the agenda tool's answer with no argument, a row the board lists marked, over both doors (the MCP text under its own
   // heading before the board's). Read in the same breath, so the brain has not moved between the two.
   const ag = await rest("GET", `/v1/agenda?limit=${AGENDA_TOP}`);
   const top = (r.body.board as { top?: { read: boolean; total?: number; claimsRead?: boolean; rows?: { rank: number; key: string; effective: number; onBoard: boolean }[] } } | undefined)?.top;

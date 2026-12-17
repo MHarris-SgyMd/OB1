@@ -14,9 +14,10 @@
 //   gaps        what it could not find, as values: no hit at all, every hit superseded or ingested, a named ticket the
 //               brain does not hold, tickets past the board's reach, semantic search unavailable, a board not read.
 // Bounded: one deadline, held by the calls that wait on something else — the query's embedding (the provider),
-// stopped early enough to leave the board its reserve, and the board's two agenda calls, side by side (each one's
-// statement timeout, what is left). An embedding past its stop answers by exact matches alone, as a provider that did not answer does; a board
-// past the deadline, or failing, is a gap. The search's own SQL and the labels run under the database's statement
+// stopped early enough to leave the board its reserve, and the board's two agenda calls, side by side (each under what
+// is left, the wait for a pool connection counted). An embedding past its stop answers by exact matches alone, as a
+// provider that did not answer does; a board past the deadline, or failing, is a gap, and the agenda's first rows say
+// they were not read. The search's own SQL and the labels run under the database's statement
 // timeout, as every read does.
 // Logged as one query_log row of its own kind (126): the request, the hits' ids, the board's tickets, why it was not read.
 
@@ -271,16 +272,17 @@ export type NotAvailable = { available: false; reason: string; waitsOn: string[]
 export type BoardNotRead = "deadline" | "failed" | "no_keys_scope";
 
 /**
- * One of the agenda's first rows (SMD-5392): its place and score as the agenda gives them, and `onBoard`, whether the
- * board's read lists it too (review pass 1: from the keys the hits name, it was said of a board not read, and of a
- * named ticket past the board's list).
+ * One of the agenda's first rows (SMD-5392): its place, kind, key, title and score as the agenda gives them, and
+ * `onBoard`, whether the board's read lists it too (review pass 1: from the keys the hits name, it was said of a board
+ * not read, and of a named ticket past the board's list).
  */
 export type AgendaTopRow = { rank: number; kind: "ticket" | "item"; key: string; title: string; effective: number; onBoard: boolean };
 /**
  * The agenda's first AGENDA_TOP rows, read whatever the request, and how many it ranks in all (`total`, its count of
  * startable, unclaimed and unstarted work); `claimsRead`, the agenda's: false where this role may not read claims, so
  * nothing was left out for a claim and claimed work may be among the rows (review pass 1). Or why they were not read:
- * out of time (none left, or the statement cancelled), or a failure the server's log names. Never a failure of the read.
+ * out of time (none left, the wait for a pool connection spent it, or the statement cancelled), or a failure the
+ * server's log names. Never a failure of the read.
  */
 export type AgendaTop = { read: true; rows: AgendaTopRow[]; total: number; claimsRead: boolean } | { read: false; reason: "deadline" | "failed" };
 
@@ -488,8 +490,9 @@ export async function agendaTopOf(ctx: Pick<Ctx, "store">, leftMs: number): Prom
 }
 
 /**
- * The board section: the named tickets in one agenda call (126's keys scope), every flag on so blocked, claimed and
- * started tickets are listed and say so, under what is left of the deadline as its statement timeout. Its gaps: the
+ * The board section: the named tickets in one agenda call (126's keys scope), and beside it, in a second, the agenda's
+ * first rows (agendaTopOf), each marked where this read lists it. The keyed call has every flag on, so blocked, claimed
+ * and started tickets are listed and say so, under what is left of the deadline as its statement timeout. Its gaps: the
  * named keys no thought records, tickets past the reach, and a board not read — out of time (none left, or a statement
  * cancelled, 57014: the deadline, or a stricter timeout the database keeps), an agenda before 126 (which refuses the
  * keys scope by name), or any other failure, which the server's log names. A failure never fails the read.
@@ -552,7 +555,7 @@ export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; 
   const top = await topRead;
   const listed = new Set(board.available ? board.tickets.map((t) => t.key) : []);
   const marked: AgendaTop = top.read ? { ...top, rows: top.rows.map((row) => ({ ...row, onBoard: listed.has(row.key) })) } : top;
-  return { board: { ...board, top: marked } as PlanBoard, gaps, notes };
+  return { board: { ...board, top: marked }, gaps, notes };
 }
 
 /** The knowledge read: the shared search and its labels. A seam, so the whole read is tested with a stub (review pass 1). */

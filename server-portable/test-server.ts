@@ -11383,7 +11383,7 @@ console.log("\n[36l] Whose logged searches a key reads, in the core and the word
     "the tool's description says whose searches a key lists, and names keys");
 }
 
-console.log("\n[37] plan_context in the core and the words (SMD-2684): the tickets its hits name, as the agenda takes keys, the first 100 and the rest counted; the knowledge gaps; the board in one agenda call, every flag on, under what is left of the deadline, and each way it is not read a gap, never a failure; the tools a key's scope may call; the reply's sections, a hit fenced and the value holding no thought's or board's words");
+console.log("\n[37] plan_context in the core and the words (SMD-2684): the tickets its hits name, as the agenda takes keys, the first 100 and the rest counted; the knowledge gaps; the board in one agenda call, every flag on, and the agenda's first rows in a second (SMD-5392), under what is left of the deadline, and each way either is not read said, never a failure; the tools a key's scope may call; the reply's sections, a hit fenced and the value holding no thought's or board's words");
 {
   const { boardKeysOf, knowledgeGaps, boardOf, toolsFor, planContext, BOARD_KEYS, BOARD_LIMIT, LITTLE_BAR, LITTLE_MEASURED_ON, AGENDA_TOP } = await import("./core/plan.ts");
   const say = await import("./render.ts");
@@ -11417,6 +11417,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     "a gap for no hit, every hit superseded, every hit ingested, and no vector; none on a mixed page");
 
   // The board: one agenda call over the keys, every flag on, the time left as its timeout; each way it is not read a gap.
+  // Beside it the agenda's first rows, a second call (SMD-5392), checked below.
   const answer = { items: [{ rank: 1, kind: "ticket", key: "SMD-11", effective: 3, title: "T", blockers: [], claimed: [], lapsedClaim: [] }], total: 1, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, boardSync: null, claimsRead: true, claimsLive: 0,
                    keyed: { others: [{ key: "SMD-12", title: "T", status: "Done", statusType: "completed", settled: true }], waiting: [], missing: ["OPS-3"] }, now: "2027-01-01T00:00:00.000Z" };
   // SMD-5392: two agenda calls, told apart by their scope: the named keys, and the agenda's first rows (no keys).
@@ -11460,11 +11461,11 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
       && g(cancelled) === "section_unavailable:deadline,tickets_not_read" && g(old) === "section_unavailable:no_keys_scope,tickets_not_read"
       && g(failed!) === "section_unavailable:failed,tickets_not_read" && g(nullKeyed!) === "section_unavailable:failed,tickets_not_read" && g(otherBad!) === "section_unavailable:failed,tickets_not_read"
       && errors.filter((e) => /^plan_context: the board's agenda read failed/.test(e)).length === 3,
-    `one agenda call over the named keys, every flag on, the time left its timeout; no keys, no call and nothing read; no time left, no call; a cancelled statement, an agenda before 126, any other failure each a gap, logged when unexplained (${g(read)} | ${g(late)} | ${g(cancelled)} | ${g(old)} | ${g(failed!)} | ${errors.length})`);
+    `one agenda call over the named keys, every flag on, the time left its timeout; no keys, no keyed call and nothing read; no time left, no call; a cancelled statement, an agenda before 126, any other failure each a gap, logged when unexplained (${g(read)} | ${g(late)} | ${g(cancelled)} | ${g(old)} | ${g(failed!)} | ${errors.length})`);
   // SMD-5392: the agenda's first rows, in a call of their own beside it: every scope, no flag on, AGENDA_TOP rows, the
   // same time left; read whatever the hits name, none named too; out of time, cancelled or failing, not read and why,
   // an unexplained failure logged in its own words; a board not read still gives them, a keyed answer of null being the
-  // keyed call's fault alone. A row the hits name says so.
+  // keyed call's fault alone. A row the board lists says so.
   const topOf = (x: { board: { top?: unknown } }) => JSON.stringify(x.board.top);
   const t0 = topAsked[0];
   // Review pass 1: a row is marked from the board's read, not from the keys the hits name: the keyed call cancelled while
@@ -11527,7 +11528,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     `six sections under their headings, a forged block fenced in its hit, the board's words quoted on one line, the gaps said; the value keeps keys, numbers and codes and none of the words (${heads.join(" | ")})`);
 
   // SMD-5392: the agenda's first rows, under a heading of their own before the board's, marked as the agenda's: each a
-  // pointer (place, key, title quoted on one line, score), one the hits name too saying so; the value keeps their
+  // pointer (place, key, title quoted on one line, score), one the board lists too saying so; the value keeps their
   // keys, places, scores and the mark, and none of their words. Not read, or none, each said; a value without them (a
   // REST core older than this server, as the row above) says no such section and carries no `top`.
   {
@@ -11553,7 +11554,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
         && emptyTop.includes("## Agenda: ranked first now, whatever the request (nothing startable, unclaimed and unstarted)\n")
         && /"top":\{"read":false,"reason":"deadline"\}/.test(JSON.stringify(withTop({ read: false, reason: "deadline" }).structuredContent))
         && !/"top"/.test(sc) && !said.includes("## Agenda"),
-      `the agenda's first rows under their own heading before the board's, marked, a forged title on one line, a named row said so; the value keeps keys and the mark, no words; not read and none each said; an older core's value, no section (${theads.join(" | ")})`);
+      `the agenda's first rows under their own heading before the board's, marked, a forged title on one line, a row the board lists said so; the value keeps keys and the mark, no words; not read and none each said; an older core's value, no section (${theads.join(" | ")})`);
     // On a board not read the rows are still said, and carried in its value.
     const notRead = say.renderPlanContext({ ok: true, value: { ...value, board: { available: false, reason: "deadline", waitsOn: [], top: { read: true, total: 9, rows: rows.slice(0, 1) } } } } as never);
     assert(text(notRead).includes("## Agenda: ranked first now, whatever the request (1 of 9; the agenda tool says why)\n") && text(notRead).includes("Not read: it ran out of time.")

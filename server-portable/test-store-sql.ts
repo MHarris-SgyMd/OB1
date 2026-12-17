@@ -2836,7 +2836,8 @@ console.log("\n[24] plan_context's store calls (migration 126, SMD-2684): logPla
     assert(code === "57014" && later === 12 && !shown.has("54321ms"),
       `a 1 ms deadline cancels the agenda's statement (57014); the twelve calls after, with none, all answer; a committed call's deadline stays in its transaction (${code || "no error"}, ${later}, ${[...shown]})`);
 
-    // SMD-5392 review pass 2: the deadline counts from the call, so the wait for a pool connection is taken off it. On a
+    // SMD-5392 review passes 2 and 3: the agenda's deadline counts from the call, so the wait for a pool connection is
+    // taken off it. On a
     // pool of one held 700 ms, a call given 300 ms is cancelled when its turn comes, not given 300 ms then; and the
     // same call on the free pool answers. Before, the two plan_context calls each took one whole deadline, end to end.
     const one = new SqlStore(URL_, { max: 1 });
@@ -2858,7 +2859,7 @@ console.log("\n[24] plan_context's store calls (migration 126, SMD-2684): logPla
       // Its catalog question asked first, unheld: a first read asks it under the read's own deadline, which counts the
       // time from the call by design (SMD-4517 PR 2), so a queued first read would test that and not the ceiling.
       await one.claimedNeighbours(["SMD-9961"], { timeoutMs: 5000 });
-      const held2 =(one as unknown as { sql: SQL }).sql`SELECT pg_sleep(0.7)`.execute();
+      const held2 = (one as unknown as { sql: SQL }).sql`SELECT pg_sleep(0.7)`.execute();
       await Bun.sleep(20);
       let neighbours = "";
       try { await one.claimedNeighbours(["SMD-9961"], { timeoutMs: 300 }); neighbours = "answered"; } catch (e) { neighbours = String((e as { errno?: unknown }).errno ?? (e as Error).message); }

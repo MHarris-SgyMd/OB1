@@ -1814,7 +1814,8 @@ export class SqlStore implements ThoughtStore {
   /**
    * A read under a deadline (plan_context, SMD-2684): a statement-timeout ceiling, as readDatabaseFacts sets one — 0
    * (none) or a looser setting is lowered to it, a stricter one kept — local to the read's own transaction. The agenda's,
-   * the unreviewed read's and the claimed neighbours' (SMD-3671 PR 3 review pass 1, SMD-4517 PR 2). It bounds the
+   * the unreviewed and override marks' (SMD-3671 PR 3 review pass 1, SMD-5390 PR 2), and the claimed neighbours' and
+   * their catalog question's (SMD-4517 PR 2). It bounds the
    * statement, not a wait for a free pool connection, as the neighbours' ceiling says (NEIGHBOURS_CEILING_MS), unless
    * `fromCall` (SMD-5392 review passes 2 and 3): then it counts from the call, the time spent waiting for a connection
    * taken off it, so plan_context's two agenda calls, given one deadline and started together, run under it together on
