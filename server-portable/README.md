@@ -895,9 +895,15 @@ words is said gone (a text that has not moved is not judged again), and the
 whole-thought proposal on the same pair is named, one the pass itself settled
 as the pass's, with the settle's note. REST's answer carries each quote with its context
 and whether the text goes on beyond it; the tool's value
-carries ids, words and flags, and its text the rest. Oldest judged first, by
+carries ids, words and flags, and its text the rest. Of a decided part the
+value also says who decided it and with what note (the maintainer's word of
+2026-12-15: it gave the decision's time, which a later decision passes back,
+and neither of those): `reviewer.name`, the key's name where it is one with no
+space, and `reviewNote`, on one line and cut as the text's `note:` line cuts
+it. The note is the one sentence the value of a tool that answers in prose
+carries beside the reply's text. Oldest judged first, by
 `status` and `judge_key` (the GUI's page filters by status alone), with a cursor
-of its own. Nothing decides a part through a surface yet.
+of its own. `review_settled_part` decides one ("Deciding a settled part", below).
 An accepted part shows on its thought when it is fetched, and the search and list pages mark it ("Settled parts on a thought", below).
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
@@ -1493,7 +1499,7 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
 
 ## The entity graph, read (SMD-2993)
 
-Four **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
+Five **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
 `thought_entities`, `ob1_entity_edges`, with 162's mention role): what the entity
 extraction recorded, and what callers of `record_thought_mentions` stated. Nothing they
 return is a table's shape, so a graph store can answer them later (SMD-2758). All need
@@ -1597,6 +1603,30 @@ the same, slower.
   pass's row (another `source:` key) stood first (`heldElsewhere`, given only to the
   writer: no read shows the shortfall), and a person stated in two roles of one thought
   counts once. `entities` counts every row of the type whatever the filters.
+- **`entity_path(from, to, max_hops?)`** (REST `GET /v1/entity-path`, SMD-2993 PR 3)
+  finds the shortest path between two entities through 016's relations, either way
+  round, of `max_hops` or fewer (1–4, default 3). It searches breadth-first from both
+  ends. Each step expands the side whose frontier has fewer edge rows: a hub is one
+  entity and hundreds of thousands of rows, so choosing by the frontier's size alone
+  spent the budget on it. A side's rows are counted from the from- and to-indexes, each
+  read no further than one row past the rows left, and its count is kept until it
+  expands. The search reads
+  at most 20,000 edge rows (`ENTITY_PATH` in `store-sql.ts`), beside counting each
+  side's rows to that bound before a step. The whole read is one
+  `REPEATABLE READ READ ONLY` snapshot, so a write while it runs is not seen, and each
+  hop's link is made from the rows its expanded end's step read. `outcome` is `found`
+  (the entities in order, and a link a hop: the relation, with its direction, that the
+  most thoughts state between the two, the direction taken from the hop's first entity,
+  and its support and highest confidence), `none` (no path within the cap; `capReached`
+  false when an end's entities ran out, so none at any length) or `bound` (the next step
+  would read past the budget: a path may still exist). By id alone: an id no entity has
+  is `ENTITY_NOT_FOUND` (404); one no thought holds any longer (a deleted thought's
+  residue) is answered by its id, as the `entity` tool answers it, until SMD-5348. Cost (`changes/smd-2993-pr-3.md`): milliseconds at
+  stable's size; at a million thoughts (14.3 million edge rows), a run's p95 of 23 to
+  331 ms with a warm cache and seconds on a cold one, and a random pair `bound`
+  one time in thirty at three hops and one in seven at four. A* was weighed and
+  declined: entities have no coordinates, and a landmark table's bounds are weak in a
+  graph around a hub.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
   confidences, counts, times and pass keys; an entity's name and a thought's title are
   the text's alone, quoted, as other reads keep outside text out of the value. REST
@@ -1667,6 +1697,98 @@ then, or else the registry's kind now, said so.
 before it is refused the decision — the MCP reply naming the grant, REST answering
 `FAILED` with Postgres's "permission denied" — until `migrate.ts
 --grant <role> --groups server` is run for it; every other tool runs as before.
+
+## Deciding a settled part (SMD-4446)
+
+**`review_settled_part(id, decision, was, was_at?, note?, force?)`** is a
+**write-scoped** tool, `POST /v1/settled-parts/{id}/review` on the REST core. It
+accepts or rejects a part `list_settled_parts` listed. Any write key may decide,
+the key that recorded the part included (the maintainer's answer of 2026-12-13:
+no bar, as a proposal's). A read or capture key does not see it.
+
+It runs migration 171's `review_settled_part` and the read of who decided, in
+one transaction (`part-review.ts`). The function is always called with its
+seven arguments. `db/consolidate.ts --accept-part` and `--reject-part` make the
+same decision at a terminal (`db/README.md`).
+
+- **The caller says what it read.** `was` is the part's status in the listing,
+  and is required. With `accepted` or `rejected`, `was_at` is required too: the
+  time on the part's `decided at:` line there (`reviewedAt` in the value),
+  compared to the millisecond. With `pending` or `stale` it is left out. SQL
+  leaves this proof to its caller; the surface requires it.
+- **A part no longer as read is refused,** `REFUSED_PART_STALE_READ` (409):
+  another reviewer decided it since, even to the same status, or a rebuild set
+  it stale. The refusal carries the part's `status` now and `sameStatus`
+  (whether that is the status the caller gave). It does not carry the time of
+  the part's decision: the caller reads the part again, where the listing gives
+  that time beside who decided and with what note. With the time in the
+  refusal, the refusal was itself the read, and a caller overrode another
+  reviewer on it unseen (review pass 1).
+- **A decision another reviewer already made** since the caller's read is
+  `REFUSED_PART_ALREADY_DECIDED` (409) with `sinceRead: true`: there is nothing
+  to do. `sinceRead` is true only where the caller read another status. A
+  caller that read this status and gave another time is repeating the
+  decision, and is answered as any repeat, `sinceRead: false` (review pass 2:
+  it was told a reviewer had decided since, and the two answers told a guessed
+  time from the right one).
+- **Reading a part again** is the listing, oldest judged first and a page at a
+  time: no read takes a part's id, so a part judged lately can be pages on.
+  Each refusal that sends its reader there says so.
+- **A decision time written by hand as `infinity`** prints no `decided at:`
+  line, and `was_at` takes no such word: that part is decided in SQL, where
+  migration 171 steps the next decision past it.
+- **An accept** writes no thought, sets no `supersedes` and demotes nothing. It
+  is refused, `REFUSED_EDITED_SINCE` (409), when either thought's text was edited
+  since the part was judged. The caller then has three choices: `force: true`,
+  which waives that and nothing else (the part records that its accept was
+  forced, and each text's fingerprint as accepted); a reject, of a part not
+  rejected already; or, for an undecided part, leaving it, since a decide-mode
+  run of the pass takes a waiting part up where it can (the listing marks it
+  `WAITS`). A decided part stands whatever its texts do afterwards.
+- **An accept checks who wrote the thought that shows the part settled**
+  (SMD-4446 PR 3b-5, the maintainer's word of 2026-12-15): the proposals'
+  WRITER rule (SMD-2707) read for a part. A proposal's accept makes one side
+  stand, and is refused without force where that side's text is a capture-only
+  key's or of lower trust. A part's accept makes nothing stand: it settles a
+  statement of one thought on the word of the other, so the other, the showing
+  thought, is the one read. The accept is refused, `REFUSED_PART_WRITER` (409),
+  where that thought's text is still a capture-only key's alone and another
+  captured the statement's thought, or where both thoughts have a trust recorded
+  and its ranks below the holder's (ingested below agent below operator). The
+  refusal carries `shownBy` (older or newer), `captureOnly`, `lowerTrust`, the
+  part's `status` and `edited`, whether a text has moved too. `force: true`
+  waives it, with a moved text where there is one. A part no longer as read is
+  answered first, so no caller is told to force what its read would refuse. The
+  check is the store's (`part-review.ts`), so the CLI makes it too. An accept
+  forced over the writer says so in its reply (`writerForced` in the value);
+  the part's row does not record it: `accepted_forced` is migration 171's, true
+  for a moved text alone.
+- **A reject** records that the statement stands, and the pass does not propose
+  that statement for the pair again. Of an accepted part, it takes the part off
+  its thought and clears what the accept recorded. Either decision can be
+  reversed by the other; none returns a part to pending.
+- **Other refusals.** A decision that repeats the part's status is
+  `REFUSED_PART_ALREADY_DECIDED` (409). Force on a reject, a decided `was` with
+  no `was_at`, and a `was_at` with an undecided `was` are each
+  `REFUSED_REVIEW_ARGUMENT` (400), by its `problem`. A note that holds a NUL
+  character is refused as input (400), for this decision and a proposal's. No
+  such part is `NOT_FOUND`
+  (404): also the answer for a part the pass judged again at a text that moved,
+  which is another part with another id.
+- **The reply** says what the decision left and replaced, the read a later
+  decision of the part passes (`was` and `was_at`), and who the row records as
+  deciding it. The value carries `previousStatus`, `previousReviewedAt`,
+  `reviewedAt`, `forced` and the reviewer's agent id and kind.
+- **The listing gives the time:** a decided part's block has a `decided at:`
+  line with the time whole, and its value `reviewedAt`.
+
+On a brain short of migration 171 the tool faults: the MCP reply names the
+file, and REST answers `FAILED` with Postgres's words, as it does for every
+operation. The decision's transaction is READ COMMITTED by name, so a role or
+database whose default is stricter still decides. Where 151 was applied again
+by hand over 171, its six-argument form
+stands beside the seven-argument one: this server's decisions are still made,
+and preflight's `settled parts` row warns and names the file to apply.
 
 ## A write copied to another brain: `client_key` (SMD-3314)
 
@@ -2595,7 +2717,10 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `flags` force would also waive), `REFUSED_REVIEW_ARGUMENT` (with its `problem`),
   `REFUSED_DIRECTION_REQUIRED` (with the `verdict`), `REFUSED_ALREADY_ACCEPTED`,
   `REFUSED_ALREADY_SUPERSEDES`, `REFUSED_PROPOSAL_WOULD_CYCLE`, `REFUSED_SUPERSEDED_GONE`
-  (with the thoughts' ids; SMD-3338). The worker actions': `REFUSED_EMPTY_WORK_TYPE`, `REFUSED_LIVE_LEASE_NEEDS_WORKER`,
+  (with the thoughts' ids; SMD-3338). A settled part's decision's (SMD-4446): `NOT_FOUND`, `REFUSED_PART_STALE_READ`
+  (with the part's `status` now and `sameStatus`), `REFUSED_PART_ALREADY_DECIDED` (with its `status` and `sinceRead`),
+  `REFUSED_PART_WRITER` (with `shownBy`, `captureOnly`, `lowerTrust`, the `status` and `edited`),
+  `REFUSED_EDITED_SINCE` and `REFUSED_REVIEW_ARGUMENT`. The worker actions': `REFUSED_EMPTY_WORK_TYPE`, `REFUSED_LIVE_LEASE_NEEDS_WORKER`,
   `RUN_WORKER_DRAIN_NOT_AVAILABLE` — the codes their REST POSTs answer as a 400. Which
   facts a refusal carries is declared beside its code (`core/refusal.ts`'s `FACTS`),
   so a new code does not compile until they are.
@@ -2620,7 +2745,7 @@ stripped (`X-Forwarded-Prefix`).
   /v1/thoughts/{id}`, `GET /v1/thoughts/{id}/entities`, `GET /v1/entities/{id}`, `POST /v1/thoughts`, `POST
   /v1/thoughts/{id}/reset-capture-stamp`, `/evidence`, `/mentions` and `/forget`, `POST /v1/search` (and
   `/keyword`, `/compat`), `GET /v1/stats`, `/v1/changes`, `/v1/thought-ids`,
-  `/v1/logged-searches`, `/v1/proposals`, `/v1/settled-parts`, `/v1/brain`, `/v1/workers`, `POST
+  `/v1/logged-searches`, `/v1/proposals`, `/v1/settled-parts` (and `POST /v1/settled-parts/{id}/review`), `/v1/brain`, `/v1/workers`, `POST
   /v1/workers/retry`, `/release-leases`, `/run`, `POST /v1/scans`, `GET
   /v1/jobs/{job_id}` and its `/stream`. A GET or DELETE reads its input from the
   query string, a POST or PATCH from a JSON body, and input sent the other way is

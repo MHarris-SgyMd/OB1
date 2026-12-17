@@ -164,6 +164,16 @@ export type Refusal =
   | { code: "REFUSED_ALREADY_SUPERSEDES"; retryable: false; id: string; supersedingId: string; currentId: string } // the side to stand supersedes a third thought
   | { code: "REFUSED_PROPOSAL_WOULD_CYCLE"; retryable: false; id: string; supersedingId: string; supersededId: string; chainTooLong: boolean } // the pointer would close a loop, or the chain passes update_thought's walk (chainTooLong)
   | { code: "REFUSED_SUPERSEDED_GONE"; retryable: false; id: string; supersededId: string } // the thought to be superseded was deleted
+  // review_settled_part (171; SMD-4446 PR 3b-2): `id` the part's. It also answers REFUSED_EDITED_SINCE, which `force`
+  // waives on an accept, and REFUSED_REVIEW_ARGUMENT.
+  // A stale read carries the part's status now and whether that is the status the caller gave (then the decision's
+  // time is what differs). Not the time of the part's decision (review pass 1: with it the refusal was itself the
+  // read, and a caller overrode another reviewer's decision on it, unseen who had decided and with what note).
+  | { code: "REFUSED_PART_STALE_READ"; retryable: false; id: string; status: string; sameStatus: boolean } // the part is no longer the decision the caller read
+  | { code: "REFUSED_PART_ALREADY_DECIDED"; retryable: false; id: string; status: "accepted" | "rejected"; sinceRead: boolean } // the decision repeats the part's status; sinceRead: another reviewer made it after the caller's read
+  // SMD-4446 PR 3b-5: `shownBy` the thought whose words show the part settled, the one an accept believes; `edited`
+  // a text moved since the part was judged too, which force would also waive.
+  | { code: "REFUSED_PART_WRITER"; retryable: false; id: string; status: string; shownBy: "older" | "newer"; captureOnly: boolean; lowerTrust: boolean; edited: boolean } // the showing thought is a capture-only key's text or of lower trust (the proposals' WRITER rule, read for a part)
   // The worker actions (SMD-2132, SMD-2272).
   | { code: "REFUSED_EMPTY_WORK_TYPE"; retryable: false }            // a work_type required, or given but blank
   | { code: "REFUSED_LIVE_LEASE_NEEDS_WORKER"; retryable: false }    // release_stale_leases' include_live without a worker_id
@@ -171,8 +181,12 @@ export type Refusal =
 
 /** A claim in the way of a claim or a renewal, as a refusal names it: its id, work, holder, times and whether the caller's own key holds it — never its label, another key's free text, nor anything that proves ownership. */
 export type HeldClaim = { id: string; issue: string; piece: string | null; holder: string; holderKind: string | null; claimedAt: string; expiresAt: string; ownKey: boolean };
-/** What a decision does not take (SMD-3338), as the CLI refuses it: a direction or force on a reject, or a note beginning with the pass's own marker (067). */
-export type ReviewArgumentProblem = "direction_on_reject" | "force_on_reject" | "note_marker";
+/**
+ * What a decision does not take (SMD-3338), as the CLI refuses it: a direction or force on a reject, or a note
+ * beginning with the pass's own marker (067). And a part's (SMD-4446 PR 3b-2): the time of the decision read with a
+ * status that has none (pending, stale), or a decided status without it.
+ */
+export type ReviewArgumentProblem = "direction_on_reject" | "force_on_reject" | "note_marker" | "was_at_without_decision" | "was_at_missing";
 
 /** Why a thought's evidence list will not take an entry (SMD-2690 PR 3b). */
 export type EvidenceProblem = "full" | "not_list" | "metadata_not_object" | "unstamped";
@@ -356,6 +370,9 @@ const FACTS: Facts = {
   REFUSED_ALREADY_SUPERSEDES: (r) => ({ id: r.id, supersedingId: r.supersedingId, currentId: r.currentId }),
   REFUSED_PROPOSAL_WOULD_CYCLE: (r) => ({ id: r.id, supersedingId: r.supersedingId, supersededId: r.supersededId, chainTooLong: r.chainTooLong }),
   REFUSED_SUPERSEDED_GONE: (r) => ({ id: r.id, supersededId: r.supersededId }),
+  REFUSED_PART_STALE_READ: (r) => ({ id: r.id, status: r.status, sameStatus: r.sameStatus }),
+  REFUSED_PART_ALREADY_DECIDED: (r) => ({ id: r.id, status: r.status, sinceRead: r.sinceRead }),
+  REFUSED_PART_WRITER: (r) => ({ id: r.id, status: r.status, shownBy: r.shownBy, captureOnly: r.captureOnly, lowerTrust: r.lowerTrust, edited: r.edited }),
   REFUSED_EMPTY_WORK_TYPE: none,
   REFUSED_LIVE_LEASE_NEEDS_WORKER: none,
   RUN_WORKER_DRAIN_NOT_AVAILABLE: none,

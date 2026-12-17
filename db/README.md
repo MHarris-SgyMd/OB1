@@ -387,7 +387,7 @@ guards against the accident (`plugins/README.md`).
 `bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and seventy (170) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and seventy-one (171) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -428,7 +428,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -3536,7 +3536,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_sources` (053) | `SELECT` — `search_thoughts`' opt-in `prefer_current` runs 059's wrapper, which at 059 read the source rows through 058's node_state (SMD-2255); since 068 its columns come from the projection and on PostgreSQL 16 and 17 it runs without this (a removed join's tables go unchecked — observed, not documented), so keep it |
 | | `thought_audit` (008) | `SELECT` — a capture-only key may supersede only a thought whose capture row is its own (SMD-1298); without this the server refuses that pointer and names the grant; `thought_changes` (052, SMD-1296) reads the log for the MCP tool of the same name, and names the grant too |
 | | `supersession_proposals` (029) | `SELECT, UPDATE` — `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the proposal queue, `list_supersession_proposals` lists it, and preflight's `proposals` row reads it; without `SELECT` `brain_info` reports the queue unread and preflight's `proposals` row names this grant (SMD-2680), and the listing is refused — over MCP its reply names this grant, not the migrations (SMD-4632). `UPDATE`: `review_supersession_proposal` decides a proposal through 029's review function, which runs as the caller (SMD-3338); without it a decision is refused — over MCP its reply names this grant, over REST it is a `FAILED` 500 with Postgres's "permission denied". Recording a proposal (`INSERT`) stays the worker group's. A role granted before SMD-2680 needs `--grant` again, and one granted before SMD-3338 needs `--grant <role> --groups server` for decisions |
-| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through 151's `review_settled_part`, which runs as the caller. An accept reads both thoughts' texts, which the capture group grants, and so does the listing: with this group alone a reject is made, and an accept and the listing are refused on `thoughts`. The server's role reads the table for each of these: `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the parts' queue, which preflight's `settled parts` row says too (SMD-4446 PR 3a-3); `list_settled_parts` lists the parts through 163's function, which runs as the caller and reads each part's two thoughts (SMD-4446 PR 3a-2); `fetch` and the search and list pages read the accepted parts standing on a thought through 164's function, which runs as the caller (SMD-4446 PR 3c); the validity read takes a part's lineage row by its part (154) and marks a thought with its accepted parts (165); preflight's `lineage` row counts the parts that wait and looks for one with no lineage row; and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2). Where the role may not, `brain_info` reports the queue unread and the `settled parts` row names this grant, the listing fails with Postgres's "permission denied", a fetch and a page go on with `settled: null` (over MCP each also says the parts were not read), the validity read and the `lineage` row say so, and the `proposals` row counts none. The surface that decides a part comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
+| | `settled_parts` (151) | `SELECT, UPDATE` — a settled part (SMD-4446) is listed and decided as a proposal is, through `review_settled_part` (151's, under 171's argument list), which runs as the caller. An accept reads both thoughts' texts, which the capture group grants, and so does the listing: with this group alone a reject is made, and an accept and the listing are refused on `thoughts`. The server's role reads the table for each of these: `brain_info` (so keyed `/health` and `GET /v1/brain`) counts the parts' queue, which preflight's `settled parts` row says too (SMD-4446 PR 3a-3); `list_settled_parts` lists the parts through 163's function, which runs as the caller and reads each part's two thoughts (SMD-4446 PR 3a-2); `fetch` and the search and list pages read the accepted parts standing on a thought through 164's function, which runs as the caller (SMD-4446 PR 3c); the validity read takes a part's lineage row by its part (154) and marks a thought with its accepted parts (165); preflight's `lineage` row counts the parts that wait and looks for one with no lineage row; and on a judge-mode server its `proposals` row counts the stale proposals on a pair that holds an undecided part (SMD-4446 PR 2b-2). Where the role may not, `brain_info` reports the queue unread and the `settled parts` row names this grant, the listing fails with Postgres's "permission denied", a fetch and a page go on with `settled: null` (over MCP each also says the parts were not read), the validity read and the `lineage` row say so, and the `proposals` row counts none. The surface that decides a part comes later in SMD-4446. 151 carries this grant to every role holding `SELECT` and `UPDATE` on `supersession_proposals`, so such a role granted before 151 needs nothing more. One granted before SMD-3338 holds `SELECT` alone there, gains nothing from 151, and needs `--grant <role> --groups server` as it does for a proposal's decisions. Recording a part (`INSERT`, `DELETE`) stays the worker group's |
 | | `board_findings_posted` (087) | `SELECT` — `brain_info`'s `Findings` row reads what became of the findings board-sync posted to the board (SMD-2682); without it that row says the table is not readable by this role, and nothing else changes. A role granted before SMD-2682 needs `--grant` again |
 | | `listen_stream_orders` (160) | `SELECT, INSERT` — an operator's orders that end one caller's listen streams (SMD-4493). A row is history once written: an UPDATE, a DELETE and a TRUNCATE are refused by trigger, for the owner too, as is a row that names a key the registry does not classify operator, or a time that is not finite or is more than a minute ahead of the clock. Nothing bounds how many rows there are, and one is removed, as for a secret typed into a reason, only by the owner putting the trigger `listen_stream_orders_history` aside for the statement. `POST /v1/callers/standing` reads each name's latest order at every pass of an MCP server, and `end_listen_streams` writes one through `order_listen_streams_end`, which runs as the caller and reads the table too. Without `SELECT` the pass is answered with no order, which its answer and one line of the REST core's say, and the operation faults; without `INSERT` the operation faults (a 500 over REST with Postgres's own words; the tool's hint names this grant). The least time between two orders on a name is the function's alone: a role that writes the table directly is not held to it. 160 carries `SELECT` to every role that reads `ob1_agent_keys` already, and `INSERT` to one that inserts there |
 | | `forget_thought(uuid, jsonb, boolean)` (144) | `EXECUTE` — `forget_thought`, which runs as its owner since 144 (SMD-1723) and is not PUBLIC's: the one privilege forgetting needs, the stores it reaches staying the owner's. Without it the forget tool alone fails, naming the function, and preflight's `forget definer` row says so. 144 carries a grant 139's function held to the wrapper; a role granted before 144 needs `--grant` again |
@@ -5635,8 +5635,10 @@ with its newest capture.
 thought that the other thought of a pair shows is no longer true or no longer
 open, while both thoughts stand (`docs/subject-anchored-claims.md`, rows 8 to
 10). Decide version 6 writes them (Decide mode, above), and they are listed
-(migration 163, below). Nothing decides a part through a surface yet: the
-decision and the pending proposals are the ticket's later cuts.
+(migration 163, below). The `review_settled_part` tool decides a part over
+REST and MCP (`server-portable/README.md`, Deciding a settled part), and
+`consolidate.ts --accept-part` and `--reject-part` decide one at a terminal
+(below).
 
 - **`settled_parts`**, one row a part: the pair, which thought holds the
   statement, the quote from each, the word and its group (`no_longer_holds`
@@ -5737,28 +5739,64 @@ decision and the pending proposals are the ticket's later cuts.
   unwalked (SMD-4476).
 - **`review_settled_part`** is the reviewer's decision, accept or reject:
   `(p_id, p_decision, p_note DEFAULT NULL, p_actor DEFAULT NULL, p_force
-  DEFAULT false, p_was DEFAULT NULL)`.
-  An accept is refused when either text has moved since it was judged
-  (`EDITED_SINCE`), unless forced. A decision that repeats the row's status
-  is refused, and a reviewer may reverse one: the row keeps the last
-  decision alone. A stale row may be decided as a stale proposal may:
-  rejected, or accepted, which a moved text refuses unless forced. A
-  decision asks no actor, as a proposal's asks none: made with no envelope,
-  in a transaction and a session that set none, it names no reviewer. A
-  caller that passes `p_was`, the status it read,
-  is refused `STALE_READ`, with the row's status, when that is another: a
-  second reviewer does not undo a first unseen, and a row a rebuild has set
-  stale is not decided as pending. A decision that passes none is made on
-  the row as it stands, and `p_was` is the status alone: decisions made in
-  between that leave the status as the caller read it are not seen. The id
-  of a part a later judgement has replaced is
-  `NOT_FOUND`. Each refusal is a value, `{ok: false, error, id}`,
-  `STALE_READ` with `status` and `EDITED_SINCE` with `older_edited` and
-  `newer_edited`; a decision made answers `{ok, id, status, was}`. A reject
-  reads no text. A forced accept is recorded as any accept is: the row says
-  neither that it was forced nor at which texts. It runs under READ
-  COMMITTED alone. An accepted part writes no thought: no `supersedes`
-  pointer is set and nothing is demoted.
+  DEFAULT false, p_was DEFAULT NULL, p_was_at DEFAULT NULL)`. The last
+  argument is migration 171's (below), which dropped 151's six-argument
+  form; what 171 changed is marked.
+  - **What it refuses.** An accept when either text has moved since it was
+    judged (`EDITED_SINCE`), unless forced. A decision that repeats the
+    row's status (`ALREADY_ACCEPTED`, `ALREADY_REJECTED`); a reviewer may
+    reverse one, and the row keeps the last decision alone. A stale row may
+    be decided as a stale proposal may: rejected, or accepted, which a moved
+    text refuses unless forced. The id of a part a later judgement has
+    replaced is `NOT_FOUND`.
+  - **It asks an actor (171),** where a proposal's decision asks none.
+    `p_actor` must be an object that names its reviewer: a `name` that is
+    a JSON string and shows something, or a well-formed `agent_id`. A name
+    of white space, control, format or private-use characters alone names
+    nobody, as the listing reads one, and a `name` that is no string is
+    none; beside a good `agent_id` such a name is not stamped. The class is
+    written out in the function, a Postgres pattern having no Unicode
+    categories: of the code points not assigned it holds U+2065 alone,
+    where the listing reads every one as nothing. Without
+    one the decision is refused, `ACTOR_REQUIRED`, before anything is read
+    or locked. The session's
+    envelope does not stand in, nor an earlier decision's in the same
+    transaction. Under 151 a decision made with no envelope was made, and
+    named no reviewer.
+  - **`p_was` is the decision the caller read (171).** With `accepted` or
+    `rejected` it comes with `p_was_at`, the row's `reviewed_at` as the
+    caller read it; with `pending` or `stale` it takes none. A decided
+    `p_was` without the time, and a time with any other `p_was`, raise
+    (22023). The row is compared on both, the time to the millisecond, and
+    the decision refused `STALE_READ` when either is another: a second
+    reviewer does not undo a first unseen, a row a rebuild has set stale is
+    not decided as pending, and a decision made in between is seen though it
+    left the status as the caller read it. 151 compared the status alone,
+    and such a decision landed. A decision that passes no `p_was` is made on
+    the row as it stands: the proof is a surface's to require.
+  - **Each decision of a row has its own time (171):** `reviewed_at` is
+    `now()` cut to the millisecond, or one millisecond after the row's last
+    where that is not later, in one transaction or two. This holds for
+    decisions made through the function, one after the other: a time
+    written by hand is the hand's to keep apart, as is one cleared by hand
+    (a status taken back to pending leaves no last time to step past), and
+    one that is not finite is stepped over. A row
+    decided under 151 keeps its microseconds, and is matched by its
+    milliseconds.
+  - **An accept records what it read (171):** `accepted_forced`, true only
+    where `p_force` waived a moved text, and each text's fingerprint as the
+    accept read it (`accepted_older_fingerprint`,
+    `accepted_newer_fingerprint`). A reject clears the three, and so does
+    any move of the status off `accepted` by hand, which 151 allows a role
+    holding `UPDATE` (`settled_parts_clear_accept_record`). A part accepted
+    under 151 holds none: that accept recorded nothing.
+  - **What it answers.** Each refusal is a value, `{ok: false, error, id}`,
+    `STALE_READ` with the row's `status` and `reviewed_at` and
+    `EDITED_SINCE` with `older_edited` and `newer_edited`. A decision made
+    answers `{ok, id, status, was, was_at, reviewed_at}`, and an accept
+    `forced` besides. A reject reads no text. It runs under READ COMMITTED
+    alone. An accepted part writes no thought: no `supersedes` pointer is
+    set and nothing is demoted.
 - **A deleted or forgotten thought** takes its parts, and their lineage rows,
   with it. The planner keeps no statistics on a part's words
   (`SET STATISTICS 0`), so `ANALYZE` copies none into `pg_statistic`.
@@ -6090,7 +6128,7 @@ validity read, preflight's census and the two `--status` lines.
   read the server's store makes too (`server-portable/part-listing.ts`): the
   `list_settled_parts` tool and `GET /v1/settled-parts` (PR 3a-2;
   `server-portable/README.md`), which the GUI's Settled parts page reads
-  (PR 3d-1; `dashboard/README.md`). The decision follows (PR 3b).
+  (PR 3d-1; `dashboard/README.md`).
   - **A quote is printed whole.** The row's run holds the markup and the
     link targets inside it, up to the store's 2,000 characters.
   - **`WAITS` and `--status`.** The listing tells a moved text by hashing
@@ -6136,8 +6174,45 @@ validity read, preflight's census and the two `--status` lines.
     The block printed it on its second line, above the notice of the side
     it may repeat (review pass 7). That side's own notice stays where it
     was, before the side's text.
+- **`consolidate.ts --accept-part <id>` and `--reject-part <id>`** decide a
+  part at a terminal (SMD-4446 PR 3b-3), through the one decision the REST
+  core makes (`server-portable/part-review.ts`).
+  - **`--was <status>` is required:** the part's status as `--parts` showed
+    it. With `accepted` or `rejected`, `--was-at <time>` is required too: the
+    `decided at:` line `--parts` prints under a decided part. With `pending`
+    or `stale` it is refused.
+  - **A part decided since is refused,** exit 1, even to the same status.
+    The line gives the part's status now and the listing that shows who
+    decided it and with what note; it gives no time to pass, so the next
+    decision is made on a read. Where the part already is what the decision
+    would make it, the line says there is nothing to do; a decision that
+    repeats the status `--was` gives is a repeat whatever `--was-at` it
+    carries. The listing is oldest judged first and a page at a time, and
+    no flag reads a part by its id (SMD-5317): the line says the listing is
+    paged, since a part judged lately can be pages on.
+  - **A decision time written by hand as `infinity`** prints no
+    `decided at:` line, and `--was-at` takes no such word: that part is
+    decided in SQL, where migration 171 steps the next decision past it.
+  - **`--force` goes with `--accept-part`,** for a thought edited since the
+    part was judged; the part then records that its accept was forced.
+    `--note` is recorded with either decision.
+  - **An accept checks who wrote the thought that shows the part settled**
+    (SMD-4446 PR 3b-5), as `--accept` checks the side that stands: refused,
+    exit 1, where that thought is a capture-only key's text beside a statement
+    another captured, or of lower trust than the thought that holds the
+    statement. The line names the thought and the reason. `--force` accepts
+    it, and the line then says what the force waived; the part's row does not
+    record that, since its `accepted_forced` is for a moved text alone.
+  - **The part records who decided:** the worker key's name and agent where
+    `OB1_WORKER_KEY` resolves, else `consolidate` with no agent.
+  - **One decision a run,** a proposal's or a part's. `--parts` or `--list`
+    beside it reads after it is written. `--dry-run` and `--status` are
+    refused beside it, and so are the pass's own `--limit`, `--follow`,
+    `--retry-failed` and `--dump`, which it would drop.
+  - **A brain short of migration 171** is told so, with the file's name.
 
-It is SECURITY INVOKER and reads `settled_parts`, `thoughts` and
+The listing's function is SECURITY INVOKER and reads `settled_parts`,
+`thoughts` and
 `supersession_proposals`, and `ob1_agents` for a decided row whose decision
 named an agent. A role lists with the capture group and either the server
 group or the worker group: `thoughts` is the capture group's, and the worker
@@ -6406,6 +6481,43 @@ alone (review pass 2: it named 149, 154 and this file in turn), and its
 remedy for 067, whose chain reaches 154 for the catalog comments, ends at
 this file. test-schema [150] and [31], test-upgrade [20da].
 
+Migration 171 changes what a decision on a settled part proves and records
+(SMD-4446 PR 3b-1), before any surface makes one. The maintainer answered
+three questions 151 left open on 2026-12-13: a decision asks an actor, in
+SQL too; it proves the decision its caller read, not the status alone; and
+an accept records whether it was forced and each text's fingerprint.
+`review_settled_part` gains a seventh argument, `p_was_at`, so 151's
+six-argument form is dropped and its grants carried by 166's helpers. Three
+nullable columns join `settled_parts` (`accepted_forced`,
+`accepted_older_fingerprint`, `accepted_newer_fingerprint`), which
+`settled_parts_accept_record` holds together and to an accepted row; a
+trigger on the status (`settled_parts_clear_accept_record`) clears them when
+a part is no longer accepted, so a status moved by hand stays inside it. The
+rules are under `review_settled_part`, above.
+
+- **No row is rewritten.** A part accepted before the file holds none of
+  the three columns.
+- **A caller of the old form by position still resolves:** the new argument
+  is last and has a default. Two of its calls are answered otherwise: one
+  that gave no actor is refused where it was let through, and one that gave
+  a `p_was` of `accepted` or `rejected` raises for want of `p_was_at`.
+- **REST and MCP call the decision since PR 3b-2** (`review_settled_part`,
+  through `server-portable/part-review.ts`, always with seven arguments), and
+  the CLI since PR 3b-3 (`--accept-part`, `--reject-part`, through the same
+  module). The listing (163) is not widened: it gives a part's status
+  and `reviewed_at`, which a caller passes back, and does not show the three
+  columns.
+- **This file is the decision's last definer.** 151 applied by hand over it
+  makes the six-argument form again beside this one, and a call of six
+  arguments or fewer is then refused as not unique (42725) until this file
+  is applied after it. So preflight's by-hand remedy for 067, whose chain
+  names 151, is followed by this file where the seven-argument form stands.
+  A full `--reapply` runs both in order.
+
+Needs 016, 151 and 166, refusing by name without 166's helpers, 151's table
+or a column of it the decision reads; a re-apply is a no-op. test-schema
+[155], test-upgrade [20dc].
+
 ### `consolidate.ts`
 
 ```bash
@@ -6423,6 +6535,8 @@ bun consolidate.ts --url … --accept <id> [--direction newer|older] [--note "�
 bun consolidate.ts --url … --reject <id> [--note "…"]
 bun consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163)
 bun consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
+bun consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (171): --was its status as --parts showed it, --was-at its `decided at:` time
+bun consolidate.ts --url … --reject-part <part-id> --was <status> [--was-at <time>] [--note "…"]
 bun consolidate.ts --url … --stale [DAYS]          # entities quiet for DAYS (90; at most 2000000, inside Postgres's timestamp range)
 #   --k N (3)  --min-sim F (0.6)  --min-confidence F (0.5)
 #   --workers N (2; at most 2147483647: a connection each and a spare, Bun's pool max of 2^31)  --batch N (1; at most 2147483647, claim_thoughts' int)  --ttl SECONDS (900)  --heartbeat SECONDS (60, or a third of the lease; at least 1, and the lease must cover two)  --timeout SECONDS (120, per model call — this flag, as extract-entities.ts's, not OB1_LLM_TIMEOUT; at most 9007199254740, a call signal's range)

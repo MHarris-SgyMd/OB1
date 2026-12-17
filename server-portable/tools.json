@@ -130,6 +130,10 @@
       "scope": "read"
     },
     {
+      "name": "entity_path",
+      "scope": "read"
+    },
+    {
       "name": "capture_thought",
       "scope": "capture"
     },
@@ -219,6 +223,10 @@
     },
     {
       "name": "review_supersession_proposal",
+      "scope": "write"
+    },
+    {
+      "name": "review_settled_part",
       "scope": "write"
     },
     {

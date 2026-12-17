@@ -1034,6 +1034,225 @@ console.log("\n[3a] review_supersession_proposal (SMD-3338): a decision through 
   }
 }
 
+console.log("\n[3c] review_settled_part (SMD-4446 PR 3b-2, migration 171): a part decided through either door under the caller's key, no thought written; the read required and proved — the listing's own status and time passed back, a decision made in between refused through both doors alike with the part's read now; each argument the decision does not take refused by name; a moved text refused, then forced and recorded so; a read key and a capture key refused");
+{
+  const capture = async (content: string) => String((await rest("POST", "/v1/thoughts", { content, source: "rest-suite" })).body.id);
+  const O = await capture("lambda parts: the count stands at 40; the review is open; the gate opens at nine; the door is red");
+  const N = await capture("lambda parts: the count is 52 now; the review closed; the gate opens at ten now; the door is blue");
+  const KEY3C = "consolidate:rest3c+writer@p4d6";
+  const part = async (statement: string, shown: string) => {
+    const [{ r }] = await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for [3c]', ${KEY3C},
+        (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${O}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${N}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+    const rec = r as { action?: string; id?: string };
+    if (rec.action !== "recorded" || !rec.id) throw new Error(`[3c]'s part was not recorded: ${JSON.stringify(rec)}`);
+    return rec.id;
+  };
+  type Row = { status: string; at: Date | null; by: string | null; agent: string | null; note: string | null; forced: boolean | null; ofp: boolean | null; nfp: boolean | null };
+  const row = async (id: string) => (await sql`SELECT status, reviewed_at AS at, reviewed_by AS by, reviewed_by_agent_id::text AS agent, review_note AS note, accepted_forced AS forced,
+      accepted_older_fingerprint = older_fingerprint AS ofp, accepted_newer_fingerprint = newer_fingerprint AS nfp FROM settled_parts WHERE id = ${id}::uuid`)[0] as Row;
+  const review = (id: string, body: Record<string, unknown>, key: string = KEYS.writer) => rest("POST", `/v1/settled-parts/${id}/review`, body, key);
+  // The two thoughts whole and their audit rows: what no decision may move.
+  const thoughts = async () => JSON.stringify(await sql`SELECT t.id::text AS id, t.content, t.supersedes::text AS s, t.updated_at::text AS u, (SELECT count(*)::int FROM thought_audit a WHERE a.thought_id = t.id) AS events
+                                                         FROM thoughts t WHERE t.id IN (${O}::uuid, ${N}::uuid) ORDER BY t.id`);
+  // A part as the listing gives it: its status and the time of its decision, which a decision passes back.
+  const listed = async (id: string, status: string) => (((await rest("GET", `/v1/settled-parts?status=${status}&judge_key=${encodeURIComponent(KEY3C)}&limit=50`)).body.parts ?? []) as { id: string; status: string; reviewedAt: string | null }[]).find((p) => p.id === id);
+  // A value's facts in one order, the reply's text aside: what the two doors are held to.
+  const facts = (b: unknown) => JSON.stringify(Object.fromEntries(Object.entries((b ?? {}) as Record<string, unknown>).filter(([k]) => k !== "text").sort(([a], [c]) => a.localeCompare(c))));
+  const p1 = await part("the count stands at 40", "the count is 52 now");
+  const p5 = await part("lambda parts: the count stands at 40", "lambda parts: the count is 52 now");
+  // Review pass 1: the writer is an operator's key for this section, so the kind the reply and the value give is one
+  // the registry holds (unclassified, as the suite's keys are, a store that dropped the kind passed every row).
+  await sql`SELECT set_agent_kind('writer', 'operator')`;
+  const p2 = await part("the review is open", "the review closed");
+  const p3 = await part("the gate opens at nine", "the gate opens at ten now");
+  const p4 = await part("the door is red", "the door is blue");
+  const before = await thoughts();
+
+  try {
+    // An accept through REST, on the read the listing gave: the part's row under the caller's key, what the accept
+    // read recorded, and neither thought touched.
+    const read1 = await listed(p1, "pending");
+    const acc = await review(p1, { decision: "accept", was: read1?.status, note: "the newer count stands" });
+    const r1 = await row(p1);
+    const said1 = acc.body as { id: string; decision: string; status: string; previousStatus: string; previousReviewedAt: string | null; reviewedAt: string; forced: boolean; reviewer: { agentId: string | null; kind: string | null; kindNow: string | null } | null };
+    assert(read1?.status === "pending" && read1.reviewedAt === null && acc.status === 200
+        && Object.keys(acc.body).sort().join() === "caller,decision,forced,id,previousReviewedAt,previousStatus,reviewedAt,reviewer,status,writerForced" && acc.body.writerForced === null && acc.body.caller === "writer"
+        && (said1.reviewer as { kind?: string; kindNow?: string } | null)?.kind === "operator" && (said1.reviewer as { kindNow?: string } | null)?.kindNow === "operator"
+        && said1.id === p1 && said1.decision === "accept" && said1.status === "accepted" && said1.previousStatus === "pending" && said1.previousReviewedAt === null && said1.forced === false
+        && r1.status === "accepted" && r1.by === "writer" && r1.agent !== null && said1.reviewer?.agentId === r1.agent && r1.note === "the newer count stands" && r1.forced === false && r1.ofp === true && r1.nfp === true
+        && said1.reviewedAt === r1.at?.toISOString() && (await thoughts()) === before,
+      `an accept over REST of a pending part, on the read the listing gave: the part is accepted under the caller's key and its agent, the note kept, the accept recorded as not forced at the judged fingerprints, the reply's time the row's, and neither thought nor its audit trail touched (${acc.status} ${JSON.stringify(acc.body).slice(0, 200)})`);
+
+    // The listing gives the decided part's status and the time of its decision; a reject over MCP passes them back.
+    const read2 = await listed(p1, "accepted");
+    const rej = await mcp("review_settled_part", { id: p1, decision: "reject", was: read2?.status, was_at: read2?.reviewedAt, note: "on a second look" });
+    const r1b = await row(p1);
+    const sc = rej.sc as { status?: string; previousStatus?: string; previousReviewedAt?: string | null; reviewedAt?: string; text?: string };
+    assert(read2?.status === "accepted" && read2.reviewedAt === said1.reviewedAt && rej.isError === false && sc.status === "rejected" && sc.previousStatus === "accepted" && sc.previousReviewedAt === said1.reviewedAt
+        && rej.text === [`Rejected part ${p1}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared. No thought was written.`, `To decide it again, pass was: "rejected", was_at: "${sc.reviewedAt}".`, "Decided by: writer (your key), operator."].join("\n")
+        && (sc as { reviewer?: { kind?: string } | null }).reviewer?.kind === "operator"
+        && r1b.status === "rejected" && r1b.forced === null && r1b.ofp === null && r1b.nfp === null && r1b.note === "on a second look" && sc.reviewedAt === r1b.at?.toISOString() && (await thoughts()) === before,
+      `the listing gives a decided part's status and the time of its decision, and a reject over MCP that passes them back is made: the accept's record cleared, the reply naming the read to pass next and the caller as who decided, no thought written (${rej.text.split("\n")[0]})`);
+
+    // A decision made in between. The writer reads the part, rejected at one time. A rival accepts it and rejects it
+    // again, which leaves the status as the writer read it. The writer's accept on its old read is refused through
+    // REST and through MCP alike, each naming the part's read now; with that read it is made.
+    const old = { was: "rejected", was_at: String(sc.reviewedAt) };
+    const between1 = await review(p1, { decision: "accept", ...old }, KEYS.rival);
+    const between2 = await review(p1, { decision: "reject", was: "accepted", was_at: between1.body.reviewedAt }, KEYS.rival);
+    const now = await row(p1);
+    const lateRest = await review(p1, { decision: "accept", ...old });
+    const lateMcp = await mcp("review_settled_part", { id: p1, decision: "accept", ...old });
+    const afterLate = await row(p1);
+    // The refusal gives no time to pass: the writer reads the part again, and decides on what the listing shows.
+    const reread = await listed(p1, "rejected");
+    const current = { was: String(reread?.status), was_at: String(reread?.reviewedAt) };
+    const taken = await review(p1, { decision: "accept", ...current });
+    // Another reviewer makes the decision the writer was about to make: there is nothing to do, said through both doors.
+    const rivalFirst = await review(p5, { decision: "reject", was: "pending" }, KEYS.rival);
+    const sameRest = await review(p5, { decision: "reject", was: "pending" });
+    const sameMcp = await mcp("review_settled_part", { id: p5, decision: "reject", was: "pending" });
+    // Review pass 2: a reject that repeats the status read, with a time that is not the decision's, is answered as
+    // the same repeat on the right time is: nobody decided since, and the answer does not tell the two times apart.
+    const p5At = String((await row(p5)).at?.toISOString());
+    const repeatWrongTime = await review(p5, { decision: "reject", was: "rejected", was_at: "2000-01-01T00:00:00.000Z" });
+    const repeatRightTime = await review(p5, { decision: "reject", was: "rejected", was_at: p5At });
+    const repeatWrongMcp = await mcp("review_settled_part", { id: p5, decision: "reject", was: "rejected", was_at: "2000-01-01T00:00:00.000Z" });
+    assert(between1.status === 200 && between2.status === 200 && now.status === "rejected" && now.by === "rival" && now.at?.toISOString() !== old.was_at
+        && lateRest.status === 409 && facts(lateRest.body) === facts({ code: "REFUSED_PART_STALE_READ", retryable: false, id: p1, status: "rejected", sameStatus: true })
+        && lateMcp.isError === true && facts(lateMcp.sc) === facts(lateRest.body) && lateMcp.text.startsWith(`Refused: part ${p1} is rejected, as you read it, but its decision is not the one you gave`)
+        && !JSON.stringify(lateRest.body).includes(String(now.at?.toISOString())) && !lateMcp.text.includes(String(now.at?.toISOString())) && reread?.reviewedAt === now.at?.toISOString()
+        && rivalFirst.status === 200 && sameRest.status === 409 && facts(sameRest.body) === facts({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: p5, status: "rejected", sinceRead: true })
+        && sameMcp.isError === true && facts(sameMcp.sc) === facts(sameRest.body) && sameMcp.text.includes("a reviewer made that decision since your read, so there is nothing to do")
+        && repeatWrongTime.status === 409 && facts(repeatWrongTime.body) === facts({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: p5, status: "rejected", sinceRead: false })
+        && facts(repeatRightTime.body) === facts(repeatWrongTime.body) && repeatRightTime.status === 409
+        && repeatWrongMcp.isError === true && facts(repeatWrongMcp.sc) === facts(repeatWrongTime.body) && repeatWrongMcp.text.includes("is already rejected; the decision would change nothing") && !repeatWrongMcp.text.includes("since your read")
+        && afterLate.status === "rejected" && afterLate.by === "rival" && afterLate.at?.getTime() === now.at?.getTime()
+        && taken.status === 200 && taken.body.previousStatus === "rejected" && (await row(p1)).by === "writer",
+      `a rival's accept and reject in between leave the status as the writer read it, and the writer's accept on its old read is refused 409 through REST and as the same value through MCP, each saying the status is as read and the decision is not, and neither giving the decision's time, the rival's decision standing; on a read of the listing it is made; a reject that repeats the status read is one answer whatever time it gives; and a reject of a part the rival rejected since the writer's read is answered as nothing to do (${lateRest.status} ${JSON.stringify(lateRest.body)})`);
+
+    // The read is required, and each argument the decision does not take is refused by name, before anything is decided.
+    const p2Before = JSON.stringify(await row(p2));
+    const noWas = await review(p2, { decision: "accept" });
+    const badWas = await review(p2, { decision: "accept", was: "open" });
+    const badTime = await review(p1, { decision: "reject", was: "accepted", was_at: "yesterday" });
+    const noTime = await review(p1, { decision: "reject", was: "accepted" });
+    const timeOnPending = await review(p2, { decision: "accept", was: "pending", was_at: current.was_at });
+    const forceOnReject = await review(p2, { decision: "reject", was: "pending", force: true });
+    const noPart = await review("00000000-0000-4000-8000-0000000003c0", { decision: "reject", was: "pending" });
+    const noPartMcp = await mcp("review_settled_part", { id: "00000000-0000-4000-8000-0000000003c0", decision: "reject", was: "pending" });
+    const repeat = await review(p1, { decision: "accept", was: "accepted", was_at: taken.body.reviewedAt });
+    const NUL = String.fromCharCode(0);
+    const nulNote = await review(p2, { decision: "reject", was: "pending", note: `a${NUL}b` });
+    const nulProposalNote = await rest("POST", "/v1/proposals/00000000-0000-4000-8000-0000000003c1/review", { decision: "reject", note: `a${NUL}b` });
+    assert(noWas.status === 400 && noWas.body.code === "REFUSED_INPUT" && badWas.status === 400 && badWas.body.code === "REFUSED_INPUT" && badTime.status === 400 && badTime.body.code === "REFUSED_INPUT"
+        && noTime.status === 400 && noTime.body.code === "REFUSED_REVIEW_ARGUMENT" && noTime.body.problem === "was_at_missing"
+        && timeOnPending.status === 400 && timeOnPending.body.problem === "was_at_without_decision" && forceOnReject.status === 400 && forceOnReject.body.problem === "force_on_reject"
+        && noPart.status === 404 && noPart.body.code === "NOT_FOUND" && noPartMcp.isError === true && noPartMcp.text.startsWith('No settled part with id "00000000-0000-4000-8000-0000000003c0"')
+        && repeat.status === 409 && facts(repeat.body) === facts({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id: p1, status: "accepted", sinceRead: false })
+        && nulNote.status === 400 && nulNote.body.code === "REFUSED_INPUT" && nulProposalNote.status === 400 && nulProposalNote.body.code === "REFUSED_INPUT"
+        && JSON.stringify(await row(p2)) === p2Before,
+      `a decision with no read, a read that is no status and a time that is no time are refused as input (400); a decided read with no time, a time with a pending read and force on a reject each by name (400); no such part is 404 through REST and said through MCP; a decision that repeats the status is 409; a note that holds a NUL is refused as input, for a part's decision and a proposal's, where it was a fault; and the pending part is as it was (${noWas.body.code} ${noTime.body.problem} ${timeOnPending.body.problem} ${forceOnReject.body.problem} ${noPart.body.code} ${repeat.body.code})`);
+
+    // A read key and a capture key are refused at the door, the part untouched.
+    const asReader = await review(p2, { decision: "accept", was: "pending" }, KEYS.reader);
+    const asHook = await review(p2, { decision: "accept", was: "pending" }, KEYS.hook);
+    // Over MCP a read key is not offered the tool at all: the call names a tool that key's list does not hold.
+    const readerMcp = await mcp("review_settled_part", { id: p2, decision: "accept", was: "pending" }, KEYS.reader).then(() => "answered", (e: Error) => e.message);
+    assert(asReader.status === 403 && asReader.body.code === "FORBIDDEN" && asReader.body.needs === "write" && asHook.status === 403 && asHook.body.needs === "write" && /Tool review_settled_part not found/.test(readerMcp)
+        && JSON.stringify(await row(p2)) === p2Before,
+      `a read key and a capture key are refused the decision at the door, through REST with the scope it needs, and over MCP a read key's list holds no such tool; the part is as it was (${asReader.status} ${asReader.body.code}; ${asHook.status}; ${readerMcp.slice(0, 80)})`);
+
+    // A text moves. An accept of a part judged before the move is refused, naming the side; forced, it is made, and
+    // the part records that and the moved text's fingerprint as accepted. A reject asks no text.
+    const moved = await rest("PATCH", `/v1/thoughts/${N}`, { content: "lambda parts: the count is 53 now; the review closed; the gate opens at ten now; the door is blue" });
+    const afterMove = await thoughts();
+    const refusedEdit = await review(p2, { decision: "accept", was: "pending" });
+    const editMcp = await mcp("review_settled_part", { id: p2, decision: "accept", was: "pending" });
+    const forced = await review(p2, { decision: "accept", was: "pending", force: true });
+    const r2 = await row(p2);
+    const rejectMoved = await review(p3, { decision: "reject", was: "pending" });
+    assert(moved.status === 200 && refusedEdit.status === 409 && facts(refusedEdit.body) === facts({ code: "REFUSED_EDITED_SINCE", retryable: false, id: p2, olderEdited: false, newerEdited: true })
+        && facts(editMcp.sc) === facts(refusedEdit.body) && editMcp.text.startsWith("Refused: the newer thought has been edited since the part was judged")
+        && forced.status === 200 && forced.body.forced === true && r2.status === "accepted" && r2.forced === true && r2.ofp === true && r2.nfp === false
+        && rejectMoved.status === 200 && rejectMoved.body.status === "rejected" && (await thoughts()) === afterMove,
+      `over a text that moved, an accept is refused 409 naming the side, the same value through MCP in the part's words; with force it is made, the part recording that it was forced and the moved text's fingerprint as accepted; a reject asks no text; and no decision touched a thought (${refusedEdit.status} ${JSON.stringify(refusedEdit.body)}; forced ${r2.forced})`);
+
+    // A stale part read as pending is refused with what it is, and decided as stale.
+    await sql`UPDATE settled_parts SET status = 'stale' WHERE id = ${p4}::uuid`;
+    const asPending = await review(p4, { decision: "reject", was: "pending" });
+    const asStale = await review(p4, { decision: "reject", was: "stale" });
+    assert(asPending.status === 409 && facts(asPending.body) === facts({ code: "REFUSED_PART_STALE_READ", retryable: false, id: p4, status: "stale", sameStatus: false })
+        && asStale.status === 200 && asStale.body.previousStatus === "stale" && asStale.body.previousReviewedAt === null,
+      `a part a rebuild set stale is not decided as the pending part its reader saw: refused 409 with its status and no time, and decided on a stale read (${JSON.stringify(asPending.body)})`);
+    // Review pass 1: a brain short of the part decisions' file, through each door. The tool's fault names the file
+    // (nothing tied the hint to the tool: dropped from its registration, every row passed); REST answers the fault
+    // as Postgres worded it, as it does for every operation. Nothing is decided.
+    const SEVEN = "uuid, text, text, jsonb, boolean, text, timestamptz";
+    const { readdirSync: filesIn } = await import("node:fs");
+    const decisionsFile = filesIn(new URL("../db/migrations/", import.meta.url)).find((n) => n.endsWith("_part_decisions.sql")) ?? "no _part_decisions.sql";
+    await sql.unsafe(`ALTER FUNCTION review_settled_part(${SEVEN}) RENAME TO review_settled_part_away`);
+    let shortMcp: Reply | null = null, shortRest: Answer | null = null;
+    try {
+      shortMcp = await mcp("review_settled_part", { id: p2, decision: "reject", was: "accepted", was_at: String(forced.body.reviewedAt) });
+      shortRest = await review(p2, { decision: "reject", was: "accepted", was_at: String(forced.body.reviewedAt) });
+    } finally { await sql.unsafe(`ALTER FUNCTION review_settled_part_away(${SEVEN}) RENAME TO review_settled_part`); }
+    assert(shortMcp.isError === true && shortMcp.text.startsWith("review_settled_part failed: ") && shortMcp.text.includes(`this brain is short of migration ${decisionsFile.slice(0, 3)} (db/migrations/${decisionsFile})`)
+        && shortRest.status === 500 && shortRest.body.code === "FAILED" && !JSON.stringify(shortRest.body).includes("db/migrations") && (await row(p2)).status === "accepted",
+      `on a brain short of the part decisions' file the tool's fault names the file, and REST answers the fault as Postgres worded it, with no hint, as for every operation; nothing is decided (${shortMcp.text.slice(0, 140)}; REST ${shortRest.status} ${shortRest.body.code})`);
+
+    // SMD-4446 PR 3b-5: who wrote the thought that shows a part settled, the proposals' WRITER rule read for a part.
+    // A pair of its own: the statement's thought is the writer's, and the thought whose words show it settled is a
+    // capture-only key's, the hook's. An accept would settle the writer's statement on that key's word.
+    const WO = await capture("lambda writers: the gate code is 1415; the rota is Ana's; the lamp is lit");
+    const WN = String((await rest("POST", "/v1/thoughts", { content: "lambda writers: the gate code is 2718 now; the rota went to Cy; the lamp went out", source: "rest-suite" }, KEYS.hook)).body.id);
+    let WN2 = WN;
+    try {
+      const wpart = async (statement: string, shown: string, newer: string = WN) => {
+        const [{ r }] = await sql`SELECT record_settled_part(${WO}::uuid, ${newer}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for [3c]', ${KEY3C},
+            (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${WO}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${newer}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+        return String((r as { id?: string }).id);
+      };
+      const w1 = await wpart("the gate code is 1415", "the gate code is 2718 now"), w2 = await wpart("the rota is Ana's", "the rota went to Cy");
+      const wRest = await review(w1, { decision: "accept", was: "pending" });
+      const wMcp = await mcp("review_settled_part", { id: w1, decision: "accept", was: "pending" });
+      // A read that is no longer the part's is answered first: the caller is not told to force what its read would refuse.
+      const wStaleRead = await review(w1, { decision: "accept", was: "stale" });
+      const w1Refused = await row(w1);
+      const wForced = await review(w1, { decision: "accept", was: "pending", force: true });
+      const w1Made = await row(w1);
+      // A reject believes no thought, and asks no writer.
+      const wReject = await review(w2, { decision: "reject", was: "pending" });
+      // A lower trust beside it: the statement's thought is an operator's (the writer's kind in this section), and a
+      // third thought is outside text, captured by the hook once the registry calls it an importer's key. The stamp
+      // writes a thought's trust from its capturer's kind, so the kind is set and the thought captured: a trust set
+      // on the row by hand is put back as it was.
+      await sql`SELECT set_agent_kind('hook', 'ingested')`;
+      WN2 = String((await rest("POST", "/v1/thoughts", { content: "lambda writers, an import: the lamp went out", source: "rest-suite" }, KEYS.hook)).body.id);
+      const w3 = await wpart("the lamp is lit", "the lamp went out", WN2);
+      const trusts = (await sql`SELECT (SELECT metadata->>'trust' FROM thoughts WHERE id = ${WO}::uuid) AS held, (SELECT metadata->>'trust' FROM thoughts WHERE id = ${WN2}::uuid) AS shown`)[0] as { held: string | null; shown: string | null };
+      const wBoth = await review(w3, { decision: "accept", was: "pending" });
+      assert(wRest.status === 409 && wRest.body.code === "REFUSED_PART_WRITER" && wRest.body.shownBy === "newer" && wRest.body.captureOnly === true && wRest.body.edited === false && wRest.body.status === "pending"
+          && Object.keys(wRest.body).sort().join() === "captureOnly,code,edited,id,lowerTrust,retryable,shownBy,status"
+          && wMcp.isError === true && facts(wMcp.sc) === facts(wRest.body) && wMcp.text.startsWith("Refused: an accept would settle this statement on the word of the newer thought, and its text is a capture-only key's")
+          && wStaleRead.status === 409 && wStaleRead.body.code === "REFUSED_PART_STALE_READ" && w1Refused.status === "pending" && w1Refused.by === null
+          && wForced.status === 200 && wForced.body.forced === false && JSON.stringify(wForced.body.writerForced) === JSON.stringify({ shownBy: "newer", captureOnly: true, lowerTrust: wRest.body.lowerTrust })
+          && w1Made.status === "accepted" && w1Made.forced === false && w1Made.by === "writer"
+          && wReject.status === 200 && wReject.body.status === "rejected"
+          && trusts.held === "operator" && trusts.shown === "ingested"
+          && wBoth.status === 409 && wBoth.body.code === "REFUSED_PART_WRITER" && wBoth.body.captureOnly === true && wBoth.body.lowerTrust === true,
+        `an accept whose showing thought is a capture-only key's text, beside a statement another captured, is refused 409 through REST and as the same value through MCP, in the part's words, and the part is left as it was; a read that is no longer the part's is answered first; with force it is made, the reply naming the flag the force waived, the row's forced false since no text moved; a reject asks no writer; and an ingested thought showing an operator's statement settled is flagged for its trust too (${JSON.stringify(wRest.body)}; MCP ${wMcp.isError} ${facts(wMcp.sc) === facts(wRest.body)}; stale read ${wStaleRead.body.code}, ${w1Refused.status}; forced ${wForced.status} ${JSON.stringify(wForced.body.writerForced)} ${wForced.body.forced}, row ${w1Made.status} ${w1Made.forced} ${w1Made.by}; reject ${wReject.status}; both ${wBoth.status} ${wBoth.body.captureOnly} ${wBoth.body.lowerTrust}, trusts ${trusts.held} over ${trusts.shown})`);
+    } finally {
+      await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'hook'`.catch(() => {});
+      await sql`DELETE FROM settled_parts WHERE older_id = ${WO}::uuid AND newer_id IN (${WN}::uuid, ${WN2}::uuid)`.catch(() => {});
+    }
+  } finally {
+    await sql`UPDATE ob1_agents SET kind = NULL WHERE label = 'writer'`.catch(() => {});
+    // The section's parts go, each with its lineage row (151's trigger); its two thoughts stay, as [3a]'s do.
+    await sql`DELETE FROM settled_parts WHERE older_id = ${O}::uuid AND newer_id = ${N}::uuid`.catch(() => {});
+  }
+}
+
 console.log("\n[3b] A GET sent with a body, as curl or n8n may send it: Bun drops the body, the REST core refuses the request rather than answer without it");
 {
   // Bun's fetch will not send a GET body, so a raw request on a socket.
@@ -4657,7 +4876,7 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
     const part28 = String(((await sql`SELECT record_settled_part(${older}::uuid, ${newer}::uuid, 'older', 'the deploy window is noon', 'the deploy window is nine', 'revises', 'made up for [28]',
                                                                  'consolidate:rest28+writer@p4d6', ${fp(older)}, ${fp(newer)}, '{"deterministic": false}'::jsonb) AS r`)[0].r as { id: string }).id);
     const pending28 = ((await rest("GET", q, undefined, KEYS.reader)).body.thoughts ?? []) as M28[];
-    await sql`SELECT review_settled_part(${part28}::uuid, 'accept')`;
+    await sql`SELECT review_settled_part(${part28}::uuid, 'accept', 'seeded', ${{ name: "rest-reviewer", via: "test" }}::jsonb)`;
     const markRest = await rest("GET", q, undefined, KEYS.reader);
     const mr = (markRest.body.thoughts ?? []) as M28[];
     const markMcp = await mcp("validity", { ids: [older, newer, older, ghost] }, KEYS.reader);
@@ -6465,6 +6684,352 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE '[37] listing:%'`;
     await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('katherine johnson', 'dorothy vaughan', 'fortran manual', 'ibm 7090', 'mary jackson', 'annie easley', 'christine darden', 'mary winston', 'orphan ledger 37', 'order probe 37', 'bare ledger 37', 'edge ledger 37', 'edgeto ledger 37', 'pri ledger 37', 'due ledger 37') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+  }
+}
+
+console.log("\n[38] The bounded path between two entities through both doors (SMD-2993 PR 3): GET /v1/entity-path and MCP entity_path, one reply — the shortest path's entities in order and each hop's relation, direction and support (a superseded thought's counted), names in the text alone; a path of three hops found at the default cap, none at two, one of four found only at four, read from either end; one entity both ends, no hops; an entity with no relation, none; the search's budget reached, bound; from a hub to an entity on one of its relations within a small budget, the cheaper side expanded; a hop withdrawn, or a side grown, while the search runs, not seen (one snapshot); a connection lost mid-search rejecting that call alone; an id no entity has, or none, refused 404 naming it; the schema's bounds; a read key reads it, a capture key is refused");
+{
+  const { ENTITY_PATH } = await import("./store-sql.ts");
+  const q = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
+  const path = (o: Record<string, string | number>, key: string = KEYS.writer) => rest("GET", `/v1/entity-path?${q(o)}`, undefined, key);
+  type PEntity = { id: string; type: string; name?: string };
+  type PLink = { relation: string; direction: string; support: number; confidence: number };
+  type PPage = { from: string; to: string; maxHops: number; outcome: string; hops: number | null; capReached: boolean | null; entities: PEntity[]; links: PLink[]; read: number };
+  const page = (r: { body: unknown }) => r.body as PPage;
+  const own = async (content: string) => String((await rest("POST", "/v1/thoughts", { content })).body.id);
+  const KEY = "extract:test38@p1";
+  const record = (id: string, entities: unknown[], relations: unknown[]) =>
+    sql`SELECT record_thought_entities(${id}::uuid, ${KEY}, (${JSON.stringify(entities)}::text)::jsonb, (${JSON.stringify(relations)}::text)::jsonb, NULL, NULL, NULL)`;
+  const E = (name: string, type: string) => ({ name, type, confidence: 0.8 });
+  try {
+    const t = await Promise.all([1, 2, 3, 4, 5, 6, 7].map((n) => own(`[38] path: note ${n} on the harbour survey`)));
+    const alan = E("Alan Brook", "person"), bea = E("Bea Cole", "person"), harbour = E("Harbour Board", "organization");
+    const delta = E("Delta Survey", "project"), deltaB = E("Delta Bathymetry", "project"), echo = E("Echo Sounder", "tool"), fern = E("Fern Quay", "place");
+    // Alan and Bea are members of the Harbour Board (Alan in two thoughts); the board works on two projects, each using the
+    // sounder; the sounder co-occurs with the quay; Gale stands alone.
+    await record(t[0], [alan, bea, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "member_of", confidence: 0.9 }, { from: "Bea Cole", to: "Harbour Board", relation: "member_of", confidence: 0.7 }]);
+    await record(t[1], [harbour, delta, deltaB], [{ from: "Harbour Board", to: "Delta Survey", relation: "works_on", confidence: 0.8 }, { from: "Harbour Board", to: "Delta Bathymetry", relation: "works_on", confidence: 0.6 }]);
+    await record(t[2], [delta, deltaB, echo], [{ from: "Delta Survey", to: "Echo Sounder", relation: "uses", confidence: 0.8 }, { from: "Delta Bathymetry", to: "Echo Sounder", relation: "uses", confidence: 0.6 }]);
+    await record(t[3], [echo, fern], [{ from: "Echo Sounder", to: "Fern Quay", relation: "co_occurs_with", confidence: 0.5 }]);
+    await record(t[4], [alan, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "member_of", confidence: 0.6 }]);
+    await record(t[5], [E("Gale Solo", "person")], []);
+    // A second relation on the Alan-board hop, stated once and sorting before member_of by name (review pass 1: works_on
+    // sorted after it, so the order by name alone picked the same): the hop's link stays the most supported, its support
+    // its own.
+    await record(t[6], [alan, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "located_in", confidence: 0.4 }]);
+    // t[4] superseded: its relation still counts in the support (labelled, never left out).
+    await sql`UPDATE thoughts SET supersedes = ${t[4]}::uuid WHERE id = ${t[6]}::uuid`;
+    const [ids] = await sql`
+      SELECT (SELECT id::text FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'alan brook') AS alan,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'bea cole') AS bea,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'organization' AND normalized_name = 'harbour board') AS harbour,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'project' AND normalized_name = 'delta survey') AS delta,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'project' AND normalized_name = 'delta bathymetry') AS "deltaB",
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'tool' AND normalized_name = 'echo sounder') AS echo,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'place' AND normalized_name = 'fern quay') AS fern,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'gale solo') AS gale`;
+    assert(Object.values(ids).every((v) => typeof v === "string"), `the case stands: seven notes, eight entities, the relations among them (${JSON.stringify(ids)})`);
+
+    // Through both doors, one reply: Alan to Bea, two hops through the board.
+    const [p1, p1Mcp] = await Promise.all([path({ from: ids.alan, to: ids.bea }), mcp("entity_path", { from: ids.alan, to: ids.bea })]);
+    const pp = page(p1);
+    const p1R = rendered((v) => say.renderEntityPath(ok(v)), p1.body);
+    assert(p1.status === 200 && pp.outcome === "found" && pp.hops === 2 && pp.maxHops === 3 && pp.from === ids.alan && pp.to === ids.bea
+        && same(pp.entities.map((e) => e.id), [ids.alan, ids.harbour, ids.bea]) && same(pp.entities.map((e) => e.name), ["Alan Brook", "Harbour Board", "Bea Cole"])
+        && same(pp.links.map((l) => [l.relation, l.direction, l.support, l.confidence]), [["member_of", "out", 2, 0.9], ["member_of", "in", 1, 0.7]]) && pp.read > 0
+        && !p1Mcp.isError && p1R.content[0].text === p1Mcp.text && same(p1R.structuredContent, p1Mcp.sc)
+        && (p1Mcp.sc.entities as PEntity[]).every((e) => !("name" in e)) && p1Mcp.sc.from === ids.alan && p1Mcp.sc.to === ids.bea
+        && p1Mcp.text.startsWith(`A path of 2 hops from entity ${ids.alan} to entity ${ids.bea}, a shortest within 3 hops; another of the same length may stand. Each name as recorded,`)
+        && p1Mcp.text.includes(`1. "Alan Brook" — person (ID ${ids.alan})\n   → member_of: 2 thoughts, confidence up to 0.90\n2. "Harbour Board" — organization (ID ${ids.harbour})\n   ← member_of (to it): 1 thought, confidence up to 0.70\n3. "Bea Cole" — person (ID ${ids.bea})`),
+      `a path through both doors, one reply: the entities in order, each hop's relation, its direction from the hop's first entity and its support (a superseded thought's counted), the names in the text alone (${p1.status} ${JSON.stringify(pp.links)} | first difference: ${firstDiff(p1R.structuredContent, p1Mcp.sc)} | ${p1Mcp.text.slice(0, 160).replace(/\n/g, " | ")})`);
+
+    // A cap: three hops found at the default, none at two; four hops found only at four, from either end.
+    const [three, two, four3, four4, back4] = await Promise.all([path({ from: ids.alan, to: ids.echo }), path({ from: ids.alan, to: ids.echo, max_hops: 2 }),
+      path({ from: ids.alan, to: ids.fern }), path({ from: ids.alan, to: ids.fern, max_hops: 4 }), path({ from: ids.fern, to: ids.alan, max_hops: 4 })]);
+    const twoMcp = await mcp("entity_path", { from: ids.alan, to: ids.echo, max_hops: 2 });
+    const viaProject = (p: PPage) => [ids.delta, ids.deltaB].includes(p.entities[2]?.id);
+    assert(page(three).outcome === "found" && page(three).hops === 3 && page(three).entities[0].id === ids.alan && page(three).entities[1].id === ids.harbour && viaProject(page(three)) && page(three).entities[3].id === ids.echo
+        && page(two).outcome === "none" && page(two).hops === null && page(two).capReached === true && page(three).capReached === null && page(two).entities.length === 0 && twoMcp.text.startsWith(`No path of 2 hops or fewer between entity ${ids.alan} and entity ${ids.echo}: none stands within 2 hops`) && twoMcp.text.endsWith("max_hops up to 4 looks further.")
+        && page(four3).outcome === "none" && page(four3).capReached === true && page(four4).outcome === "found" && page(four4).hops === 4 && same(page(four4).links.at(-1) && [page(four4).links.at(-1)!.relation, page(four4).links.at(-1)!.direction], ["co_occurs_with", "both"])
+        && page(back4).hops === 4 && same(page(back4).entities.map((e) => e.id), [...page(four4).entities.map((e) => e.id)].reverse())
+        && same(page(back4).links.map((l) => l.direction), [...page(four4).links.map((l) => l.direction)].reverse().map((d) => d === "out" ? "in" : d === "in" ? "out" : d)),
+      `three hops found at the default cap and none at two (said so); four found only at four, ending in a symmetric relation; read from the other end, the same path reversed, each direction turned (${JSON.stringify([page(three).hops, page(two).outcome, page(four3).outcome, page(four4).hops, page(back4).links.map((l) => l.direction)])})`);
+
+    // One entity both ends; an entity with no relation; ids no entity has, or none.
+    const [self, alone, noUuid, unknown, unknownMcp] = await Promise.all([path({ from: ids.alan, to: ids.alan }), path({ from: ids.gale, to: ids.alan, max_hops: 4 }),
+      path({ from: "not-an-entity", to: ids.alan }), path({ from: ids.alan, to: "00000000-0000-4000-8000-000000000038" }), mcp("entity_path", { from: ids.alan, to: "00000000-0000-4000-8000-000000000038" })]);
+    const [selfMcp, aloneMcp] = await Promise.all([mcp("entity_path", { from: ids.alan, to: ids.alan }), mcp("entity_path", { from: ids.gale, to: ids.alan, max_hops: 2 })]);
+    assert(page(self).outcome === "found" && page(self).hops === 0 && same(page(self).entities.map((e) => e.id), [ids.alan]) && page(self).links.length === 0
+        && selfMcp.text === `Entity "Alan Brook" — person (ID ${ids.alan}) is both ends: a path of no hops.`
+        && page(alone).outcome === "none" && page(alone).read === 0 && page(alone).capReached === false
+        && aloneMcp.text === `No path between entity ${ids.gale} and entity ${ids.alan}: the search reached every entity one of them connects to, and none stands at any length (0 relation rows read).`
+        && noUuid.status === 404 && noUuid.body.code === "ENTITY_NOT_FOUND" && !("id" in noUuid.body)
+        && unknown.status === 404 && unknown.body.code === "ENTITY_NOT_FOUND" && unknown.body.id === "00000000-0000-4000-8000-000000000038"
+        && unknownMcp.isError && unknownMcp.text.startsWith(`Refused: no entity with id "00000000-0000-4000-8000-000000000038".`),
+      `one entity both ends, a path of no hops; an entity with no relation, none, nothing read, the cap not what ended it and no larger one named; an id that is no uuid refused 404 with no id among the facts, an id no entity has refused 404 naming it (${JSON.stringify([page(self).hops, page(alone).outcome, noUuid.status, unknown.body.id])})`);
+
+    // The budget reached: bound, said so.
+    const saved = { ...ENTITY_PATH };
+    let bound: PPage | null = null, boundText = "";
+    try {
+      Object.assign(ENTITY_PATH, { budget: 1 });
+      bound = page(await path({ from: ids.alan, to: ids.echo }));
+      boundText = (await mcp("entity_path", { from: ids.alan, to: ids.echo })).text;
+    } finally {
+      Object.assign(ENTITY_PATH, saved);
+    }
+    assert(bound?.outcome === "bound" && bound.hops === null && bound.entities.length === 0
+        && boundText.startsWith(`No path of 3 hops or fewer found between entity ${ids.alan} and entity ${ids.echo}: the search stopped where its next step would read past its budget`) && boundText.includes("a path may still exist")
+        && boundText.endsWith("so a path may still exist. A smaller max_hops finds no shorter one.") && !("stoppedAt" in bound),
+      `a search past its budget at its first step answers bound, a path perhaps still standing, and names no next step (${bound?.outcome} | ${boundText.slice(-120)})`);
+
+    // A hub, thirty relations, and one entity on a single one of them: from the hub, a budget of ten rows finds it, the
+    // search expanding the side with fewer edge rows (the entity's one) and reading no more than its budget; by frontier
+    // size alone the hub (one entity, thirty rows) went first and overran it (the measurement's first finding).
+    const spokes = Array.from({ length: 30 }, (_, i) => E(`Spoke ${i} of 38`, "topic"));
+    await record(t[5], [E("Gale Solo", "person"), E("Hub Station", "place"), ...spokes],
+      spokes.map((sp) => ({ from: "Hub Station", to: sp.name, relation: "located_in", confidence: 0.5 })));
+    const [{ hub, spoke }] = await sql`SELECT (SELECT id::text FROM ob1_entities WHERE normalized_name = 'hub station') AS hub, (SELECT id::text FROM ob1_entities WHERE normalized_name = 'spoke 7 of 38') AS spoke`;
+    const hubSaved = { ...ENTITY_PATH };
+    let fromHub: PPage | null = null, exact: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 10 });
+      fromHub = page(await path({ from: hub, to: spoke }));
+      // A budget exactly the cheaper side's rows (the spoke's one) is enough.
+      Object.assign(ENTITY_PATH, { budget: 1 });
+      exact = page(await path({ from: hub, to: spoke }));
+    } finally {
+      Object.assign(ENTITY_PATH, hubSaved);
+    }
+    assert(fromHub?.outcome === "found" && fromHub.hops === 1 && same(fromHub.entities.map((e) => e.id), [hub, spoke]) && fromHub.read <= 10 && exact?.outcome === "found" && exact.read === 1,
+      `from a hub of thirty relations to an entity on one, a budget of ten rows: found, the side with fewer edge rows expanded, no more read than the budget; a budget of exactly that side's one row, found too (${fromHub?.outcome} read ${fromHub?.read}; ${exact?.outcome} read ${exact?.read})`);
+
+    // A chain into the hub, Chain Start - Chain Link - spoke 7 - hub: the start's side expands three times running, and
+    // `read` is the rows each expanded frontier had, 1 + 2 + 2 (review pass 1: a count kept past its side's expansion
+    // read 1 + 1 + 1, and nothing held it; the next row holds that now).
+    const t8 = await own("[38] path: note 8, the chain to the hub station");
+    await record(t8, [E("Chain Start", "tool"), E("Chain Link", "tool"), E("Spoke 7 of 38", "topic")],
+      [{ from: "Chain Start", to: "Chain Link", relation: "uses", confidence: 0.5 }, { from: "Chain Link", to: "Spoke 7 of 38", relation: "uses", confidence: 0.5 }]);
+    const [{ chainStart }] = await sql`SELECT id::text AS "chainStart" FROM ob1_entities WHERE normalized_name = 'chain start'`;
+    const chain = page(await path({ from: chainStart, to: hub }));
+    assert(chain.outcome === "found" && chain.hops === 3 && chain.entities.at(-1)?.id === hub && chain.read === 5,
+      `a chain into the hub, its start's side expanded three times running: found in three hops, \`read\` the rows of each frontier expanded, 1 + 2 + 2 (${chain.outcome} ${chain.hops} read ${chain.read})`);
+
+    // A side's count dropped once it expands (review pass 2: since `read` counts the rows read, the row above no longer
+    // saw a kept count): from spoke 3, on the hub alone, to the chain's start, four hops through the hub. Spoke 3's side
+    // expands first (one row each, the tie to the asking end), then the chain's side three times, its rows fewer than
+    // the hub's thirty: found within twenty rows, 1 + 1 + 2 + 2. A count kept past spoke 3's expansion took its side
+    // again, into the hub's thirty, and answered bound.
+    const [{ spoke3 }] = await sql`SELECT id::text AS spoke3 FROM ob1_entities WHERE normalized_name = 'spoke 3 of 38'`;
+    const keptSaved = { ...ENTITY_PATH };
+    let around: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 20 });
+      around = page(await path({ from: spoke3, to: chainStart, max_hops: 4 }));
+    } finally {
+      Object.assign(ENTITY_PATH, keptSaved);
+    }
+    assert(around?.outcome === "found" && around.hops === 4 && around.entities[1]?.id === hub && around.read === 6,
+      `from a spoke to the chain's start through the hub, within twenty rows: found in four hops, each side's count taken again after it expands, 1 + 1 + 2 + 2 read (${around?.outcome} ${around?.hops} read ${around?.read})`);
+
+    // A write between a side's count and the read of its neighbours: the chain's start counted at one row, then thirty
+    // more written to it. The search reads one snapshot, so the thirty are not seen: found through the chain link, 1 + 2
+    // read, as before the write.
+    const [{ spoke7 }] = await sql`SELECT id::text AS spoke7 FROM ob1_entities WHERE normalized_name = 'spoke 7 of 38'`;
+    const capSaved = { ...ENTITY_PATH };
+    const fronts: string[][] = [];
+    let grown: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 10 });
+      ENTITY_PATH.beforeExpand = async (front) => {
+        fronts.push(front);
+        if (fronts.length === 1) {
+          await sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key)
+                    SELECT ${t8}::uuid, ${chainStart}::uuid, e.id, 'related_to', 0.5, ${KEY} FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38'`;
+        }
+      };
+      grown = page(await path({ from: chainStart, to: spoke7 }));
+    } finally {
+      Object.assign(ENTITY_PATH, capSaved);
+      await sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t8}::uuid AND relation = 'related_to'`;
+    }
+    const [{ linkId: firstLink }] = await sql`SELECT id::text AS "linkId" FROM ob1_entities WHERE normalized_name = 'chain link'`;
+    assert(grown?.outcome === "found" && grown.hops === 2 && grown.read === 3 && same(fronts, [[chainStart], [firstLink]]),
+      `a side grown past the budget between its count and its read: not seen, the search reading one snapshot; found through the chain link, 1 + 2 read (${grown?.outcome} ${grown?.hops} read ${grown?.read} ${JSON.stringify(fronts)})`);
+
+    // The same at the second step: the chain link grown by thirty between its count and its read, not seen.
+    const later: string[][] = [];
+    let grownLater: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 10 });
+      ENTITY_PATH.beforeExpand = async (front) => {
+        later.push(front);
+        if (later.length === 2) {
+          await sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key)
+                    SELECT ${t8}::uuid, ${front[0]}::uuid, e.id, 'related_to', 0.5, ${KEY} FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38'`;
+        }
+      };
+      grownLater = page(await path({ from: chainStart, to: spoke7 }));
+    } finally {
+      ENTITY_PATH.beforeExpand = null;
+      Object.assign(ENTITY_PATH, capSaved);
+      await sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t8}::uuid AND relation = 'related_to'`;
+    }
+    const [{ linkId }] = await sql`SELECT id::text AS "linkId" FROM ob1_entities WHERE normalized_name = 'chain link'`;
+    assert(grownLater?.outcome === "found" && grownLater.read === 3 && same(later, [[chainStart], [linkId]]),
+      `a side grown past the budget at the search's second step: not seen, found, 1 + 2 read (${grownLater?.outcome} read ${grownLater?.read} ${JSON.stringify(later)})`);
+
+    // A hop withdrawn while the search runs (both of the board's works_on rows, deleted before its first step reads):
+    // the search, its links and its names are one snapshot, so the path is found as it stood, each hop with its link.
+    const restore = () => record(t[1], [harbour, delta, deltaB], [{ from: "Harbour Board", to: "Delta Survey", relation: "works_on", confidence: 0.8 }, { from: "Harbour Board", to: "Delta Bathymetry", relation: "works_on", confidence: 0.6 }]);
+    let once: PPage | null = null, calls = 0;
+    try {
+      ENTITY_PATH.beforeExpand = async () => { if (calls++ === 0) await sql`DELETE FROM ob1_entity_edges WHERE from_entity_id = ${ids.harbour}::uuid AND relation = 'works_on'`; };
+      once = page(await path({ from: ids.alan, to: ids.echo }));
+    } finally {
+      ENTITY_PATH.beforeExpand = null;
+      await restore();
+    }
+    assert(once?.outcome === "found" && once.hops === 3 && viaProject(once) && once.read === page(three).read && calls > 1
+        && same(once.links.map((l) => [l.relation, l.direction]), [["member_of", "out"], ["works_on", "out"], ["uses", "out"]]) && same(once.links, page(three).links),
+      `a hop withdrawn while the search runs: the path found as the snapshot held it, each hop's link the snapshot's, \`read\` as without the write (${once?.outcome} ${calls} read ${once?.read} against ${page(three).read} ${JSON.stringify(once?.links)})`);
+
+    // A connection lost mid-search (its backend ended between two steps): the call rejects, nothing else does, and the
+    // next call answers (review pass 5: the search reads one snapshot in a transaction, set aside in pass 3 for the four
+    // promises PR 2's counts left rejected when theirs was lost).
+    {
+      const { SqlStore: PathStore } = await import("./store-sql.ts");
+      const lone = new PathStore(URL_, { max: 1 });
+      let stray = 0, ended = 0;
+      const onStray = () => { stray++; };
+      process.on("unhandledRejection", onStray);
+      let lost = "", again = "";
+      try {
+        await lone.entityPath(ids.alan, ids.echo, 3);
+        const [{ pid }] = await (lone as unknown as { sql: SQL }).sql`SELECT pg_backend_pid() AS pid`;
+        ENTITY_PATH.beforeExpand = async () => { if (ended++ === 1) await sql`SELECT pg_terminate_backend(${pid}::int)`; };
+        lost = await lone.entityPath(ids.alan, ids.echo, 3).then((v) => `answered ${v.outcome}`, (e: Error) => `rejected: ${e.message}`);
+        ENTITY_PATH.beforeExpand = null;
+        await Bun.sleep(300);
+        again = await lone.entityPath(ids.alan, ids.echo, 3).then((v) => `answered ${v.outcome} ${v.links.length}`, (e: Error) => `rejected: ${e.message}`);
+      } finally {
+        ENTITY_PATH.beforeExpand = null;
+        process.off("unhandledRejection", onStray);
+        await lone.close();
+      }
+      assert(lost.startsWith("rejected") && stray === 0 && again === "answered found 3",
+        `a search whose connection is lost between its steps rejects alone, no promise left rejected, and the next search answers (${lost} | ${stray} stray | ${again})`);
+    }
+
+    // Rows from review pass 3's whole-diff mutants (a reader's own, 108) and from later passes: each holds a mechanism no
+    // other row held.
+    {
+      // The `to` end's side runs out: none, the cap not what ended it.
+      const toOut = page(await path({ from: ids.alan, to: ids.gale, max_hops: 4 }));
+      assert(toOut.outcome === "none" && toOut.capReached === false, `an end with no relation asked as the other end: none, the cap not what ended it (capReached false) (${toOut.outcome} ${toOut.capReached})`);
+
+      // A hop read from the end that is its edge's `to` and from its `from`, a relation each way round and a symmetric
+      // one, each row's orientation set by hand (a recorded symmetric relation is stored by uuid order, random a run).
+      const raw = (from: string, to: string, relation: string) => sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key) VALUES (${t[5]}::uuid, ${from}::uuid, ${to}::uuid, ${relation}, 0.5, ${KEY})`;
+      const unraw = () => sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t[5]}::uuid AND (from_entity_id = ${ids.gale}::uuid OR to_entity_id = ${ids.gale}::uuid)`;
+      const dirs: string[] = [];
+      try {
+        for (const [f, tt, rel] of [[ids.fern, ids.gale, "uses"], [ids.gale, ids.fern, "uses"], [ids.fern, ids.gale, "related_to"], [ids.gale, ids.fern, "related_to"]] as const) {
+          await raw(f, tt, rel);
+          const p = page(await path({ from: ids.gale, to: ids.fern }));
+          dirs.push(`${p.outcome}:${p.links[0]?.relation}:${p.links[0]?.direction}`);
+          await unraw();
+        }
+      } finally { await unraw(); }
+      assert(JSON.stringify(dirs) === JSON.stringify(["found:uses:in", "found:uses:out", "found:related_to:both", "found:related_to:both"]),
+        `a one-hop path whose relation runs into its first entity, then out of it: in, then out; a symmetric one stored either way round: both (${JSON.stringify(dirs)})`);
+
+      // A hop stated by two thoughts at two confidences, written low then high and then high then low: the link's
+      // confidence the higher both times, whichever row the read returns first (review pass 5: a link taken from the
+      // search's rows kept the first row's confidence and passed every row).
+      const confs: string[] = [];
+      const at = (thought: string, confidence: number) => sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key) VALUES (${thought}::uuid, ${ids.gale}::uuid, ${ids.fern}::uuid, 'uses', ${confidence}, ${KEY})`;
+      const unat = () => sql`DELETE FROM ob1_entity_edges WHERE thought_id IN (${t[5]}::uuid, ${t[6]}::uuid) AND from_entity_id = ${ids.gale}::uuid AND to_entity_id = ${ids.fern}::uuid`;
+      try {
+        for (const [first, second] of [[0.3, 0.8], [0.8, 0.3]] as const) {
+          await at(t[5], first);
+          await at(t[6], second);
+          const p = page(await path({ from: ids.gale, to: ids.fern }));
+          confs.push(`${p.links[0]?.support}@${p.links[0]?.confidence}`);
+          await unat();
+        }
+      } finally { await unat(); }
+      assert(same(confs, ["2@0.8", "2@0.8"]),
+        `a hop stated twice at 0.3 and 0.8, written in either order: support 2, the confidence the higher (${JSON.stringify(confs)})`);
+
+      // A side grown by three rows between its count and its read, within the budget: not seen, 1 + 2 read.
+      const [{ chainLinkId }] = await sql`SELECT id::text AS "chainLinkId" FROM ob1_entities WHERE normalized_name = 'chain link'`;
+      let grew: PPage | null = null; let hooked = 0;
+      try {
+        ENTITY_PATH.beforeExpand = async () => {
+          if (hooked++ === 0) await sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key)
+            SELECT ${t8}::uuid, ${chainStart}::uuid, e.id, 'related_to', 0.5, ${KEY} FROM ob1_entities e WHERE e.normalized_name IN ('spoke 0 of 38', 'spoke 1 of 38', 'spoke 2 of 38')`;
+        };
+        grew = page(await path({ from: chainStart, to: spoke7 }));
+      } finally {
+        ENTITY_PATH.beforeExpand = null;
+        await sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t8}::uuid AND relation = 'related_to'`;
+      }
+      assert(grew?.outcome === "found" && grew.hops === 2 && grew.entities[1]?.id === chainLinkId && grew.read === 3,
+        `a side grown by three rows between its count and its read, within the budget: not seen, found, 1 + 2 read (${grew?.outcome} ${grew?.hops} read ${grew?.read})`);
+
+      // The budget spent across steps: the rows left shrink as the search reads, and bound says the rows read so far.
+      const spentSaved = { ...ENTITY_PATH };
+      let spent: PPage | null = null;
+      try { Object.assign(ENTITY_PATH, { budget: 3 }); spent = page(await path({ from: chainStart, to: hub })); } finally { Object.assign(ENTITY_PATH, spentSaved); }
+      assert(spent?.outcome === "bound" && spent.read === 3, `the chain to the hub within three rows: bound after reading 1 + 2, \`read\` 3, the rows left the budget less them (${spent?.outcome} read ${spent?.read})`);
+
+      // A hop's link by direction and by name: member_of stated each way once, then member_of against works_on, one each.
+      const tP = await own("[38] path: note 9, the board a member of Bea");
+      let pf: PPage | null = null, pg: PPage | null = null;
+      try {
+        await record(tP, [bea, harbour], [{ from: "Harbour Board", to: "Bea Cole", relation: "member_of", confidence: 0.95 }]);
+        pf = page(await path({ from: ids.alan, to: ids.bea }));
+        await record(tP, [bea, harbour], [{ from: "Harbour Board", to: "Bea Cole", relation: "works_on", confidence: 0.5 }]);
+        pg = page(await path({ from: ids.alan, to: ids.bea }));
+      } finally { await sql`DELETE FROM thoughts WHERE id = ${tP}::uuid`; }
+      const last = (p: PPage | null) => p?.links[1] && [p.links[1].relation, p.links[1].direction, p.links[1].support, p.links[1].confidence];
+      assert(same(last(pf), ["member_of", "in", 1, 0.7]) && same(last(pg), ["member_of", "in", 1, 0.7]),
+        `a hop's relation stated once each way: the in link, its support and confidence its own; against another relation, one each, the first by name (${JSON.stringify([last(pf), last(pg)])})`);
+
+      // MCP's value carries each link whole.
+      const p1Links = (p1Mcp.sc.links as PLink[]).map((l) => [l.relation, l.direction, l.support, l.confidence]);
+      assert(same(p1Links, [["member_of", "out", 2, 0.9], ["member_of", "in", 1, 0.7]]), `MCP's value carries each link's relation, direction, support and confidence (${JSON.stringify(p1Links)})`);
+
+      // None at the default cap of three names a larger one.
+      const none3 = await mcp("entity_path", { from: ids.alan, to: ids.fern });
+      assert(none3.text.endsWith("max_hops up to 4 looks further."), `none at the default cap of three names four (${none3.text.slice(-60)})`);
+
+      // Both ends unknown: refused naming the first.
+      const X1 = "00000000-0000-4000-8000-0000000038a1", X2 = "00000000-0000-4000-8000-0000000038a2";
+      const both = await path({ from: X1, to: X2 });
+      assert(both.status === 404 && both.body.id === X1, `both ends unknown: refused 404 naming the first (${both.status} ${both.body.id})`);
+
+      // A fractional cap is refused.
+      const frac = await path({ from: ids.alan, to: ids.bea, max_hops: 2.5 });
+      assert(frac.status === 400, `max_hops 2.5: 400 (${frac.status})`);
+
+      // An end padded and in upper case, through REST.
+      const padded = await path({ from: ` ${ids.alan} `, to: `${ids.bea.toUpperCase()}${" ".repeat(10)}` });
+      assert(padded.status === 200 && page(padded).from === ids.alan && page(padded).to === ids.bea && page(padded).outcome === "found",
+        `a padded from and an upper-case, padded to: found, both ends answered trimmed and lower-case (${padded.status} ${page(padded).from} ${page(padded).to})`);
+    }
+
+    // The schema's bounds; scope.
+    const shaped = await Promise.all([path({ from: ids.alan, to: ids.bea, max_hops: 0 }), path({ from: ids.alan, to: ids.bea, max_hops: 5 }), path({ from: ids.alan }), path({ from: "", to: ids.bea })]);
+    const [r, h] = await Promise.all([path({ from: ids.alan, to: ids.bea }, KEYS.reader), path({ from: ids.alan, to: ids.bea }, KEYS.hook)]);
+    assert(shaped.every((x) => x.status === 400) && r.status === 200 && h.status === 403 && h.body.code === "FORBIDDEN",
+      `a cap of 0 or 5, no other end, an empty id: 400; a read key reads it, a capture key is refused 403 (${JSON.stringify(shaped.map((x) => x.status))} ${r.status} ${h.status})`);
+  } finally {
+    ENTITY_PATH.beforeExpand = null;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[38] path:%'`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id)`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('alan brook', 'bea cole', 'harbour board', 'delta survey', 'delta bathymetry', 'echo sounder', 'fern quay', 'gale solo', 'hub station', 'chain start', 'chain link') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
   }
 }
 

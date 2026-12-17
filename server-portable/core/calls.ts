@@ -46,6 +46,7 @@ export const CALLS = {
   append_thought_evidence: (c, p, i) => c.appendThoughtEvidence(p, i),
   record_thought_mentions: (c, p, i) => c.recordThoughtMentions(p, i),
   review_supersession_proposal: (c, p, i) => c.reviewSupersessionProposal(p, i),
+  review_settled_part: (c, p, i) => c.reviewSettledPart(p, i),
   retry_failed: (c, p, i) => c.retryFailed(p, i),
   release_stale_leases: (c, p, i) => c.releaseStaleLeases(p, i),
   run_worker: (c, p, i) => c.runWorker(p, i),
@@ -62,6 +63,7 @@ export const CALLS = {
   entity: (c, p, i) => c.entity(p, i),
   list_entities: (c, p, i) => c.listEntities(p, i),
   entity_counts: (c, p, i) => c.entityCounts(p, i),
+  entity_path: (c, p, i) => c.entityPath(p, i),
   // The plugin rides here too: 117 lets a plugin's call state a priority on an item its row stands for (SMD-3665 PR 2).
   set_priority: (c, p, i, o) => c.setPriority(p, i, { plugin: o.plugin }),
   clear_priority: (c, p, i) => c.clearPriority(p, i),

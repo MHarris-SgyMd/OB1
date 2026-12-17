@@ -111,6 +111,9 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   REFUSED_ALREADY_SUPERSEDES: 409,
   REFUSED_PROPOSAL_WOULD_CYCLE: 409,
   REFUSED_SUPERSEDED_GONE: 422,
+  REFUSED_PART_STALE_READ: 409,
+  REFUSED_PART_ALREADY_DECIDED: 409,
+  REFUSED_PART_WRITER: 409,
   REFUSED_EMPTY_WORK_TYPE: 400,
   REFUSED_LIVE_LEASE_NEEDS_WORKER: 400,
   RUN_WORKER_DRAIN_NOT_AVAILABLE: 501,
@@ -152,6 +155,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   // The listing and the counts (SMD-2993 PR 2): the counts at a path of their own, so no entity id is ever taken for them.
   list_entities: { method: "GET", path: "/v1/entities", ok: 200, call: CALLS.list_entities },
   entity_counts: { method: "GET", path: "/v1/entity-counts", ok: 200, call: CALLS.entity_counts },
+  // The bounded path between two entities (SMD-2993 PR 3), at a path of its own as the counts.
+  entity_path: { method: "GET", path: "/v1/entity-path", ok: 200, call: CALLS.entity_path },
   list_thought_ids: { method: "GET", path: "/v1/thought-ids", ok: 200, call: CALLS.list_thought_ids },
   list_logged_searches: { method: "GET", path: "/v1/logged-searches", ok: 200, call: CALLS.list_logged_searches },
   list_supersession_proposals: { method: "GET", path: "/v1/proposals", ok: 200, call: CALLS.list_supersession_proposals },
@@ -173,6 +178,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   // A caller's statement of a thought's entity mentions from one source (SMD-3339 PR 2, migration 162).
   record_thought_mentions: { method: "POST", path: "/v1/thoughts/{id}/mentions", ok: 200, call: CALLS.record_thought_mentions },
   review_supersession_proposal: { method: "POST", path: "/v1/proposals/{id}/review", ok: 200, call: CALLS.review_supersession_proposal },
+  // A reviewer's decision on a settled part (SMD-4446 PR 3b-2, migration 171).
+  review_settled_part: { method: "POST", path: "/v1/settled-parts/{id}/review", ok: 200, call: CALLS.review_settled_part },
   retry_failed: { method: "POST", path: "/v1/workers/retry", ok: 200, call: CALLS.retry_failed },
   release_stale_leases: { method: "POST", path: "/v1/workers/release-leases", ok: 200, call: CALLS.release_stale_leases },
   run_worker: { method: "POST", path: "/v1/workers/run", ok: 200, call: CALLS.run_worker },

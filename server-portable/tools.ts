@@ -73,6 +73,8 @@ export const TOOLS = [
   // SMD-2993 PR 2: the entity listing (by type, by name, the most recently seen or the most mentioned) and its counts.
   { name: "list_entities", scope: "read" },
   { name: "entity_counts", scope: "read" },
+  // SMD-2993 PR 3: the bounded path between two entities.
+  { name: "entity_path", scope: "read" },
   { name: "capture_thought", scope: "capture" },
   // A capture-only key states a priority on a thought it captured (decision 10, migration 116), and 116 refuses it any other.
   { name: "set_priority", scope: "capture" },
@@ -106,6 +108,8 @@ export const TOOLS = [
   { name: "capture_deliverable", scope: "write" },
   { name: "verify_deliverable", scope: "write" },
   { name: "review_supersession_proposal", scope: "write" },
+  // SMD-4446 PR 3b-2 (migration 171): a reviewer's decision on a settled part, open to any write key as a proposal's is.
+  { name: "review_settled_part", scope: "write" },
   { name: "retry_failed", scope: "write" },
   { name: "release_stale_leases", scope: "write" },
   { name: "run_worker", scope: "write" },

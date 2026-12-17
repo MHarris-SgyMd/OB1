@@ -95,6 +95,7 @@ import { loadEnv } from "./env.ts";
 import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
 import { applyFunctionSettings, assertThrowawayDatabase, matchThoughtsOid, migratorEnv, requireDatabaseUrl, routingAt, runMigrator } from "../db/test-support.ts";
 import { LOOPBACK_HOSTS } from "../db/connect.ts";
+import type { LmeQuestion } from "./lib.ts";
 
 loadEnv();
 
@@ -133,7 +134,7 @@ const RERANKS = list("OB1_EVAL_QUANT_RERANK", "1,2,4,10");
 const K = 10;
 const BATCH = 200;
 
-type Question = { question_id: string; question_type: string; question: string; answer_session_ids: string[] };
+type Question = Pick<LmeQuestion, "question_id" | "question_type" | "question" | "answer_session_ids">;
 type Arm = "halfvec" | "binary" | "vector";
 const ALL_ARMS: Arm[] = ["halfvec", "binary", "vector"];
 

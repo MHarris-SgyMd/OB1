@@ -935,6 +935,9 @@ function reasoningFields(rawValue: string | undefined, unset: "on" | "off"): Rec
 
 export type EmbedKind = "query" | "document";
 
+/** One window of a thought's text as it is stored: its words, its vector, and the blurb it was embedded with, if any (SMD-5391). */
+export type EmbeddedChunk = { content: string; embedding: number[]; context?: string };
+
 export type EmbeddedCapture = {
   embedding: number[];
   /**
@@ -943,7 +946,7 @@ export type EmbeddedCapture = {
    * re-reading the configuration at each call site.
    */
   model: string;
-  chunks: { content: string; embedding: number[]; context?: string }[];
+  chunks: EmbeddedChunk[];
   /** Windows that were meant to carry a blurb and went in bare instead. */
   contextFailures: number;
   /**

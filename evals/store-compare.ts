@@ -47,6 +47,7 @@ import {
   PgEngine, externalEngines, dedupTopK, recallAt, nowMs,
   type Point, type Filter, type Store, type ExternalEngine, type PgIndexKind,
 } from "./store-backends.ts";
+import type { CorpusItem as Item } from "./linear-corpus.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CORPUS = process.env.OB1_EVAL_CORPUS ?? "/tmp/linear-corpus-full.json";
@@ -80,7 +81,6 @@ async function readJson<T>(path: string): Promise<{ ok: true; value: T } | { ok:
   }
 }
 
-type Item = { id: string; title: string; text: string; labels: string[] };
 const corpus = await readJson<Item[]>(CORPUS);
 if (!corpus.ok) {
   if (corpus.missing) console.error(`No corpus at ${CORPUS}. Build it with \`bun build-linear-corpus.ts\`.`);

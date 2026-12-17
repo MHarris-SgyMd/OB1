@@ -109,6 +109,8 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     // SMD-2993 PR 2: the listing's name with spaces and & in the query, its key with a +; the counts' filters likewise.
     list_entities: { name: "Ada & Byron?", type: "person", role: "author", extraction_key: "source:api:gmail+x", min_mentions: 0, order: "mentions", after: "ZW50aXRpZXM", limit: 3 },
     entity_counts: { type: "tool", role: "cc", extraction_key: "extract:qwen2.5:7b+x@p3" },
+    // SMD-2993 PR 3: the two ends and the cap ride the query string.
+    entity_path: { from: ID, to: "22222222-2222-4222-8222-222222222222", max_hops: 2 },
     list_thought_ids: { limit: 2, after: ID },
     list_logged_searches: { since: "2026-10-01T00:00:00+02:00", limit: 3 },
     list_supersession_proposals: { status: "all", lineage: false, limit: 2, judge_key: "consolidate:h2o-lightning-4b+qwen3.8:27b@p4d3", after: proposalCursor({ status: "all", lineage: false, judgeKey: "consolidate:h2o-lightning-4b+qwen3.8:27b@p4d3" }, "0.90", "2026-09-25 00:00:00+00", "22222222-2222-4222-8222-222222222222") },
@@ -131,6 +133,7 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     // SMD-3339 PR 2: the thought in the path, the source and the set in the body; a role, nulls and a name with odd characters.
     record_thought_mentions: { id: ID, source: "gmail", mentions: [{ name: "Ada & more?", type: "person", confidence: 0.9, role: "author" }, { name: "PostgreSQL", type: "tool", confidence: null, role: null }] },
     review_supersession_proposal: { id: ID, decision: "accept", direction: "older", note: "a note & more?", force: true },
+    review_settled_part: { id: ID, decision: "accept", was: "rejected", was_at: "2026-12-14T05:00:52.419Z", note: "a note & more?", force: true },
     retry_failed: { work_type: "extract:x@p1" },
     release_stale_leases: { work_type: "extract:x@p1", include_live: false },
     run_worker: { work_type: "extract:x@p1", dry_run: true, limit: 3 },

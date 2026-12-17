@@ -231,6 +231,9 @@ export function groupTicketRows(rows: BrainRow[]): Map<string, BrainRow[]> {
   return byIssue;
 }
 
+/** One row's change in a chain's relink: the pointer it should hold (null: none), the other pointers dropped, and a capture-only pointer not carried (SMD-5391). */
+export type PointerChange = { row: BrainRow; wanted: string | null; dropped?: string[]; notCarried?: string };
+
 /**
  * The `supersedes` pointer each row of one identifier should carry, given the
  * order the head decides: head → next → … → last, and the last carries the
@@ -254,7 +257,7 @@ export function groupTicketRows(rows: BrainRow[]): Map<string, BrainRow[]> {
  * clears: a key's header paste pointing at its own thought T left the chain's
  * tail superseding T after a write key took it (SMD-2670).
  */
-export function desiredPointers(order: BrainRow[]): { row: BrainRow; wanted: string | null; dropped?: string[]; notCarried?: string }[] {
+export function desiredPointers(order: BrainRow[]): PointerChange[] {
   const ids = new Set(order.map((r) => r.id));
   const tail = order.length - 1;
   const outside = (r: BrainRow): r is BrainRow & { supersedes: string } => r.supersedes !== null && !ids.has(r.supersedes);
@@ -269,7 +272,7 @@ export function desiredPointers(order: BrainRow[]): { row: BrainRow; wanted: str
   // it, which every dropped pointer's holder has. A pointer onto the thought
   // the tail keeps is not dropped (SMD-2670's review pass 2).
   const dropped = [...new Set(foreign.slice(1))].filter((p) => p !== foreign[0]);
-  const out: { row: BrainRow; wanted: string | null; dropped?: string[]; notCarried?: string }[] = [];
+  const out: PointerChange[] = [];
   for (let i = 0; i < order.length; i++) {
     const r = order[i];
     const wanted = i < tail ? order[i + 1].id : foreign[0] ?? null;
@@ -643,7 +646,7 @@ export function rowColumns(sql: SQL) {
 async function chainRows(w: Writer, identifier: string, order: BrainRow[]): Promise<{ changed: number; refusal?: string }> {
   const changes = desiredPointers(order);
   if (changes.length === 0) return { changed: 0 };
-  const say = (c: { row: BrainRow; wanted: string | null; dropped?: string[]; notCarried?: string }) => `${c.row.id} ${c.wanted ? `→ ${c.wanted}` : "cleared"}${c.row.supersedes && c.row.supersedes !== c.wanted ? ` (was ${c.row.supersedes})` : ""}${c.dropped ? ` — a second outside pointer (${c.dropped.join(", ")}) has no place in one chain and is DROPPED` : ""}${c.notCarried ? ` — its pointer onto ${c.notCarried} is a capture-only key's, which lapses only where its capture wrote it, and is DROPPED, not carried to the tail` : ""}`;
+  const say = (c: PointerChange) => `${c.row.id} ${c.wanted ? `→ ${c.wanted}` : "cleared"}${c.row.supersedes && c.row.supersedes !== c.wanted ? ` (was ${c.row.supersedes})` : ""}${c.dropped ? ` — a second outside pointer (${c.dropped.join(", ")}) has no place in one chain and is DROPPED` : ""}${c.notCarried ? ` — its pointer onto ${c.notCarried} is a capture-only key's, which lapses only where its capture wrote it, and is DROPPED, not carried to the tail` : ""}`;
   if (w.dryRun) { w.log(`  ~ ${identifier}: would re-chain ${changes.map(say).join(", ")}`); return { changed: changes.length }; }
   // A write the database refuses undoes EVERY write before it — the clears and
   // the sets that landed — in reverse: the pointers a person set were promised
