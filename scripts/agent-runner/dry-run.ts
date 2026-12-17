@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * dry-run.ts — the agent runner's selection, as a dry run (SMD-4087 cut 1): which labelled ticket a run would take
  * now, and why it skips each other one. It reads the board from Linear, branches and worktrees from git, open pull
@@ -8,13 +8,14 @@
  * selection it reads for rework too (SMD-5325, rework-reads.ts): the agent-rework board, the runner's run records and
  * claims' token files, and each reached PR's feedback through GitHub's GraphQL API, and shows those verdicts first.
  *
- *   bun --no-env-file --config=/dev/null scripts/agent-runner/dry-run.ts   # the config in ~/.config/open-brain/agent-runner/
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/dry-run.ts   # the config in ~/.config/open-brain/agent-runner/
  *     … --config <path> reads another config, and … --json prints the verdicts as JSON
  *   bun scripts/agent-runner/dry-run.ts --self-check                       # every rule and reader on fixtures, offline
  *
  * Bun otherwise reads a .env and a bunfig.toml from the working directory: a .env can set a proxy, TLS or logging
- * setting that reaches every request, and a bunfig.toml can preload code before this file runs. The two flags keep
- * both out, and the dry run refuses to start without them, or with any setting in its environment that could reroute
+ * setting that reaches every request, and a bunfig.toml can preload code before this file runs. Two of the start
+ * flags keep both out and the third keeps Bun from fetching a package (guard.ts `START_FLAGS`); the dry run refuses to
+ * start without the three, or with any setting in its environment that could reroute
  * a request, change what TLS trusts, log headers or load code (RISKY_ENV). Until the stable brain answers claims over
  * its REST core (v2.0.0, with its proxy's /api route), every ticket's claims can't be read: the dry run says so and
  * takes nothing. It reads the runner's own keys alone, at fixed paths in ~/.config/open-brain/agent-runner/ (0700):
@@ -55,7 +56,7 @@ import {
   type Fetch,
   type Runner,
 } from "./facts.ts";
-import { isObject, printable, shownText } from "./guard.ts";
+import { START_FLAGS, isObject, printable, shownText, startFlagsProblem } from "./guard.ts";
 import { parseLimits } from "./gates.ts";
 import { readWorkFacts } from "./precheck.ts";
 import { feedbackFor } from "./rework.ts";
@@ -117,8 +118,8 @@ export const KEY_SHAPES = {
   brain: /^[0-9a-f]{64}$/,
   github: /^(ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})$/,
 } as const;
-/** The flags the dry run must be started with, so Bun reads no .env and no bunfig.toml from the working directory. */
-export const START_FLAGS = ["--no-env-file", "--config=/dev/null"];
+// The runner's start flags and their one check: guard.ts's, under the names this module's callers know.
+export { START_FLAGS, startFlagsProblem };
 const START = `bun ${START_FLAGS.join(" ")} scripts/agent-runner/dry-run.ts`;
 
 /**
@@ -528,7 +529,8 @@ export async function main(io: Io): Promise<number> {
     io.out(`${START} [--config <path>] [--json] | bun scripts/agent-runner/dry-run.ts --self-check   (the README beside this script has the config)`);
     return 0;
   }
-  if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return refuse(`start it as ${START}: Bun otherwise reads a .env and a bunfig.toml, which can load code, from the working directory`);
+  const flags = startFlagsProblem(io.execArgv);
+  if (flags) return refuse(flags);
   const risky = riskyEnv(io.env);
   if (risky.length) return refuse(`the environment sets ${risky.join(", ")}, which could reroute a request, change what TLS trusts, log headers or load code: unset it for the run`);
   const dirProblem = privateDirProblem(io.runnerDir);
@@ -1648,9 +1650,13 @@ async function selfCheck(): Promise<number> {
       };
       const io = (over: Partial<Io> = {}): Io => ({ argv: [], env: {}, runnerDir, home: root, tmpRoot, platform: "darwin", execArgv: [...START_FLAGS], cwd: root, fetch: mainFetch, spawnImpl: mainSpawn, out: (s) => lines.push(s), err: (s) => errs.push(s), ...over });
       const nothingSent = () => mainSent.length === 0;
-      await ok(async () => (await main(io({ execArgv: ["--no-env-file"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("bun --no-env-file --config=/dev/null") === true, "a start without both --no-env-file and --config=/dev/null is refused before anything is read");
+      await ok(async () => (await main(io({ execArgv: ["--no-env-file", "--config=/dev/null"] }))) === 2 && nothingSent() && errs.at(-1)?.endsWith(startFlagsProblem(["--no-env-file", "--config=/dev/null"]) ?? "no problem") === true, "a start with the two older flags and no --no-install is refused before anything is sent, in the words every command gives (guard.ts startFlagsProblem, SMD-5376)");
+      // No one flag stands for the three: the command refuses a start that lacks any one of them (review pass 2; the
+      // rows went in pass 3 with the checks they held and came back in pass 4, when a call narrowed to pass one older
+      // flag stood in every command).
+      for (const flag of START_FLAGS) await ok(async () => (await main(io({ execArgv: START_FLAGS.filter((f) => f !== flag) }))) === 2 && nothingSent() && errs.at(-1)?.includes(`(this start had no ${flag})`) === true, `a start with every flag but ${flag} is refused before anything is sent, naming it`);
       await ok(async () => (await main(io({ argv: ["--bogus"] }))) === 2 && nothingSent() && errs.at(-1)?.includes("unknown option") === true, "an unknown option is refused before anything is read");
-      await ok(async () => (await main(io({ argv: ["--help"] }))) === 0 && lines.at(-1)?.startsWith("bun --no-env-file --config=/dev/null scripts/agent-runner/dry-run.ts") === true && nothingSent(), "--help prints how to start it, and sends nothing");
+      await ok(async () => (await main(io({ argv: ["--help"] }))) === 0 && lines.at(-1)?.startsWith("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/dry-run.ts") === true && nothingSent(), "--help prints how to start it, and sends nothing");
       writeFileSync(join(runnerDir, "brain.key"), "not-a-brain-key\n", { mode: 0o600 });
       await ok(async () => (await main(io({ env: { HTTP_PROXY: "http://proxy:8080" } }))) === 2 && nothingSent() && errs.at(-1)?.includes("HTTP_PROXY") === true, "a proxy setting in the environment is refused before any key is read or request sent");
       await ok(async () => (await main(io({ env: { SSL_CERT_FILE: "/x.pem", BUN_OPTIONS: "--preload=x" } }))) === 2 && errs.at(-1)?.includes("BUN_OPTIONS, SSL_CERT_FILE") === true, "a TLS trust or code-loading setting is refused, each named");

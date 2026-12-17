@@ -1521,6 +1521,13 @@ export function priorityFindingsValue(row: { pending?: unknown; oldest_s?: unkno
 }
 
 /**
+ * A preflight row that advises and never fails: ok, a warning with its remedy,
+ * or a skip. The rows read off one of brain_info's facts (threadsRow,
+ * priorityFindingsRow, settledPartsRow) and telemetry's are this shape (SMD-5391).
+ */
+export type AdvisoryRow = { status: "ok" | "warn" | "skip"; detail: string; fix?: string };
+
+/**
  * A preflight row for a fact its read did not get (`unread`): a warning with the remedy for its reason — the grant the
  * read needs when refused, the search path when its table is out of the role's sight, a wait when a lock or the cap
  * stopped it or the whole read's deadline came first, else the tables it reads. One shape for the rows read off these facts (threadsRow, priorityFindingsRow, settledPartsRow).
@@ -1544,7 +1551,7 @@ export const PRIORITY_GRANT_FIX = "Grant the priority group (SMD-3663): cd db &&
  * kind and the oldest's age, and the decided in 30 days; a skip before 142; a warning when the read was refused or did
  * not answer — a queue, not a fault, so pending findings never warn. A function of the fact alone, as threadsRow is.
  */
-export function priorityFindingsRow(f: PriorityFindingsFact | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
+export function priorityFindingsRow(f: PriorityFindingsFact | null, u: Unread | undefined): AdvisoryRow {
   if (f === null) {
     if (!u) return { status: "skip", detail: "not checked — priority_findings does not exist (migration 142 not applied)" };
     return unreadRow(u, { refused: PRIORITY_GRANT_FIX, timeout: "A migration or a long transaction may hold priority_findings; run preflight again once it has finished.", reads: "priority_findings" });
@@ -1587,7 +1594,7 @@ const PARTS_OR_LOCKED = "Or the read waited on a lock for as long: a migration o
  * message's English words, and a server whose lc_messages is another language says a lock's timeout in other words:
  * the row then led with the cap. An entry with no SQLSTATE gets both answers.
  */
-export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
+export function settledPartsRow(f: SettledPartsQueue | null, u: Unread | undefined): AdvisoryRow {
   if (f === null) {
     if (!u) return { status: "skip", detail: "not checked — settled_parts does not exist (migration 151 not applied)" };
     const timeout = u.sqlstate === "55P03" ? PARTS_LOCKED : `${PARTS_CAPPED} ${PARTS_OR_LOCKED}`;
@@ -3047,7 +3054,7 @@ export function threadsLine(db: Pick<DatabaseSummary, "threads" | "unread">): st
  * says so. It names no key: db/threads.ts --status does. A function of the fact alone, so each branch is held without
  * a brain to stage it (review pass 1).
  */
-export function threadsRow(t: ThreadsFact | null, u: Unread | undefined): { status: "ok" | "warn" | "skip"; detail: string; fix?: string } {
+export function threadsRow(t: ThreadsFact | null, u: Unread | undefined): AdvisoryRow {
   if (t === null) {
     if (!u) return { status: "skip", detail: "no thread_relink — migration 120 (SMD-3306) is not applied, so no thread's edges stand yet." };
     // The census reads thought_facets and thoughts.

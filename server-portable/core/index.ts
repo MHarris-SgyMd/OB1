@@ -30,6 +30,7 @@ import { PROBE_WORD, startProviderReprobe } from "../provider-health.ts";
 import { mayLeaveBox } from "../egress.ts";
 import { resolveJevConfig } from "../jev.ts";
 import type { LatestListenOrder, PluginSql } from "../store.ts";
+import { PLUGINS } from "../../plugins/registry.ts";
 
 export type { CoreDeps, CoreEnv, Ctx } from "./context.ts";
 export type { Outcome, Refusal, RefusalCode, Failure } from "./refusal.ts";
@@ -46,9 +47,18 @@ export { installBackgroundSlots } from "../slots.ts";
 export { mendIntervalFrom, newMendState, type MendState } from "./mend.ts";
 export { reprobeIntervalFrom } from "../provider-health.ts";
 
+/**
+ * Plugins whose name reserves no label (SMD-5384, the maintainer's call, 2026-12-16): the example plugin is a template,
+ * writes no label of its own (its hook captures under `example-hook`), and its name is a word any client may use as a
+ * source or a key.
+ */
+const LABEL_FREE_PLUGINS: ReadonlySet<string> = new Set<string>(["example"]);
+
 /** The operations, each taking the caller's principal and the tool's typed input. */
 export function createCore(deps: CoreDeps) {
-  const ctx: Ctx = createContext(deps);
+  // The tree's plugins own their labels (SMD-5384), whether or not this brain runs them, but for LABEL_FREE_PLUGINS.
+  const pluginNames = deps.pluginNames ?? PLUGINS.map((p) => p.name).filter((name) => !LABEL_FREE_PLUGINS.has(name));
+  const ctx: Ctx = createContext({ ...deps, pluginNames });
   return {
     search: bind(ctx, reads.search),
     fetch: bind(ctx, reads.fetchThought),
@@ -95,6 +105,7 @@ export function createCore(deps: CoreDeps) {
     entity: bind(ctx, graph.entity),
     listEntities: bind(ctx, graph.listEntities),
     entityCounts: bind(ctx, graph.entityCounts),
+    entityPath: bind(ctx, graph.entityPath),
     setPriority: bind(ctx, priority.setPriority),
     clearPriority: bind(ctx, priority.clearPriority),
     priorityHistory: bind(ctx, priority.priorityHistory),

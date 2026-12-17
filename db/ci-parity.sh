@@ -482,6 +482,7 @@ free_rows() {
   nodb .                 scripts/suite-sections.ts --self-check
   nodb .                 scripts/assemble-release.ts --self-check
   nodb .                 scripts/agent-runner/dry-run.ts --self-check
+  nodb .                 scripts/agent-runner/start-flags-check.ts --self-check
   nodb .                 scripts/agent-runner/brief-check.ts --self-check
   nodb .                 scripts/agent-runner/claims-check.ts --self-check
   nodb .                 scripts/agent-runner/board-check.ts --self-check
@@ -495,6 +496,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/report-check.ts --self-check
   nodb .                 scripts/agent-runner/reading-check.ts --self-check
   nodb .                 scripts/agent-runner/rework-check.ts --self-check
+  nodb .                 scripts/agent-runner/round-check.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-forwarding-sh.ts
   nodb server-portable    test-auth.ts

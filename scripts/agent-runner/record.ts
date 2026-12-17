@@ -106,6 +106,29 @@ export type ReviewCounts = {
 export const SESSION_UNENDED = "unknown";
 
 /**
+ * One rework round of a published run, as the published run's record keeps it (`RunRecord.rounds`, SMD-5327). Each
+ * round number is read once, from the list's last entry for it (review pass 3):
+ *   - `n`, the round's number, from 1;
+ *   - `run`, the round's own run id, whose record says the rest;
+ *   - `readAt`, when the round read its feedback from the PR. Only a round whose push landed (`pushed` `yes`) moves the
+ *     feedback's window to it, so feedback made after it is the next round's: a round that pushed nothing acted on
+ *     nothing it read, and that feedback stays the next round's (SMD-5327 PR 1 review pass 2). The latest such round's
+ *     time decides; one that doesn't parse holds the ticket rather than fall back to an earlier round's (review pass 3);
+ *   - `sessionStarted`, whether its worker session started. Only such a round counts toward `limits.reworkRounds`: a
+ *     round that ended before its session (a conflict at the merge, a service not answering) doesn't;
+ *   - `pushedHead`, the head the round would push to the PR, written before the push, or null while it has none;
+ *   - `pushed`, what came of that push: `yes`, GitHub took it; `no`, it didn't land (GitHub refused it, or it never ran,
+ *     `main`'s branch moved since); `maybe`, it ran and threw or failed in a way that leaves it unknown, until a read of
+ *     the PR's head settles it. Absent while the round hasn't pushed; absent with a `pushedHead` and no `endedAt`, the
+ *     round stopped between writing its head and its push's outcome, so the push may have run, read as a `maybe`
+ *     (review pass 3). Only a `yes` makes `pushedHead` the head the runner last pushed: the latest counted round's, by
+ *     `n`, whose push is `yes`, else the record's `head`; a later `maybe` leaves that unknown (rework-reads.ts
+ *     `publishedRun`);
+ *   - `endedAt` and `ended`, when the round ended and how, in the runner's words; absent while it runs.
+ */
+export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string };
+
+/**
  * A run's facts, the whole of `record.json`. The runner writes it; the agent can't. Every field a later cut needs is
  * here from the start, so the shape doesn't change under a running record: unset fields are null or empty until their
  * step sets them.
@@ -187,6 +210,12 @@ export type RunRecord = {
   branchEnd?: "deleted" | "left";
   /** CI's result on the head the runner pushed, once it finished and was said on the ticket (cut 3b-3b): the head, and the names of its runs that didn't pass. Said once per head. */
   ci?: { head: string; failed: string[] };
+  /**
+   * A published run's rework rounds, oldest first (SMD-5327; docs/agent-runner.md, "Responding to review"), each also a
+   * run with a record of its own, which is pruned after 90 days where this one is kept while its PR is open. The rework
+   * rule reads them (rework-reads.ts `publishedRun`). A record without the field has had no round.
+   */
+  rounds?: ReworkRound[];
   /**
    * When a published run's claim's lease ends, as the brain last said at a renewal step 0's reconcile read (cut 3b-3b
    * review pass 1). Past it, the claim may have lapsed, and a renewal that doesn't say it revived the claim (its reply

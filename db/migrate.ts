@@ -484,7 +484,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
 
   /**
    * Values substituted into the migration templates. Defined in config.mjs, not
-   * here, because db/test-support.ts and db/test-schema.ts substitute the same
+   * here, because db/test-support.ts and db/test-schema/support.ts substitute the same
    * templates and each used to carry its own hardcoded pair of replacements.
    */
   const SUBSTITUTIONS = migrationValues();

@@ -32,7 +32,7 @@ import { EGRESS_UNITS, KEYED_UNITS, hostOf, localKnob, type EgressTerm, type Egr
 import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
-import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding } from "./consolidate-decide.ts";
+import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding, type PartsStoreRow } from "./consolidate-decide.ts";
 import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, settledPartsCheck, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
 import { LATEST_MIGRATION } from "./version.ts";
@@ -266,7 +266,7 @@ const chatIsOwn = Boolean(env.OB1_CHAT_BASE_URL || env.OB1_CHAT_API_KEY);
  * operator's decision on a finding (UPDATE) (SMD-3671), and read by list_priority_findings, brain_info and preflight's
  * own priority findings row (PR 2): a clause of its own naming what the missing privilege fails, no board lost for it.
  */
-function priorityUngrantedWords(ungranted: readonly string[]): string {
+function priorityUngrantedWords(ungranted: readonly string[], hasOverrideStep = false): string {
   const weights = ungranted.filter((g) => g.startsWith("priority_weight_settings "));
   const sources = ungranted.filter((g) => g.startsWith("thought_sources "));
   const findings = ungranted.filter((g) => g.startsWith("priority_findings "));
@@ -299,7 +299,12 @@ function priorityUngrantedWords(ungranted: readonly string[]): string {
       : "the priority review's scan (ob1_priority_review) fails naming priority_findings (migration 142)");
   }
   const board = rest.some((g) => g === "priority_assertions SELECT" || g === "open_items SELECT") || weights.includes("priority_weight_settings SELECT") || sources.length > 0;
-  return `${clauses.join("; ")}${board ? "; plan_context answers with no board (SMD-2684)" : ", and nothing else does"}`;
+  // 172's override step needs SELECT, INSERT and UPDATE on the findings: without one, set_priority and clear_priority
+  // still write and skip it, failing nothing, so it is said after what fails (SMD-5390 review pass 1) — on a brain whose
+  // writers have the step at all (review pass 3: before 172 there is nothing to skip).
+  const skips = hasOverrideStep && findings.some((g) => g === "priority_findings SELECT" || g === "priority_findings INSERT" || g === "priority_findings UPDATE");
+  return `${clauses.join("; ")}${board ? "; plan_context answers with no board (SMD-2684)" : ", and nothing else does"}`
+    + (skips ? "; set_priority and clear_priority quietly skip opening an override finding at once, which the scan still finds where its own role holds the grants (migration 172)" : "");
 }
 
 /**
@@ -1713,6 +1718,14 @@ const configFailed = results.some((r) => r.status === "fail");
 
 // ── Connectivity and schema ──────────────────────────────────────────────────
 // Only worth attempting once the configuration itself is coherent.
+
+/** One overload of a core function as pg_proc gives it: its argument count, its signature and its body (SMD-5391). */
+type ProcRow = { nargs: number; sig: string; src: string };
+/**
+ * A grant group's row, as each group's grants query reads it: whether its table stands, the group's functions that
+ * are absent, and the privileges on its tables and sequences the role lacks (null when the table is absent) (SMD-5391).
+ */
+type GrantsRow = { has_table: boolean; missing: string[]; ungranted: string[] | null };
 
 if (configFailed) {
   add("data layer", "skip", "skipped — fix the configuration above first");
@@ -3582,7 +3595,7 @@ if (configFailed) {
                    -- CASE, not OR: the text form raises for a table that is not there (a brain before 158).
                    CASE WHEN to_regclass('public.work_claim_waits') IS NULL THEN NULL
                         ELSE ARRAY(SELECT x FROM unnest(ARRAY['SELECT', 'INSERT']) x WHERE NOT has_table_privilege('public.work_claim_waits', x)) END AS waits_ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null; waits_ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as (GrantsRow & { waits_ungranted: string[] | null })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const tc = Array.isArray(tcRows) ? tcRows[0] : null;
           // The log settings, read apart: a role that may not read one says nothing here rather than failing the row.
           const LOG_SETTINGS = ["log_statement", "log_min_duration_statement", "log_min_duration_sample", "log_statement_sample_rate", "log_transaction_sample_rate",
@@ -3755,8 +3768,10 @@ if (configFailed) {
                                     -- table that is not there (review pass 1; the write-privileges row's guard). A table a
                                     -- later migration adds, absent, is no grant missing: 117's open_items on a brain at 116
                                     -- (SMD-3665 review pass 3); 116's own, absent, still are (pass 5).
-                                    WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN g.since <= '116' ELSE NOT has_table_privilege('public.' || g.t, g.p) END) END AS ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                                    WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN g.since <= '116' ELSE NOT has_table_privilege('public.' || g.t, g.p) END) END AS ungranted,
+                   -- 172's override step, which the writers skip without the findings' grants (SMD-5390 review pass 3).
+                   to_regprocedure('public.ob1_priority_override_step(text, text, timestamp with time zone)') IS NOT NULL AS has_override_step`)
+            .then((r) => r as (GrantsRow & { has_override_step: boolean })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const pr = Array.isArray(prRows) ? prRows[0] : null;
           if (!pr) {
             add("priority", "warn", `could not verify: ${(prRows as Error).message}`, "The check reads priority_assertions and 116's functions in public; the message says why it failed.");
@@ -3766,7 +3781,7 @@ if (configFailed) {
             add("priority", "fail", `migration 116's ${pr.missing.join(", ")} missing under 116's signature; set_priority, clear_priority and priority_history call them`,
                 ledgerRemedy("116", "Apply db/migrations/116_priority_assertions.sql."));
           } else if (pr.ungranted?.length) {
-            add("priority", "warn", `the server's role holds no ${pr.ungranted.join(", ")}: ${priorityUngrantedWords(pr.ungranted)}`,
+            add("priority", "warn", `the server's role holds no ${pr.ungranted.join(", ")}: ${priorityUngrantedWords(pr.ungranted, pr.has_override_step)}`,
                 PRIORITY_GRANT_FIX);
           } else {
             add("priority", "ok", "assert_priority, clear_priority, priority_history and their helpers present; the server's role holds the priority group");
@@ -3790,7 +3805,7 @@ if (configFailed) {
                         ELSE ARRAY(SELECT g.t || ' ' || g.p FROM (VALUES ${ITEM_GRANTS.map(([t, p]) => `('${t}', '${p}')`).join(", ")}) g(t, p)
                                     -- CASE, not OR, as the priority row's: the text form raises for a table not there.
                                     WHERE CASE WHEN to_regclass('public.' || g.t) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.t, g.p) END) END AS ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const it = Array.isArray(itRows) ? itRows[0] : null;
           if (!it) {
             add("open items", "warn", `could not verify: ${(itRows as Error).message}`, "The check reads open_items and 117's functions in public; the message says why it failed.");
@@ -3835,7 +3850,7 @@ if (configFailed) {
                                     WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true
                                                WHEN g.k = 's' THEN NOT has_sequence_privilege('public.' || g.o, g.p)
                                                ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted`)
-            .then((r) => r as { has_table: boolean; missing: string[]; ungranted: string[] | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+            .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const dl = Array.isArray(dRows) ? dRows[0] : null;
           if (!dl) {
             add("deliverables", "warn", `could not verify: ${(dRows as Error).message}`, "The check reads deliverable_events and 134's functions in public; the message says why it failed.");
@@ -4240,7 +4255,7 @@ if (configFailed) {
           : ledgerRead ? { state: "pending" }
           : !ledgerPresent ? { state: "none" }
           : { state: ledgerUnread?.reason === "timeout" ? "locked" : "unread", why: whyUnread };
-        let catalog: { mt: Overload[]; hy: { nargs: number; sig: string; src: string }[]; kwRows: number | null; kwSig: string | null; ledger: Set<string> } | Error;
+        let catalog: { mt: Overload[]; hy: ProcRow[]; kwRows: number | null; kwSig: string | null; ledger: Set<string> } | Error;
         try {
           const { parseSetConfig } = await import("../db/plan-config.mjs");
           const mtRows = await sql`
@@ -4259,7 +4274,7 @@ if (configFailed) {
                                                       to_regprocedure('public.search_thoughts_keyword(text, integer, integer, jsonb)'))`;
           catalog = {
             mt: mtRows.map((r: { cfg: string[] | null; src: string; rows: number; nargs: number; sig: string }) => ({ cfg: (r.cfg ?? []).join(","), settings: parseSetConfig(r.cfg) as Record<string, string>, src: String(r.src ?? ""), rows: Number(r.rows ?? 0), nargs: Number(r.nargs), sig: String(r.sig) })),
-            hy: hyRows.map((r: { nargs: number; sig: string; src: string }) => ({ nargs: Number(r.nargs), sig: String(r.sig), src: String(r.src ?? "") })),
+            hy: hyRows.map((r: ProcRow) => ({ nargs: Number(r.nargs), sig: String(r.sig), src: String(r.src ?? "") })),
             kwRows: kw.length ? Number(kw[0].rows) : null,
             kwSig: kw.length ? String(kw[0].sig) : null,
             ledger,
@@ -4380,7 +4395,7 @@ if (configFailed) {
             SELECT p.pronargs AS nargs, p.oid::regprocedure::text AS sig, p.prosrc AS src
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE p.proname = 'update_thought' AND n.nspname = 'public'
-            ORDER BY (p.pronargs = ${ARITY}) DESC, p.oid`) as { nargs: number; sig: string; src: string }[];
+            ORDER BY (p.pronargs = ${ARITY}) DESC, p.oid`) as ProcRow[];
           // 046 (SMD-1730) gave update_thought a tenth argument, the write
           // event, by dropping the 9-argument form — 032's mechanism, one form
           // later; what a 9-argument form alone means under THIS server is
@@ -4463,7 +4478,7 @@ if (configFailed) {
             SELECT p.pronargs AS nargs, p.oid::regprocedure::text AS sig, p.prosrc AS src
             FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
             WHERE p.proname = 'delete_thought' AND n.nspname = 'public'
-            ORDER BY (p.pronargs = 3) DESC, p.oid`) as { nargs: number; sig: string; src: string }[];
+            ORDER BY (p.pronargs = 3) DESC, p.oid`) as ProcRow[];
           const current = dt.filter((r) => Number(r.nargs) === 3);
           const extra = dt.filter((r) => Number(r.nargs) !== 3).map((r) => r.sig);
           // 042's file alone puts 042's body back over 060's (SMD-2116): the
@@ -5871,7 +5886,7 @@ if (configFailed) {
             let staleLeft = 0;
             if (p.stale > 0 && !resolvedEmbed.decider) {
               try {
-                const [store] = (await sql.unsafe(PARTS_STORE_SQL)) as { has: boolean; reads: boolean }[];
+                const [store] = (await sql.unsafe(PARTS_STORE_SQL)) as PartsStoreRow[];
                 if (store?.has && store.reads) {
                   const [l] = (await sql.unsafe(`SELECT count(*)::int AS n FROM (SELECT 1 FROM public.supersession_proposals p WHERE p.status = 'stale' AND ${pairHoldsPartSql("p")} LIMIT 10001) x`)) as { n: number }[];
                   staleLeft = Math.min(Number(l.n), p.stale);

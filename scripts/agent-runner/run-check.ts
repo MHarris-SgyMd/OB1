@@ -1808,6 +1808,16 @@ export async function selfCheck(): Promise<number> {
       const blob = (c: string, p: string) => git(["-C", undo.bare, "rev-parse", `${c}:${p}`]).stdout.trim();
       ok(u.ok && blob(u.head, "x.txt") === blob(undoHead, "x.txt") && blob(u.head, "y.txt") === blob(undoHead, "y.txt"), "a later commit that undoes an earlier one's line: the line stays undone, each file as the branch has it");
       rmSync(w2, { recursive: true, force: true });
+      // The repository's own author.* and committer.* outrank user.*: the bot is set so that neither wins (SMD-5327 PR 1 review pass 1).
+      git(["-C", undo.bare, "config", "author.name", "Someone Else"]);
+      git(["-C", undo.bare, "config", "committer.email", "someone@example.com"]);
+      const own = rebaseOnto(git, undo.bare, { base: undo.base, head: undoHead, onto: undoOnto, bot: { name: "Agent Bot", email: "bot@runner" }, scratch });
+      const ownHeader = own.ok ? objectOf(undo.bare, own.head).split("\n\n")[0]! : "";
+      ok(own.ok && /^author Agent Bot <bot@runner> /m.test(ownHeader) && /^committer Agent Bot <bot@runner> /m.test(ownHeader), "a repository's author.name and committer.email don't make the rebased commits another's");
+      // A repository's commit encoding puts no `encoding` header on the rebased commits, which the gate refuses (SMD-5327 PR 1 review pass 2).
+      git(["-C", undo.bare, "config", "i18n.commitEncoding", "ISO-8859-1"]);
+      const enc = rebaseOnto(git, undo.bare, { base: undo.base, head: undoHead, onto: undoOnto, bot: { name: "Agent Bot", email: "bot@runner" }, scratch });
+      ok(enc.ok && enc.commits === 2 && !/^encoding /m.test(objectOf(undo.bare, enc.head).split("\n\n")[0]!) && !/^encoding /m.test(objectOf(undo.bare, parentOf(undo.bare, enc.head)).split("\n\n")[0]!), "a repository's i18n.commitEncoding puts no encoding header on the rebased commits");
     });
 
     await section("main as GitHub has it after the gate: where its workflows differ, the commits are put on it and gated again, before the suites (SMD-5306)", async () => {
