@@ -22,12 +22,13 @@
  *     are, and the registry is asked nothing: `--no-install` keeps Bun from fetching, not from reading node_modules.
  *
  * Before that, with no registry: every file of the runner that can be started (it names import.meta.main), copied
- * with what the runner's files reach into a directory that has no node_modules, loads in a child started with the
- * runner's flags. A file that imports a package at a module's top
- * level, by a plain import, by one written without its ending, or by an `await import()` there, loads the package
- * with it: before a run's check of the install's packages, and not at all when the package is gone, which stops the
- * tick and `setup.ts` at load. Then the same files again with a stand-in for each pinned package beside them, which
- * leaves a mark when loaded: none may, so a load guarded by a `try` or a catch is seen too (review passes 2 and 3).
+ * with what the runner's files reach into a directory that has no node_modules, loads when a child started with the
+ * runner's flags imports it. So the tick and `setup.ts` load with every package gone: none is reached by a static
+ * import, however far, or by a load at a module's top that is not guarded. That is what this shows, and all of it: a
+ * file is imported here, not started, so its main block and its functions are not run, and a guarded load passes.
+ * What holds that no package's code runs before a run's check is not this but the consistency checker's check 66: a
+ * file that imports a package is imported by no other, and is loaded through install.ts loadPackaged alone (review
+ * passes 2 to 4; a second load with stand-in packages, pass 3's, saw guarded loads at a module's top and no more).
  *
  * The registry is a child process: the real install is a synchronous spawn, and a registry in this process could not
  * answer it. A check of its own because it needs a loopback socket, which a worker's sandbox denies; CI runs it.
@@ -138,8 +139,8 @@ export async function selfCheck(): Promise<number> {
       "await new Promise((r) => setTimeout(r, 200));",
       "console.log(JSON.stringify(failed));",
     ].join("\n") + "\n");
-    // The files that can be started: each names import.meta.main. A file that imports a package is none of them: it is
-    // loaded by an import() inside a function of one that is.
+    // The files that can be started: each names import.meta.main. A file that imports a package is none of them
+    // (check 66): it is a module, loaded through install.ts loadPackaged.
     const startable = runnerFiles.filter((f) => readFileSync(f, "utf8").includes("import.meta.main"));
     const inTree = [...startable.map((f) => join(tree, relative(repo, f))), controlFile];
     const loadedAll = Bun.spawnSync([process.execPath, ...START_FLAGS, loader, JSON.stringify(inTree)], { cwd: tree, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(root, "home-loads"), TMPDIR: root, NO_COLOR: "1" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: CHILD_MS, killSignal: "SIGKILL" });
@@ -149,26 +150,10 @@ export async function selfCheck(): Promise<number> {
     } catch {
       notLoaded = null;
     }
-    const others = (notLoaded ?? []).filter((l) => !l.startsWith(`${controlFile}: `));
+    // Named from the copy's top, which is gone by the time this is read.
+    const others = (notLoaded ?? []).filter((l) => !l.startsWith(`${controlFile}: `)).map((l) => l.split(`${tree}/`).join(""));
     ok(notLoaded !== null && notLoaded.length === others.length + 1 && (notLoaded.find((l) => l.startsWith(`${controlFile}: `)) ?? "").includes("Cannot find package"), `the control: in the copy, a file that imports at its top a package no one has fails to load, so this check can see one that does (${notLoaded === null ? `the child said ${JSON.stringify(loadedAll.stderr.toString().slice(-200))}` : `${notLoaded.length} of ${inTree.length} failed`})`);
-    ok(loadedAll.exitCode === 0 && others.length === 0 && startable.length >= 25 && ["tick.ts", "setup.ts", "live-run.ts", "report.ts", "probes.ts", "guard.ts"].every((n) => startable.includes(join(import.meta.dir, n))) && !existsSync(join(tree, "scripts", "node_modules")), `with no node_modules beside them, each of the ${startable.length} files of the runner that can be started loads in a child started with the runner's flags (${copied.size} files copied, with what they reach): none loads a package at a module's top level, in any form, so a run's check comes before any package's code, and the tick and setup.ts still start when one is gone${others.length ? ` (NOT LOADED: ${others.slice(0, 3).join(" | ").slice(0, 400)})` : ""}${loadedAll.exitCode === 0 ? "" : ` (exit ${loadedAll.exitCode}: ${loadedAll.stderr.toString().slice(-300)})`}`);
-
-    // The same files again, a stand-in for each pinned package now beside them, which leaves a mark when it is loaded.
-    // A file may guard its load (a try about an import() at its top, a promise with a catch of its own): with no
-    // package there it then loads, and the rows above pass, while in the install, where the package is, its code
-    // would run before a run's check (review pass 3, a mutant). So nothing may load a pinned package at all here.
-    const marks = join(root, "loaded-marks");
-    mkdirSync(marks);
-    const pinned = ((r) => (r.ok ? Object.keys(r.pins) : []))(pinsOf(readFileSync(join(repo, PACKAGES_DIR, "package.json"), "utf8")));
-    for (const name of [...pinned, PACKAGE]) {
-      const at = join(tree, PACKAGES_DIR, "node_modules", name);
-      mkdirSync(at, { recursive: true });
-      writeFileSync(join(at, "package.json"), JSON.stringify({ name, version: "0.0.0", exports: { ".": "./index.cjs", "./*": "./index.cjs" } }));
-      writeFileSync(join(at, "index.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(join(marks, name.replace("/", "+")))}, "x");\nmodule.exports = new Proxy({}, { get: () => () => ({}) });\n`);
-    }
-    const loadedAgain = Bun.spawnSync([process.execPath, ...START_FLAGS, loader, JSON.stringify(inTree)], { cwd: tree, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(root, "home-loads"), TMPDIR: root, NO_COLOR: "1" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: CHILD_MS, killSignal: "SIGKILL" });
-    const marked = readdirSync(marks).sort();
-    ok(loadedAgain.exitCode === 0 && pinned.length > 0 && JSON.stringify(marked) === JSON.stringify([PACKAGE]), `with a stand-in for each pinned package (${pinned.join(", ")}) beside the copies, loading each file that can be started loads none of them, guarded or not: the control's alone leaves its mark (marks: ${marked.join(", ") || "none"}; exit ${loadedAgain.exitCode})`);
+    ok(loadedAll.exitCode === 0 && others.length === 0 && startable.length >= 25 && ["tick.ts", "setup.ts", "live-run.ts", "report.ts", "probes.ts", "guard.ts"].every((n) => startable.includes(join(import.meta.dir, n))) && !existsSync(join(tree, "scripts", "node_modules")), `with no node_modules beside them, each of the ${startable.length} files of the runner that can be started loads when a child started with the runner's flags imports it (${copied.size} files copied, with what they reach): none reaches a package by its static imports or by an unguarded load at a module's top, so the tick and setup.ts still load when one is gone${others.length ? ` (NOT LOADED: ${others.slice(0, 3).join(" | ").slice(0, 600)}. Each file named first reaches, as it loads, the import the words after it name: a file that imports a package is loaded through loadPackaged alone (install.ts), and the consistency checker's check 66 names the file that imports it otherwise)` : ""}${loadedAll.exitCode === 0 ? "" : ` (exit ${loadedAll.exitCode}: ${loadedAll.stderr.toString().slice(-300)})`}`);
 
     // The two tarballs: each a `package` directory, as npm packs one.
     const served = join(root, "registry");

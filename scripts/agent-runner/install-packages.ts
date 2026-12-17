@@ -28,13 +28,12 @@
  * part of the probe stamp (the maintainer's choice, 2026-12-16): the stamp says which sandbox profile the probes ran
  * on, and a package is none of it, so a move of a pin needs `setup.ts checkout` and no sweep.
  *
- * What the check is not. It reads files before a run's sessions start. A file that imports a package at its top has
- * loaded it by then, so the file that imports one is itself loaded by an `import()` inside the function that runs
- * after this check, never at a module's top level (a top-level `await import()` loads with its importer too).
- * install-packages-check.ts holds that: each file of the runner that can be started loads with no package beside it.
- * The order inside a run is its importer's to hold. And it is the install's: a run started from another checkout,
- * under a stamp made there, loads that checkout's own node_modules, which no record covers (install.ts
- * runPackagesProblem).
+ * What the check is not. It reads files, and a file that imports a package has loaded it by the time anything is
+ * read unless the check is asked first. So a file that imports one is loaded through install.ts loadPackaged alone,
+ * which asks this check and then loads it; the consistency checker's check 66 fails any other written import of such
+ * a file, and install-packages-check.ts shows that each file of the runner that can be started loads with no
+ * package beside it. And the check is the install's: a run started from another checkout, under a stamp made there,
+ * loads that checkout's own node_modules, which no record covers (install.ts runPackagesProblem).
  *
  * Nothing here imports a package: it reads their files. Nothing here is hashed into the probe stamp, and nothing
  * hashed imports it.
@@ -48,13 +47,14 @@ import { writeJsonWhole } from "./record.ts";
 
 /** Where package.json and bun.lock are in a checkout, and where the install's node_modules is made. */
 export const PACKAGES_DIR = "scripts";
-/** Where the files that may import a package are: check 66 holds RUNNER_PACKAGES' files to this directory. */
+/** Where the files that may import a package are, and where install.ts loadPackaged loads one from. */
 export const PACKAGES_RUNNER_DIR = "scripts/agent-runner";
 /** The record of what was put in the install, in the state directory beside the probe stamp. */
 export const PACKAGES_RECORD = "install-packages.json";
 /**
- * Where the packages are staged, in the state directory: made new at each stage and removed after a put, and by any
- * make that succeeds without one (a make that is refused leaves what an earlier one left, for the next to remove). It holds STAGE_WORK (the package.json, the bun.lock and the node_modules Bun makes),
+ * Where the packages are staged, in the state directory: made new at each stage, and removed when a stage fails,
+ * after a put, and by a make that succeeds with nothing to stage. A make that stages and does not put (the lockfile
+ * git wrote out is not the commit's) leaves it, named, for the next stage to remove. It holds STAGE_WORK (the package.json, the bun.lock and the node_modules Bun makes),
  * STAGE_HOME and STAGE_CACHE (the home and the package cache that one install runs on).
  */
 export const PACKAGES_MAKING = "install-packages.making";
@@ -77,6 +77,8 @@ export const PACKAGE_MAX_FILES = 5_000;
 export const PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
 /** The keys a package.json that pins a package may have. Any other can change what an install puts, or run at one. */
 export const MANIFEST_KEYS: readonly string[] = ["name", "private", "type", "comment", "dependencies", "devDependencies"];
+/** What a bound's refusal says beside the bound: it is of every pin's files together, and a pin that needs more is taken by raising it. */
+const BOUND_WORDS = " (PACKAGE_MAX_FILES and PACKAGE_MAX_BYTES in install-packages.ts bound what each run reads, of all the pinned packages together: a pin that needs more is taken by raising them on purpose)";
 /** What Finder leaves in a folder it has shown. No import reads it, so it is no part of a digest and no stray. */
 const FINDER_FILE = ".DS_Store";
 
@@ -200,14 +202,14 @@ export function treeDigest(dir: string, maxFiles = PACKAGE_MAX_FILES, maxBytes =
       if (name === FINDER_FILE && st.isFile()) continue;
       if (st.isDirectory()) {
         dirs.push(`${r}/`);
-        if (paths.length + dirs.length > maxFiles) return `${shownPath(dir)} holds more than ${maxFiles} files and directories`;
+        if (paths.length + dirs.length > maxFiles) return `${shownPath(dir)} holds more than ${maxFiles} files and directories${BOUND_WORDS}`;
         const problem = walk(path, r);
         if (problem) return problem;
       } else if (st.isFile()) {
         paths.push(r);
         bytes += st.size;
-        if (paths.length + dirs.length > maxFiles) return `${shownPath(dir)} holds more than ${maxFiles} files and directories`;
-        if (bytes > maxBytes) return `${shownPath(dir)} holds more than ${maxBytes} bytes`;
+        if (paths.length + dirs.length > maxFiles) return `${shownPath(dir)} holds more than ${maxFiles} files and directories${BOUND_WORDS}`;
+        if (bytes > maxBytes) return `${shownPath(dir)} holds more than ${maxBytes} bytes${BOUND_WORDS}`;
       } else return `${shownPath(path)} is neither a file nor a directory (a link, say)`;
     }
     return null;
@@ -319,15 +321,15 @@ function notThePin(nodeModules: string, name: string, version: string): string |
 }
 
 /**
- * What mends packages that don't hold: the install's own `setup.ts checkout`, named by its path, since the install is
- * at code that installs them whenever this is said, and given the commit the install is on, read from its HEAD, so
+ * What mends packages that don't hold: the install's own `setup.ts checkout`, named by its path, since an install
+ * that pins a package is at code that installs them, and given the commit the install is on, read from its HEAD, so
  * the command leaves the install there. Without `--commit` it would also move the install to the main checkout's
  * origin/main, and a move that changes a probed file refuses every run until the probes pass again.
  */
-function mend(install: string, does = "puts the install's pinned packages afresh, in the place of what is there,"): string {
+function mend(install: string): string {
   const head = plainText(join(install, ".git", "HEAD"));
   const commit = head.ok && /^[0-9a-f]{40}$/.test(head.text.trim()) ? head.text.trim() : "<the install's commit: git rev-parse HEAD there>";
-  return `run \`bun ${START_FLAGS.join(" ")} ${shownPath(join(install, PACKAGES_RUNNER_DIR, "setup.ts"))} checkout --commit ${commit}\`, which ${does} and leaves the install at its commit (it needs the registry; without \`--commit\` it also moves the install to the main checkout's origin/main, and a move that changes a probed file refuses every run until the probes pass again)`;
+  return `run \`bun ${START_FLAGS.join(" ")} ${shownPath(join(install, PACKAGES_RUNNER_DIR, "setup.ts"))} checkout --commit ${commit}\`, which puts the install's pinned packages afresh, in the place of what is there, and leaves the install at its commit (it needs the registry; without \`--commit\` it also moves the install to the main checkout's origin/main, and a move that changes a probed file refuses every run until the probes pass again)`;
 }
 
 /**
@@ -364,8 +366,10 @@ function installPins(install: string): { ok: true; pins: Pins } | { ok: false; p
  *     bun.lock, and its node_modules is as it was put, by its digest.
  * It reads the packages and the record. What else in the install could turn a package's name (a nearer node_modules,
  * a package.json or a tsconfig beside the runner's files, an edit to a tracked file) is git's to say, asked before
- * this is (install.ts scriptsProblem). A problem here that a `setup.ts checkout` mends ends on that command; the two
- * it doesn't (a package.json or a bun.lock that can't be read) say to look.
+ * this is (install.ts scriptsProblem). A problem here that a `setup.ts checkout` mends ends on that command; the
+ * three it doesn't say what to do instead: a package.json or a bun.lock that can't be read (look at it), and
+ * packages left under an install that pins nothing, whose own code may be from before this change and remove
+ * nothing (remove the directory).
  */
 export function packagesProblem(state: string, install: string): string | null {
   const nodeModules = join(install, PACKAGES_DIR, "node_modules");
@@ -373,10 +377,10 @@ export function packagesProblem(state: string, install: string): string | null {
   if (!want.ok) return want.mended ? `${want.problem}: ${mend(install)}` : want.problem;
   if (Object.keys(want.pins).length === 0) {
     const left = strays(nodeModules, {});
-    return left.length ? `the install pins no run-time package and its ${PACKAGES_DIR}/node_modules holds ${strayWords(left)}, which a file could still import: ${mend(install, "removes them")}` : null;
+    return left.length ? `the install pins no run-time package and its ${PACKAGES_DIR}/node_modules holds ${strayWords(left)}, which a file could still import: remove ${shownPath(nodeModules)}` : null;
   }
   const lock = plainText(join(install, PACKAGES_DIR, "bun.lock"));
-  if (!lock.ok) return `the install's ${PACKAGES_DIR}/bun.lock can't be read (${lock.why}): look at it; \`git checkout -- ${PACKAGES_DIR}/bun.lock\` in the install puts the commit's back`;
+  if (!lock.ok) return `the install's ${PACKAGES_DIR}/bun.lock can't be read (${lock.why}): look at it; \`git -C ${shownPath(install)} checkout -- ${PACKAGES_DIR}/bun.lock\` puts the commit's back`;
   const problem = notAsPut(state, nodeModules, want.pins, sha256Hex(lock.text));
   return problem === null ? null : `${problem}: ${mend(install)}`;
 }
@@ -453,8 +457,8 @@ export type Staged = { nodeModules: string; record: PackagesRecord };
 
 /**
  * Installs `pins` away from the install, in PACKAGES_MAKING under `state`, from the package.json and bun.lock given
- * (a commit's own), and reads what came: each pin there under its name at its version, with its digest, and nothing
- * beside them. The staging directory is made new, with a home and a cache of its own, so nothing an earlier stage
+ * (a commit's own), and reads what came: each pin there under its name at its version, nothing beside them, and
+ * one digest of the whole. The staging directory is made new, with a home and a cache of its own, so nothing an earlier stage
  * fetched or left answers this one. On any failure it is removed. Refused before anything is made when a package.json
  * above the state directory would take the install over (workspaceAbove).
  */

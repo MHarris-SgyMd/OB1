@@ -19,7 +19,7 @@ import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, r
 import { join } from "node:path";
 import type { GitRun } from "./gate.ts";
 import { START_FLAGS, isObject, shownText } from "./guard.ts";
-import { PACKAGES_DIR, clearPackages, dropStaged, packagesHeld, packagesProblem, packagesReport, pinsOf, putPackages, stagePackages, type PackagesInstall, type Pins, type Staged } from "./install-packages.ts";
+import { PACKAGES_DIR, PACKAGES_RUNNER_DIR, clearPackages, dropStaged, packagesHeld, packagesProblem, packagesReport, pinsOf, putPackages, stagePackages, type PackagesInstall, type Pins, type Staged } from "./install-packages.ts";
 import { PROFILE_FILES, sha256Hex } from "./profile.ts";
 import { markerAt, writeNoFollow } from "./session.ts";
 import { STAMP_FILE, developerGit, hostStamp, type Host } from "./probes.ts";
@@ -149,8 +149,8 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
     const status = git(["-C", path, "status", "--porcelain", "--untracked-files=normal"]);
     if (status.code !== 0) return fail(`${path}'s status couldn't be read`, status.stderr);
     // Named, with how each is put back: this is also what answers the command a refused run was told to run.
-    if (status.stdout.trim() !== "") return { ok: false, problem: `${path} has changes of its own (${changesWords(status.stdout)}): it is left as it is. ${PUT_BACK(path)}` };
-    // And under scripts/ the ignored too, as a run reads it: what refuses a run refuses a move, in the same words.
+    if (status.stdout.trim() !== "") return { ok: false, problem: `${path} has changes of its own (${changesWords(status.stdout.split("\n"))}): it is left as it is. ${PUT_BACK(path)}` };
+    // And under scripts/ the ignored too, as a run reads it: what refuses a run refuses a move, by the same reading.
     const scripts = scriptsProblem(git, path);
     if (scripts !== null) return { ok: false, problem: `${scripts}: it is left as it is` };
   } else {
@@ -209,7 +209,7 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
         if (packages === undefined) return undo({ ok: false, problem: `${commit} pins ${names.join(", ")}, and this make was given no way to install them: ${asItWas()}` });
         const made = stagePackages(state, manifest.stdout, lock.stdout, pins, packages.install, packages.now);
         // Why an install was needed, and what it needs: an operator offline is refused a move back, too.
-        if (!made.ok) return undo({ ok: false, problem: `${made.problem}. This make needs the install (${from === null ? "it is the first" : "the commit's pins or its lockfile are not the ones the install's packages were put from"}), and the install needs the registry: ${asItWas()}` });
+        if (!made.ok) return undo({ ok: false, problem: `${made.problem}. The packages had to be installed for this make (${from === null ? "it is the first" : "the install's are not held as put for this commit's pins and lockfile"}), which needs the registry: ${asItWas()}` });
         staged = made.staged;
       }
     }
@@ -245,7 +245,7 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
     } catch {
       written = null;
     }
-    put = written === lockText ? { pins, put: "installed", problem: putPackages(state, path, staged) } : { pins, put: "staged, not put", problem: `the install's ${PACKAGES_DIR}/bun.lock, as git wrote it out, is not the commit's own text (a line-ending rule, in the repository's attributes or your own, say): the packages are staged at ${shownText(staged.nodeModules, 4096)} and were not put, since no run could tell that file from an edited one` };
+    put = written === lockText ? { pins, put: "installed", problem: putPackages(state, path, staged) } : { pins, put: "staged, not put", problem: `the install's ${PACKAGES_DIR}/bun.lock, as git wrote it out, is not the commit's own text (a line-ending rule, in the repository's attributes or your own, say): the packages are staged at ${shownText(staged.nodeModules, 4096)} and were not put, since no run could tell that file from an edited one. Take the rule off that file, remove ${shownText(join(path, PACKAGES_DIR, "bun.lock"), 4096)}, put it back with \`git -C ${shownText(path, 4096)} checkout -- ${PACKAGES_DIR}/bun.lock\` (git holds the file as it is for unchanged, and writes it out again only once it is gone), and run this again` };
   }
   let changed: string[] = [];
   let changedProblem: string | null = null;
@@ -270,9 +270,9 @@ function isTheInstall(state: string, here: string): boolean {
   return realOf(here) === realOf(join(state, INSTALL_DIR));
 }
 
-/** The first five lines of git's status, and how many more: what a refusal names. */
-function changesWords(porcelain: string): string {
-  const lines = porcelain.split("\n").filter((l) => l.trim() !== "");
+/** The first five entries of git's status, and how many more: what a refusal names. */
+function changesWords(entries: string[]): string {
+  const lines = entries.filter((l) => l.trim() !== "");
   return `${lines.length} path(s): ${lines.slice(0, 5).map((l) => shownText(l.trim(), 120)).join("; ")}${lines.length > 5 ? `; and ${lines.length - 5} more` : ""}`;
 }
 /** How a change in the install is put back. */
@@ -290,8 +290,9 @@ const PUT_BACK = (install: string): string => `Put a changed file back with \`gi
  * like a full one. Bun's own resolver is not asked: within one process it answers from what it
  * first saw (measured), so a check after a put would read the state before it.
  *
- * The answer is git's, of the install's own `.git`: an index entry marked skip-worktree or assume-unchanged, a clean
- * filter or another work tree named in its config changes it. That needs a writer in the install's `.git`, who could
+ * The answer is git's, of the install's own `.git`: an index entry marked skip-worktree or assume-unchanged, or a
+ * clean filter in its config, changes it (a work tree named there does not: git is told this one, and, the
+ * repository being named, does not ask whose it is). That needs a writer in the install's `.git`, who could
  * as well edit the runner's code; this is for what an accident leaves. The maintainer's own ignore file
  * (`~/.config/git/ignore`) is read, since the runner's git runs on the real home: a path it ignores is listed as
  * ignored, and refused all the same.
@@ -299,16 +300,19 @@ const PUT_BACK = (install: string): string => `Put a changed file back with \`gi
 export function scriptsProblem(git: GitRun, install: string): string | null {
   // Named, not found: with the install's .git gone, git would answer for a repository above it. And listed one
   // way whatever the install's own config says: untracked files shown, each ignored path by itself (a directory
-  // left holding Finder's file alone would otherwise be one line, and no one's to let be), submodules read.
-  const status = git(["--no-optional-locks", `--git-dir=${join(install, ".git")}`, `--work-tree=${install}`, "status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none", "--", PACKAGES_DIR]);
+  // left holding Finder's file alone would otherwise be one line, and no one's to let be), submodules read, and each
+  // entry ended by a NUL with its path as it is (`-z`): git otherwise writes a name with a space or a letter outside
+  // ASCII in quotes, or not, as the install's config says. A rename's entry is followed by the path it came from,
+  // which is read here as an entry more: a staged rename is a change either way.
+  const status = git(["--no-optional-locks", `--git-dir=${join(install, ".git")}`, `--work-tree=${install}`, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none", "--", PACKAGES_DIR]);
   if (status.code !== 0) return `whether the install has changes of its own under ${PACKAGES_DIR}/ couldn't be read (${shownText(status.stderr.trim() || "git said nothing", 200)}): look at ${shownText(install, 4096)}`;
-  const other = status.stdout.split("\n").filter((line) => {
-    if (line.trim() === "") return false;
-    const path = line.slice(3);
-    return !(line.startsWith("!! ") && (path === `${PACKAGES_DIR}/node_modules/` || path.endsWith("/.DS_Store")));
+  const other = status.stdout.split("\0").filter((entry) => {
+    if (entry === "") return false;
+    const path = entry.slice(3);
+    return !(entry.startsWith("!! ") && (path === `${PACKAGES_DIR}/node_modules/` || path.endsWith("/.DS_Store")));
   });
   if (other.length === 0) return null;
-  return `the install has changes of its own under ${PACKAGES_DIR}/ (${changesWords(other.join("\n"))}), where one can turn a package's name away from what was put, or is a change to the runner's own code. ${PUT_BACK(install)}`;
+  return `the install has changes of its own under ${PACKAGES_DIR}/ (${changesWords(other)}), where one can turn a package's name away from what was put, or is a change to the runner's own code. ${PUT_BACK(install)}`;
 }
 
 /**
@@ -322,6 +326,32 @@ export function runPackagesProblem(git: GitRun, state: string, here: string): st
   return isTheInstall(state, here) ? (scriptsProblem(git, here) ?? packagesProblem(state, here)) : null;
 }
 
+/** A name loadPackaged takes: one `.ts` file of the runner's own directory, with no path. */
+const PACKAGED_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.ts$/;
+
+/**
+ * Loads `file`, a file of the runner's that imports a run-time package: the one way such a file is loaded. The
+ * run's check is asked first, of `here` (runPackagesProblem), and the file is loaded from `here`'s own runner
+ * directory only when that holds. So a changed package's code never runs before the refusal, wherever in a tick the
+ * caller stands (step 0 runs before a run's own check, and on a tick that takes nothing), and no file that launchd or
+ * an operator starts needs a package in order to load. The consistency checker's check 66 holds the other half: a
+ * file RUNNER_PACKAGES lists is imported, in any written form, by no file but another it lists, and is no command.
+ *
+ * Never a throw: a file that can't be loaded is a problem. From a checkout that is not the install nothing is
+ * checked, as runPackagesProblem says, and the file loads that checkout's own node_modules. Each call makes the
+ * whole reading (git's, and the digest): a caller that needs the module more than once in a tick keeps it.
+ */
+export async function loadPackaged<T>(git: GitRun, state: string, here: string, file: string): Promise<{ ok: true; module: T } | { ok: false; problem: string }> {
+  if (!PACKAGED_FILE.test(file)) return { ok: false, problem: `${shownText(file, 80)} is no file of the runner's own directory (a name ending .ts, with no path)` };
+  const problem = runPackagesProblem(git, state, here);
+  if (problem !== null) return { ok: false, problem };
+  try {
+    return { ok: true, module: (await import(join(here, PACKAGES_RUNNER_DIR, file))) as T };
+  } catch (e) {
+    return { ok: false, problem: `${file} couldn't be loaded: ${shownText(String((e as Error)?.message ?? e).split("\n")[0], 300)}` };
+  }
+}
+
 /**
  * The same reading as one line, for `setup.ts verify`, `checkout` and `live-run.ts --plan`. From a checkout that is
  * not the install it says so, names the command that reads them, and says what a run from there would load. It is
@@ -333,7 +363,8 @@ export function packagesLine(git: GitRun, state: string, here: string): { ok: bo
     return changed === null ? packagesReport(state, here) : { ok: false, text: changed };
   }
   const install = join(state, INSTALL_DIR);
-  return { ok: true, text: `not read here: this checkout (${shownText(here, 4096)}) is not the runner's install, and the record is of the install's packages alone. Run \`bun ${START_FLAGS.join(" ")} ${shownText(join(install, "scripts/agent-runner/setup.ts"), 4096)} verify\` to read them (an install from before SMD-5376 prints no such line: move it first). A run started from this checkout, where a probe stamp allows one, loads this checkout's own node_modules, which nothing checks` };
+  const read = existsSync(install) ? `Run \`bun ${START_FLAGS.join(" ")} ${shownText(join(install, "scripts/agent-runner/setup.ts"), 4096)} verify\` to read them (an install that prints no \`packages:\` line there is from before this check: move it first)` : `There is no install at ${shownText(install, 4096)} yet: \`setup.ts checkout\` makes one`;
+  return { ok: true, text: `not read here: this checkout (${shownText(here, 4096)}) is not the runner's install, and the record is of the install's packages alone. ${read}. A run started from this checkout, where a probe stamp allows one, loads this checkout's own node_modules, which nothing checks` };
 }
 
 /** `path` with its links resolved (macOS's `/var` is `/private/var`), or as given when it can't be. */
