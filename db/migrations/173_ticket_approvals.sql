@@ -15,7 +15,7 @@
 --   creation can't be read at all. SMD-5000 makes an approval a record in the
 --   brain: the ticket, a hash of its title and one of its description as
 --   approved, the key that approved, the policy it was approved under and the
---   reasons. The runner (SMD-5000's second pull request) takes a ticket only
+--   reasons. The runner (SMD-5000's PR 2) takes a ticket only
 --   with a live approval whose hashes match the ticket's text now; the label
 --   becomes a mirror for a person reading the board.
 --
@@ -49,11 +49,16 @@
 --      approval per ticket and decider.
 --
 --   2. WHO MAY APPROVE. A key whose agent id the envelope or the registry
---      gives, that is a decider: of operator kind in the registry, or named a
---      decider by a standing declaration (approval_deciders) — and not a
---      capture-only key, whatever its kind. A key with no agent id is refused
---      (APPROVAL_UNATTRIBUTED): an approval names an agent, never a name a
---      later key could take. The others are refused (NOT_A_DECIDER).
+--      gives, whose envelope states the `write` scope, that is a decider: of
+--      operator kind in the registry by its agent id alone, or named a decider
+--      by a standing declaration (approval_deciders). A key with no agent id
+--      is refused (APPROVAL_UNATTRIBUTED): an approval names an agent, never a
+--      name a later key could take. An envelope stating no scope or another
+--      (a read key's, which the server's envelopes state none for, or a
+--      capture-only key's) is refused (READ_ONLY_KEY): fail closed, as 116's
+--      review pass 1 made its writers, so the server's operations state
+--      `write` (SMD-5000 PR 1b). The others are refused (NOT_A_DECIDER). A
+--      withdrawal holds to the same scope.
 --
 --   3. THE DECIDERS, approval_deciders: the keys the operator named deciders
 --      beyond the operator's own — declare_approval_decider(label, declared),
@@ -64,7 +69,9 @@
 --      set_agent_kind. (That is the server's surface, not a wall: a role
 --      holding the server group can classify a key, and so make it an
 --      operator.) Which agent may approve what, under which rule, is
---      SMD-5002's.
+--      SMD-5002's. A withdrawn declaration suspends the key's approvals (not
+--      live, not_a_decider) and a later declaration revives every one still
+--      open: withdraw_ticket_approval is what closes an approval for good.
 --
 --   4. WHAT TEXT. The text approved is the brain's copy, not the caller's: a
 --      ticket board-sync has not copied is refused (NO_BOARD_COPY), as is a
@@ -81,12 +88,20 @@
 --      revoked_at null). Not live says why (`not_live`). The decider is the
 --      agent, not the credential, as 116's maker is: a rotated key's approvals
 --      stand under the agent's new key; the agent's last key revoked voids
---      them all. A live approval is not yet one the runner takes: its hashes
+--      them all. Revoked means revoked_at, the database's veto (010,
+--      server-portable/agents.ts): a key taken out of MCP_ACCESS_KEYS alone
+--      stops authenticating and leaves its row unrevoked, so its agent's
+--      approvals stay live until they are withdrawn or the key is revoked in
+--      the database. A key of any scope counts. A live approval is not yet one
+--      the runner takes: its hashes
 --      must match the ticket's text, which the runner reads from Linear.
 --      `matches_copy` says whether they match the brain's copy now.
 --
 --   6. THE FUNCTIONS (SECURITY INVOKER, PUBLIC's EXECUTE as every core
---      function but declare_approval_decider, which is no server's):
+--      function; declare_approval_decider too, as 116's declare_priority_source:
+--      what keeps it the operator's is the table grant, since a declaration
+--      writes approval_deciders, on which the claims group holds SELECT
+--      alone):
 --      * approve_ticket(p_issue, p_policy, p_reasons, p_title_sha256,
 --        p_description_sha256, p_actor): jsonb {outcome: approved | unchanged
 --        | refused, code, message, approval, replaced, copy}. The same
@@ -96,7 +111,8 @@
 --      * withdraw_ticket_approval(p_issue, p_actor): jsonb
 --        {outcome: withdrawn | nothing_to_withdraw | refused, code, message,
 --        withdrawn}. An operator closes every open approval on the ticket; any
---        other key its own. Refused: a key with no agent id.
+--        other key its own. Refused: a key with no agent id, an envelope not
+--        stating `write`.
 --      * ticket_approvals(p_issue): jsonb {issue, copy, approvals}: every
 --        approval on the ticket, closed ones included, in the order written,
 --        each with live, not_live and matches_copy; with p_issue NULL, the
@@ -124,7 +140,11 @@
 --   and a key's revocation from ob1_agent_keys (the server group's SELECT),
 --   the decider's kind from ob1_agents (the capture group's). Soft: a role
 --   without the group is refused the approval calls, naming the table, and
---   nothing else. The server first calls them in SMD-5000's next pull
+--   nothing else. The rules hold for callers of the functions, as 116's do: a
+--   role holding the claims group can write ticket_approvals directly (an
+--   INSERT the trigger does not see), stamping any decider, and a role that
+--   may set ob1.actor can name any key to the functions. The server's role is
+--   trusted to stamp the decider from the key it authenticated. The server first calls them in SMD-5000's next pull
 --   request, whose preflight checks the group (115's and 116's order).
 --
 -- SAFETY
@@ -132,14 +152,14 @@
 --   functions (four calls, the triggers' function and six helpers); nothing existing
 --   is changed. MINOR under FORK.md's version rules. A reason or a policy is
 --   text on a ticket, never on a thought: forget_thought does not reach it.
---   test-schema [157].
+--   test-schema [157], test-upgrade [20de].
 --
 -- Prerequisites
 --   008 (ob1_current_actor), 010 (ob1_agent_keys), 046 (ob1_registry_kind),
 --   053 (thought_sources), 061 (ob1_actor_agent_id), 115
 --   (ob1_work_claim_text, ob1_work_claim_issue). Applied by
 --   `bun db/migrate.ts`. Re-applied: the tables and their rows are kept, and
---   the functions and both triggers are replaced as they were.
+--   the functions and the four triggers are replaced as they were.
 -- =============================================================================
 
 -- Refused up front, by name, on a schema the ledger records but does not
@@ -243,7 +263,7 @@ CREATE TABLE IF NOT EXISTS approval_deciders (
   CONSTRAINT approval_deciders_window CHECK (withdrawn_at IS NULL OR withdrawn_at >= declared_at)
 );
 COMMENT ON TABLE approval_deciders IS
-  'The keys the operator named approval deciders beyond its own operator keys (SMD-5000): one row per declaration, closed by its withdrawal and never otherwise rewritten, so the history says when each key could approve. A declaration names the key''s agent id (the registry''s row for the label, made by the declaration when there is none), and that id alone is what a decider is matched by. Written only through declare_approval_decider, which server roles cannot (they hold SELECT alone). A withdrawal makes the key''s approvals not live; they stay in the history. Migration 173 / SMD-5000.';
+  'The keys the operator named approval deciders beyond its own operator keys (SMD-5000): one row per declaration, closed by its withdrawal and never otherwise rewritten, so the history says when each key could approve. A declaration names the key''s agent id (the registry''s row for the label, made by the declaration when there is none), and that id alone is what a decider is matched by. Written only through declare_approval_decider, which server roles cannot (they hold SELECT alone). A withdrawal suspends the key''s open approvals (not live) and a later declaration revives them; they stay in the history. Migration 173 / SMD-5000.';
 CREATE UNIQUE INDEX IF NOT EXISTS approval_deciders_one_standing ON approval_deciders (decider_agent_id) WHERE withdrawn_at IS NULL;
 COMMENT ON INDEX approval_deciders_one_standing IS
   'One standing declaration per key, by its agent id. Migration 173 / SMD-5000.';
@@ -304,8 +324,9 @@ CREATE TRIGGER approval_deciders_no_truncate
 
 -- The caller's envelope, set from p_actor when given (029's shape), and the
 -- key it names: its name, its agent id (the envelope's, else the registry's
--- for the name), the registry's kind (never the envelope's word for one), its
--- scope, and whether it is a decider now. Raises when it names nobody.
+-- for the name), the registry's kind by that id alone (never the envelope's
+-- word for one, nor another row's for the name: the live rule reads it so),
+-- its scope, and whether it is a decider now. Raises when it names nobody.
 -- ob1:approval-decider-from-the-envelope
 CREATE OR REPLACE FUNCTION ob1_approval_actor(p_actor jsonb, p_what text,
   OUT name text, OUT agent_id uuid, OUT kind text, OUT scope text, OUT declared boolean)
@@ -334,14 +355,14 @@ BEGIN
     RAISE EXCEPTION USING MESSAGE = format('%s: a key name is at most 200 characters; this one has %s', p_what, length(name)), ERRCODE = 'invalid_parameter_value';
   END IF;
   agent_id := COALESCE(ob1_actor_agent_id(), (SELECT a.canonical_agent_id FROM ob1_agents a WHERE a.label = name));
-  kind := ob1_registry_kind(agent_id, name);
+  kind := CASE WHEN agent_id IS NOT NULL THEN ob1_registry_kind(agent_id, NULL) END;
   scope := left(NULLIF(btrim(COALESCE(v_env->>'scope', '')), ''), 40);
   declared := agent_id IS NOT NULL AND EXISTS (
     SELECT 1 FROM approval_deciders d WHERE d.withdrawn_at IS NULL AND d.decider_agent_id = agent_id);
 END;
 $$;
 COMMENT ON FUNCTION ob1_approval_actor(jsonb, text) IS
-  'Sets ob1.actor from p_actor when given, then returns the key the envelope names: name, agent id (061''s from the envelope, else the registry''s for the name), 046''s registry kind, the envelope''s scope, and whether a standing declaration names its agent a decider. Raises naming p_what when the envelope names nobody or a name past 200 characters. Migration 173 / SMD-5000.';
+  'Sets ob1.actor from p_actor when given, then returns the key the envelope names: name, agent id (061''s from the envelope, else the registry''s for the name), 046''s registry kind by that id alone (null with no id), the envelope''s scope, and whether a standing declaration names its agent a decider. Raises naming p_what when the envelope names nobody or a name past 200 characters. Migration 173 / SMD-5000.';
 
 -- Why an agent could not approve now, or NULL when it could: of operator kind
 -- in the registry, or named by a standing declaration; and holding a key not
@@ -476,7 +497,13 @@ BEGIN
     RETURN jsonb_build_object('outcome', 'refused', 'code', 'APPROVAL_UNATTRIBUTED',
       'message', format('the key %s has no agent id in the registry: an approval names an agent, never a name', v_who.name));
   END IF;
-  IF v_who.scope = 'capture' OR (v_who.kind IS DISTINCT FROM 'operator' AND NOT v_who.declared) THEN
+  -- Fail closed: the envelope states the write scope (116's review pass 1: the
+  -- server's envelopes state none for a read key).
+  IF v_who.scope IS DISTINCT FROM 'write' THEN
+    RETURN jsonb_build_object('outcome', 'refused', 'code', 'READ_ONLY_KEY',
+      'message', format('the key %s states no write scope (a read or capture-only key), so it may not approve', v_who.name));
+  END IF;
+  IF v_who.kind IS DISTINCT FROM 'operator' AND NOT v_who.declared THEN
     RETURN jsonb_build_object('outcome', 'refused', 'code', 'NOT_A_DECIDER',
       'message', format('the key %s is not a decider: an operator key approves, or a key the operator named a decider (declare_approval_decider)', v_who.name));
   END IF;
@@ -520,7 +547,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION approve_ticket(text, text, text, text, text, jsonb) IS
-  'A decider approves a ticket for the agent runner: the ticket''s title and description as board-sync copied them, hashed, with the policy and reasons given, stamped with the key from the envelope. Returns {outcome: approved | unchanged | refused, code, message, approval, replaced, copy}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), one neither of operator kind nor a declared decider, or capture-only (NOT_A_DECIDER), a ticket with no readable copy (NO_BOARD_COPY), a pinned hash the copy does not match (TEXT_DIFFERS, with differs). The same approval again is unchanged and writes nothing; another closes the decider''s open one as replaced. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 173 / SMD-5000.';
+  'A decider approves a ticket for the agent runner: the ticket''s title and description as board-sync copied them, hashed, with the policy and reasons given, stamped with the key from the envelope. Returns {outcome: approved | unchanged | refused, code, message, approval, replaced, copy}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), one neither of operator kind nor a declared decider (NOT_A_DECIDER), a ticket with no readable copy (NO_BOARD_COPY), a pinned hash the copy does not match (TEXT_DIFFERS, with differs). The same approval again is unchanged and writes nothing; another closes the decider''s open one as replaced. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 173 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION withdraw_ticket_approval(p_issue text, p_actor jsonb DEFAULT NULL)
 RETURNS jsonb
@@ -538,9 +565,13 @@ BEGIN
     RETURN jsonb_build_object('outcome', 'refused', 'code', 'APPROVAL_UNATTRIBUTED',
       'message', format('the key %s has no agent id in the registry: a withdrawal names an agent, never a name', v_who.name));
   END IF;
+  IF v_who.scope IS DISTINCT FROM 'write' THEN
+    RETURN jsonb_build_object('outcome', 'refused', 'code', 'READ_ONLY_KEY',
+      'message', format('the key %s states no write scope (a read or capture-only key), so it may not withdraw an approval', v_who.name));
+  END IF;
   -- An operator withdraws every open approval on the ticket; any other key its
   -- own, decider still or not.
-  v_all := v_who.kind = 'operator' AND v_who.scope IS DISTINCT FROM 'capture';
+  v_all := v_who.kind = 'operator';
   WITH closed AS (
     UPDATE ticket_approvals a
        SET closed_at = clock_timestamp(), close_reason = 'withdrawn', withdrawn_by_name = v_who.name, withdrawn_by_agent_id = v_who.agent_id
@@ -554,7 +585,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION withdraw_ticket_approval(text, jsonb) IS
-  'Withdraws approvals of a ticket: an operator key every open one, any other key its own. Each closes as withdrawn, naming the key that withdrew it, and stays in the history. Returns {outcome: withdrawn | nothing_to_withdraw | refused, code, message, withdrawn: [approvals]}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED). Raises on a malformed ticket key (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 173 / SMD-5000.';
+  'Withdraws approvals of a ticket: an operator key every open one, any other key its own. Each closes as withdrawn, naming the key that withdrew it, and stays in the history. Returns {outcome: withdrawn | nothing_to_withdraw | refused, code, message, withdrawn: [approvals]}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY). Raises on a malformed ticket key (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 173 / SMD-5000.';
 
 -- One approval as the read shows it: the row, whether it is live and why not,
 -- and whether its hashes match the brain's copy now.
@@ -644,4 +675,4 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION declare_approval_decider(text, boolean) IS
-  'The operator names the key called label an approval decider (p_declared true, the default) — a new row naming the key''s agent id, the registry''s row for the label, made by the declaration when there is none — or withdraws the standing declaration of the key the label names now (false), which keeps its row with when and makes the key''s approvals not live. Returns {ok, label, agent_id, declared, was_declared}, or {ok: false, error: BAD_LABEL}. The claims group grants SELECT alone on approval_deciders, so the server''s operations cannot call it: it is the operator''s, by psql, as set_agent_kind. Migration 173 / SMD-5000.';
+  'The operator names the key called label an approval decider (p_declared true, the default) — a new row naming the key''s agent id, the registry''s row for the label, made by the declaration when there is none — or withdraws the standing declaration of the key the label names now (false), which keeps its row with when and suspends the key''s open approvals (not live) until a later declaration revives them; withdraw_ticket_approval closes one for good. Returns {ok, label, agent_id, declared, was_declared}, or {ok: false, error: BAD_LABEL}. The claims group grants SELECT alone on approval_deciders, so the server''s operations cannot call it: it is the operator''s, by psql, as set_agent_kind. Migration 173 / SMD-5000.';

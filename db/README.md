@@ -3026,10 +3026,12 @@ its description (a null one as the empty string) as board-sync copied them into
 the issue's `updatedAt` in it, a policy and reasons (free text, shown as data),
 and the decider stamped from the envelope (name, agent id, registry kind, whether
 a declaration named it), never from an argument. `approve_ticket` admits a key
-with an agent id that is of operator kind or named by a standing declaration in
-`approval_deciders` (`declare_approval_decider`, the operator's by psql, as
-`declare_priority_source`), and not capture-only: refused `APPROVAL_UNATTRIBUTED`
-and `NOT_A_DECIDER`; a ticket with no readable copy is `NO_BOARD_COPY`, and a hash
+with an agent id, whose envelope states the `write` scope, that is of operator
+kind by its agent id or named by a standing declaration in `approval_deciders`
+(`declare_approval_decider`, the operator's by psql, as `declare_priority_source`):
+refused `APPROVAL_UNATTRIBUTED`, `READ_ONLY_KEY` (no scope stated, as for a read
+key, or another; fail closed, as 116's writers) and `NOT_A_DECIDER`; a ticket
+with no readable copy is `NO_BOARD_COPY`, and a hash
 the caller pinned that the copy does not match is `TEXT_DIFFERS`, naming the title
 or the description. The same approval again is `unchanged`; another closes the
 decider's open one as replaced. `withdraw_ticket_approval` closes an operator's
@@ -3038,9 +3040,13 @@ choice of every open approval on the ticket, any other key's its own.
 `live` (open, its agent a decider now and holding a key not revoked) or saying why
 not, and `matches_copy`; with no issue, the open approvals on every ticket, the
 newest first, at most 1000. Append-only but for closing a window, both tables, by
-trigger. The runner reads them in SMD-5000's next PR, hashing Linear's text at each
-tick. Needs 008, 010, 046, 053, 061 and 115; a re-apply is a no-op. test-schema
-[157].
+trigger. Revoked means `ob1_agent_keys.revoked_at`: a key only taken out of
+`MCP_ACCESS_KEYS` leaves its agent's approvals live until they are withdrawn. A
+withdrawn declaration suspends its key's open approvals, and a later one revives
+them. The rules bind callers of the functions: a role holding the claims group
+can write the table directly, as 116's group can its own. The runner reads them in
+SMD-5000's PR 2, hashing Linear's text at each tick. Needs 008, 010, 046, 053, 061
+and 115; a re-apply is a no-op. test-schema [157], test-upgrade [20de].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the

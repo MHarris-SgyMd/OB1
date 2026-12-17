@@ -23458,15 +23458,16 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
   const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
   const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
   try {
-    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[157] op', 'operator'), ('[157] op2', 'operator'), ('[157] bot', 'agent'), ('[157] cap', 'operator')`);
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[157] op', 'operator'), ('[157] op2', 'operator'), ('[157] bot', 'agent'), ('[157] cap', 'operator'), ('[157] unclassified', NULL)`);
     const idOf = async (label: string) => (await db.query<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).rows[0].id;
     const key = async (label: string, n = 1) => { await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[157] ${label} ${n}`), await idOf(label)]); };
-    for (const l of ["[157] op", "[157] op2", "[157] bot", "[157] cap"]) await key(l);
-    const OP = { name: "[157] op", agent_id: await idOf("[157] op") };
-    const OP2 = { name: "[157] op2", agent_id: await idOf("[157] op2") };
-    const BOT = { name: "[157] bot", agent_id: await idOf("[157] bot") };
+    for (const l of ["[157] op", "[157] op2", "[157] bot", "[157] cap", "[157] unclassified"]) await key(l);
+    // The server states `write` for a write key's approval (PR 1b); an envelope stating none is a read key's.
+    const OP = { name: "[157] op", agent_id: await idOf("[157] op"), scope: "write" };
+    const OP2 = { name: "[157] op2", agent_id: await idOf("[157] op2"), scope: "write" };
+    const BOT = { name: "[157] bot", agent_id: await idOf("[157] bot"), scope: "write" };
     const CAP = { name: "[157] cap", agent_id: await idOf("[157] cap"), scope: "capture" };
-    const NOBODY = { name: "[157] unregistered" };
+    const NOBODY = { name: "[157] unregistered", scope: "write" };
     const thought = async (content: string) => {
       let id = "";
       await db.transaction(async (tx) => {
@@ -23532,12 +23533,19 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
         && (await read("SMD-9101")).approvals.length === before,
       `a pinned title the copy does not match is refused naming the title, both naming both; nothing written (${pinT.message} | ${pinBoth.message})`);
 
-    // Who may approve: an agent key not declared, a capture-only key of operator kind, a key the registry does not know.
+    // Who may approve: an agent key not declared; a capture-only key, an operator key's envelope stating no scope (a read
+    // key's, as the server sends one) or the read scope; a key the registry does not know; an unclassified agent whose
+    // key is named as an operator's label (its kind read by its agent id alone, as the live rule reads it).
     const bot = await approve(BOT);
     const cap = await approve(CAP);
+    const noScope = await approve({ name: OP.name, agent_id: OP.agent_id });
+    const readScope = await approve({ ...OP, scope: "read" });
     const nobody = await approve(NOBODY);
-    assert(bot.code === "NOT_A_DECIDER" && cap.code === "NOT_A_DECIDER" && nobody.code === "APPROVAL_UNATTRIBUTED" && (await read("SMD-9101")).approvals.length === before,
-      `an agent key, a capture-only key and a key with no agent id are refused, nothing written (${bot.code}, ${cap.code}, ${nobody.code})`);
+    const byName = await approve({ name: "[157] op", agent_id: await idOf("[157] unclassified"), scope: "write" });
+    const noScopeOut = await withdraw({ name: OP.name, agent_id: OP.agent_id });
+    assert(bot.code === "NOT_A_DECIDER" && cap.code === "READ_ONLY_KEY" && noScope.code === "READ_ONLY_KEY" && readScope.code === "READ_ONLY_KEY" && /states no write scope/.test(noScope.message ?? "")
+        && nobody.code === "APPROVAL_UNATTRIBUTED" && byName.code === "NOT_A_DECIDER" && noScopeOut.code === "READ_ONLY_KEY" && (await read("SMD-9101")).approvals.length === before,
+      `an undeclared agent key is not a decider; a capture-only key and an envelope stating no write scope are refused READ_ONLY_KEY, a withdrawal too; a key with no agent id is unattributed; an unclassified agent under an operator's name is not a decider; nothing written (${bot.code}, ${cap.code}, ${noScope.code}, ${readScope.code}, ${nobody.code}, ${byName.code}, ${noScopeOut.code})`);
 
     // No copy, another media type, a copy that is not JSON, one with no string title.
     const copies = await Promise.all(["SMD-9100", "SMD-9103", "SMD-9104", "SMD-9105"].map((issue) => approve(OP, { issue })));
@@ -23552,6 +23560,11 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
     await db.query(`SELECT declare_approval_decider('[157] bot', false)`);
     const liveAfter = (await read("SMD-9101")).approvals.find((a) => a.id === botOk.approval?.id);
     const refusedAfter = await approve(BOT, { policy: "another" });
+    // A withdrawal suspends: declared again, the open approval is live again; withdrawn again for what follows.
+    await db.query(`SELECT declare_approval_decider('[157] bot')`);
+    const revived = (await read("SMD-9101")).approvals.find((a) => a.id === botOk.approval?.id);
+    await db.query(`SELECT declare_approval_decider('[157] bot', false)`);
+    assert(revived?.live === true && revived.closed_at === null, `a declaration withdrawn suspends the key's open approval, and a later one revives it (${revived?.live})`);
     assert(declared.ok === true && botOk.outcome === "approved" && botOk.approval!.decider.declared === true && botOk.approval!.decider.kind === "agent"
         && liveThen?.live === true && liveThen.not_live === null && liveAfter?.live === false && JSON.stringify(liveAfter.not_live) === JSON.stringify(["not_a_decider"])
         && refusedAfter.code === "NOT_A_DECIDER",
@@ -23601,10 +23614,13 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
       raised(`UPDATE ticket_approvals SET closed_at = NULL, close_reason = NULL WHERE id = $1::uuid`, [ap.id]),
       raised(`DELETE FROM ticket_approvals WHERE issue = 'SMD-9101'`),
       raised(`UPDATE approval_deciders SET label = 'renamed' WHERE label = '[157] bot'`),
-      raised(`DELETE FROM approval_deciders WHERE label = '[157] bot'`)]);
+      raised(`DELETE FROM approval_deciders WHERE label = '[157] bot'`),
+      raised(`TRUNCATE ticket_approvals`),
+      raised(`TRUNCATE approval_deciders`)]);
     assert(refusals.slice(0, 2).every((r) => /ticket_approvals is append-only: a row changes only to close its window, once/.test(r))
-        && /ticket_approvals is append-only: DELETE refused/.test(refusals[2]) && /approval_deciders is append-only: a row changes only/.test(refusals[3]) && /approval_deciders is append-only: DELETE refused/.test(refusals[4]),
-      `an edit, a reopening and a delete of an approval, and an edit and a delete of a declaration, are refused (${refusals.map((r) => r.slice(0, 50)).join(" | ")})`);
+        && /ticket_approvals is append-only: DELETE refused/.test(refusals[2]) && /approval_deciders is append-only: a row changes only/.test(refusals[3]) && /approval_deciders is append-only: DELETE refused/.test(refusals[4])
+        && /ticket_approvals is append-only: TRUNCATE refused/.test(refusals[5]) && /approval_deciders is append-only: TRUNCATE refused/.test(refusals[6]),
+      `an edit, a reopening, a delete and a truncate of the approvals, and an edit, a delete and a truncate of the declarations, are refused (${refusals.map((r) => r.slice(0, 50)).join(" | ")})`);
 
     // The raises: a malformed key or pin, an envelope naming nobody, a transaction above READ COMMITTED.
     const badKey = await raised(`SELECT approve_ticket('SMD-01', p_actor => $1::jsonb)`, [JSON.stringify(OP)]);
@@ -23620,6 +23636,13 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
     assert(/not a ticket key: 'SMD-01'/.test(badKey) && /a pinned hash is sha256 as 64 hexadecimal digits/.test(badPin) && /approve_ticket needs a decider: no actor envelope names one/.test(noActor)
         && /withdraw_ticket_approval must run under READ COMMITTED; this transaction is REPEATABLE READ/.test(repeatable),
       `a malformed key, a malformed pin, no envelope and a transaction above READ COMMITTED each raise (${badKey.slice(0, 40)} | ${badPin.slice(0, 40)} | ${noActor.slice(0, 40)} | ${repeatable.slice(0, 60)})`);
+
+    // The listing across tickets stops at 1000 open approvals and says more are open.
+    await db.query(`INSERT INTO ticket_approvals (issue, title_sha256, description_sha256, text_copied_at, decider_name, decider_agent_id, decider_kind, decider_declared, approved_at)
+       SELECT 'TRX-' || g, repeat('0', 64), repeat('0', 64), now(), '[157] op2', $1::uuid, 'operator', false, now() FROM generate_series(1, 1001) g`, [OP2.agent_id]);
+    const many = await read(null);
+    assert(many.truncated === true && many.approvals.length === 1000 && many.approvals[0].issue === "TRX-1001" && many.approvals[999].issue === "TRX-2",
+      `the listing across tickets holds 1000 open approvals, the newest first, and says more are open (${many.truncated}, ${many.approvals.length}, ${many.approvals[0]?.issue})`);
 
     // A re-apply keeps every row and both declarations' history.
     const snapshot = async () => JSON.stringify((await db.query(`SELECT a.*, (SELECT json_agg(d ORDER BY d.declared_at) FROM approval_deciders d) AS d FROM ticket_approvals a ORDER BY a.seq`)).rows);

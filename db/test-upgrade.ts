@@ -8954,7 +8954,7 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
     await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator'), ('upgrade-bot', 'agent')`;
     const idOf = async (label: string) => String((await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = ${label}`)[0].id);
     await sql`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES (${hex("upgrade-op key")}, ${await idOf("upgrade-op")}::uuid)`;
-    const OP = JSON.stringify({ name: "upgrade-op", agent_id: await idOf("upgrade-op") });
+    const OP = JSON.stringify({ name: "upgrade-op", agent_id: await idOf("upgrade-op"), scope: "write" });
     // Before 173: board-sync's copy of a ticket, as Linear's API gave it.
     const issue = { identifier: "SMD-9301", title: "Approve me — once", description: "## Problem\n\nThe café's line.\n", updatedAt: "2026-12-17T09:00:00.000Z" };
     const t = String((await sql`INSERT INTO thoughts (content) VALUES ('SMD-9301 — upgrade 173: a ticket') RETURNING id`)[0].id);
