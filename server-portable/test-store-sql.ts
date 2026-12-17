@@ -2853,8 +2853,18 @@ console.log("\n[24] plan_context's store calls (migration 126, SMD-2684): logPla
       const queuedMs = Math.round(performance.now() - t0);
       await held;
       const free = await one.agenda(ask);
-      assert(queued === "57014" && queuedMs >= 600 && free.items[0]?.key === "SMD-9961",
-        `a deadline counts the wait for a pool connection: queued behind a 700 ms statement on a pool of one, a 300 ms call is cancelled at its turn (57014), and on the free pool the same call answers (${queued} after ${queuedMs} ms)`);
+      // Review pass 3: the agenda's deadline alone counts the wait; another read under a ceiling bounds its statement, as
+      // the neighbours' ceiling says (NEIGHBOURS_CEILING_MS): queued the same way, the claimed neighbours' read answers.
+      // Its catalog question asked first, unheld: a first read asks it under the read's own deadline, which counts the
+      // time from the call by design (SMD-4517 PR 2), so a queued first read would test that and not the ceiling.
+      await one.claimedNeighbours(["SMD-9961"], { timeoutMs: 5000 });
+      const held2 =(one as unknown as { sql: SQL }).sql`SELECT pg_sleep(0.7)`.execute();
+      await Bun.sleep(20);
+      let neighbours = "";
+      try { await one.claimedNeighbours(["SMD-9961"], { timeoutMs: 300 }); neighbours = "answered"; } catch (e) { neighbours = String((e as { errno?: unknown }).errno ?? (e as Error).message); }
+      await held2;
+      assert(queued === "57014" && queuedMs >= 600 && free.items[0]?.key === "SMD-9961" && neighbours === "answered",
+        `the agenda's deadline counts the wait for a pool connection: queued behind a 700 ms statement on a pool of one, a 300 ms call is cancelled at its turn (57014), and on the free pool the same call answers; the claimed neighbours' read, queued the same way, answers, its ceiling bounding the statement (${queued} after ${queuedMs} ms; neighbours ${neighbours})`);
     } finally {
       await one.close();
     }

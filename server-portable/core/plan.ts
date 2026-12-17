@@ -34,7 +34,7 @@ import { claimsUnread, holdsLapsed, namesLiveClaim, neighboursOf, ticketKeys, wi
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 
-/** The read's deadline, in ms: the query's embedding and the board's agenda call. */
+/** The read's deadline, in ms: the query's embedding and the board's two agenda calls (SMD-5392: the agenda's first rows beside the named tickets). */
 export const PLAN_DEADLINE_MS = 10_000;
 /**
  * What the embedding leaves the board: it is stopped this long before the deadline, or at half of it, whichever is

@@ -1813,15 +1813,21 @@ export class SqlStore implements ThoughtStore {
 
   /**
    * A read under a deadline (plan_context, SMD-2684): a statement-timeout ceiling, as readDatabaseFacts sets one — 0
-   * (none) or a looser setting is lowered to it, a stricter one kept — local to the read's own transaction. The agenda's
-   * and the unreviewed read's (SMD-3671 PR 3 review pass 1). The ceiling counts from the call, not from the statement
-   * (SMD-5392 review pass 2): time spent waiting for a pool connection is taken off it, so two reads given one deadline
-   * on a busy pool, or a pool of one, run under it together and not one deadline each, end to end.
+   * (none) or a looser setting is lowered to it, a stricter one kept — local to the read's own transaction. The agenda's,
+   * the unreviewed read's and the claimed neighbours' (SMD-3671 PR 3 review pass 1, SMD-4517 PR 2). It bounds the
+   * statement, not a wait for a free pool connection, as the neighbours' ceiling says (NEIGHBOURS_CEILING_MS), unless
+   * `fromCall` (SMD-5392 review passes 2 and 3): then it counts from the call, the time spent waiting for a connection
+   * taken off it, so plan_context's two agenda calls, given one deadline and started together, run under it together on
+   * a busy pool, or a pool of one, and not one deadline each, end to end. The agenda's deadline alone asks for that.
+   * A deadline the wait spent sends no statement (review pass 3: raised to 1 ms, a quick one still answered past it):
+   * the call rejects as a cancelled statement does, 57014, as claimedNeighbours' does for its own spent deadline.
    */
-  private async underCeiling<T>(timeoutMs: number, run: (q: typeof this.sql) => Promise<T>): Promise<T> {
+  private async underCeiling<T>(timeoutMs: number, run: (q: typeof this.sql) => Promise<T>, fromCall = false): Promise<T> {
     const asked = performance.now();
     return await this.sql.begin(async (tx) => {
-      const ms = Math.max(1, Math.floor(timeoutMs - (performance.now() - asked)));
+      const left = timeoutMs - (fromCall ? performance.now() - asked : 0);
+      if (fromCall && left < 1) throw Object.assign(new Error("canceling statement due to statement timeout (the deadline was spent waiting for a pool connection)"), { errno: "57014" });
+      const ms = Math.max(1, Math.floor(left));
       await tx`SELECT set_config('statement_timeout', (CASE WHEN s.st = 0 OR s.st > ${ms}::int THEN ${ms}::int ELSE s.st END)::text, true)
                  FROM (SELECT setting::int AS st FROM pg_settings WHERE name = 'statement_timeout') s`;
       return run(tx as unknown as typeof this.sql);
@@ -1867,8 +1873,9 @@ export class SqlStore implements ThoughtStore {
       return r;
     };
     if (opts.timeoutMs === undefined) return checked(normaliseAgenda((await call(this.sql))[0]?.a, "agenda"));
-    // A deadline (plan_context, SMD-2684): underCeiling's statement timeout, local to the call's own transaction.
-    const rows = await this.underCeiling(opts.timeoutMs, call);
+    // A deadline (plan_context, SMD-2684): underCeiling's statement timeout, local to the call's own transaction, counted
+    // from the call (SMD-5392 review pass 3: plan_context's two agenda calls share one deadline, started together).
+    const rows = await this.underCeiling(opts.timeoutMs, call, true);
     return checked(normaliseAgenda(rows[0]?.a, "agenda"));
   }
 
