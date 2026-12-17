@@ -43,15 +43,17 @@ Measured on stable, read-only, 2026-12-17: 412 of 5,660 thoughts carry `derived_
 
 - **The facet.** `payload {entries: [{source_id, source_fingerprint, relation, set}], coverage, fingerprint, writer, recipe?}`, 1 to 200 entries, a source at most once in a set. `thought_facets_validate` checks it. One row stands per thought (`thought_facets_support_active_uniq`).
 - **`record_support(thought, record)`** writes it. An omitted fingerprint is stamped from the thought or source now. The same record again writes nothing.
+- **The writer field** is stamped from the key by `record_support`, the one writer. The validator checks only that it is an object, so a row written by a raw INSERT carries whatever its writer said, as a relation facet's `judge_key` does. The writer is as trustworthy as INSERT on `thought_facets`. It is not stamped in the validator: a restore would overwrite every writer with the restorer's.
 - **`support_of(thought)`** is the standing read: origin, state, coverage, whether the thought moved, each entry's state and each set's.
-- **`thought_support_entries`** is the compatibility view.
+- **`thought_support_entries`** is the compatibility view. A `derived_from` element naming the thought itself is left out of it, of `support_of` and of `support_dependents`: `update_thought` (032) admits one, and read as support it would stand the thought on itself.
 - **`support_dependents(source, limit)`** is the reverse lookup: what rests on a thought, through a GIN index on the entries and 025's index on `derived_from`. `find_derivatives` (025) and `derivation_descendants` (063) are unchanged.
 
 ## Not here
 
 - **The write argument** on capture and `update_thought`, over MCP and REST: PR 2.
 - **The writers**: summaries, consolidation proposals and generated page sections: PR 3.
-- **Validity's supported state** read from these records ([claim-validity.md](claim-validity.md) reads citations today): a follow-up.
+- **Validity's supported state** read from these records ([claim-validity.md](claim-validity.md) reads citations today): SMD-5471.
+- **Forget and support records**: SMD-5472. A forgotten source falls in a support record: its entry stays, an id and not the text, and reads `forgotten`. But it vanishes from a `derived_from` reading, because `forget_thought` (139) strips its id from other thoughts' `derived_from`: `[A, B]` with A forgotten reads supported on B alone, and `[X]` with X forgotten reads origin none. Forget's `irreproducible[]` lists those `derived_from` thoughts, but not the thoughts whose support records name the source.
 - **Foreign sources** (SMD-3272 is not built). Every source is a local thought id.
 - **Trust** through these records: SMD-1734.
 - **The impact walk** over the reverse lookup: SMD-3897.

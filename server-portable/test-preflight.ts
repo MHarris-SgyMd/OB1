@@ -3656,6 +3656,13 @@ else {
   assert(link134.code === 0 && /^!\s+link words\s+thought_facets_validate is from before migration 169 \(169 not yet applied, an earlier file re-applied by hand over it, or an older tree's --reapply\): every parent_of link a write states is refused, and the whole write with it \(SMD-5218\)$/.test(linkRow(link134.out))
          && /→ Apply db\/migrations\/169_parent_of_link\.sql\. Then apply db\/migrations\/\d{3}_support_records\.sql — it last defines thought_facets_validate/.test(fix(link134.out, "link words")),
          `134 re-applied by hand over 169 warns on the validator alone, naming 169, then 173, which last defines the validator (${linkRow(link134.out)} | ${fix(link134.out, "link words").trim()})`);
+  // SMD-3896 review pass 1: 173 is named after 169 only where it stands and the ledger, if read, records it. On a
+  // brain before 173 (its record_support absent, no ledger) the remedy names 169 alone; and so where a ledger is read
+  // and stops before both.
+  const link134No173 = fix((await schemaHeld("ALTER FUNCTION record_support(uuid, jsonb) RENAME TO record_support_held", "ALTER FUNCTION record_support_held(uuid, jsonb) RENAME TO record_support")).out, "link words");
+  const link134Ledger = fix((await underLedger(["134_deliverables.sql"])).out, "link words");
+  assert([link134No173, link134Ledger].every((f) => /→ Apply db\/migrations\/169_parent_of_link\.sql\./.test(f) && !/support_records/.test(f)),
+         `…and 173 is not named where it does not stand, nor where a ledger read stops before it: 169 alone (${link134No173.trim()} | ${link134Ledger.trim()})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079") });
   const link079 = await run(SQL_ENV);
   assert(/^!\s+link words\s+thought_facets_validate, consolidation_tickets_linked are from before migration 169 [^\n]*: every parent_of link a write states is refused, and the whole write with it; a parent and a child its row names, where the child's own row holds no child_of, are judged for supersession as two unlinked tickets \(SMD-5218\)$/.test(linkRow(link079.out)),

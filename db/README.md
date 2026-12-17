@@ -2744,9 +2744,11 @@ relation (`supports`, `assumes`, `summarises`, `contradicts` or `derived_from`)
 and its set (entries in one set are all needed; any one whole set suffices; a
 contradicting source is in none), the record's coverage (`complete` or
 `unknown`), the thought's own fingerprint, the writer (stamped from the key) and,
-where a model wrote it, the recipe. `thought_facets_validate` is 169's body with
-the kind: a self-reference is refused by name, a record is written standing and
-never edited, and one stands per thought (`thought_facets_support_active_uniq`).
+where a model wrote it, the recipe; the writer is as trustworthy as INSERT on
+`thought_facets`, since a raw insert carries whatever writer it says.
+`thought_facets_validate` is 169's body with the kind: a self-reference is
+refused by name, a record is written standing and never edited, and one stands
+per thought (`thought_facets_support_active_uniq`).
 `record_support(thought, record)` writes it in 042's lock order, its refusals
 values (`BAD_RECORD`, `SELF_REFERENCE`, `THOUGHT_NOT_FOUND`, `FORGOTTEN`,
 `THOUGHT_MOVED`, `SOURCE_NOT_FOUND`, `SOURCE_MOVED`, `CONCURRENT_RECORD`); a
@@ -2756,11 +2758,15 @@ source standing, moved (still counted), superseded, forgotten or gone, each set
 standing or fallen, and the thought supported, unsupported or none, never
 first-hand; a cycle reads once each way. `thought_support_entries` reads every
 record's entries and, for a thought with no record, its `derived_from` as one set
-with coverage unknown; no stored row changes. `support_dependents(source,
+with coverage unknown, an element naming the thought itself left out; no
+stored row changes. A forgotten source falls in a record but vanishes from a
+`derived_from` reading, which 139 strips (SMD-5472). `support_dependents(source,
 limit)` is the reverse lookup, through a GIN index on the entries and 025's
 index on `derived_from`. The new **support** grant group holds the writes and
 the view. Needs 016, 025, 042, 053, 068, 111, 116, 117, 134 and 139, refusing by
-name without them; a re-apply is a no-op. test-schema [157].
+name without them; a re-apply is a no-op. test-schema [157], test-live [6l]
+(a second writer in flight: CONCURRENT_RECORD, the advisory lock's queue, the
+row locks).
 
 Migration 172 adds a fifth priority finding, **override** (SMD-5390 PR 1). An agent
 key's `set_priority` lands at the agent tier and loses to board-sync's copy of Linear at

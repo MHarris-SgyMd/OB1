@@ -19054,8 +19054,14 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     await rec(s2, { entries: [e(a2, "summarises", 1), e(b2, "summarises", 2)], coverage: "complete" });
     await thought("report A, its correction", { supersedes: a2 });
     const aSuperseded = await read(s2);
-    assert(aSuperseded.state === "supported" && (await states(s2)) === "1:superseded 2:standing",
-      `A superseded: set 2 still stands, the summary supported, A's entry superseded (${await states(s2)})`);
+    // Review pass 1: the sets said, and a one-set record whose source is superseded reads unsupported.
+    const a5 = await thought("report A, alone"), s5 = await thought("a note resting on A alone");
+    await rec(s5, { entries: [e(a5, "supports", 1)], coverage: "complete" });
+    await thought("report A, alone, its correction", { supersedes: a5 });
+    const aloneSuperseded = await read(s5);
+    assert(aSuperseded.state === "supported" && (await states(s2)) === "1:superseded 2:standing" && setsOf(aSuperseded) === "1:fell:1 2:stands:1"
+        && aloneSuperseded.state === "unsupported" && setsOf(aloneSuperseded) === "1:fell:1" && (await states(s5)) === "1:superseded",
+      `A superseded: set 1 fell and set 2 still stands, the summary supported, A's entry superseded; a record whose one set is A alone reads unsupported (${await states(s2)} | ${setsOf(aSuperseded)} | ${aloneSuperseded.state}, ${setsOf(aloneSuperseded)})`);
     // One set {A, B}: losing A loses it.
     const a3 = await thought("report A, joint"), b3 = await thought("report B, joint");
     const s3 = await thought("a conclusion needing both");
@@ -19100,6 +19106,30 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     const [ofX, ofY] = [await read(x), await read(y)];
     assert(xy.ok && yx.ok && ofX.state === "supported" && ofY.state === "supported" && ofX.entries[0].source_id === y && ofY.entries[0].source_id === x,
       `a cycle A on B, B on A is stored, and support_of answers on each, one level deep (${ofX.state}, ${ofY.state})`);
+
+    // Review pass 1: a source forgotten after the record was written reads forgotten, not gone, and its set falls.
+    const fz = await thought("a source forgotten after the record"), fk = await thought("a source kept beside it"), fn = await thought("a note on the forgotten and the kept");
+    await rec(fn, { entries: [e(fz, "supports", 1), e(fk, "supports", 2)], coverage: "complete" });
+    await db.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [fz, JSON.stringify({ name: "[157] operator", scope: "write" })]);
+    const ofForgottenSource = await read(fn);
+    assert((await states(fn)) === "1:forgotten 2:standing" && setsOf(ofForgottenSource) === "1:fell:1 2:stands:1" && ofForgottenSource.state === "supported",
+      `a source forgotten after the write reads forgotten (139's ledger), and its set fell (${await states(fn)} | ${setsOf(ofForgottenSource)})`);
+
+    // Review pass 1: a derived_from naming the thought itself (032's update_thought admits one) is no support of it —
+    // left out of support_of, the view and support_dependents.
+    const selfSrc = await thought("a source beside a self-reference"), selfD = await thought("a note whose derived_from names itself and one other");
+    const selfOnly = await thought("a note whose derived_from names itself alone");
+    const provenance = async (id: string, ids: string[]) =>
+      (await db.query<{ r: { ok: boolean } }>(`SELECT update_thought($1::uuid, p_provenance => jsonb_build_object('derived_from', $2::jsonb)) AS r`, [id, JSON.stringify(ids)])).rows[0].r;
+    const setSelf = [await provenance(selfD, [selfD.toUpperCase(), selfSrc]), await provenance(selfOnly, [selfOnly])];
+    const [ofSelfD, ofSelfOnly] = [await read(selfD), await read(selfOnly)];
+    const selfView = (await db.query<{ s: string }>(`SELECT source_id::text AS s FROM thought_support_entries WHERE thought_id = ANY($1::uuid[]) ORDER BY 1`, [[selfD, selfOnly]])).rows.map((r) => r.s);
+    const selfDeps = (await db.query<{ t: string }>(`SELECT thought_id::text AS t FROM support_dependents($1::uuid) UNION ALL SELECT thought_id::text FROM support_dependents($2::uuid)`, [selfD, selfOnly])).rows.map((r) => r.t);
+    assert(setSelf.every((r) => r.ok === true)
+        && ofSelfD.origin === "derived_from" && ofSelfD.entries.map((x) => x.source_id).join() === selfSrc && ofSelfD.state === "supported"
+        && ofSelfOnly.state === "none" && ofSelfOnly.entries.length === 0
+        && JSON.stringify(selfView) === JSON.stringify([selfSrc]) && selfDeps.length === 0,
+      `a derived_from element naming the thought itself is left out: support_of reads the other source alone (or none), the view holds no self row, and support_dependents lists no thought as its own dependent (${JSON.stringify({ d: ofSelfD.entries, only: ofSelfOnly.state, selfView, selfDeps })})`);
 
     // The refusals as values.
     const src = await thought("a source read before its edit"), tgt = await thought("a note on it");
@@ -19169,6 +19199,150 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     assert(dropNew === "taken" && cleared === null && none.origin === "none",
       `the replacing record deleted by hand: the foreign key clears superseded_by on the old row (admitted), which stays closed, so none stands (${dropNew}, ${cleared}, ${none.origin})`);
 
+    // Review pass 1: the unchanged comparison reads every field. From a standing record, each change alone replaces
+    // it: coverage, the thought's fingerprint (the thought edited), the recipe changed, removed and added, an entry
+    // dropped and one added. A key more, or a source named twice in a set, is BAD_RECORD, with a record standing or none.
+    const u1 = await thought("U, a first source"), u2 = await thought("U, a second source"), uu = await thought("U, recorded field by field");
+    const uBase = { entries: [e(u1, "supports", 1), e(u2, "supports", 2)], recipe: { model: "m-1", prompt_version: "p-1" } };
+    let uLast = await rec(uu, { ...uBase, coverage: "complete" });
+    const uStep = async (record: unknown) => {
+      const r = await rec(uu, record);
+      const said = r.ok && r.unchanged !== true && r.replaced === uLast.id ? "replaced" : `not replaced: ${JSON.stringify(r)}`;
+      if (r.ok && r.unchanged !== true) uLast = r;
+      return said;
+    };
+    const uSteps = [await uStep({ ...uBase, coverage: "unknown" })];
+    await edit(uu, "U, recorded field by field, edited since");
+    uSteps.push(await uStep({ ...uBase, coverage: "unknown" }));
+    uSteps.push(await uStep({ ...uBase, coverage: "unknown", recipe: { model: "m-2", prompt_version: "p-1" } }));
+    uSteps.push(await uStep({ entries: uBase.entries, coverage: "unknown" }));
+    uSteps.push(await uStep({ ...uBase, coverage: "unknown" }));
+    uSteps.push(await uStep({ ...uBase, coverage: "unknown", entries: [e(u1, "supports", 1)] }));
+    uSteps.push(await uStep({ ...uBase, coverage: "unknown" }));
+    const uAgain = await rec(uu, { ...uBase, coverage: "unknown" });
+    const uExtra = await rec(uu, { ...uBase, coverage: "unknown", extra: true });
+    const uDup = await rec(uu, { ...uBase, coverage: "unknown", entries: [e(u1, "supports", 1), e(u1.toUpperCase(), "supports", 1.0)] });
+    const uFresh = await thought("U, never recorded");
+    const uDupFresh = await rec(uFresh, { entries: [e(u1, "supports", 1), e(u1, "supports", 1)], coverage: "unknown" });
+    assert(uSteps.every((x) => x === "replaced") && uAgain.unchanged === true && uAgain.id === uLast.id
+        && uDup.error === "BAD_RECORD" && new RegExp(`^a source is named once in a set: entry 2 names ${u1} again in set 1$`).test(uDup.reason ?? "")
+        && uDupFresh.error === "BAD_RECORD" && /a source is named once in a set: entry 2 names/.test(uDupFresh.reason ?? "")
+        && uExtra.error === "BAD_RECORD" && /holds entries, coverage, fingerprint, writer and recipe alone, got extra/.test(uExtra.reason ?? "")
+        && (await standing(uu)) === 1 && (await standing(uFresh)) === 0,
+      `each field alone replaces the standing record — coverage, the thought's fingerprint, the recipe changed, removed and added, an entry dropped, one added — and only the same record again is unchanged; the same with a key more is BAD_RECORD, not unchanged; a source twice in a set is BAD_RECORD with a record standing and with none (${JSON.stringify(uSteps)} | ${uExtra.reason} | ${uDup.reason} | ${uDupFresh.reason})`);
+
+    // Review pass 1: a replaced record leaves the view and the reverse lookup. W's first record names P and Q, its
+    // second Q alone: the view holds the second record's row only, P has no dependent W, and Q has one.
+    const wQ = await thought("Q, kept across a replacement"), wP = await thought("P, dropped by a replacement"), ww = await thought("W, recorded twice");
+    await rec(ww, { entries: [e(wP, "supports", 1), e(wQ, "supports", 2)], coverage: "unknown" });
+    const w2 = await rec(ww, { entries: [e(wQ, "supports", 1)], coverage: "unknown" });
+    const wView = (await db.query<{ s: string }>(`SELECT facet_id || '/' || source_id || '/' || set_no AS s FROM thought_support_entries WHERE thought_id = $1::uuid`, [ww])).rows.map((r) => r.s);
+    const wOnP = (await db.query(`SELECT * FROM support_dependents($1::uuid) WHERE thought_id = $2::uuid`, [wP, ww])).rows.length;
+    const wOnQ = (await db.query<{ facet_id: string; set_no: number }>(`SELECT facet_id::text AS facet_id, set_no FROM support_dependents($1::uuid) WHERE thought_id = $2::uuid`, [wQ, ww])).rows;
+    assert(JSON.stringify(wView) === JSON.stringify([`${w2.id}/${wQ}/1`]) && wOnP === 0 && wOnQ.length === 1 && wOnQ[0].facet_id === w2.id && wOnQ[0].set_no === 1,
+      `a replaced record leaves the view and support_dependents: the new record's row alone, no dependent through the dropped source, the kept source's dependent listed once (${JSON.stringify({ wView, wOnP, wOnQ })})`);
+
+    // Review pass 1: the UPDATEs the validator admits, each guard tried alone, in a transaction rolled back. G's
+    // history: g1 closed with its pointer cleared (its replacement deleted by hand), g3 closed and naming g4, g4 closed
+    // and naming g5, g5 standing; H's h1 stands; a citation on G.
+    const attempt = async (sql: string, params: unknown[] = []) => {
+      let out = "taken";
+      try { await db.transaction(async (tx) => { await tx.query(sql, params); await tx.rollback(); }); }
+      catch (err) { out = `refused: ${(err as Error).message.split("\n")[0]}`; }
+      return out;
+    };
+    const gA = await thought("G's first source"), gB = await thought("G's second source"), gg = await thought("G, recorded five times"), hh = await thought("H, recorded once");
+    const g1 = await rec(gg, { entries: [e(gA, "supports", 1)], coverage: "unknown" });
+    const g2 = await rec(gg, { entries: [e(gA, "supports", 1), e(gB, "supports", 2)], coverage: "unknown" });
+    await db.query(`DELETE FROM thought_facets WHERE id = $1::uuid`, [g2.id]);
+    const g3 = await rec(gg, { entries: [e(gA, "supports", 1)], coverage: "complete" });
+    const g4 = await rec(gg, { entries: [e(gB, "supports", 1)], coverage: "complete" });
+    const g5 = await rec(gg, { entries: [e(gA, "supports", 1), e(gB, "supports", 2)], coverage: "unknown" });
+    const h1 = await rec(hh, { entries: [e(gA, "supports", 1)], coverage: "unknown" });
+    const gCite = (await db.query<{ id: string }>(`INSERT INTO thought_facets (thought_id, kind, payload) VALUES ($1::uuid, 'citation', jsonb_build_object('text', 'G rests on its first source', 'stance', 'stated', 'source_id', $2::text)) RETURNING id::text`, [gg, gA])).rows[0].id;
+    const upd = (set: string, id: string | undefined, ...params: unknown[]) => attempt(`UPDATE thought_facets SET ${set} WHERE id = $1::uuid`, [id, ...params]);
+    const guards: [string, string][] = [
+      ["a close in the future", await upd(`valid_until = now() + interval '1 hour'`, g5.id)],
+      ["a close of a closed record", await upd(`valid_until = now() - interval '1 minute'`, g3.id)],
+      ["a close that also names a replacement", await upd(`valid_until = now(), superseded_by = $2::uuid`, g5.id, g4.id)],
+      ["a replacement on another thought", await upd(`superseded_by = $2::uuid`, g1.id, h1.id)],
+      ["a citation named as the replacement", await upd(`superseded_by = $2::uuid`, g1.id, gCite)],
+      ["a closed record named as the replacement", await upd(`superseded_by = $2::uuid`, g1.id, g3.id)],
+      ["a replacement named on a standing record", await upd(`superseded_by = id`, g5.id)],
+      ["a replacement re-pointed", await upd(`superseded_by = $2::uuid`, g3.id, g5.id)],
+      ["a name that also moves the close", await upd(`superseded_by = $2::uuid, valid_until = now() - interval '1 minute'`, g1.id, g5.id)],
+      ["the pointer cleared while its record stands", await upd(`superseded_by = NULL`, g4.id)],
+      ["a payload rewritten with a close", await upd(`valid_until = now(), payload = jsonb_set(payload, '{coverage}', '"complete"')`, g5.id)],
+      ["a record moved to another thought with a close", await upd(`valid_until = now(), thought_id = $2::uuid`, g5.id, hh)],
+      ["created_at moved with a close", await upd(`valid_until = now(), created_at = created_at - interval '1 day'`, g5.id)],
+      ["the id changed with a close", await upd(`valid_until = now(), id = gen_random_uuid()`, h1.id)],
+    ];
+    const admitted = [await upd(`superseded_by = $2::uuid`, g1.id, g5.id), await upd(`valid_until = now()`, g5.id)];
+    assert(guards.every(([, r]) => /^refused: a support record is never edited/.test(r)) && admitted.every((r) => r === "taken"),
+      `each UPDATE outside the admitted three is refused, one guard at a time — ${guards.map(([k]) => k).join(", ")} — and the admitted forms still pass: a closed record naming the record standing on its thought, and a close (${JSON.stringify([...guards.filter(([, r]) => !/never edited/.test(r)), admitted])})`);
+
+    // Review pass 1: the set rules. A supports entry with no set, a set of 1.5, 0 or 201: each refused. A set written
+    // 1.0 is stored as 1 and read.
+    const setSrc = await thought("a source for the set rules"), setNote = await thought("a note for the set rules");
+    const setBad = [null, 1.5, 0, 201].map((set) => ({ entries: [e(setSrc, "supports", set)], coverage: "unknown" }));
+    const setRefused: Rec[] = [];
+    for (const r of setBad) setRefused.push(await rec(setNote, r));
+    const setOne = (await db.query<{ r: Rec }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [setNote, `{"entries": [{"source_id": "${setSrc}", "relation": "supports", "set": 1.0}], "coverage": "unknown"}`])).rows[0].r;
+    const setStored = (await db.query<{ s: string }>(`SELECT payload #>> '{entries,0,set}' AS s FROM thought_facets WHERE id = $1::uuid`, [setOne.id])).rows[0]?.s;
+    const setRead = await read(setNote);
+    assert(setRefused.every((r) => r.error === "BAD_RECORD" && /belongs to a set: a whole number from 1 to 200/.test(r.reason ?? ""))
+        && setOne.ok === true && setStored === "1" && setsOf(setRead) === "1:stands:1",
+      `a supports entry's set is a whole number from 1 to 200: null, 1.5, 0 and 201 refused; 1.0 is stored as 1 and read (${setRefused.map((r) => r.reason?.slice(-12)).join(" | ")} | ${setStored} | ${setsOf(setRead)})`);
+
+    // Review pass 1: the validator's rules on a raw INSERT, each refused by its own message.
+    const rawNote = await thought("a note raw inserts try"), rawSrc = await thought("a source raw inserts name");
+    const rawEntry = { source_id: rawSrc, source_fingerprint: "f", relation: "supports", set: 1 };
+    const rawBase = { entries: [rawEntry], coverage: "unknown", fingerprint: "f", writer: {} };
+    const insert = (payload: unknown, validUntil: string | null = null) =>
+      raw(`INSERT INTO thought_facets (thought_id, kind, payload, valid_until) VALUES ($1::uuid, 'support', $2::jsonb, $3::timestamptz)`, [rawNote, JSON.stringify(payload), validUntil]);
+    const many = Array.from({ length: 201 }, (_, i) => ({ ...rawEntry, source_id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}` }));
+    const rawRules: [string, string, RegExp][] = [
+      ["201 entries", await insert({ ...rawBase, entries: many }), /entries are an array of 1 to 200 sources, got 201$/],
+      ["no entry", await insert({ ...rawBase, entries: [] }), /entries are an array of 1 to 200 sources, got 0$/],
+      ["entries an object", await insert({ ...rawBase, entries: {} }), /entries are an array of 1 to 200 sources, got object$/],
+      ["an extra key in an entry", await insert({ ...rawBase, entries: [{ ...rawEntry, weight: 1 }] }), /entry 1 must be an object with exactly source_id, source_fingerprint, relation and set, got relation, set, source_fingerprint, source_id, weight$/],
+      ["an entry not an object", await insert({ ...rawBase, entries: ["x"] }), /entry 1 must be an object with exactly source_id, source_fingerprint, relation and set, got a string$/],
+      ["source_id not a uuid", await insert({ ...rawBase, entries: [{ ...rawEntry, source_id: "nope" }] }), /entry 1 names its source by a thought id, got 'nope'$/],
+      ["source_id not a string", await insert({ ...rawBase, entries: [{ ...rawEntry, source_id: 5 }] }), /entry 1 names its source by a thought id, got '5'$/],
+      ["an empty source_fingerprint", await insert({ ...rawBase, entries: [{ ...rawEntry, source_fingerprint: " " }] }), /entry 1 names the source's version it read: source_fingerprint, a non-empty string$/],
+      ["a duplicate differing in case", await insert({ ...rawBase, entries: [rawEntry, { ...rawEntry, source_id: rawSrc.toUpperCase() }] }), new RegExp(`a source is named once in a set: entry 2 names ${rawSrc} again in set 1$`)],
+      ["an empty fingerprint", await insert({ ...rawBase, fingerprint: "" }), /names the version of its thought it was written against: fingerprint, a non-empty string$/],
+      ["writer not an object", await insert({ ...rawBase, writer: "me" }), /names its writer: writer, an object/],
+      ["a recipe with an extra key", await insert({ ...rawBase, recipe: { model: "m", prompt_version: "p", temperature: 0 } }), /recipe, where a model wrote it, is exactly \{model, prompt_version\}/],
+      ["a recipe with an empty model", await insert({ ...rawBase, recipe: { model: "", prompt_version: "p" } }), /recipe, where a model wrote it, is exactly \{model, prompt_version\}/],
+      ["a recipe a string", await insert({ ...rawBase, recipe: "m" }), /recipe, where a model wrote it, is exactly \{model, prompt_version\}/],
+      ["valid_until set at insert", await insert(rawBase, new Date(Date.now() - 60_000).toISOString()), /a support record is written standing/],
+    ];
+    const rawUpper = await insert({ ...rawBase, entries: [{ ...rawEntry, source_id: rawSrc.toUpperCase() }] });
+    const rawStored = (await db.query<{ s: string }>(`SELECT payload #>> '{entries,0,source_id}' AS s FROM thought_facets WHERE thought_id = $1::uuid AND kind = 'support'`, [rawNote])).rows.map((r) => r.s);
+    const rawFound = (await db.query(`SELECT * FROM support_dependents($1::uuid) WHERE thought_id = $2::uuid`, [rawSrc, rawNote])).rows.length;
+    assert(rawRules.every(([, got, want]) => got.startsWith("refused: ") && want.test(got))
+        && rawUpper === "taken" && JSON.stringify(rawStored) === JSON.stringify([rawSrc]) && rawFound === 1,
+      `each rule refuses a raw insert by its own message — ${rawRules.map(([k]) => k).join(", ")} — and an upper-case source_id is stored lower-case, which support_dependents finds (${JSON.stringify(rawRules.filter(([, got, want]) => !want.test(got)).map(([k, got]) => `${k}: ${got.slice(0, 120)}`))} | ${rawUpper} | ${JSON.stringify(rawStored)} | ${rawFound})`);
+
+    // Review pass 1: record_support's small cases. recipe: null is dropped and the write lands; a numeric
+    // source_fingerprint or fingerprint, or a record that is not an object, is BAD_RECORD by its own reason; the reply
+    // counts distinct sets.
+    const sc1 = await thought("a first small-case source"), sc2 = await thought("a second small-case source"), sc3 = await thought("a third small-case source");
+    const scNote = await thought("a note for the small cases"), scOther = await thought("a second note for the small cases");
+    const scNull = await rec(scNote, { entries: [e(sc1, "supports", 1)], coverage: "unknown", recipe: null });
+    const scKeys = (await db.query<{ k: string }>(`SELECT string_agg(k, ',' ORDER BY k) AS k FROM thought_facets f, jsonb_object_keys(f.payload) k WHERE f.id = $1::uuid`, [scNull.id])).rows[0]?.k;
+    const scSourceFp = await rec(scOther, { entries: [{ source_id: sc1, source_fingerprint: 5, relation: "supports", set: 1 }], coverage: "unknown" });
+    const scFp = await rec(scOther, { entries: [e(sc1, "supports", 1)], coverage: "unknown", fingerprint: 5 });
+    const scArray = await rec(scOther, [e(sc1, "supports", 1)]);
+    const scSets = await rec(scOther, { entries: [e(sc1, "supports", 1), e(sc2, "assumes", 1), e(sc3, "supports", 2)], coverage: "unknown" });
+    assert(scNull.ok === true && scKeys === "coverage,entries,fingerprint,writer"
+        && scSourceFp.error === "BAD_RECORD" && /its source_fingerprint a string where given/.test(scSourceFp.reason ?? "")
+        && scFp.error === "BAD_RECORD" && scFp.reason === "fingerprint must be a string where given"
+        && scArray.error === "BAD_RECORD" && scArray.reason === "the record must be a JSON object"
+        && scSets.ok === true && scSets.entries === 3 && scSets.sets === 2,
+      `recipe: null is dropped and the write lands; a numeric source_fingerprint, a numeric fingerprint and an array for the record are BAD_RECORD by their reasons; the reply counts two sets over three entries (${JSON.stringify({ scKeys, a: scSourceFp.reason, b: scFp.reason, c: scArray.reason, sets: scSets.sets })})`);
+
     // The writer is the key's: ob1.actor's, never the payload's.
     let byKey: Rec | null = null;
     await db.transaction(async (tx) => {
@@ -19219,6 +19393,11 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     const viewed = (await db.query<{ s: string }>(`SELECT origin || '/' || relation || '/' || set_no || '/' || coverage AS s FROM thought_support_entries WHERE thought_id = $1::uuid`, [recordedChild])).rows.map((r) => r.s);
     assert(JSON.stringify(viewed) === JSON.stringify(["support/summarises/1/complete"]),
       `a thought with an active support record reads through the view by it alone, not its derived_from too (${JSON.stringify(viewed)})`);
+    // Review pass 1: support_of reads the same — the record wins over derived_from, with its state and coverage.
+    const ofRecorded = await read(recordedChild);
+    assert(ofRecorded.origin === "support" && ofRecorded.coverage === "complete" && ofRecorded.state === "supported"
+        && ofRecorded.entries.map((x) => `${x.source_id}/${x.relation}`).join() === `${b}/summarises`,
+      `support_of reads a thought with both a derived_from and an active record through the record: origin support, its coverage and state (${ofRecorded.origin}, ${ofRecorded.coverage}, ${ofRecorded.state})`);
 
     // The support group: with capture beside it, a role writes, reads and looks up; without it, refused naming the table.
     const ROLE = "ob1_test_support";
