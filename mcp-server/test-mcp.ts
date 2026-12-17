@@ -1076,7 +1076,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     // said, and the count given beside the word was never read, so the row says only what it reads). The refused
     // entries are sent no request.
     const offRefused: string[] = [];
-    for (const value of ["0", "true", ""]) {
+    for (const value of ["0", "true", "", "10", "1 "]) {
       const refused = await start(true, null, false, { OB1_TEST_LISTEN_OFF: value });
       const stopped = await refused.stop();
       offRefused.push(!refused.up && stopped.code !== 0 && stopped.err.includes(`test-listen-on.ts: OB1_TEST_LISTEN_OFF is ${JSON.stringify(value)}, not 1`) ? "refused" : `up ${refused.up}, exit ${stopped.code}, ${JSON.stringify(stopped.err.split("\n").find((l) => l.includes("OB1_TEST_LISTEN_OFF is"))?.slice(0, 100) ?? "no word of the preload's")}`);
@@ -1085,7 +1085,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     const offCountedSays = await capabilityOf(offCounted);
     const offCountedStopped = await offCounted.stop();
     assert(offRefused.every((x) => x === "refused") && offCounted.up && offCountedSays === false && offCountedStopped.code === 0 && !/held open/.test(offCountedStopped.out),
-      `the preload's word to hold none: 0, true and the empty string each stop the entry at its start, in the preload's own words, and 1 still has the entry hold none where a count of the suite's is given beside it (${offRefused.join("; ")}; 1 beside a count: listChanged ${offCountedSays}, exit ${offCountedStopped.code})`);
+      `the preload's word to hold none: 0, true, the empty string, 10 and a 1 with a space after it each stop the entry at its start, in the preload's own words, and 1 still has the entry hold none where a count of the suite's is given beside it (${offRefused.join("; ")}; 1 beside a count: listChanged ${offCountedSays}, exit ${offCountedStopped.code})`);
     // …and what the preload makes of a module, over modules of the suite's own in a directory of the system's, each
     // under the path the preload looks for: it starts nothing whose word it cannot read as one line that says `true`,
     // and its word to hold none changes that line (review passes 1 and 2: no row held any of it).
@@ -1105,6 +1105,10 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
         ["says false under a block comment whose line is the line", `/*\n${TRUE}\n*/\n${FALSE}\n`, {}, "has 2 line(s) that begin"],
         ["says true under a block comment whose line is the line, with the word to hold none", `/*\n${TRUE}\n*/\n${TRUE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "has 2 line(s) that begin"],
         ["says true with a space after it", `${TRUE} \n`, {}, "has 1 line(s) that begin"],
+        ["says true under a line comment that quotes the line, with the word to hold none", `// ${TRUE}\n${TRUE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "HOLD=false"],
+        ["says true beside a longer name", `export const HOLD_LISTEN_STREAMS_MAX = 256;\n${TRUE}\n`, {}, "HOLD=true"],
+        ["says false as `export let`, under a block comment whose line is the line", `/*\n${TRUE}\n*/\nexport let HOLD_LISTEN_STREAMS = false;\n`, {}, "where this preload's reading of its one line made it true"],
+        ["says true behind an indent, under a block comment whose line is the line, with the word to hold none", `/*\n${TRUE}\n*/\n  ${TRUE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "where this preload's reading of its one line made it false"],
       ];
       const got: string[] = [];
       try {
@@ -1114,7 +1118,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
           writeFileSync(join(dir, String(i), "main.ts"), 'import * as m from "./mcp-server/listen-streams.ts";\nconsole.log(`HOLD=${String((m as Record<string, unknown>).HOLD_LISTEN_STREAMS)}`);\n');
         });
         for (const [i, [, , more, want]] of modules.entries()) {
-          const ran = Bun.spawnSync(["bun", "--preload", join(import.meta.dir, "test-listen-on.ts"), join(dir, String(i), "main.ts")], { cwd: join(dir, String(i)), env: { ...envOf, ...more }, stdout: "pipe", stderr: "pipe" });
+          const ran = Bun.spawnSync(["bun", "--preload", join(import.meta.dir, "test-listen-on.ts"), join(dir, String(i), "main.ts")], { cwd: join(dir, String(i)), env: { ...envOf, ...more }, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
           const said = `${ran.stdout.toString()}\n${ran.stderr.toString()}`;
           const loaded = want.startsWith("HOLD=");
           got.push(said.includes(want) && (ran.exitCode === 0) === loaded && (loaded || !said.includes("HOLD=")) ? "as wanted" : `exit ${ran.exitCode}: ${JSON.stringify(said.split("\n").find((l) => l.includes("HOLD=") || l.includes("line(s) that begin"))?.slice(0, 140) ?? said.slice(0, 140))}`);
@@ -1123,7 +1127,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
         rmSync(dir, { recursive: true, force: true });
       }
       assert(got.length === modules.length && got.every((x) => x === "as wanted"),
-        `the preload over a module: it loads one whose one line of the name says \`true\`, and changes that line at its word to hold none; it stops, in its own words, at a module that says \`false\`, has no such line, has the line with anything after it, or has a second line that begins so, a quoted one in a block comment among them, whichever the real line says (${modules.map(([name], i) => `${name}: ${got[i]}`).join("; ")})`);
+        `the preload over a module, each run stopped at 10 s: it loads one whose one line of the name says \`true\`, a longer name beside it or not, and changes that line and no quoted one at its word to hold none; it stops, in its own words, at a module that says \`false\`, has no such line, has the line with anything after it, or has a second line that begins so, a quoted one in a block comment among them, whichever the real line says; and at a module whose real word is in another shape than the line it read, which then holds otherwise than it was started to (${modules.map(([name], i) => `${name}: ${got[i]}`).join("; ")})`);
     }
 
     // An entry made to hold none, by the preload's word, as every entry was until SMD-4347's last pull request: it
@@ -1684,7 +1688,7 @@ console.log("\n[8g] The entry's telemetry (SMD-2287 PR 4c): its spans to a colle
     up = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1_000) }).then((r) => r.ok, () => false);
     if (!up) await Bun.sleep(50);
   }
-  const call = (id: number, name: string, args: Record<string, unknown> = {}) => fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", signal: AbortSignal.timeout(10_000), headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-brain-key": "write-raw" }, body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) }).then((r) => r.text());
+  const call = (id: number, name: string, args: Record<string, unknown> = {}) => fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", signal: AbortSignal.timeout(10_000), headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-brain-key": "write-raw" }, body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) }).then((r) => r.text()).catch((e: Error) => `(unsent: ${e.message})`);
   // The SDK loads after the server answers: its start line, before the calls whose spans are read.
   const said = watchStream(entry.stderr);
   const sdk = await said.until(/ go to \S+ over OTLP\/HTTP/, 10_000);
@@ -2488,8 +2492,8 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       // Read under a deadline, as [9b] reads its own: a server that held this stream would hold the suite here for good,
       // with no row failed and no tally (review pass 2: an app that declares the capability whatever it holds did so,
       // once this piece had bounded the read that used to stop that mutant sooner, in [8h]).
-      const unheldText = await Promise.race([unheld.text(), Bun.sleep(3_000).then(() => { void unheld.body?.cancel().catch(() => {}); return "(still open after 3 s)"; })]);
-      assert(w1.headers === unheldHeaders && w3.headers === unheldHeaders && unheldHeaders.includes("no-transform") && unheldText !== "(still open after 3 s)", `a held stream's answer has the headers of the same answer from a server that holds none, whose own answer ends (${w1.headers}; ${unheldHeaders}; ${unheldText.slice(0, 40)})`);
+      const unheldText = await Promise.race([unheld.text().catch((e: Error) => `(unread: ${e.message})`), Bun.sleep(3_000).then(() => "(still open after 3 s)")]);
+      assert(w1.headers === unheldHeaders && w3.headers === unheldHeaders && unheldHeaders.includes("no-transform") && !unheldText.startsWith("("), `a held stream's answer has the headers of the same answer from a server that holds none, whose own answer ends (${w1.headers}; ${unheldHeaders}; ${unheldText.slice(0, 40)})`);
       await revStreams.close();
       const [r1End, w3End] = [await r1.read(500), await w3.read(500)];
       assert(r1End.ended && w3End.ended && lastFrame(w1End.text) === lastFrame(r1End.text) && lastFrame(w2End.text) === lastFrame(w3End.text) && lastFrame(w1End.text) !== lastFrame(w2End.text) && lastFrame(w1End.text).includes('"resultType":"complete"') && w1End.text === r1End.text && w2End.text === w3End.text,

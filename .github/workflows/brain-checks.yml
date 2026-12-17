@@ -5735,6 +5735,7 @@ jobs:
           kill -0 "$listen_pid" 2> /dev/null || said "the listen stream ended before the alert rules were judged: $(tail -c 300 /tmp/listen-stream 2> /dev/null)"
           kill "$listen_pid" 2> /dev/null || true
           wait "$listen_pid" 2> /dev/null || true
+          trap - EXIT
           for _ in $(seq 10); do
             ended=$(ends)
             [ "$ended" -gt "$ends_before" ] && break
