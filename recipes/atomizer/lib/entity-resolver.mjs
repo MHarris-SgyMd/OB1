@@ -7,14 +7,14 @@
  *   - **By address** (the maintainer's decision, 2026-12-13): a correspondent is named by their email address,
  *     lower-cased, and by display name only when the header gives no address. An address keeps one person whole
  *     across spellings of their name ("Jane Doe", "Doe, Jane", "Jane Doe (Acme)") and keeps two namesakes apart, so
- *     a re-run states the same set and writes nothing. The core folds a name's `-`, `_` and `#` as it folds case, so
+ *     a re-run states the same set and writes nothing. The core folds a name's `-`, `_`, `/`, `\` and `#` as it folds case, so
  *     two addresses that differ only by those are one entity (its rule, not this file's).
  *   - **One role each**, the first stated: From before To before Cc, as the core keeps one row per (thought, entity).
  *   - **Never the owner:** an address in SELF_EMAILS is left out, so the owner is not recorded as every mail's
  *     recipient.
  *   - **Only names the core takes:** a name with no letter (a display name of digits or punctuation) is left out, as
- *     is one longer than 200 characters or holding a control character: the core refuses each, and a refused name
- *     refuses the whole call.
+ *     is one longer than 200 characters or holding a control character or an unpaired surrogate: the core refuses
+ *     each, and a refused name refuses the whole call.
  *   - **At most 200 a thought**, the core's limit for one call, in header order; the rest are counted as cut.
  *
  * A set is the whole of what the source states for the thought: recording a smaller set withdraws the rest.
@@ -71,7 +71,7 @@ export function correspondentMentions(gmail, selfEmails = new Set()) {
     for (const { name, email } of header[role]) {
       const address = normalizeEmail(email);
       if (address && selfEmails.has(address)) { left.self++; continue; }
-      // White space folded to one space: a display name holding a line break printed as a line of its own (review pass 3).
+      // White space folded to one space: a display name's line break printed as a line of its own (review pass 3).
       const named = address || String(name ?? "").replace(/\s+/g, " ").trim();
       if (!named) continue;
       if (!takes(named)) { left.refused++; continue; }

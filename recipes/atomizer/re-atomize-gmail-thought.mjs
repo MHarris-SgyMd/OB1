@@ -4,31 +4,31 @@
  * (SMD-2140). For each target:
  *
  *   1. Parse the `[Email from X | ...]` prefix and the body.
- *   2. Atomize the body with the chosen model provider.
+ *   2. Atomize the body with the chosen model provider; a call that ends without a split (one atom, over MAX_ATOMS, or
+ *      a failure) marks the mail kept whole (KEPT_WHOLE) and stops there.
  *   3. With two atoms or more, capture each through capture_thought: the prefix tagged `atom N of M`, the old
  *      thought's metadata with the atom's place in `gmail`, trust `ingested` (an atom is the email's own words), and
  *      a client_key derived from the old thought's id and the atom's index (atomKey).
  *   4. Record each atom's correspondents (record_thought_mentions, source `gmail-header`).
  *   5. Delete the old thought through delete_thought, which audits it under this key; its mentions go with it.
  *
- * What changed from the PostgREST script: an atom is captured now, so it carries the time of the run, not the email's
- * (the email's date stays in its metadata); and there are no reply edges to move (`thought_edges` is a table neither
- * brain has; the reply structure stays in the Gmail metadata, decided 2026-10-26).
+ * An atom is captured, so it carries the time of the run (the email's date stays in its metadata); no reply edges are
+ * moved (`thought_edges` is in neither brain; the reply structure stays in the Gmail metadata, decided 2026-10-26).
  *
  * A run is not one transaction. Every run walks the brain once and gathers the atoms earlier runs captured, by the
  * thought each was cut from: a thought whose earlier run captured its whole set and stopped before the delete is
  * finished from those atoms, the model not asked again; one whose run stopped between its captures keeps its
  * whole-body thought and names the atoms to delete before a re-run. A cited thought's delete is refused (the core's
- * citation rule) and said, the atoms kept: pass delete_thought's detach_citations yourself once you have looked.
+ * citation rule) and said, the atoms kept: pass delete_thought's detach_citations yourself once you have looked. A
+ * mail other thoughts name in `re_atomized_from` without this tool's key is left out and named, never split.
  *
  * Usage (Bun):
- *   bun re-atomize-gmail-thought.mjs --id=<thought id> --dry-run
- *   bun re-atomize-gmail-thought.mjs --id=<thought id>
+ *   bun re-atomize-gmail-thought.mjs --id=<thought id> [--dry-run]
  *   bun re-atomize-gmail-thought.mjs --all [--limit=5] [--min-words=300] [--retry-kept]
  *   bun re-atomize-gmail-thought.mjs --help
  *
  * Env (from .env.local beside this script, or the process's):
- *   BRAIN_URL           required: the brain's REST core (http://127.0.0.1:8000/api, once deploy/compose.api-public.yaml opens it)
+ *   BRAIN_URL           required: the brain's REST core (http://127.0.0.1:8000/api, opened by compose.api-public.yaml)
  *   BRAIN_KEY           required: a key of write scope (capture, delete and mentions)
  *   OPENROUTER_API_KEY  required for --provider=openrouter (the default)
  *   ANTHROPIC_API_KEY   required for --provider=anthropic (claude-cli is not offered for mail: an agent with tools)
@@ -41,7 +41,7 @@ import { atomizeText } from "../_shared/atomize-text.mjs";
 import { atomKey, brainFromEnv, gmailOf, notCallable, ownAtom, thoughts, value, wholeNumber, wholeSet } from "./lib/brain.mjs";
 import { correspondentMentions, loadEnv, recordCorrespondents, selfEmailsOf } from "./lib/entity-resolver.mjs";
 
-/** An atom's client_key (lib/brain.mjs, where the audit and the walk's ownAtom read it too). */
+/** An atom's client_key, from lib/brain.mjs, where ownAtom reads it for this walk and the audit's. */
 export { atomKey };
 
 /**
@@ -73,12 +73,10 @@ const wholeBody = (g) => g.atom_count === undefined || g.atom_count === null;
  */
 export const RESERVED_META = ["people", "action_items", "dates_mentioned", "topics", "type", "type_raw", "source", "actor_kind", "actor_name", "trust", "embedding_model", "metadata_extraction_failed", "client_key", "evidence"];
 /**
- * Keys capture classifies for itself, honouring a caller's valid value over its own (core/writes.ts: `genre`): left out,
- * so each atom is classified on its own text, not the whole mail's (review pass 2).
+ * Keys capture classifies for itself, honouring a caller's valid value over its own (core/writes.ts: `genre`): left
+ * out, so each atom is classified on its own text, not the whole mail's (review pass 2).
  */
 const CLASSIFIED = ["genre"];
-/** This tool's own marker on a mail the model kept whole (KEPT_WHOLE, below): the mail's, never an atom's. */
-const OWN = ["atomize_kept_whole"];
 /** A metadata key capture takes: 2–40 lower-case letters, digits and underscores, a letter first. */
 const META_KEY = /^[a-z][a-z0-9_]{1,39}$/;
 /** capture_thought's `source`: lower-case letters, digits and hyphens, 2–40, a letter or digit first. */
@@ -86,15 +84,16 @@ const SOURCE = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
 /**
  * What of the old thought's metadata an atom carries: every key capture takes, its `source` as capture's own argument
- * where it fits that rule, and the keys left out, by name (the server's own, which the server writes again, and any
- * key capture's shape refuses, such as a camelCase one).
+ * where it fits that rule, and the keys left out, by name: the server's own, which the server writes again; `genre`,
+ * which capture classifies per atom; this tool's KEPT_WHOLE marker, the mail's alone; and any key capture's shape
+ * refuses, such as a camelCase one.
  */
 export function carried(metadata) {
   const kept = {}, dropped = [];
   const source = typeof metadata?.source === "string" && SOURCE.test(metadata.source) ? metadata.source : undefined;
   for (const [k, v] of Object.entries(metadata ?? {})) {
     if (k === "source" && source) continue;
-    if (k === "source" || RESERVED_META.includes(k) || CLASSIFIED.includes(k) || OWN.includes(k) || !META_KEY.test(k)) dropped.push(k);
+    if (k === "source" || RESERVED_META.includes(k) || CLASSIFIED.includes(k) || k === KEPT_WHOLE || !META_KEY.test(k)) dropped.push(k);
     else kept[k] = v;
   }
   return { kept, source, dropped };
@@ -102,6 +101,8 @@ export function carried(metadata) {
 
 /** The --all run's cap when --limit is not given: a run asks the model of at most this many mails and says when more follow. */
 const DEFAULT_CAP = 1000;
+/** The default --min-words: a body shorter than this is not split (the audit's --id list counts with it too). */
+export const MIN_WORDS = 150;
 /** The most atoms a mail may come back as: more is the model's answer gone wrong, or a mail's text steering it (review pass 3). */
 export const MAX_ATOMS = 50;
 
@@ -109,9 +110,7 @@ export const MAX_ATOMS = 50;
  * The marker a live run writes, through update_thought's metadata patch, on a mail a model call left whole: `reason`
  * `one_atom` (the model kept it whole), `over_cap` (more than MAX_ATOMS) or `failed` (the call threw), with the
  * provider asked and when. `--all` leaves a marked mail out unless `--retry-kept` is given, so no mail holds a place
- * and a model call on every run (review pass 3 for one atom, the maintainer's choice of 2026-12-17; review pass 4 made
- * it the rule for every call that ends without a split, after a failing mail held its place the same way). It is
- * never carried into an atom.
+ * and a model call on every run (the maintainer's choice of 2026-12-17). It is never carried into an atom.
  */
 export const KEPT_WHOLE = "atomize_kept_whole";
 /** Model failures in a row that end a run as a setup fault (a revoked key, a provider down), each mail marked. */
@@ -124,17 +123,18 @@ export const splittable = (t, minWords) => {
 };
 
 /**
- * The targets and the atoms earlier runs captured. One walk of every thought, whichever the mode: it gathers each of
- * the re-atomizer's own atoms (ownAtom: its recorded client_key) by the thought it was cut from, so a thought whose
- * earlier run stopped before its delete is finished from those atoms, not asked of the model again (review pass 1: a
- * re-run mixed two answers). With --id the one thought, read by fetch, must be a whole-body Gmail thought. With --all
- * the choice is made after the walk, when every earlier atom is known (an atom comes after the thought it was cut
- * from), over the whole-body Gmail thoughts, oldest first: one with an earlier whole set is finished, with no model
- * call, so it takes no place in the cap; one with an incomplete set is named and left out, so it does not hold a place
- * on every run (review pass 2); one the model kept whole is left out unless `retryKept` (review pass 3); of the rest,
- * those with a prefix and at least `minWords` words in the body, at most `limit` (DEFAULT_CAP when unset). A thought
- * skipped for its words takes no place in the cap (review pass 1: a thousand short ones held it). Returns, beside the
- * list, the thoughts left out (`stuck`) and the count past the cap (`more`).
+ * The targets and the atoms earlier runs captured. One walk of every thought, whichever the mode, gathers the
+ * re-atomizer's own atoms (ownAtom: its recorded client_key) by the thought each was cut from, so a thought whose
+ * earlier run stopped before its delete is finished from them, not asked of the model again (review pass 1: a re-run
+ * mixed two answers); a mail other thoughts name without that key is parked, named and left out, in either mode.
+ * With --id the one thought, read by fetch, must be a whole-body Gmail thought; one gone counts as done. With --all
+ * the choice is made after the walk, when every earlier atom is known, over the whole-body Gmail thoughts, oldest
+ * first: one with an earlier whole set is finished with no model call, outside the cap; one with an incomplete set
+ * is named and left out, so it holds no place on every run; one the model kept whole is left out unless `retryKept`;
+ * of the rest, those with a prefix and at least `minWords` body words, at most `limit` (DEFAULT_CAP when unset). A
+ * thought skipped for its words takes no place in the cap (review pass 1: a thousand short ones held it). Returns,
+ * beside the list and `atomsOf`, the mails left out (`stuck`: incomplete or parked), the count past the cap (`more`),
+ * and those marked (`kept`), refused and gone.
  */
 async function targets(brain, { id, all, limit, minWords, retryKept, dryRun }, log) {
   const atomsOf = new Map();
@@ -149,12 +149,12 @@ async function targets(brain, { id, all, limit, minWords, retryKept, dryRun }, l
       t = await value(brain, "fetch", { id });
     } catch (err) {
       if (err.code !== "NOT_FOUND") throw err;
-      // Gone is done, as a delete that finds the mail gone is (review pass 4): an earlier run finished it, or it was deleted.
+      // Gone is done, as for a delete that finds it gone: finished by an earlier run, or deleted (review pass 4).
       log(`  [${String(id).slice(0, 80)}] not found: no thought has that id (deleted, or finished by an earlier run)`);
       out.gone++;
       return out;
     }
-    // fetch gives the thought's times inside its metadata: not the thought's own keys, so no atom carries them (review pass 1).
+    // fetch adds the thought's times to its metadata: not the mail's metadata, so no atom carries them (review pass 1).
     const { created_at: _c, updated_at: _u, ...metadata } = t.metadata ?? {};
     named = { id: t.id, content: t.text, metadata };
     const g = gmailOf(named);
@@ -348,7 +348,7 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, prov
  *   more         fresh mails past the cap
  *   stopped      a 403, or FAILURE_STREAK model failures in a row: a setup fault, the rest not tried
  */
-export async function reAtomize(brain, { id = null, all = false, dryRun = false, limit = 0, minWords = 150, retryKept = false, atomize, provider = "openrouter", selfEmails = new Set() }, log = console.log) {
+export async function reAtomize(brain, { id = null, all = false, dryRun = false, limit = 0, minWords = MIN_WORDS, retryKept = false, atomize, provider = "openrouter", selfEmails = new Set() }, log = console.log) {
   if (!dryRun && (id || all)) {
     const missing = await notCallable(brain, WRITES);
     if (missing?.length) throw new Error(`the key may not call ${missing.join(", ")}: a live run needs a write key; nothing was tried (use --dry-run with a read key)`);
@@ -414,14 +414,14 @@ function providerAtomizer(env, provider) {
 
 const USAGE = `bun re-atomize-gmail-thought.mjs --id=<thought id> | --all [--limit=N] [--min-words=N] [--retry-kept] [--dry-run] [--provider=openrouter|anthropic]
   --limit       --all asks the model of at most N mails a run (default ${DEFAULT_CAP})
-  --min-words   a body shorter than this is not split (default 150)
+  --min-words   a body shorter than this is not split (default ${MIN_WORDS})
   --retry-kept  --all asks again of mails an earlier model call left whole (marked ${KEPT_WHOLE}: one atom, over the cap, or failed)
   --provider    openrouter (default) or anthropic; claude-cli is not offered for mail
   Env: BRAIN_URL, BRAIN_KEY (write scope; read for --dry-run), OPENROUTER_API_KEY or ANTHROPIC_API_KEY, SELF_EMAILS (optional).
-  Exit: 0 nothing left; 1 a setup fault (re-run once fixed); 2 a target failed or was left out (the lines above say which); 3 more follow past the cap (re-run).`;
+  Exit: 0 nothing left; 1 a setup fault (re-run once fixed); 2 a target failed, was left out or was refused (the lines above say which); 3 more follow past the cap (re-run).`;
 
 export function parseArgs(argv) {
-  const args = { id: null, all: false, dryRun: false, limit: 0, minWords: 150, retryKept: false, provider: "openrouter", help: false };
+  const args = { id: null, all: false, dryRun: false, limit: 0, minWords: MIN_WORDS, retryKept: false, provider: "openrouter", help: false };
   for (const a of argv) {
     if (a.startsWith("--id=")) { args.id = a.slice("--id=".length).trim(); if (!args.id) throw new Error("--id takes a thought's id"); }
     else if (a === "--all") args.all = true;

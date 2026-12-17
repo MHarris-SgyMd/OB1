@@ -7393,7 +7393,7 @@ const REST_CLIENT = "a script still to port; it becomes a REST-core client throu
  * thought-enrichment's enrich-thoughts.mjs, backfill-type.mjs and backfill-sensitivity.mjs (SMD-2139),
  * the first writers — the two backfills since one db/ script, db/backfill-metadata.ts, and the enrichment
  * retired for db/retag.ts (SMD-3318).
- * Four left as clients of the REST core through rest-client (SMD-2140): atomizer's audit-gmail-pipeline.mjs,
+ * Four more went to the REST core through rest-client (SMD-2140): atomizer's audit-gmail-pipeline.mjs,
  * backfill-gmail-correspondents.mjs (no line of its own), re-atomize-gmail-thought.mjs and lib/entity-resolver.mjs.
  */
 const POSTGREST_EXCEPTIONS = new Map<string, CountedException>([

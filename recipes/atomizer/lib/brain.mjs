@@ -47,7 +47,7 @@ export function brainFromEnv(env, { fetch } = {}) {
     async operations() {
       let r;
       try {
-        // The calls' own bound (review pass 3: whoami had none, and a stalled core held a live run before its first write).
+        // The calls' own bound: without one, a stalled core held a live run before its first write (review pass 3).
         r = await rest.raw.GET("/v1/whoami", { headers: { "x-brain-key": key }, signal: AbortSignal.timeout(TIMEOUT_MS) });
       } catch (e) {
         throw new Error(`whoami: the brain's REST core at BRAIN_URL (not shown) did not answer (${e?.name ?? "error"})`);
@@ -105,10 +105,9 @@ export async function notCallable(brain, names) {
 
 /**
  * An answer's words for a refusal or a fault: its status and code, and a refusal's fixed words — its `problem`, the
- * metadata `key` it names, its issues' paths (a joined string from the REST core, review pass 2) — never a value (review
- * pass 1: a REST refusal carries those, not a message, and the line said only its code). No message is said, a fault's
- * neither: one can quote the input (review pass 2); the brain's log holds it. A route no one serves — a 404 with no code
- * (the proxy's), the core's NO_ROUTE, or a 405 (a BRAIN_URL naming /mcp, review pass 3) — says where to look. Never
+ * metadata `key` it names, its issues' paths (the REST core sends each as one joined string) — never a value. No
+ * message is said, not even a fault's: one can quote the input; the brain's log holds it. A route no one serves — a
+ * 404 with no code (the proxy's), the core's NO_ROUTE, or a 405 (a BRAIN_URL naming /mcp) — says where to look. Never
  * the key or the URL.
  */
 export function said(name, answer) {

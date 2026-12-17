@@ -11,12 +11,12 @@
  * Usage (Bun):
  *   bun backfill-gmail-correspondents.mjs              # live run
  *   bun backfill-gmail-correspondents.mjs --dry-run    # report what would be stated, write nothing
- *   bun backfill-gmail-correspondents.mjs --since=2026-04-20   # thoughts captured on or after that date (not the mail's)
+ *   bun backfill-gmail-correspondents.mjs --since=2026-04-20   # thoughts captured from that date on (not the mail's)
  *   bun backfill-gmail-correspondents.mjs --limit=500  # the first 500 Gmail thoughts, oldest first
  *   bun backfill-gmail-correspondents.mjs --help
  *
  * Env (from .env.local beside this script, or the process's):
- *   BRAIN_URL     required: the brain's REST core (http://127.0.0.1:8000/api through the stack's proxy route)
+ *   BRAIN_URL     required: the brain's REST core (http://127.0.0.1:8000/api, opened by compose.api-public.yaml)
  *   BRAIN_KEY     required: a key of write scope (record_thought_mentions writes); a read key serves --dry-run
  *   SELF_EMAILS   optional comma list of your own addresses, left out of every set
  */
@@ -31,7 +31,7 @@ const SUMMED = ["added", "removed", "changed", "heldElsewhere", "newEntities", "
 
 /**
  * record_thought_mentions once, and once more after a second if another write holds the thought: the core's
- * THOUGHT_MENTIONS_BUSY, 503, retryable (review pass 2: `BUSY` was asked for, the transport's busy key registry).
+ * THOUGHT_MENTIONS_BUSY, 503, retryable (review pass 2: it retried on `BUSY`, the transport's key-registry code).
  */
 async function record(brain, id, mentions) {
   try {

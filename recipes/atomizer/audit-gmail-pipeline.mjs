@@ -5,13 +5,14 @@
  * A Gmail thought is one whose metadata holds a `gmail` object, as gmail-smart-pull's records carry it. No REST read
  * selects thoughts by metadata, so the audit walks every thought once (list_thoughts, a thousand a call) and computes
  * from the Gmail ones:
- *   A. Scale: Gmail thoughts, atomized against whole-body, re-atomizations not finished, threads seen, labels.
+ *   A. Scale: Gmail thoughts, atomized against whole-body (the oldest --id would split, those marked kept whole, those
+ *      parked), re-atomizations not finished, threads seen, labels.
  *   B. Metadata completeness: thread_id, gmail_id, message_id, from, correspondents, in_reply_to.
  *   C. Entity graph, as recorded: the brain's entities, the correspondents' mentions by role under the source
  *      `gmail-header` (entity_counts), and the Gmail thoughts with no author recorded (one thought_entities call
  *      a Gmail thought, the maintainer's choice of 2026-12-17; SMD-5326 would make it one read).
  *   D. Classification: metadata.type, metadata.importance and metadata.sensitivity_tier.
- *   E. Thread grouping: five threads, with how many of the walked thoughts each holds.
+ *   E. Thread grouping: five threads, with how many Gmail thoughts each holds.
  *   F. Top correspondents: the ten most authoring, by their recorded author mentions (list_entities).
  *   G. Atom samples: the fifteen newest atoms of a split mail.
  *   H. A retrieval probe: the top correspondent's authored thoughts, read back by the entity read.
@@ -26,14 +27,14 @@
  *   bun audit-gmail-pipeline.mjs --help
  *
  * Env (from .env.local beside this script, or the process's):
- *   BRAIN_URL   required: the brain's REST core (http://127.0.0.1:8000/api through the stack's proxy route)
+ *   BRAIN_URL   required: the brain's REST core (http://127.0.0.1:8000/api, opened by compose.api-public.yaml)
  *   BRAIN_KEY   required: a key of read scope
  */
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { brainFromEnv, gmailOf, ownAtom, thoughts, value, wholeSet } from "./lib/brain.mjs";
-import { KEPT_WHOLE, splittable } from "./re-atomize-gmail-thought.mjs";
+import { KEPT_WHOLE, MIN_WORDS, splittable } from "./re-atomize-gmail-thought.mjs";
 import { KEY, loadEnv } from "./lib/entity-resolver.mjs";
 
 const present = (v) => v !== undefined && v !== null && v !== "";
@@ -80,8 +81,8 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   for await (const t of thoughts(brain)) {
     walked++;
     const from = t.metadata?.re_atomized_from;
-    // The re-atomizer's own atoms alone (ownAtom), as its walk counts them (review pass 3: another key's plant counted);
-    // a thought naming a mail without this tool's key parks it, as the re-atomizer does (review pass 4).
+    // Only the re-atomizer's own atoms (ownAtom), as its walk counts them (review pass 3: another key's plant counted);
+    // a thought naming a mail without this tool's key parks the mail, as the re-atomizer does (review pass 4).
     if (typeof from === "string") {
       if (ownAtom(from, t)) cutFrom.set(from, [...(cutFrom.get(from) ?? []), { metadata: { gmail: t.metadata?.gmail } }]);
       else unknownNamed.add(from);
@@ -89,7 +90,7 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
     const g = gmailOf(t);
     if (!g) continue;
     const atom = atomOf(g);
-    gmail.push({ id: t.id, created_at: t.created_at, g, meta: t.metadata ?? {}, atom, splits: !atom && splittable(t, 150) });
+    gmail.push({ id: t.id, created_at: t.created_at, g, meta: t.metadata ?? {}, atom, splits: !atom && splittable(t, MIN_WORDS) });
     if (atom && atom.count > 1) { samples.push({ id: t.id, atom, content: t.content ?? "" }); if (samples.length > 15) samples.shift(); }
     if (walked % 10_000 === 0) log(`  walked ${walked} thoughts, ${gmail.length} gmail`);
   }
@@ -99,11 +100,11 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   const halfDone = gmail.filter((t) => !t.atom && cutFrom.has(t.id)).map((t) => t.id);
   const wholeCut = halfDone.filter((id) => wholeSet(cutFrom.get(id)));
   const partCut = halfDone.filter((id) => !wholeSet(cutFrom.get(id)));
-  // The whole-body mails --id would split at the default --min-words, the model not having kept them whole (review pass
-  // 3: the list held mails too short to split).
   const parked = gmail.filter((t) => !t.atom && unknownNamed.has(t.id)).map((t) => t.id);
   // A marked mail counts as kept whole only while no run has atoms of it (review pass 4: it counted twice).
   const keptWhole = gmail.filter((t) => !t.atom && t.meta[KEPT_WHOLE] && !cutFrom.has(t.id) && !unknownNamed.has(t.id)).length;
+  // The whole-body mails --id would split at the default --min-words: none with atoms, parked or marked kept whole
+  // (review pass 3: the list held mails too short to split).
   const wholeBodyIds = gmail.filter((t) => t.splits && !cutFrom.has(t.id) && !unknownNamed.has(t.id) && !t.meta[KEPT_WHOLE]).map((t) => t.id);
 
   // ── A. Scale & coverage ──
