@@ -314,7 +314,12 @@ function _refusals(d: LastDefiner, r: Restored, file: string): void {
  * other two bodies, 053's record_source_links and 079's
  * consolidation_tickets_linked, need no entry: a restore that names either
  * reaches 169 by its last definer, and re-running 053 or 079 by the closure
- * would bring back what later files replaced.
+ * would bring back what later files replaced. 172 is 138's
+ * assert_priority and clear_priority and 142's ob1_priority_review and
+ * review_priority_finding, each with the override step or kind (SMD-5390),
+ * and needs no entry: the one other function each file defines (138's
+ * ob1_priority_closed_json, 142's ob1_priority_activity) only that file
+ * holds, so no re-apply reverts it.
  */
 const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
 /** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */

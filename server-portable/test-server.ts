@@ -9468,6 +9468,31 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
       && thrown(() => normalisePriorityAssertion({ ...json, due_ref: { kind: "plugin", key: T } }, "priority_history")) === "priority_history answered an assertion this server cannot read"
       && thrown(() => normalisePriorityAssertion({ ...json, tier_name: "boss" }, "priority_history")) === "priority_history answered an assertion this server cannot read",
     "116's assertion read into the value's names; an outcome, code, tier or item kind 116 does not give is a fault");
+  // 172 (SMD-5390): override_finding read when given, null when absent (a brain before 172) or null; any other shape a
+  // fault. Said in the words by its step, and not a word of it where the value holds none.
+  const F172 = "44444444-4444-4444-8444-444444444444";
+  const over = (o: unknown) => normalisePriorityAnswer({ outcome: "asserted", assertion: json, winner: null, item: { kind: "thought", key: T }, closed: [], override_finding: o }, "assert_priority");
+  const overRead = over({ id: F172, status: "pending", step: "found" }).overrideFinding;
+  const overBad = [{ id: "nope", status: "pending", step: "found" }, { id: F172, status: "open", step: "found" }, { id: F172, status: "pending", step: "opened" }, "x", [1]]
+    .map((o) => thrown(() => over(o)));
+  assert(JSON.stringify(overRead) === JSON.stringify({ id: F172, status: "pending", step: "found" }) && over(null).overrideFinding === null
+      && normalisePriorityAnswer({ outcome: "cleared", assertion: json, winner: null }, "clear_priority").overrideFinding === null
+      && overBad.every((m) => m === "assert_priority answered an override finding this server cannot read"),
+    `172's override_finding read as {id, status, step}, null when null or absent; an id, status or step it does not give is a fault (${overBad.join(" | ")})`);
+  const base = { outcome: "asserted", item: ON_T, assertion: stmt({ tier: 3, tierName: "agent" }), replaced: null, closed: [], winner: other, winnerShown: true };
+  const words = (f: unknown) => text(say.renderSetPriority({ ok: true, value: { ...base, overrideFinding: f } } as never));
+  const opened = words({ id: F172, status: "pending", step: "found" });
+  const stays = words({ id: F172, status: "pending", step: "unchanged" });
+  const held = words({ id: F172, status: "rejected", step: "suppressed" });
+  const ended = text(say.renderClearPriority({ ok: true, value: { outcome: "cleared", item: ON_T, assertion: clearedOne, closed: [clearedOne], winner: null, winnerShown: true, overrideFinding: { id: F172, status: "moot", step: "moot" } } } as never));
+  const quiet = words(null);
+  assert(/ An agent's level here differs from the source's, which wins: override finding 4444\S+ is open, and an operator can accept it with review_priority_finding \(stating the level\), or reject it\.$/.test(opened)
+      && / override finding 4444\S+ stays pending, and an operator can accept it/.test(stays)
+      && / an operator decided override finding 4444\S+ \(rejected\) at these same levels, so it is not raised again until a level changes\.$/.test(held)
+      && / Override finding 4444\S+ no longer holds \(no agent's level is outvoted by the source's now\), so it is moot\.$/.test(ended),
+    `set_priority and clear_priority say the override step: opened, pending, held back by a decision, moot (${opened.slice(-120)} | ${ended.slice(-90)})`);
+  assert(!/override|review_priority_finding/i.test(quiet) && !/override/i.test(text(capture)),
+    `no word of an override where the value holds none (${quiet.slice(-60)})`);
   // 136 (SMD-3711): a statement closed when its item was deleted is read, and said so in a history; a close reason no
   // migration writes is still a fault.
   const deletedRead = normalisePriorityAssertion({ ...json, closed_at: "2026-11-12T10:00:00Z", close_reason: "deleted" }, "priority_history");
@@ -10234,6 +10259,27 @@ console.log("\n[36g] The priority review's findings in the core and the words (S
       && later?.outcome === null && later.outcomeUnread === true && /; what its writer answered is stored in a shape this server does not read; held back until /.test(laterLine),
     `a decided finding's outcome read as the review's answer is (camelCase, its times ISO), none null; one this server does not read null and marked, the finding still listed (${JSON.stringify(readOutcome?.assertion)?.slice(0, 120)} ${JSON.stringify(later?.outcomeUnread)} ${laterLine.slice(-90)})`);
   const overdueRow = { ...staleRow, kind: "overdue", status: "moot", moot_at: new Date("2026-11-14T00:00:00Z"), evidence: { due_at: "2026-11-01T00:00:00+00:00", due_from: "stated", level: 3 } };
+  // 172 (SMD-5390): an override's agents and source read out of its evidence, each with its role, and said.
+  const B2 = "22222222-3333-4444-8555-666666666666";
+  const overrideRow = { ...staleRow, kind: "override", item_kind: "ticket", item_key: "SMD-2301",
+    evidence: { agents: [{ id: A, level: 2, maker: "claude-code", asserted_at: "2026-12-15T10:00:00+00:00" }, { id: B2, level: 1, maker: "codex", asserted_at: "2026-12-15T11:00:00+00:00" }],
+                source: { id: T, level: 3, maker: "board-sync", asserted_at: "2026-10-01T00:00:00+00:00" } } };
+  const overrideRead = normalisePriorityFinding(overrideRow);
+  const overrideLine = text(say.renderPriorityFindings({ ok: true, value: { status: "pending", kind: "override", total: 1, before: 0, findings: [overrideRead], cursor: null } }));
+  const halfRead = normalisePriorityFinding({ ...overrideRow, evidence: { agents: [{ level: 2 }], source: { id: T, level: 3, maker: "board-sync" } } });
+  assert(overrideRead.kind === "override" && !overrideRead.kindUnread && JSON.stringify(overrideRead.statements.map((x) => [x.role, x.maker, x.level])) === JSON.stringify([["agent", "claude-code", 2], ["agent", "codex", 1], ["source", "board-sync", 3]])
+      && JSON.stringify(overrideRead.evidence) === "{}"
+      && /- override finding 4f1c\S+ on ticket SMD-2301: the agents' medium \(2\) by claude-code .*; low \(1\) by codex .* outvoted by the source's high \(3\) by board-sync .*, which wins\. Pending since /.test(overrideLine),
+    `an override finding: its agents and source read out of the evidence with their roles, the evidence left empty, and said as the agents outvoted by the source (${overrideLine.split("\n")[1]?.slice(0, 200)})`);
+  assert(JSON.stringify(halfRead.statements.map((x) => x.role)) === JSON.stringify(["source"]) && Array.isArray(halfRead.evidence.agents) && !("source" in halfRead.evidence),
+    `an agent entry it cannot read leaves the agents in the evidence as written, the source read (${JSON.stringify(halfRead.evidence)})`);
+  // Review pass 3: an agent entry not read is counted in the words, not dropped.
+  const partRead = normalisePriorityFinding({ ...overrideRow, evidence: { ...overrideRow.evidence, agents: [overrideRow.evidence.agents[0], { level: 1 }, "x"] } });
+  const partLine = text(say.renderPriorityFindings({ ok: true, value: { status: "pending", kind: "override", total: 1, before: 0, findings: [partRead], cursor: null } }));
+  assert(/: the agents' medium \(2\) by claude-code [^,]*, and 2 more agent statements this server could not read, outvoted by the source's high \(3\)/.test(partLine)
+      && /: the agent's medium \(2\) by claude-code /.test(text(say.renderPriorityFindings({ ok: true, value: { status: "pending", kind: "override", total: 1, before: 0,
+        findings: [normalisePriorityFinding({ ...overrideRow, evidence: { ...overrideRow.evidence, agents: [overrideRow.evidence.agents[0]] } })], cursor: null } }))),
+    `an override's agent entries this server could not read are counted in its words, beside the ones it read (${partLine.split("\n")[1]?.slice(0, 220)})`);
   const listAsked: Record<string, unknown>[] = [];
   const NEXT = { grp: 1, sk: "-1763164800.000000", id: F };
   const listCore = { door: "test", store: async () => ({ listPriorityFindings: async (o: Record<string, unknown>) => { listAsked.push(o); return { total: 7, before: 0, findings: [staleRow, disagreeRow, overdueRow].map((r) => normalisePriorityFinding(r)), next: NEXT }; } }) };
@@ -10460,9 +10506,11 @@ console.log("\n[36g] The priority review's findings in the core and the words (S
     `the findings' hint names a brain before 142 and a role without the grant (${say.findingsHint('relation "priority_findings" does not exist')})`);
 
   // brain_info: the row for each state, and the read's value.
-  // The kinds as the SQL groups them, a kind with none absent: each of 142's four read, none a 0.
+  // The kinds as the SQL groups them, a kind with none absent: each of 142's four read, none a 0, and 172's override
+  // (SMD-5390) after them.
   const read = (r: unknown) => { try { return priorityFindingsValue(r as never); } catch { return null; } };
-  const value = read({ pending: 4, oldest_s: 3 * 86400 + 5, by_kind: { stale: 2, disagree: 1, settled: 1 }, decided_30d: 4 }) ?? { pending: -1, oldestPendingS: null, byKind: { stale: 0, overdue: 0, disagree: 0, settled: 0, other: 0 }, decided30d: 0 };
+  const value = read({ pending: 4, oldest_s: 3 * 86400 + 5, by_kind: { stale: 2, disagree: 1, settled: 1 }, decided_30d: 4 }) ?? { pending: -1, oldestPendingS: null, byKind: { stale: 0, overdue: 0, disagree: 0, settled: 0, override: 0, other: 0 }, decided30d: 0 };
+  const withOverride = read({ pending: 3, oldest_s: 60, by_kind: { stale: 1, override: 2 }, decided_30d: 0 });
   const lines = [
     priorityFindingsLine({ priorityFindings: null, unread: {} }),
     priorityFindingsLine({ priorityFindings: null, unread: { priorityFindings: { reason: "refused", message: "permission denied for table priority_findings" } as never } }),
@@ -10472,15 +10520,17 @@ console.log("\n[36g] The priority review's findings in the core and the words (S
   const badRead = [undefined, { pending: "x", by_kind: {} }, { pending: 1, oldest_s: "soon", by_kind: { stale: 1 }, decided_30d: 0 }, { pending: 1, oldest_s: 5, decided_30d: 0 }, { pending: 1, oldest_s: 5, by_kind: { stale: "one" }, decided_30d: 0 }, { pending: 1, oldest_s: 5, by_kind: [1], decided_30d: 0 }]
     .map((r) => { try { priorityFindingsValue(r as never); return "read"; } catch { return "threw"; } });
   const reviews = "an operator key reviews them: list_priority_findings, then review_priority_finding for each";
-  assert(value.oldestPendingS === 259205 && JSON.stringify(value.byKind) === JSON.stringify({ stale: 2, overdue: 0, disagree: 1, settled: 1, other: 0 }) && value.decided30d === 4
+  assert(value.oldestPendingS === 259205 && JSON.stringify(value.byKind) === JSON.stringify({ stale: 2, overdue: 0, disagree: 1, settled: 1, override: 0, other: 0 }) && value.decided30d === 4
+      && JSON.stringify(withOverride?.byKind) === JSON.stringify({ stale: 1, overdue: 0, disagree: 0, settled: 0, override: 2, other: 0 })
+      && (withOverride ? priorityFindingsLine({ priorityFindings: withOverride, unread: {} }) : "").startsWith("3 pending (1 stale, 2 override), the oldest found")
       && lines[0] === "no table — migration 142 is not applied" && /^\? \(priority_findings /.test(lines[1]) && lines[2] === "none pending"
       && lines[3] === `4 pending (2 stale, 1 disagree, 1 settled), the oldest found 3 d ago; 4 decided in the last 30 days — ${reviews}`
       && badRead.every((r) => r === "threw"),
-    `brain_info's Priority findings row: before 142, unread, none pending, pending by kind in 142's order with the oldest's age and the decided; a read answering no counts throws (${lines.join(" | ")} | ${badRead.join(",")})`);
+    `brain_info's Priority findings row: before 142, unread, none pending, pending by kind in 142's order (172's override last) with the oldest's age and the decided; a read answering no counts throws (${lines.join(" | ")} | ${badRead.join(",")})`);
   // A kind this server does not know (a brain migrated ahead) counted as `other`, so the kinds sum to the pending, and said.
   const ahead = read({ pending: 3, oldest_s: 60, by_kind: { stale: 1, fifth: 2 }, decided_30d: 0 });
   const aheadLine = ahead ? priorityFindingsLine({ priorityFindings: ahead, unread: {} }) : "";
-  assert(ahead !== null && JSON.stringify(ahead.byKind) === JSON.stringify({ stale: 1, overdue: 0, disagree: 0, settled: 0, other: 2 })
+  assert(ahead !== null && JSON.stringify(ahead.byKind) === JSON.stringify({ stale: 1, overdue: 0, disagree: 0, settled: 0, override: 0, other: 2 })
       && aheadLine.startsWith("3 pending (1 stale, 2 of kinds this server does not know), the oldest found"),
     `a pending kind this server does not know: counted as other, the kinds summing to the pending, and said (${JSON.stringify(ahead?.byKind)} | ${aheadLine.slice(0, 90)})`);
   // A read the whole read's deadline came before is told to run again, on both rows unreadRow serves.
