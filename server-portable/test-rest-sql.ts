@@ -6987,6 +6987,153 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
   }
 }
 
+console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (SMD-2140): the backfill records each Gmail thought's correspondents through record_thought_mentions under gmail-header — by address, one role each, never the owner, never a name the core would refuse — audited under its key, and a second run writes nothing; a dry run writes nothing, and a read key's live run is refused; the audit's figures match the database, its entity figures as recorded; the re-atomizer captures the atoms with their Gmail metadata, trust ingested and a client key, records their correspondents, deletes the old thought, and keeps the atoms with the old thought said when the delete is refused; the reserved metadata keys are the core's; BRAIN_URL unset is said without a URL");
+{
+  const R = "../recipes/atomizer";
+  const { brainFromEnv, WALK } = await import(`${R}/lib/brain.mjs`);
+  const { backfillCorrespondents } = await import(`${R}/backfill-gmail-correspondents.mjs`);
+  const { auditGmail, markdown } = await import(`${R}/audit-gmail-pipeline.mjs`);
+  const { reAtomize, atomKey, RESERVED_META: RECIPE_RESERVED } = await import(`${R}/re-atomize-gmail-thought.mjs`);
+  const { RESERVED_META: CORE_RESERVED } = await import("./core/writes.ts");
+  const writer = brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: KEYS.writer });
+  const reader = brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: KEYS.reader });
+  const self = new Set(["me@home.x39.test"]);
+  const quiet = () => {};
+  const capture39 = async (content: string, metadata: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+    const r = await rest("POST", "/v1/thoughts", { content, metadata, ...extra });
+    if (r.status !== 201) throw new Error(`[39] capture: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+    return String(r.body.id);
+  };
+  const words = (n: number, w: string) => Array.from({ length: n }, (_, i) => `${w}${i}`).join(" ");
+  const header = (id: string) => sql`SELECT e.name, m.mention_role AS role FROM thought_entities m JOIN ob1_entities e ON e.id = m.entity_id WHERE m.thought_id = ${id}::uuid AND m.extraction_key = 'source:api:gmail-header' ORDER BY e.name`;
+  try {
+    // Gmail thoughts: the structured correspondents (the owner in To, a second spelling of a recipient in Cc, a name of
+    // digits alone), the raw header of an older record (an atom), one with no header at all, and a thought of another source.
+    const g1 = await capture39("[39] gmail: the survey contract, first mail", {
+      gmail: { thread_id: "t39-a", gmail_id: "m39-1", message_id: "<m39-1@x39.test>", labels: ["Work", "Survey"], from: "Jane Doe <jane@acme.x39.test>",
+        correspondents: { author: [{ name: "Jane Doe", email: "Jane@Acme.x39.test" }], recipients: [{ name: "Bob", email: "bob@x39.test" }, { name: "Me", email: "me@home.x39.test" }, { name: "2024", email: "" }],
+          cc: [{ name: "Carol", email: "carol@x39.test" }, { name: "Robert", email: "BOB@x39.test" }] } },
+      sensitivity_tier: "standard",
+    });
+    const g2 = await capture39("[39] gmail: the survey contract, a reply's first atom", {
+      gmail: { thread_id: "t39-a", gmail_id: "m39-2", message_id: "<m39-2@x39.test>", atom_index: 0, atom_count: 2, from: "\"Carol\" <carol@x39.test>", to: "jane@acme.x39.test", cc: "", in_reply_to: "<m39-1@x39.test>" },
+    });
+    const g3 = await capture39("[39] gmail: a mail whose header was lost", { gmail: { thread_id: "t39-b", gmail_id: "m39-3" } });
+    const n1 = await capture39("[39] not a mail: a note on the survey", { project: "survey" });
+    const body = words(160, "fact");
+    const r1 = await capture39(`[Email from Jane Doe to Bob | Subject: [39] the long survey mail | 2026-01-05] ${body}`, {
+      gmail: { thread_id: "t39-c", gmail_id: "m39-4", word_count: 160, correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [{ name: "Bob", email: "bob@x39.test" }], cc: [] } },
+      sensitivity_tier: "standard",
+    }, { source: "gmail" });
+    const r2 = await capture39(`[Email from Jane Doe to Bob | Subject: [39] the cited survey mail | 2026-01-06] ${words(160, "cited")}`, {
+      gmail: { thread_id: "t39-d", gmail_id: "m39-5", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } },
+    });
+    // The owner's own mail (recipients recorded, no author) and, captured last, a new correspondent's single mail: the
+    // most recently seen author, with fewer authored mails than Jane.
+    const g4 = await capture39("[39] gmail: the owner's note to Erin", { gmail: { thread_id: "t39-e", gmail_id: "m39-6", correspondents: { author: [{ name: "Me", email: "me@home.x39.test" }], recipients: [{ name: "Erin", email: "erin@x39.test" }], cc: [] } } });
+    const g5 = await capture39("[39] gmail: Erin's answer", { gmail: { thread_id: "t39-e", gmail_id: "m39-7", correspondents: { author: [{ name: "Erin", email: "erin@x39.test" }], recipients: [{ name: "Bob", email: "bob@x39.test" }], cc: [] } } });
+    const ours = [g1, g2, g3, r1, r2, g4, g5];
+    // g3 has an author, but under another source (authorship): the audit still counts it as having none under gmail-header.
+    const other = await rest("POST", `/v1/thoughts/${g3}/mentions`, { source: "authorship", mentions: [{ name: "dana@x39.test", type: "person", role: "author", confidence: 1 }] });
+    if (other.status !== 200) throw new Error(`[39] authorship mention: ${other.status} ${JSON.stringify(other.body).slice(0, 200)}`);
+    // Every walk pages: two thoughts a page, so a walk that stopped at its first page would see none of the later ones.
+    WALK.page = 2;
+    const [{ gmailCount }] = await sql`SELECT count(*)::int AS "gmailCount" FROM thoughts WHERE jsonb_typeof(metadata->'gmail') = 'object'`;
+
+    // A dry run states, and writes nothing.
+    const dry = await backfillCorrespondents(writer, { dryRun: true, selfEmails: self }, quiet);
+    const afterDry = await sql`SELECT count(*)::int AS n FROM thought_entities WHERE thought_id = ANY(${sql.array(ours, "TEXT")}::uuid[]) AND extraction_key = 'source:api:gmail-header'`;
+    // A read key's live run: each statement refused, nothing written.
+    const refusedRun = await backfillCorrespondents(reader, { selfEmails: self }, quiet);
+    const afterRead = await sql`SELECT count(*)::int AS n FROM thought_entities WHERE thought_id = ANY(${sql.array(ours, "TEXT")}::uuid[]) AND extraction_key = 'source:api:gmail-header'`;
+    const { correspondentMentions } = await import(`${R}/lib/entity-resolver.mjs`);
+    const g1Set = correspondentMentions({ correspondents: { author: [{ name: "Jane Doe", email: "Jane@Acme.x39.test" }], recipients: [{ name: "Bob", email: "bob@x39.test" }], cc: [{ name: "Robert", email: "BOB@x39.test" }] } });
+    assert(dry.gmail === gmailCount && dry.stated === 6 && dry.recorded === 0 && afterDry[0].n === 0 && dry.leftSelf === 2 && dry.leftRefused === 1
+        && refusedRun.errors === 6 && refusedRun.recorded === 0 && afterRead[0].n === 0
+        && same(g1Set.mentions.map((m: { name: string; role: string }) => `${m.name}:${m.role}`), ["jane@acme.x39.test:author", "bob@x39.test:recipient"]),
+      `a dry run walks every Gmail thought, states six sets (the one with no header none), leaves out the owner (twice) and a name of digits alone, and writes nothing; a set names a correspondent once, a second spelling of an address in Cc dropped; a read key's live run is refused at each statement, nothing written (${JSON.stringify({ dry, refused: refusedRun.errors, gmailCount })})`);
+
+    // --limit stops after that many Gmail thoughts, oldest first; --since keeps those captured from then on.
+    const limited = await backfillCorrespondents(writer, { dryRun: true, limit: 2, selfEmails: self }, quiet);
+    const future = await backfillCorrespondents(writer, { dryRun: true, since: "2999-01-01", selfEmails: self }, quiet);
+    let badSince = "";
+    try { await backfillCorrespondents(writer, { dryRun: true, since: "not a date" }, quiet); } catch (e) { badSince = (e as Error).message; }
+    assert(limited.gmail === 2 && future.gmail === 0 && future.seen === dry.seen && badSince.startsWith("--since is no date"),
+      `--limit stops after two Gmail thoughts; --since after every capture keeps none, the walk whole; a --since that is no date is refused (${JSON.stringify({ limited: limited.gmail, future: future.gmail, badSince })})`);
+
+    // The live run: by address, one role each, the owner left out, audited under the writer's key; then again, nothing.
+    const live = await backfillCorrespondents(writer, { selfEmails: self }, quiet);
+    const [h1, h2] = [await header(g1), await header(g2)];
+    const audited = await sql`SELECT actor_name FROM thought_audit WHERE thought_id = ${g1}::uuid AND action = 'mentions'`;
+    const again = await backfillCorrespondents(writer, { selfEmails: self }, quiet);
+    const audited2 = await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${g1}::uuid AND action = 'mentions'`;
+    assert(live.recorded === 6 && live.errors === 0 && live.added >= 10 && live.unchanged === 0
+        && same(h1.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x39.test:recipient", "carol@x39.test:cc", "jane@acme.x39.test:author"])
+        && same(h2.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["carol@x39.test:author", "jane@acme.x39.test:recipient"])
+        && audited.length === 1 && audited[0].actor_name === "writer"
+        && again.recorded === 6 && again.unchanged === 6 && again.added === 0 && again.removed === 0 && audited2[0].n === 1,
+      `the live run records each thought's correspondents by address, lower-cased, one role each (a second spelling of a recipient not again as cc), the owner left out, one mentions event under the writer's key; a second run records the same sets and writes nothing (${JSON.stringify({ live: { recorded: live.recorded, added: live.added }, h1, again: { unchanged: again.unchanged, added: again.added } })})`);
+
+    // The audit, read with a read key: its figures against the database's.
+    const report = await auditGmail(reader, quiet);
+    const s = report.sections;
+    const [{ entities, persons }] = await sql`SELECT count(*)::int AS entities, count(*) FILTER (WHERE entity_type = 'person')::int AS persons FROM ob1_entities`;
+    const roles = await sql`SELECT mention_role AS role, count(*)::int AS n FROM thought_entities WHERE extraction_key = 'source:api:gmail-header' GROUP BY 1`;
+    const roleN = (r: string) => roles.find((x: { role: string; n: number }) => x.role === r)?.n ?? 0;
+    const noAuthor = await sql`SELECT t.id::text AS id FROM thoughts t WHERE jsonb_typeof(t.metadata->'gmail') = 'object' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.thought_id = t.id AND m.extraction_key = 'source:api:gmail-header' AND m.mention_role = 'author')`;
+    const md = markdown(report);
+    assert(s.scale.total_gmail_thoughts === gmailCount && s.scale.atomized_thoughts >= 1 && s.scale.label_counts.Survey === 1
+        && s.metadata.has_in_reply_to >= 1 && s.metadata.missing_correspondents_structure >= 2
+        && s.entity_graph.entities_total === entities && s.entity_graph.entities_person === persons
+        && same(s.entity_graph.gmail_header_mentions_by_role, { author: roleN("author"), recipient: roleN("recipient"), cc: roleN("cc") })
+        && s.entity_graph.gmail_thoughts_missing_author === noAuthor.length && s.entity_graph.gmail_thoughts_missing_author_sample.includes(g3) && s.entity_graph.gmail_thoughts_missing_author_sample.includes(g4)
+        && s.threads_sample["t39-a"]?.msgs_in_db === 2 && s.classification.sensitivity_tier_distribution.standard >= 2
+        && s.top_correspondents[0]?.name === "jane@acme.x39.test" && s.top_correspondents[0]?.authored === 3
+        && s.retrieval_probes[0]?.match === "OK" && s.retrieval_probes[0]?.found_count === 3
+        && md.includes("## C. Entity graph (as recorded)") && md.includes("jane@acme.x39.test → 3 authored thoughts"),
+      `the audit, under a read key: the Gmail thoughts, atoms, labels, metadata gaps, entities, gmail-header mentions by role and the thoughts with no author recorded are the database's; a thread's mails grouped; the top correspondent by authored mentions, read back by the entity read; the markdown says the entity figures are as recorded (${JSON.stringify({ scale: s.scale.total_gmail_thoughts, roles: s.entity_graph.gmail_header_mentions_by_role, missing: s.entity_graph.gmail_thoughts_missing_author, top: s.top_correspondents[0] })})`);
+
+    // The re-atomizer: a dry run writes nothing; the live run captures three atoms and deletes the mail; a cited mail keeps itself and its atoms.
+    const atomize = async () => [`${words(20, "alpha")}.`, `${words(20, "beta")}.`, `${words(20, "gamma")}.`];
+    const lines: string[] = [];
+    const dryAtoms = await reAtomize(writer, { id: r1, dryRun: true, atomize }, (l: string) => lines.push(l));
+    const [{ beforeAtoms }] = await sql`SELECT count(*)::int AS "beforeAtoms" FROM thoughts WHERE metadata->>'re_atomized_from' = ${r1}`;
+    const done = await reAtomize(writer, { id: r1, atomize, selfEmails: self }, (l: string) => lines.push(l)).catch((e: Error) => ({ ok: 0, failed: 1, threw: e.message }));
+    const atoms = await sql`SELECT id::text AS id, content, metadata FROM thoughts WHERE metadata->>'re_atomized_from' = ${r1} ORDER BY (metadata->'gmail'->>'atom_index')::int`;
+    const [{ oldLeft }] = await sql`SELECT count(*)::int AS "oldLeft" FROM thoughts WHERE id = ${r1}::uuid`;
+    const atomHeader = atoms.length ? await header(atoms[0].id) : [];
+    // A delete the core refuses (a mail other thoughts cite: REFUSED_CITED, which needs an extracted statement to build,
+    // so the core's refusal is answered here and every other call reaches the core).
+    const refusing = { call: async (name: string, input: Record<string, unknown>) => name === "delete_thought" ? { status: 409, ok: false, headers: new Headers(), sent: true, body: { code: "REFUSED_CITED", message: "cited by statements in other thoughts" } } : writer.call(name, input) };
+    const cited = await reAtomize(refusing, { id: r2, atomize, selfEmails: self }, (l: string) => lines.push(l)).catch((e: Error) => ({ ok: 0, failed: 0, threw: e.message }));
+    const [{ citedLeft }] = await sql`SELECT count(*)::int AS "citedLeft" FROM thoughts WHERE id = ${r2}::uuid`;
+    const [{ citedAtoms }] = await sql`SELECT count(*)::int AS "citedAtoms" FROM thoughts WHERE metadata->>'re_atomized_from' = ${r2}`;
+    const m0 = atoms[0]?.metadata ?? {};
+    assert(dryAtoms.dry_ok === 1 && beforeAtoms === 0
+        && done.ok === 1 && atoms.length === 3 && oldLeft === 0
+        && atoms.every((a: { content: string; metadata: Record<string, unknown> }, i: number) => a.content.startsWith(`[Email from Jane Doe to Bob | Subject: [39] the long survey mail | 2026-01-05 | atom ${i + 1} of 3] ${["alpha", "beta", "gamma"][i]}0 `)
+          && (a.metadata.gmail as Record<string, unknown>).atom_index === i && (a.metadata.gmail as Record<string, unknown>).atom_count === 3
+          && (a.metadata.gmail as Record<string, unknown>).thread_id === "t39-c" && a.metadata.trust === "ingested" && a.metadata.client_key === atomKey(r1, i))
+        && m0.source === "gmail" && m0.sensitivity_tier === "standard"
+        && same(atomHeader.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x39.test:recipient", "jane@acme.x39.test:author"])
+        && cited.failed === 1 && citedLeft === 1 && citedAtoms === 3 && lines.some((l) => l.includes("not deleted, the atoms kept: delete_thought: 409 REFUSED_CITED")),
+      `the re-atomizer (its lines: ${lines.slice(6, 16).join(" | ").slice(0, 1500)}): a dry run writes nothing; the live run captures three atoms, each tagged with its place, the mail's Gmail metadata and source, trust ingested and a client key, records their correspondents and deletes the mail; a cited mail's delete is refused, the mail and its atoms kept, said (${JSON.stringify({ dry: dryAtoms, done, atoms: atoms.length, oldLeft, cited, citedLeft, citedAtoms, m0: { source: m0.source, trust: m0.trust } })})`);
+
+    // The reserved keys are the core's; BRAIN_URL unset is said without one.
+    let unset = "";
+    try { brainFromEnv({ BRAIN_KEY: KEYS.writer }); } catch (e) { unset = (e as Error).message; }
+    let badUrl = "";
+    try { brainFromEnv({ BRAIN_URL: "http://user:secret@host?key=abc", BRAIN_KEY: "k" }); } catch (e) { badUrl = (e as Error).message; }
+    assert(same([...RECIPE_RESERVED].sort(), [...CORE_RESERVED].sort()) && unset.startsWith("BRAIN_URL and BRAIN_KEY must be set") && badUrl.includes("not shown") && !badUrl.includes("secret") && !badUrl.includes("abc"),
+      `the re-atomizer's reserved metadata keys are the core's RESERVED_META; BRAIN_URL unset is refused, and a URL with credentials or a query is refused without them (${unset.slice(0, 60)} | ${badUrl.slice(0, 80)})`);
+    void n1;
+  } finally {
+    WALK.page = 1000;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[39] %' OR content LIKE '%Subject: [39] %'`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE '%x39.test' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

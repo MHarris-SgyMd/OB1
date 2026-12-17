@@ -1,346 +1,256 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
- * re-atomize-gmail-thought.mjs
+ * re-atomize-gmail-thought.mjs — split a whole-body Gmail thought into atoms, through the brain's REST core
+ * (SMD-2140). For each target:
  *
- * Heals Gmail-sourced thoughts (`source_type = 'gmail_export'`) that were
- * stored as single whole-body rows but should have been split into multiple
- * atoms. For each target:
+ *   1. Parse the `[Email from X | ...]` prefix and the body.
+ *   2. Atomize the body with the chosen model provider.
+ *   3. With two atoms or more, capture each through capture_thought: the prefix tagged `atom N of M`, the old
+ *      thought's metadata with the atom's place in `gmail`, trust `ingested` (an atom is the email's own words), and
+ *      a client_key derived from the old thought's id and the atom's index (atomKey).
+ *   4. Record each atom's correspondents (record_thought_mentions, source `gmail-header`).
+ *   5. Delete the old thought through delete_thought, which audits it under this key; its mentions go with it.
  *
- *   1. Parse out the `[Email from X | ...]` prefix + body.
- *   2. Atomize the body via the detected LLM provider.
- *   3. If the atomizer returns ≥ 2 atoms, insert each as its own thought via
- *      the `upsert_thought` RPC, tagged with `atom_index` / `atom_count`.
- *   4. Re-point any `replies_to` edges from the old thought id to `atom_0`.
- *   5. Delete the old whole-body thought. `thought_entities` edges to the
- *      old thought cascade away; new edges are re-created by the
- *      correspondents resolver.
+ * What changed from the PostgREST script: an atom is captured now, so it carries the time of the run, not the email's
+ * (the email's date stays in its metadata); and there are no reply edges to move (`thought_edges` is a table neither
+ * brain has; the reply structure stays in the Gmail metadata, decided 2026-10-26).
  *
- * Prerequisites:
- *   - Open Brain base setup
- *   - Enhanced-Thoughts-style schema (see README) — `thoughts.source_type`,
- *     `thoughts.metadata` jsonb, `entities`, `thought_entities`,
- *     `thought_edges`.
- *   - `upsert_thought(p_content, p_payload)` Postgres function (see README).
- *   - Thoughts previously imported with
- *     `recipes/email-history-import/pull-gmail.ts` using the
- *     `[Email from X to Y | Subject: ... | date]` content prefix.
+ * A run is not one transaction. A re-run after a stop: a capture whose client_key a thought already keeps returns that
+ * thought and writes nothing, so the atoms already captured are found again and the delete runs at the end. If the
+ * model cuts the body into fewer atoms the second time, the surplus atoms of the first stay: each keeps its key
+ * (atomKey of the old id and its index), which delete_thought takes as an id. A cited thought's delete is refused (the core's citation rule) and said, the atoms
+ * kept: pass delete_thought's detach_citations yourself once you have looked.
  *
- * Usage:
- *   # Show what would happen without writing:
- *   node re-atomize-gmail-thought.mjs --id=<thought_id> --dry-run
- *   # Actually do it:
- *   node re-atomize-gmail-thought.mjs --id=<thought_id>
- *   # Bulk mode (all whole-body gmail_export rows >=150 words):
- *   node re-atomize-gmail-thought.mjs --all
- *   node re-atomize-gmail-thought.mjs --all --limit=5
- *   # Override body length cut-off:
- *   node re-atomize-gmail-thought.mjs --all --min-words=300
+ * Usage (Bun):
+ *   bun re-atomize-gmail-thought.mjs --id=<thought id> --dry-run
+ *   bun re-atomize-gmail-thought.mjs --id=<thought id>
+ *   bun re-atomize-gmail-thought.mjs --all [--limit=5] [--min-words=300]
  *
- * Env (loaded from .env.local or process.env):
- *   SUPABASE_URL or SUPABASE_PROJECT_REF   required — one of the two
- *   SUPABASE_SERVICE_ROLE_KEY              required
- *   OPENROUTER_API_KEY                     required when --provider openrouter
- *   ANTHROPIC_API_KEY                      required when --provider anthropic
- *   SELF_EMAILS                            optional — comma list of your own
- *                                          addresses to skip on the edge pass
+ * Env (from .env.local beside this script, or the process's):
+ *   BRAIN_URL           required: the brain's REST core (http://127.0.0.1:8000/api through the stack's proxy route)
+ *   BRAIN_KEY           required: a key of write scope (capture, delete and mentions)
+ *   OPENROUTER_API_KEY  required for --provider openrouter (the default)
+ *   ANTHROPIC_API_KEY   required for --provider anthropic
+ *   SELF_EMAILS         optional comma list of your own addresses, left out of each atom's correspondents
  */
 
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomizeText } from "../_shared/atomize-text.mjs";
-import {
-  loadEnv,
-  makeSbClient,
-  resolveCorrespondents,
-} from "./lib/entity-resolver.mjs";
+import { brainFromEnv, gmailOf, thoughts, value } from "./lib/brain.mjs";
+import { correspondentMentions, loadEnv, recordCorrespondents, selfEmailsOf } from "./lib/entity-resolver.mjs";
 
-// ── env ──────────────────────────────────────────────────────────────────────
-// Resolve .env.local relative to this script so running the file from any cwd
-// still picks up credentials. Without this, `node recipes/atomizer/re-atomize-...`
-// from repo root silently reads only process.env.
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const env = loadEnv(path.join(__dirname, ".env.local"));
-if (!env.SUPABASE_SERVICE_ROLE_KEY) {
-  throw new Error("missing env var SUPABASE_SERVICE_ROLE_KEY");
-}
-if (!env.SUPABASE_URL && !env.SUPABASE_PROJECT_REF) {
-  throw new Error("missing env var SUPABASE_URL or SUPABASE_PROJECT_REF");
+/**
+ * An atom's client_key: a UUID, as the core requires, derived from the old thought's id and the atom's index — the
+ * SHA-1 of `re-atomize:<old id>#<index>` shaped as a version-5 UUID — so a re-run asks for the same key.
+ */
+export function atomKey(oldId, index) {
+  const h = createHash("sha1").update(`re-atomize:${oldId}#${index}`).digest("hex");
+  const variant = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-${variant}${h.slice(17, 20)}-${h.slice(20, 32)}`;
 }
 
-// ── args ─────────────────────────────────────────────────────────────────────
-const args = {
-  id: null,
-  all: false,
-  dryRun: false,
-  limit: 0,
-  minWords: 150,
-  provider: null,
-};
-for (const a of process.argv.slice(2)) {
-  if (a.startsWith("--id=")) args.id = parseInt(a.slice("--id=".length), 10);
-  else if (a === "--all") args.all = true;
-  else if (a === "--dry-run") args.dryRun = true;
-  else if (a.startsWith("--limit=")) args.limit = parseInt(a.slice("--limit=".length), 10) || 0;
-  else if (a.startsWith("--min-words=")) args.minWords = parseInt(a.slice("--min-words=".length), 10) || 150;
-  else if (a.startsWith("--provider=")) args.provider = a.slice("--provider=".length);
-}
-if (!args.id && !args.all) {
-  console.error("must pass --id=<n> or --all");
-  process.exit(1);
+/**
+ * The content format gmail-smart-pull writes: `[Email from <FROM> to <TO> | Subject: <SUBJ> | <ISO_DATE>] <body>`. The
+ * prefix ends at its date's segment, so a subject holding a `]` stays in it (SMD-2140: the PostgREST script ended it at
+ * the first `]`, and two mails whose subjects broke at the same place gave the same atoms); a prefix with no date ends
+ * at its first `]`, as it did.
+ */
+export function parsePrefixAndBody(content) {
+  const text = content ?? "";
+  const m = /^(\[Email[\s\S]*?\|\s*\d{4}-\d{2}-\d{2}[^\]|]*(?:\|[^\]|]*)?\])\s*([\s\S]*)$/.exec(text) ?? /^(\[Email[^\]]*\])\s*([\s\S]*)$/.exec(text);
+  return m ? { prefix: m[1], body: m[2] } : { prefix: "", body: text };
 }
 
-// ── PostgREST client ─────────────────────────────────────────────────────────
-const sb = makeSbClient({
-  projectRef: env.SUPABASE_PROJECT_REF,
-  supabaseUrl: env.SUPABASE_URL,
-  serviceRoleKey: env.SUPABASE_SERVICE_ROLE_KEY,
-});
-const BASE = env.SUPABASE_URL
-  ? `${env.SUPABASE_URL.replace(/\/+$/, "")}/rest/v1`
-  : `https://${env.SUPABASE_PROJECT_REF}.supabase.co/rest/v1`;
-const H = {
-  apikey: env.SUPABASE_SERVICE_ROLE_KEY,
-  Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
-  "Content-Type": "application/json",
-};
+const prefixWithAtomTag = (prefix, index, count) => prefix.replace(/\]$/, ` | atom ${index + 1} of ${count}]`);
+const words = (s) => (s || "").split(/\s+/).filter(Boolean).length;
+/** A whole-body Gmail record: no atom place in its metadata. */
+const wholeBody = (g) => g.atom_count === undefined || g.atom_count === null;
 
-async function callRpc(fn, body) {
-  const res = await fetch(`${BASE}/rpc/${fn}`, {
-    method: "POST",
-    headers: { ...H, Prefer: "return=representation" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    const t = await res.text();
-    throw new Error(`rpc ${fn}: ${res.status} ${t.slice(0, 300)}`);
+/**
+ * The metadata keys capture_thought refuses, the server's own (server-portable/core/writes.ts, RESERVED_META: the
+ * extractor's tags, the actor's, `source`, `trust`, `embedding_model`, `evidence`, `client_key`); test-rest-sql holds
+ * this list to the core's.
+ */
+export const RESERVED_META = ["people", "action_items", "dates_mentioned", "topics", "type", "type_raw", "source", "actor_kind", "actor_name", "trust", "embedding_model", "metadata_extraction_failed", "client_key", "evidence"];
+/** A metadata key capture takes: 2–40 lower-case letters, digits and underscores, a letter first. */
+const META_KEY = /^[a-z][a-z0-9_]{1,39}$/;
+/** capture_thought's `source`: lower-case letters, digits and hyphens, 2–40, a letter or digit first. */
+const SOURCE = /^[a-z0-9][a-z0-9-]{1,39}$/;
+
+/**
+ * What of the old thought's metadata an atom carries: every key capture takes, its `source` as capture's own argument
+ * where it fits that rule, and the keys left out, by name (the server's own, which the server writes again, and any
+ * key capture's shape refuses, such as a camelCase one).
+ */
+export function carried(metadata) {
+  const kept = {}, dropped = [];
+  for (const [k, v] of Object.entries(metadata ?? {})) {
+    if (k === "source" || RESERVED_META.includes(k) || !META_KEY.test(k)) dropped.push(k);
+    else kept[k] = v;
   }
-  return res.json();
+  const source = typeof metadata?.source === "string" && SOURCE.test(metadata.source) ? metadata.source : undefined;
+  return { kept, source, dropped };
 }
 
-// ── content parsing ──────────────────────────────────────────────────────────
-// Content format written by recipes/email-history-import/pull-gmail.ts:
-//   [Email from <FROM> to <TO> | Subject: <SUBJ> | <ISO_DATE>] <body>
-// For atomized rows the prefix also includes " | atom N of M" before the ].
-function parsePrefixAndBody(content) {
-  const m = /^(\[Email[^\]]*\])\s*([\s\S]*)$/.exec(content);
-  if (!m) return { prefix: "", body: content };
-  return { prefix: m[1], body: m[2] };
-}
-
-function prefixWithAtomTag(prefix, atomIndex, atomCount) {
-  const atomTag = ` | atom ${atomIndex + 1} of ${atomCount}`;
-  return prefix.replace(/\]$/, `${atomTag}]`);
-}
-
-function wordCount(s) {
-  return (s || "").split(/\s+/).filter(Boolean).length;
-}
-
-// ── atomize opts ─────────────────────────────────────────────────────────────
-function buildAtomizeOpts() {
-  const opts = { timeoutMs: 180_000, minAtoms: 1 };
-  if (args.provider) opts.provider = args.provider;
-  // Pre-load the HTTP provider's API key. atomize-text.mjs defaults to
-  // 'openrouter' when the caller doesn't set provider, so we need to load
-  // OPENROUTER_API_KEY for both --provider=openrouter AND the default path
-  // (otherwise `node re-atomize-gmail-thought.mjs --id=123` with no provider
-  // flag fails inside atomize-text.mjs with "requires OPENROUTER_API_KEY").
-  const effective = args.provider || "openrouter";
-  if (effective === "anthropic") {
-    opts.anthropicApiKey = env.ANTHROPIC_API_KEY;
-    if (!opts.anthropicApiKey) throw new Error("--provider anthropic requires ANTHROPIC_API_KEY in .env.local or process env");
-  } else if (effective === "openrouter") {
-    opts.openrouterApiKey = env.OPENROUTER_API_KEY;
-    if (!opts.openrouterApiKey) throw new Error("--provider openrouter (default) requires OPENROUTER_API_KEY in .env.local or process env");
-  }
-  return opts;
-}
-const atomizeOpts = buildAtomizeOpts();
-
-// ── target loading ───────────────────────────────────────────────────────────
+/** The --all run's cap when --limit is not given: a walk stops after this many targets and says so. */
 const DEFAULT_CAP = 1000;
-async function loadTargets() {
-  if (args.id) {
-    return await sb.get(`thoughts?id=eq.${args.id}&select=*`);
+
+/**
+ * The targets: the one thought `id` names (read by fetch), or every whole-body Gmail thought of at least `minWords`
+ * words, oldest first, at most `limit` (DEFAULT_CAP when unset).
+ */
+async function targets(brain, { id, all, limit, minWords }, log) {
+  if (id) {
+    const t = await value(brain, "fetch", { id });
+    return [{ id: t.id, content: t.text, metadata: t.metadata ?? {} }];
   }
-  // --all: whole-body gmail thoughts where word_count >= minWords
-  const effectiveCap = args.limit > 0 ? args.limit : DEFAULT_CAP;
-  const rows = await sb.get(
-    `thoughts?source_type=eq.gmail_export`
-    + `&metadata->gmail->>atom_count=is.null`
-    + `&select=*`
-    + `&order=id.asc`
-    + `&limit=${effectiveCap}`,
-  );
-  const filtered = rows.filter((r) => {
-    const wc = r.metadata?.gmail?.word_count || wordCount(r.content);
-    return wc >= args.minWords;
-  });
-  if (!args.limit && rows.length >= DEFAULT_CAP) {
-    console.warn(
-      `[re-atomize] WARNING: hit default ${DEFAULT_CAP}-row cap. ` +
-      `More whole-body gmail thoughts likely exist. ` +
-      `Re-run after this batch completes, or pass --limit=N for a larger page.`,
-    );
+  if (!all) return [];
+  const cap = limit > 0 ? limit : DEFAULT_CAP;
+  const out = [];
+  for await (const t of thoughts(brain)) {
+    const g = gmailOf(t);
+    if (!g || !wholeBody(g)) continue;
+    if ((Number(g.word_count) || words(t.content)) < minWords) continue;
+    if (out.length >= cap) {
+      if (!(limit > 0)) log(`[re-atomize] stopped at the default cap of ${DEFAULT_CAP} targets: more whole-body Gmail thoughts follow; re-run, or pass --limit=N`);
+      break;
+    }
+    out.push(t);
   }
-  return filtered;
+  return out;
 }
 
-// ── per-target re-atomize ────────────────────────────────────────────────────
-async function processOne(old) {
-  const log = (msg) => console.log(`  [#${old.id}] ${msg}`);
-
+/** One target re-atomized: its status and, live, the atoms' ids. */
+async function processOne(brain, old, { dryRun, minWords, atomize, selfEmails }, log) {
+  const say = (msg) => log(`  [${old.id}] ${msg}`);
   const { prefix, body } = parsePrefixAndBody(old.content);
-  if (!prefix) {
-    log("no [Email ...] prefix detected — skipping (can't safely split)");
-    return { status: "skip_no_prefix" };
-  }
-  const bodyWc = wordCount(body);
-  if (bodyWc < args.minWords) {
-    log(`body only ${bodyWc} words — skipping (< ${args.minWords})`);
-    return { status: "skip_short" };
-  }
-
-  log(`atomizing ${bodyWc}-word body...`);
+  if (!prefix) { say("no [Email ...] prefix: skipped (it cannot be split safely)"); return { status: "skip_no_prefix" }; }
+  const bodyWords = words(body);
+  if (bodyWords < minWords) { say(`body of ${bodyWords} words: skipped (under ${minWords})`); return { status: "skip_short" }; }
   let atoms;
   try {
-    atoms = await atomizeText(body, atomizeOpts);
+    atoms = await atomize(body);
   } catch (err) {
-    log(`atomize failed: ${err.message.slice(0, 200)}`);
-    return { status: "skip_atomize_failed", error: err.message };
+    say(`atomize failed: ${String(err.message).slice(0, 200)}`);
+    return { status: "skip_atomize_failed" };
   }
-  if (atoms.length < 2) {
-    log(`atomize returned only 1 atom — skipping (content is already atomic)`);
-    return { status: "skip_single_atom" };
-  }
-  log(`→ ${atoms.length} atoms`);
-
-  if (args.dryRun) {
-    for (let i = 0; i < Math.min(atoms.length, 4); i++) {
-      log(`    DRY atom ${i + 1}/${atoms.length}: ${atoms[i].slice(0, 140)}${atoms[i].length > 140 ? "..." : ""}`);
-    }
-    if (atoms.length > 4) log(`    ...+${atoms.length - 4} more`);
+  if (atoms.length < 2) { say("one atom: skipped (already atomic)"); return { status: "skip_single_atom" }; }
+  say(`${atoms.length} atoms`);
+  if (dryRun) {
+    for (const [i, a] of atoms.slice(0, 4).entries()) say(`  DRY atom ${i + 1}/${atoms.length}: ${a.slice(0, 140)}${a.length > 140 ? "..." : ""}`);
+    if (atoms.length > 4) say(`  ...+${atoms.length - 4} more`);
     return { status: "dry_ok", atomCount: atoms.length };
   }
 
-  // Create atoms via upsert_thought RPC
-  const oldGmail = old.metadata?.gmail || {};
-  const newIds = [];
-  for (let i = 0; i < atoms.length; i++) {
-    const atomText = atoms[i];
-    const newContent = `${prefixWithAtomTag(prefix, i, atoms.length)} ${atomText}`;
-    const newMeta = {
-      ...(old.metadata || {}),
-      gmail: {
-        ...oldGmail,
-        atom_index: i,
-        atom_count: atoms.length,
-        atom_word_count: wordCount(atomText),
-      },
-      run_id: `re-atomize-${new Date().toISOString().slice(0, 10)}`,
-      re_atomized_from: old.id,
-      re_atomized_at: new Date().toISOString(),
-    };
-    const resp = await callRpc("upsert_thought", {
-      p_content: newContent,
-      p_payload: {
-        type: old.type,
-        sensitivity_tier: old.sensitivity_tier,
-        importance: old.importance,
-        quality_score: old.quality_score,
-        source_type: old.source_type,
-        metadata: newMeta,
-        created_at: old.created_at,
-        // SMD-1724: an atom carries the email's own words, so it is outside
-        // text, as the thought it was cut from — declared, not inherited
-        // (the event's trust wins over any metadata.trust newMeta copied).
-        event: { trust: "ingested" },
+  const oldGmail = gmailOf(old) ?? {};
+  const { kept, source, dropped } = carried(old.metadata);
+  if (dropped.length) say(`left out of the atoms' metadata (the server's keys, or a shape capture refuses): ${dropped.join(", ")}`);
+  const at = new Date().toISOString();
+  const ids = [];
+  for (const [i, atom] of atoms.entries()) {
+    const captured = await value(brain, "capture_thought", {
+      content: `${prefixWithAtomTag(prefix, i, atoms.length)} ${atom}`,
+      trust: "ingested",
+      ...(source ? { source } : {}),
+      client_key: atomKey(old.id, i),
+      metadata: {
+        ...kept,
+        gmail: { ...oldGmail, atom_index: i, atom_count: atoms.length, atom_word_count: words(atom) },
+        run_id: `re-atomize-${at.slice(0, 10)}`,
+        re_atomized_from: old.id,
+        re_atomized_at: at,
       },
     });
-    const newId = resp?.thought_id || (Array.isArray(resp) ? resp[0]?.thought_id : null);
-    if (!newId) throw new Error(`upsert_thought returned no id: ${JSON.stringify(resp).slice(0, 200)}`);
-    newIds.push(newId);
+    ids.push(captured.id);
   }
-  log(`  created atoms ${newIds.join(",")}`);
+  say(`captured atoms ${ids.join(", ")}`);
 
-  // Resolve correspondents for each new atom
-  const corrs = oldGmail.correspondents;
-  if (corrs) {
-    const joinBack = (arr) =>
-      (arr || [])
-        .map((c) => (c?.email ? (c.name ? `"${c.name}" <${c.email}>` : c.email) : ""))
-        .filter(Boolean)
-        .join(", ");
-    const selfEmails = new Set(
-      (env.SELF_EMAILS || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean),
-    );
-    for (const newId of newIds) {
+  const { mentions } = correspondentMentions(oldGmail, selfEmails);
+  if (mentions.length) {
+    for (const id of ids) {
       try {
-        await resolveCorrespondents(sb, {
-          thoughtId: newId,
-          from: joinBack(corrs.author),
-          to: joinBack(corrs.recipients),
-          cc: joinBack(corrs.cc),
-          selfEmails,
-        });
+        await recordCorrespondents(brain, id, mentions);
       } catch (err) {
-        log(`  resolver failed for #${newId}: ${err.message.slice(0, 200)}`);
+        say(`  correspondents of ${id} not recorded: ${err.message}`);
       }
     }
   }
 
-  // Redirect replies_to edges (old → atom_0)
-  const atom0 = newIds[0];
   try {
-    await sb.patch(`thought_edges?relation=eq.replies_to&from_thought_id=eq.${old.id}`, { from_thought_id: atom0 });
-    await sb.patch(`thought_edges?relation=eq.replies_to&to_thought_id=eq.${old.id}`, { to_thought_id: atom0 });
+    await value(brain, "delete_thought", { id: old.id });
+    say("deleted the whole-body thought");
   } catch (err) {
-    log(`  edge redirect error (likely no edges to redirect): ${err.message.slice(0, 160)}`);
+    say(`not deleted, the atoms kept: ${err.message}`);
+    return { status: "partial_delete_failed", atomCount: atoms.length, ids };
   }
-
-  // Delete old thought
-  try {
-    await sb.delete(`thoughts?id=eq.${old.id}`);
-    log(`  deleted old whole-body #${old.id}`);
-  } catch (err) {
-    log(`  DELETE failed: ${err.message}`);
-    return { status: "partial_delete_failed", atomCount: atoms.length, newIds };
-  }
-  return { status: "ok", atomCount: atoms.length, newIds };
+  return { status: "ok", atomCount: atoms.length, ids };
 }
 
-// ── main ─────────────────────────────────────────────────────────────────────
-// NOTE on partial failures: this script performs multi-step work per thought
-// (insert N atoms → link correspondents → redirect replies_to edges → delete
-// original). Those steps are NOT wrapped in a Postgres transaction — a crash
-// mid-run can leave half-migrated state. Recovery:
-//   - New atoms carry `metadata.re_atomized_from = <old_id>`. Query those to
-//     find half-migrated sources.
-//   - If atoms exist but the original was not deleted, pass --id=<old_id>
-//     again; idempotent upserts skip duplicate atoms, and the final delete
-//     runs cleanly.
-//   - If atoms exist and edges weren't redirected, either re-run --id=<old_id>
-//     or hand-fix with a SQL patch pointing replies_to edges to atom_0.
-async function main() {
-  const targets = await loadTargets();
-  console.log(`[re-atomize] ${args.dryRun ? "DRY-RUN " : ""}targets: ${targets.length}`);
+/**
+ * Re-atomize the targets. `atomize` turns a body into atoms (the model provider's, by default; the suites' stub);
+ * returns the run's counts.
+ */
+export async function reAtomize(brain, { id = null, all = false, dryRun = false, limit = 0, minWords = 150, atomize, selfEmails = new Set() }, log = console.log) {
+  const list = await targets(brain, { id, all, limit, minWords }, log);
+  log(`[re-atomize] ${dryRun ? "DRY-RUN " : ""}targets: ${list.length}`);
   const stats = { ok: 0, dry_ok: 0, skipped: 0, failed: 0 };
-  for (const t of targets) {
+  for (const t of list) {
     try {
-      const r = await processOne(t);
+      const r = await processOne(brain, t, { dryRun, minWords, atomize, selfEmails }, log);
       if (r.status === "ok") stats.ok++;
       else if (r.status === "dry_ok") stats.dry_ok++;
       else if (r.status.startsWith("skip")) stats.skipped++;
       else stats.failed++;
     } catch (err) {
-      console.log(`  [#${t.id}] FATAL: ${err.message}`);
+      log(`  [${t.id}] FATAL: ${err.message}`);
       stats.failed++;
     }
   }
-  console.log(`\n[re-atomize] done. ok=${stats.ok} dry=${stats.dry_ok} skipped=${stats.skipped} failed=${stats.failed}`);
+  return stats;
 }
 
-main().catch((err) => {
-  console.error(`[re-atomize] FATAL: ${err.message}`);
-  process.exit(1);
-});
+/** The provider's atomizer with the keys the run needs, refused before any call when a key is missing. */
+function providerAtomizer(env, provider) {
+  const opts = { timeoutMs: 180_000, minAtoms: 1 };
+  if (provider) opts.provider = provider;
+  const effective = provider || "openrouter";
+  if (effective === "anthropic") {
+    opts.anthropicApiKey = env.ANTHROPIC_API_KEY;
+    if (!opts.anthropicApiKey) throw new Error("--provider anthropic needs ANTHROPIC_API_KEY in .env.local or the process's env");
+  } else if (effective === "openrouter") {
+    opts.openrouterApiKey = env.OPENROUTER_API_KEY;
+    if (!opts.openrouterApiKey) throw new Error("--provider openrouter (the default) needs OPENROUTER_API_KEY in .env.local or the process's env");
+  }
+  return (body) => atomizeText(body, opts);
+}
+
+function parseArgs(argv) {
+  const args = { id: null, all: false, dryRun: false, limit: 0, minWords: 150, provider: null };
+  for (const a of argv) {
+    if (a.startsWith("--id=")) args.id = a.slice("--id=".length).trim() || null;
+    else if (a === "--all") args.all = true;
+    else if (a === "--dry-run") args.dryRun = true;
+    else if (a.startsWith("--limit=")) args.limit = parseInt(a.slice("--limit=".length), 10) || 0;
+    else if (a.startsWith("--min-words=")) args.minWords = parseInt(a.slice("--min-words=".length), 10) || 150;
+    else if (a.startsWith("--provider=")) args.provider = a.slice("--provider=".length);
+    else throw new Error(`unknown argument: ${a.slice(0, 40)}`);
+  }
+  if (!args.id && !args.all) throw new Error("pass --id=<thought id> or --all");
+  return args;
+}
+
+if (import.meta.main) {
+  const env = loadEnv(path.join(path.dirname(fileURLToPath(import.meta.url)), ".env.local"));
+  try {
+    const args = parseArgs(process.argv.slice(2));
+    const brain = brainFromEnv(env);
+    const stats = await reAtomize(brain, { ...args, atomize: providerAtomizer(env, args.provider), selfEmails: selfEmailsOf(env) });
+    console.log(`\n[re-atomize] done. ok=${stats.ok} dry=${stats.dry_ok} skipped=${stats.skipped} failed=${stats.failed}`);
+    if (stats.failed) process.exit(1);
+  } catch (err) {
+    console.error(`[re-atomize] FATAL: ${err.message}`);
+    process.exit(1);
+  }
+}
