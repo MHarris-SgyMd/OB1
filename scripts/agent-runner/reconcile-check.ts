@@ -1078,6 +1078,14 @@ export async function selfCheck(): Promise<number> {
       const fresh = open("2026-12-01T23:00:00.000Z");
       const fr = await reconcile(pubDeps(fresh, {}, {}, { pr: "merged", head: H, commits: "fail" }).d);
       ok(readRecord(fresh.dir).outcome === null && reconcileLines(fr).some((l) => l.includes("its end waits for the next tick")), "such an entry with the commits unread, read an hour ago: the end waits, bounded from its read time");
+      // Its head not among the commits yet: its round's leftovers may still push, so no "didn't land" while the wait lasts;
+      // past it, didn't land (review pass 5).
+      const notYet = open("2026-12-01T23:00:00.000Z");
+      const ny = await reconcile(pubDeps(notYet, {}, {}, { pr: "open", head: H, commits: { shas: [H] } }).d);
+      ok(readRecord(notYet.dir).rounds?.[0]?.pushed === undefined && reconcileLines(ny).some((l) => l.includes("isn't among") && l.includes("read again next tick")), "an entry not yet ended, its head not among the commits: not settled as no push while its wait lasts");
+      const longGone = open("2026-11-28T00:00:00.000Z");
+      await reconcile(pubDeps(longGone, {}, {}, { pr: "open", head: H, commits: { shas: [H] } }).d);
+      ok(readRecord(longGone.dir).rounds?.[0]?.pushed === "no", "past its wait, the head not among the commits: it didn't land");
       const old = open("2026-11-28T00:00:00.000Z");
       await reconcile(pubDeps(old, {}, {}, { pr: "merged", head: H, commits: "fail" }).d);
       ok(readRecord(old.dir).prEnd?.state === "merged" && roundPushOf(readRecord(old.dir).rounds![0]!) === "maybe", "read days ago: past the bound, the end settled, the push left unknown");
@@ -1087,6 +1095,18 @@ export async function selfCheck(): Promise<number> {
       const dx = pubDeps(dayToken, {}, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] });
       await reconcile(dx.d);
       ok(readRecord(dayToken.dir).outcome === null && renewLease(dx.fetchCalls) === 604800 && readToken(claimsDir(dayToken.runnerDir), "claim-1").lease_seconds === 604800, "a hand-over held for the push's read: the claim renewed for a week, its token's lease raised");
+      // A held renewal's answer is read: a revival naming a claim made meanwhile is recorded, said in that reply alone, and
+      // no lease's end is written, so the next tick still checks for a lapse (review pass 5).
+      const revived = maybe();
+      const rx = pubDeps(revived, { renew: "revived" }, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] });
+      await reconcile(rx.d);
+      const rrec = readRecord(revived.dir);
+      ok(rrec.outcome === null && typeof rrec.claimLost?.why === "string" && rrec.leaseEnd === undefined, "a held hand-over whose renewal revived the claim with another made meanwhile: the loss recorded, no lease's end written");
+      await reconcile(pubDeps(revived, {}, {}, { pr: "open", head: H, commits: { shas: [H, X] } }).d);
+      ok(readRecord(revived.dir).prEnd?.state === "taken", "the next tick, the hand-over gone and the commits read: the loss settles it as taken");
+      const plain = maybe();
+      await reconcile(pubDeps(plain, {}, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] }).d);
+      ok(readRecord(plain.dir).leaseEnd === undefined, "a held renewal that lands writes no lease's end");
       const goneTicket = maybe();
       const gx = pubDeps(goneTicket, {}, { readFail: "gone" }, { pr: "open", head: H, commits: "fail" });
       await reconcile(gx.d);

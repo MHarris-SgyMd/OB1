@@ -723,8 +723,8 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
   did.push(`rework round ${round.n} settled ${outcome} (it stopped at ${r.step}), nothing released; ${entry}`);
 }
 
-/** The failures of a record's read or write a later tick may not meet: permissions, a full disk, the system's limits, I/O. */
-const MENDS = new Set(["EACCES", "EPERM", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "EAGAIN", "EBUSY"]);
+/** The failures of a record's read or write a later tick may not meet: permissions, a read-only or full disk, the system's limits, I/O, a network mount's. */
+const MENDS = new Set(["EACCES", "EPERM", "EROFS", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "EAGAIN", "EBUSY", "ESTALE", "ETIMEDOUT"]);
 
 /** A ticket id from a record read from disk, shown as text. */
 const shownTicket = (t: unknown): string => (typeof t === "string" ? t.slice(0, 20) : "another ticket");
@@ -1382,23 +1382,28 @@ async function settleRoundPush(gh: PublishedGitHub, dir: string, r: RunRecord, p
   if (n === null) return { record: r, retry: false };
   const x = (r.rounds ?? []).filter((y) => typeof y === "object" && y !== null && y.n === n).at(-1);
   const head = typeof x?.pushedHead === "string" ? x.pushedHead : "";
+  // How long a read again is waited for: a day from the round's end, past which the published run's end is held for it
+  // no longer and the push is left unknown (review pass 3); for an entry its round's settle hasn't reached (its
+  // leftovers not ended, its record torn), from its read time and a run's longest (review pass 4).
+  const ended = Number.isFinite(Date.parse(x?.endedAt ?? "")) ? Date.parse(x?.endedAt ?? "") : Date.parse(x?.readAt ?? "") + RUN_MAX_MIN * 60_000;
+  const within = Number.isFinite(ended) && now.getTime() - ended < REPORT_READ_HOURS * 3600_000;
   let landed: "yes" | "no" | null = null;
   let retry = false;
   if (head !== "" && head === prHead) landed = "yes";
   else if (head !== "") {
     const c = await gh.commits(r.pr as number);
     if (!c.ok) {
-      // Read again next tick, while the round ended within a day: past that (or no end that reads), the published run's
-      // end is held for it no longer, and the push is left unknown (review pass 3).
-      // A round not yet settled (its leftovers not ended, its record torn) has no end: it ended by its read time and a
-      // run's longest time at the latest (review pass 4).
-      const ended = Number.isFinite(Date.parse(x?.endedAt ?? "")) ? Date.parse(x?.endedAt ?? "") : Date.parse(x?.readAt ?? "") + RUN_MAX_MIN * 60_000;
-      retry = Number.isFinite(ended) && now.getTime() - ended < REPORT_READ_HOURS * 3600_000;
+      retry = within;
       did.push(`whether rework round ${n}'s push landed couldn't be read (${c.detail}): ${retry ? "read again next tick" : `left unknown, the round having ended over ${REPORT_READ_HOURS} hours ago, or at no time that reads`}`);
     }
     else if (c.commits.some((k) => k.sha === head)) landed = "yes";
     else if (c.more) did.push(`whether rework round ${n}'s push landed can't be told: PR #${r.pr} has as many commits as GitHub lists`);
-    else landed = "no";
+    // An entry not yet ended may belong to a round whose leftovers still run, its push yet to land: not taken as no
+    // push while the wait lasts (review pass 5).
+    else if (x?.endedAt === undefined && within) {
+      retry = true;
+      did.push(`rework round ${n}'s head isn't among PR #${r.pr}'s commits yet, and the round hasn't settled: read again next tick`);
+    } else landed = "no";
   } else landed = "no";
   if (landed === null) return { record: r, retry };
   const got = landed;
@@ -1479,7 +1484,9 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
     ], `${why}: settled handed-over, the ticket labelled for a person`, (rec) => { if (claimEnd) rec.claimEnd = claimEnd; });
 
   // An end held for a round's push read, before the renewal below: the claim is renewed all the same, its token's lease
-  // raised to a week, so a hold never lapses it; what the renewal says is read when the end is settled (review pass 4).
+  // raised to a week, so a hold never lapses it (review pass 4). Its answer is read as `keepHeld` reads one: a claim no
+  // longer the runner's is recorded (`claimLost`), since a revival names the claims made meanwhile in that reply alone;
+  // and the lease's end is never written here, so the next tick's lapse check reads the lease as it stood (review pass 5).
   const holdRenewed = async (): Promise<"hold"> => {
     if (r.claimId === null || tokenGone) return "hold";
     try {
@@ -1491,12 +1498,12 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
       }
       const b = await brain();
       if (!b.ok) return "hold";
-      const reply = await renewClaim(d.fetch, b.base, d.brainKey, { id: r.claimId, token: stored.token, lease_seconds: stored.lease_seconds });
-      if (reply.kind === "renewed" && Number.isFinite(Date.parse(reply.claim.expiresAt))) {
-        const end = reply.claim.expiresAt;
-        updateRecord(dir, (rec) => { rec.leaseEnd = end; });
-        did.push("renewed its claim while its end waits");
-      }
+      const v = renewalOf(await renewClaim(d.fetch, b.base, d.brainKey, { id: r.claimId, token: stored.token, lease_seconds: stored.lease_seconds }));
+      if ("taken" in v) {
+        const why = v.taken;
+        updateRecord(dir, (rec) => { rec.claimLost = { at, why, ...(v.closed ? { closed: true as const } : {}) }; rec.notes.push(`step 0: ${why}; its claim is renewed no more`); });
+        did.push(`${why}: recorded, its claim renewed no more`);
+      } else if (v.held) did.push("renewed its claim while its end waits");
     } catch {
       // Renewed again next tick.
     }
