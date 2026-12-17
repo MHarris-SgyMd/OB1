@@ -310,7 +310,7 @@ export type PlanGap =
 /**
  * A note, not a gap (SMD-3671 PR 3, review pass 3: it sat among the gaps, which the words filtered): unreviewed marks
  * not read — the knowledge hits', in the knowledge's share of the deadline, or the board's, in what is left of it — out
- * of time, or failed. Each such mark is null.
+ * of time, or failed. Each such mark is null, and its override mark with it (SMD-5390 PR 2: one read).
  */
 export type PlanNote =
   | { note: "unreviewed_not_read"; section: "knowledge" | "board"; reason: "deadline" | "failed" }

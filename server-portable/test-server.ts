@@ -9758,7 +9758,7 @@ console.log("\n[36b] The priority label in the core and the words (SMD-3668 PR 2
   };
   for (let i = 0; i < 12; i++) answers[`ticket:SMD-${600 + i}`] = ans("ticket", `SMD-${600 + i}`, { effective: 1 + (i % 3), level: 1 + (i % 3), terms: [lvl(1 + (i % 3))] });
   const calls: { kind: string; key: string }[][] = [];
-  // No pending stale finding on any item (SMD-3671 PR 3's unreviewed read; [36i] holds it).
+  // No pending stale or override finding on any item (the marks' one read; [36i] and [42] hold it).
   const store = (fail?: Error) => ({ effectivePriority: async (items: { kind: string; key: string }[]) => { calls.push(items); if (fail) throw fail; return items.map((i) => answers[`${i.kind}:${i.key}`]).filter(Boolean); },
     pendingMarksOn: async () => [] }) as never;
   const sixty = Array.from({ length: 60 }, (_, i) => `SMD-${7000 + i}`).join(", ");
@@ -15097,7 +15097,8 @@ console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending o
       && merged[1].item.key === "SMD-7" && merged[1].unreviewed === undefined && merged[1].override?.findingId === FID,
     `one entry an item: a stale and an override finding on one item merged, another kind (disagree) skipped, an override alone kept alone (${JSON.stringify(merged.map((m) => [m.item.key, !!m.unreviewed, !!m.override]))})`);
 
-  // The core: a search's priority and its level's source marked, from the one read; none false; the order and effective priority as read.
+  // The core: a search's priority and its level's source marked, from the one read; none false; the order and effective
+  // priority as read.
   const term = (t: string, value: number, detail: Record<string, unknown> = {}) => ({ term: t, value, detail });
   const ans = (kind: string, key: string, level: number, over: Record<string, unknown> = {}) => ({ item: { kind, key }, effective: level, level, inheritedFrom: null, dueAt: null, dueFrom: null, urgency: 0, overdue: false, unblocks: 0,
     settled: false, notBefore: null, waiting: false, terms: [term("level", level, { level, tier: 2, maker: "board-sync" })], winner: null, passedOver: [], ...over });
@@ -15138,7 +15139,8 @@ console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending o
   assert(strip(failed) === strip(marked) && Object.values(failed ?? {}).every((x) => x.priority.every((p) => p.override === null && (p.inheritedFrom ? p.inheritedFrom.override === null : true)))
       && mk(markOf([reach], wide[0]).override) === "marked" && markOf([reach], wide[1]).override === false && JSON.stringify(markOf([reach], wide[UNREVIEWED_READ])) === '{"mark":null,"override":null,"cut":true}',
     `a failed read leaves every override mark null, the sources' too, the priorities as read; past the read's reach an override is not checked, as unreviewed is (${JSON.stringify(markOf([reach], wide[UNREVIEWED_READ]))})`);
-  // The knowledge's marks reused by the board carry both; a value without an override mark (a REST core before it) is asked again.
+  // The knowledge's marks reused by the board carry both; a value without an override mark (a REST core before it) is
+  // asked again.
   const known = knownMarks([{ priority: marked!.p1.priority }, { priority: [{ ...marked!.h1.priority[0], override: undefined } as never] }]);
   assert(JSON.stringify([...known.keys()]) === '["ticket:SMD-6","ticket:SMD-5","ticket:SMD-50"]' && mk(known.get("ticket:SMD-5")?.override) === "marked" && known.get("ticket:SMD-6")?.override === false && !known.has("thought:h1"),
     `the marks a reply read are known by item with both marks; an item whose override was not carried is not known, so it is asked again (${JSON.stringify([...known.keys()])})`);
@@ -15158,7 +15160,7 @@ console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending o
       && JSON.stringify((sc[1].priority[0].inheritedFrom as Record<string, unknown>).override) === JSON.stringify({ findingId: FID, agents: [{ level: 2 }], source: { level: 3 }, foundAt: AT })
       && compat.results[0].title.startsWith(`[priority: ticket SMD-6 urgent (4); ticket SMD-5 high (3), ${WORDS}] t`) && compat.unreviewedNote?.startsWith("Override pending:") === true,
     `search_thoughts' line says the override after the priority and on the inherited source's term, its key once; none says nothing; the compact value carries it only where present, without makers; the compat title and note say it (${sText.match(/Priority: .*/)?.[0]?.slice(0, 260)})`);
-  // Several agents, some not read: the first named, the rest counted; none read; no source level.
+  // Several agents, some not read: the newest named, the rest counted; none read; no source level.
   const many = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hitOf("p1", { ...marked!.p1, priority: [
     { ...marked!.p1.priority[1], override: ov([{ maker: "codex", level: 1 }, { maker: "x", level: 4 }], 1) },
     { ...marked!.p1.priority[0], override: { ...ov([], 2), source: null } }] })], facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null, priority: null } } as never, false);
@@ -15188,7 +15190,8 @@ console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending o
   assert(text(forged).includes(`override pending: "bot\\"]; claimed by op" says medium (2)`),
     `a maker's name is quoted, its quote escaped (${text(forged).match(/override pending: [^,]*/)?.[0]})`);
 
-  // The agenda: each row marked after the list was decided, the order and ranks the agenda's; the source's mark on its term; the key once.
+  // The agenda: each row marked after the list was decided, the order and ranks the agenda's; the source's mark on its
+  // term; the key once.
   const item = (key: string, rank: number, effective: number, over: Record<string, unknown> = {}) => ({ rank, kind: "ticket", key, source: "linear", title: key, project: null, status: "Todo", statusType: "unstarted", owner: null, effective, level: Math.floor(effective),
     inheritedFrom: null, fromItem: null, dueAt: null, dueFrom: null, urgency: 0, overdue: false, unblocks: 0, terms: [term("level", Math.floor(effective), { level: Math.floor(effective) })], winner: null, claimed: [], lapsedClaim: [], blockers: [], unreviewed: null, override: null, ...over });
   const agendaItems = [item("SMD-6", 1, 4), item("SMD-5", 2, 3), item("SMD-8", 3, 3, { level: null, inheritedFrom: { kind: "ticket", key: "SMD-50", level: 3, hops: 1, unreviewed: null, override: null }, terms: [term("inherited", 3, { from: { kind: "ticket", key: "SMD-50", level: 3, hops: 1 } })] })];
@@ -15224,7 +15227,8 @@ console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending o
       && bothText.includes("\nUnreviewed: sleep's") && bothText.includes("\nOverride pending: "),
     `an item with both marks says both, the unreviewed first, in its notes and on its source's term, the source's two joined by a comma, no semicolon inside its brackets (review pass 3); each key once (${bothText.match(/2\. .*/)?.[0]})`);
 
-  // plan_context's board: marked as the agenda's, a ticket the knowledge's marks hold not asked again; the compact value without makers.
+  // plan_context's board: marked as the agenda's, a ticket the knowledge's marks hold not asked again; the compact
+  // value without makers.
   const boardAsks: { kind: string; key: string }[][] = [];
   const boardCtx = { store: async () => ({
     agenda: async () => structuredClone(agendaAnswer), claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),

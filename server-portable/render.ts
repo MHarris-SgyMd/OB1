@@ -22,7 +22,7 @@ import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { PASS_SETTLED_PREFIX, REASON_MAX, snipText } from "./consolidate.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN, visibleIn } from "./one-line.ts";
 import { PART_WORDS, PARTS_LISTING_HINT } from "./consolidate-decide.ts";
-import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, OverrideFinding, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, OverrideMark, UnreviewedMark, WorkClaim } from "./store.ts";
+import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, OverrideFinding, OverrideMark, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
 import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread } from "./store.ts";
@@ -63,7 +63,7 @@ import type { SettledMark, SettledShown } from "./core/settled.ts";
 import { PARTS_ON_FETCH } from "./parts-on.ts";
 import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResult, ListThoughtsResult, PartsResult, PriorityRanking, ProposalsResult, QueryVectorFailed, SearchHit, SearchResult, SearchThoughtsResult, WorkerStatusResult } from "./core/reads.ts";
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
-import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/marks.ts";
+import { marksOn, showsFailure, type Markable, type MarkItem, type Marks } from "./core/marks.ts";
 import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, PartReview, PartReviewCode, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
 import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type PartStatus, type SettledPart } from "./part-listing.ts";
@@ -301,14 +301,13 @@ const overrideField = (o: OverrideMark | undefined) =>
   o ? { override: { findingId: o.findingId, agents: o.agents.map((a) => ({ level: a.level })), ...(o.agentsUnread ? { agentsUnread: o.agentsUnread } : {}),
                     source: o.source && { level: o.source.level }, foundAt: o.foundAt } } : {};
 /** An item's two marks as compact fields, each only where present. */
-const markFields = (m: { unreviewed?: UnreviewedMark; override?: OverrideMark }) => ({ ...unreviewedField(m.unreviewed), ...overrideField(m.override) });
+const markFields = (m: Marks) => ({ ...unreviewedField(m.unreviewed), ...overrideField(m.override) });
 /**
  * A level's sources in the compact value, each with its mark where present (review pass 5: one shape for a priority's
  * and a board ticket's). `all` keeps every source with its level (a priority's, which says where its level came from);
  * otherwise only a marked source, by its item alone (a board line's, whose level is in its terms).
  */
-type SourceMarks = { unreviewed?: UnreviewedMark; override?: OverrideMark };
-const sourceFields = (s: { inheritedFrom?: ({ kind: string; key: string; level: number; hops: number } & SourceMarks) | null; fromItem?: ({ key: string; level: number } & SourceMarks) | null }, all: boolean) => ({
+const sourceFields = (s: { inheritedFrom?: ({ kind: string; key: string; level: number; hops: number } & Marks) | null; fromItem?: ({ key: string; level: number } & Marks) | null }, all: boolean) => ({
   ...(s.inheritedFrom && (all || s.inheritedFrom.unreviewed || s.inheritedFrom.override)
     ? { inheritedFrom: { kind: s.inheritedFrom.kind, key: s.inheritedFrom.key, ...(all ? { level: s.inheritedFrom.level, hops: s.inheritedFrom.hops } : {}), ...markFields(s.inheritedFrom) } } : {}),
   ...(s.fromItem && (all || s.fromItem.unreviewed || s.fromItem.override) ? { fromItem: { key: s.fromItem.key, ...(all ? { level: s.fromItem.level } : {}), ...markFields(s.fromItem) } } : {}),
@@ -325,7 +324,7 @@ const priorityCompat = (priority: readonly PriorityOn[] | null | undefined, more
 /** A page's marks not read once (SMD-3671 PR 3 review pass 1): the value's `unreviewedRead: false`, where a read failed, for both marks (SMD-5390 PR 2: one read). */
 const unreviewedReadField = (f: MarkFacts) => (f.failed ? { unreviewedRead: false } : {});
 /** A reply's marks' facts, worked out once and handed to its text and its value (review pass 5); none for a refusal. */
-const factsOfReply = <T,>(o: Outcome<T>, hits: (v: T) => readonly MarkedResult[]): MarkFacts => (o.ok ? markFacts(hitGroups(hits(o.value))) : { marked: false, failed: false });
+const factsOfReply = <T,>(o: Outcome<T>, hits: (v: T) => readonly MarkedResult[]): MarkFacts => (o.ok ? markFacts(hitGroups(hits(o.value))) : { marked: false, overridden: false, failed: false });
 /**
  * A result's judged relations as a typed field (SMD-2726; SMD-3306 PR 7a-2b): each relation's id, word, side, the
  * judge's confidence, when it was last judged and whether it is stale, and the other thought's id, trust, time and
@@ -4119,10 +4118,10 @@ const PRIORITY_UNREAD_TITLE = "[priority not read] ";
 /** How many prioritised items a title names: the rest counted, the field keeping them all. */
 const PRIORITY_IN_TITLE = 2;
 /**
- * A mark in words (SMD-3671 PR 3): the statement under review — its level and maker, when read (review pass 1: it need
- * not be the statement setting the level shown) — how long ago it was made, and that no operator has decided sleep's
- * finding on it. Null for none, and for a mark not read (said once a reply). A finding whose statements' times were not
- * read is said unreviewed alone.
+ * An unreviewed mark in words (SMD-3671 PR 3): the statement under review — its level and maker, when read (review
+ * pass 1: it need not be the statement setting the level shown) — how long ago it was made, and that no operator has
+ * decided sleep's finding on it. Null for none, and for a mark not read (said once a reply). A finding whose
+ * statements' times were not read is said unreviewed alone.
  */
 const markText = (u: UnreviewedMark | undefined): string | null => {
   if (!u) return null;
@@ -4152,15 +4151,15 @@ const overrideMarkText = (o: OverrideMark | undefined): string | null => {
   return `override pending: ${agent}, the source's ${o.source?.level == null ? "level" : levelText(o.source.level)} wins until an operator decides (review_priority_finding)`;
 };
 /** An item's marks in words, the unreviewed mark's then the override mark's (SMD-5390 PR 2). */
-const marksText = (m: { unreviewed?: UnreviewedMark; override?: OverrideMark } | null | undefined): string[] =>
+const marksText = (m: Marks | null | undefined): string[] =>
   m ? [markText(m.unreviewed), overrideMarkText(m.override)].filter((t): t is string => t !== null) : [];
 /**
  * An item's marks after its priority, `, … unreviewed, override pending: …`; a level source's in brackets after it
  * (review pass 1), `, ` between two as after an item (review pass 3: `; ` read as a new term to anything splitting a
  * line's terms on it).
  */
-const unreviewedWords = (m: { unreviewed?: UnreviewedMark; override?: OverrideMark }): string => marksText(m).map((t) => `, ${t}`).join("");
-const sourceWords = (m: { unreviewed?: UnreviewedMark; override?: OverrideMark } | null | undefined): string => { const t = marksText(m); return t.length ? ` (${t.join(", ")})` : ""; };
+const markWords = (m: Marks): string => marksText(m).map((t) => `, ${t}`).join("");
+const sourceWords = (m: Marks | null | undefined): string => { const t = marksText(m); return t.length ? ` (${t.join(", ")})` : ""; };
 /** What "unreviewed" means, said once a reply that marks an item (SMD-3671 PR 3), as the claimed line's key is. */
 const UNREVIEWED_KEY = "Unreviewed: sleep's priority review found that statement stale (older than its window, with nothing done on the item since) and no operator has decided the finding yet (list_priority_findings, review_priority_finding). A mark, not a weight: it moves no order. It lags the review, which runs at most every 6 hours, and with sleep off nothing is marked.";
 /** What "override pending" means, said once a reply that marks an item (SMD-5390 PR 2), as UNREVIEWED_KEY is. */
@@ -4170,7 +4169,7 @@ const UNREVIEWED_UNREAD_WHY = "Whether these priorities are unreviewed or overri
 const UNREVIEWED_UNREAD = `⚠ ${UNREVIEWED_UNREAD_WHY}`;
 /** A result whose priorities may carry marks: its items', their sources', and the items no read reached. */
 type MarkedResult = { priority?: readonly PriorityOn[] | null; unreviewedUnchecked?: readonly MarkItem[] };
-type MarkFacts = { marked: boolean; overridden?: boolean; failed: boolean };
+type MarkFacts = { marked: boolean; overridden: boolean; failed: boolean };
 /** Marks to weigh together, and the items among them past the read's reach. */
 type MarkGroup = { marks: readonly Markable[]; unchecked?: readonly MarkItem[] };
 /** Search's results as mark groups, one a result; an agenda's or a board's items, one an item. */
@@ -4214,7 +4213,7 @@ function priorityWords(priority: readonly PriorityOn[] | null | undefined, more 
   const rest = all.length - shown.length + more;
   const unread = notRead > 0 ? `${notRead} more ticket${notRead === 1 ? "" : "s"} it names not read` : "";
   if (!shown.length) return title || !unread ? null : `none known on the items read; ${unread}.`;
-  const state = (p: PriorityOn) => `${p.settled ? ", settled" : ""}${p.waiting && p.notBefore ? `, not before ${p.notBefore}` : ""}${unreviewedWords(p)}`;
+  const state = (p: PriorityOn) => `${p.settled ? ", settled" : ""}${p.waiting && p.notBefore ? `, not before ${p.notBefore}` : ""}${markWords(p)}`;
   // A stated None is a statement, not an unknown (review pass 3: "none (0)" read as "no priority known").
   const stated = (level: number) => `${level === 0 ? "stated " : ""}${levelText(level)}`;
   const term = (t: PriorityTerm) => (t.term === "level" && Number(t.detail.level) === 0 ? `stated ${agendaTerm(t)}` : agendaTerm(t));

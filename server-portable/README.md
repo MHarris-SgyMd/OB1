@@ -653,10 +653,10 @@ operator decides (review_priority_finding)` (the newest agent, the last `agents`
 lists, named and quoted, as the unreviewed mark names its newest statement; the
 rest counted; nobody named, the agents counted alone, when the newest was not
 read), after an unreviewed mark when both stand and joined to it by a comma, in
-a source's brackets too, and the reply says once what it means; the compact
-value carries `override` without makers, only where present. A mark, never a
-weight: it moves no place. It goes when the finding is accepted, rejected or
-mooted.
+a source's brackets too (in an agenda or board line, one more of its bracketed
+notes), and the reply says once what it means; the compact value carries
+`override` without makers, only where present. A mark, never a weight: it moves
+no place. It goes when the finding is accepted, rejected or mooted.
 
 ### Tickets that moved since a hit was written (migration 095)
 

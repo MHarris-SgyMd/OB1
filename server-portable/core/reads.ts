@@ -707,19 +707,20 @@ export function priorityLabels(read: PriorityRead, rows: readonly { id: string }
  * The priority label (SMD-3668 PR 2) for a page: one read, best-effort, as claimedOf — a brain before 122, a server
  * role without its grants, or a read that fails gives null, which the replies say. A ranked page passes its window's
  * answers (`have`), so only its tickets are asked; an empty page asks nothing (review pass 1). `weights`: the ranked
- * search's own (SMD-4193), so its tickets read as its window did. Then the labelled items' unreviewed marks
- * (priorityRead). Every caller but plan_context takes the labels alone.
+ * search's own (SMD-4193), so its tickets read as its window did. Then the labelled items' unreviewed and override
+ * marks (priorityRead). Every caller but plan_context takes the labels alone.
  */
 export async function priorityOf(store: Pick<ThoughtStore, "effectivePriority" | "pendingMarksOn">, rows: readonly PriorityRow[], have?: ReadonlyMap<string, EffectivePriority>, weights?: Partial<PriorityWeights>): Promise<Record<string, PriorityHit> | null> {
   return (await priorityRead(store, rows, have, weights)).labels;
 }
 
 /**
- * The priority label and its unreviewed marks and their sources' (SMD-3671 PR 3), whose failure leaves every mark null
- * and the priorities as read: a first read of the keys the priority read asks, beside it (review pass 1: after it, the
- * marks cost every read a round trip), and a second, only when 122's answer names an item the first did not ask — a
- * level's source, or a ticket a row reads as — and the first read something. `unread` says why the marks were not all
- * read, if they were not (review pass 3: a return, where a callback dropped a failure's reason): plan_context's note.
+ * The priority label and its unreviewed and override marks and their sources' (SMD-3671 PR 3; SMD-5390 PR 2), whose
+ * failure leaves every mark null and the priorities as read: a first read of the keys the priority read asks, beside it
+ * (review pass 1: after it, the marks cost every read a round trip), and a second, only when 122's answer names an item
+ * the first did not ask — a level's source, or a ticket a row reads as — and the first read something. `unread` says
+ * why the marks were not all read, if they were not (review pass 3: a return, where a callback dropped a failure's
+ * reason): plan_context's note.
  */
 export async function priorityRead(store: Pick<ThoughtStore, "effectivePriority" | "pendingMarksOn">, rows: readonly PriorityRow[], have?: ReadonlyMap<string, EffectivePriority>, weights?: Partial<PriorityWeights>,
   marks: MarkOpts = {}): Promise<{ labels: Record<string, PriorityHit> | null; unread: UnreviewedRead["failed"] }> {
@@ -749,7 +750,7 @@ export async function priorityRead(store: Pick<ThoughtStore, "effectivePriority"
   return { labels: Object.fromEntries(Object.entries(labels).map(([id, h]) => [id, withMarks(h, reads)])), unread: reads.find((r) => r.failed)?.failed ?? null };
 }
 
-// ── The unreviewed mark (SMD-3671 PR 3) ─────────────────────────────────────
+// ── The unreviewed and override marks (SMD-3671 PR 3; SMD-5390 PR 2) ────────
 
 /**
  * How a reply's marks are read (review pass 2): `leftMs`, what is left of its deadline when each read starts —
@@ -831,7 +832,7 @@ function marked<T extends Markable>(p: T, mark: (i: MarkItem) => Checked): T & C
 }
 
 /** A mark function over some reads that keeps the distinct items no read reached, in the order met (review passes 2 and 3). */
-function marker(mark: (i: MarkItem) => { mark: UnreviewedMark; override: OverrideMark; cut: boolean }) {
+function marker(mark: (i: MarkItem) => ReturnType<typeof markOf>) {
   const cut = new Map<string, MarkItem>();
   return {
     mark: (i: MarkItem): Checked => {

@@ -8,7 +8,7 @@ import type { OverrideMark, UnreviewedMark } from "../store.ts";
 /** An item as a finding keys it: its kind and key. */
 export type MarkItem = { kind: string; key: string };
 /** One item's marks as a value carries them: absent from a REST core older than the read that gives them. */
-type Marks = { unreviewed?: UnreviewedMark; override?: OverrideMark };
+export type Marks = { unreviewed?: UnreviewedMark; override?: OverrideMark };
 /** Anything that carries marks: a search result's priority, an agenda item, a board ticket. */
 export type Markable = MarkItem & Marks & {
   fromItem?: ({ key: string } & Marks) | null;
