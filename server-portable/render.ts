@@ -22,7 +22,7 @@ import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { PASS_SETTLED_PREFIX, REASON_MAX, snipText } from "./consolidate.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN, visibleIn } from "./one-line.ts";
 import { PART_WORDS, PARTS_LISTING_HINT } from "./consolidate-decide.ts";
-import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
+import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, OverrideFinding, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
 import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread } from "./store.ts";
@@ -3830,6 +3830,17 @@ const winnerText = (v: { winner: PriorityAssertion | null; winnerShown: boolean 
   : v.winner.id === mine ? " Yours is the item's winner."
   : ` The item's winner is ${statementText(v.winner)}${onOther(v.winner, asked)}.`;
 /**
+ * What the write's override step did (migration 172, SMD-5390), in words: an agent's level here outvoted by the
+ * source's opens a finding an operator decides, one no longer holding goes moot. Nothing when there was nothing to say,
+ * or the key is never shown it (a capture-only key, as the winner).
+ */
+const overrideText = (f: OverrideFinding | null | undefined) =>
+  !f ? ""
+  : f.step === "moot" ? ` Override finding ${f.id} no longer holds (no agent's level is outvoted by the source's now), so it is moot.`
+  : f.step === "suppressed"
+    ? ` An agent's level here differs from the source's, which wins; an operator decided override finding ${f.id} (${f.status}) at these same levels, so it is not raised again until a level changes.`
+  : ` An agent's level here differs from the source's, which wins: override finding ${f.id} ${f.step === "found" ? "is open" : f.step === "reopened" ? "is open again" : "stays pending"}, and an operator can accept it with review_priority_finding (stating the level), or reject it.`;
+/**
  * The statements a write closed, newest first: each its level, where it stood if not on the item named (a ticket and
  * its own rows are one item, migration 133), and its id. Every one, not the newest alone (SMD-4238). Its callers set
  * two or more between dashes, so the list's end is plain (review pass 2: "…; low (1) (assertion …); they stay" read
@@ -3850,18 +3861,18 @@ const priorityRefusal = (r: Refusal) =>
 
 export const renderSetPriority = (o: Outcome<SetPriorityResult, SetPriorityCode>): Reply => render(o, (v) =>
   v.outcome === "unchanged"
-    ? `Your statement on ${itemText(v.item)} already says this — ${statementText(v.assertion)} — so nothing was written.${winnerText(v, v.assertion.id, v.item)}`
+    ? `Your statement on ${itemText(v.item)} already says this — ${statementText(v.assertion)} — so nothing was written.${winnerText(v, v.assertion.id, v.item)}${overrideText(v.overrideFinding)}`
     : `Set ${itemText(v.item)} to ${statementText(v.assertion)}.${
       v.closed.length === 1 ? ` It replaces your earlier statement, ${closedList(v.closed, v.item)}, which stays in the history.`
       : v.closed.length > 1 ? ` It replaces your ${v.closed.length} earlier statements — ${closedList(v.closed, v.item)} — which stay in the history.`
-      : ""}${winnerText(v, v.assertion.id, v.item)}`,
+      : ""}${winnerText(v, v.assertion.id, v.item)}${overrideText(v.overrideFinding)}`,
   priorityRefusal, AS_JSON);
 
 export const renderClearPriority = (o: Outcome<ClearPriorityResult, ClearPriorityCode>): Reply => render(o, (v) =>
   v.closed.length === 1
-    ? `Cleared your statement on ${itemText(v.item)}, ${closedList(v.closed, v.item)}; it stays in the history.${winnerText(v, null, v.item)}`
+    ? `Cleared your statement on ${itemText(v.item)}, ${closedList(v.closed, v.item)}; it stays in the history.${winnerText(v, null, v.item)}${overrideText(v.overrideFinding)}`
     : v.closed.length > 1
-    ? `Cleared your ${v.closed.length} statements on ${itemText(v.item)} — ${closedList(v.closed, v.item)} — which stay in the history.${winnerText(v, null, v.item)}`
+    ? `Cleared your ${v.closed.length} statements on ${itemText(v.item)} — ${closedList(v.closed, v.item)} — which stay in the history.${winnerText(v, null, v.item)}${overrideText(v.overrideFinding)}`
     : `You have no statement open on ${itemText(v.item)}: nothing to clear.${winnerText(v, null, v.item)}`,
   priorityRefusal, AS_JSON);
 
@@ -3898,6 +3909,16 @@ function findingWhat(f: PriorityFinding): string {
       : said || "the operator's level and the source's, two or more levels apart (neither statement read)";
   }
   if (f.kind === "settled") return `${said || "a statement"} left on it, though it has settled`;
+  if (f.kind === "override") {
+    const agents = f.statements.filter((s) => s.role === "agent"), src = f.statements.find((s) => s.role === "source");
+    // An agent entry the evidence holds but this server could not read is counted, not dropped from the words: the
+    // evidence keeps `agents` as written whenever one was not read.
+    const unread = Array.isArray(e.agents) ? Math.max(0, e.agents.length - agents.length) : 0;
+    const more = unread ? `, and ${unread} more agent statement${unread === 1 ? "" : "s"} this server could not read,` : "";
+    return agents.length && src
+      ? `the agent${agents.length === 1 && !unread ? "'s" : "s'"} ${agents.map(findingStatementText).join("; ")}${more} outvoted by the source's ${findingStatementText(src)}, which wins`
+      : said || "an agent's level outvoted by the source's (the statements not read)";
+  }
   return `a ${oneLine(snipText(f.kind, 40))} finding, a kind this server does not know${said ? `, about ${said}` : ""}`;
 }
 /** What a decided finding's writer wrote, as the list says it: a level stated or re-confirmed, a clear, or its answer unread. */
