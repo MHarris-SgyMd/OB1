@@ -56,6 +56,8 @@ supabase
 **/test-*.ts
 **/test-*.mjs
 **/*.test.ts
+# test-schema's parts and their helpers, a suite's files though not named test-* (SMD-4732).
+db/test-schema/
 **/tsconfig.json
 **/README.md
 **/*.log
@@ -113,6 +115,7 @@ db/*.ts
 !db/consolidate.ts
 !db/consolidate-review.ts
 !db/claim-loop.ts
+!db/claim-run.ts
 !db/sync-linear.ts
 !db/board-findings.ts
 !db/linear-api.ts

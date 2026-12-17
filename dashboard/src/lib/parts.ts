@@ -1,5 +1,7 @@
 // The settled parts page's data (SMD-4446 PR 3d-1): its address read, what it asks of the core, and one page of the
-// core's listing (list_settled_parts) as the page shows it, and no more. A settled part is a statement in one thought
+// core's listing (list_settled_parts) as the page shows it, and no more. A decision on a part (PR 3d-2) is
+// part-decision.ts's, which reads this module's statuses, but for two sentences the markup makes for one, which
+// its script's header names. A settled part is a statement in one thought
 // that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is
 // decided.
 //
@@ -15,8 +17,10 @@
 // holds the writer's printed).
 //
 // Pure, and shared by the server's load and the suites: nothing here reads the session or the environment. Beside the
-// dashboard's own pure modules it imports three of the server's, each of which imports nothing (the pass key's rule,
-// the listing's line cleaner and the core's notice for outside text), and the core's types, which are erased.
+// dashboard's own pure modules it imports three of the server's (the pass key's rule, the listing's line cleaner
+// and the core's notice for outside text), and the core's types, which are erased. The first two import nothing; the
+// notice's module imports the record guard (is-record.ts), which imports nothing (PR 3d-2's review pass 1: this said
+// each of the three imports nothing, from before that guard was a module of its own).
 
 import { cursorIn, TRUST_WORDS } from './browse';
 import { addressOf, wholeIn, wordIn, wordOf } from './params';
@@ -80,12 +84,18 @@ const wordsFor = (table: Record<string, string>, word: unknown): string | null =
 /** What a settled part is, in the listing's own sentence (render.ts's PARTS_ARE, which test-server [40] holds this to). */
 export const PARTS_ARE = 'Each is a statement in one thought that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is decided, and a part writes no thought';
 /**
- * What the page says above its list: what a part is, who judged it, the order, and that the page decides nothing.
+ * What the page says above its list: what a part is, who judged it, the order, and what this session does with one.
  * Review pass 3: the paragraph was typed in the markup, a reworded copy of the listing's sentence, and no suite read
- * it. Its last sentence turns false with the decision's controls (PR 3d-2), and test-parts-page.ts holds it by value.
- * Until SMD-4446 PR 3b-2 it said that nothing decides a part through a surface; the review_settled_part tool does now.
+ * it. Its last sentences are the session's (SMD-4446 PR 3d-2): one that may decide is told what each decision does
+ * and that a decision carries what the page showed, and one that may not is told so and who may. Until PR 3d-2 the
+ * page offered no decision and said so of every session; test-parts-page.ts holds both by value.
  */
-export const PARTS_INTRO = `${PARTS_ARE}. Each is the consolidation pass’s judgement. Oldest judged first. This page lists them and offers no decision; the review_settled_part tool decides one.`;
+export const partsIntro = (canReview: boolean): string =>
+	`${PARTS_ARE}. Each is the consolidation pass’s judgement. Oldest judged first. ${
+		canReview
+			? 'Decide one by its row. An accepted part is shown on the thought that holds its statement when that thought is fetched, and a rejected one records that the statement stands, so the pass does not propose it for the pair again. Either decision can be reversed by the other, and none returns a part to pending. A decision carries what this page showed of the part: one made on a row that has changed since is refused, and says so.'
+			: 'This session lists them and decides none: deciding one is a write key’s, or the operator’s through the authorization server, on this page or through the review_settled_part tool.'
+	}`;
 /** Why an undecided part waits: the listing's WAITS line, which is this one clause since the listing's second review. */
 export const PART_WAITS = {
 	stale: 'a rebuild marked this part stale',
@@ -353,10 +363,19 @@ export const firstPageOf = (q: Pick<PartsQuery, 'status' | 'limit'>, path: strin
  * Everything the page is given, from the core's answer: the filters its form shows, each part as it is shown, the
  * next page's address while more follow (the same filters, and the cursor this page ended with), the first page's
  * from a page that followed a cursor, how many follow, and the empty page's words. `path` is the page's own address.
+ * `session` is what the load knows of the visitor: whether they may decide a part, and what the decision they just
+ * made says (part-decision.ts's partDone, of the flash cookie); a caller that gives none reads, and decides nothing.
  */
-export function partsPage(v: PartsResult, q: PartsQuery, path: string) {
+export function partsPage(v: PartsResult, q: PartsQuery, path: string, session: { canReview: boolean; done: string | null } = { canReview: false, done: null }) {
 	const parts = v.parts.map(partRow);
 	return {
+		// SMD-4446 PR 3d-2: whether this session is offered a decision (its whoami named review_settled_part), what a
+		// decision just made says, once, and the page's own place as its address carries it, the cursor too: a
+		// decision's form posts to `?/<action>&<here>`, so the page after a refusal lists the rows the visitor was
+		// deciding among, and the redirect after a decision lands on them.
+		canReview: session.canReview,
+		done: session.done,
+		here: addressOf('', { status: q.status, limit: q.limit, after: q.after }, PARTS_DEFAULTS).slice(1),
 		// The filters alone, not the address's cursor: it decides whether `first` is given, `next` holds the core's, both
 		// are made here, and the page reads it nowhere (review pass 2: it rode every later page's data a second time).
 		q: { status: q.status, limit: q.limit },
