@@ -1252,7 +1252,8 @@ Before the commands:
 - **A backup, where a way back is wanted.** This page gives no way back from
   a migration that fails part of the way (step 3), and describes no restore.
   The `postgres` row of "What is reachable from where" has a dump's command; write
-  it outside the checkout, to a new name, with the stack's `-p` and env file.
+  it outside the checkout, to a new name, under `umask 077`, with the
+  stack's `-p` and env file, and check its exit status.
   A backup taken before the second command lacks what is written until the
   REST core stops; one taken after it lengthens the outage by its own time.
 - **What else writes to the database.** The second command stops the two
@@ -1340,8 +1341,10 @@ docker compose up -d --wait
    image the `build` made carries it. Where the release changes a route,
    this command recreates the proxy too; what a connected client meets
    then was not measured ("What the servers log" has the proxy recreated by
-   itself). Where the command does not come healthy, `logs api` has the REST
-   core's preflight, which says why.
+   itself). Where the command does not come healthy, compose names the
+   container that is not: for `api`, `logs api` has its preflight, which
+   says why. The runs measured gave the command `--wait-timeout 300`, which
+   bounds its wait.
    Where the upgrade also replaces the observability profile's collector, as
    one that changes the dashboard or a rule does, compose stops it at the
    same time as the MCP server: that server's stop then waits out its flush,
@@ -1357,7 +1360,7 @@ closing frame as the `up` began; the new MCP process started 1.1 seconds
 after that end; and Claude Code opened its stream again 6.05 seconds after
 it, and listed. The REST core's start, its preflight included, is inside
 those 12 seconds. On the two brains this project runs for itself, each with
-rows and a real model endpoint, the REST core was 1.3 and 2.9 seconds from
+more than five thousand thoughts and a local model server, the REST core was 1.3 and 2.9 seconds from
 its container's start to its serving line, read once each from their logs. Replacing the REST
 core by itself before the last command (`up -d --wait --no-deps api`) takes
 it out of them, and was measured once too: it is not among the steps, because

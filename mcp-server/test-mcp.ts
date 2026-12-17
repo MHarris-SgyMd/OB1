@@ -1046,11 +1046,15 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     return { text, endedAt: () => endedAt };
   };
   /**
-   * What an entry that did not start, or a run of the preload, said of itself: Bun's own line for the error, of any
-   * class, with a terminal's colour codes off, and not the lines of source that Bun prints above it, which can hold
-   * the same words (review passes 5 and 6: three messages each quoted a line of the preload's source).
+   * What an entry that did not start, or a run of the preload, said of itself: Bun's own line for the error, where
+   * it begins `error:` or with a class whose name ends in Error, with a terminal's colour codes off, and not the
+   * lines of source that Bun prints above it, which can hold the same words (review passes 5 and 6: three messages
+   * each quoted a line of the preload's source). Every refusal the preload makes is such a line. A system's error
+   * (`ENOENT: …`), a class named otherwise, or a thrown value that is no Error is not, and the caller then shows
+   * what else it has (review pass 7).
    */
-  const errorLineOf = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "").split("\n").find((l) => /^\w*[Ee]rror: /.test(l));
+  const plainOf = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+  const errorLineOf = (text: string) => plainOf(text).split("\n").find((l) => /^\w*[Ee]rror: /.test(l));
   const capabilityOf = async (e: Awaited<ReturnType<typeof start>>) =>
     ((firstMessage(await (await e.send("server/discover", {}, "read-raw")).text())?.result ?? {}) as { capabilities?: { tools?: { listChanged?: unknown } } }).capabilities?.tools?.listChanged;
 
@@ -1067,7 +1071,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     const shippedStream = await shipped.send("subscriptions/listen", listenParams);
     const shippedEnd = toEnd(shippedStream);
     await Bun.sleep(200);
-    const shippedHealth = (await fetch(`http://127.0.0.1:${shipped.port}/mcp/health`, { headers: { "x-brain-key": "read-raw" }, signal: AbortSignal.timeout(5_000) }).then((r) => r.json()).catch(() => ({}))) as { listen?: { open?: number; max?: number; perCaller?: number } };
+    const shippedHealth = (await fetch(`http://127.0.0.1:${shipped.port}/mcp/health`, { headers: { "x-brain-key": "read-raw" }, signal: AbortSignal.timeout(5_000) }).then((r) => r.json()).then((v) => v ?? {}).catch(() => ({}))) as { listen?: { open?: number; max?: number; perCaller?: number } };
     const shippedStopped = await shipped.stop();
     const shippedText = await shippedEnd.text;
     assert(shipped.up && shippedSays === true && shippedStream.status === 200 && shippedHealth.listen?.open === 1 && shippedHealth.listen.max === 256 && shippedHealth.listen.perCaller === 32 && shippedStopped.code === 0
@@ -1096,7 +1100,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     // under the path the preload looks for: it starts nothing whose word it cannot read as one line that says `true`,
     // and its word to hold none changes that line (review passes 1 and 2: no row held any of it).
     {
-      const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+      const { mkdtempSync, mkdirSync, realpathSync, writeFileSync, rmSync } = await import("node:fs");
       const { tmpdir } = await import("node:os");
       const { join } = await import("node:path");
       let dir: string | null = null;
@@ -1119,9 +1123,10 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
         ["says false as `export let`, under a template string whose line is the line", "const quoted = `\n" + TRUE + "\n`;\nexport let HOLD_LISTEN_STREAMS = false;\nvoid quoted;\n", {}, "where this preload's reading of its one line made it true"],
         ["has the name from another module alone, under a block comment whose line is the line", `/*\n${TRUE}\n*/\nexport { HOLD_LISTEN_STREAMS } from "./other.ts";\n`, {}, "is no name of the module's own, where this preload's reading"],
         ["says false as `export let` and ends in a statement left open, under a block comment whose line is the line", `/*\n${TRUE}\n*/\nexport let HOLD_LISTEN_STREAMS = false;\nif (false)\n`, {}, "where this preload's reading of its one line made it true"],
-        // …and with a count of the suite's given, which changes one more line of the module: the count is a whole number from
-        // 1 to 999, its line is there once, and the look at the word comes after it (review pass 4: no module had a count;
-        // pass 5: the line once; pass 6: the count's own value was held by no row).
+        // …and with a count of the suite's given, which changes one more line of the module: a count of 0 and one of 1000
+        // are refused (the two ends alone: what is between 1 and 999 is the preload's to say), its line is there once, and
+        // the look at the word comes after it (review pass 4: no module had a count; pass 5: the line once; pass 6: the
+        // count's own value was held by no row).
         ["says true, with a count of 0", `${TRUE}\n`, { OB1_TEST_GRANTED_STREAMS: "0" }, "OB1_TEST_GRANTED_STREAMS is \"0\", not a whole number from 1 to 999"],
         ["says true, with a count of 1000", `${TRUE}\n`, { OB1_TEST_GRANTED_STREAMS: "1000" }, "OB1_TEST_GRANTED_STREAMS is \"1000\", not a whole number from 1 to 999"],
         ["says true, with a count given and no line to give it", `${TRUE}\n`, { OB1_TEST_GRANTED_STREAMS: "3" }, "has 0 line(s) `granted:"],
@@ -1130,7 +1135,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
       ];
       const got: string[] = [];
       try {
-        const made = mkdtempSync(join(tmpdir(), "ob1-test-mcp-preload-"));
+        const made = realpathSync(mkdtempSync(join(tmpdir(), "ob1-test-mcp-preload-")));
         dir = made;
         modules.forEach(([, source], i) => {
           mkdirSync(join(made, String(i), "mcp-server"), { recursive: true });
@@ -1145,7 +1150,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
           const loaded = want.startsWith("HOLD=");
           // What it said of itself, by errorLineOf, with the row's directory cut from it: its path alone can be most of the 160 characters shown.
           const lines = said.split("\n");
-          const word = (errorLineOf(said) ?? lines.find((l) => l.includes("HOLD=")) ?? said).replaceAll(made, "<the row's directory>").slice(0, 160);
+          const word = (errorLineOf(said) ?? lines.find((l) => l.includes("HOLD=")) ?? plainOf(said)).replaceAll(made, "<the row's directory>").slice(0, 160);
           // A run with no exit code was stopped, at the row's 10 s or by a signal: never as wanted, whatever it printed first
           // (review pass 5: a refused module that printed its refusal and then never ended passed). And the preload does not
           // end, so the modules after it would each take as long: the row leaves here, short of its count.
@@ -1162,7 +1167,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
         if (dir !== null) rmSync(dir, { recursive: true, force: true });
       }
       assert(got.length === modules.length && got.every((x) => x === "as wanted"),
-        `the preload over a module, each run stopped at 10 s: it loads one whose one line of the name says \`true\`, a longer name beside it or not, and changes that line and no quoted one at its word to hold none; it stops, in its own words, at a module that says \`false\`, has no such line, has the line with anything after it, or has a second line that begins so, a quoted one in a block comment among them, whichever the real line says and whether or not the word to hold none is given; and at a module whose real word is in another shape than the line it read, quoted in a block comment or a template string, which then holds otherwise than it was started to or has no such name of its own, a statement left open at the module's end or not; and at a count given that is no whole number from 1 to 999, or where the count's line is not there once (${modules.map(([name], i) => `${name}: ${got[i] ?? "not run"}`).join("; ")})`);
+        `the preload over a module, each run stopped at 10 s: it loads one whose one line of the name says \`true\`, a longer name beside it or not, and changes that line and no quoted one at its word to hold none; it stops, in its own words, at a module that says \`false\`, has no such line, has the line with anything after it, or has a second line that begins so, a quoted one in a block comment among them, whichever the real line says and whether or not the word to hold none is given; and at a module whose real word is in another shape than the line it read, quoted in a block comment or a template string, which then holds otherwise than it was started to or has no such name of its own, a statement left open at the module's end or not; and at a count given of 0 or of 1000, or where the count's line is not there once (${modules.map(([name], i) => `${name}: ${got[i] ?? "not run"}`).join("; ")})`);
     }
 
     // An entry made to hold none, by the preload's word, as every entry was until SMD-4347's last pull request: it
