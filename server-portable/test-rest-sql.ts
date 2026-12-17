@@ -4867,7 +4867,10 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
     assert(marked.texts.every((t) => t.includes(`ticket ${STALE} at 4 (urgent (4)), medium (2) by "[27] agent b", stated 75 days ago, unreviewed`) && !new RegExp(`ticket ${MIRROR} at [^;\\n]*unreviewed`).test(t) && t.includes("this thought at 1 (low (1)), low (1) by \"rival\", stated 70 days ago, unreviewed")
           && t.split("Unreviewed: sleep's priority review found that statement stale").length === 2)
         && marked.sc.every((p) => days(p?.find((x) => x.key === STALE)?.unreviewed) === 75 && !("unreviewed" in (p?.find((x) => x.key === MIRROR) ?? { unreviewed: 1 })))
-        && [marked.compatTitle, marked.fetchTitle].every((t) => t.startsWith(`[priority: this thought low (1), low (1) by "rival", stated 70 days ago, unreviewed; ticket ${STALE} urgent (4), medium (2) by "[27] agent b", stated 75 days ago, unreviewed; and 1 more] `))
+        // The agents' medium under board-sync's counted urgent is an override too since migration 172, which the scan
+        // finds beside the stale finding, and the title says both marks (SMD-5390 PR 2), naming the newer agent, b, and
+        // counting a (review pass 2: the newest named, as the unreviewed mark names its newest statement).
+        && [marked.compatTitle, marked.fetchTitle].every((t) => t.startsWith(`[priority: this thought low (1), low (1) by "rival", stated 70 days ago, unreviewed; ticket ${STALE} urgent (4), medium (2) by "[27] agent b", stated 75 days ago, unreviewed, override pending: "[27] agent b" says medium (2) (and 1 more agent), the source's urgent (4) wins until an operator decides (review_priority_finding); and 1 more] `))
         && marked.notes.every((n) => typeof n === "string" && n.startsWith("Unreviewed: sleep's priority review found that statement stale")) && marked.scRead.every((x) => x === undefined),
       `the MCP texts, values and titles say it, naming the agents' medium under review beside board-sync's counted urgent: search_thoughts', search_thoughts_keyword's and list_thoughts' lines and the key once, every value (search's and fetch's too), search's and fetch's titles and their note (${(marked.texts[0].match(/Priority: .*/) ?? ["none"])[0].slice(0, 220)} | ${marked.compatTitle.slice(0, 160)})`);
     assert(marked.items.map((i) => `${i.key}:${days(i.unreviewed)}`).join(" ") === `${AG2}:none ${AG}:80 ${AG4}:none` && marked.agSame
@@ -4902,9 +4905,9 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
     let gone;
     try { gone = await reads(); } finally { await sql`ALTER TABLE priority_findings_away_27 RENAME TO priority_findings`; }
     assert(bare(gone) === bare(marked) && gone.rest.every((r) => (r?.priority?.length ?? 0) > 0 && r!.priority!.every((p) => p.unreviewed === null)) && gone.items.every((i) => i.unreviewed === null && (i.inheritedFrom ? i.inheritedFrom.unreviewed === null : true))
-        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed could not be read").length === 2 && t.includes(`ticket ${STALE} at 4 (urgent (4))`))
+        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed or overridden could not be read").length === 2 && t.includes(`ticket ${STALE} at 4 (urgent (4))`))
         && gone.scRead.every((x) => x === false) && gone.sc.slice(0, 3).every((p) => (p ?? []).every((x) => !("unreviewed" in x)))
-        && gone.notes.every((n) => typeof n === "string" && n.startsWith("Whether these priorities are unreviewed could not be read")),
+        && gone.notes.every((n) => typeof n === "string" && n.startsWith("Whether these priorities are unreviewed or overridden could not be read")),
       `without priority_findings every read keeps its priorities, order and effective values, each mark null and said once, the MCP values' unreviewedRead false and no null on an item, search's and fetch's note (${gone.rest.map((r) => r?.priority?.map((p) => String(p.unreviewed)).join("/")).join(" ")})`);
   } finally {
     await sql`UPDATE priority_findings SET status = 'moot', moot_at = now() WHERE status = 'pending'`;
@@ -7095,6 +7098,114 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
     await sql`DELETE FROM thoughts WHERE content LIKE '[38] path:%'`;
     await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id)`;
     await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('alan brook', 'bea cole', 'harbour board', 'delta survey', 'delta bathymetry', 'echo sounder', 'fern quay', 'gale solo', 'hub station', 'chain start', 'chain link') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+  }
+}
+
+console.log("\n[39] The override mark on a priority through both doors (SMD-5390 PR 2): an agent key's set_priority under board-sync's level opens an override finding, and every read that shows the ticket's priority — search, search_thoughts, list_thoughts and fetch, the agenda's row and plan_context's board, a ticket inherited from on its source — marks it, read in the unreviewed mark's one statement: the finding, the agent's maker and level and the source's in the REST answer, the words and the key once over MCP, the compact values without makers; an agent entry not read counted; a ticket with none false; rejected or moot, no mark; the order and every effective priority the same with it and without; a brain without the table marks nothing and says so once");
+{
+  await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
+  type Ov = { findingId: string; agents: { maker: string | null; level: number | null }[]; agentsUnread?: number; newestUnread?: boolean; source: { maker: string | null; level: number | null } | null; foundAt: string | null } | false | null;
+  type On = { kind: string; key: string; self?: boolean; effective: number; override?: Ov; inheritedFrom?: { key: string; override?: Ov } | null };
+  type Row = Record<string, unknown> & { id: string; priority?: On[] | null };
+  const pick = (rows: unknown, id: string) => (rows as Row[] | undefined)?.find((r) => r.id === id);
+  const T1 = "SMD-99391", T2 = "SMD-99392", T3 = "SMD-99393", T4 = "SMD-99394", P = "Override rest [39]";
+  const ticket = async (issue: string, project = P) => {
+    const content = `${issue} — [39] ${issue}`;
+    const [{ id }] = await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify({ source: "linear", issue, status: "backlog", status_type: "backlog", project })}::text)::jsonb) RETURNING id`;
+    await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+    return String(id);
+  };
+  // board-sync's statements, a source's (tier 2), as [27] writes them: T1 high, T2 urgent, T3 (another project's parent)
+  // urgent, which its child inherits less a hop (a high inherited would read as the unknown medium, and not be shown).
+  const source = (key: string, level: number) => sql`
+    INSERT INTO priority_assertions (item_kind, item_key, level, maker_name, maker_kind, maker_trust, maker_scope, maker_source, tier, asserted_at)
+    VALUES ('ticket', ${key}, ${level}, '[39] board-sync', 'ingested', 'ingested', 'write', true, 2, now())`;
+  await ticket(T1); await ticket(T2); await ticket(T3, "Override rest [39] elsewhere");
+  const child = await ticket(T4);
+  await sql`SELECT record_source_links(${child}::uuid, 'linear', ${JSON.stringify([{ relation: "child_of", target: T3 }])}::text::jsonb)`;
+  await source(T1, 3); await source(T2, 4); await source(T3, 4);
+  await sql`SELECT ob1_priority_project('ticket', ${T1}), ob1_priority_project('ticket', ${T2}), ob1_priority_project('ticket', ${T3})`;
+  // The agent's word: T1 medium and T3 low, each outvoted by the source, each opening an override finding at once.
+  const said1 = await rest("POST", `/v1/priorities/ticket/${T1}`, { level: 2, reason: "[39] the session chose another" }, KEYS.rival);
+  const said3 = await rest("POST", `/v1/priorities/ticket/${T3}`, { level: 1 }, KEYS.rival);
+  const f1 = (said1.body.overrideFinding as { id?: string } | null)?.id, f3 = (said3.body.overrideFinding as { id?: string } | null)?.id;
+  // An agent entry this server cannot read beside T1's agent: counted, not dropped.
+  await sql`UPDATE priority_findings SET evidence = jsonb_set(evidence, '{agents}', (evidence -> 'agents') || '["x"]'::jsonb) WHERE id = ${f1 ?? null}::uuid`;
+  const note = await rest("POST", "/v1/thoughts", { content: `[39] "xi-overmark" needs ${T1} and ${T2}` });
+  const tid = String(note.body.id);
+  const heir = await rest("POST", "/v1/thoughts", { content: "[39] the inheritance case: a note under its ticket", metadata: { ticket: T3 } });
+  const hid = String(heir.body.id);
+  const q = '"xi-overmark"';
+  const reads = async () => {
+    const [compatMcp, st, stMcp, list, listMcp, fetched, fetchedMcp, ag, agMcp, pc, pcMcp, heirR, heirMcp] = await Promise.all([
+      mcp("search", { query: q }), rest("POST", "/v1/search", { query: q, limit: 10 }), mcp("search_thoughts", { query: q, limit: 10 }),
+      rest("GET", "/v1/thoughts?limit=100"), mcp("list_thoughts", { limit: 100 }),
+      rest("GET", `/v1/thoughts/${tid}`), mcp("fetch", { id: tid }),
+      rest("GET", `/v1/agenda?project=${encodeURIComponent(P)}`), mcp("agenda", { project: P }),
+      rest("POST", "/v1/plan-context", { request: `how do I do ${q}`, limit: 20 }), mcp("plan_context", { request: `how do I do ${q}`, limit: 20 }),
+      rest("GET", `/v1/thoughts/${hid}`), mcp("fetch", { id: hid }),
+    ]);
+    const items = (ag.body.items ?? []) as { key: string; rank: number; effective: number; override?: Ov; inheritedFrom?: { key: string; override?: Ov } | null }[];
+    return {
+      rest: [pick(st.body.hits, tid), pick(list.body.thoughts, tid), fetched.body as Row],
+      texts: [stMcp.text, listMcp.text], compatTitle: String(pick(JSON.parse(compatMcp.text).results, tid)?.title ?? ""), fetchTitle: String(JSON.parse(fetchedMcp.text).title ?? ""),
+      notes: [JSON.parse(compatMcp.text).unreviewedNote, JSON.parse(fetchedMcp.text).unreviewedNote] as (string | undefined)[],
+      sc: [pick(stMcp.sc.hits, tid)?.priority, pick(listMcp.sc.thoughts, tid)?.priority] as (Record<string, unknown>[] | null | undefined)[],
+      scRead: [stMcp.sc.unreviewedRead, listMcp.sc.unreviewedRead],
+      order: [(st.body.hits as Row[]).map((h) => h.id).join(), (list.body.thoughts as Row[]).map((h) => h.id).join()],
+      items, agText: agMcp.text, agSame: same({ ...agMcp.sc, now: null }, { ...ag.body, now: null }),
+      board: ((pc.body.board as { tickets?: { key: string; effective: number; override?: Ov }[] } | undefined)?.tickets ?? []),
+      pcText: pcMcp.text, pcBoard: ((pcMcp.sc.board as { tickets?: { key: string; override?: unknown }[] } | undefined)?.tickets ?? []),
+      heir: heirR.body.priority as On[] | undefined, heirTitle: String(JSON.parse(heirMcp.text).title ?? ""),
+    };
+  };
+  const on = (r: Row | undefined, key: string) => r?.priority?.find((p) => p.key === key);
+  const mk = (o: Ov | undefined) => (o === false ? "none" : o === null ? "unread" : o === undefined ? "absent" : o.findingId === f1 ? "f1" : o.findingId === f3 ? "f3" : "other");
+  const bare = (r: Awaited<ReturnType<typeof reads>>) => JSON.stringify({ order: r.order, prio: r.rest.map((x) => x?.priority?.map((p) => [p.kind, p.key, p.effective])),
+    items: r.items.map((i) => [i.rank, i.key, i.effective]), board: r.board.map((t) => [t.key, t.effective]) });
+  // The entry not read is the evidence's last, its newest (review pass 3): nobody is named, the two agents counted.
+  const WORDS1 = `override pending: 2 agents state other levels, the source's high (3) wins until an operator decides (review_priority_finding)`;
+  const WORDS3 = `override pending: "rival" says low (1), the source's urgent (4) wins until an operator decides (review_priority_finding)`;
+  try {
+    const marked = await reads();
+    const o1 = on(marked.rest[0], T1)?.override;
+    assert(said1.status === 200 && said3.status === 200 && typeof f1 === "string" && typeof f3 === "string"
+        && marked.rest.every((r) => mk(on(r, T1)?.override) === "f1" && mk(on(r, T2)?.override) === "none")
+        && o1 !== false && o1 != null && JSON.stringify(o1.agents) === '[{"maker":"rival","level":2}]' && o1.agentsUnread === 1 && o1.newestUnread === true && JSON.stringify(o1.source) === '{"maker":"[39] board-sync","level":3}' && typeof o1.foundAt === "string",
+      `every read's REST answer marks the agent-outvoted ticket with its finding, the agent's maker and level, the entry not read counted and the source's; the ticket with none false (${JSON.stringify(o1)})`);
+    assert(marked.texts.every((t) => t.includes(`ticket ${T1} at 3 (high (3)), ${WORDS1}`) && !new RegExp(`ticket ${T2} at [^;\\n]*override`).test(t) && t.split("Override pending: an agent's stated level differs").length === 2)
+        && [marked.compatTitle, marked.fetchTitle].every((t) => t.includes(`ticket ${T1} high (3), ${WORDS1}`)) && marked.notes.every((n) => typeof n === "string" && n.startsWith("Override pending:"))
+        && marked.sc.every((p) => JSON.stringify(p?.find((x) => x.key === T1)?.override) === JSON.stringify({ findingId: f1, agents: [{ level: 2 }], agentsUnread: 1, source: { level: 3 }, foundAt: o1 && o1.foundAt }) && !("override" in (p?.find((x) => x.key === T2) ?? { override: 1 })))
+        && marked.scRead.every((x) => x === undefined),
+      `the MCP lines, titles and notes say it once a reply, naming nobody when the newest entry was not read and counting the agents (review pass 3), against the source's level; the compact values carry it without makers, only where present (${(marked.texts[0].match(/Priority: .*/) ?? ["none"])[0].slice(0, 260)})`);
+    assert(marked.items.map((i) => `${i.key}:${mk(i.override)}`).join(" ") === `${T2}:none ${T1}:f1 ${T4}:none` && marked.agSame
+        && marked.items[2]?.inheritedFrom?.key === T3 && mk(marked.items[2]?.inheritedFrom?.override) === "f3"
+        && marked.agText.includes(`2. ticket ${T1} ("backlog") "${T1} — [39] ${T1}" — 3: high (3) [${WORDS1}]`) && marked.agText.includes(`inherited 3 from ticket ${T3} (urgent (4), 1 hop) (${WORDS3})`)
+        && mk(marked.board.find((t) => t.key === T1)?.override) === "f1" && mk(marked.board.find((t) => t.key === T2)?.override) === "none"
+        && marked.pcText.includes(`[${WORDS1}]`) && (marked.pcBoard.find((t) => t.key === T1)?.override as { findingId?: string } | undefined)?.findingId === f1 && !JSON.stringify(marked.pcBoard).includes("rival")
+        && mk(marked.heir?.find((p) => p.self)?.inheritedFrom?.override) === "f3" && mk(marked.heir?.find((p) => p.self)?.override) === "none" && marked.heirTitle.includes(`ticket ${T3} (${WORDS3})`),
+      `the agenda's row and plan_context's board ticket marked over both doors, the higher one beside them not; a child's inherited parent marked on the source, the child itself not; a note under the parent alike (${marked.items.map((i) => `${i.key}:${mk(i.override)}`).join(" ")} | ${(marked.agText.match(/2\. .*/) ?? ["none"])[0]})`);
+
+    // Decided or moot: the operator rejects T1's over REST; the agent comes to T3's source level, which moots T3's.
+    const rejected = await rest("POST", `/v1/priority-findings/${f1}/review`, { decision: "reject", note: "[39] the board stands" });
+    const agreed = await rest("POST", `/v1/priorities/ticket/${T3}`, { level: 4 }, KEYS.rival);
+    const after = await reads();
+    assert(rejected.status === 200 && (agreed.body.overrideFinding as { step?: string } | null)?.step === "moot"
+        && after.rest.every((r) => mk(on(r, T1)?.override) === "none") && after.items.every((i) => i.override === false && (i.inheritedFrom?.override ?? false) === false)
+        && after.board.every((t) => t.override === false) && after.texts.every((t) => !t.includes("verride")) && !after.compatTitle.includes("override") && !after.agText.includes("verride"),
+      `rejected or moot, an override finding marks nothing: every read, the agenda and the board say none (${after.rest.map((r) => mk(on(r, T1)?.override)).join(" ")} | ${after.items.map((i) => mk(i.override)).join(" ")})`);
+    assert(bare(after) === bare(marked) && marked.order[0].includes(tid),
+      `with the mark or without, every read's order, rank and effective priority are the same (${bare(marked).slice(0, 200)})`);
+
+    // A brain without the table: every override null, the priorities as read, said once.
+    await sql`ALTER TABLE priority_findings RENAME TO priority_findings_away_39`;
+    let gone;
+    try { gone = await reads(); } finally { await sql`ALTER TABLE priority_findings_away_39 RENAME TO priority_findings`; }
+    assert(bare(gone) === bare(marked) && gone.rest.every((r) => (r?.priority?.length ?? 0) > 0 && r!.priority!.every((p) => p.override === null)) && gone.items.every((i) => i.override === null)
+        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed or overridden could not be read").length === 2) && gone.scRead.every((x) => x === false),
+      `without priority_findings every override is null and the priorities as read, the failure said once and the values' unreviewedRead false (${gone.rest.map((r) => r?.priority?.map((p) => String(p.override)).join("/")).join(" ")})`);
+  } finally {
+    await sql`UPDATE priority_findings SET status = 'moot', moot_at = now() WHERE status = 'pending'`;
   }
 }
 
