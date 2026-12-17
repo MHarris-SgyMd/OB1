@@ -640,20 +640,23 @@ statement, reads each item's pending `override` finding (migration 172: an
 agent-tier key's newest statement at another level than the source's, which
 wins, that no operator has decided), and every place that carries `unreviewed`
 carries `override` beside it, the level's sources included: `{findingId, agents,
-agentsUnread, source, foundAt}`, `agents` each differing agent's `{maker,
-level}` in the evidence's order (oldest first), `agentsUnread` the evidence's
-agent entries this server could not read (counted, never dropped), `source` the
-source's `{maker, level}` (null when not read). `false` is none; `null` is not
-checked, for the same reasons and at the same time as `unreviewed`, so
+agentsUnread, newestUnread, source, foundAt}`, `agents` each differing agent's
+`{maker, level}` in the evidence's order (oldest first), `agentsUnread` the
+evidence's agent entries this server could not read (counted, never dropped),
+`newestUnread` whether the last of them, the newest, was among those, `source`
+the source's `{maker, level}` (null when not read). `false` is none; `null` is
+not checked, for the same reasons and at the same time as `unreviewed`, so
 `unreviewedUnchecked`, `unreviewedRead: false`, `unreviewed_not_read` and the
 failed read's note speak for both. Over MCP a marked item reads `…, override
 pending: "claude-code" says medium (2), the source's high (3) wins until an
 operator decides (review_priority_finding)` (the newest agent, the last `agents`
 lists, named and quoted, as the unreviewed mark names its newest statement; the
-rest counted), after an unreviewed mark when both stand, and the reply says once
-what it means; the compact value carries `override` without makers, only where
-present. A mark, never a weight: it moves no place. It goes when the finding is
-accepted, rejected or mooted.
+rest counted; nobody named, the agents counted alone, when the newest was not
+read), after an unreviewed mark when both stand and joined to it by a comma, in
+a source's brackets too, and the reply says once what it means; the compact
+value carries `override` without makers, only where present. A mark, never a
+weight: it moves no place. It goes when the finding is accepted, rejected or
+mooted.
 
 ### Tickets that moved since a hit was written (migration 095)
 

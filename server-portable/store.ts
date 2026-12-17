@@ -2397,10 +2397,13 @@ export type UnreviewedMark = Unreviewed | false | null;
  * maintainer's decision of 2026-12-16 showing it wherever the unreviewed mark shows. `agents` the differing agents'
  * makers and levels as the evidence lists them (oldest first), each field null where not read; `agentsUnread` the
  * evidence's agent entries this server could not read, counted, not dropped (as the findings list's words count them);
- * `source` the source's maker and level, null when not read; `foundAt` when the finding was found, null when not read.
+ * `newestUnread` true when the evidence's last agent entry, the newest, is among those not read (review pass 3: the
+ * words name the newest, and the last read is then an older one); one flag, not each unread entry's place, as no
+ * reader needs more than whether the newest is known. `source` the source's maker and level, null when not read;
+ * `foundAt` when the finding was found, null when not read.
  */
 export type PendingOverride = {
-  findingId: string; agents: { maker: string | null; level: number | null }[]; agentsUnread: number;
+  findingId: string; agents: { maker: string | null; level: number | null }[]; agentsUnread: number; newestUnread: boolean;
   source: { maker: string | null; level: number | null } | null; foundAt: string | null;
 };
 /**
@@ -2445,11 +2448,14 @@ export function normalisePendingOverride(r: Record<string, unknown>): { item: { 
   const { statements } = findingStatements(evidence);
   const agents = statements.filter((s) => s.role === "agent").map((s) => ({ maker: s.maker, level: s.level }));
   const src = statements.find((s) => s.role === "source");
-  const listed = Array.isArray(evidence.agents) ? evidence.agents.length : 0;
+  const listed: unknown[] = Array.isArray(evidence.agents) ? evidence.agents : [];
+  // The newest entry is the last (172 lists them oldest first), read by findingStatements' rule: a record with an id.
+  const newest = listed.at(-1);
   return {
     item: { kind: r.item_kind, key: r.item_key },
     override: {
-      findingId: r.id, agents, agentsUnread: Math.max(0, listed - agents.length), source: src ? { maker: src.maker, level: src.level } : null,
+      findingId: r.id, agents, agentsUnread: Math.max(0, listed.length - agents.length), newestUnread: listed.length > 0 && !(isRecord(newest) && typeof newest.id === "string"),
+      source: src ? { maker: src.maker, level: src.level } : null,
       foundAt: r.found_at == null ? null : isoTimestamp(r.found_at),
     },
   };

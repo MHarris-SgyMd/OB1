@@ -6993,7 +6993,7 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
 console.log("\n[39] The override mark on a priority through both doors (SMD-5390 PR 2): an agent key's set_priority under board-sync's level opens an override finding, and every read that shows the ticket's priority — search, search_thoughts, list_thoughts and fetch, the agenda's row and plan_context's board, a ticket inherited from on its source — marks it, read in the unreviewed mark's one statement: the finding, the agent's maker and level and the source's in the REST answer, the words and the key once over MCP, the compact values without makers; an agent entry not read counted; a ticket with none false; rejected or moot, no mark; the order and every effective priority the same with it and without; a brain without the table marks nothing and says so once");
 {
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
-  type Ov = { findingId: string; agents: { maker: string | null; level: number | null }[]; agentsUnread?: number; source: { maker: string | null; level: number | null } | null; foundAt: string | null } | false | null;
+  type Ov = { findingId: string; agents: { maker: string | null; level: number | null }[]; agentsUnread?: number; newestUnread?: boolean; source: { maker: string | null; level: number | null } | null; foundAt: string | null } | false | null;
   type On = { kind: string; key: string; self?: boolean; effective: number; override?: Ov; inheritedFrom?: { key: string; override?: Ov } | null };
   type Row = Record<string, unknown> & { id: string; priority?: On[] | null };
   const pick = (rows: unknown, id: string) => (rows as Row[] | undefined)?.find((r) => r.id === id);
@@ -7052,20 +7052,21 @@ console.log("\n[39] The override mark on a priority through both doors (SMD-5390
   const mk = (o: Ov | undefined) => (o === false ? "none" : o === null ? "unread" : o === undefined ? "absent" : o.findingId === f1 ? "f1" : o.findingId === f3 ? "f3" : "other");
   const bare = (r: Awaited<ReturnType<typeof reads>>) => JSON.stringify({ order: r.order, prio: r.rest.map((x) => x?.priority?.map((p) => [p.kind, p.key, p.effective])),
     items: r.items.map((i) => [i.rank, i.key, i.effective]), board: r.board.map((t) => [t.key, t.effective]) });
-  const WORDS1 = `override pending: "rival" says medium (2) (and 1 more agent), the source's high (3) wins until an operator decides (review_priority_finding)`;
+  // The entry not read is the evidence's last, its newest (review pass 3): nobody is named, the two agents counted.
+  const WORDS1 = `override pending: 2 agents state other levels, the source's high (3) wins until an operator decides (review_priority_finding)`;
   const WORDS3 = `override pending: "rival" says low (1), the source's urgent (4) wins until an operator decides (review_priority_finding)`;
   try {
     const marked = await reads();
     const o1 = on(marked.rest[0], T1)?.override;
     assert(said1.status === 200 && said3.status === 200 && typeof f1 === "string" && typeof f3 === "string"
         && marked.rest.every((r) => mk(on(r, T1)?.override) === "f1" && mk(on(r, T2)?.override) === "none")
-        && o1 !== false && o1 != null && JSON.stringify(o1.agents) === '[{"maker":"rival","level":2}]' && o1.agentsUnread === 1 && JSON.stringify(o1.source) === '{"maker":"[39] board-sync","level":3}' && typeof o1.foundAt === "string",
+        && o1 !== false && o1 != null && JSON.stringify(o1.agents) === '[{"maker":"rival","level":2}]' && o1.agentsUnread === 1 && o1.newestUnread === true && JSON.stringify(o1.source) === '{"maker":"[39] board-sync","level":3}' && typeof o1.foundAt === "string",
       `every read's REST answer marks the agent-outvoted ticket with its finding, the agent's maker and level, the entry not read counted and the source's; the ticket with none false (${JSON.stringify(o1)})`);
     assert(marked.texts.every((t) => t.includes(`ticket ${T1} at 3 (high (3)), ${WORDS1}`) && !new RegExp(`ticket ${T2} at [^;\\n]*override`).test(t) && t.split("Override pending: an agent's stated level differs").length === 2)
         && [marked.compatTitle, marked.fetchTitle].every((t) => t.includes(`ticket ${T1} high (3), ${WORDS1}`)) && marked.notes.every((n) => typeof n === "string" && n.startsWith("Override pending:"))
         && marked.sc.every((p) => JSON.stringify(p?.find((x) => x.key === T1)?.override) === JSON.stringify({ findingId: f1, agents: [{ level: 2 }], agentsUnread: 1, source: { level: 3 }, foundAt: o1 && o1.foundAt }) && !("override" in (p?.find((x) => x.key === T2) ?? { override: 1 })))
         && marked.scRead.every((x) => x === undefined),
-      `the MCP lines, titles and notes say it once a reply, naming the agent, counting the entry not read, against the source's level; the compact values carry it without makers, only where present (${(marked.texts[0].match(/Priority: .*/) ?? ["none"])[0].slice(0, 260)})`);
+      `the MCP lines, titles and notes say it once a reply, naming nobody when the newest entry was not read and counting the agents (review pass 3), against the source's level; the compact values carry it without makers, only where present (${(marked.texts[0].match(/Priority: .*/) ?? ["none"])[0].slice(0, 260)})`);
     assert(marked.items.map((i) => `${i.key}:${mk(i.override)}`).join(" ") === `${T2}:none ${T1}:f1 ${T4}:none` && marked.agSame
         && marked.items[2]?.inheritedFrom?.key === T3 && mk(marked.items[2]?.inheritedFrom?.override) === "f3"
         && marked.agText.includes(`2. ticket ${T1} ("backlog") "${T1} — [39] ${T1}" — 3: high (3) [${WORDS1}]`) && marked.agText.includes(`inherited 3 from ticket ${T3} (urgent (4), 1 hop) (${WORDS3})`)

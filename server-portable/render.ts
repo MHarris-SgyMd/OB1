@@ -4137,24 +4137,30 @@ const markText = (u: UnreviewedMark | undefined): string | null => {
  * unreviewed mark's is) and level, the rest and any not read counted, against the source's level, which wins until an
  * operator decides. The newest is the last the value lists, as 172 lists the agents oldest first (review pass 2: the
  * maintainer's choice, as the unreviewed mark names its newest statement; the session that just stated its level sees
- * itself named). One clause with no semicolon, so it sits in an agenda line's bracketed notes. Null for none, and for a
- * mark not read (said once a reply).
+ * itself named). When the newest was not read (`newestUnread`, review pass 3), the last read is an older agent, so
+ * nobody is named and the agents are counted alone. One clause with no semicolon, so it sits in an agenda line's
+ * bracketed notes. Null for none, and for a mark not read (said once a reply).
  */
 const overrideMarkText = (o: OverrideMark | undefined): string | null => {
   if (!o) return null;
-  const newest = o.agents.at(-1);
-  const more = Math.max(0, o.agents.length - 1) + o.agentsUnread;
+  const newest = o.newestUnread ? undefined : o.agents.at(-1);
+  const all = o.agents.length + o.agentsUnread;
+  const more = all - 1;
   const agent = newest
     ? `${newest.maker ? quoted(newest.maker, 80) : "an agent"} says ${newest.level === null ? "another level" : levelText(newest.level)}${more ? ` (and ${more} more agent${more === 1 ? "" : "s"})` : ""}`
-    : `${more > 1 ? `${more} agents state` : "an agent states"} another level`;
+    : all > 1 ? `${all} agents state other levels` : "an agent states another level";
   return `override pending: ${agent}, the source's ${o.source?.level == null ? "level" : levelText(o.source.level)} wins until an operator decides (review_priority_finding)`;
 };
 /** An item's marks in words, the unreviewed mark's then the override mark's (SMD-5390 PR 2). */
 const marksText = (m: { unreviewed?: UnreviewedMark; override?: OverrideMark } | null | undefined): string[] =>
   m ? [markText(m.unreviewed), overrideMarkText(m.override)].filter((t): t is string => t !== null) : [];
-/** An item's marks after its priority, `, … unreviewed, override pending: …`; a level source's in brackets after it (review pass 1), `; ` between two. */
+/**
+ * An item's marks after its priority, `, … unreviewed, override pending: …`; a level source's in brackets after it
+ * (review pass 1), `, ` between two as after an item (review pass 3: `; ` read as a new term to anything splitting a
+ * line's terms on it).
+ */
 const unreviewedWords = (m: { unreviewed?: UnreviewedMark; override?: OverrideMark }): string => marksText(m).map((t) => `, ${t}`).join("");
-const sourceWords = (m: { unreviewed?: UnreviewedMark; override?: OverrideMark } | null | undefined): string => { const t = marksText(m); return t.length ? ` (${t.join("; ")})` : ""; };
+const sourceWords = (m: { unreviewed?: UnreviewedMark; override?: OverrideMark } | null | undefined): string => { const t = marksText(m); return t.length ? ` (${t.join(", ")})` : ""; };
 /** What "unreviewed" means, said once a reply that marks an item (SMD-3671 PR 3), as the claimed line's key is. */
 const UNREVIEWED_KEY = "Unreviewed: sleep's priority review found that statement stale (older than its window, with nothing done on the item since) and no operator has decided the finding yet (list_priority_findings, review_priority_finding). A mark, not a weight: it moves no order. It lags the review, which runs at most every 6 hours, and with sleep off nothing is marked.";
 /** What "override pending" means, said once a reply that marks an item (SMD-5390 PR 2), as UNREVIEWED_KEY is. */
