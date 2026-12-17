@@ -3317,7 +3317,9 @@ console.log("\n[17b] plan_context through both doors (migration 126, SMD-2684): 
     await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
   };
   await ticket("SMD-9951", "backlog"); await ticket("SMD-9952", "started"); await ticket("SMD-9953", "completed");
-  await rest("POST", "/v1/priorities/ticket/SMD-9951", { level: 3 });
+  // Urgent (review pass 1 of SMD-5392: at High it reached the agenda's first three only by a tie-break of keys, so a
+  // fixture another section added could have left [17b]'s check of the agenda's rows with no row to check).
+  await rest("POST", "/v1/priorities/ticket/SMD-9951", { level: 4 });
   // Three notes holding the request's quoted span (axis beta, so the search's pool is small): a draft and the newer
   // draft superseding it, and a note naming an open, a started, a Done and an unknown ticket.
   const draft = await rest("POST", "/v1/thoughts", { content: '[17b] "zephyr plan beta" first draft, about SMD-9952' });
@@ -3356,14 +3358,14 @@ console.log("\n[17b] plan_context through both doors (migration 126, SMD-2684): 
   // the agenda tool's answer with no argument, a row the hits name marked, over both doors (the MCP text under its own
   // heading before the board's). Read in the same breath, so the brain has not moved between the two.
   const ag = await rest("GET", `/v1/agenda?limit=${AGENDA_TOP}`);
-  const top = (r.body.board as { top?: { read: boolean; total?: number; rows?: { rank: number; key: string; effective: number; named: boolean }[] } } | undefined)?.top;
+  const top = (r.body.board as { top?: { read: boolean; total?: number; claimsRead?: boolean; rows?: { rank: number; key: string; effective: number; onBoard: boolean }[] } } | undefined)?.top;
   const agItems = (ag.body.items ?? []) as { rank: number; key: string; kind: string; effective: number }[];
-  const namedKeys = new Set(keysShown.concat((b?.others ?? []).map((o) => o.key)));
-  assert(ag.status === 200 && top?.read === true && top.total === ag.body.total && agItems.length > 0
+  // The board lists the open tickets the hits name: SMD-9951, urgent and named, is on it and among the agenda's first.
+  assert(ag.status === 200 && top?.read === true && top.total === ag.body.total && top.claimsRead === true && agItems.length > 0
       && same((top.rows ?? []).map((x) => `${x.rank}:${x.key}:${x.effective}`), agItems.map((i) => `${i.rank}:${i.key}:${i.effective}`))
-      && (top.rows ?? []).every((x) => x.named === namedKeys.has(x.key)) && (top.rows ?? []).some((x) => x.named) === agItems.some((i) => namedKeys.has(i.key))
+      && (top.rows ?? []).some((x) => x.key === "SMD-9951" && x.onBoard) && (top.rows ?? []).every((x) => x.onBoard === keysShown.includes(x.key))
       && /\n## Agenda: ranked first now, whatever the request \(\d+ of \d+; the agenda tool says why\)\n1\. /.test(m.text) && m.text.indexOf("## Agenda:") < m.text.indexOf("## Board:"),
-    `the board's top rows are the agenda's own first ${AGENDA_TOP}, the same places, keys and scores, a named one marked, over both doors (${JSON.stringify(top)} | ${agItems.map((i) => i.key).join(" ")})`);
+    `the board's top rows are the agenda's own first ${AGENDA_TOP}, the same places, keys and scores, the one the board lists too (SMD-9951) marked, over both doors (${JSON.stringify(top)} | ${agItems.map((i) => i.key).join(" ")})`);
   const reader = await rest("POST", "/v1/plan-context", { request, limit: 20 }, KEYS.reader);
   const hook = await rest("POST", "/v1/plan-context", { request }, KEYS.hook);
   const gone = await rest("POST", "/v1/plan-context", { request }, "no-such-key-raw");

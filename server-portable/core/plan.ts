@@ -48,14 +48,14 @@ export const BOARD_KEYS = 500;
 export const BOARD_LIMIT = 100;
 
 /**
- * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 16,300 characters for that
+ * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 16,400 characters for that
  * answer's shape at the default 8 hits, 18,100 with claims and every hit's topics; every list capped by count and every
  * item by length, so a reply is bounded — 20 hits and every list full of items at their longest come to about
- * 62,500 (55,700 before SMD-4517 PR 2 gave each shown board line a claimed neighbour), and the largest shape
+ * 62,600 (55,700 before SMD-4517 PR 2 gave each shown board line a claimed neighbour), and the largest shape
  * tested, that one with three long settled parts on every hit, to about 70,700 (HIT_STATEMENT, below, has both
  * measures; review pass 7: this named the first as the largest tested). SMD-5392's agenda rows, at their longest
- * (three, ids for keys, titles cut to TOP_TITLE), add about 720 characters to each shape: 15,626 became 16,343,
- * 17,339 18,056, 18,990 19,707, 61,813 62,530 and 69,953 70,670 (measured 2026-12-17), and the maintainer chose that
+ * (three, ids for keys, titles cut to TOP_TITLE), add about 740 characters to each shape: 15,626 became 16,367,
+ * 17,339 18,080, 18,990 19,731, 61,813 62,554 and 69,953 70,694 (measured 2026-12-17), and the maintainer chose that
  * day to move test-server's ceilings by that, SMD-5233's size for the whole reply being still to choose. SMD-4446 PR
  * 3c-2's review pass 3 measured the figures without parts again: they were from before each hit's lean value
  * carried its count of settled parts, twelve characters a hit (`,"settled":0`). Every cap here is applied in
@@ -119,7 +119,7 @@ export const BOARD_TITLE = 72;
  * order, as the agenda tool answers with no argument, read whatever the request and marked as such. On 2026-12-15
  * both brains answered "what is the highest value unstarted open issue?" with old "what next" session summaries,
  * whose board ranked only the tickets those named, and the agenda's own first two were on neither. Each row is its
- * place, key, title to TOP_TITLE and score; one the hits name too says so, its line being on the board.
+ * place, key, title to TOP_TITLE and score; one the board lists too says so.
  */
 export const AGENDA_TOP = 3;
 /** A top row's title, in characters: shorter than a board line's, the rows being pointers to the agenda's own lines. */
@@ -270,14 +270,19 @@ export const AGENDA_KEY = /^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9}$/;
 export type NotAvailable = { available: false; reason: string; waitsOn: string[] };
 export type BoardNotRead = "deadline" | "failed" | "no_keys_scope";
 
-/** One of the agenda's first rows (SMD-5392): its place and score as the agenda gives them, and whether the hits name it too. */
-export type AgendaTopRow = { rank: number; kind: "ticket" | "item"; key: string; title: string; effective: number; named: boolean };
+/**
+ * One of the agenda's first rows (SMD-5392): its place and score as the agenda gives them, and `onBoard`, whether the
+ * board's read lists it too (review pass 1: from the keys the hits name, it was said of a board not read, and of a
+ * named ticket past the board's list).
+ */
+export type AgendaTopRow = { rank: number; kind: "ticket" | "item"; key: string; title: string; effective: number; onBoard: boolean };
 /**
  * The agenda's first AGENDA_TOP rows, read whatever the request, and how many it ranks in all (`total`, its count of
- * startable, unclaimed and unstarted work); or why they were not read: out of time (none left, or the statement
- * cancelled), or a failure the server's log names. Never a failure of the read.
+ * startable, unclaimed and unstarted work); `claimsRead`, the agenda's: false where this role may not read claims, so
+ * nothing was left out for a claim and claimed work may be among the rows (review pass 1). Or why they were not read:
+ * out of time (none left, or the statement cancelled), or a failure the server's log names. Never a failure of the read.
  */
-export type AgendaTop = { read: true; rows: AgendaTopRow[]; total: number } | { read: false; reason: "deadline" | "failed" };
+export type AgendaTop = { read: true; rows: AgendaTopRow[]; total: number; claimsRead: boolean } | { read: false; reason: "deadline" | "failed" };
 
 export type PlanBoard =
   | {
@@ -464,16 +469,17 @@ export function embeddingIdOf(ctx: Partial<Pick<Ctx, "embedConfig">>): string | 
 
 /**
  * The agenda's first AGENDA_TOP rows (SMD-5392): one agenda call as the agenda tool makes it with no argument — every
- * scope, no flag on, by priority — under what is left of the deadline as its statement timeout. `named`: the keys the
- * hits name, so a row they name says so (ticket keys in the agenda's form, which an open item's id never is). Out of time (none left, or 57014) or failing, not read and why; an
- * unexplained failure is logged. It never throws.
+ * scope, no flag on, by priority — under what is left of the deadline as its statement timeout. Each row's `onBoard`
+ * is false here; boardOf sets it from the board's read. Out of time (none left, or 57014) or failing, not read and
+ * why; an unexplained failure is logged. It never throws.
  */
-export async function agendaTopOf(ctx: Pick<Ctx, "store">, named: ReadonlySet<string>, leftMs: number): Promise<AgendaTop> {
+export async function agendaTopOf(ctx: Pick<Ctx, "store">, leftMs: number): Promise<AgendaTop> {
   if (leftMs <= 0) return { read: false, reason: "deadline" };
   try {
     const store = await ctx.store();
     const a = await store.agenda({ scope: {}, limit: AGENDA_TOP, includeBlocked: false, includeClaimed: false, includeProposed: false, includeStarted: false, timeoutMs: leftMs });
-    return { read: true, total: a.total, rows: a.items.slice(0, AGENDA_TOP).map((i) => ({ rank: i.rank, kind: i.kind, key: i.key, title: i.title, effective: i.effective, named: named.has(i.key) })) };
+    return { read: true, total: a.total, claimsRead: a.claimsRead !== false,
+             rows: a.items.slice(0, AGENDA_TOP).map((i) => ({ rank: i.rank, kind: i.kind, key: i.key, title: i.title, effective: i.effective, onBoard: false })) };
   } catch (e) {
     if (faultCode(e) === "57014") return { read: false, reason: "deadline" };
     console.error(`${readFailedLine("plan_context: the agenda's first rows failed", e)}; they are not read`);
@@ -495,7 +501,7 @@ export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; 
   const notes: PlanNote[] = [];
   let named = given;
   // The agenda's first rows (SMD-5392), beside the named tickets' read and under the same time, whatever the hits name.
-  const topRead = agendaTopOf(ctx, new Set(given.keys), leftMs);
+  const topRead = agendaTopOf(ctx, leftMs);
   let board: Omit<Extract<PlanBoard, { available: true }>, "top"> | Omit<Extract<PlanBoard, { available: false }>, "top">;
   if (named.keys.length === 0) {
     board = { available: true, tickets: [], others: [], waiting: [], claimsRead: null, claimsLive: null, boardSync: null };
@@ -542,7 +548,11 @@ export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; 
   // How many tickets the hits named, so a board not read still says what it would have read (review pass 2).
   if (!board.available) gaps.push({ gap: "section_unavailable", section: "board", reason: board.reason, named: named.keys.length });
   if (named.notRead > 0) gaps.push({ gap: "tickets_not_read", count: named.notRead });
-  return { board: { ...board, top: await topRead } as PlanBoard, gaps, notes };
+  // A top row the board's read lists says so (review pass 1): a board not read lists none.
+  const top = await topRead;
+  const listed = new Set(board.available ? board.tickets.map((t) => t.key) : []);
+  const marked: AgendaTop = top.read ? { ...top, rows: top.rows.map((row) => ({ ...row, onBoard: listed.has(row.key) })) } : top;
+  return { board: { ...board, top: marked } as PlanBoard, gaps, notes };
 }
 
 /** The knowledge read: the shared search and its labels. A seam, so the whole read is tested with a stub (review pass 1). */

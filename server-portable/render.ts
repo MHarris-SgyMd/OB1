@@ -4500,12 +4500,12 @@ export const reviewListHint = (msg: string): string =>
 const simDown = (x: number): string => (Math.floor(x * 1000) / 1000).toFixed(3);
 
 /**
- * The agenda's first rows in plan_context's compact value (SMD-5392): each row's place, key, score and whether the hits
- * name it, and how many the agenda ranks; or why they were not read. The text says each title. Absent from the value of a
- * REST core older than this server, which sends none.
+ * The agenda's first rows in plan_context's compact value (SMD-5392): each row's place, key, score and whether the
+ * board lists it, how many the agenda ranks and whether it read claims; or why they were not read. The text says each
+ * title. Absent from the value of a REST core older than this server, which sends none.
  */
 const topField = (t: PlanContextResult["board"]["top"] | undefined) => t === undefined ? {} : { top: t.read
-  ? { read: true, total: t.total, rows: t.rows.map((r) => ({ rank: r.rank, key: r.key, effective: r.effective, named: r.named })) }
+  ? { read: true, total: t.total, claimsRead: t.claimsRead, rows: t.rows.map((r) => ({ rank: r.rank, key: r.key, effective: r.effective, onBoard: r.onBoard })) }
   : { read: false, reason: t.reason } };
 
 /** A plan_context gap in words (SMD-2684): what the read could not find, a coverage signal, not a verdict. */
@@ -4575,14 +4575,16 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
   }
   const b = v.board;
   // The agenda's first rows (SMD-5392), whatever the request, marked as the agenda's and not the hits': each a pointer
-  // to the agenda's own line (its place, key, title and score), one the hits name too saying its line is on the board.
+  // to the agenda's own line (its place, key, title and score), one the board lists too saying so.
   // A REST core older than this server sends none: no section, as it read none.
   const top = b.top as PlanContextResult["board"]["top"] | undefined;
   if (top === undefined) { /* an older core's value: nothing to say */ }
   else if (!top.read) out.push(`\n## Agenda: ranked first now, whatever the request`, top.reason === "deadline" ? "Not read: it ran out of time." : "Not read: the agenda's read failed (the server's log says why).");
   else {
     out.push(`\n## Agenda: ranked first now, whatever the request (${top.rows.length ? `${top.rows.length} of ${top.total}; the agenda tool says why` : "nothing startable, unclaimed and unstarted"})`,
-      ...top.rows.map((row) => `${row.rank}. ${row.kind === "ticket" ? "ticket" : "open item"} ${row.key} ${quoted(row.title)} — ${row.effective}${row.named ? " [also on the board]" : ""}`));
+      ...top.rows.map((row) => `${row.rank}. ${row.kind === "ticket" ? "ticket" : "open item"} ${row.key} ${quoted(row.title)} — ${row.effective}${row.onBoard ? " [also on the board]" : ""}`),
+      // Review pass 1: a role that may not read claims leaves nothing out for one, so claimed work may be here.
+      ...(top.claimsRead === false ? ["Claims could not be read here: claimed work may be among these rows."] : []));
   }
   out.push("\n## Board: the tickets the hits name");
   if (!b.available) out.push(b.reason === "deadline" ? "Not read: it ran out of time." : b.reason === "no_keys_scope" ? "Not available here: this brain's agenda predates migration 126." : "Not read: the agenda's read failed (the server's log says why).");

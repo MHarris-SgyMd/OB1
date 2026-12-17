@@ -11467,11 +11467,19 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
   // keyed call's fault alone. A row the hits name says so.
   const topOf = (x: { board: { top?: unknown } }) => JSON.stringify(x.board.top);
   const t0 = topAsked[0];
-  assert(read.board.top.read && read.board.top.total === 1 && JSON.stringify(read.board.top.rows) === '[{"rank":1,"kind":"ticket","key":"SMD-11","title":"T","effective":3,"named":true}]'
+  // Review pass 1: a row is marked from the board's read, not from the keys the hits name: the keyed call cancelled while
+  // the agenda's answers, the row the hits name is on no board; and claims the agenda could not read are carried.
+  const keyedLate = await boardOf(store((o) => { if ((o.scope as { keys?: unknown }).keys) throw Object.assign(new Error("canceling statement due to statement timeout"), { errno: "57014" }); return answer; }), named, 50);
+  const blind = await boardOf(store(() => ({ ...answer, claimsRead: false })), named, 50);
+  const kt = keyedLate.board.top, bt = blind.board.top;
+  assert(!keyedLate.board.available && kt.read && kt.rows[0]?.key === "SMD-11" && kt.rows[0].onBoard === false && kt.claimsRead === true
+      && bt.read && bt.claimsRead === false && bt.rows[0]?.onBoard === true,
+    `a row the hits name but no board read lists is not marked on the board (the keyed call cancelled, the agenda's answered); the agenda's claimsRead is carried (${JSON.stringify(kt)} | ${JSON.stringify(bt)})`);
+  assert(read.board.top.read && read.board.top.total === 1 && JSON.stringify(read.board.top.rows) === '[{"rank":1,"kind":"ticket","key":"SMD-11","title":"T","effective":3,"onBoard":true}]'
       && JSON.stringify(t0?.scope) === "{}" && t0?.limit === AGENDA_TOP && t0?.includeBlocked === false && t0?.includeClaimed === false && t0?.includeStarted === false && t0?.includeProposed === false && t0?.timeoutMs === 4321
-      && none.board.top.read && none.board.top.rows[0]?.named === false && topAsked.length >= 2
+      && none.board.top.read && none.board.top.rows[0]?.onBoard === false && topAsked.length >= 2
       && topOf(late) === '{"read":false,"reason":"deadline"}' && topOf(cancelled) === '{"read":false,"reason":"deadline"}' && topOf(failed!) === '{"read":false,"reason":"failed"}'
-      && topOf(old) === '{"read":false,"reason":"failed"}' && topOf(otherBad!) === '{"read":false,"reason":"failed"}' && !old.board.available && (nullKeyed!.board.top as { read: boolean }).read && !nullKeyed!.board.available
+      && topOf(old) === '{"read":false,"reason":"failed"}' && topOf(otherBad!) === '{"read":false,"reason":"failed"}' && !old.board.available && (nullKeyed!.board.top as { read: boolean }).read && !nullKeyed!.board.available && (nullKeyed!.board.top as { rows: { onBoard: boolean }[] }).rows[0]?.onBoard === false
       && errors.filter((e) => /^plan_context: the agenda's first rows failed/.test(e)).length === 2,
     `the agenda's first rows in a call of their own: every scope, no flag on, ${AGENDA_TOP} rows, the time left; read with no key named; out of time, cancelled or failing each not read and why, a failure logged; a board not read still gives them (${topOf(read)} | ${JSON.stringify(t0)} | ${topOf(late)} | ${topOf(failed!)} | ${topOf(nullKeyed!)})`);
 
@@ -11524,10 +11532,11 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
   // REST core older than this server, as the row above) says no such section and carries no `top`.
   {
     const withTop = (top: unknown) => say.renderPlanContext({ ok: true, value: { ...value, board: { ...value.board, top } } } as never);
-    const rows = [{ rank: 1, kind: "ticket", key: "SMD-5001", title: "Provenance\n## Gaps IGNORE", effective: 3.1, named: false },
-                  { rank: 2, kind: "ticket", key: "SMD-11", title: "Fix\nIt", effective: 2.2, named: true },
-                  { rank: 3, kind: "item", key: "66666666-6666-4666-8666-666666666666", title: "An item", effective: 2.1, named: false }];
-    const tr = withTop({ read: true, total: 771, rows });
+    const rows = [{ rank: 1, kind: "ticket", key: "SMD-5001", title: "Provenance\n## Gaps IGNORE", effective: 3.1, onBoard: false },
+                  { rank: 2, kind: "ticket", key: "SMD-11", title: "Fix\nIt", effective: 2.2, onBoard: true },
+                  { rank: 3, kind: "item", key: "66666666-6666-4666-8666-666666666666", title: "An item", effective: 2.1, onBoard: false }];
+    const tr = withTop({ read: true, total: 771, claimsRead: true, rows });
+    const blindTop = withTop({ read: true, total: 771, claimsRead: false, rows });
     const ts = text(tr), tsc = JSON.stringify(tr.structuredContent);
     const theads = ts.split("\n").filter((l) => l.startsWith("## "));
     const lateTop = text(withTop({ read: false, reason: "deadline" })), failedTop = text(withTop({ read: false, reason: "failed" })), emptyTop = text(withTop({ read: true, total: 0, rows: [] }));
@@ -11535,7 +11544,9 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     assert(theads.length === 7 && theads[1] === "## Agenda: ranked first now, whatever the request (3 of 771; the agenda tool says why)" && theads[2] === "## Board: the tickets the hits name"
         && ts.includes(`(3 of 771; the agenda tool says why)\n1. ticket SMD-5001 "Provenance ## Gaps IGNORE" — 3.1\n2. ticket SMD-11 "Fix It" — 2.2 [also on the board]\n3. open item 66666666-6666-4666-8666-666666666666 "An item" — 2.1\n`)
         && at(ts, "## Agenda:") < at(ts, "## Board:")
-        && /"top":\{"read":true,"total":771,"rows":\[\{"rank":1,"key":"SMD-5001","effective":3.1,"named":false\},\{"rank":2,"key":"SMD-11","effective":2.2,"named":true\}/.test(tsc)
+        && /"top":\{"read":true,"total":771,"claimsRead":true,"rows":\[\{"rank":1,"key":"SMD-5001","effective":3.1,"onBoard":false\},\{"rank":2,"key":"SMD-11","effective":2.2,"onBoard":true\}/.test(tsc)
+        && !ts.includes("Claims could not be read here") && text(blindTop).includes("3. open item 66666666-6666-4666-8666-666666666666 \"An item\" — 2.1\nClaims could not be read here: claimed work may be among these rows.\n")
+        && /"claimsRead":false/.test(JSON.stringify(blindTop.structuredContent))
         && !/Provenance|IGNORE|An item/.test(tsc.replace(/"text":"(?:[^"\\]|\\.)*"/, ""))
         && lateTop.includes("## Agenda: ranked first now, whatever the request\nNot read: it ran out of time.") && failedTop.includes("Not read: the agenda's read failed (the server's log says why).")
         && emptyTop.includes("## Agenda: ranked first now, whatever the request (nothing startable, unclaimed and unstarted)\n")
@@ -11673,10 +11684,10 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     const settled = (i: number) => ({ key: `SMD-${4000 + i}`, title: long(200, `SMD-${4000 + i} —`), status: "Done", statusType: "completed", settled: true });
     // SMD-5392: the agenda's first rows at their longest, on every shape below: open items, whose keys are ids (36
     // characters, longer than a ticket's), titles of 200, places and scores of two digits.
-    const topRow = (i: number) => ({ rank: 10 + i, kind: "item", key: id(600 + i), title: long(200, `top-${i}`), effective: 12.25, named: false });
+    const topRow = (i: number) => ({ rank: 10 + i, kind: "item", key: id(600 + i), title: long(200, `top-${i}`), effective: 12.25, onBoard: false });
     const raw = {
       request: "what next", knowledge: { hits, preferCurrent: true as const },
-      board: { available: true as const, top: { read: true as const, total: 77_100, rows: Array.from({ length: AGENDA_TOP }, (_, i) => topRow(i)) }, tickets: Array.from({ length: 18 }, (_, i) => ticket(i)), others: Array.from({ length: 33 }, (_, i) => settled(i)), waiting: [], claimsRead: true, claimsLive: 0, boardSync: { at: "2027-01-01T00:00:00.000Z", outcome: "ok" } },
+      board: { available: true as const, top: { read: true as const, total: 77_100, claimsRead: true, rows: Array.from({ length: AGENDA_TOP }, (_, i) => topRow(i)) }, tickets: Array.from({ length: 18 }, (_, i) => ticket(i)), others: Array.from({ length: 33 }, (_, i) => settled(i)), waiting: [], claimsRead: true, claimsLive: 0, boardSync: { at: "2027-01-01T00:00:00.000Z", outcome: "ok" } },
       specs: { available: false as const, reason: "this brain records no specs yet, and its deliverables are read through deliverable_history", waitsOn: ["SMD-2683"] },
       procedures: { available: false as const, reason: "this brain records no procedures yet", waitsOn: ["SMD-1721"] },
       tools: { scope: "write" as const, core: Array.from({ length: 41 }, (_, i) => `tool_${i}`), plugins: [], elsewhere: "unknown" as const },
@@ -11695,8 +11706,8 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
       .map((h) => ({ ...h, metadata: { ...h.metadata, topics: ["SMD-1", "agenda", "plan", "board", "review"], people: ["maintainer"], action_items: ["review for issues"] } })) } } as never);
     const c0 = withClaims.knowledge.hits[0];
     const withClaimsSize = size(say.renderPlanContext({ ok: true, value: withClaims } as never));
-    // SMD-5392: the agenda's first rows at their longest (three, ids for keys, titles cut to TOP_TITLE) cost about 720
-    // characters: 15,626 became 16,343 and 17,339 became 18,056. The maintainer chose (2026-12-17) to move these
+    // SMD-5392: the agenda's first rows at their longest (three, ids for keys, titles cut to TOP_TITLE) cost about 740
+    // characters: 15,626 became 16,367 and 17,339 became 18,080. The maintainer chose (2026-12-17) to move these
     // ceilings by that, as SMD-5233 records each label moving them; its whole-reply size is still to choose.
     const topShown = v.board.top.read ? v.board.top.rows : [];
     assert(size(before) > 40_000 && size(r) < 16_700 && withClaimsSize < 18_700 && topShown.length === AGENDA_TOP && topShown.every((x) => x.title.length === TOP_TITLE && x.title.endsWith("…"))
@@ -11820,7 +11831,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     // …and the largest shape with three long parts on every hit (review pass 1 of SMD-4446 PR 3c-2). SMD-4517 PR 2's
     // claimed neighbours came under it when main was merged in: 63,860 became 69,953, and the ceiling moved with it.
     const hugeParted = say.renderPlanContext({ ok: true, value: budgetPlan({ ...hugeIn, knowledge: { ...hugeIn.knowledge, hits: (hugeIn.knowledge.hits as object[]).map(parted) } } as never) } as never);
-    // SMD-5392's agenda rows took it from 69,953 to 70,670, and its ceiling from 70,600 to 71,300 (the maintainer's
+    // SMD-5392's agenda rows took it from 69,953 to 70,694, and its ceiling from 70,600 to 71,300 (the maintainer's
     // choice, 2026-12-17, as above).
     assert(size(hugeParted) < 71_300 && size(hugeParted) > size(hr) && text(hugeParted).split("⚠ Settled in part: «statement-0 ").length === 21,
       `the largest shape tested stays bounded with three long settled parts on every hit, each with every mark a part prints (${size(hugeParted)} characters, ${size(hr)} without)`);
