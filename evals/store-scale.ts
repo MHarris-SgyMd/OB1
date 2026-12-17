@@ -53,7 +53,8 @@ import {
   PgEngine, externalEngines, dedupTopK, recallAt, nowMs, pct, mean,
   type Filter, type Store, type ExternalEngine, type PgIndexKind,
 } from "./store-backends.ts";
-import { synthPoints, synthQueries, synthArms, SYNTH_TIERS } from "./eval-corpus.ts";
+// synth-corpus.ts, not eval-corpus.ts: this harness has never loaded the `.env` files.
+import { synthPoints, synthQueries, synthArms, SYNTH_TIERS } from "./synth-corpus.ts";
 
 const DIM = Number(process.env.OB1_STORE_DIM ?? 1024);
 const SCALES = (process.env.OB1_STORE_SCALES ?? "1000000")

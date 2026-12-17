@@ -37,14 +37,14 @@
  */
 
 import { seededRandom } from "../db/test-support.ts";
+// eval-corpus.ts first: through lib.ts it loads the `.env` files, and
+// store-backends.ts reads OB1_STORE_PG_IMAGE and OB1_STORE_QDRANT_IMAGE when it loads.
+import { corpusPaths, embedRealCorpus, realFilters, sample, REAL_TIERS, type EmbeddedItem } from "./eval-corpus.ts";
+import { tiersAt, UNFILTERED, type FilterShare } from "./synth-corpus.ts";
 import {
   PgEngine, externalEngines, dedupTopK, recallAt, nowMs, pct, mean,
   type Point, type Store, type ExternalEngine, type PgIndexKind,
 } from "./store-backends.ts";
-import {
-  corpusPaths, embedRealCorpus, tiersAt, realFilters, sample,
-  REAL_TIERS, UNFILTERED, type EmbeddedItem, type FilterShare,
-} from "./eval-corpus.ts";
 
 const K = 10;
 /** Points fetched per query before dedup to K distinct refs (a thought may own several). */

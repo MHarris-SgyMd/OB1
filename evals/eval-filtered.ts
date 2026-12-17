@@ -68,7 +68,8 @@ import { SQL } from "bun";
 import { BOUNDS_IN_FORCE_SQL } from "../db/plan-config.mjs";
 import { applyMigrations, assertThrowawayDatabase, requireDatabaseUrl, resetSchema, seededRandom } from "../db/test-support.ts";
 import { cosine, parseSpec } from "./lib.ts";
-import { corpusPaths, embedRealCorpus, tiersAt, sample, REAL_TIERS, type EmbeddedItem } from "./eval-corpus.ts";
+import { corpusPaths, embedRealCorpus, sample, REAL_LABELS, REAL_TIERS, type EmbeddedItem } from "./eval-corpus.ts";
+import { tiersAt } from "./synth-corpus.ts";
 
 /** Queries per filter in the other-label arm. 0 means every eligible document. */
 const PER_FILTER = Number(process.env.OB1_EVAL_PER_FILTER ?? 60);
@@ -94,9 +95,10 @@ const { docs: EMBEDDED, dim: DIM } = await embedRealCorpus(PATHS);
 
 type Doc = EmbeddedItem & { tiers: string[] };
 
+// Two tiers here, 10% and 2%, each scored in FILTERS below; the store harnesses add a third.
+const TIERS = REAL_TIERS.filter((t) => t.key === "t10" || t.key === "t2");
 const { rnd } = seededRandom(968);
-// Two tiers here, 10% and 2% (FILTERS below scores both); the store harnesses add a third.
-const DOCS: Doc[] = EMBEDDED.map((it) => ({ ...it, tiers: tiersAt(rnd(), REAL_TIERS.slice(0, 2)) }));
+const DOCS: Doc[] = EMBEDDED.map((it) => ({ ...it, tiers: tiersAt(rnd(), TIERS) }));
 console.log(` done (${DOCS.filter((d) => d.windows.length).length} chunk)`);
 
 /** The function's scoring rule, exactly: MAX over the whole vector and every window. */
@@ -107,7 +109,7 @@ const score = (q: number[], d: Doc) => Math.max(cosine(q, d.whole), ...d.windows
 type Filter = { name: string; json: Record<string, unknown>; member: (d: Doc) => boolean };
 const labelFilter = (l: string): Filter => ({ name: l, json: { labels: [l] }, member: (d) => d.labels.includes(l) });
 const tierFilter = (t: string): Filter => ({ name: t, json: { tiers: [t] }, member: (d) => d.tiers.includes(t) });
-const FILTERS: Filter[] = ["api", "web", "portal", "design"].map(labelFilter).concat(["t10", "t2"].map(tierFilter));
+const FILTERS: Filter[] = REAL_LABELS.map(labelFilter).concat(TIERS.map((t) => t.key).map(tierFilter));
 
 // ── Load Postgres the way the server would ──────────────────────────────────
 

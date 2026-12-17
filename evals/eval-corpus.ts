@@ -1,15 +1,14 @@
 /**
- * eval-corpus.ts — the two corpora the retrieval harnesses measure on, read and
- * built in one place (SMD-5388):
+ * eval-corpus.ts — the real corpus the retrieval harnesses measure on, read and
+ * built in one place (SMD-5388): the Linear issues build-linear-corpus.ts
+ * writes, each embedded whole, by window and by title, through a cache keyed by
+ * the model and the text's SHA-256. eval-filtered.ts, store-compare.ts,
+ * store-composed.ts and store-readmodel.ts read it. The seeded synthetic corpus,
+ * and the tiers and arms both are scored by, are synth-corpus.ts's.
  *
- *   the real corpus  the Linear issues build-linear-corpus.ts writes, each
- *                    embedded whole, by window and by title, through a cache
- *                    keyed by the model and the text's SHA-256. eval-filtered.ts,
- *                    store-compare.ts, store-composed.ts and store-readmodel.ts
- *                    read it.
- *   the synthetic    seeded unit vectors with selectivity tiers planted by share,
- *   corpus           as db/bench-hnsw.ts plants them. store-scale.ts,
- *                    store-composed.ts and store-readmodel.ts build it.
+ * Importing this module loads the `.env` files, through lib.ts, before a
+ * harness reads its settings: the four harnesses imported lib.ts themselves
+ * before, and read their OB1_STORE_* and OB1_EVAL_* settings after it.
  *
  * Each harness used to carry its own copy of this code. A fix made in one of them
  * left the others measuring the old path, and a comparison across them then
@@ -27,10 +26,9 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chunkContent, DEFAULT_MAX_TOKENS } from "../server-portable/chunk.ts";
 import { DEFAULT_EMBEDDING_MODEL } from "../db/config.mjs";
-import { seededRandom } from "../db/test-support.ts";
 import { embed, parseSpec } from "./lib.ts";
 import { DEFAULT_CORPUS, type CorpusItem } from "./linear-corpus.ts";
-import type { Filter, Point } from "./store-backends.ts";
+import type { FilterShare, Tier } from "./synth-corpus.ts";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -169,27 +167,11 @@ export async function embedRealCorpus(paths: CorpusPaths): Promise<{ docs: Embed
 
 // ── tiers, arms and samples ──────────────────────────────────────────────────
 
-/** A selectivity tier: a tag planted on a seeded share of the rows. */
-export type Tier = { key: string; share: number };
-
 /** The real corpus's synthetic tiers, beside its real labels: 10%, 2% and 0.7%. */
 export const REAL_TIERS: Tier[] = [{ key: "t10", share: 0.1 }, { key: "t2", share: 0.02 }, { key: "t07", share: 0.007 }];
 
-/** The synthetic corpus's tiers, mirroring db/bench-hnsw.ts: 50%, 10%, 1% and 0.1%. */
-export const SYNTH_TIERS: Tier[] = [
-  { key: "t50", share: 0.5 }, { key: "t10", share: 0.1 }, { key: "t1", share: 0.01 }, { key: "t01", share: 0.001 },
-];
-
-/** The tiers a row with seeded draw `r` carries: each tier whose share is above `r`. */
-export function tiersAt(r: number, tiers: Tier[]): string[] {
-  return tiers.filter((t) => r < t.share).map((t) => t.key);
-}
-
-/** A filter a harness scores, with the share of documents it keeps. */
-export type FilterShare = { name: string; f: Filter; share: number };
-
 /** The real labels the harnesses filter on, at four selectivities (~36%, ~14%, ~4.5%, ~2.7%). */
-const REAL_LABELS = ["api", "web", "portal", "design"];
+export const REAL_LABELS = ["api", "web", "portal", "design"];
 
 /** The real corpus's filters: its four labels, then REAL_TIERS, each with the share of `docs` it keeps. */
 export function realFilters(docs: { labels: string[]; tiers: string[] }[]): FilterShare[] {
@@ -205,45 +187,9 @@ export function realFilters(docs: { labels: string[]; tiers: string[] }[]): Filt
   return out;
 }
 
-/** The arm with no filter, which every harness scores first. */
-export const UNFILTERED: FilterShare = { name: "unfiltered", f: null, share: 1 };
-
-/** The synthetic corpus's arms: no filter, then each of SYNTH_TIERS at its planted share. */
-export function synthArms(): FilterShare[] {
-  return [UNFILTERED, ...SYNTH_TIERS.map((t) => ({ name: t.key, f: { key: "tiers" as const, value: t.key }, share: t.share }))];
-}
-
 /** A deterministic, evenly spaced sample of `n` of `xs`; `n` of 0 means all of them. */
 export function sample<T>(xs: T[], n: number): T[] {
   if (!n || xs.length <= n) return xs;
   const step = xs.length / n;
   return Array.from({ length: n }, (_, i) => xs[Math.floor(i * step)]);
-}
-
-// ── the synthetic corpus ─────────────────────────────────────────────────────
-
-/**
- * The synthetic corpus's rows: `n` seeded unit vectors, row i as ref `r<i>`,
- * tiered by SYNTH_TIERS. Regenerable, so every store loads identical vectors.
- */
-export function* synthPoints(n: number, dim: number, seed: number): Generator<Point> {
-  const { rnd, unitVector } = seededRandom(seed);
-  for (let i = 0; i < n; i++) {
-    const r = rnd();
-    yield { ref: `r${i}`, labels: [], tiers: tiersAt(r, SYNTH_TIERS), embedding: unitVector(dim) };
-  }
-}
-
-/** `q` seeded unit query vectors. */
-export function synthQueries(q: number, dim: number, seed: number): number[][] {
-  const { unitVector } = seededRandom(seed);
-  return Array.from({ length: q }, () => unitVector(dim));
-}
-
-/** A deterministic ~`bytes`-long payload for row `i` (prefixed so it doesn't dedup). */
-export function synthContent(i: number, bytes: number): string {
-  const filler = "lorem ipsum dolor sit amet consectetur adipiscing elit ";
-  let s = `t${i} `;
-  while (s.length < bytes) s += filler;
-  return s.slice(0, bytes);
 }

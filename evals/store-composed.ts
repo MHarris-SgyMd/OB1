@@ -40,7 +40,7 @@
  * Eval-only: no migration, no backend, no product change. Reuses the SMD-1037
  * harness (store-backends.ts) — the exact oracle, the point unit, the point→ref
  * dedup, the metric helpers — and the corpora every store harness reads
- * (eval-corpus.ts). Self-contained: it starts and tears down its own
+ * (eval-corpus.ts, synth-corpus.ts). Self-contained: it starts and tears down its own
  * timescaledb-ha container and builds its own `points`/`docs` tables (NOT the
  * product `thoughts`/`match_thoughts`); LanceDB is embedded (a temp dataset dir).
  * LanceDB is Apache-2.0, Daemonic Brain FSL-1.1-MIT — an eval dep.
@@ -69,14 +69,16 @@
  */
 
 import { seededRandom } from "../db/test-support.ts";
+// eval-corpus.ts first: through lib.ts it loads the `.env` files, and
+// store-backends.ts reads OB1_STORE_PG_IMAGE and OB1_STORE_QDRANT_IMAGE when it loads.
+import { corpusPaths, embedRealCorpus, realFilters, sample, REAL_TIERS } from "./eval-corpus.ts";
+import {
+  tiersAt, synthPoints, synthQueries, synthContent, synthArms, UNFILTERED, type FilterShare,
+} from "./synth-corpus.ts";
 import {
   PgEngine, LanceEngine, dedupTopK, recallAt, nDCG, mrr, nowMs, pct, mean,
   type Point, type Filter, type LanceIndexKind, type PgIndexKind,
 } from "./store-backends.ts";
-import {
-  corpusPaths, embedRealCorpus, tiersAt, realFilters, sample,
-  synthPoints, synthQueries, synthContent, synthArms, REAL_TIERS, UNFILTERED, type FilterShare,
-} from "./eval-corpus.ts";
 
 const K = 10;
 const FETCH = Number(process.env.OB1_STORE_FETCH ?? 50);
@@ -158,7 +160,7 @@ async function realCorpus(): Promise<Corpus> {
   };
 }
 
-// ── synthetic corpus (eval-corpus.ts vectors + a sized synthetic payload) ─────
+// ── synthetic corpus (synth-corpus.ts vectors + a sized synthetic payload) ────
 
 function syntheticCorpus(n: number, dim: number): Corpus {
   const SEED = 20260916 + n;
