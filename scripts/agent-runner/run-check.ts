@@ -27,7 +27,8 @@ import { dirname, join, relative, resolve } from "node:path";
 import { buildResumeBrief, buildSecondReviewBrief, dollarsOf, fence, minutesOf, type BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { branchFor, bundleFile, CLAUDE_CODE_CAP, clonePath, diffFile, listRuns, readRecord, reviewCheckout, runDir, SESSION_UNENDED, type RunRecord } from "./record.ts";
-import { runSpend } from "./gates.ts";
+import { DEFAULT_LIMITS, runSpend } from "./gates.ts";
+import { runLimitsOf } from "./limits.ts";
 import { reportOf } from "./report.ts";
 import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, claudeCodeOf, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
@@ -314,6 +315,10 @@ export async function selfCheck(): Promise<number> {
       const [s1, s2] = set.workerRequests;
       ok(s1 !== undefined && s1.maxTurns === 150 && s1.maxBudgetUsd === 20 && s1.timeLimitMs === 45 * 60_000 && s1.prompt.includes(said(s1)), `with limits set, the first brief names them: ${s1 ? said(s1) : "none"}`);
       ok(s2 !== undefined && s2.maxTurns === 150 && s2.timeLimitMs === 20 * 60_000 && s2.prompt.includes(said(s2)), `and the resume's brief names its own: ${s2 ? said(s2) : "none"}`);
+      // The config's defaults themselves (review pass 2): the limits a run gets from a config that sets none.
+      const defaults = await runScenario({ ...resumed, limits: runLimitsOf(DEFAULT_LIMITS) });
+      const [d1, d2] = defaults.workerRequests;
+      ok(d1 !== undefined && d1.prompt.includes("- This session stops at the first of these: 30 minutes, 200 turns, or $10.00 of spend.") && d2 !== undefined && d2.prompt.includes("- This session stops at the first of these: 15 minutes, 200 turns, or $8.00 of spend."), `under the config's default limits the briefs say 30 minutes, 200 turns and $10, and the resume's 15 minutes and the $8 left (${d1 ? said(d1) : "none"} | ${d2 ? said(d2) : "none"})`);
       ok(set.reviewCalls.length === 2 && set.reviewCalls.every((r) => r.maxTurns === 150), `and each review read, the first and the second, gets the set turns too (${set.reviewCalls.map((r) => r.maxTurns).join(", ")})`);
     });
 

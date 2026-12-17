@@ -95,8 +95,9 @@ export type BriefInput = {
   neighbours?: BriefNeighbours;
   /**
    * The limits the session is started with and where it writes a checkpoint bundle after each commit (SMD-5313), so the
-   * worker can pace its work. run.ts always gives it. Optional only for the mock probes' brief (probes.ts), which runs
-   * no real session and is a probed file: absent, the brief has no limits section.
+   * worker can pace its work. run.ts always gives it. Optional only for the brief probe (probes.ts `--brief-probe`), a
+   * real-model worker session on a trivial ticket, whose file is a probed one: absent, the brief has no limits section,
+   * so that probe reads the brief without it until probes.ts next changes and can give it (review pass 2).
    */
   pacing?: { limits: SessionBriefLimits; checkpointPath: string };
 };
@@ -113,8 +114,8 @@ export const minutesOf = (ms: number): string => {
   return `${m} minute${m === 1 ? "" : "s"}`;
 };
 
-/** A budget in dollars to the cent, as a brief says it. */
-export const dollarsOf = (usd: number): string => `$${usd.toFixed(2)}`;
+/** A budget in dollars, rounded down to the cent so a brief never names more than the session has, as a brief says it. */
+export const dollarsOf = (usd: number): string => `$${(Math.floor(usd * 100 + 1e-9) / 100).toFixed(2)}`;
 
 /** A count of turns as a brief says it: "200 turns", "1 turn". */
 const turnsOf = (n: number): string => `${n} turn${n === 1 ? "" : "s"}`;

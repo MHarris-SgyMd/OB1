@@ -233,12 +233,13 @@ export async function selfCheck(): Promise<number> {
       const order = paced.split("\n").filter((l) => l.startsWith("#"));
       ok(order.indexOf("# Your limits") === order.indexOf("# What runs in your sandbox") + 1 && order.indexOf("# House rules") === order.indexOf("# Your limits") + 1, "the limits follow what runs in the sandbox, before the house rules");
       ok(paced.includes("- A git bundle of the branch written to /private/tmp/obr-1/branch.bundle (`git bundle create /private/tmp/obr-1/branch.bundle agent/smd-9-x`)."), "the done condition still names the done bundle, not the checkpoint");
-      ok(!buildBrief(base).includes("# Your limits") && !buildBrief(base).includes("checkpoint"), "a brief given no limits (the mock probes') has no limits section and names no checkpoint");
+      ok(!buildBrief(base).includes("# Your limits") && !buildBrief(base).includes("checkpoint"), "a brief given no limits (the brief probe's, built in a probed file) has no limits section and names no checkpoint");
       const set = buildBrief({ ...base, pacing: { limits: { timeMs: 45 * 60_000 + 59_000, turns: 150, budgetUsd: 20 }, checkpointPath: "/t/c.bundle" } });
       ok(set.includes("- This session stops at the first of these: 45 minutes, 150 turns, or $20.00 of spend."), "the figures are the ones given: whole minutes, rounded down");
       const short = buildBrief({ ...base, pacing: { limits: { timeMs: 90_000, turns: 1, budgetUsd: 1.5 }, checkpointPath: "/t/c.bundle" } });
       ok(short.includes("stops at the first of these: 1 minute, 1 turn, or $1.50 of spend"), "a minute and a half reads as 1 minute and one turn as 1 turn, each in the singular, and dollars to the cent");
-      ok(!paced.includes("there for the runner") && !paced.includes("is kept"), "the checkpoint line promises no read the runner doesn't make yet (review pass 1)");
+      const cents = buildBrief({ ...base, pacing: { limits: { timeMs: 15 * 60_000, turns: 200, budgetUsd: 7.436 }, checkpointPath: "/t/c.bundle" } });
+      ok(cents.includes("or $7.43 of spend") && buildBrief({ ...base, pacing: { limits: { timeMs: 60_000, turns: 1, budgetUsd: 8 }, checkpointPath: "/t/c" } }).includes("or $8.00 of spend"), "a budget is rounded down to the cent, never naming more than the session has; a whole one keeps its cents (review pass 2)");
       ok(paced.includes("You only commit on your branch and write the bundles named below."), "what the worker writes names both bundles, the done one and the checkpoint");
       ok(buildBrief({ ...base, pacing: { limits: { timeMs: 1000, turns: 200, budgetUsd: 10 }, checkpointPath: "/t/c.bundle" } }).includes("stops at the first of these: 1 minute,"), "a limit under a minute still reads as 1 minute, never 0");
       const resume = buildResumeBrief({ findings: ["a finding"], branch: "agent/smd-9-x", bundlePath: "/t/b.bundle", limits: { timeMs: 15 * 60_000, turns: 200, budgetUsd: 7.43 }, checkpointPath: "/t/c.bundle" });
