@@ -1499,7 +1499,7 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
 
 ## The entity graph, read (SMD-2993)
 
-Four **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
+Five **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
 `thought_entities`, `ob1_entity_edges`, with 162's mention role): what the entity
 extraction recorded, and what callers of `record_thought_mentions` stated. Nothing they
 return is a table's shape, so a graph store can answer them later (SMD-2758). All need
@@ -1603,6 +1603,30 @@ the same, slower.
   pass's row (another `source:` key) stood first (`heldElsewhere`, given only to the
   writer: no read shows the shortfall), and a person stated in two roles of one thought
   counts once. `entities` counts every row of the type whatever the filters.
+- **`entity_path(from, to, max_hops?)`** (REST `GET /v1/entity-path`, SMD-2993 PR 3)
+  finds the shortest path between two entities through 016's relations, either way
+  round, of `max_hops` or fewer (1–4, default 3). It searches breadth-first from both
+  ends. Each step expands the side whose frontier has fewer edge rows: a hub is one
+  entity and hundreds of thousands of rows, so choosing by the frontier's size alone
+  spent the budget on it. A side's rows are counted from the from- and to-indexes, each
+  read no further than one row past the rows left, and its count is kept until it
+  expands. The search reads
+  at most 20,000 edge rows (`ENTITY_PATH` in `store-sql.ts`), beside counting each
+  side's rows to that bound before a step. The whole read is one
+  `REPEATABLE READ READ ONLY` snapshot, so a write while it runs is not seen, and each
+  hop's link is made from the rows its expanded end's step read. `outcome` is `found`
+  (the entities in order, and a link a hop: the relation, with its direction, that the
+  most thoughts state between the two, the direction taken from the hop's first entity,
+  and its support and highest confidence), `none` (no path within the cap; `capReached`
+  false when an end's entities ran out, so none at any length) or `bound` (the next step
+  would read past the budget: a path may still exist). By id alone: an id no entity has
+  is `ENTITY_NOT_FOUND` (404); one no thought holds any longer (a deleted thought's
+  residue) is answered by its id, as the `entity` tool answers it, until SMD-5348. Cost (`changes/smd-2993-pr-3.md`): milliseconds at
+  stable's size; at a million thoughts (14.3 million edge rows), a run's p95 of 23 to
+  331 ms with a warm cache and seconds on a cold one, and a random pair `bound`
+  one time in thirty at three hops and one in seven at four. A* was weighed and
+  declined: entities have no coordinates, and a landmark table's bounds are weak in a
+  graph around a hub.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
   confidences, counts, times and pass keys; an entity's name and a thought's title are
   the text's alone, quoted, as other reads keep outside text out of the value. REST
@@ -2098,11 +2122,24 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   either replaces the caller's on the other, and the winner is the two's. The reply
   names the item asked (`item`) and every statement it replaced (`closed`, newest
   first, each on its own item; SMD-4238, migration 138); `replaced` is the newest.
+  `overrideFinding` (SMD-5390, migration 172) is what the write's override step did:
+  where the winner is a declared source's statement and an agent-tier key's newest
+  there states another level, the brain opens an override finding at once for an
+  operator to decide. `{id, status, step}`, step `found` (opened), `reopened` (the
+  item's newest moot override from within its window open again, one row while a
+  level flaps), `refreshed` or `unchanged` (pending already), `suppressed` (an
+  operator decided it at these same levels — the source's level and each agent's
+  level as they were — so a level said again raises nothing: `id` and `status` that
+  decision's) or `moot` (this write ended it); null when there is nothing to say, the
+  step was skipped (the scan running, or a role without the findings' grants), or
+  the key is capture-only, which is never shown it, as the winner. The text says it,
+  naming `review_priority_finding`.
 - **`clear_priority`** (`DELETE /v1/priorities/{kind}/{key}`, capture scope): closes
   the caller's own statement, never another key's, and names the winner after. On a
   ticket or one of its rows it closes the caller's statements on both, and the reply
   names the item asked (`item`) and every statement closed (`closed`, newest first;
-  `assertion` is the newest).
+  `assertion` is the newest), and `overrideFinding` as `set_priority`'s does (a clear
+  that closed nothing runs no step).
 - **`priority_history`** (`GET /v1/priorities/{kind}/{key}`, read scope): the winner
   and its level (null: unknown, not low), and every statement in the order written,
   each with its maker, tier, reason and how its window closed. A ticket's history and
@@ -2207,9 +2244,11 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   as history.
 - **`list_priority_findings`** (`GET /v1/priority-findings`, read scope; SMD-3671 PR 2,
   migration 142): the priority review's findings, which sleep's scan proposes —
-  `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142). `status`
+  `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142), and
+  `override` (migration 172: the source's level wins and an agent-tier key's newest
+  states another, which `set_priority` opens at once too). `status`
   (`pending` by default, `accepted`, `rejected`, `moot` or `all`), `kind` (one of the
-  four), `limit` (1 to 200, 20 by default) and `after` (the previous page's
+  five), `limit` (1 to 200, 20 by default) and `after` (the previous page's
   `cursor`). The answer is `{status, kind, total, before, findings, cursor}`: `total`
   counts every finding matching, `before` those ahead of the page, and `cursor`, while
   more follow (null at the end), is the last listed row's place, made under the status
@@ -2222,8 +2261,9 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   recently decided or mooted first, ties by id. Each finding is `{id, kind, item: {kind, key}, status, statements,
   evidence, windowDays, foundAt, refreshedAt, mootAt, decidedAt, decidedBy, note,
   outcome, suppressedUntil}`: `statements` are read out of the evidence (a stale or
-  settled finding's statements; a disagreement's operator and source, each with its
-  `role`; an overdue finding names a due time, so none), and `evidence` keeps the rest
+  settled finding's statements; a disagreement's operator and source, and an
+  override's agents and source, each with its `role`; an overdue finding names a due
+  time, so none), and `evidence` keeps the rest
   (a stale finding's `last_activity` and `window_days`, an overdue one's `due_at`,
   `due_from` and `level`); `outcome` is what an accept's writer
   answered, in the shape `review_priority_finding`'s reply gives it (null for a

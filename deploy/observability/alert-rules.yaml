@@ -154,4 +154,29 @@ groups:
         for: 2m
         annotations:
           summary: "{{ $labels.service_name }} asked the REST core which callers of its listen streams stand and has had no answer for {{ humanizeDuration $values.A.Value }}"
-          description: "The listen streams of the callers it had no answer for are kept meanwhile, a revoked caller's among them. The dashboard's Listen pass unanswered shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
+          description: "The listen streams of the callers it had no answer for are not ended as a revoked caller's or under an operator's order meanwhile, though the streams of a grant the authorization server lists as ended still are, and those whose token named no grant. The dashboard's Listen pass unanswered shows it, and the server's own line, listen pass, names the cause. deploy/README.md, The observability profile, Alerts."
+      - uid: ob1-listen-pass-grants-unanswered
+        title: The listen pass's question of ended grants is not answered
+        condition: B
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              instant: true
+              expr: max by (service_name, deployment_environment_name) (ob1_mcp_listen_pass_grants_unanswered_seconds and on (job, instance) (ob1_mcp_listen_streams_granted > 0))
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [180] }
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        annotations:
+          summary: "{{ $labels.service_name }} asked the authorization server which grants of its listen streams have ended and has had no answer for {{ humanizeDuration $values.A.Value }}"
+          description: "Until it answers, no listen stream is ended because its grant ended. The server's own line, listen pass, names the cause: mend that first. To end a revoked grant's streams sooner, wait ten minutes after the revocation, then end_listen_streams by their caller's name. This alert also clears when the last stream that names a grant goes, the question still unanswered. The dashboard's Listen pass unanswered by the authorization server shows how long. deploy/README.md, The observability profile, Alerts."

@@ -89,8 +89,7 @@ export function observeListenPass(read: () => number, provider: otel.MeterProvid
  * as the one above is. Keyed /health says since when, and the pass's line says when it began, once; this says how
  * long, at each export, which an alert rule can read. Made only by a server whose pass has that question, which is
  * one that trades OAuth tokens. By the unit's rule its series in the profile's Prometheus is
- * `ob1_mcp_listen_pass_grants_unanswered_seconds`. That name is not yet read on a stack: SMD-5037's second pull
- * request is to read it.
+ * `ob1_mcp_listen_pass_grants_unanswered_seconds`, read so on a scratch stack (SMD-5037's second pull request).
  */
 export function observeListenGrants(read: () => number, provider: otel.MeterProvider = otel.metrics.getMeterProvider()): boolean {
   try {
@@ -107,8 +106,7 @@ export function observeListenGrants(read: () => number, provider: otel.MeterProv
  * answer. Beside that gauge so that a rule can ask for both, a time with no answer and a stream it keeps. An up-down
  * counter with no label, as the count of all the streams is, of which it is a part. Made only by a server whose
  * pass has the second question. By the rule that count's name follows, its series in the profile's Prometheus is
- * `ob1_mcp_listen_streams_granted`, with no suffix. That name is not yet read on a stack: SMD-5037's second pull
- * request is to read it.
+ * `ob1_mcp_listen_streams_granted`, with no suffix, read so on a scratch stack (SMD-5037's second pull request).
  */
 export function observeListenGranted(read: () => number, provider: otel.MeterProvider = otel.metrics.getMeterProvider()): boolean {
   try {

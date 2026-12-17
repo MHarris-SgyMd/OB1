@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * guard.ts — the runner sessions' PreToolUse hook (SMD-4088; docs/agent-runner.md, "How the profile is enforced",
  * layer 3). Claude Code runs it before every tool call of a runner session, with the call on stdin. It answers "deny"
@@ -24,7 +24,7 @@
  * it with `onFailure: "block"` and a timeout, so a guard that can't start, crashes or hangs blocks the call too. It
  * runs from the runner's install after a `cd` there, with the start flags, so no .env or bunfig.toml loads with it:
  *
- *   cd <install> && exec <bun> --no-env-file --config=/dev/null <install>/guard.ts --role worker|review \
+ *   cd <install> && exec <bun> --no-env-file --config=/dev/null --no-install <install>/guard.ts --role worker|review \
  *     --root <real path> --tmp <real path> --log <path>        # as profile.ts writes it into each session's settings
  */
 
@@ -55,8 +55,29 @@ export const REAL_FS: Fs = {
   },
 };
 
-/** The flags the guard must be started with, as the dry run is, so Bun reads no .env and no bunfig.toml where it starts. */
-export const START_FLAGS = ["--no-env-file", "--config=/dev/null"];
+/**
+ * The flags the runner's commands are started with. Seven refuse a start without them: the dry run, the tick, the live
+ * run, the report, the probes, the checks' probe and the guard. Each refusal is made in the command's entry function,
+ * after Bun has resolved the file's static imports, so the third flag is what stops a fetch and the refusal only makes
+ * a start without it fail aloud. `setup.ts` and `suites.ts --probe` don't check (SMD-5376's second PR). The first two
+ * keep Bun from reading a .env and a bunfig.toml where it starts, either of which can load code. The third keeps it
+ * from fetching a package it can't find: with no `node_modules` above the importing file Bun asks the registry at
+ * import time, and runs what it is served (SMD-5376; measured on Bun 1.4.3, where the first two alone left the
+ * registry asked).
+ */
+export const START_FLAGS = ["--no-env-file", "--config=/dev/null", "--no-install"];
+/** What Bun does without them, for a refusal's words. */
+const START_WHY = "Bun otherwise reads a .env and a bunfig.toml where it starts, which can load code, and fetches from the registry a package it can't find";
+/**
+ * Why a start with `execArgv` is refused for its flags, or null when it has them all: the flags to start Bun with, the
+ * ones this start lacked, and what Bun does without them. The one check and the one wording for every command that
+ * refuses (SMD-5376). A flag more than these is not refused, though a later `--config=<file>`, or an
+ * `--env-file=<file>` before or after, undoes one of the first two (measured; SMD-5382).
+ */
+export function startFlagsProblem(execArgv: readonly string[]): string | null {
+  const lacking = START_FLAGS.filter((f) => !execArgv.includes(f));
+  return lacking.length === 0 ? null : `start Bun with ${START_FLAGS.join(" ")} (this start had no ${lacking.join(" ")}): ${START_WHY}`;
+}
 
 /**
  * Each role's tools. The worker has no Grep or Glob (SMD-5114): the guard checks a path once, and a Grep given a name
@@ -460,7 +481,7 @@ export function globProblem(glob: unknown): string | null {
 /**
  * Whether a Bash command's words are one of the listed shapes. `cd` into the root or temp directory; a local git
  * subcommand, given first (so no `-c`, `-C` or `--git-dir` comes before it), with `git bundle create` writing into the
- * temp directory alone; `bun` running a script of the root (after at most the two start flags), `bun test`,
+ * temp directory alone; `bun` running a script of the root (after any of the start flags), `bun test`,
  * `bun run <script or file>`; `bunx tsc` or `bun x tsc`.
  */
 export function shapeVerdict(argv: string[], cwd: string, cfg: GuardConfig, fs: Fs): { deny: boolean; why: string } {
@@ -636,7 +657,8 @@ export async function main(io: GuardIo): Promise<number> {
     return 2;
   };
   try {
-    if (!START_FLAGS.every((f) => io.execArgv.includes(f))) return deny(`the guard must be started with ${START_FLAGS.join(" ")}`);
+    const flags = startFlagsProblem(io.execArgv);
+    if (flags) return deny(`the guard's own start is wrong: ${flags}`);
     const cfg = parseGuardArgs(io.argv, fs);
     if ("error" in cfg) return deny(`its own options are wrong: ${cfg.error}`);
     let raw: unknown;

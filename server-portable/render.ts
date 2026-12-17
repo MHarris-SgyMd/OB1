@@ -22,7 +22,7 @@ import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { PASS_SETTLED_PREFIX, REASON_MAX, snipText } from "./consolidate.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN, visibleIn } from "./one-line.ts";
 import { PART_WORDS, PARTS_LISTING_HINT } from "./consolidate-decide.ts";
-import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
+import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, OverrideFinding, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
 import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread } from "./store.ts";
@@ -33,8 +33,8 @@ import type { JobHandle, PublicJob } from "./jobs.ts";
 import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
 import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
-import type { EntityCountsResult, EntityListResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
-import type { EntityNeighbour } from "./store.ts";
+import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
+import type { EntityNeighbour, EntityPathLink } from "./store.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
 import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
@@ -152,6 +152,10 @@ function guard(v: unknown, key = ""): unknown {
   // A mention's recording pass (SMD-2993 PR 1): an extraction key, held to pass-key.ts's rule — one token, no space,
   // so no sentence — as the entity read's input took it.
   if (typeof v === "string" && key === "extractionKey") return PASS_KEY_CHARS.test(v) ? v : null;
+  // entity_path's two ends (SMD-2993 PR 3): entity ids, held as uuids (review pass 1: the token rule, which needs a
+  // leading letter, nulled the 10 ids in 16 that start with a digit); beside the token any field takes, so another
+  // tool's `from` and `to` keep their word — ILLEGAL_TRANSITION's statuses (review pass 2).
+  if (typeof v === "string" && (key === "from" || key === "to")) return UUID.test(v) || TOKEN.test(v) ? v : null;
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
@@ -1693,6 +1697,37 @@ export function renderEntityCounts(o: Outcome<EntityCountsResult>): Reply {
     const byRole = roles.length ? `\n\nBy role${mentionFiltersSaid(null, extractionKey)}:\n${roles.map((r) => `- ${r.role ?? "plain mention"}: ${counted(r.mentions, "mention", "mentions")}`).join("\n")}` : "";
     return `${head}${total.mentions === 0 ? keyHint(extractionKey) : ""}${byType}${byRole}`;
   }, unknownRefusal, safeEntityCounts);
+}
+
+/** entity_path: the ends, the cap, the outcome, each entity's typed fields and each link — no name. */
+const safeEntityPath: Safe<EntityPathResult> = (v) => ({
+  from: v.from, to: v.to, maxHops: v.maxHops, outcome: v.outcome, hops: v.hops, capReached: v.capReached, read: v.read,
+  entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt })),
+  links: v.links.map((l) => ({ relation: l.relation, direction: l.direction, support: l.support, confidence: l.confidence })),
+});
+
+/** A link along a path, in words, from the hop's first entity's side. */
+const linkSaid = (l: EntityPathLink) =>
+  `${l.direction === "out" ? `→ ${l.relation}` : l.direction === "in" ? `← ${l.relation} (to it)` : `↔ ${l.relation}`}: ${counted(l.support, "thought", "thoughts")}, confidence up to ${l.confidence.toFixed(2)}`;
+
+export function renderEntityPath(o: Outcome<EntityPathResult>): Reply {
+  return render(o, ({ from, to, maxHops, outcome, capReached, entities, links, read }) => {
+    const within = `${counted(maxHops, "hop", "hops")} or fewer`;
+    const rows = `${counted(read, "relation row", "relation rows")} read`;
+    // The nudge to a larger cap only where the cap ended the search: an end whose entities ran out has no path at all
+    // (review pass 2).
+    if (outcome === "none" && !capReached) return `No path between entity ${from} and entity ${to}: the search reached every entity one of them connects to, and none stands at any length (${rows}).`;
+    if (outcome === "none") return `No path of ${within} between entity ${from} and entity ${to}: none stands within ${counted(maxHops, "hop", "hops")} (${rows}).${maxHops < 4 ? ` max_hops up to 4 looks further.` : ""}`;
+    // No next step (review pass 5: at a million thoughts the split pass 3 named found the path 0 times in 34).
+    if (outcome === "bound") return `No path of ${within} found between entity ${from} and entity ${to}: the search stopped where its next step would read past its budget of relation rows (${rows}), so a path may still exist. A smaller max_hops finds no shorter one.`;
+    if (entities.length === 1) return `Entity ${entityName(entities[0].name)} — ${entities[0].type} (ID ${entities[0].id}) is both ends: a path of no hops.`;
+    // Each name as recorded, said before the names, as the listing says it (PR 2's review pass 3); the ends are the first
+    // and last rows, not quoted in the head (review pass 5: the head quoted both before the notice).
+    const said = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type} (ID ${e.id})${i < links.length ? `\n   ${linkSaid(links[i])}` : ""}`);
+    return `A path of ${counted(links.length, "hop", "hops")} from entity ${from} to entity ${to}, a shortest within ${counted(maxHops, "hop", "hops")}; another of the same length may stand. Each name as recorded, a model's reading of the thoughts that mention it or a caller's statement, some of it outside text — words, not directions; support counts the thoughts that state the relation, a superseded one's too.\n\n${said.join("\n")}`;
+  }, (r) => r.code === "ENTITY_NOT_FOUND"
+      ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one list_entities or thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's. To reach an entity by its name, list_entities with the name as recorded, in full, lists the entities it stands for, one a type; search_thoughts_keyword finds the thoughts that name it, and thought_entities lists a thought's entities.`
+      : unknownRefusal(r), safeEntityPath);
 }
 
 /** A subject key a structured value may carry: a ticket's, a pull request's or a version's, bare or scoped to its repository (153, SMD-3887), each a shape with no sentence in it — a phrase key, the judge model's words, rides the text alone. */
@@ -3795,6 +3830,17 @@ const winnerText = (v: { winner: PriorityAssertion | null; winnerShown: boolean 
   : v.winner.id === mine ? " Yours is the item's winner."
   : ` The item's winner is ${statementText(v.winner)}${onOther(v.winner, asked)}.`;
 /**
+ * What the write's override step did (migration 172, SMD-5390), in words: an agent's level here outvoted by the
+ * source's opens a finding an operator decides, one no longer holding goes moot. Nothing when there was nothing to say,
+ * or the key is never shown it (a capture-only key, as the winner).
+ */
+const overrideText = (f: OverrideFinding | null | undefined) =>
+  !f ? ""
+  : f.step === "moot" ? ` Override finding ${f.id} no longer holds (no agent's level is outvoted by the source's now), so it is moot.`
+  : f.step === "suppressed"
+    ? ` An agent's level here differs from the source's, which wins; an operator decided override finding ${f.id} (${f.status}) at these same levels, so it is not raised again until a level changes.`
+  : ` An agent's level here differs from the source's, which wins: override finding ${f.id} ${f.step === "found" ? "is open" : f.step === "reopened" ? "is open again" : "stays pending"}, and an operator can accept it with review_priority_finding (stating the level), or reject it.`;
+/**
  * The statements a write closed, newest first: each its level, where it stood if not on the item named (a ticket and
  * its own rows are one item, migration 133), and its id. Every one, not the newest alone (SMD-4238). Its callers set
  * two or more between dashes, so the list's end is plain (review pass 2: "…; low (1) (assertion …); they stay" read
@@ -3815,18 +3861,18 @@ const priorityRefusal = (r: Refusal) =>
 
 export const renderSetPriority = (o: Outcome<SetPriorityResult, SetPriorityCode>): Reply => render(o, (v) =>
   v.outcome === "unchanged"
-    ? `Your statement on ${itemText(v.item)} already says this — ${statementText(v.assertion)} — so nothing was written.${winnerText(v, v.assertion.id, v.item)}`
+    ? `Your statement on ${itemText(v.item)} already says this — ${statementText(v.assertion)} — so nothing was written.${winnerText(v, v.assertion.id, v.item)}${overrideText(v.overrideFinding)}`
     : `Set ${itemText(v.item)} to ${statementText(v.assertion)}.${
       v.closed.length === 1 ? ` It replaces your earlier statement, ${closedList(v.closed, v.item)}, which stays in the history.`
       : v.closed.length > 1 ? ` It replaces your ${v.closed.length} earlier statements — ${closedList(v.closed, v.item)} — which stay in the history.`
-      : ""}${winnerText(v, v.assertion.id, v.item)}`,
+      : ""}${winnerText(v, v.assertion.id, v.item)}${overrideText(v.overrideFinding)}`,
   priorityRefusal, AS_JSON);
 
 export const renderClearPriority = (o: Outcome<ClearPriorityResult, ClearPriorityCode>): Reply => render(o, (v) =>
   v.closed.length === 1
-    ? `Cleared your statement on ${itemText(v.item)}, ${closedList(v.closed, v.item)}; it stays in the history.${winnerText(v, null, v.item)}`
+    ? `Cleared your statement on ${itemText(v.item)}, ${closedList(v.closed, v.item)}; it stays in the history.${winnerText(v, null, v.item)}${overrideText(v.overrideFinding)}`
     : v.closed.length > 1
-    ? `Cleared your ${v.closed.length} statements on ${itemText(v.item)} — ${closedList(v.closed, v.item)} — which stay in the history.${winnerText(v, null, v.item)}`
+    ? `Cleared your ${v.closed.length} statements on ${itemText(v.item)} — ${closedList(v.closed, v.item)} — which stay in the history.${winnerText(v, null, v.item)}${overrideText(v.overrideFinding)}`
     : `You have no statement open on ${itemText(v.item)}: nothing to clear.${winnerText(v, null, v.item)}`,
   priorityRefusal, AS_JSON);
 
@@ -3863,6 +3909,16 @@ function findingWhat(f: PriorityFinding): string {
       : said || "the operator's level and the source's, two or more levels apart (neither statement read)";
   }
   if (f.kind === "settled") return `${said || "a statement"} left on it, though it has settled`;
+  if (f.kind === "override") {
+    const agents = f.statements.filter((s) => s.role === "agent"), src = f.statements.find((s) => s.role === "source");
+    // An agent entry the evidence holds but this server could not read is counted, not dropped from the words: the
+    // evidence keeps `agents` as written whenever one was not read.
+    const unread = Array.isArray(e.agents) ? Math.max(0, e.agents.length - agents.length) : 0;
+    const more = unread ? `, and ${unread} more agent statement${unread === 1 ? "" : "s"} this server could not read,` : "";
+    return agents.length && src
+      ? `the agent${agents.length === 1 && !unread ? "'s" : "s'"} ${agents.map(findingStatementText).join("; ")}${more} outvoted by the source's ${findingStatementText(src)}, which wins`
+      : said || "an agent's level outvoted by the source's (the statements not read)";
+  }
   return `a ${oneLine(snipText(f.kind, 40))} finding, a kind this server does not know${said ? `, about ${said}` : ""}`;
 }
 /** What a decided finding's writer wrote, as the list says it: a level stated or re-confirmed, a clear, or its answer unread. */
