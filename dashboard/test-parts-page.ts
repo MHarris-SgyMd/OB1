@@ -375,8 +375,11 @@ console.log('▸ a part that waits, a quote that is not in place, outside text')
 	// reason or a reviewer's note inside the form, in a label or a hidden field, would have passed, the form being
 	// exempt from the indent by its mark.
 	const MAY_DECIDE_HERE = { canReview: true, done: null };
-	const deciding = page([{}], 'status=all&limit=5', {}, MAY_DECIDE_HERE, partRefused({ id: P, was: 'pending', note: 'a note typed', forceable: true, error: 'the words of a refusal' }));
-	const othersDeciding = page([OTHERS], 'status=all&limit=5', {}, MAY_DECIDE_HERE, partRefused({ id: P, was: 'accepted', wasAt: DECIDED.reviewed_at, note: 'a note typed', error: 'the words of a refusal' }));
+	// The tidy's code reader: each of these two names the decision its note was typed for, as the action's data does.
+	// Since pass 3 a refusal that names none fills no field, so both pages had been rendered with the note's field
+	// empty, and the first as a refusal the action never makes (force offered, no decision).
+	const deciding = page([{}], 'status=all&limit=5', {}, MAY_DECIDE_HERE, partRefused({ id: P, decision: 'accept', was: 'pending', note: 'a note typed', forceable: true, error: 'the words of a refusal' }));
+	const othersDeciding = page([OTHERS], 'status=all&limit=5', {}, MAY_DECIDE_HERE, partRefused({ id: P, decision: 'reject', was: 'accepted', wasAt: DECIDED.reviewed_at, note: 'a note typed', error: 'the words of a refusal' }));
 	const classified = [others, indented, page([{ ...DECIDED, older_edited: true, older_superseded_by: N }]), deciding, othersDeciding].flatMap(linesIn);
 	const tags = (ls: Line[]): string => ls.map((l) => l.tag.slice(0, 90)).join(' ') || 'none';
 	const neither = classified.filter((l) => !l.classed && !l.own);
@@ -389,6 +392,7 @@ console.log('▸ a part that waits, a quote that is not in place, outside text')
 	const pageSource = readFileSync(join(import.meta.dir, 'src/routes/parts/+page.svelte'), 'utf8');
 	assert(count(indented, 'data-testid="quote"') === 4 && count(indented, INDENTED) === 4 && quotesOf(indented).length === 4
 			&& neither.length === 0 && ownWithText.length === 0 && flush.length === 0 && unwrapped.length === 0 && formsMet === 2
+			&& [deciding, othersDeciding].every((html) => count(html, '<input name="note" maxlength="2000" class="field" value="a note typed"') === 1)
 			&& [...OWN_OF_PART, ...OWN_OF_SIDE, SIDE_FIRST].every((own) => met.has(own))
 			// The rule itself, in the stylesheet, and no copy of it typed on the page.
 			&& /\.others-text\s*\{\s*@apply pl-4 -indent-4;\s*\}/.test(readFileSync(join(import.meta.dir, 'src/app.css'), 'utf8')) && !/\bpl-4\b|-indent-4/.test(pageSource),
@@ -755,7 +759,7 @@ console.log('▸ a decision on a part');
 			&& partForceable('REFUSED_EDITED_SINCE', 'accept', false) && partForceable('REFUSED_PART_WRITER', 'accept', false)
 			&& !partForceable('REFUSED_EDITED_SINCE', 'accept', true) && !partForceable('REFUSED_PART_WRITER', 'reject', false)
 			&& ['NOT_FOUND', 'REFUSED_PART_STALE_READ', 'REFUSED_PART_ALREADY_DECIDED', 'REFUSED_REVIEW_ARGUMENT', 'REFUSED_WRITER', undefined].every((c) => !partForceable(c, 'accept', false)),
-		`an accept of a part whose text has moved says which thought moved and offers the three choices, the reject left out of a rejected part's; one refused for who wrote the showing thought names that side and why, and that force also accepts over a moved text where one has; a word off the wire is never printed; and force is offered after those two refusals alone, on an accept not already forced (${refusal('REFUSED_PART_WRITER', { status: 'pending', shownBy: 'newer', captureOnly: true, lowerTrust: false, edited: false }).slice(0, 90)})`);
+		`an accept of a part whose text has moved says which thought moved and offers the three choices, the reject left out of a rejected part's; one refused for who wrote the showing thought names that side and why, and that force also accepts over a moved text where one has; a word off the wire is printed only where it is a problem's name of lower-case letters and underscores; and force is offered after those two refusals alone, on an accept not already forced (${refusal('REFUSED_PART_WRITER', { status: 'pending', shownBy: 'newer', captureOnly: true, lowerTrust: false, edited: false }).slice(0, 90)})`);
 
 	// The page's own actions, the core stood in for, each on a form posted as a browser posts one.
 	type Ran = { status: number; location: string | null; data: Record<string, unknown> | null; set: { name: string; value: string; opts: Record<string, unknown> }[]; wrote: Asked[]; threw: string };
@@ -845,7 +849,10 @@ console.log('▸ a decision on a part');
 	// A refusal with no row to stand beside is said at the top: the part on another page or under another status since,
 	// with where to look and the force where it is offered; a part that is gone, with nowhere to look.
 	core.writes = { status: 409, ok: false, body: { code: 'REFUSED_PART_WRITER', retryable: false, id: P, status: 'rejected', shownBy: 'newer', captureOnly: false, lowerTrust: true, edited: false } };
-	const flagged = await run('accept', ALL, { id: P, was: 'rejected', was_at: AT });
+	// The tidy's code reader: the accept posts a note. It posted none, so the top's form was held to carry an empty
+	// note either way: with that form's note field emptied in the markup, every row passed. This is the form pass 1
+	// left for a refusal with no row, and the fault pass 1 mended beside a row, a forced accept that drops its note.
+	const flagged = await run('accept', ALL, { id: P, was: 'rejected', was_at: AT, note: 'read both: the newer one is right' });
 	const elsewhere = page([{ id: W }], ALL, {}, MAY, flagged.data);
 	const TOP = /<p [^>]*role="alert" data-testid="review-error">([\s\S]*?)<\/p>/;
 	const topOf = (html: string): string => unescaped((TOP.exec(html)?.[1] ?? '').replace(/<[^>]+>/g, ''));
@@ -865,13 +872,14 @@ console.log('▸ a decision on a part');
 			&& pointerOf(elsewhere) === 'none' && pointerOf(afterGone) === 'none' && anywayOf(elsewhere) === ''
 			// That form of its own posts an accept, to the page's own place.
 			&& /^<form method="POST" action="\?\/accept&amp;status=all&amp;limit=5" data-testid="force">/.test(marked(elsewhere, 'force')[0] ?? '') && />Accept anyway<\/button>/.test(marked(elsewhere, 'force')[0] ?? '')
-			&& hiddenOf(marked(elsewhere, 'force')[0] ?? '') === `id=${P}&was=rejected&was_at=${AT}&note=&force=1` && elsewhere.indexOf('data-testid="force"') < elsewhere.indexOf('data-testid="filters"')
+			&& hiddenOf(marked(elsewhere, 'force')[0] ?? '') === `id=${P}&was=rejected&was_at=${AT}&note=read both: the newer one is right&force=1` && elsewhere.indexOf('data-testid="force"') < elsewhere.indexOf('data-testid="filters"')
+			&& new RegExp(`<button type="submit" class="button text-xs" aria-label="Accept anyway, part ${P.slice(0, 8)}">Accept anyway</button>`).test(marked(elsewhere, 'force')[0] ?? '')
 			&& gone.status === 404 && gone.data?.gone === true && topOf(afterGone) === refusal('NOT_FOUND') && marked(afterGone, 'force').length === 0
 			&& unnamed.status === 400 && unnamed.wrote.length === 0 && topOf(page([{}], ALL, {}, MAY, unnamed.data)) === 'Name the part to decide: its form carries it.' && unnamed.data?.note === 'kept' && unnamed.data?.forceable === false
 			&& unread.status === 400 && unread.wrote.length === 0 && JSON.stringify(unread.data) === JSON.stringify(partRefused({ id: P, decision: 'reject', note: 'typed before the refusal', error: NO_READ.slice('refused: '.length) })) && unread.data?.forceable === false && unread.data?.was === null
 			&& /<input name="note" [^>]*value="typed before the refusal"/.test(marked(afterUnread, 'review')[0] ?? '') && marked(afterUnread, 'force').length === 0 && count(afterUnread, `id="refusal-${P}"`) === 1 && anywayOf(afterUnread) === '' && pointerOf(afterUnread) === POINTS
 			&& notMine.data?.forceable === false,
-		`a refusal of a decision on a part this page does not list is said above the page's filter, once, with where to look and, where force waives it, "Accept anyway" with the read the form carried; a part that is gone is said so with nowhere to look and no force; and a form that names no part, or does not say what the page showed, is refused by the page, nothing asked of the core, the note typed handed back and no force offered (${topOf(elsewhere).slice(-90)})`);
+		`a refusal of a decision on a part this page does not list is said above the page's filter, once, with where to look and, where force waives it, "Accept anyway" with the read and the note the form carried, its button named for its part; a part that is gone is said so with nowhere to look and no force; and a form that names no part, or does not say what the page showed, is refused by the page, nothing asked of the core, the note typed handed back and no force offered (${topOf(elsewhere).slice(-90)})`);
 	// PR 3d-2's review pass 2. A part decided since the page showed it, through the action. Where the page lists it,
 	// the refusal stands beside its row and ends on what the row shows. Where it does not, as on the pending list the
 	// part has left, the refusal is at the top and names the status the part is in now, with that status's list a link
