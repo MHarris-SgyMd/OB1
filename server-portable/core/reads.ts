@@ -8,7 +8,7 @@ import { thoughtTitle, thoughtUrl } from "../thoughts.ts";
 import { mayLeaveBox, type EgressSubject } from "../egress.ts";
 import { providerDown, shownBase } from "../embed.ts";
 import { heardFrom } from "../provider-health.ts";
-import { fromItemTerm, type FromItem, ListCursorRefused, RELATIONS_FETCHED, storeKind, UUID_RE, type AuditChange, type EffectivePriority, type PriorityTerm, type PriorityWeights, type ListPosition, type ListSort, type LoggedSearchPage, type SupersessionProposal, type ThoughtHybridMatch, type ThoughtIdPage, type ThoughtKeywordMatch, type ThoughtListItem, type ThoughtStats, type ThoughtStore, type Unreviewed, type UnreviewedMark, type WorkerStatusRow } from "../store.ts";
+import { fromItemTerm, type FromItem, ListCursorRefused, RELATIONS_FETCHED, storeKind, UUID_RE, type AuditChange, type EffectivePriority, type PriorityTerm, type PriorityWeights, type ListPosition, type ListSort, type LoggedSearchPage, type SupersessionProposal, type ThoughtHybridMatch, type ThoughtIdPage, type ThoughtKeywordMatch, type ThoughtListItem, type ThoughtStats, type ThoughtStore, type ItemMarks, type OverrideMark, type UnreviewedMark, type WorkerStatusRow } from "../store.ts";
 import { keysInOrder, MOVED_READ, movedAmong, typesOf, type Moved, type MovedHit, type MovedType } from "../stated-status.ts";
 import { readJob, startJob, type JobHandle, type PublicJob, type StartJobOptions } from "../jobs.ts";
 import { brainInfo as readBrain, taskStates, type BrainInfo, type ReadOptions, type ServerFacts, type TaskStatusResult } from "../brain-info.ts";
@@ -574,15 +574,17 @@ const knownPriority = (p: Pick<EffectivePriority, "level" | "inheritedFrom" | "t
  * or waiting on a not_before; every term, named, as the agenda shows them; and `unreviewed` (SMD-3671 PR 3), sleep's
  * pending stale finding on the item: a mark that never moves a weight, an order or a rank (UnreviewedMark). A level
  * read from an open item or inherited carries its source's mark on `fromItem` and `inheritedFrom` (review pass 1):
- * the statement under review is the source's, and the item itself is not said stale for it.
+ * the statement under review is the source's, and the item itself is not said stale for it. `override` (SMD-5390 PR 2),
+ * the item's pending override finding, read with it and carried alike, its sources' too (OverrideMark).
  */
 export type PriorityOn = {
   kind: "thought" | "ticket"; key: string; self: boolean; effective: number; level: number | null;
-  inheritedFrom: { kind: string; key: string; level: number; hops: number; unreviewed: UnreviewedMark } | null;
+  inheritedFrom: { kind: string; key: string; level: number; hops: number; unreviewed: UnreviewedMark; override: OverrideMark } | null;
   fromItem: FromItem | null;
   dueAt: string | null; urgency: number; overdue: boolean; unblocks: number; settled: boolean; notBefore: string | null; waiting: boolean;
   terms: PriorityTerm[];
   unreviewed: UnreviewedMark;
+  override: OverrideMark;
 };
 /**
  * A result's priorities: the first PRIORITY_SHOWN, how many more, and how many tickets it names that were not read;
@@ -668,10 +670,10 @@ const priorityOn = (p: EffectivePriority, self: boolean): PriorityOn => {
   const as = self ? readAs(p) : null;
   return {
     kind: as !== null || p.item.kind === "ticket" ? "ticket" : "thought", key: as ?? p.item.key, self, effective: p.effective, level: p.level,
-    inheritedFrom: p.inheritedFrom ? { ...p.inheritedFrom, unreviewed: null } : null, fromItem: fromItemTerm(p.terms), dueAt: p.dueAt, urgency: p.urgency, overdue: p.overdue, unblocks: p.unblocks, settled: p.settled,
+    inheritedFrom: p.inheritedFrom ? { ...p.inheritedFrom, unreviewed: null, override: null } : null, fromItem: fromItemTerm(p.terms), dueAt: p.dueAt, urgency: p.urgency, overdue: p.overdue, unblocks: p.unblocks, settled: p.settled,
     notBefore: p.notBefore, waiting: p.waiting, terms: p.terms,
     // Not read until priorityRead reads the findings, the sources' marks too.
-    unreviewed: null,
+    unreviewed: null, override: null,
   };
 };
 
@@ -705,21 +707,22 @@ export function priorityLabels(read: PriorityRead, rows: readonly { id: string }
  * The priority label (SMD-3668 PR 2) for a page: one read, best-effort, as claimedOf — a brain before 122, a server
  * role without its grants, or a read that fails gives null, which the replies say. A ranked page passes its window's
  * answers (`have`), so only its tickets are asked; an empty page asks nothing (review pass 1). `weights`: the ranked
- * search's own (SMD-4193), so its tickets read as its window did. Then the labelled items' unreviewed marks
- * (priorityRead). Every caller but plan_context takes the labels alone.
+ * search's own (SMD-4193), so its tickets read as its window did. Then the labelled items' unreviewed and override
+ * marks (priorityRead). Every caller but plan_context takes the labels alone.
  */
-export async function priorityOf(store: Pick<ThoughtStore, "effectivePriority" | "staleUnreviewedOn">, rows: readonly PriorityRow[], have?: ReadonlyMap<string, EffectivePriority>, weights?: Partial<PriorityWeights>): Promise<Record<string, PriorityHit> | null> {
+export async function priorityOf(store: Pick<ThoughtStore, "effectivePriority" | "pendingMarksOn">, rows: readonly PriorityRow[], have?: ReadonlyMap<string, EffectivePriority>, weights?: Partial<PriorityWeights>): Promise<Record<string, PriorityHit> | null> {
   return (await priorityRead(store, rows, have, weights)).labels;
 }
 
 /**
- * The priority label and its unreviewed marks and their sources' (SMD-3671 PR 3), whose failure leaves every mark null
- * and the priorities as read: a first read of the keys the priority read asks, beside it (review pass 1: after it, the
- * marks cost every read a round trip), and a second, only when 122's answer names an item the first did not ask — a
- * level's source, or a ticket a row reads as — and the first read something. `unread` says why the marks were not all
- * read, if they were not (review pass 3: a return, where a callback dropped a failure's reason): plan_context's note.
+ * The priority label and its unreviewed and override marks and their sources' (SMD-3671 PR 3; SMD-5390 PR 2), whose
+ * failure leaves every mark null and the priorities as read: a first read of the keys the priority read asks, beside it
+ * (review pass 1: after it, the marks cost every read a round trip), and a second, only when 122's answer names an item
+ * the first did not ask — a level's source, or a ticket a row reads as — and the first read something. `unread` says
+ * why the marks were not all read, if they were not (review pass 3: a return, where a callback dropped a failure's
+ * reason): plan_context's note.
  */
-export async function priorityRead(store: Pick<ThoughtStore, "effectivePriority" | "staleUnreviewedOn">, rows: readonly PriorityRow[], have?: ReadonlyMap<string, EffectivePriority>, weights?: Partial<PriorityWeights>,
+export async function priorityRead(store: Pick<ThoughtStore, "effectivePriority" | "pendingMarksOn">, rows: readonly PriorityRow[], have?: ReadonlyMap<string, EffectivePriority>, weights?: Partial<PriorityWeights>,
   marks: MarkOpts = {}): Promise<{ labels: Record<string, PriorityHit> | null; unread: UnreviewedRead["failed"] }> {
   // Every row's own thought (a ranked page's, which `have` answers, included) and the tickets the priority read asks.
   const ask = priorityAsk(rows, { have });
@@ -747,7 +750,7 @@ export async function priorityRead(store: Pick<ThoughtStore, "effectivePriority"
   return { labels: Object.fromEntries(Object.entries(labels).map(([id, h]) => [id, withMarks(h, reads)])), unread: reads.find((r) => r.failed)?.failed ?? null };
 }
 
-// ── The unreviewed mark (SMD-3671 PR 3) ─────────────────────────────────────
+// ── The unreviewed and override marks (SMD-3671 PR 3; SMD-5390 PR 2) ────────
 
 /**
  * How a reply's marks are read (review pass 2): `leftMs`, what is left of its deadline when each read starts —
@@ -757,24 +760,27 @@ export type MarkOpts = { leftMs?: () => number };
 /** The unreviewed read's reach: one statement asks at most this many items, as 122's read does. */
 export const UNREVIEWED_READ = 1000;
 /**
- * One unreviewed read: the items it asked (by `kind:key`), those past its reach (`cut`), the pending stale finding of
- * each asked item that has one, and why it read nothing, if it did not: out of the reply's time, or failed — then
- * `fault`, its log line, which the caller says (sayFault) unless another failure already speaks for the reply.
+ * One unreviewed read: the items it asked (by `kind:key`), those past its reach (`cut`), the marks of each asked item
+ * that has a pending stale or override finding (SMD-5390 PR 2: one read for both), and why it read nothing, if it did
+ * not: out of the reply's time, or failed — then `fault`, its log line, which the caller says (sayFault) unless another
+ * failure already speaks for the reply.
  */
-type UnreviewedRead = { asked: Set<string>; cut: Set<string>; by: Map<string, Unreviewed>; failed: "deadline" | "failed" | null; fault: string | null };
+type UnreviewedRead = { asked: Set<string>; cut: Set<string>; by: Map<string, ItemMarks>; failed: "deadline" | "failed" | null; fault: string | null };
 /** A failed read's log line, said once. */
 const sayFault = (r: UnreviewedRead) => { if (r.fault) console.error(r.fault); };
 
 /**
- * Sleep's pending stale findings on these items (SMD-3671 PR 3, the maintainer's decisions of 2026-11-18): one indexed
+ * Sleep's pending stale findings on these items (SMD-3671 PR 3, the maintainer's decisions of 2026-11-18), and their
+ * pending override findings in the same statement (SMD-5390 PR 2, the maintainer's decision of 2026-12-16): one indexed
  * read of priority_findings for the distinct items, the first UNREVIEWED_READ alone, and none when there are none; under
  * `timeoutMs` when given (plan_context's deadline, none left none asked). Best-effort, as claimedOf and priorityOf: a
  * brain before 142, a role without SELECT on the table, or a read that fails reads nothing and says why in `failed`
  * and `fault` (none for the deadline, as the board's agenda logs none); it never throws, nor logs itself. A mark, not
- * a weight: no order, rank or filter reads it. It lags sleep's scan, which writes and moots findings at most every six
- * hours, and with sleep off there are none to read.
+ * a weight: no order, rank or filter reads it. A stale mark lags sleep's scan, which writes and moots findings at most
+ * every six hours, and with sleep off there are none to read; an override one set_priority and clear_priority open and
+ * moot at once (migration 172), the scan keeping it.
  */
-export async function unreviewedOf(store: Pick<ThoughtStore, "staleUnreviewedOn">, items: readonly MarkItem[], opts: { timeoutMs?: number } = {}): Promise<UnreviewedRead> {
+export async function unreviewedOf(store: Pick<ThoughtStore, "pendingMarksOn">, items: readonly MarkItem[], opts: { timeoutMs?: number } = {}): Promise<UnreviewedRead> {
   const asked = new Set<string>(), cut = new Set<string>(), ask: MarkItem[] = [];
   for (const i of items) {
     const k = itemKey(i);
@@ -787,43 +793,52 @@ export async function unreviewedOf(store: Pick<ThoughtStore, "staleUnreviewedOn"
   if (ask.length === 0) return none(null);
   if (opts.timeoutMs !== undefined && opts.timeoutMs <= 0) return none("deadline");
   try {
-    const found = await (opts.timeoutMs === undefined ? store.staleUnreviewedOn(ask) : store.staleUnreviewedOn(ask, { timeoutMs: opts.timeoutMs }));
-    return { asked, cut, by: new Map(found.map((f) => [itemKey(f.item), f.unreviewed])), failed: null, fault: null };
+    const found = await (opts.timeoutMs === undefined ? store.pendingMarksOn(ask) : store.pendingMarksOn(ask, { timeoutMs: opts.timeoutMs }));
+    return { asked, cut, by: new Map(found.map((f) => [itemKey(f.item), { unreviewed: f.unreviewed ?? false, override: f.override ?? false }])), failed: null, fault: null };
   } catch (e) {
     if (opts.timeoutMs !== undefined && faultCode(e) === "57014") return none("deadline");
-    return none("failed", `${readFailedLine("unreviewed: the priority findings read failed", e)}; priorities carry unreviewed: null`);
+    return none("failed", `${readFailedLine("unreviewed: the priority findings read failed", e)}; priorities carry unreviewed: null and override: null`);
   }
 }
 
+/** An item's two marks, or null for both when not checked. */
+type Checked = { unreviewed: UnreviewedMark; override: OverrideMark };
+const UNCHECKED: Checked = { unreviewed: null, override: null };
+const NONE: ItemMarks = { unreviewed: false, override: false };
+
 /**
- * An item's mark from its reads: its finding, false for none; null when the read that asked it failed (`cut` false) or
- * none reached it (`cut` true) — unless the read that left it past its reach failed too (review pass 4): then no second
- * read ran for it, and it is that failure's, not unchecked.
+ * An item's marks from its reads: its findings, false for none; null when the read that asked it failed (`cut` false)
+ * or none reached it (`cut` true) — unless the read that left it past its reach failed too (review pass 4): then no
+ * second read ran for it, and it is that failure's, not unchecked. `mark` the unreviewed mark, `override` the override
+ * mark (SMD-5390 PR 2), one read's and so null together.
  */
-export function markOf(reads: readonly UnreviewedRead[], item: MarkItem): { mark: UnreviewedMark; cut: boolean } {
+export function markOf(reads: readonly UnreviewedRead[], item: MarkItem): { mark: UnreviewedMark; override: OverrideMark; cut: boolean } {
   const k = itemKey(item);
   const r = reads.find((x) => x.asked.has(k));
-  if (r) return { mark: r.failed ? null : (r.by.get(k) ?? false), cut: false };
-  return { mark: null, cut: reads.some((x) => x.cut.has(k) && !x.failed) };
+  if (r) {
+    const m = r.failed ? UNCHECKED : (r.by.get(k) ?? NONE);
+    return { mark: m.unreviewed, override: m.override, cut: false };
+  }
+  return { mark: null, override: null, cut: reads.some((x) => x.cut.has(k) && !x.failed) };
 }
 
-/** A priority, an agenda item or a board ticket with its mark and its level's sources' marks. */
-function marked<T extends Markable>(p: T, mark: (i: MarkItem) => UnreviewedMark): T & { unreviewed: UnreviewedMark } {
+/** A priority, an agenda item or a board ticket with its marks and its level's sources' marks. */
+function marked<T extends Markable>(p: T, mark: (i: MarkItem) => Checked): T & Checked {
   return {
-    ...p, unreviewed: mark(p),
-    ...(p.fromItem ? { fromItem: { ...p.fromItem, unreviewed: mark({ kind: "item", key: p.fromItem.key }) } } : {}),
-    ...(p.inheritedFrom ? { inheritedFrom: { ...p.inheritedFrom, unreviewed: mark(p.inheritedFrom) } } : {}),
+    ...p, ...mark(p),
+    ...(p.fromItem ? { fromItem: { ...p.fromItem, ...mark({ kind: "item", key: p.fromItem.key }) } } : {}),
+    ...(p.inheritedFrom ? { inheritedFrom: { ...p.inheritedFrom, ...mark(p.inheritedFrom) } } : {}),
   };
 }
 
 /** A mark function over some reads that keeps the distinct items no read reached, in the order met (review passes 2 and 3). */
-function marker(mark: (i: MarkItem) => { mark: UnreviewedMark; cut: boolean }) {
+function marker(mark: (i: MarkItem) => ReturnType<typeof markOf>) {
   const cut = new Map<string, MarkItem>();
   return {
-    mark: (i: MarkItem) => {
+    mark: (i: MarkItem): Checked => {
       const m = mark(i);
       if (m.cut) cut.set(itemKey(i), { kind: i.kind, key: i.key });
-      return m.mark;
+      return { unreviewed: m.mark, override: m.override };
     },
     unchecked: () => (cut.size ? { unreviewedUnchecked: [...cut.values()] } : {}),
   };
@@ -842,25 +857,32 @@ function withMarks(h: PriorityHit, reads: readonly UnreviewedRead[]): PriorityHi
  * the marks a reply already read, plan_context's knowledge hits' — are not asked again; under `timeoutMs` when given.
  * `failed` says why that read read nothing, if it did not; its log line is said here.
  */
-export async function markItems<T extends Markable>(store: Pick<ThoughtStore, "staleUnreviewedOn">, items: readonly T[],
-  opts: { timeoutMs?: number; known?: ReadonlyMap<string, Unreviewed | false> } = {}): Promise<{ items: (T & { unreviewed: UnreviewedMark; unreviewedUnchecked?: MarkItem[] })[]; failed: UnreviewedRead["failed"] }> {
-  const known = opts.known ?? new Map<string, Unreviewed | false>();
+export async function markItems<T extends Markable>(store: Pick<ThoughtStore, "pendingMarksOn">, items: readonly T[],
+  opts: { timeoutMs?: number; known?: ReadonlyMap<string, ItemMarks> } = {}): Promise<{ items: (T & Checked & { unreviewedUnchecked?: MarkItem[] })[]; failed: UnreviewedRead["failed"] }> {
+  const known = opts.known ?? new Map<string, ItemMarks>();
   const read = await unreviewedOf(store, items.flatMap(marksOn).map((m) => m.item).filter((i) => !known.has(itemKey(i))), { timeoutMs: opts.timeoutMs });
   sayFault(read);
   // Past the read's reach, an item's marks are not checked, said apart from a failed read (review pass 3), as search's are.
   return {
     items: items.map((i) => {
-      const m = marker((x) => { const had = known.get(itemKey(x)); return had !== undefined ? { mark: had, cut: false } : markOf([read], x); });
+      const m = marker((x) => { const had = known.get(itemKey(x)); return had !== undefined ? { mark: had.unreviewed, override: had.override, cut: false } : markOf([read], x); });
       return { ...marked(i, m.mark), ...m.unchecked() };
     }),
     failed: read.failed,
   };
 }
 
-/** The marks a page's results carry that were read (a finding or none), by `kind:key`, the sources' included: what a later read in the same reply need not ask again. */
-export function knownMarks(hits: readonly { priority?: readonly PriorityOn[] | null }[]): Map<string, Unreviewed | false> {
-  const out = new Map<string, Unreviewed | false>();
-  for (const m of hits.flatMap((h) => h.priority ?? []).flatMap(marksOn)) if (m.mark !== null && m.mark !== undefined) out.set(itemKey(m.item), m.mark);
+/**
+ * The marks a page's results carry that were read (a finding or none), by `kind:key`, the sources' included: what a
+ * later read in the same reply need not ask again. Both marks are one read's, so an item is known when its unreviewed
+ * mark was read and its override mark was too (SMD-5390 PR 2): one without it (a value built before the override
+ * mark) is asked again.
+ */
+export function knownMarks(hits: readonly { priority?: readonly PriorityOn[] | null }[]): Map<string, ItemMarks> {
+  const out = new Map<string, ItemMarks>();
+  for (const m of hits.flatMap((h) => h.priority ?? []).flatMap(marksOn)) {
+    if (m.mark !== null && m.mark !== undefined && m.override !== null && m.override !== undefined) out.set(itemKey(m.item), { unreviewed: m.mark, override: m.override });
+  }
   return out;
 }
 
