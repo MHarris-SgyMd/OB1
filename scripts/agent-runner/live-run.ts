@@ -730,7 +730,10 @@ export function runInputFor(a: { state: string; ticket: BriefTicket; base: strin
  */
 const SESSION_LIMITS: Omit<SessionLimits, "maxBudgetUsd" | "maxTurns"> = { model: "claude-opus-5-5", effort: "xhigh" };
 
-/** A session's limits as it is started: the model and effort, and the budget and the turns its request carries, which its brief names (SMD-5313). */
+/**
+ * A session's limits as it is started: the model and effort, and the budget and the turns its request carries, which a
+ * worker's brief names (SMD-5313).
+ */
 export function sessionLimitsFor(req: Pick<SessionRequest, "maxBudgetUsd" | "maxTurns">): SessionLimits {
   return { ...SESSION_LIMITS, maxBudgetUsd: req.maxBudgetUsd, maxTurns: req.maxTurns };
 }

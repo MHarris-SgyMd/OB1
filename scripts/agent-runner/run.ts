@@ -47,7 +47,7 @@ export type SessionRequest = {
   maxBudgetUsd: number;
   /** The session's time limit, in milliseconds. */
   timeLimitMs: number;
-  /** `--max-turns` for this session (RunLimits `maxTurns`), the figure its brief names (SMD-5313). */
+  /** `--max-turns` for this session (RunLimits `maxTurns`), which a worker's brief names (SMD-5313). */
   maxTurns: number;
   /** The session id to resume — the worker's for its resume, the review's for its second read (SMD-4573) — else undefined. */
   resume?: string;
@@ -1031,9 +1031,11 @@ export async function run(input: RunInput): Promise<RunResult> {
   // (no done bundle) still reads as one.
   const checkpointPath = join(deps.workerTmp, "checkpoint.bundle");
   const claimForBrief = input.claimId ?? "(none yet — a local run; the claim is cut 2c)";
-  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed, ...(input.neighbours ? { neighbours: input.neighbours } : {}), pacing: { limits: { timeMs: limits.workerMs, turns: limits.maxTurns, budgetUsd: limits.workerBudgetUsd }, checkpointPath } });
+  // The worker's limits, built once: its brief names them and its session is started with them (SMD-5313).
+  const workerLimits = { timeMs: limits.workerMs, turns: limits.maxTurns, budgetUsd: limits.workerBudgetUsd };
+  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed, ...(input.neighbours ? { neighbours: input.neighbours } : {}), pacing: { limits: workerLimits, checkpointPath } });
   startSession(dir, "worker");
-  const w = await deps.runWorker({ root: clone, prompt: workerBrief, maxBudgetUsd: limits.workerBudgetUsd, timeLimitMs: limits.workerMs, maxTurns: limits.maxTurns });
+  const w = await deps.runWorker({ root: clone, prompt: workerBrief, maxBudgetUsd: workerLimits.budgetUsd, timeLimitMs: workerLimits.timeMs, maxTurns: workerLimits.turns });
   const wEnd = recordSession(dir, "worker", w, null);
   // The API not answering before the worker made any tool call is the environment's: Anthropic did not answer before
   // the work started (docs, "On a failure"), so the label is kept for a later run. An API error that refused this
@@ -1132,13 +1134,14 @@ export async function run(input: RunInput): Promise<RunResult> {
   const unread = reviewSessionId === null ? "the review session gave no id to resume it by" : room.ok ? null : room.why;
   if (decision.resume && sessionId !== null && reviewSessionId !== null && unread === null) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s); resuming the worker to address them ($${decision.budgetUsd.toFixed(2)} left)`); });
-    const resumeBrief = buildResumeBrief({ findings, branch, bundlePath, limits: { timeMs: limits.resumeMs, turns: limits.maxTurns, budgetUsd: decision.budgetUsd }, checkpointPath });
+    const resumeLimits = { timeMs: limits.resumeMs, turns: limits.maxTurns, budgetUsd: decision.budgetUsd };
+    const resumeBrief = buildResumeBrief({ findings, branch, bundlePath, limits: resumeLimits, checkpointPath });
     // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the
     // way out) is then said to have written none (takeResume), instead of the stale bundle being read as a resume that
     // made no new commit.
     rmSync(bundlePath, { force: true });
     startSession(dir, "worker");
-    const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, maxTurns: limits.maxTurns, resume: sessionId });
+    const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: resumeLimits.budgetUsd, timeLimitMs: resumeLimits.timeMs, maxTurns: resumeLimits.turns, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
     const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, kind: "not-taken" };
     if (take.takeable) {
