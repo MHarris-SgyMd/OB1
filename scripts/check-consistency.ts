@@ -12313,6 +12313,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "scripts/agent-runner/probes-check.ts": names("a refusedPart test case lists it among the paths the guard allows; it opens no file"),
     "scripts/agent-runner/publish-check.ts": names("the facts self-check lists it as a sample CI-check file in a buildPrBody fixture; it opens no file"),
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names the checker; it opens no file"),
+    "scripts/copied-code.json": names("a key of the copied-code record, a pair of files whose copies check-copies.ts counts (SMD-5386); data, which check-copies.ts reads in repo-consistency, a job no path skips"),
     "scripts/gen-tools.ts": names("a sentence in the note it writes into tools.json"),
     "scripts/gen-version.ts": names("a sentence in the comment it writes into db/version.mjs"),
     "scripts/mechanism-yield.ts": names("a sample commit body in its own cases"),
@@ -12325,6 +12326,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   ".github/ci/legs.sh": {},
   ".github/ci/changes.sh": {},
   ".github/ci/test-counts-page.ts": {
+    "scripts/check-copies.ts": names("NOT_A_TEST keeps it in the copy check's scope, and the scope's probe lists it (SMD-5386); the check reads it only as one of the files git ls-files lists, in repo-consistency, a job no path skips"),
     "db/ci-parity.sh": reads("the local mirror of CI runs it; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
   },
   ".github/workflows/release.yml": {
