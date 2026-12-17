@@ -321,8 +321,8 @@ jobs:
       # from the commit's frozen lockfile. setup.ts's own self-check holds the
       # staging, the put and a run's check on a stand-in for `bun install`.
       # This first copies the runner's files, with what they reach, to a
-      # directory with no node_modules and requires each to load under the
-      # runner's flags: a file that loads a package at a module's top level
+      # directory with no node_modules and requires each that can be started
+      # to load under the runner's flags: a file that loads a package at a module's top level
       # would run its code before a run's check, and stop the tick at load when
       # the package is gone. Then it runs the real install, against a registry
       # of the check's own on 127.0.0.1 that serves a made-up package and writes

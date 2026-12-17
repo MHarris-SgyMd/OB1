@@ -26,8 +26,8 @@
  * runner's flags. A file that imports a package at a module's top
  * level, by a plain import, by one written without its ending, or by an `await import()` there, loads the package
  * with it: before a run's check of the install's packages, and not at all when the package is gone, which stops the
- * tick and `setup.ts` at load. Check 66 refuses the plain forms by name; this holds the harm itself, whatever the
- * form (review pass 2).
+ * tick and `setup.ts` at load. Then the same files again with a stand-in for each pinned package beside them, which
+ * leaves a mark when loaded: none may, so a load guarded by a `try` or a catch is seen too (review passes 2 and 3).
  *
  * The registry is a child process: the real install is a synchronous spawn, and a registry in this process could not
  * answer it. A check of its own because it needs a loopback socket, which a worker's sandbox denies; CI runs it.
@@ -37,7 +37,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { START_FLAGS } from "./guard.ts";
@@ -153,6 +153,23 @@ export async function selfCheck(): Promise<number> {
     ok(notLoaded !== null && notLoaded.length === others.length + 1 && (notLoaded.find((l) => l.startsWith(`${controlFile}: `)) ?? "").includes("Cannot find package"), `the control: in the copy, a file that imports at its top a package no one has fails to load, so this check can see one that does (${notLoaded === null ? `the child said ${JSON.stringify(loadedAll.stderr.toString().slice(-200))}` : `${notLoaded.length} of ${inTree.length} failed`})`);
     ok(loadedAll.exitCode === 0 && others.length === 0 && startable.length >= 25 && ["tick.ts", "setup.ts", "live-run.ts", "report.ts", "probes.ts", "guard.ts"].every((n) => startable.includes(join(import.meta.dir, n))) && !existsSync(join(tree, "scripts", "node_modules")), `with no node_modules beside them, each of the ${startable.length} files of the runner that can be started loads in a child started with the runner's flags (${copied.size} files copied, with what they reach): none loads a package at a module's top level, in any form, so a run's check comes before any package's code, and the tick and setup.ts still start when one is gone${others.length ? ` (NOT LOADED: ${others.slice(0, 3).join(" | ").slice(0, 400)})` : ""}${loadedAll.exitCode === 0 ? "" : ` (exit ${loadedAll.exitCode}: ${loadedAll.stderr.toString().slice(-300)})`}`);
 
+    // The same files again, a stand-in for each pinned package now beside them, which leaves a mark when it is loaded.
+    // A file may guard its load (a try about an import() at its top, a promise with a catch of its own): with no
+    // package there it then loads, and the rows above pass, while in the install, where the package is, its code
+    // would run before a run's check (review pass 3, a mutant). So nothing may load a pinned package at all here.
+    const marks = join(root, "loaded-marks");
+    mkdirSync(marks);
+    const pinned = ((r) => (r.ok ? Object.keys(r.pins) : []))(pinsOf(readFileSync(join(repo, PACKAGES_DIR, "package.json"), "utf8")));
+    for (const name of [...pinned, PACKAGE]) {
+      const at = join(tree, PACKAGES_DIR, "node_modules", name);
+      mkdirSync(at, { recursive: true });
+      writeFileSync(join(at, "package.json"), JSON.stringify({ name, version: "0.0.0", exports: { ".": "./index.cjs", "./*": "./index.cjs" } }));
+      writeFileSync(join(at, "index.cjs"), `require("node:fs").writeFileSync(${JSON.stringify(join(marks, name.replace("/", "+")))}, "x");\nmodule.exports = new Proxy({}, { get: () => () => ({}) });\n`);
+    }
+    const loadedAgain = Bun.spawnSync([process.execPath, ...START_FLAGS, loader, JSON.stringify(inTree)], { cwd: tree, env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, HOME: join(root, "home-loads"), TMPDIR: root, NO_COLOR: "1" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: CHILD_MS, killSignal: "SIGKILL" });
+    const marked = readdirSync(marks).sort();
+    ok(loadedAgain.exitCode === 0 && pinned.length > 0 && JSON.stringify(marked) === JSON.stringify([PACKAGE]), `with a stand-in for each pinned package (${pinned.join(", ")}) beside the copies, loading each file that can be started loads none of them, guarded or not: the control's alone leaves its mark (marks: ${marked.join(", ") || "none"}; exit ${loadedAgain.exitCode})`);
+
     // The two tarballs: each a `package` directory, as npm packs one.
     const served = join(root, "registry");
     mkdirSync(served);
@@ -263,8 +280,10 @@ export async function selfCheck(): Promise<number> {
     ok(JSON.stringify(packagesInstallEnv("/a/bin/bun", "/s/staging/work")) === JSON.stringify({ PATH: "/a/bin:/usr/bin:/bin", HOME: `/s/staging/${STAGE_HOME}`, BUN_INSTALL_CACHE_DIR: `/s/staging/${STAGE_CACHE}`, NO_COLOR: "1" }), "the install's environment is four names, built from nothing: its path, the home and the cache beside its working directory in the staging directory, and no colour");
     ok(staged.ok, `the real install stages the package, from a caller whose environment and home would each spoil an install they reached${staged.ok ? "" : `: ${staged.problem.slice(0, 400)}`}`);
     if (!staged.ok) return done();
-    const source = treeDigest(packedOf(PACKAGE).source);
-    ok(source.ok && staged.staged.record.packages[PACKAGE]?.version === VERSION && staged.staged.record.packages[PACKAGE]?.digest === source.digest && staged.staged.record.packages[PACKAGE]?.files === 2, "at its pin, its files the tarball's own, byte for byte, and no file more");
+    // What node_modules should hold: the package's own directory, its files the tarball's, and nothing else.
+    cpSync(packedOf(PACKAGE).source, join(root, "expected", PACKAGE), { recursive: true });
+    const expected = treeDigest(join(root, "expected"));
+    ok(expected.ok && staged.staged.record.digest === expected.digest && staged.staged.record.files === 2, "at its pin, its files the tarball's own, byte for byte, and nothing else in the node_modules staged: its digest, whole, is the digest of the tarball's files under the package's name");
     ok(JSON.stringify(stagedAsked) === JSON.stringify([tarball(PACKAGE)]), `the registry was asked for that one tarball and nothing else: not for the development tool, and not to resolve a name (asked ${JSON.stringify(stagedAsked)})`);
     ok(!existsSync(ran.pre) && !existsSync(ran.post), "neither the package.json's preinstall nor its postinstall ran");
     ok(staged.staged.nodeModules === join(state, PACKAGES_MAKING, STAGE_WORK, "node_modules") && readdirSync(join(state, PACKAGES_MAKING, STAGE_CACHE)).length > 0 && existsSync(join(state, PACKAGES_MAKING, STAGE_HOME)), "the install ran on the cache and the home of its own staging directory, and its cache holds what it fetched");
@@ -313,7 +332,7 @@ export async function selfCheck(): Promise<number> {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
-    ok(again.ok && JSON.stringify(againAsked) === JSON.stringify([tarball(PACKAGE)]) && again.staged.record.packages[PACKAGE]?.digest === staged.staged.record.packages[PACKAGE]?.digest, `and with the true tarball served again, a third stage fetches it and stages the same files (asked ${JSON.stringify(againAsked)})`);
+    ok(again.ok && JSON.stringify(againAsked) === JSON.stringify([tarball(PACKAGE)]) && again.staged.record.digest === staged.staged.record.digest, `and with the true tarball served again, a third stage fetches it and stages the same files (asked ${JSON.stringify(againAsked)})`);
     if (!again.ok) return done();
 
     // The time limit: a stand-in for Bun that ignores the signal a polite stop sends is killed at the limit all the
@@ -355,7 +374,7 @@ export async function selfCheck(): Promise<number> {
     rmSync(join(install, PACKAGES_DIR, "node_modules"), { recursive: true });
     const gone = bun("gone", [...START_FLAGS, probe], join(install, PACKAGES_RUNNER_DIR), true);
     const goneAsked = asked();
-    ok(gone.code === 1 && gone.said.includes("Cannot find package") && goneAsked.length === 0 && (packagesProblem(state, install) ?? "").includes("is not in"), `with the package gone from the install, the child fails naming it, the registry is asked nothing, and a run is refused before it (exit ${gone.code}, asked ${JSON.stringify(goneAsked)})`);
+    ok(gone.code === 1 && gone.said.includes("Cannot find package") && goneAsked.length === 0 && (packagesProblem(state, install) ?? "").includes("node_modules is not there"), `with the package gone from the install, the child fails naming it, the registry is asked nothing, and a run is refused before it (exit ${gone.code}, asked ${JSON.stringify(goneAsked)})`);
   } catch (e) {
     ok(false, `the measure threw: ${String((e as Error)?.message ?? e).slice(0, 300)}`);
   } finally {

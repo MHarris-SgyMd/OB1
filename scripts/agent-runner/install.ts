@@ -81,10 +81,11 @@ export function copyClaude(state: string, source: string, version: string): Clau
 
 /**
  * What a make did about the commit's run-time packages: its pins; whether they were installed now, were held as they
- * were (neither a pin nor the lockfile moved, the files as put), or the commit pins none, with what an earlier commit's
- * left in the install then removed or nothing there; and why a put or a removal failed, the move made.
+ * were (neither a pin nor the lockfile moved, the files as put), were staged and not put (the lockfile git wrote out
+ * is not the commit's), or the commit pins none, with what an earlier commit's left in the install then removed or
+ * nothing there; and why a put or a removal failed, the move made.
  */
-export type InstallPackages = { pins: Pins; put: "installed" | "as they were" | "none" | "removed"; problem: string | null };
+export type InstallPackages = { pins: Pins; put: "installed" | "staged, not put" | "as they were" | "none" | "removed"; problem: string | null };
 
 export type InstallResult =
   | { ok: true; path: string; commit: string; from: string | null; changed: string[]; changedProblem: string | null; tidyRan: boolean; tidied: number; tidyProblem: string | null; packages: InstallPackages }
@@ -145,10 +146,13 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
     // Not removed here: it may be anything. A clone stopped partway before SMD-4513 left one with no commit.
     if (head.code !== 0 || !/^[0-9a-f]{40}$/.test(head.stdout.trim())) return fail(`${path} is there and is not a checkout at a commit (a make stopped partway before SMD-4513 leaves one so): look at it, remove it, and run \`setup.ts checkout\` again`, head.stderr);
     from = head.stdout.trim();
-    const status = git(["-C", path, "status", "--porcelain"]);
+    const status = git(["-C", path, "status", "--porcelain", "--untracked-files=normal"]);
     if (status.code !== 0) return fail(`${path}'s status couldn't be read`, status.stderr);
-    // Named, with how each is put back: this is also what answers the command a refused run was told to run (review pass 2).
+    // Named, with how each is put back: this is also what answers the command a refused run was told to run.
     if (status.stdout.trim() !== "") return { ok: false, problem: `${path} has changes of its own (${changesWords(status.stdout)}): it is left as it is. ${PUT_BACK(path)}` };
+    // And under scripts/ the ignored too, as a run reads it: what refuses a run refuses a move, in the same words.
+    const scripts = scriptsProblem(git, path);
+    if (scripts !== null) return { ok: false, problem: `${scripts}: it is left as it is` };
   } else {
     mkdirSync(state, { recursive: true, mode: 0o700 });
     work = join(state, INSTALL_MAKING);
@@ -233,14 +237,15 @@ export function makeInstall(git: GitRun, state: string, source: string, commit: 
     put = { pins, put: "as they were", problem: dropStaged(state) };
   } else {
     // The lockfile as git wrote it out is the one staged from: a line-ending rule would make it another, and a run
-    // could not tell that from an edit (it reads the file). Not so today: no such rule, and git's own config is not read.
+    // could not tell that from an edit (it reads the file). The repository has no such rule (check 66); the
+    // maintainer's own attributes file (`~/.config/git/attributes`) could hold one, and this is what says so.
     let written: string | null;
     try {
       written = readFileSync(join(path, PACKAGES_DIR, "bun.lock"), "utf8");
     } catch {
       written = null;
     }
-    put = { pins, put: "installed", problem: written === lockText ? putPackages(state, path, staged) : `the install's ${PACKAGES_DIR}/bun.lock, as git wrote it out, is not the commit's own text (a line-ending rule, say): the packages are staged at ${shownText(staged.nodeModules)} and were not put, since no run could tell that file from an edited one` };
+    put = written === lockText ? { pins, put: "installed", problem: putPackages(state, path, staged) } : { pins, put: "staged, not put", problem: `the install's ${PACKAGES_DIR}/bun.lock, as git wrote it out, is not the commit's own text (a line-ending rule, in the repository's attributes or your own, say): the packages are staged at ${shownText(staged.nodeModules, 4096)} and were not put, since no run could tell that file from an edited one` };
   }
   let changed: string[] = [];
   let changedProblem: string | null = null;
@@ -271,7 +276,7 @@ function changesWords(porcelain: string): string {
   return `${lines.length} path(s): ${lines.slice(0, 5).map((l) => shownText(l.trim(), 120)).join("; ")}${lines.length > 5 ? `; and ${lines.length - 5} more` : ""}`;
 }
 /** How a change in the install is put back. */
-const PUT_BACK = (install: string): string => `Put a changed file back with \`git -C ${shownText(install)} checkout -- <its path>\`, and remove what was added (a line that begins ?? or !!)`;
+const PUT_BACK = (install: string): string => `Put a changed file back with \`git -C ${shownText(install, 4096)} checkout -- <its path>\`, and remove what was added (a line that begins ?? or !!)`;
 
 /**
  * What under the install's scripts/ is other than its commit has it, or null: asked of git, the ignored shown too.
@@ -281,16 +286,26 @@ const PUT_BACK = (install: string): string => `Put a changed file back with \`gi
  * tsconfig's or a jsconfig's `paths`, and a package.json's own name and `exports`, from the importing file's
  * directory upward; an edited bun.lock or package.json is not the one the packages were put from. Review pass 1
  * listed three such names and pass 2 found a fourth, so this lists what may be there instead. An empty directory is
- * not seen by git, and turns nothing. Bun's own resolver is not asked: within one process it answers from what it
+ * not seen by git, and turns nothing, unless an ignore rule names it: an empty node_modules is listed, and refused
+ * like a full one. Bun's own resolver is not asked: within one process it answers from what it
  * first saw (measured), so a check after a put would read the state before it.
+ *
+ * The answer is git's, of the install's own `.git`: an index entry marked skip-worktree or assume-unchanged, a clean
+ * filter or another work tree named in its config changes it. That needs a writer in the install's `.git`, who could
+ * as well edit the runner's code; this is for what an accident leaves. The maintainer's own ignore file
+ * (`~/.config/git/ignore`) is read, since the runner's git runs on the real home: a path it ignores is listed as
+ * ignored, and refused all the same.
  */
 export function scriptsProblem(git: GitRun, install: string): string | null {
-  const status = git(["--no-optional-locks", "-C", install, "status", "--porcelain", "--ignored", "--", PACKAGES_DIR]);
-  if (status.code !== 0) return `whether the install has changes of its own under ${PACKAGES_DIR}/ couldn't be read (${shownText(status.stderr.trim() || "git said nothing", 200)}): look at ${shownText(install)}`;
+  // Named, not found: with the install's .git gone, git would answer for a repository above it. And listed one
+  // way whatever the install's own config says: untracked files shown, each ignored path by itself (a directory
+  // left holding Finder's file alone would otherwise be one line, and no one's to let be), submodules read.
+  const status = git(["--no-optional-locks", `--git-dir=${join(install, ".git")}`, `--work-tree=${install}`, "status", "--porcelain", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none", "--", PACKAGES_DIR]);
+  if (status.code !== 0) return `whether the install has changes of its own under ${PACKAGES_DIR}/ couldn't be read (${shownText(status.stderr.trim() || "git said nothing", 200)}): look at ${shownText(install, 4096)}`;
   const other = status.stdout.split("\n").filter((line) => {
     if (line.trim() === "") return false;
     const path = line.slice(3);
-    return !(line.startsWith("!! ") && (path === `${PACKAGES_DIR}/node_modules/` || path === ".DS_Store" || path.endsWith("/.DS_Store")));
+    return !(line.startsWith("!! ") && (path === `${PACKAGES_DIR}/node_modules/` || path.endsWith("/.DS_Store")));
   });
   if (other.length === 0) return null;
   return `the install has changes of its own under ${PACKAGES_DIR}/ (${changesWords(other.join("\n"))}), where one can turn a package's name away from what was put, or is a change to the runner's own code. ${PUT_BACK(install)}`;
@@ -318,7 +333,7 @@ export function packagesLine(git: GitRun, state: string, here: string): { ok: bo
     return changed === null ? packagesReport(state, here) : { ok: false, text: changed };
   }
   const install = join(state, INSTALL_DIR);
-  return { ok: true, text: `not read here: this checkout (${shownText(here)}) is not the runner's install, and the record is of the install's packages alone. Run \`bun ${START_FLAGS.join(" ")} ${shownText(join(install, "scripts/agent-runner/setup.ts"))} verify\` to read them (an install from before SMD-5376 prints no such line: move it first). A run started from this checkout, where a probe stamp allows one, loads this checkout's own node_modules, which nothing checks` };
+  return { ok: true, text: `not read here: this checkout (${shownText(here, 4096)}) is not the runner's install, and the record is of the install's packages alone. Run \`bun ${START_FLAGS.join(" ")} ${shownText(join(install, "scripts/agent-runner/setup.ts"), 4096)} verify\` to read them (an install from before SMD-5376 prints no such line: move it first). A run started from this checkout, where a probe stamp allows one, loads this checkout's own node_modules, which nothing checks` };
 }
 
 /** `path` with its links resolved (macOS's `/var` is `/private/var`), or as given when it can't be. */

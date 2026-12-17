@@ -13,15 +13,14 @@
  *     working directory, its home and its package cache, each made new. So Bun checks every tarball against the
  *     lockfile's checksum (a cache that outlives a stage answers the next one with no such check, measured), no
  *     development tool comes with them and no script runs. It then reads each installed package's name and version
- *     against its pin, takes a digest of its files, and refuses anything the install put beside the pinned packages
- *     (a package one of them brought, a `.bin`), which no digest would cover;
+ *     against its pin, refuses anything the install put beside the pinned packages (a package one of them brought, a
+ *     `.bin`), and takes one digest of the node_modules it made, whole;
  *   - putPackages, once the install is at that commit, puts the staged `node_modules` in its place and writes the
- *     record of what was put, PACKAGES_RECORD, beside the probe stamp: the pins, the lockfile's digest, and each
- *     package's version and files' digest;
- *   - packagesProblem is the check a run makes, and `setup.ts verify` shows: the install's pins and lockfile are the
- *     record's, each package in the install is at its pin and has the files the record's digest was taken of, and
- *     nothing is beside them in its node_modules. An install that pins nothing holds when its node_modules is empty or
- *     absent. Beside it, install.ts scriptsProblem asks git that nothing else under the install's scripts/ is other
+ *     record of what was put, PACKAGES_RECORD, beside the probe stamp: the pins, the lockfile's digest, and the
+ *     node_modules' digest;
+ *   - packagesProblem is the reading a run makes, and `setup.ts verify` shows: the install's pins and lockfile are
+ *     the record's, and its node_modules has the record's digest, so nothing in it changed, came or went. An install
+ *     that pins nothing holds when its node_modules is empty or absent. Beside it, install.ts scriptsProblem asks git that nothing else under the install's scripts/ is other
  *     than committed: that is what would turn a package's name elsewhere.
  *
  * The packages are staged before the install moves, so a failed install (no network, a lockfile that disagrees) moves
@@ -31,9 +30,9 @@
  *
  * What the check is not. It reads files before a run's sessions start. A file that imports a package at its top has
  * loaded it by then, so the file that imports one is itself loaded by an `import()` inside the function that runs
- * after this check, never at a module's top level (a top-level `await import()` loads with its importer too). Check 66
- * refuses a plain import of such a file, and install-packages-check.ts holds the harm itself: every file of the
- * runner loads with no package beside it. The order inside a run is its importer's to hold. And it is the install's: a run started from another checkout,
+ * after this check, never at a module's top level (a top-level `await import()` loads with its importer too).
+ * install-packages-check.ts holds that: each file of the runner that can be started loads with no package beside it.
+ * The order inside a run is its importer's to hold. And it is the install's: a run started from another checkout,
  * under a stamp made there, loads that checkout's own node_modules, which no record covers (install.ts
  * runPackagesProblem).
  *
@@ -66,12 +65,14 @@ export const STAGE_CACHE = "cache";
  * `bun install`'s arguments: the lockfile as committed, run-time packages alone, no script (a package's, or the
  * package.json's own `preinstall` and `postinstall`, which Bun otherwise runs), and each file a copy of its own, not a
  * link into the cache: `copyfile`, since Linux's Bun answers packages.ts's `clonefile` with hard links (measured on
- * 1.4.3). install-packages-check.ts measures each on a real install.
+ * 1.4.3). install-packages-check.ts measures `--production`, `--ignore-scripts` and, on Linux, the backend on a real
+ * install; `--frozen-lockfile` it holds by its row of these six alone (its work shows only on a package.json and
+ * lockfile that disagree, which makes Bun ask the real registry).
  */
 export const PACKAGES_INSTALL_ARGS = ["install", "--frozen-lockfile", "--production", "--ignore-scripts", "--backend=copyfile", "--no-progress"] as const;
 /** How long one install may take, in milliseconds. */
 export const PACKAGES_INSTALL_MS = 120_000;
-/** The most files and directories a package may hold, together, and the most bytes, read for its digest: xstate 5.33.5 has 132 files in 2.6 MB. */
+/** The most files and directories the install's node_modules may hold, together, and the most bytes, read for its digest: xstate 5.33.5 has 132 files of 2.3 MB. */
 export const PACKAGE_MAX_FILES = 5_000;
 export const PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
 /** The keys a package.json that pins a package may have. Any other can change what an install puts, or run at one. */
@@ -116,6 +117,8 @@ export function pinsOf(packageJson: string): { ok: true; pins: Pins } | { ok: fa
 const samePins = (a: Pins, b: Pins): boolean => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort());
 const pinWords = (pins: Pins): string => Object.keys(pins).sort().map((n) => `${n} ${pins[n]}`).join(", ") || "none";
 const errorWords = (e: unknown): string => shownText((e as Error)?.message ?? String(e), 200);
+/** A path, shown whole: one cut short could not be found, and the command a refusal gives could not be run. */
+const shownPath = (path: string): string => shownText(path, 4096);
 
 /** `path` with its links resolved, or as given when it can't be. */
 function realOf(path: string): string {
@@ -172,14 +175,14 @@ function removeAll(path: string): string | null {
       rmSync(path, { recursive: true, force: true });
       return null;
     } catch (e) {
-      return `${shownText(path)} couldn't be removed (${errorWords(e)}): look at it, and remove it`;
+      return `${shownPath(path)} couldn't be removed (${errorWords(e)}): look at it, and remove it`;
     }
   }
 }
 
 /**
- * A digest of a package's directory: every file's path from the directory with its bytes' digest, and every
- * directory's path, in path order whatever order the disk lists them in. A link, or anything but a file or a
+ * A digest of a directory (the install's node_modules, whole): every file's path from the directory with its bytes'
+ * digest, and every directory's path, in path order whatever order the disk lists them in. A link, or anything but a file or a
  * directory, is refused, so the digest is of what an import would read and of nothing outside it. A file's mode is
  * no part of it, nor is a plain `.DS_Store`, which Finder leaves in a folder it has shown and no import reads. Bounded by PACKAGE_MAX_FILES, files and directories together, and PACKAGE_MAX_BYTES (a self-check
  * gives its own), the bytes counted by their sizes before any is read. A file or a directory that can't be read is a
@@ -197,15 +200,15 @@ export function treeDigest(dir: string, maxFiles = PACKAGE_MAX_FILES, maxBytes =
       if (name === FINDER_FILE && st.isFile()) continue;
       if (st.isDirectory()) {
         dirs.push(`${r}/`);
-        if (paths.length + dirs.length > maxFiles) return `${shownText(dir)} holds more than ${maxFiles} files and directories`;
+        if (paths.length + dirs.length > maxFiles) return `${shownPath(dir)} holds more than ${maxFiles} files and directories`;
         const problem = walk(path, r);
         if (problem) return problem;
       } else if (st.isFile()) {
         paths.push(r);
         bytes += st.size;
-        if (paths.length + dirs.length > maxFiles) return `${shownText(dir)} holds more than ${maxFiles} files and directories`;
-        if (bytes > maxBytes) return `${shownText(dir)} holds more than ${maxBytes} bytes`;
-      } else return `${shownText(path)} is neither a file nor a directory (a link, say)`;
+        if (paths.length + dirs.length > maxFiles) return `${shownPath(dir)} holds more than ${maxFiles} files and directories`;
+        if (bytes > maxBytes) return `${shownPath(dir)} holds more than ${maxBytes} bytes`;
+      } else return `${shownPath(path)} is neither a file nor a directory (a link, say)`;
     }
     return null;
   };
@@ -214,9 +217,9 @@ export function treeDigest(dir: string, maxFiles = PACKAGE_MAX_FILES, maxBytes =
     try {
       top = lstatSync(dir);
     } catch {
-      return { ok: false, problem: `${shownText(dir)} is not there` };
+      return { ok: false, problem: `${shownPath(dir)} is not there` };
     }
-    if (!top.isDirectory()) return { ok: false, problem: `${shownText(dir)} is not a directory` };
+    if (!top.isDirectory()) return { ok: false, problem: `${shownPath(dir)} is not a directory` };
     const problem = walk(dir, "");
     if (problem) return { ok: false, problem };
     // Each path with its bytes' digest, and each directory's path with none, as JSON: a name with a line break in it
@@ -224,15 +227,15 @@ export function treeDigest(dir: string, maxFiles = PACKAGE_MAX_FILES, maxBytes =
     const entries: [string, string][] = [...paths.map((rel): [string, string] => [rel, sha256Hex(readFileSync(join(dir, rel)))]), ...dirs.map((rel): [string, string] => [rel, ""])].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     return { ok: true, digest: sha256Hex(JSON.stringify(entries)), files: paths.length };
   } catch (e) {
-    return { ok: false, problem: `${shownText(dir)} can't be read whole: ${errorWords(e)}` };
+    return { ok: false, problem: `${shownPath(dir)} can't be read whole: ${errorWords(e)}` };
   }
 }
 
 /**
  * What `nodeModules` holds that no pin accounts for: a package the pinned ones brought, a `.bin` of commands, anything
- * else. The record's digests are of the pinned packages, so what is beside them would be covered by nothing: a stage
- * that finds any is refused, and so is an install found with one. A scope's directory is read one level down. With no
- * pins, everything there is one, a plain `.DS_Store` aside.
+ * else. A stage that finds any is refused: what is installed is what package.json names, and a package with
+ * dependencies or commands of its own is taken on purpose or not at all. A scope's directory is read one level down.
+ * With no pins, everything there is one, a plain `.DS_Store` aside, which is how an install that pins nothing is read.
  */
 function strays(nodeModules: string, pins: Pins): string[] {
   const out: string[] = [];
@@ -261,15 +264,22 @@ function strays(nodeModules: string, pins: Pins): string[] {
         inScope = null;
       }
     }
-    if (inScope === null || inScope.length === 0) out.push(name);
+    // A scope's directory with nothing in it holds nothing to import: no stray, as an empty directory is none to git.
+    if (inScope === null) out.push(name);
     else out.push(...inScope.filter((n) => !plainFinderFile(join(nodeModules, name), n)).map((n) => `${name}/${n}`).filter((n) => !Object.hasOwn(pins, n)));
   }
   return out;
 }
 const strayWords = (stray: string[]): string => `${stray.slice(0, 5).map((n) => shownText(n, 80)).join(", ")}${stray.length > 5 ? ` and ${stray.length - 5} more` : ""}`;
 
-/** What the record holds: when it was written, the pins and the lockfile (its digest) it was written for, and each package as put. */
-export type PackagesRecord = { at: string; pins: Pins; lock: string; packages: Record<string, { version: string; digest: string; files: number }> };
+/**
+ * What the record holds: when it was written, the pins and the lockfile (its digest) it was written for, and the
+ * digest of the install's node_modules as put, whole, with its count of files. One digest of the whole directory and
+ * not one for each package: a file changed, a package more, a `.bin`, a link at any depth and a directory that can't
+ * be listed are each a different digest or none, with no rule of their own (review pass 3: the rules for each drew a
+ * finding in both passes before).
+ */
+export type PackagesRecord = { at: string; pins: Pins; lock: string; digest: string; files: number };
 
 /** The record in `state`, or null when there is none or it is not one. */
 export function readPackagesRecord(state: string): PackagesRecord | null {
@@ -281,117 +291,102 @@ export function readPackagesRecord(state: string): PackagesRecord | null {
   } catch {
     return null;
   }
-  if (!isObject(v) || typeof v.at !== "string" || typeof v.lock !== "string" || !isObject(v.pins) || !isObject(v.packages)) return null;
+  if (!isObject(v) || typeof v.at !== "string" || typeof v.lock !== "string" || typeof v.digest !== "string" || typeof v.files !== "number" || !isObject(v.pins)) return null;
   const pins: Pins = {};
   for (const [name, version] of Object.entries(v.pins)) {
     if (typeof version !== "string") return null;
     pins[name] = version;
   }
-  const packages: PackagesRecord["packages"] = {};
-  for (const [name, p] of Object.entries(v.packages)) {
-    if (!isObject(p) || typeof p.version !== "string" || typeof p.digest !== "string" || typeof p.files !== "number") return null;
-    packages[name] = { version: p.version, digest: p.digest, files: p.files };
-  }
-  return { at: v.at, pins, lock: v.lock, packages };
+  return { at: v.at, pins, lock: v.lock, digest: v.digest, files: v.files };
 }
 
 /**
- * A package as it is in `nodeModules`: the version its own package.json names and its files' digest, or why not. Its
- * package.json must name it by the name it is under: an alias puts another package there.
+ * Why a staged package is not its pin, or null: its own package.json names it by the name it is under (an alias puts
+ * another package there) at the pinned version. Asked once, of what an install just put; a run reads the digest.
  */
-function packageAt(nodeModules: string, name: string): { ok: true; version: string; digest: string; files: number } | { ok: false; problem: string } {
-  const dir = join(nodeModules, name);
-  const read = plainText(join(dir, "package.json"));
+function notThePin(nodeModules: string, name: string, version: string): string | null {
+  const read = plainText(join(nodeModules, name, "package.json"));
   let own: unknown;
   try {
     if (!read.ok) throw new Error(read.why);
     own = JSON.parse(read.text);
   } catch {
-    return { ok: false, problem: `${name} is not in ${shownText(nodeModules)}, or its package.json can't be read` };
+    return `${name} is not in ${shownPath(nodeModules)}, or its package.json can't be read`;
   }
-  if (!isObject(own) || typeof own.version !== "string") return { ok: false, problem: `${name}'s package.json in ${shownText(nodeModules)} names no version` };
-  if (own.name !== name) return { ok: false, problem: `the package at ${name} in ${shownText(nodeModules)} names itself ${shownText(own.name, 80)}: another package under the pin's name` };
-  // Where it is, not where a link leads: node_modules itself a link, or a scope's directory one (the package's own
-  // directory as a link is the digest's to refuse). Each part is asked what it is: a resolved path answers otherwise
-  // for a directory that can't be read.
-  const onTheWay = name.includes("/") ? [nodeModules, join(nodeModules, name.split("/")[0] ?? "")] : [nodeModules];
-  try {
-    if (onTheWay.some((part) => lstatSync(part).isSymbolicLink())) return { ok: false, problem: `${name} in ${shownText(nodeModules)} is reached through a link, so its files are elsewhere than where they were put` };
-  } catch (e) {
-    return { ok: false, problem: `${name} in ${shownText(nodeModules)} can't be reached (${errorWords(e)})` };
-  }
-  const tree = treeDigest(dir);
-  if (!tree.ok) return { ok: false, problem: tree.problem };
-  return { ok: true, version: own.version, digest: tree.digest, files: tree.files };
+  if (!isObject(own) || own.name !== name) return `the package at ${name} in ${shownPath(nodeModules)} names itself ${shownText(isObject(own) ? own.name : own, 80)}: another package under the pin's name`;
+  if (own.version !== version) return `the install put ${name} ${shownText(own.version, 40)}, not the ${version} package.json pins`;
+  return null;
 }
 
 /**
  * What mends packages that don't hold: the install's own `setup.ts checkout`, named by its path, since the install is
  * at code that installs them whenever this is said, and given the commit the install is on, read from its HEAD, so
  * the command leaves the install there. Without `--commit` it would also move the install to the main checkout's
- * origin/main, and a move that changes a probed file refuses every run until the probes pass again: said, since an
- * operator who only wanted the packages back followed the shorter command there (review pass 2).
+ * origin/main, and a move that changes a probed file refuses every run until the probes pass again.
  */
 function mend(install: string, does = "puts the install's pinned packages afresh, in the place of what is there,"): string {
   const head = plainText(join(install, ".git", "HEAD"));
   const commit = head.ok && /^[0-9a-f]{40}$/.test(head.text.trim()) ? head.text.trim() : "<the install's commit: git rev-parse HEAD there>";
-  return `run \`bun ${START_FLAGS.join(" ")} ${shownText(join(install, PACKAGES_RUNNER_DIR, "setup.ts"))} checkout --commit ${commit}\`, which ${does} and leaves the install at its commit (without \`--commit\` it also moves the install to the main checkout's origin/main, and a move that changes a probed file refuses every run until the probes pass again)`;
+  return `run \`bun ${START_FLAGS.join(" ")} ${shownPath(join(install, PACKAGES_RUNNER_DIR, "setup.ts"))} checkout --commit ${commit}\`, which ${does} and leaves the install at its commit (it needs the registry; without \`--commit\` it also moves the install to the main checkout's origin/main, and a move that changes a probed file refuses every run until the probes pass again)`;
 }
 
 /**
- * Why the install's packages don't hold, or null when they do: the check a run makes before the probe stamp's, and
- * `setup.ts verify` shows.
+ * Why the packages in `nodeModules` are not the ones put for `pins` from the lockfile whose digest is `lock`, or null
+ * when they are: the record is for both, and the directory's digest is the record's. The one question a move asks
+ * before it stages (of a commit's pins and lockfile) and a run asks before it starts (of the install's own).
+ */
+function notAsPut(state: string, nodeModules: string, pins: Pins, lock: string): string | null {
+  const record = readPackagesRecord(state);
+  if (record === null) return `the install pins ${Object.keys(pins).sort().join(", ")} and there is no record of its packages at ${shownPath(join(state, PACKAGES_RECORD))}`;
+  if (!samePins(record.pins, pins)) return `the install pins ${pinWords(pins)} and its packages were put for ${pinWords(record.pins)}`;
+  if (record.lock !== lock) return `the install's ${PACKAGES_DIR}/bun.lock is not the lockfile its packages were put from`;
+  const tree = treeDigest(nodeModules);
+  if (!tree.ok) return `the install's packages can't be read as they were put: ${tree.problem}`;
+  if (tree.digest !== record.digest) return `the install's ${PACKAGES_DIR}/node_modules is not as it was put (${tree.files} file(s) now, ${record.files} when put): a file changed, added or gone, or the record is of another`;
+  return null;
+}
+
+/** What the install's own package.json pins, or why that can't be known: no package.json there pins nothing. */
+function installPins(install: string): { ok: true; pins: Pins } | { ok: false; problem: string; mended: boolean } {
+  const manifestPath = join(install, PACKAGES_DIR, "package.json");
+  const manifest = plainText(manifestPath);
+  if (!manifest.ok && !manifest.gone) return { ok: false, mended: false, problem: `the install's ${PACKAGES_DIR}/package.json can't be read (${manifest.why}), so what it pins can't be known: look at ${shownPath(manifestPath)}` };
+  const want = manifest.ok ? pinsOf(manifest.text) : { ok: true as const, pins: {} as Pins };
+  return want.ok ? want : { ok: false, mended: true, problem: `the install's ${PACKAGES_DIR}/${want.problem}` };
+}
+
+/**
+ * Why the install's packages don't hold, or null when they do: the reading of them a run makes, and `setup.ts verify`
+ * shows.
  *   - An install with no package.json there, or one that pins nothing, holds when its node_modules is absent or
  *     empty: a package left there could still be imported, and nothing would cover it.
  *   - Otherwise the record's pins are the install's own package.json's, the record's lockfile is the install's own
- *     bun.lock, each pinned package is in the install under its own name, at its pin, with the files the record's
- *     digest was taken of, and nothing else is in that node_modules.
+ *     bun.lock, and its node_modules is as it was put, by its digest.
  * It reads the packages and the record. What else in the install could turn a package's name (a nearer node_modules,
  * a package.json or a tsconfig beside the runner's files, an edit to a tracked file) is git's to say, asked before
- * this is (install.ts scriptsProblem): each problem here ends on the command that mends it once that one is clean.
+ * this is (install.ts scriptsProblem). A problem here that a `setup.ts checkout` mends ends on that command; the two
+ * it doesn't (a package.json or a bun.lock that can't be read) say to look.
  */
 export function packagesProblem(state: string, install: string): string | null {
-  const again = mend(install);
   const nodeModules = join(install, PACKAGES_DIR, "node_modules");
-  const manifestPath = join(install, PACKAGES_DIR, "package.json");
-  const manifest = plainText(manifestPath);
-  if (!manifest.ok && !manifest.gone) return `the install's ${PACKAGES_DIR}/package.json can't be read (${manifest.why}), so what it pins can't be known: look at ${shownText(manifestPath)}`;
-  const want = manifest.ok ? pinsOf(manifest.text) : { ok: true as const, pins: {} as Pins };
-  if (!want.ok) return `the install's ${PACKAGES_DIR}/${want.problem}: ${again}`;
-  const names = Object.keys(want.pins).sort();
-  if (names.length === 0) {
+  const want = installPins(install);
+  if (!want.ok) return want.mended ? `${want.problem}: ${mend(install)}` : want.problem;
+  if (Object.keys(want.pins).length === 0) {
     const left = strays(nodeModules, {});
     return left.length ? `the install pins no run-time package and its ${PACKAGES_DIR}/node_modules holds ${strayWords(left)}, which a file could still import: ${mend(install, "removes them")}` : null;
   }
-  const record = readPackagesRecord(state);
-  if (record === null) return `the install pins ${names.join(", ")} and there is no record of its packages at ${shownText(join(state, PACKAGES_RECORD))}: ${again}`;
-  if (!samePins(record.pins, want.pins)) return `the install pins ${pinWords(want.pins)} and its packages were put for ${pinWords(record.pins)}: ${again}`;
   const lock = plainText(join(install, PACKAGES_DIR, "bun.lock"));
   if (!lock.ok) return `the install's ${PACKAGES_DIR}/bun.lock can't be read (${lock.why}): look at it; \`git checkout -- ${PACKAGES_DIR}/bun.lock\` in the install puts the commit's back`;
-  if (sha256Hex(lock.text) !== record.lock) return `the install's ${PACKAGES_DIR}/bun.lock is not the lockfile its packages were put from: ${again}`;
-  for (const name of names) {
-    const at = packageAt(nodeModules, name);
-    if (!at.ok) return `${at.problem}: ${again}`;
-    const put = record.packages[name];
-    if (at.version !== want.pins[name]) return `the install holds ${name} ${shownText(at.version, 40)}, not the ${want.pins[name]} it pins: ${again}`;
-    if (put === undefined || put.version !== at.version || put.digest !== at.digest) return `the install's ${name} ${at.version} is not as it was put (its files changed, or the record is of another): ${again}`;
-  }
-  const stray = strays(nodeModules, want.pins);
-  if (stray.length) return `the install's node_modules holds ${strayWords(stray)}, which it does not pin and no record covers: ${again}`;
-  return null;
+  const problem = notAsPut(state, nodeModules, want.pins, sha256Hex(lock.text));
+  return problem === null ? null : `${problem}: ${mend(install)}`;
 }
 
 /** packagesProblem as one line for `setup.ts verify` and `checkout`: what the install holds, or why it doesn't. */
 export function packagesReport(state: string, install: string): { ok: boolean; text: string } {
   const problem = packagesProblem(state, install);
   if (problem !== null) return { ok: false, text: problem };
-  let pins: Pins = {};
-  try {
-    const want = pinsOf(readFileSync(join(install, PACKAGES_DIR, "package.json"), "utf8"));
-    if (want.ok) pins = want.pins;
-  } catch {
-    // No package.json in the install: it pins nothing.
-  }
+  const want = installPins(install);
+  const pins = want.ok ? want.pins : {};
   const names = Object.keys(pins).sort();
   return { ok: true, text: names.length === 0 ? "the install pins no run-time package, and holds none" : `${pinWords(pins)} in the install, at ${names.length === 1 ? "its pin" : "their pins"} and as put` };
 }
@@ -471,7 +466,7 @@ export function stagePackages(state: string, manifest: string, lock: string, pin
     return { ok: false, problem: left === null ? problem : `${problem}; and ${left}` };
   };
   const above = workspaceAbove(state);
-  if (above !== null) return { ok: false, problem: `${shownText(above)} is a package.json that names workspaces (or can't be read), above where the install's packages are staged: Bun would install for it and not from the commit's lockfile. Move it, or the runner's state directory` };
+  if (above !== null) return { ok: false, problem: `${shownPath(above)} is a package.json that names workspaces (or can't be read), above where the install's packages are staged: Bun would install for it and not from the commit's lockfile. Move it, or the runner's state directory` };
   // Both the staging directory and what a put set aside: a put would trip on the second after the install had moved.
   const earlier = dropStaged(state);
   if (earlier !== null) return { ok: false, problem: `what an earlier stage or put left is in the way: ${earlier}` };
@@ -480,7 +475,7 @@ export function stagePackages(state: string, manifest: string, lock: string, pin
     writeFileSync(join(work, "package.json"), manifest, { mode: 0o600 });
     writeFileSync(join(work, "bun.lock"), lock, { mode: 0o600 });
   } catch (e) {
-    return fail(`${shownText(making)} couldn't be made: ${errorWords(e)}`);
+    return fail(`${shownPath(making)} couldn't be made: ${errorWords(e)}`);
   }
   let ran: ReturnType<PackagesInstall>;
   try {
@@ -499,16 +494,15 @@ export function stagePackages(state: string, manifest: string, lock: string, pin
   }
   if (lockAfter !== lock) return fail("the install changed bun.lock, so it did not install what the commit's lockfile names");
   const nodeModules = join(work, "node_modules");
-  const packages: PackagesRecord["packages"] = {};
   for (const name of Object.keys(pins).sort()) {
-    const at = packageAt(nodeModules, name);
-    if (!at.ok) return fail(`after the install, ${at.problem}`);
-    if (at.version !== pins[name]) return fail(`the install put ${name} ${shownText(at.version, 40)}, not the ${pins[name]} package.json pins`);
-    packages[name] = { version: at.version, digest: at.digest, files: at.files };
+    const wrong = notThePin(nodeModules, name, pins[name] as string);
+    if (wrong !== null) return fail(wrong.startsWith("the ") ? wrong : `after the install, ${wrong}`);
   }
   const stray = strays(nodeModules, pins);
-  if (stray.length) return fail(`the install put ${strayWords(stray)} beside what package.json pins. A package that brings others, or commands of its own, is not taken: nothing would hold them`);
-  return { ok: true, staged: { nodeModules, record: { at: now.toISOString(), pins, lock: sha256Hex(lock), packages } } };
+  if (stray.length) return fail(`the install put ${strayWords(stray)} beside what package.json pins. A package that brings others, or commands of its own, is not taken: what is installed is what package.json names`);
+  const tree = treeDigest(nodeModules);
+  if (!tree.ok) return fail(`what the install put can't be read: ${tree.problem}`);
+  return { ok: true, staged: { nodeModules, record: { at: now.toISOString(), pins, lock: sha256Hex(lock), digest: tree.digest, files: tree.files } } };
 }
 
 /**
@@ -531,7 +525,7 @@ export function putPackages(state: string, install: string, staged: Staged): str
   const into = join(install, PACKAGES_DIR, "node_modules");
   const aside = join(state, `${PACKAGES_MAKING}.old`);
   const inTheWay = removeAll(aside);
-  if (inTheWay !== null) return `the install's packages are staged at ${shownText(staged.nodeModules)} and were not moved in: ${inTheWay}`;
+  if (inTheWay !== null) return `the install's packages are staged at ${shownPath(staged.nodeModules)} and were not moved in: ${inTheWay}`;
   let setAside = false;
   try {
     if (there(into)) {
@@ -540,12 +534,12 @@ export function putPackages(state: string, install: string, staged: Staged): str
     }
     renameSync(staged.nodeModules, into);
   } catch (e) {
-    return `the install's packages are staged at ${shownText(staged.nodeModules)} and couldn't be moved to ${shownText(into)}: ${errorWords(e)}${setAside ? `. The install's older node_modules is set aside at ${shownText(aside)}, so the install holds none now` : ""}`;
+    return `the install's packages are staged at ${shownPath(staged.nodeModules)} and couldn't be moved to ${shownPath(into)}: ${errorWords(e)}${setAside ? `. The install's older node_modules is set aside at ${shownPath(aside)}, so the install holds none now` : ""}`;
   }
   try {
     writeJsonWhole(state, join(state, PACKAGES_RECORD), staged.record);
   } catch (e) {
-    return `the install's packages are in place, and their record couldn't be written at ${shownText(join(state, PACKAGES_RECORD))}: ${errorWords(e)}`;
+    return `the install's packages are in place, and their record couldn't be written at ${shownPath(join(state, PACKAGES_RECORD))}: ${errorWords(e)}`;
   }
   const left = dropStaged(state);
   return left === null ? null : `the install's packages are in place and recorded, and what the put left behind was not all removed: ${left}`;
@@ -567,16 +561,9 @@ export function clearPackages(state: string, install: string): { removed: boolea
 
 /**
  * Whether the install's packages already hold for `pins` and `lock`, a commit's own: the record is for both, and the
- * install's files are as put, with nothing beside them. A move asks this before it stages.
+ * install's node_modules is as put (notAsPut, the question a run asks of the install's own). A move asks this before
+ * it stages.
  */
 export function packagesHeld(state: string, install: string, pins: Pins, lock: string): boolean {
-  const record = readPackagesRecord(state);
-  if (record === null || !samePins(record.pins, pins) || record.lock !== sha256Hex(lock)) return false;
-  const nodeModules = join(install, PACKAGES_DIR, "node_modules");
-  for (const name of Object.keys(pins)) {
-    const at = packageAt(nodeModules, name);
-    const put = record.packages[name];
-    if (!at.ok || put === undefined || at.version !== pins[name] || put.version !== at.version || put.digest !== at.digest) return false;
-  }
-  return strays(nodeModules, pins).length === 0;
+  return notAsPut(state, join(install, PACKAGES_DIR, "node_modules"), pins, sha256Hex(lock)) === null;
 }
