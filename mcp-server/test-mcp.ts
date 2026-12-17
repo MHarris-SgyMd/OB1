@@ -1111,6 +1111,9 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
         ["says false as `export let`, under a template string whose line is the line", "const quoted = `\n" + TRUE + "\n`;\nexport let HOLD_LISTEN_STREAMS = false;\nvoid quoted;\n", {}, "where this preload's reading of its one line made it true"],
         ["has the name from another module alone, under a block comment whose line is the line", `/*\n${TRUE}\n*/\nexport { HOLD_LISTEN_STREAMS } from "./other.ts";\n`, {}, "is no name of the module's own, where this preload's reading"],
         // …and with a count of the suite's given, which changes one more line of the module: the same look at the word after it (review pass 4: no module had a count).
+        ["says false as `export let` and ends in a statement left open, under a block comment whose line is the line", `/*\n${TRUE}\n*/\nexport let HOLD_LISTEN_STREAMS = false;\nif (false)\n`, {}, "where this preload's reading of its one line made it true"],
+        ["says true, with a count given and no line to give it", `${TRUE}\n`, { OB1_TEST_GRANTED_STREAMS: "3" }, "has 0 line(s) `granted:"],
+        ["says true, with a count given and the count's line twice, once in a comment", `${TRUE}\nconst heldStreams: { grant?: string }[] = [];\n/*\n    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,\n*/\nexport const counts = {\n    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,\n};\n`, { OB1_TEST_GRANTED_STREAMS: "3" }, "has 2 line(s) `granted:"],
         ["says false as `export let`, under a block comment whose line is the line, with a count given", `/*\n${TRUE}\n*/\nexport let HOLD_LISTEN_STREAMS = false;\nconst heldStreams: { grant?: string }[] = [];\nexport const counts = {\n    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,\n};\n`, { OB1_TEST_GRANTED_STREAMS: "3" }, "where this preload's reading of its one line made it true"],
       ];
       const got: string[] = [];
@@ -1128,9 +1131,17 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
           const ran = Bun.spawnSync(["bun", "--preload", join(import.meta.dir, "test-listen-on.ts"), join(made, String(i), "main.ts")], { cwd: join(made, String(i)), env: { ...envOf, ...more }, stdout: "pipe", stderr: "pipe", timeout: 10_000, killSignal: "SIGKILL" });
           const said = `${ran.stdout.toString()}\n${ran.stderr.toString()}`;
           const loaded = want.startsWith("HOLD=");
-          got.push(said.includes(want) && (ran.exitCode === 0) === loaded && (loaded || !said.includes("HOLD=")) ? "as wanted" : `exit ${ran.exitCode}${ran.exitCode === null ? " (stopped at the row's 10 s, or by a signal)" : ""}: ${JSON.stringify(said.split("\n").find((l) => l.includes("HOLD=") || l.includes("line(s) that begin") || l.includes("test-listen-on.ts: "))?.slice(0, 140) ?? said.slice(0, 140))}`);
-          // A run stopped at its bound says the preload does not end: the modules after it would each take as long.
-          if (ran.exitCode === null) break;
+          // What it said of itself: Bun's own `error:` line, where there is one, and not a line of the preload's source that Bun echoes above it (review pass 5: the echoed line held the words looked for).
+          const lines = said.split("\n");
+          const word = (lines.find((l) => l.startsWith("error: ")) ?? lines.find((l) => l.includes("HOLD=")) ?? said).slice(0, 160);
+          // A run with no exit code was stopped, at the row's 10 s or by a signal: never as wanted, whatever it printed first
+          // (review pass 5: a refused module that printed its refusal and then never ended passed). And the preload does not
+          // end, so the modules after it would each take as long: the row leaves here, short of its count.
+          if (ran.exitCode === null) {
+            got.push(`stopped at the row's 10 s, or by a signal: ${JSON.stringify(word)}`);
+            break;
+          }
+          got.push(said.includes(want) && (ran.exitCode === 0) === loaded && (loaded || !said.includes("HOLD=")) ? "as wanted" : `exit ${ran.exitCode}: ${JSON.stringify(word)}`);
         }
       } catch (e) {
         // The system's directory not made, or no `bun` for the runs: a row that fails, and the suite goes on (review pass 4).
@@ -1139,7 +1150,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
         if (dir !== null) rmSync(dir, { recursive: true, force: true });
       }
       assert(got.length === modules.length && got.every((x) => x === "as wanted"),
-        `the preload over a module, each run stopped at 10 s: it loads one whose one line of the name says \`true\`, a longer name beside it or not, and changes that line and no quoted one at its word to hold none; it stops, in its own words, at a module that says \`false\`, has no such line, has the line with anything after it, or has a second line that begins so, a quoted one in a block comment among them, whichever the real line says and whether or not the word to hold none is given; and at a module whose real word is in another shape than the line it read, quoted in a block comment or a template string, which then holds otherwise than it was started to or has no such name of its own (${modules.map(([name], i) => `${name}: ${got[i]}`).join("; ")})`);
+        `the preload over a module, each run stopped at 10 s: it loads one whose one line of the name says \`true\`, a longer name beside it or not, and changes that line and no quoted one at its word to hold none; it stops, in its own words, at a module that says \`false\`, has no such line, has the line with anything after it, or has a second line that begins so, a quoted one in a block comment among them, whichever the real line says and whether or not the word to hold none is given; and at a module whose real word is in another shape than the line it read, quoted in a block comment or a template string, which then holds otherwise than it was started to or has no such name of its own, a statement left open at the module's end or not; and at a count given where the count's line is not there once (${modules.map(([name], i) => `${name}: ${got[i]}`).join("; ")})`);
     }
 
     // An entry made to hold none, by the preload's word, as every entry was until SMD-4347's last pull request: it

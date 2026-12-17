@@ -71,7 +71,8 @@ plugin({
       if (off !== undefined && off !== "1") throw new Error(`test-listen-on.ts: OB1_TEST_LISTEN_OFF is ${JSON.stringify(off)}, not 1`);
       const held = off === undefined ? source : source.replace(DECLARED, "export const HOLD_LISTEN_STREAMS = false;");
       if (grantedN !== undefined && !/^[1-9]\d{0,2}$/.test(grantedN)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTED_STREAMS is ${JSON.stringify(grantedN)}, not a whole number from 1 to 999`);
-      if (grantedN !== undefined && !source.includes(GRANTED_READ)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${GRANTED_READ.trim()}\` to give a count`);
+      // The count's line once, as the word's is: a second, a quoted one, would be the one changed (review pass 5).
+      if (grantedN !== undefined && source.split(GRANTED_READ).length !== 2) throw new Error(`test-listen-on.ts: ${args.path} has ${source.split(GRANTED_READ).length - 1} line(s) \`${GRANTED_READ.trim()}\` to give a count, and wants one`);
       // One place gives the module its last statement, with a count or without (review pass 4: there were two, and no row held the one with a count).
       return { contents: said(grantedN === undefined ? held : held.replace(GRANTED_READ, `    granted: () => ${grantedN},`), off === undefined), loader: "ts" };
     });

@@ -1222,8 +1222,7 @@ the end and then stops asking (measured): an MCP server that is back inside
 those seconds is listed again with no reconnect, and one that is not leaves
 the session with the list it had, its calls still served, for as long as one
 was watched (160 seconds at the most); a new session lists afresh. So the
-schema is migrated and the REST core replaced first, and the MCP server is
-replaced last, by itself.
+schema is migrated first, and the servers are replaced once it is ready.
 
 What follows is for an upgrade between two releases that each have `api`,
 `mcp` and `coordinator`. The paragraphs after it are each for one past
@@ -1234,30 +1233,33 @@ whose MCP server holds streams is as upgrades were for a connected session:
 it holds no stream on the old server, and keeps the list it had until it
 next connects.
 
-What it costs: everything the REST core serves fails from the second command
-until the fourth has it back. That is tool calls, the GUI, and `/api` and
-webhook deliveries where their overlays are on, for the length of the
-migration, and for up to 120 seconds more where the coordinator is in a pass,
-which is what compose gives it to end one. One command, `up -d --build`,
-upgrades the stack too, with calls failing as long, and takes the MCP server
-away for the whole of the migration: with a migration of 20 seconds it was
-away 23, Claude Code's three attempts were each answered 502, and the session
-kept the list it had (measured, SMD-4347: `docs/mcp-client-refresh.md`).
+What it costs: everything the REST core serves fails from the REST core's
+stop, in the second command, until the last command has it back. That is
+tool calls, the GUI, and `/api` and webhook deliveries where their overlays
+are on, for the length of the migration. The second command can itself take
+up to 120 seconds where the coordinator is in a pass, which is what compose
+gives it to end one; the REST core is stopped after it. The last command
+also takes `/mcp` away for the seconds between the MCP server's stop and its
+start, and recreates the GUI, which signs its visitors out. One command, `up
+-d --build`, upgrades the stack too, with calls failing as long, and takes
+the MCP server away for the whole of the migration: with a migration of 20
+seconds it was away 23, Claude Code's three attempts were each answered 502,
+and the session kept the list it had (measured, SMD-4347:
+`docs/mcp-client-refresh.md`).
 
 Before the commands:
 
 - **A backup, where a way back is wanted.** This page gives no way back from
-  a migration that fails part of the way (step 3). Take the backup you would
-  restore from before the second command. `deploy/canary-upgrade.sh` takes a
-  `pg_dump -Fc` of the canary before it migrates; no dump of a stack and no
-  restore was run for this section, and it describes neither.
+  a migration that fails part of the way (step 3), and describes no restore.
+  The `postgres` row of "What is reachable from where" has a dump's command.
+  A backup taken before the second command lacks what is written until the
+  REST core stops; one taken after it lengthens the outage by its own time.
 - **What else writes to the database.** The second command stops the two
   services that do, on a stack with no profile on. Any other writer is
   stopped before the third command:
   - with `--profile orchestration`, `orchestration-runner`, the import
     runner, which has a login of its own: name it on the second command.
-    `deploy/canary.sh` refuses to migrate the canary while it runs. No
-    upgrade was run with that profile on;
+    `deploy/canary.sh` refuses to migrate the canary while it runs;
   - a one-off of the coordinator (`compose run … coordinator …`, as this page
     starts a backlog's extraction), which `stop` does not reach: stop it by
     its container's name. The last command does not bring it back;
@@ -1269,20 +1271,22 @@ Before the commands:
   The observability profile's `pg-exporter` only reads, and was left running
   in the upgrades measured, whose migration changed no table.
 - **With `--profile jev`,** the REST core's start waits for `jev` to be
-  healthy. No upgrade was run with that profile on, and what the fourth
-  command's `--no-deps` makes of a release that changes `jev` was not tried.
+  healthy, and the MCP server's for the REST core's container. Where a
+  release changes `jev`, the last command replaces it with the rest, and its
+  start, a model's load, is inside the client's 12 seconds: expect a
+  connected session to keep the list it had.
 
 From the new checkout, in `deploy/`, each command with the `-f` files, the
 profiles, the env file and the `-p` the stack was started with. (A release
 install has no checkout: the new tag's `compose.yaml` and
 `compose.release.yaml` are downloaded over the old ones first, "Pinning a
-release", above, and `pull` stands where `build` does; that was not run.)
+release", above, and `pull` stands where `build` does.) Run them one at a
+time, and stop at the first that fails:
 
 ```bash
 OB1_GIT_SHA=$(git describe --always --dirty --abbrev=8) docker compose build
 docker compose stop api coordinator
 docker compose run --rm --no-deps migrate
-docker compose up -d --wait --no-deps api
 docker compose up -d --wait
 ```
 
@@ -1290,21 +1294,22 @@ docker compose up -d --wait
 2. `stop api coordinator` stops the REST core, which is the servers' one door
    to the database, and the coordinator, which runs the passes, so that no
    server of the old release meets the new schema. The MCP server stays up
-   and keeps its streams. A request at `/mcp` from here until the fourth
+   and keeps its streams. A request at `/mcp` from here until the last
    command has the REST core back is answered 500: it cannot reach the REST
    core, and its log says so, at most once a minute (`POST a route failed`,
    with the REST core's address). A keyed `/health` is answered 200 with no
    record, its line `error`, `FAILED`, and the log's line for it is `the
    caller could not be found`. Claude Code gave such a call as failed, "Error
-   POSTing to endpoint: Internal Server Error", and its calls after were
-   served (measured). Where the MCP server's once-a-minute pass falls in that
-   time, it writes its line that the REST core was not reached, and ends no
-   stream for it. With the observability profile on, the MCP server is up to
-   report what an upgrade in one command hides: a migration of more than
-   three minutes, with a stream held, can raise "The listen pass is not
-   answered" (pending once its gauge has passed 180 s, firing two minutes
-   on), and each failed call counts toward "The server failed requests", as
-   each keyed `/health` reading in that time may, its line being `error` too.
+   POSTing to endpoint: Internal Server Error", and its calls after the
+   upgrade were served (measured). Where the MCP server's once-a-minute pass
+   falls in that time, it writes its line that the REST core was not
+   reached, and ends no stream for it. With the observability profile on, the
+   MCP server is up to report what an upgrade in one command hides: a
+   migration of more than three minutes, with a stream held, can raise "The
+   listen pass is not answered" (pending once its gauge has passed 180 s,
+   firing two minutes on), and each failed call counts toward "The server
+   failed requests", as each keyed `/health` reading in that time may, its
+   line being `error` too.
 3. `run --rm --no-deps migrate` applies the new migrations with the new
    migrator, which the `build` before it made: with no image built, `run`
    uses the old one. A migrator that fails leaves the REST core and the
@@ -1313,24 +1318,21 @@ docker compose up -d --wait
    each file being its own transaction. So do not start the old servers
    (`start api coordinator`) on that schema, part of the way to the new one,
    which nothing here has run: the old servers are for a database restored
-   from the backup. A failed migrator was not run.
-4. `up -d --wait --no-deps api` replaces the REST core on the new image and
-   waits for it to be healthy, so that its start and its preflight are over
-   before any client's stream ends. `--no-deps` keeps compose from running
-   the migrator again here. From here to the last command the old MCP server
-   stands in front of the new REST core, as it does where `deploy/canary.sh`
-   upgrades the canary; a call made then was served (measured once).
-5. `up -d --wait` replaces what is left: the migrator, the MCP server, the
-   GUI and the coordinator, and not the REST core again (measured). It stops
-   every one of them before it starts any, on each run here; compose's
+   from a backup.
+4. `up -d --wait` recreates what the new images and the env file change: the
+   migrator, the REST core, the MCP server, the GUI and the coordinator. It
+   stops every one of them before it starts any, on each run here; compose's
    documentation promises the replacing and not the order. The MCP server's
    stop sends each stream its closing frame, and the client's 12 seconds run
-   from that frame. Inside them: any other container's stop that outlasts
-   the MCP server's, the migrator's second run, which finds nothing to
-   apply, and the MCP server's start. No commit is named on this command or
-   the one before: the image the `build` made carries it.
-   Where the release changes a route, this command recreates the proxy too;
-   what the three attempts meet then was not run.
+   from that frame. What has to fit inside them, or the session keeps the
+   list it had: the replacing of any other container that outlasts the MCP
+   server's, the migrator's second run, which has nothing left to apply, and
+   the REST core's start. The MCP server starts as soon as the REST core's
+   container has, beside the REST core's preflight and not after it, so a
+   listen that arrives before the REST core serves is answered 500, and uses
+   up one of the three attempts. No commit is named on this command: the
+   image the `build` made carries it. Where the release changes a route,
+   this command recreates the proxy too.
    Where the upgrade also replaces the observability profile's collector, as
    one that changes the dashboard or a rule does, compose stops it at the
    same time as the MCP server: that server's stop then waits out its flush,
@@ -1341,16 +1343,18 @@ docker compose up -d --wait
 Measured once, with a migration that only sleeps 20 seconds and changes no
 table, on a scratch stack whose brain was empty and whose model endpoint was
 a stub (SMD-4347, `docs/mcp-client-refresh.md`): the session's stream was
-held through the build, the migrator's 21 seconds and the REST core's
-replacing, which was 33 seconds to healthy under podman; it ended with its
-closing frame as the last command began; the new MCP process started 3.7
-seconds after that end; and Claude Code opened its stream again 6.13 seconds
-after it, and listed. The same upgrade with no fourth command, the REST core
-replaced inside the last, was measured once before it, and listed at 6.05
-seconds: there the REST core's start and preflight were inside the client's
-12 seconds, which on a brain with rows was not run. Neither was. Each
-upgrade is one of a client's reopens in the hour ("A listen refused at a
-bound", under "What the servers log", has what five of them cost).
+held through the build and the migrator's 21 seconds, and ended with its
+closing frame as the `up` began; the new MCP process started 1.1 seconds
+after that end; and Claude Code opened its stream again 6.05 seconds after
+it, and listed. How long the REST core's preflight takes on a brain with
+rows was not measured, and it is inside those 12 seconds. Replacing the REST
+core by itself before the last command (`up -d --wait --no-deps api`) takes
+it out of them, and was measured once too: it is not given here, because
+from then to the last command an old MCP server stands in front of a new
+REST core, and this stack otherwise keeps its servers on one build
+(`docs/mcp-listen-streams.md`, "As built in PR 2b-2"). Each upgrade is one
+of a client's reopens in the hour ("A listen refused at a bound", under
+"What the servers log", has what five of them cost).
 
 **Upgrading a stack from before SMD-2287 PR 5b**, where `/mcp` moves to the
 `mcp` service: first mint the MCP server's forward key and give it to the
