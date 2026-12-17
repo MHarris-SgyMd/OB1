@@ -29,7 +29,7 @@
 import { closeSync, constants, existsSync, fsyncSync, lstatSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { lockFile, readPlain } from "./lock.ts";
-import { listRuns, readRecord, runDir, runsDir, SESSION_UNENDED, STEPS, type RunRecord } from "./record.ts";
+import { isRound, listRuns, readRecord, runDir, runsDir, SESSION_UNENDED, STEPS, type RunRecord } from "./record.ts";
 import { markerAt } from "./session.ts";
 import { shownText } from "./guard.ts";
 
@@ -398,7 +398,7 @@ export function dayUse(state: string, now: Date): { ok: true; use: DayUse } | { 
     if (started <= now.getTime() && central(new Date(started)).day !== day) continue;
     // A rework round counts once its worker session started (run.ts writes the session's entry before it starts it):
     // one that ended before, at a conflict or a service not answering, spent nothing (SMD-5327 PR 2a).
-    if (r.round !== undefined && !r.sessions.some((s) => s.role === "worker")) continue;
+    if (isRound(r) && !r.sessions.some((s) => s.role === "worker")) continue;
     runs.push(name);
     usd += runSpend(r);
   }

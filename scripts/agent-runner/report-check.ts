@@ -439,6 +439,9 @@ export async function selfCheck(): Promise<number> {
       // GitHub not read: step 0's word stands for the first run's commit, never for a round's head (no first go).
       const byRecordWord = reportAt(rec({ pr: 12, rounds: round("yes"), ci: { head: HEAD, failed: ["Brain Checks"] } }), NOTHING, null);
       const roundWord = reportAt(rec({ pr: 12, rounds: round("yes"), ci: { head: THIRD, failed: ["Brain Checks"] } }), NOTHING, null);
+      // Step 0 said a round's CI over the first run's: the first run's word, kept apart, still stands (review pass 3).
+      const kept = reportAt(rec({ pr: 12, rounds: round("yes"), ci: { head: THIRD, failed: [] }, firstCi: { head: HEAD, failed: ["Brain Checks"] } }), NOTHING, null);
+      ok(kept.ci?.result === "failed" && kept.ci.from === "record", "a round's CI said over the first run's: the first run's word, kept apart, is the first go's");
       ok(byRecordWord.ci?.result === "failed" && byRecordWord.ci.from === "record" && roundWord.ci?.result === "unread", "GitHub not read: step 0's word of CI on the first run's commit stands; its word on a round's head is no first go, so unread");
       const own = reportAt(rec({ outcome: "work-failure", claimId: null, round: { n: 2, published: "r0", pr: 12, claimId: CLAIM, startHead: HEAD, main: null, merged: null } }), NOTHING, null);
       ok(own.round?.n === 2 && own.round.pr === 12 && own.pr === null && render([own], summaryOf([own])).includes("round 2 on #12"), "a round's own record: its report names the round and the PR it worked, in the PR's column");

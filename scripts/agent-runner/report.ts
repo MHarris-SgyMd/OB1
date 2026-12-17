@@ -43,7 +43,7 @@ import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
 import { RUN_LIMITS, parseOptions } from "./limits.ts";
 import { USAGE_NOTE, findingsTextOf, readReading, sameSaid, shownReading, usageOf, type Reading, type ShownReading } from "./reading.ts";
-import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, lastPushedHead, listRuns, readRecord, readRounds, reportFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, updateRecord, writeJsonWhole, type ReviewCounts, type RunRecord } from "./record.ts";
+import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, isRound, lastPushedHead, listRuns, readRecord, readRounds, reportFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, updateRecord, writeJsonWhole, type ReviewCounts, type RunRecord } from "./record.ts";
 
 // ── What a report is read from ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -338,8 +338,10 @@ function ciOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): CiReport 
   if (typeof r.pr !== "number") return null;
   // The record's own word, once step 0 said CI's result on the ticket for the commit the runner pushed: its first
   // finished read of it, made while the PR's head was still that commit (reconcile.ts), a cancelled run counted failed.
-  // On the first run's commit, as `githubFacts` asks (review pass 2): step 0's word for a round's head is no first go.
-  const recorded = r.ci && typeof r.ci.head === "string" && r.ci.head === r.head ? { failed: strings(r.ci.failed) } : null;
+  // On the first run's commit, as `githubFacts` asks (review pass 2): step 0's word for a round's head is no first go, and
+  // the first run's word is kept apart once a round's is said over it (`firstCi`, review pass 3).
+  const first = r.firstCi ?? r.ci;
+  const recorded = first && typeof first.head === "string" && first.head === r.head ? { failed: strings(first.failed) } : null;
   if (gh?.ci?.ok) {
     const c = gh.ci;
     if (c.runs === 0) return { result: "none", failed: [], from: "github" };
@@ -513,7 +515,7 @@ export function reportOf(r: RunRecord, beside: Beside, gh: GitHubFacts | null, n
     rules: left.rules,
     settling: left.settling,
     unread,
-    ...(r.round && isCount(r.round.n) && isCount(r.round.pr) ? { round: { n: r.round.n, pr: r.round.pr } } : {}),
+    ...(r.round && isRound(r) && isCount(r.round.n) && isCount(r.round.pr) ? { round: { n: r.round.n, pr: r.round.pr } } : {}),
   };
 }
 

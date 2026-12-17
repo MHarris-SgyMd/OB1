@@ -329,10 +329,10 @@ export type StampReply =
  * Stamp whose move a claim the runner holds is (`POST /v1/claims/{id}/waiting`, SMD-4596): the id, the token, the state
  * (`maintainer` unless given) and a note saying what is asked. The runner stamps `maintainer` when it publishes
  * (publish.ts), and a rework round stamps `work` as it takes the PR back (SMD-5327 PR 2a; docs, "Responding to review"),
- * with no note unless given; the session it starts does not stamp, as it does not renew or release. Never throws, and
+ * with no note unless given (a `maintainer` stamp always carries one: what is asked; review pass 3); the session it starts does not stamp, as it does not renew or release. Never throws, and
  * never carries the token in a reply.
  */
-export async function stampWaiting(fetchImpl: Fetch, base: string, key: string, input: { id: string; token: string; note?: string; state?: "maintainer" | "work" }): Promise<StampReply> {
+export async function stampWaiting(fetchImpl: Fetch, base: string, key: string, input: { id: string; token: string } & ({ state?: "maintainer"; note: string } | { state: "work"; note?: string })): Promise<StampReply> {
   const r = await call(fetchImpl, `${base}/v1/claims/${encodeURIComponent(input.id)}/waiting`, init(key, "POST", { state: input.state ?? "maintainer", token: input.token, ...(input.note !== undefined ? { note: input.note } : {}) }));
   if ("error" in r) return { kind: "error", detail: `set_claim_waiting failed: ${r.error}` };
   const b = isObject(r.body) ? r.body : {};

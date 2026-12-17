@@ -119,11 +119,11 @@ export const SESSION_UNENDED = "unknown";
  *   - `pushedHead`, the head the round would push to the PR, written before the push, or null while it has none;
  *   - `pushed`, what came of that push: `yes`, GitHub took it; `no`, it didn't land (GitHub refused it, or it never ran,
  *     `main`'s branch moved since); `maybe`, it ran and threw or failed in a way that leaves it unknown, until a read of
- *     the PR's head settles it. Absent while the round hasn't pushed; absent with a `pushedHead` and no `endedAt`, the
- *     round stopped between writing its head and its push's outcome, so the push may have run, read as a `maybe`
- *     (review pass 3). Only a `yes` makes `pushedHead` the head the runner last pushed: the latest counted round's, by
- *     `n`, whose push is `yes`, else the record's `head`; a later `maybe` leaves that unknown (rework-reads.ts
- *     `publishedRun`);
+ *     the PR settles it (step 0: landed when its head is the PR's head or among its commits). Absent while the round
+ *     hasn't pushed; absent with a `pushedHead` and no `endedAt`, the round stopped between writing its head and its
+ *     push's outcome, so the push may have run, read as a `maybe` (review pass 3). Only a `yes` makes `pushedHead` the
+ *     head the runner last pushed: the latest counted round's, by `n`, whose push is `yes`, else the record's `head`; a
+ *     later `maybe` leaves that unknown (`readRounds`);
  *   - `endedAt` and `ended`, when the round ended and how, in the runner's words; absent while it runs.
  */
 export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string };
@@ -139,6 +139,12 @@ export type ReworkRound = { n: number; run: string; readAt: string; sessionStart
  * settle, or, dead with the claim's token beside it, hand back with a release.
  */
 export type RoundOf = { n: number; published: string; pr: number; claimId: string; startHead: string; main: string | null; merged: string | null };
+
+/**
+ * Whether a record is a rework round's own (`round` an object): every reader asks this one question, so a `round` of
+ * null, as the record's other unset fields are written, is no round (SMD-5327 PR 2a review pass 3).
+ */
+export const isRound = (r: Pick<RunRecord, "round">): boolean => typeof r.round === "object" && r.round !== null && !Array.isArray(r.round);
 
 /** What came of a round's push (`ReworkRound.pushed`); a head written with no outcome and no end is a round stopped between writing its head and its push's outcome (killed), whose push may have run: a `maybe` (SMD-5327 PR 1 review pass 3). */
 export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?? (typeof x.pushedHead === "string" && x.pushedHead !== "" && x.endedAt === undefined ? "maybe" : undefined);
@@ -251,8 +257,10 @@ export type RunRecord = {
   prEnd?: { state: "merged" | "closed" | "handed" | "taken"; at: string; to?: string; why?: string };
   /** What became of a published run's branch on GitHub once its PR closed (cut 3b-3b): deleted (or already gone), or left because it had moved since. A record without the field hasn't settled it. */
   branchEnd?: "deleted" | "left";
-  /** CI's result on the head the runner pushed, once it finished and was said on the ticket (cut 3b-3b): the head, and the names of its runs that didn't pass. Said once per head. */
+  /** CI's result on the head the runner pushed, once it finished and was said on the ticket (cut 3b-3b): the head, and the names of its runs that didn't pass. Said once per head: a rework round's head, once its push landed, replaces it. */
   ci?: { head: string; failed: string[] };
+  /** The first run's `ci`, kept here when a round's CI is said over it (SMD-5327 PR 2a review pass 3): the report's first go stands on it. Absent while `ci` is still the first run's, or none was said. */
+  firstCi?: { head: string; failed: string[] };
   /**
    * A published run's rework rounds, oldest first (SMD-5327; docs/agent-runner.md, "Responding to review"), each also a
    * run with a record of its own, which is pruned after 90 days where this one is kept while its PR is open. The rework

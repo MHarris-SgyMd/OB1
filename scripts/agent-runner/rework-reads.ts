@@ -17,7 +17,7 @@ import { claimsDir, tokenState } from "./claims.ts";
 import { botLogin, prReads } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { branchLookups } from "./precheck.ts";
-import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, readRounds, type RunRecord } from "./record.ts";
+import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, isRound, readRounds, type RunRecord } from "./record.ts";
 import { reworkFirstReasons, selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
 import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 
@@ -30,7 +30,7 @@ import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
  * reads dry-run.ts's START_FLAGS as it loads, so an import of reconcile.ts from here (dry-run.ts imports this file)
  * makes a cycle that throws at load. reconcile-check.ts holds the two to one answer.
  */
-export const isPublished = (r: RunRecord): boolean => r.round === undefined && r.pr !== null && r.outcome === null;
+export const isPublished = (r: RunRecord): boolean => !isRound(r) && r.pr !== null && r.outcome === null;
 
 /**
  * A published run as the rework rule reads it, from its record (`isPublished`). Each round number is read once, from the
