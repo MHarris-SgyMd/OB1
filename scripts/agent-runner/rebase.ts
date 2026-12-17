@@ -60,7 +60,12 @@ export function rebaseOnto(git: GitRun, repo: string, opts: { base: string; head
   if (list.code !== 0) return { ok: false, conflict: null, problem: `listing the branch's commits failed: ${oneLine(list.stderr, 160)}` };
   const commits = list.stdout.split("\n").filter((l) => l !== "");
   if (commits.length === 0) return { ok: false, conflict: null, problem: "the branch has no commits over its base" };
-  const ident = ["-c", `user.name=${opts.bot.name}`, "-c", `user.email=${opts.bot.email}`];
+  // The bot as author and committer. `author.*` and `committer.*` outrank `user.*`, so a repository's own would win over
+  // `user.*` alone; on the command line they are git's highest config scope, which no repository's file overrides, and
+  // the runner's environment (gitEnv) sets no GIT_AUTHOR_* or GIT_COMMITTER_* above them (SMD-5327 PR 1 review pass 1).
+  // UTF-8 as the commit encoding, so a repository's `i18n.commitEncoding` puts no `encoding` header on a commit, which
+  // the gate refuses (review pass 2).
+  const ident = ["-c", "i18n.commitEncoding=UTF-8", "-c", `user.name=${opts.bot.name}`, "-c", `user.email=${opts.bot.email}`, "-c", `author.name=${opts.bot.name}`, "-c", `author.email=${opts.bot.email}`, "-c", `committer.name=${opts.bot.name}`, "-c", `committer.email=${opts.bot.email}`];
   let tip = opts.onto;
   try {
     for (const c of commits) {

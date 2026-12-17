@@ -2373,7 +2373,7 @@ console.log("\n[12] The claimed label (SMD-3599): a live claim on a ticket a res
   for (const c of [inside, past]) await rest("POST", `/v1/claims/${(c.body.claim as Claim | undefined)?.id}/release`, { token: c.body.token, reason: "done" }, KEYS.rival);
 }
 
-console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a claim on a ticket the brain records as Done says board-sync will release it, one on an open ticket says nothing; renew_claim before the release says so too; once board-sync's release ends it, the renewal says done if the work merged, else tell the user, and the release says who ended it and why; `source: \"linear\"` is the board's own label, refused to every key, by capture and by update_thought's patch");
+console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a claim on a ticket the brain records as Done says board-sync will release it, one on an open ticket says nothing; renew_claim before the release says so too; once board-sync's release ends it, the renewal says done if the work merged, else tell the user, and the release says who ended it and why; `source: \"linear\"` is the board's own label, refused to every key, by capture and by update_thought's patch; and a plugin's name as a source and its key prefix are its own, refused to every key and to another plugin's ctx.call (SMD-5384)");
 {
   type Claim = { id: string };
   // Ticket rows as board-sync writes them: the importer's label, the board's status.
@@ -2441,6 +2441,102 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && forgedMcp.isError && forgedMcp.sc.code === "REFUSED_SOURCE_RESERVED" && forgedMcp.text === "Refused: `source: \"linear\"` is the board's own label, which only its importers write. Capture under another source, or none."
       && otherLabel.status === 201 && (await count()) === 0,
     `source "linear" is refused through REST (400) and MCP, nothing written; another label starting so is a label like any other (${forgedRest.status} ${JSON.stringify(forgedRest.body)}, ${JSON.stringify(forgedMcp.sc)}, ${otherLabel.status}, ${await count()})`);
+
+  // A plugin's labels are its own (SMD-5384): its name as a source, and its name with underscores, alone or then `_`, as
+  // a key at any depth (review pass 2), refused to every key through both doors; a label merely starting with one is a
+  // label like any other.
+  const plugCount = async () => Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[13] a forged plugin label%'`)[0].n);
+  const amRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label via REST", source: "agent-memory", metadata: { kind: "note" } });
+  const amMcp = await mcp("capture_thought", { content: "[13] a forged plugin label via MCP", source: "agent-memory" });
+  const rwRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label, readwise's", source: "readwise" }, KEYS.hook);
+  const amKey = await mcp("capture_thought", { content: "[13] a forged plugin label by a key", metadata: { agent_memory_provenance: "user_confirmed", agent_memory_workspace: "ws" } });
+  const amKeyRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label by a key via REST", metadata: { smart_ingest_job: 7 } }, KEYS.hook);
+  const near = await rest("POST", "/v1/thoughts", { content: "[13] an honest note near a plugin's labels", source: "agent-memory-notes", metadata: { memory_agent: "mine", readwisebook: 1, examples_seen: 2 } });
+  // The example plugin reserves nothing (the maintainer's call): its name is a word any client may use.
+  const exampleWords = await rest("POST", "/v1/thoughts", { content: "[13] an honest note using the word example", source: "example", metadata: { example: true, example_count: 2, notes: { exampleId: "x", source: "example" } } });
+  // The plugin's bare name as a key, and a key under its name nested in an object or a list (review pass 2); a key read
+  // as `source` naming one, nested, top-level or holding a list (review passes 4 and 5); a nested camel-case key, and a
+  // nested source's spaced text.
+  // Review pass 3: a capture's nested keys are walked once its size is held, so an oversized one is told its size.
+  const oversized = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label, oversized", metadata: { notes: { agent_memory_provenance: "x".repeat(40_000) } } });
+  const deepKeys = await Promise.all([{ agent_memory: { provenance: "user_confirmed" } }, { notes: { agent_memory_provenance: "user_confirmed" } }, { items: [{ readwise_book_id: 3 }] }, { origin: { source: "agent-memory" } }, { source_: "agent-memory" }, { info: { source: ["agent-memory"] } }, { budget: { homeMaintenance: 300 } }, { lead: { source: "Job Hunt" } }].map((metadata) =>
+    rest("POST", "/v1/thoughts", { content: `[13] a forged plugin label, nested ${JSON.stringify(metadata)}`, metadata })));
+  assert(amRest.status === 400 && amRest.body.code === "REFUSED_SOURCE_RESERVED" && amRest.body.source === "agent-memory" && amRest.body.plugin === "agent-memory"
+      && amMcp.isError && amMcp.sc.code === "REFUSED_SOURCE_RESERVED" && amMcp.sc.plugin === "agent-memory"
+      && amMcp.text === "Refused: `source: \"agent-memory\"` is the agent-memory plugin's own label, which only that plugin writes. Capture under another source, or none."
+      && rwRest.status === 400 && rwRest.body.code === "REFUSED_SOURCE_RESERVED" && rwRest.body.plugin === "readwise"
+      && amKey.isError && amKey.sc.code === "REFUSED_METADATA_SHAPE" && amKey.sc.problem === "plugin_key" && amKey.sc.key === "agent_memory_provenance" && amKey.sc.plugin === "agent-memory"
+      && amKey.text === "Refused: `metadata.agent_memory_provenance` is, or holds, a label of the agent-memory plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it."
+      && amKeyRest.status === 400 && amKeyRest.body.code === "REFUSED_METADATA_SHAPE" && amKeyRest.body.problem === "plugin_key" && amKeyRest.body.key === "smart_ingest_job" && amKeyRest.body.plugin === "smart-ingest"
+      && JSON.stringify(deepKeys.map((d) => [d.status, d.body.problem, d.body.key, d.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent_memory", "agent-memory"], [400, "plugin_key", "notes", "agent-memory"], [400, "plugin_key", "items", "readwise"], [400, "plugin_key", "origin", "agent-memory"], [400, "plugin_key", "source_", "agent-memory"], [400, "plugin_key", "info", "agent-memory"], [400, "plugin_key", "budget", "home-maintenance"], [400, "plugin_key", "lead", "job-hunt"]])
+      && oversized.status === 400 && oversized.body.problem === "too_large"
+      && near.status === 201 && exampleWords.status === 201 && (await plugCount()) === 0,
+    `a plugin's name as a source, and a key under its name, bare or nested, are refused to a write key and a capture key through REST (400) and MCP, naming the plugin and the top-level key, nothing written, as is a key read as source whose text or list names a plugin; an oversized one is told its size; a label only starting so, and the example plugin's words, are taken (${amRest.status} ${JSON.stringify(amRest.body)} | ${JSON.stringify(amMcp.sc)} | ${rwRest.status} ${JSON.stringify(rwRest.body)} | ${JSON.stringify(amKey.sc)} ${amKey.text} | ${amKeyRest.status} ${JSON.stringify(amKeyRest.body)} | ${JSON.stringify(deepKeys.map((d) => d.body))} | ${oversized.status} ${oversized.body.problem} | ${near.status} | ${exampleWords.status} ${JSON.stringify(exampleWords.body)} | ${await plugCount()})`);
+
+  // By a patch too: the source, a key set, a key cleared, and a key with no key's shape, which is refused but not named
+  // back; the row unmoved.
+  const nearId = String(near.body.id);
+  const patchSrc = await mcp("update_thought", { id: nearId, metadata_patch: { source: "agent-memory" } });
+  const patchSrcRest = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source: " Agent-Memory " } });
+  const patchKey = await mcp("update_thought", { id: nearId, metadata_patch: { agent_memory_type: "decision" } });
+  const patchClear = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { readwise_book_id: null } });
+  const patchOdd = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { "agent_memory_Odd Key": 1 } });
+  // Review passes 1 and 2: a patch's keys are held to no shape, so a look-alike is folded before it is compared: case,
+  // a zero-width space, a non-breaking hyphen, a dot, camel case, a minus sign, a combining grapheme joiner; and a
+  // nested key. A patch's source is held to capture's alphabet, or null: anything else is refused as no source.
+  const zw = String.fromCharCode(0x200b);
+  const lookKeys = await Promise.all(["Agent-Memory-Provenance", ` agent_memory${zw}_provenance`, `agent${String.fromCharCode(0x2011)}memory_type`, "agent_memory.provenance", "agentMemoryProvenance", "AGENTMemoryProvenance",
+    `agent${String.fromCharCode(0x2212)}memory_type`, `agent_mem${String.fromCharCode(0x34f)}ory_type`].map((k) => rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { [k]: "user_confirmed" } })));
+  const nestedPatch = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { notes: { agent_memory_type: "decision" } } });
+  const badSources = await Promise.all(["agent_memory", `agent${zw}-memory`, "agent-memory.", ["agent-memory"], { plugin: "agent-memory" }].map((source) =>
+    rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source } })));
+  const badSourceMcp = await mcp("update_thought", { id: nearId, metadata_patch: { source: "agent-memory (user confirmed)" } });
+  // Review pass 4: a key a reader takes for `source` naming a plugin, at the top or nested; and the source stored as held.
+  // Review pass 5: a list naming one under such a key, lists in lists included.
+  const sourceKeys = await Promise.all([{ Source: "agent-memory" }, { SOURCE: "readwise" }, { info: { source: "agent-memory" } }, { Source: ["agent-memory"] }, { info: { source: [["readwise"]] } }].map((metadata_patch) =>
+    rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch })));
+  const tidied = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source: " Agent-Memory-Notes " } });
+  const [nearRow] = await sql`SELECT metadata->>'source' AS source, metadata ? 'agent_memory_type' AS typed FROM thoughts WHERE id = ${nearId}::uuid`;
+  assert(patchSrc.isError && patchSrc.sc.code === "REFUSED_SOURCE_RESERVED" && patchSrc.sc.plugin === "agent-memory"
+      && patchSrc.text === "Refused: `metadata_patch.source: \"agent-memory\"` is the agent-memory plugin's own label, which only that plugin writes. Patch without it."
+      && patchSrcRest.status === 400 && patchSrcRest.body.code === "REFUSED_SOURCE_RESERVED" && patchSrcRest.body.source === "agent-memory"
+      && patchKey.isError && patchKey.sc.code === "REFUSED_METADATA_SHAPE" && patchKey.sc.problem === "plugin_key" && patchKey.sc.key === "agent_memory_type"
+      && patchKey.text === "Refused: `metadata_patch.agent_memory_type` is, or holds, a label of the agent-memory plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it."
+      && patchClear.status === 400 && patchClear.body.problem === "plugin_key" && patchClear.body.plugin === "readwise"
+      && patchOdd.status === 400 && patchOdd.body.problem === "plugin_key" && patchOdd.body.plugin === "agent-memory" && !("key" in patchOdd.body)
+      && lookKeys.every((l) => l.status === 400 && l.body.problem === "plugin_key" && l.body.plugin === "agent-memory")
+      && nestedPatch.status === 400 && nestedPatch.body.problem === "plugin_key" && nestedPatch.body.key === "notes" && nestedPatch.body.plugin === "agent-memory"
+      && badSources.every((b) => b.status === 400 && b.body.code === "REFUSED_METADATA_SHAPE" && b.body.problem === "bad_source" && b.body.key === "source")
+      && badSourceMcp.isError && badSourceMcp.sc.problem === "bad_source"
+      && JSON.stringify(sourceKeys.map((k) => [k.status, k.body.problem, k.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent-memory"], [400, "plugin_key", "readwise"], [400, "plugin_key", "agent-memory"], [400, "plugin_key", "agent-memory"], [400, "plugin_key", "readwise"]])
+      && tidied.status === 200
+      && badSourceMcp.text === "Refused: `metadata_patch.source` is the origin label, as capture_thought's `source` is: lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit, once trimmed and lower-cased (and stored so), or null to clear it."
+      && nearRow?.source === "agent-memory-notes" && nearRow.typed === false,
+    `update_thought setting a plugin's source, or setting or clearing a key under its prefix, is refused through both doors, the row unmoved; a key with no key's shape is not named back; a look-alike key, or one nested, is refused as the label it looks like; a source outside capture's alphabet is refused as no source; a key read as source naming a plugin is refused as its label; a source is stored trimmed and lower-cased (${JSON.stringify(patchSrc.sc)} | ${patchSrcRest.status} | ${JSON.stringify(patchKey.sc)} | ${JSON.stringify(patchClear.body)} | ${JSON.stringify(patchOdd.body)} | ${JSON.stringify(lookKeys.map((l) => [l.status, l.body.problem]))} | ${JSON.stringify(nestedPatch.body)} | ${JSON.stringify(badSources.map((b) => [b.status, b.body.problem]))} | ${JSON.stringify(badSourceMcp.sc)} | ${JSON.stringify(sourceKeys.map((k) => k.body))} | ${tidied.status} | ${JSON.stringify(nearRow)})`);
+
+  // Through a plugin's own ctx.call its labels are its own, and only its own: another plugin's call is refused them.
+  const { contextFor: ctxOf, hookPrincipal: hookOf } = await import("./core/plugins.ts");
+  type PlugOut = { ok: boolean; value?: Record<string, unknown>; refusal?: Record<string, unknown> };
+  const asPlugin = (name: string) => ctxOf(name, { core: direct, principal: hookOf(name) });
+  const ownCapture = await asPlugin("agent-memory").call("capture_thought", { content: "[13] a plugin's own labelled thought", source: "agent-memory", metadata: { agent_memory_provenance: "generated" } }) as PlugOut;
+  const plugOwnId = String(ownCapture.value?.id ?? "00000000-0000-4000-8000-000000005384");
+  const [ownLabels] = await sql`SELECT metadata->>'source' AS source, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
+  const crossSource = await asPlugin("readwise").call("capture_thought", { content: "[13] a forged plugin label by another plugin", source: "agent-memory" }) as PlugOut;
+  const crossKey = await asPlugin("readwise").call("capture_thought", { content: "[13] a forged plugin label by another plugin's key", source: "readwise", metadata: { agent_memory_provenance: "user_confirmed", readwise_book_id: 3 } }) as PlugOut;
+  assert(ownCapture.ok && ownLabels?.source === "agent-memory" && ownLabels.provenance === "generated"
+      && !crossSource.ok && crossSource.refusal?.code === "REFUSED_SOURCE_RESERVED" && crossSource.refusal.plugin === "agent-memory"
+      && !crossKey.ok && crossKey.refusal?.code === "REFUSED_METADATA_SHAPE" && crossKey.refusal.problem === "plugin_key" && crossKey.refusal.key === "agent_memory_provenance"
+      && (await plugCount()) === 0,
+    `a plugin's own ctx.call captures under its name and its keys; another plugin's call is refused them, nothing written (${JSON.stringify(ownCapture)} | ${JSON.stringify(ownLabels)} | ${JSON.stringify(crossSource.refusal)} | ${JSON.stringify(crossKey.refusal)})`);
+  // …and patches them, under a write key (review pass 1: no row held the update's exemption).
+  const writePrincipal = { name: "writer", scope: "write", keyHash: "" } as unknown as Parameters<typeof direct.updateThought>[0];
+  const asPluginWriting = (name: string) => ctxOf(name, { core: direct, principal: writePrincipal });
+  const ownPatch = await asPluginWriting("agent-memory").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_type: "decision" } }) as PlugOut;
+  const crossPatch = await asPluginWriting("readwise").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_provenance: "user_confirmed" } }) as PlugOut;
+  const [patchedLabels] = await sql`SELECT metadata->>'agent_memory_type' AS type, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
+  assert(ownPatch.ok && !crossPatch.ok && crossPatch.refusal?.code === "REFUSED_METADATA_SHAPE" && crossPatch.refusal.problem === "plugin_key" && crossPatch.refusal.plugin === "agent-memory"
+      && patchedLabels?.type === "decision" && patchedLabels.provenance === "generated",
+    `a plugin's own ctx.call patches its keys on its thought; another plugin's patch of them is refused, the thought unmoved (${JSON.stringify(ownPatch)} | ${JSON.stringify(crossPatch.refusal)} | ${JSON.stringify(patchedLabels)})`);
 }
 
 console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2): an item opened over MCP from a thought is the one REST's history names, noted at the thought's capture time; a close another key proposes with the later thought as evidence is refused its proposer's accept and closes on the writer's; the same record through both doors; a read key may not open but lists, a capture-only key opens its own and is refused another's alike for one that is not there, never confirms its own proposed item and reads nothing; update, reopen and overdue; what 117 refuses answers by its rule and status; a plugin's hook through ctx.call keeps its row's item and states a priority on it, another plugin's refused; the registry's absence said after 117 answers, a plugin's call it grants going through");

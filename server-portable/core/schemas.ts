@@ -8,7 +8,7 @@
 import { z } from "zod";
 import type { ToolName } from "../tools.ts";
 import { SAID_BY, TRUST } from "./filter.ts";
-import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_VALUE_MAX, RESERVED_META_TEXT, TICKET_META_KEYS_TEXT } from "./refusal.ts";
+import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_VALUE_MAX, RESERVED_META_TEXT, SOURCE_RE, TICKET_META_KEYS_TEXT } from "./refusal.ts";
 import { PASS_KEY_CHARS } from "../pass-key.ts";
 import { ENTITY_LIST_ORDERS, ENTITY_MIN_MENTIONS_MAX, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS } from "./list-cursor.ts";
 import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kinds.ts";
@@ -28,14 +28,6 @@ export type ToolSpec = {
   annotations: { readOnlyHint?: boolean; openWorldHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean };
   inputSchema: Record<string, z.ZodType>;
 };
-
-/**
- * The shape of a `source` label a capture may carry (SMD-1298): what the egress
- * policy's `source:` term and a per-source weight can key on — lower-case, no
- * spaces, bounded. Not a vocabulary: the hook says `claude-code` or `codex`,
- * an importer says what it imports from, and the default stays `mcp`.
- */
-export const SOURCE_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
 
 /** Postgres's text holds no NUL character, and refuses one as a 22021 the store would raise as a fault (review pass 3). */
 const NO_NUL = (s: string) => !s.includes(String.fromCharCode(0));
@@ -638,7 +630,7 @@ export const SPECS = {
       // here so a label reaches the row, the audit trail and the policy as
       // one spelling.
       source: z.string().regex(SOURCE_RE, "lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit").optional()
-        .describe("Where this capture comes from, recorded as metadata.source — e.g. `claude-code` or `codex` for a session-end hook, `mcp` (the default) for an agent capturing in conversation. Lower-case letters, digits and hyphens, 2–40 characters. A label the caller gives; the audit row's actor says which key wrote. `linear` is refused (REFUSED_SOURCE_RESERVED): the board's own label, which only its importers write."),
+        .describe("Where this capture comes from, recorded as metadata.source — e.g. `claude-code` or `codex` for a session-end hook, `mcp` (the default) for an agent capturing in conversation. Lower-case letters, digits and hyphens, 2–40 characters. A label the caller gives; the audit row's actor says which key wrote. `linear` is refused (REFUSED_SOURCE_RESERVED): the board's own label, which only its importers write. So is a plugin's name, such as `agent-memory` or `readwise`: each plugin of the brain's tree but the example plugin owns its name as a source, which only that plugin's own calls write."),
       // SMD-1724: what the content is, as the write declares it — the write
       // event's trust (046), which the database clamps to the key's kind (073):
       // a declaration lowers the trust the key gives and never raises it; a
@@ -654,7 +646,7 @@ export const SPECS = {
       // SMD-4769: any JSON value under a key the brain does not read, so a REST client records a structured report in
       // one write; the bounds and the keys held to one value are core/writes.ts's metadataProblem.
       metadata: z.record(z.string(), z.unknown()).optional()
-        .describe(`Extra metadata keys to store on the thought (e.g. \`{"kind": "audit_report", "finding_count": 2, "findings": [{"severity": "minor", "thought_ids": ["…"]}]}\`). At most ${META_KEYS_MAX} keys, each 2–40 lower-case letters, digits and underscores starting with a letter; each value any JSON — a string, number, boolean, null, array or object — nested at most ${META_DEPTH_MAX} arrays or objects deep (a key's own value is the first level), the whole at most ${META_BYTES_MAX} bytes as compact UTF-8 JSON (each capture's: a write key's re-capture of a text the brain holds merges its keys onto that thought's), no string or object key holding a NUL or a lone surrogate, no number past JSON's range. Name what kind of thought you wrote with \`kind\`, a word as a key is (2–40 lower-case letters, digits and underscores starting with a letter), such as \`audit_report\` (\`type\` is the extractor's); a search's \`filter\` finds it. \`sensitivity_tier\`, \`project\`, \`priority\`, \`due_date\`, \`confidence\`, \`summary_model\` and the ticket keys are read by the brain, and each takes one string, number or boolean of at most ${META_VALUE_MAX} UTF-16 units; \`kind\`, read too, takes only its word. The server's own keys are refused — ${RESERVED_META_TEXT} — and so, for a capture-only key, are the keys a ticket's lifecycle is read from (${TICKET_META_KEYS_TEXT}). Returned to readers alongside the server's own metadata.`),
+        .describe(`Extra metadata keys to store on the thought (e.g. \`{"kind": "audit_report", "finding_count": 2, "findings": [{"severity": "minor", "thought_ids": ["…"]}]}\`). At most ${META_KEYS_MAX} keys, each 2–40 lower-case letters, digits and underscores starting with a letter; each value any JSON — a string, number, boolean, null, array or object — nested at most ${META_DEPTH_MAX} arrays or objects deep (a key's own value is the first level), the whole at most ${META_BYTES_MAX} bytes as compact UTF-8 JSON (each capture's: a write key's re-capture of a text the brain holds merges its keys onto that thought's), no string or object key holding a NUL or a lone surrogate, no number past JSON's range. Name what kind of thought you wrote with \`kind\`, a word as a key is (2–40 lower-case letters, digits and underscores starting with a letter), such as \`audit_report\` (\`type\` is the extractor's); a search's \`filter\` finds it. \`sensitivity_tier\`, \`project\`, \`priority\`, \`due_date\`, \`confidence\`, \`summary_model\` and the ticket keys are read by the brain, and each takes one string, number or boolean of at most ${META_VALUE_MAX} UTF-16 units; \`kind\`, read too, takes only its word. The server's own keys are refused — ${RESERVED_META_TEXT} — and so, for a capture-only key, are the keys a ticket's lifecycle is read from (${TICKET_META_KEYS_TEXT}). A key that is a plugin's name, its hyphens made underscores, or starts with that and \`_\` (\`agent_memory\`, \`agent_memory_provenance\`, \`readwise_book_id\`), at any depth, is that plugin's (the example plugin owns none), which only its own calls write: refused to any other caller, as is another key read as \`source\` (\`source_\`, a nested \`source\`) whose text, or a list's, names a plugin. Keys and that text are read as a reader takes them: case, camel case and punctuation make no difference, so a nested \`homeMaintenance\` is the home-maintenance plugin's, and a nested \`source: "Job Hunt"\` the job-hunt plugin's. Returned to readers alongside the server's own metadata.`),
       // SMD-3314: the client's idempotency key — the thought's id on the
       // brain the write was first made on, kept as metadata.client_key so
       // every brain names the thought by that one id (migration 112).
@@ -679,7 +671,7 @@ export const SPECS = {
       content: z.string().min(1).refine(NO_NUL, "may not hold a NUL character").optional()
         .describe("Replacement text. Omit to leave the text, embedding and chunks untouched"),
       metadata_patch: z.record(z.string(), z.unknown()).optional()
-        .describe("Keys to merge into the existing metadata. Unmentioned keys are left alone. actor_kind, actor_name and trust are the server's: the kind and name of the key that wrote the current text, and the trust a change of text declares (none above the key's kind). A patch naming them sets none of them — save a trust no higher than your key's kind (ingested for a key with no kind) sent with a change of text — while its other keys still merge, and the reply names each one the thought kept. `client_key` is set only by capture_thought: a patch naming it is refused. A `source` of `linear` is the board's own label, which only its importers write: a patch setting it is refused (REFUSED_SOURCE_RESERVED)"),
+        .describe("Keys to merge into the existing metadata. Unmentioned keys are left alone. actor_kind, actor_name and trust are the server's: the kind and name of the key that wrote the current text, and the trust a change of text declares (none above the key's kind). A patch naming them sets none of them — save a trust no higher than your key's kind (ingested for a key with no kind) sent with a change of text — while its other keys still merge, and the reply names each one the thought kept. `client_key` is set only by capture_thought: a patch naming it is refused. A `source` of `linear` is the board's own label, which only its importers write: a patch setting it is refused (REFUSED_SOURCE_RESERVED). So is a `source` naming a plugin (`agent-memory`). A key under a plugin's name (`agent_memory`, `agent_memory_provenance`), at any depth, set or cleared, is refused REFUSED_METADATA_SHAPE, `plugin_key`: each is that plugin's own label, which only its calls write (the example plugin owns none). A `source` is capture_thought's alphabet (lower-case letters, digits and hyphens, 2–40 characters) once trimmed and lower-cased, and is stored so, or null; any other is refused (REFUSED_METADATA_SHAPE, `bad_source`). Another key a reader takes for `source` (`Source`, a nested `source`) naming a plugin is refused `plugin_key`"),
       // A time by since.ts's rule, a clock and its zone required (SMD-2534): any other text reached the store's
       // ::timestamptz cast, whose refusal was a fault quoting it.
       if_unchanged_since: z.string().refine((s) => isoTime(s, false) !== null, "must be an ISO-8601 time with its zone, as updated_at is given (2026-01-01T12:00:00.000Z)").optional()

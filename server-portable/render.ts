@@ -2388,6 +2388,10 @@ function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>, 
         : k === "trust"
           ? "Refused: `metadata.trust` is set by the server — use capture_thought's own `trust` argument to declare it lower than your key's."
           : `Refused: \`metadata.${k}\` is set by the server, not the caller — use the \`source\` argument for the origin label; drop the rest.`;
+    case "plugin_key": return r.key === undefined
+      ? `Refused: \`${arg}\` holds a label of the ${r.plugin} plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it.`
+      : `Refused: \`${arg}.${k}\` is, or holds, a label of the ${r.plugin} plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it.`;
+    case "bad_source": return "Refused: `metadata_patch.source` is the origin label, as capture_thought's `source` is: lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit, once trimmed and lower-cased (and stored so), or null to clear it.";
     case "ticket_key": return `Refused: \`metadata.${k}\` is one of the keys a ticket's lifecycle is read from, which a capture-only key may not set (${TICKET_META_KEYS_TEXT}) — drop it, or capture with a key that can write.`;
     case "bad_value": return (META_SCALAR_KEYS as readonly string[]).includes(k)
       ? `Refused: \`metadata.${k}\` is a key the brain reads, and must be a string, number or boolean.`
@@ -2412,7 +2416,9 @@ function captureRefusal(r: Refusal): string {
     case "REFUSED_METADATA_SHAPE": return metadataShape(r);
     case "REFUSED_CLIENT_KEY_SHAPE": return `Refused: \`client_key\` must be a UUID — by convention the thought's id on the brain the write was first made on — not "${r.value.slice(0, 40)}".`;
     case "REFUSED_CLIENT_KEY_SCOPE": return "Refused: `client_key` needs a key that can read — a capture-only key cannot send one. Capture without it.";
-    case "REFUSED_SOURCE_RESERVED": return `Refused: \`source: "${r.source}"\` is the board's own label, which only its importers write. Capture under another source, or none.`;
+    case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
+      ? `Refused: \`source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Capture under another source, or none.`
+      : `Refused: \`source: "${r.source}"\` is the board's own label, which only its importers write. Capture under another source, or none.`;
     case "SUPERSEDES_UNJUDGED":
       return r.cause === "check_failed"
         ? `Error: this key's \`supersedes\` could not be checked against the target's capture record (${r.detail})${r.noPrivilege ? " — the server role needs SELECT on thought_audit and thoughts: cd db && bun migrate.ts --grant <role> --url $DATABASE_URL" : ""}.`
@@ -2621,9 +2627,11 @@ export function renderCapture(o: Outcome<Captured>): Reply {
 function mutationRefusalText(r: Refusal): string {
   switch (r.code) {
     case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, or any of them — an update with none would do nothing.";
-    // The patch's text refusal names its own argument; the others keep the words their rows hold (SMD-2534).
-    case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" ? "metadata_patch" : "metadata");
-    case "REFUSED_SOURCE_RESERVED": return `Refused: \`metadata_patch.source: "${r.source}"\` is the board's own label, which only its importers write. Patch without it.`;
+    // The patch's text and plugin-key refusals name its own argument (SMD-2534, SMD-5384); the others keep the words their rows hold.
+    case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" || r.problem === "plugin_key" ? "metadata_patch" : "metadata");
+    case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
+      ? `Refused: \`metadata_patch.source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Patch without it.`
+      : `Refused: \`metadata_patch.source: "${r.source}"\` is the board's own label, which only its importers write. Patch without it.`;
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
     case "EMBEDDING_PROVIDER_ERROR": return providerErrorText(r, "the edit (its new text needs its vector)");
     case "FORGOTTEN": return forgottenTextRefusal(r, "edit");
