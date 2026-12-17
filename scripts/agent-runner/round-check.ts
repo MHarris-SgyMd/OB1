@@ -258,6 +258,10 @@ export async function selfCheck(): Promise<number> {
       ok(short.rounds === 2 && short.lastReadAt === "2026-12-15T10:00:00Z" && short.pushedHead === P1, "a second that ended short after its session, pushing nothing: it counts, but neither the window nor the head moves (review pass 2)");
       const before = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", false, null)] }), "file", true);
       ok(before.rounds === 1 && before.lastReadAt === "2026-12-15T10:00:00Z" && before.pushedHead === P1, "a second that ended before its session counts for nothing: neither a round nor a read");
+      // A head written with its session not said started (killed before its entry said so, or its settle not yet run) is a
+      // round that ran: counted, and its push read (SMD-5327 PR 2a review pass 4).
+      const unsaid = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", false, P1)] }), "file", true);
+      ok(unsaid.rounds === 1 && unsaid.pushedHead === P1, "a round whose head was written though its session wasn't said started: counted, its head the one last pushed");
       const none = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, null)] }), "file", true);
       ok(none.pushedHead === H && none.rounds === 1, "a round that pushed nothing leaves the record's head as the one last pushed");
       ok(publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1)], ci: { head: P1, failed: ["checks"] } }), "file", true).ciFailed && !publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1)], ci: { head: H, failed: ["checks"] } }), "file", true).ciFailed, "CI failed on the round's head is a failure of the head last pushed; on the publish's head, no longer");

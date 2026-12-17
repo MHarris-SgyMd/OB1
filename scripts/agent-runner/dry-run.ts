@@ -396,7 +396,7 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
 
 /** The rework section (SMD-5325), ahead of the agent-ready verdicts: each rework ticket's verdict, its PR and its feedback counted, never quoted. */
 function reworkLines(w: ReworkRead, readyTaken: string | null): string[] {
-  const lines = ["Rework (SMD-5325): the runner's published draft PRs labelled agent-rework. Rounds are not built yet (SMD-5327), so no tick takes one: this says what a round would take."];
+  const lines = ["Rework (SMD-5325): the runner's published draft PRs labelled agent-rework. Rounds are not built yet (SMD-5327), and no tick takes one until SMD-5328: this says what a round would take."];
   if (w.note) lines.push(`  ${shown(w.note, 300)}.`);
   else lines.push(`  ${w.tickets} ticket(s) labelled agent-rework in an open state.`);
   for (const v of w.verdicts) {

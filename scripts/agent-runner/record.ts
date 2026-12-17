@@ -134,9 +134,10 @@ export type ReworkRound = { n: number; run: string; readAt: string; sessionStart
  * (`startHead`); and `main` as GitHub had it when the round read it, with the merge of it the runner made (`merged`), each
  * null until the round has read or made it (none made when `main` was already in the head).
  *
- * A round's record keeps its own `pr` and `claimId` null: the published run's record holds both, and a record holding
- * either would read as another published run (rework-reads.ts `isPublished`, reconcile.ts `classify`), one step 0 would
- * settle, or, dead with the claim's token beside it, hand back with a release.
+ * A round's record keeps its own `pr` and `claimId` null: the published run's record holds both. `classify` and
+ * `isPublished` read a round first (`isRound`), but the readers that find a record by its claim don't: step 0's delete
+ * of a token left beside a settled record, the orphan sweep's named claims, live-run.ts `heldAfterStepZero` and live.ts
+ * `recordOfClaim` would take a round naming the claim for its holder (review pass 4).
  */
 export type RoundOf = { n: number; published: string; pr: number; claimId: string; startHead: string; main: string | null; merged: string | null };
 
@@ -154,7 +155,8 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  * PR 2a), so the three can't read the head the runner last pushed apart:
  *   - each round number once, from the list's last entry for it, the one written last (PR 1 review pass 3). `endedAt`
  *     can't order them, since a round still running, or killed, has none;
- *   - `counted`, those whose worker session started, latest first: only they count toward the cap;
+ *   - `counted`, those whose worker session started, or that wrote a head to push (only a worker's commits make one),
+ *     latest first: only they count toward the cap;
  *   - the latest counted round whose push ran decides the head the runner last pushed: a `yes`, its `pushedHead`; a
  *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
  *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""
@@ -164,7 +166,9 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
 export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: ReworkRound[]; unsettled: number | null; pushedHead: string; lastLanded: ReworkRound | undefined } {
   const byN = new Map<number, ReworkRound>();
   for (const x of Array.isArray(r.rounds) ? r.rounds : []) if (typeof x === "object" && x !== null && Number.isFinite(x.n)) byN.set(x.n, x);
-  const counted = [...byN.values()].filter((x) => x.sessionStarted === true).sort((a, b) => b.n - a.n);
+  // A head written means the worker ran, whatever `sessionStarted` says (a round killed before its entry said so, or not
+  // yet settled by step 0): counted, so its push is read (review pass 4).
+  const counted = [...byN.values()].filter((x) => x.sessionStarted === true || (typeof x.pushedHead === "string" && x.pushedHead !== "")).sort((a, b) => b.n - a.n);
   const lastPush = counted.find((x) => roundPushOf(x) === "yes" || roundPushOf(x) === "maybe");
   const unsettled = lastPush !== undefined && roundPushOf(lastPush) === "maybe" ? lastPush.n : null;
   const pushedHead = lastPush !== undefined && roundPushOf(lastPush) === "yes" ? (typeof lastPush.pushedHead === "string" ? lastPush.pushedHead : "") : unsettled === null && typeof r.head === "string" ? r.head : "";

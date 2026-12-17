@@ -335,10 +335,13 @@ export async function selfCheck(): Promise<number> {
       updateRecord(runDir(state, "r-round-early"), (r) => { r.round = ROUND; r.outcome = "env-failure"; });
       addRun(state, "r-round-ran", "2026-12-07T17:00:00.000Z", "gate", [worker(2), review(1)]);
       updateRecord(runDir(state, "r-round-ran"), (r) => { r.round = { ...ROUND, n: 2 }; });
+      addRun(state, "r-round-done", "2026-12-07T18:00:00.000Z", "gate", [worker(1), review(1)]);
+      updateRecord(runDir(state, "r-round-done"), (r) => { r.round = { ...ROUND, n: 3 }; r.outcome = "work-failure"; });
       const rounds = dayUse(state, now);
-      ok(rounds.ok && rounds.use.runs.includes("r-round-ran") && !rounds.use.runs.includes("r-round-early") && rounds.use.usd === 20, "a round whose worker session started counts, with its spend; one that ended before its session doesn't");
+      ok(rounds.ok && rounds.use.runs.includes("r-round-ran") && rounds.use.runs.includes("r-round-done") && !rounds.use.runs.includes("r-round-early") && rounds.use.usd === 22, "a round whose worker session started counts, with its spend, running or finished (review pass 4); one that ended before its session doesn't");
       rmSync(runDir(state, "r-round-early"), { recursive: true });
       rmSync(runDir(state, "r-round-ran"), { recursive: true });
+      rmSync(runDir(state, "r-round-done"), { recursive: true });
       mkdirSync(join(runsDir(state), "no-record-yet"), { mode: 0o700 });
       writeFileSync(join(runsDir(state), ".DS_Store"), "x");
       ok(dayUse(state, now).ok, "a directory with no record yet, or a stray file, is no run (record.ts listRuns)");

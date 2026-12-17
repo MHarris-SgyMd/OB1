@@ -34,8 +34,8 @@ export const isPublished = (r: RunRecord): boolean => !isRound(r) && r.pr !== nu
 
 /**
  * A published run as the rework rule reads it, from its record (`isPublished`). Each round number is read once, from the
- * list's last entry for it. Its rounds are those whose worker session started (record.ts `ReworkRound`; one that ended
- * before it counts for nothing, SMD-5327). The commit the runner last pushed is the `pushedHead` of the latest such
+ * list's last entry for it. Its rounds are those whose worker session started, or that wrote a head to push (record.ts
+ * `readRounds`; one that ended before it counts for nothing, SMD-5327). The commit the runner last pushed is the `pushedHead` of the latest such
  * round whose push GitHub took (`pushed` `yes`), else the record's `head`; a later push that may or may not have landed
  * (`maybe`, or a head written with no outcome and no end) is `pushUnsettled`. The latest round whose push landed read
  * the feedback at its `readAt`, or, when that doesn't parse, is `readUnreadable`. A record with no `rounds` reads as
