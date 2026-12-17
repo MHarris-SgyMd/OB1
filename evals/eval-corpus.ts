@@ -4,11 +4,11 @@
  * writes, each embedded whole, by window and by title, through a cache keyed by
  * the model and the text's SHA-256. eval-filtered.ts, store-compare.ts,
  * store-composed.ts and store-readmodel.ts read it. The seeded synthetic corpus,
- * and the tiers and arms both are scored by, are synth-corpus.ts's.
+ * and the tier and arm shapes both corpora share, are synth-corpus.ts's.
  *
  * Importing this module loads the `.env` files, through lib.ts, before a
- * harness reads its settings: the four harnesses imported lib.ts themselves
- * before, and read their OB1_STORE_* and OB1_EVAL_* settings after it.
+ * harness reads its settings. That keeps the old order: the four harnesses each
+ * imported lib.ts themselves, then read their OB1_STORE_* and OB1_EVAL_* settings.
  *
  * Each harness used to carry its own copy of this code. A fix made in one of them
  * left the others measuring the old path, and a comparison across them then
@@ -17,7 +17,7 @@
  * ── Data handling ────────────────────────────────────────────────────────────
  * The real corpus is internal engineering data. It is read from outside the
  * repository and goes only to a local Ollama. The embedding cache written beside
- * it is as sensitive as it is, so corpusPaths() refuses to put either inside the
+ * it is as sensitive as the corpus, so corpusPaths() refuses to put either inside the
  * repository.
  */
 

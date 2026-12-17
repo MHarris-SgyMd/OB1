@@ -39,7 +39,7 @@
  *
  * Eval-only: no migration, no backend, no product change. Reuses the SMD-1037
  * harness (store-backends.ts) — the exact oracle, the point unit, the point→ref
- * dedup, the metric helpers — and the corpora every store harness reads
+ * dedup, the metric helpers — and the shared corpus modules
  * (eval-corpus.ts, synth-corpus.ts). Self-contained: it starts and tears down its own
  * timescaledb-ha container and builds its own `points`/`docs` tables (NOT the
  * product `thoughts`/`match_thoughts`); LanceDB is embedded (a temp dataset dir).
@@ -160,7 +160,7 @@ async function realCorpus(): Promise<Corpus> {
   };
 }
 
-// ── synthetic corpus (synth-corpus.ts vectors + a sized synthetic payload) ────
+// ── synthetic corpus (synth-corpus.ts: seeded vectors and a sized payload) ────
 
 function syntheticCorpus(n: number, dim: number): Corpus {
   const SEED = 20260916 + n;

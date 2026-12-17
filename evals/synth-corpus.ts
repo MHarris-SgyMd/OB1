@@ -1,9 +1,9 @@
 /**
  * synth-corpus.ts — the seeded synthetic corpus the store harnesses measure on,
- * and the tiers and arms every corpus is scored by (SMD-5388): seeded unit
+ * and the tier and arm shapes both corpora use (SMD-5388): seeded unit
  * vectors with selectivity tiers planted by share, as db/bench-hnsw.ts plants
  * them. store-scale.ts, store-composed.ts and store-readmodel.ts build it;
- * eval-corpus.ts builds the real corpus on the same tiers and arms.
+ * eval-corpus.ts builds the real corpus's tiers and arms on the same shapes.
  *
  * Kept apart from eval-corpus.ts because that module imports lib.ts, which
  * loads the `.env` files when it loads. store-scale.ts never read them, and

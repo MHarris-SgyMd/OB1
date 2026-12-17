@@ -129,7 +129,7 @@ export function nowMs(): number {
   return performance.now();
 }
 
-/** The `p`th percentile of `xs` by nearest rank (NaN for none). */
+/** The `p`th percentile of `xs`: the sorted value at index floor(p/100 * length), capped at the last (NaN for none). */
 export function pct(xs: number[], p: number): number {
   if (!xs.length) return NaN;
   const s = [...xs].sort((a, b) => a - b);
@@ -506,7 +506,7 @@ export type LanceIndexKind = "ivfflat" | "hnswsq";
  * What LanceEngine and LanceReadModel share: one LanceDB table in its own
  * dataset directory under the OS temp root, loaded in batches and then indexed
  * (timed), searched with the same prefilter and the same effort levers, and
- * removed on stop. A subclass names its columns and how a point becomes a row.
+ * removed on stop. A subclass names its payload columns and how a point becomes a row.
  */
 abstract class LanceTable<P extends Point> implements ExternalEngine {
   readonly kind = "external" as const;
@@ -713,7 +713,7 @@ export class LanceReadModel extends LanceTable<PayloadPoint> {
     super(`readmodel-${indexKind}`, dim, indexKind, `ob1-store-readmodel-${tag}-`);
   }
 
-  /** LanceEngine's columns plus the payload. */
+  /** The payload columns: `content` and `metadata`. */
   protected payloadFields(A: typeof arrow): arrow.Field[] {
     return [new A.Field("content", new A.Utf8(), false), new A.Field("metadata", new A.Utf8(), false)];
   }

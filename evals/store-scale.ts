@@ -94,7 +94,7 @@ async function measure(store: Store, queries: number[][], exact: Map<string, str
 for (const N of SCALES) {
   const SEED = 20260916 + N;
   const QSEED = 777 + N;
-  // Selectivity tiers planted by share (SYNTH_TIERS, mirroring db/bench-hnsw.ts).
+  // The arms: no filter, then each of SYNTH_TIERS (planted by share, mirroring db/bench-hnsw.ts).
   const arms: { name: string; f: Filter }[] = synthArms();
   const queries = synthQueries(Q, DIM, QSEED);
   const pg = new PgEngine(DIM, `scale${N}`);
