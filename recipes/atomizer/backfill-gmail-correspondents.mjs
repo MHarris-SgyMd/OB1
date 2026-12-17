@@ -13,6 +13,7 @@
  *   bun backfill-gmail-correspondents.mjs --dry-run    # report what would be stated, write nothing
  *   bun backfill-gmail-correspondents.mjs --since=2026-04-20
  *   bun backfill-gmail-correspondents.mjs --limit=500  # the first 500 Gmail thoughts, oldest first
+ *   bun backfill-gmail-correspondents.mjs --help
  *
  * Env (from .env.local beside this script, or the process's):
  *   BRAIN_URL     required: the brain's REST core (http://127.0.0.1:8000/api through the stack's proxy route)
@@ -28,6 +29,17 @@ import { correspondentMentions, loadEnv, recordCorrespondents, selfEmailsOf } fr
 /** The counters a run reports, each summed over the thoughts it recorded (the core's own words for what it did). */
 const SUMMED = ["added", "removed", "changed", "heldElsewhere", "newEntities", "refused", "requeued"];
 
+/** record_thought_mentions once, and once more after a second if the thought is BUSY (another write holds it). */
+async function record(brain, id, mentions) {
+  try {
+    return await recordCorrespondents(brain, id, mentions);
+  } catch (err) {
+    if (err.code !== "BUSY") throw err;
+    await new Promise((r) => setTimeout(r, 1000));
+    return recordCorrespondents(brain, id, mentions);
+  }
+}
+
 /**
  * Record the correspondents of the brain's Gmail thoughts, oldest first: `since` (an ISO date or time) keeps those
  * captured from then on, `limit` stops after that many Gmail thoughts, `dryRun` states nothing. Returns the run's
@@ -36,7 +48,7 @@ const SUMMED = ["added", "removed", "changed", "heldElsewhere", "newEntities", "
 export async function backfillCorrespondents(brain, { dryRun = false, since = null, limit = 0, selfEmails = new Set(), sleepMs = 0 } = {}, log = console.log) {
   const from = since ? Date.parse(since) : null;
   if (since && Number.isNaN(from)) throw new Error(`--since is no date: ${String(since).slice(0, 40)}`);
-  const run = { seen: 0, gmail: 0, stated: 0, recorded: 0, unchanged: 0, leftSelf: 0, leftRefused: 0, cut: 0, errors: 0 };
+  const run = { seen: 0, gmail: 0, stated: 0, recorded: 0, unchanged: 0, leftSelf: 0, leftRefused: 0, cut: 0, gone: 0, errors: 0 };
   for (const k of SUMMED) run[k] = 0;
   for await (const t of thoughts(brain)) {
     run.seen++;
@@ -49,18 +61,21 @@ export async function backfillCorrespondents(brain, { dryRun = false, since = nu
     run.leftSelf += left.self;
     run.leftRefused += left.refused;
     run.cut += left.cut;
-    if (mentions.length === 0) continue;
-    run.stated++;
+    if (mentions.length) run.stated++;
     if (dryRun) {
-      if (run.stated <= 5) log(`  [DRY] ${t.id} -> ${mentions.length} correspondents`);
+      if (mentions.length && run.stated <= 5) log(`  [DRY] ${t.id} -> ${mentions.length} correspondents`);
       continue;
     }
+    // An empty set is sent too: it withdraws what the source stated before (the owner, once SELF_EMAILS names them, on
+    // mail to self alone), and writes nothing where nothing stood (review pass 1: it was skipped, the owner kept).
     try {
-      const r = await recordCorrespondents(brain, t.id, mentions);
+      const r = await record(brain, t.id, mentions);
       run.recorded++;
       if (r.event === null) run.unchanged++;
       for (const k of SUMMED) run[k] += Number(r[k]) || 0;
     } catch (err) {
+      if (err.status === 403) throw new Error(`${err.message}: the key may not write; nothing more is tried (${run.recorded} recorded before)`);
+      if (err.code === "NOT_FOUND") { run.gone++; continue; }
       run.errors++;
       log(`  [err] ${t.id}: ${err.message}`);
     }
@@ -77,6 +92,7 @@ function parseArgs(argv) {
     else if (a.startsWith("--since=")) args.since = a.slice("--since=".length);
     else if (a.startsWith("--limit=")) args.limit = parseInt(a.slice("--limit=".length), 10) || 0;
     else if (a.startsWith("--sleep-ms=")) args.sleepMs = parseInt(a.slice("--sleep-ms=".length), 10) || 0;
+    else if (a === "--help") args.help = true;
     else throw new Error(`unknown argument: ${a.slice(0, 40)}`);
   }
   return args;
@@ -89,18 +105,20 @@ export function report(run, dryRun) {
     `  gmail thoughts:       ${run.gmail}`,
     `  with correspondents:  ${run.stated}`,
     `  left out (self):      ${run.leftSelf}`,
-    `  left out (no letter or too long): ${run.leftRefused}`,
+    `  left out (a name the brain refuses): ${run.leftRefused}`,
     `  cut past 200:         ${run.cut}`,
   ];
   if (!dryRun) {
     lines.push(
       `  recorded:             ${run.recorded} (${run.unchanged} already standing, nothing written)`,
+      `  gone while walked:    ${run.gone}`,
       `  mentions added:       ${run.added}`,
       `  withdrawn:            ${run.removed}`,
       `  re-stated:            ${run.changed}`,
       `  held by another source's row: ${run.heldElsewhere}`,
       `  new entities:         ${run.newEntities}`,
-      `  refused by the core:  ${run.refused}`,
+      `  names the core's entity gate refused: ${run.refused}`,
+      `  sent back for re-extraction: ${run.requeued} (each withdrawal queues the thought's entity extraction again)`,
       `  errors:               ${run.errors}`,
     );
   }
@@ -111,6 +129,7 @@ if (import.meta.main) {
   const env = loadEnv(path.join(path.dirname(fileURLToPath(import.meta.url)), ".env.local"));
   try {
     const args = parseArgs(process.argv.slice(2));
+    if (args.help) { console.log("bun backfill-gmail-correspondents.mjs [--dry-run] [--since=<date>] [--limit=N] [--sleep-ms=N]\n  Env: BRAIN_URL, BRAIN_KEY (write scope; read for --dry-run), SELF_EMAILS (optional)."); process.exit(0); }
     const brain = brainFromEnv(env);
     const selfEmails = selfEmailsOf(env);
     console.log(`[backfill-correspondents] start${args.dryRun ? " (DRY-RUN)" : ""}${args.since ? ` since=${args.since}` : ""}${args.limit ? ` limit=${args.limit}` : ""} self_emails=${selfEmails.size}`);

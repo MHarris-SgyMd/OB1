@@ -7044,14 +7044,15 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const dry = await backfillCorrespondents(writer, { dryRun: true, selfEmails: self }, quiet);
     const afterDry = await sql`SELECT count(*)::int AS n FROM thought_entities WHERE thought_id = ANY(${sql.array(ours, "TEXT")}::uuid[]) AND extraction_key = 'source:api:gmail-header'`;
     // A read key's live run: each statement refused, nothing written.
-    const refusedRun = await backfillCorrespondents(reader, { selfEmails: self }, quiet);
+    // A read key's live run: its first statement refused 403, and the run stops there (review pass 1: it went on).
+    const refusedRun = await backfillCorrespondents(reader, { selfEmails: self }, quiet).then(() => "finished", (e: Error) => e.message);
     const afterRead = await sql`SELECT count(*)::int AS n FROM thought_entities WHERE thought_id = ANY(${sql.array(ours, "TEXT")}::uuid[]) AND extraction_key = 'source:api:gmail-header'`;
     const { correspondentMentions } = await import(`${R}/lib/entity-resolver.mjs`);
     const g1Set = correspondentMentions({ correspondents: { author: [{ name: "Jane Doe", email: "Jane@Acme.x39.test" }], recipients: [{ name: "Bob", email: "bob@x39.test" }], cc: [{ name: "Robert", email: "BOB@x39.test" }] } });
     assert(dry.gmail === gmailCount && dry.stated === 6 && dry.recorded === 0 && afterDry[0].n === 0 && dry.leftSelf === 2 && dry.leftRefused === 1
-        && refusedRun.errors === 6 && refusedRun.recorded === 0 && afterRead[0].n === 0
+        && refusedRun.startsWith("record_thought_mentions: 403") && refusedRun.includes("the key may not write; nothing more is tried (0 recorded before)") && afterRead[0].n === 0
         && same(g1Set.mentions.map((m: { name: string; role: string }) => `${m.name}:${m.role}`), ["jane@acme.x39.test:author", "bob@x39.test:recipient"]),
-      `a dry run walks every Gmail thought, states six sets (the one with no header none), leaves out the owner (twice) and a name of digits alone, and writes nothing; a set names a correspondent once, a second spelling of an address in Cc dropped; a read key's live run is refused at each statement, nothing written (${JSON.stringify({ dry, refused: refusedRun.errors, gmailCount })})`);
+      `a dry run walks every Gmail thought, states six sets (the one with no header none), leaves out the owner (twice) and a name of digits alone, and writes nothing; a set names a correspondent once, a second spelling of an address in Cc dropped; a read key's live run stops at its first 403, nothing written (${JSON.stringify({ dry, refused: refusedRun, gmailCount })})`);
 
     // --limit stops after that many Gmail thoughts, oldest first; --since keeps those captured from then on.
     const limited = await backfillCorrespondents(writer, { dryRun: true, limit: 2, selfEmails: self }, quiet);
@@ -7067,12 +7068,12 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const audited = await sql`SELECT actor_name FROM thought_audit WHERE thought_id = ${g1}::uuid AND action = 'mentions'`;
     const again = await backfillCorrespondents(writer, { selfEmails: self }, quiet);
     const audited2 = await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${g1}::uuid AND action = 'mentions'`;
-    assert(live.recorded === 6 && live.errors === 0 && live.added >= 10 && live.unchanged === 0
+    assert(live.recorded === 7 && live.errors === 0 && live.added >= 10 && live.unchanged === 1
         && same(h1.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x39.test:recipient", "carol@x39.test:cc", "jane@acme.x39.test:author"])
         && same(h2.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["carol@x39.test:author", "jane@acme.x39.test:recipient"])
         && audited.length === 1 && audited[0].actor_name === "writer"
-        && again.recorded === 6 && again.unchanged === 6 && again.added === 0 && again.removed === 0 && audited2[0].n === 1,
-      `the live run records each thought's correspondents by address, lower-cased, one role each (a second spelling of a recipient not again as cc), the owner left out, one mentions event under the writer's key; a second run records the same sets and writes nothing (${JSON.stringify({ live: { recorded: live.recorded, added: live.added }, h1, again: { unchanged: again.unchanged, added: again.added } })})`);
+        && again.recorded === 7 && again.unchanged === 7 && again.added === 0 && again.removed === 0 && audited2[0].n === 1,
+      `the live run records every Gmail thought's set (one with no header an empty set, which writes nothing) by address, lower-cased, one role each (a second spelling of a recipient not again as cc), the owner left out, one mentions event under the writer's key; a second run records the same sets and writes nothing (${JSON.stringify({ live: { recorded: live.recorded, added: live.added }, h1, again: { unchanged: again.unchanged, added: again.added } })})`);
 
     // The audit, read with a read key: its figures against the database's.
     const report = await auditGmail(reader, quiet);
@@ -7094,7 +7095,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
       `the audit, under a read key: the Gmail thoughts, atoms, labels, metadata gaps, entities, gmail-header mentions by role and the thoughts with no author recorded are the database's; a thread's mails grouped; the top correspondent by authored mentions, read back by the entity read; the markdown says the entity figures are as recorded (${JSON.stringify({ scale: s.scale.total_gmail_thoughts, roles: s.entity_graph.gmail_header_mentions_by_role, missing: s.entity_graph.gmail_thoughts_missing_author, top: s.top_correspondents[0] })})`);
 
     // The re-atomizer: a dry run writes nothing; the live run captures three atoms and deletes the mail; a cited mail keeps itself and its atoms.
-    const atomize = async () => [`${words(20, "alpha")}.`, `${words(20, "beta")}.`, `${words(20, "gamma")}.`];
+    const atomize = async (_body?: string) => [`${words(20, "alpha")}.`, `${words(20, "beta")}.`, `${words(20, "gamma")}.`];
     const lines: string[] = [];
     const dryAtoms = await reAtomize(writer, { id: r1, dryRun: true, atomize }, (l: string) => lines.push(l));
     const [{ beforeAtoms }] = await sql`SELECT count(*)::int AS "beforeAtoms" FROM thoughts WHERE metadata->>'re_atomized_from' = ${r1}`;
@@ -7114,10 +7115,99 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
         && atoms.every((a: { content: string; metadata: Record<string, unknown> }, i: number) => a.content.startsWith(`[Email from Jane Doe to Bob | Subject: [39] the long survey mail | 2026-01-05 | atom ${i + 1} of 3] ${["alpha", "beta", "gamma"][i]}0 `)
           && (a.metadata.gmail as Record<string, unknown>).atom_index === i && (a.metadata.gmail as Record<string, unknown>).atom_count === 3
           && (a.metadata.gmail as Record<string, unknown>).thread_id === "t39-c" && a.metadata.trust === "ingested" && a.metadata.client_key === atomKey(r1, i))
-        && m0.source === "gmail" && m0.sensitivity_tier === "standard"
+        && m0.source === "gmail" && m0.sensitivity_tier === "standard" && !("created_at" in m0) && !("updated_at" in m0)
         && same(atomHeader.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x39.test:recipient", "jane@acme.x39.test:author"])
         && cited.failed === 1 && citedLeft === 1 && citedAtoms === 3 && lines.some((l) => l.includes("not deleted, the atoms kept: delete_thought: 409 REFUSED_CITED")),
-      `the re-atomizer (its lines: ${lines.slice(6, 16).join(" | ").slice(0, 1500)}): a dry run writes nothing; the live run captures three atoms, each tagged with its place, the mail's Gmail metadata and source, trust ingested and a client key, records their correspondents and deletes the mail; a cited mail's delete is refused, the mail and its atoms kept, said (${JSON.stringify({ dry: dryAtoms, done, atoms: atoms.length, oldLeft, cited, citedLeft, citedAtoms, m0: { source: m0.source, trust: m0.trust } })})`);
+      `the re-atomizer (its lines: ${lines.slice(6, 16).join(" | ").slice(0, 1500)}): a dry run writes nothing; the live run captures three atoms, each tagged with its place, the mail's Gmail metadata and source (not fetch's times), trust ingested and a client key, records their correspondents and deletes the mail; a cited mail's delete is refused, the mail and its atoms kept, said (${JSON.stringify({ dry: dryAtoms, done, atoms: atoms.length, oldLeft, cited, citedLeft, citedAtoms, m0: { source: m0.source, trust: m0.trust } })})`);
+
+    // ── Review pass 1's rows ──
+    // --id refuses a thought that is not a whole-body Gmail thought (it re-atomized and deleted any `[Email` text).
+    const note = await capture39(`[Email digest from a newsletter tool | 2026-03-01] ${words(160, "digest")}`, { project: "survey" });
+    const calls = { n: 0 };
+    const counting = async (b: string) => { calls.n++; return atomize(b); };
+    const notGmail = await reAtomize(writer, { id: note, atomize: counting }, quiet);
+    const notAtom = await reAtomize(writer, { id: atoms[0].id, minWords: 0, atomize: counting }, quiet);
+    const [{ noteLeft }] = await sql`SELECT count(*)::int AS "noteLeft" FROM thoughts WHERE id = ${note}::uuid`;
+    const [{ atomLeft }] = await sql`SELECT count(*)::int AS "atomLeft" FROM thoughts WHERE id = ${atoms[0].id}::uuid`;
+    assert(notGmail.ok === 0 && notGmail.failed === 0 && notAtom.ok === 0 && notAtom.failed === 0 && calls.n === 0 && noteLeft === 1 && atomLeft === 1,
+      `--id refuses a thought with no gmail object, and an atom already split even with --min-words=0: no model call, nothing written, both kept (${JSON.stringify({ notGmail, notAtom, calls: calls.n, noteLeft, atomLeft })})`);
+
+    // --all picks whole-body Gmail thoughts with a prefix and enough words in the body, oldest first; one too short takes no place.
+    const short = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 short | 2026-02-01] ${words(20, "brief")}`, { gmail: { thread_id: "t39-f", gmail_id: "m39-8", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    const longA = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 long A | 2026-02-02] ${words(160, "lonA")}`, { gmail: { thread_id: "t39-f", gmail_id: "m39-9", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    const longB = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 long B | 2026-02-03] ${words(160, "lonB")}`, { gmail: { thread_id: "t39-f", gmail_id: "m39-10", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    // Each target's lines start with its id; r2 (the cited run's mail) is finished from its earlier set, the rest split.
+    const picker = (into: string[]) => (l: string) => { const m = /^ {2}\[([0-9a-f-]{36})\] /.exec(l); if (m && into.at(-1) !== m[1]) into.push(m[1]); };
+    const picked: string[] = [];
+    const pickedAll: string[] = [];
+    const allDry = await reAtomize(writer, { all: true, dryRun: true, limit: 1, atomize }, picker(picked));
+    const allDry2 = await reAtomize(writer, { all: true, dryRun: true, atomize }, picker(pickedAll));
+    assert(allDry.dry_ok === 1 && same(picked, [r2]) && allDry2.dry_ok === 3 && same(pickedAll, [r2, longA, longB]) && !pickedAll.includes(short),
+      `--all takes the whole-body Gmail thoughts with a prefix and enough words, oldest first, at most --limit; one too short takes no place (${JSON.stringify({ allDry, allDry2, picked: [...picked, ...pickedAll].map((x) => [r2, longA, longB, short].indexOf(x)) })})`);
+
+    // An earlier run's whole set finishes without the model; a set it stopped inside keeps the old thought and names its atoms.
+    const firstCut = async () => ["first cut one", "first cut two"];
+    const crashed = { call: async (name: string, input: Record<string, unknown>) => name === "delete_thought" ? (() => { throw new Error("delete_thought: the run stopped (a crash, in this row)"); })() : writer.call(name, input) };
+    await reAtomize(crashed, { id: longA, atomize: firstCut }, quiet);
+    const otherCut = async (b: string) => { calls.n++; return ["second cut one", "second cut two", "second cut three"]; void b; };
+    calls.n = 0;
+    const finished = await reAtomize(writer, { id: longA, atomize: otherCut }, quiet);
+    const finishedAtoms = await sql`SELECT content FROM thoughts WHERE metadata->>'re_atomized_from' = ${longA} ORDER BY (metadata->'gmail'->>'atom_index')::int`;
+    const [{ longALeft }] = await sql`SELECT count(*)::int AS "longALeft" FROM thoughts WHERE id = ${longA}::uuid`;
+    let stoppedInside = 0;
+    const halfway = { call: async (name: string, input: Record<string, unknown>) => { if (name === "capture_thought" && stoppedInside++ === 1) throw new Error("capture_thought: the run stopped (a crash, in this row)"); return writer.call(name, input); } };
+    await reAtomize(halfway, { id: longB, atomize: firstCut }, quiet);
+    const incompleteLines: string[] = [];
+    const incomplete = await reAtomize(writer, { id: longB, atomize: otherCut }, (l: string) => incompleteLines.push(l));
+    const [{ longBLeft }] = await sql`SELECT count(*)::int AS "longBLeft" FROM thoughts WHERE id = ${longB}::uuid`;
+    assert(finished.ok === 1 && calls.n === 0 && longALeft === 0 && finishedAtoms.length === 2 && finishedAtoms.every((a: { content: string }) => a.content.includes("first cut"))
+        && incomplete.failed === 1 && longBLeft === 1 && incompleteLines.some((l) => l.includes("an earlier run stopped after capturing 1 atom(s) of an incomplete set") && l.includes("delete those atoms")),
+      `a re-run after a stop before the delete finishes from the earlier run's whole set, the model not asked, none of a second cut mixed in; after a stop between the captures the whole-body thought is kept and the atoms to delete are named (${JSON.stringify({ finished, calls: calls.n, finishedAtoms: finishedAtoms.length, incomplete, longBLeft })})`);
+
+    // A capture whose key another thought already keeps (an earlier atom the walk missed) stops before the delete.
+    const r3 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 matched | 2026-02-04] ${words(160, "match")}`, { gmail: { thread_id: "t39-g", gmail_id: "m39-11", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    const matching = { call: async (name: string, input: Record<string, unknown>) => { const a = await writer.call(name, input); return name === "capture_thought" && a.ok ? { ...a, body: { ...(a.body as Record<string, unknown>), keyed: "matched" } } : a; } };
+    const matched = await reAtomize(matching, { id: r3, atomize }, quiet);
+    const [{ r3Left }] = await sql`SELECT count(*)::int AS "r3Left" FROM thoughts WHERE id = ${r3}::uuid`;
+    // A read key's live re-atomization stops at its first 403 (finishing r2's earlier set), no later target tried.
+    calls.n = 0;
+    const readLines: string[] = [];
+    const readRun = await reAtomize(reader, { all: true, atomize: counting }, (l: string) => readLines.push(l));
+    const readTargets = new Set(readLines.map((l) => /^ {2}\[([0-9a-f-]{36})\] /.exec(l)?.[1]).filter(Boolean));
+    assert(matched.failed === 1 && r3Left === 1 && readRun.failed === 1 && calls.n === 0 && readTargets.size === 1 && readTargets.has(r2),
+      `a capture answered with an earlier thought's key stops before the delete, the mail kept; a read key's live run stops at its first 403, no later target tried (${JSON.stringify({ matched, r3Left, readRun, calls: calls.n, readTargets: readTargets.size })})`);
+
+    // The backfill: the owner withdrawn from mail to self once SELF_EMAILS names them; BUSY once more; a thought gone counted.
+    const selfOnly = await capture39("[39] gmail: a note to self", { gmail: { thread_id: "t39-h", gmail_id: "m39-12", correspondents: { author: [{ name: "Me", email: "me@home.x39.test" }], recipients: [{ name: "Me", email: "me@home.x39.test" }], cc: [] } } });
+    await backfillCorrespondents(writer, {}, quiet);
+    const ownerBefore = await header(selfOnly);
+    await backfillCorrespondents(writer, { selfEmails: self }, quiet);
+    const ownerAfter = await header(selfOnly);
+    let busyOnce = 0;
+    const busy = { call: async (name: string, input: Record<string, unknown>) => name === "record_thought_mentions" && input.id === g1 && busyOnce++ === 0 ? { status: 409, ok: false, headers: new Headers(), sent: true, body: { code: "BUSY" } } : writer.call(name, input) };
+    const busyRun = await backfillCorrespondents(busy, { selfEmails: self }, quiet);
+    const gone = { call: async (name: string, input: Record<string, unknown>) => name === "record_thought_mentions" && input.id === g2 ? { status: 404, ok: false, headers: new Headers(), sent: true, body: { code: "NOT_FOUND", id: g2 } } : writer.call(name, input) };
+    const goneRun = await backfillCorrespondents(gone, { selfEmails: self }, quiet);
+    assert(ownerBefore.length === 1 && ownerAfter.length === 0 && busyOnce === 2 && busyRun.errors === 0 && goneRun.gone === 1 && goneRun.errors === 0,
+      `the owner, recorded before SELF_EMAILS named them, is withdrawn from mail to self by the empty set; a BUSY thought is asked once more; a thought gone while walked is counted, not an error (${JSON.stringify({ ownerBefore, ownerAfter, busyOnce, busy: busyRun.errors, gone: goneRun.gone })})`);
+
+    // The audit: the unfinished re-atomizations counted (r2, longB, r3 keep their atoms); a thought gone before its check counted.
+    const goneCheck = { call: async (name: string, input: Record<string, unknown>) => name === "thought_entities" && input.id === g1 ? { status: 404, ok: false, headers: new Headers(), sent: true, body: { code: "NOT_FOUND", id: g1 } } : reader.call(name, input) };
+    // An audit that throws on the gone thought (the fault pass 1 found) fails this row, not the suite.
+    const report2 = await auditGmail(goneCheck, quiet).catch((e: Error) => ({ sections: null, error: e.message }));
+    const md2 = report2.sections ? markdown(report2) : "";
+    assert(report2.sections?.scale.re_atomizations_not_finished === 3 && same([...report2.sections.scale.re_atomizations_not_finished_sample].sort(), [r2, longB, r3].sort())
+        && report2.sections.entity_graph.gmail_thoughts_gone_since_the_walk === 1 && md2.includes("## E. Thread grouping") && md2.includes("## H. Retrieval probes"),
+      `the audit counts the re-atomizations not finished (the mail the cited run kept, the one stopped between captures, the one a matched key stopped) and a thought gone before its check, and its markdown lettered as the JSON (${JSON.stringify(report2.sections ? { halfDone: report2.sections.scale.re_atomizations_not_finished, gone: report2.sections.entity_graph.gmail_thoughts_gone_since_the_walk } : report2)})`);
+
+    // A refusal says its fixed words, never a value; a name holding a control character is left out.
+    const { said } = await import(`${R}/lib/brain.mjs`);
+    const sayMeta = said("capture_thought", { status: 400, body: { code: "REFUSED_METADATA_SHAPE", problem: "bad_value", key: "project", value: "secret words" } });
+    const sayInput = said("record_thought_mentions", { status: 400, body: { code: "REFUSED_INPUT", issues: [{ path: ["mentions", 0, "name"], message: "Zed\u0001Ex is refused" }] } });
+    const ctl = correspondentMentions({ correspondents: { author: [{ name: "Zed\u0001Ex", email: "" }], recipients: [{ name: "Bob", email: "bob@x39.test" }], cc: [] } });
+    assert(sayMeta === "capture_thought: 400 REFUSED_METADATA_SHAPE (problem bad_value; key project)" && sayInput === "record_thought_mentions: 400 REFUSED_INPUT (at mentions.0.name)"
+        && same(ctl.mentions.map((m: { name: string }) => m.name), ["bob@x39.test"]) && ctl.left.refused === 1,
+      `a refusal says its problem, key and issue paths, never a value; a display name holding a control character is left out, the rest of the set kept (${sayMeta} | ${sayInput} | ${JSON.stringify(ctl)})`);
 
     // The reserved keys are the core's; BRAIN_URL unset is said without one.
     let unset = "";
@@ -7129,7 +7219,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     void n1;
   } finally {
     WALK.page = 1000;
-    await sql`DELETE FROM thoughts WHERE content LIKE '[39] %' OR content LIKE '%Subject: [39] %'`;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[39] %' OR content LIKE '%Subject: [39] %' OR content LIKE '%Subject: survey-x39 %' OR content LIKE '[Email digest from a newsletter tool | 2026-03-01]%'`;
     await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE '%x39.test' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
   }
 }

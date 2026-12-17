@@ -39,12 +39,22 @@ export function brainFromEnv(env, { fetch } = {}) {
   };
 }
 
-/** An answer's words for a refusal or a fault: its status, code and message, never a key or a URL. */
+/**
+ * An answer's words for a refusal or a fault: its status and code; a refusal's fixed words — its `problem`, the metadata
+ * `key` it names, its issues' paths — never a value (review pass 1: a REST refusal carries those, not a message, and
+ * the line said only its code); and a fault's message. Never the key or the URL.
+ */
 export function said(name, answer) {
   const body = answer?.body && typeof answer.body === "object" ? answer.body : {};
-  const code = typeof body.code === "string" ? body.code : null;
+  const word = (v) => (typeof v === "string" && /^[\w.:-]{1,80}$/.test(v) ? v : null);
+  const parts = [];
+  if (word(body.problem)) parts.push(`problem ${body.problem}`);
+  if (word(body.key)) parts.push(`key ${body.key}`);
+  const paths = Array.isArray(body.issues) ? body.issues.map((i) => (Array.isArray(i?.path) ? i.path.join(".") : null)).filter((p) => p && word(p)).slice(0, 5) : [];
+  if (paths.length) parts.push(`at ${paths.join(", ")}`);
+  const code = word(body.code);
   const message = typeof body.message === "string" ? body.message.slice(0, 300) : null;
-  return `${name}: ${answer?.status ?? "no status"}${code ? ` ${code}` : ""}${message ? ` — ${message}` : ""}`;
+  return `${name}: ${answer?.status ?? "no status"}${code ? ` ${code}` : ""}${parts.length ? ` (${parts.join("; ")})` : ""}${message ? ` — ${message}` : ""}`;
 }
 
 /** An operation's value, or a thrown error that says the refusal (its `code` on the error, for a caller to branch on). */

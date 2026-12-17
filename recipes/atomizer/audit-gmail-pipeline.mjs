@@ -5,7 +5,7 @@
  * A Gmail thought is one whose metadata holds a `gmail` object, as gmail-smart-pull's records carry it. No REST read
  * selects thoughts by metadata, so the audit walks every thought once (list_thoughts, a thousand a call) and computes
  * from the Gmail ones:
- *   A. Scale: Gmail thoughts, atomized against whole-body, threads seen, labels.
+ *   A. Scale: Gmail thoughts, atomized against whole-body, re-atomizations not finished, threads seen, labels.
  *   B. Metadata completeness: thread_id, gmail_id, message_id, from, correspondents, in_reply_to.
  *   C. Entity graph, as recorded: the brain's entities, the correspondents' mentions by role under the source
  *      `gmail-header` (entity_counts), and the Gmail thoughts with no author recorded (one thought_entities call
@@ -23,6 +23,7 @@
  * Usage (Bun):
  *   bun audit-gmail-pipeline.mjs              # JSON to stdout
  *   bun audit-gmail-pipeline.mjs --md         # markdown report
+ *   bun audit-gmail-pipeline.mjs --help
  *
  * Env (from .env.local beside this script, or the process's):
  *   BRAIN_URL   required: the brain's REST core (http://127.0.0.1:8000/api through the stack's proxy route)
@@ -44,11 +45,20 @@ const atomOf = (g) => {
   return index !== null && count !== null ? { index, count } : null;
 };
 
-/** Whether a thought's recorded entities hold an author under `source:api:gmail-header`: its pages read until one is found. */
+/**
+ * Whether a thought's recorded entities hold an author under `source:api:gmail-header`: its pages read until one is
+ * found; null for a thought gone since the walk (deleted or re-atomized meanwhile: review pass 1, it ended the audit).
+ */
 async function hasAuthor(brain, id) {
   let after;
   for (;;) {
-    const page = await value(brain, "thought_entities", { id, limit: 100, ...(after ? { after } : {}) });
+    let page;
+    try {
+      page = await value(brain, "thought_entities", { id, limit: 100, ...(after ? { after } : {}) });
+    } catch (err) {
+      if (err.code === "NOT_FOUND") return null;
+      throw err;
+    }
     if ((page.entities ?? []).some((e) => e.role === "author" && e.extractionKey === KEY)) return true;
     if (!page.cursor) return false;
     after = page.cursor;
@@ -59,17 +69,24 @@ async function hasAuthor(brain, id) {
 export async function auditGmail(brain, log = (line) => console.error(line)) {
   const report = { generated_at: new Date().toISOString(), sections: {} };
 
-  // One walk: each Gmail thought kept with what the sections read.
+  // One walk: each Gmail thought kept with what the sections read, and the newest atoms' text alone (the walk is
+  // oldest first, so the last fifteen seen).
   const gmail = [];
+  const samples = [];
+  const cutFrom = new Set();
   let walked = 0;
   for await (const t of thoughts(brain)) {
     walked++;
+    if (typeof t.metadata?.re_atomized_from === "string") cutFrom.add(t.metadata.re_atomized_from);
     const g = gmailOf(t);
     if (!g) continue;
     const atom = atomOf(g);
-    gmail.push({ id: t.id, created_at: t.created_at, g, meta: t.metadata ?? {}, atom, content: atom && atom.count > 1 ? t.content : null });
+    gmail.push({ id: t.id, created_at: t.created_at, g, meta: t.metadata ?? {}, atom });
+    if (atom && atom.count > 1) { samples.push({ id: t.id, atom, content: t.content ?? "" }); if (samples.length > 15) samples.shift(); }
     if (walked % 10_000 === 0) log(`  walked ${walked} thoughts, ${gmail.length} gmail`);
   }
+  // A whole-body thought atoms were cut from: a re-atomization stopped before its delete (re-run it to finish).
+  const halfDone = gmail.filter((t) => !t.atom && cutFrom.has(t.id)).map((t) => t.id);
 
   // ── A. Scale & coverage ──
   const atomized = gmail.filter((t) => t.atom).length;
@@ -82,6 +99,8 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
     total_gmail_thoughts: gmail.length,
     atomized_thoughts: atomized,
     whole_body_thoughts: gmail.length - atomized,
+    re_atomizations_not_finished: halfDone.length,
+    re_atomizations_not_finished_sample: halfDone.slice(0, 10),
     unique_thread_ids_seen: threads.size,
     label_counts: labels,
   };
@@ -102,9 +121,11 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   const header = await value(brain, "entity_counts", { extraction_key: KEY });
   const byRole = Object.fromEntries((header.roles ?? []).map((r) => [r.role ?? "plain", r.mentions]));
   const noAuthor = [];
-  let checked = 0;
+  let checked = 0, gone = 0;
   for (const t of gmail) {
-    if (!(await hasAuthor(brain, t.id))) noAuthor.push(t.id);
+    const has = await hasAuthor(brain, t.id);
+    if (has === null) gone++;
+    else if (!has) noAuthor.push(t.id);
     if (++checked % 500 === 0) log(`  checked ${checked} of ${gmail.length} gmail thoughts for an author`);
   }
   report.sections.entity_graph = {
@@ -114,6 +135,7 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
     gmail_header_mentions_by_role: { author: byRole.author ?? 0, recipient: byRole.recipient ?? 0, cc: byRole.cc ?? 0 },
     gmail_thoughts_missing_author: noAuthor.length,
     gmail_thoughts_missing_author_sample: noAuthor.slice(0, 10),
+    gmail_thoughts_gone_since_the_walk: gone,
   };
 
   // ── D. Classification & sensitivity ──
@@ -135,9 +157,7 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   report.sections.top_correspondents = (top.entities ?? []).map((e) => ({ entity_id: e.id, name: e.name, authored: e.mentions }));
 
   // ── G. Atom samples ──
-  report.sections.atom_samples = gmail.filter((t) => t.content !== null)
-    .sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")))
-    .slice(0, 15)
+  report.sections.atom_samples = samples.reverse()
     .map((t) => ({
       id: t.id,
       atom_index: t.atom.index,
@@ -173,6 +193,7 @@ export function markdown(report) {
   lines.push(`- Gmail thoughts: **${s.scale.total_gmail_thoughts}**`);
   lines.push(`- Atomized: **${s.scale.atomized_thoughts}**`);
   lines.push(`- Whole-body: **${s.scale.whole_body_thoughts}**`);
+  lines.push(`- Re-atomizations not finished (atoms captured, the whole-body thought still there; re-run to finish): **${s.scale.re_atomizations_not_finished}**${s.scale.re_atomizations_not_finished ? ` — ${s.scale.re_atomizations_not_finished_sample.join(", ")}` : ""}`);
   lines.push(`- Unique thread_ids: **${s.scale.unique_thread_ids_seen}**`);
   lines.push(`- Labels (top 8):`);
   for (const [k, v] of Object.entries(s.scale.label_counts).sort((a, b) => b[1] - a[1]).slice(0, 8)) lines.push(`  - ${k}: ${v}`);
@@ -184,16 +205,25 @@ export function markdown(report) {
   lines.push(`- gmail-header mentions: **${s.entity_graph.gmail_header_mentions_total}** (author ${r.author}, recipient ${r.recipient}, cc ${r.cc})`);
   lines.push(`- Gmail thoughts with no author recorded: **${s.entity_graph.gmail_thoughts_missing_author}**`);
   if (s.entity_graph.gmail_thoughts_missing_author > 0) lines.push(`  - Sample ids: ${s.entity_graph.gmail_thoughts_missing_author_sample.join(", ")}`);
+  if (s.entity_graph.gmail_thoughts_gone_since_the_walk > 0) lines.push(`- Gmail thoughts gone between the walk and their check: **${s.entity_graph.gmail_thoughts_gone_since_the_walk}**`);
   lines.push(`\n## D. Classification\n`);
   lines.push(`- type: ${JSON.stringify(s.classification.type_distribution)}`);
   lines.push(`- importance: ${JSON.stringify(s.classification.importance_distribution)}`);
   lines.push(`- sensitivity_tier: ${JSON.stringify(s.classification.sensitivity_tier_distribution)}`);
-  lines.push(`\n## E. Top correspondents\n`);
+  const none = (list) => { if (!list.length) lines.push("- none"); };
+  lines.push(`\n## E. Thread grouping (five threads)\n`);
+  const threadRows = Object.entries(s.threads_sample);
+  for (const [tid, t] of threadRows) lines.push(`- ${tid}: ${t.msgs_in_db} thought(s)`);
+  none(threadRows);
+  lines.push(`\n## F. Top correspondents\n`);
   for (const t of s.top_correspondents) lines.push(`- ${t.name} → ${t.authored} authored thoughts`);
-  lines.push(`\n## F. Atom samples (up to 15)\n`);
-  for (const a of s.atom_samples) lines.push(`- ${a.id} atom ${a.atom_index + 1}/${a.atom_count} (${a.word_count}w): ${a.content_preview}`);
-  lines.push(`\n## G. Retrieval probes\n`);
+  none(s.top_correspondents);
+  lines.push(`\n## G. Atom samples (up to 15)\n`);
+  for (const a of s.atom_samples) lines.push(`- ${a.id} atom ${a.atom_index + 1}/${a.atom_count} (${a.word_count}w): ${a.content_preview.replace(/\s+/g, " ")}`);
+  none(s.atom_samples);
+  lines.push(`\n## H. Retrieval probes\n`);
   for (const p of s.retrieval_probes) lines.push(`- ${p.probe}: found ${p.found_count}/${p.expected_count} ${p.match}`);
+  none(s.retrieval_probes);
   return lines.join("\n");
 }
 
@@ -201,6 +231,7 @@ if (import.meta.main) {
   const env = loadEnv(path.join(path.dirname(fileURLToPath(import.meta.url)), ".env.local"));
   try {
     const args = process.argv.slice(2);
+    if (args.includes("--help")) { console.log("bun audit-gmail-pipeline.mjs [--md]\n  Env: BRAIN_URL, BRAIN_KEY (read scope)."); process.exit(0); }
     for (const a of args) if (a !== "--md") throw new Error(`unknown argument: ${a.slice(0, 40)}`);
     const report = await auditGmail(brainFromEnv(env));
     console.log(args.includes("--md") ? markdown(report) : JSON.stringify(report, null, 2));
