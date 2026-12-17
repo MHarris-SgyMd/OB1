@@ -14130,7 +14130,7 @@ function edgeProblems(t: EdgeTree): { rule: EdgeRule; message: string }[] {
 /** [what the probe changes, the file under deploy/edge/, the text it replaces there (once), its replacement] — each must turn check 36 false. */
 const EDGE_PROBES: [string, "compose.yaml" | "edge.ts" | "files", string, string][] = [
   ["a compose.override.yaml beside the edge's file", "files", "", "compose.override.yaml"],
-  ["a line led by U+2028 in the edge's file", "compose.yaml", "\nservices:\n", "\n# a note x-shadow: 1\nservices:\n"],
+  ["a line led by U+2028 in the edge's file", "compose.yaml", "\nservices:\n", "\n# a note\u2028x-shadow: 1\nservices:\n"],
   ["an !override on the edge's networks, the same list to Bun.YAML", "compose.yaml", "    networks: [web]\n", "    networks: !override [web]\n"],
   ["the edge's file not YAML", "compose.yaml", "services:\n", "services: [\n"],
   ["the bridge shape published on every interface", "compose.yaml", "\"127.0.0.1:${EDGE_PORT:-8090}:8000\"", "\"${EDGE_PORT:-8090}:8000\""],
