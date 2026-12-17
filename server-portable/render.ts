@@ -4133,17 +4133,19 @@ const markText = (u: UnreviewedMark | undefined): string | null => {
   return [who, age, "unreviewed"].filter(Boolean).join(", ");
 };
 /**
- * An override mark in words (SMD-5390 PR 2): the first differing agent's maker (quoted and cut, a key's name, as the
+ * An override mark in words (SMD-5390 PR 2): the newest differing agent's maker (quoted and cut, a key's name, as the
  * unreviewed mark's is) and level, the rest and any not read counted, against the source's level, which wins until an
- * operator decides. One clause with no semicolon, so it sits in an agenda line's bracketed notes. Null for none, and
- * for a mark not read (said once a reply).
+ * operator decides. The newest is the last the value lists, as 172 lists the agents oldest first (review pass 2: the
+ * maintainer's choice, as the unreviewed mark names its newest statement; the session that just stated its level sees
+ * itself named). One clause with no semicolon, so it sits in an agenda line's bracketed notes. Null for none, and for a
+ * mark not read (said once a reply).
  */
 const overrideMarkText = (o: OverrideMark | undefined): string | null => {
   if (!o) return null;
-  const [first, ...rest] = o.agents;
-  const more = rest.length + o.agentsUnread;
-  const agent = first
-    ? `${first.maker ? quoted(first.maker, 80) : "an agent"} says ${first.level === null ? "another level" : levelText(first.level)}${more ? ` (and ${more} more agent${more === 1 ? "" : "s"})` : ""}`
+  const newest = o.agents.at(-1);
+  const more = Math.max(0, o.agents.length - 1) + o.agentsUnread;
+  const agent = newest
+    ? `${newest.maker ? quoted(newest.maker, 80) : "an agent"} says ${newest.level === null ? "another level" : levelText(newest.level)}${more ? ` (and ${more} more agent${more === 1 ? "" : "s"})` : ""}`
     : `${more > 1 ? `${more} agents state` : "an agent states"} another level`;
   return `override pending: ${agent}, the source's ${o.source?.level == null ? "level" : levelText(o.source.level)} wins until an operator decides (review_priority_finding)`;
 };

@@ -4757,8 +4757,9 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
           && t.split("Unreviewed: sleep's priority review found that statement stale").length === 2)
         && marked.sc.every((p) => days(p?.find((x) => x.key === STALE)?.unreviewed) === 75 && !("unreviewed" in (p?.find((x) => x.key === MIRROR) ?? { unreviewed: 1 })))
         // The agents' medium under board-sync's counted urgent is an override too since migration 172, which the scan
-        // finds beside the stale finding, and the title says both marks (SMD-5390 PR 2).
-        && [marked.compatTitle, marked.fetchTitle].every((t) => t.startsWith(`[priority: this thought low (1), low (1) by "rival", stated 70 days ago, unreviewed; ticket ${STALE} urgent (4), medium (2) by "[27] agent b", stated 75 days ago, unreviewed, override pending: "[27] agent a" says medium (2) (and 1 more agent), the source's urgent (4) wins until an operator decides (review_priority_finding); and 1 more] `))
+        // finds beside the stale finding, and the title says both marks (SMD-5390 PR 2), naming the newer agent, b, and
+        // counting a (review pass 2: the newest named, as the unreviewed mark names its newest statement).
+        && [marked.compatTitle, marked.fetchTitle].every((t) => t.startsWith(`[priority: this thought low (1), low (1) by "rival", stated 70 days ago, unreviewed; ticket ${STALE} urgent (4), medium (2) by "[27] agent b", stated 75 days ago, unreviewed, override pending: "[27] agent b" says medium (2) (and 1 more agent), the source's urgent (4) wins until an operator decides (review_priority_finding); and 1 more] `))
         && marked.notes.every((n) => typeof n === "string" && n.startsWith("Unreviewed: sleep's priority review found that statement stale")) && marked.scRead.every((x) => x === undefined),
       `the MCP texts, values and titles say it, naming the agents' medium under review beside board-sync's counted urgent: search_thoughts', search_thoughts_keyword's and list_thoughts' lines and the key once, every value (search's and fetch's too), search's and fetch's titles and their note (${(marked.texts[0].match(/Priority: .*/) ?? ["none"])[0].slice(0, 220)} | ${marked.compatTitle.slice(0, 160)})`);
     assert(marked.items.map((i) => `${i.key}:${days(i.unreviewed)}`).join(" ") === `${AG2}:none ${AG}:80 ${AG4}:none` && marked.agSame
