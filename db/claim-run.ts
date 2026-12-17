@@ -25,11 +25,12 @@
  *
  * Like claim-loop.ts, this module is engine code: no exit, no console call, no
  * argv read and no listener, which test-engines' census holds over the whole
- * file. A refusal is returned in words for the caller to say: run() returns
- * it, and the CLI prints it and exits 2. On the command line, only the lease
- * pair is returned so: a value that is malformed or breaks its flag's rule
- * (`--workers 0`, `--limit 0`, past a bound) is refused by the scanner the CLI
- * hands in (cli.ts's commandLine), which exits itself, as it always has.
+ * file. A refusal of the numbers is returned in words for the caller to say:
+ * run() returns it, and the CLI prints it and exits 2. On the command line,
+ * only the lease pair is returned so: a value that is malformed or breaks its
+ * flag's rule (`--workers 0`, `--limit 0`, past a bound) is refused by the
+ * scanner the CLI hands in (cli.ts's commandLine), which exits itself, as it
+ * always has. The start's refusals are said through the run's writer.
  */
 
 import { leaseRefusal, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS, type Admit } from "./lease.ts";
@@ -134,7 +135,7 @@ export function cliNumbers<T extends number | undefined>(cli: CommandLine<"worke
 
 // ── The start ────────────────────────────────────────────────────────────────
 
-/** A caller's stamper, as the start's wait says itself through it (the sleep scheduler's). */
+/** A caller's stamper (the sleep scheduler's), through which the start's wait says itself. */
 type StartStamper = { startWait?: (on: boolean) => Promise<void> | void } | null;
 
 /** What a claim pass's start reads of its run() options. */
@@ -153,7 +154,7 @@ export type PassStart = {
    * restarting database there, where a follower meets it once (SMD-2752). Null when the caller's signal ends the
    * wait: the CLI has no handlers yet, so a signal ends the process outside a container, and inside one bun as
    * PID 1 ignores it until compose's grace runs out (SMD-2666). A run that waits out no outage (`waits` false: no
-   * --follow, or a read beside it) runs the statement once and rejects on its error.
+   * --follow, a read beside it, or re-tag's) runs the statement once and rejects on its error.
    */
   atStart: <T>(run: () => Promise<T>) => Promise<T | null>;
   /** An atStart wait the caller's signal ended (its null): a stop before the pass began, said, 130. */
@@ -170,20 +171,20 @@ export type PassStart = {
   url: string;
   /** Whether the start says its banner (the no-key warning is the banner's). */
   banner: boolean;
-  /** A caller's stamper, through which the start's wait says itself. */
+  /** The caller's stamper, for the start's wait. */
   stamper: StartStamper | undefined;
   /** The end-of-run summary's queries, which a pass the scheduler drives leaves out (SMD-2752). */
   summary: boolean;
   /** The scheduler's admit gate before each pass's writes (SMD-3379 PR 1b), when it drives the pass. */
   admit: Admit | undefined;
-  /** A start refusal: said, reported to `onStart` as which it is (SMD-2752), 2. */
+  /** A start refusal: said, reported to `onStart` by its kind (SMD-2752), 2. */
   refused: (kind: StartRefusal, line: string) => number;
 };
 
 /**
  * The start's helpers from run()'s options and writer. `stopped` is the engine's line for a stop before the pass
- * (STOPPED_EARLY, or consolidate.ts's for a decision); `waits`, whether its start waits out a database outage: a
- * follower's run, not a read beside it. re-tag's start waits out none: its lookups run once.
+ * (STOPPED_EARLY, or consolidate.ts's for a decision); `waits`, whether its start waits out a database outage
+ * (atStart): a follower's run, not a read beside it.
  */
 export function passStart(opts: StartOptions, writer: Writer, o: { stopped: string; waits: boolean }): PassStart {
   const { out, err } = writer;
@@ -248,17 +249,16 @@ export async function startProbe(start: PassStart, o: { probe: (wake?: AbortSign
 }
 
 /**
- * The worker key's identity, for a run that writes (worker-bootstrap.ts's workerIdentity): the code to return, or
- * the agent id and the key's name. Resolution writes (first sight registers the agent), so a read resolves nothing:
- * the engine calls this only for a run that writes. Without a key the URL is not read; with one, run() refused a
- * missing URL. Where the start waits out an outage (`waits`), a follower's lookup waits a database outage out
- * (atStart) rather than writing unattributed; re-tag's start waits out none, so its follower's lookup rejects on one,
- * as on main, where a one-shot run's warns and goes on unattributed. The
- * agent line and the no-key warning are the banner's; a lookup that could not resolve is warned of whatever the
- * banner (SMD-2752). A key that was set but did not resolve to a name is no actor: the blanket gate credited one,
- * so `regate` asks the egress policy again without, and its refusal is `lookup`, not `egress` — a lookup that did
- * not name the key may name it next time, a database refusing connections (SMD-2752). `regate` is null where no
- * row is sent to the provider (consolidate.ts's review).
+ * The worker key's identity (worker-bootstrap.ts's workerIdentity): the code to return, or the agent id and the
+ * key's name. Resolution writes (first sight registers the agent), so the engine calls this only for a run that
+ * writes. Without a key the URL is not read; with one, run() refused a missing URL. Where the start waits out an
+ * outage (passStart's `waits`), a follower's lookup waits a database outage out (atStart) rather than writing
+ * unattributed; where it does not (re-tag's), a follower's lookup rejects on one. A one-shot run's lookup warns of
+ * an outage and goes on unattributed. The agent line and the no-key warning are the banner's; a lookup that could not
+ * resolve is warned of whatever the banner (SMD-2752). A key that was set but did not resolve to a name is no actor:
+ * the blanket gate credited one, so `regate` asks the egress gate again without, and its refusal is `lookup`, not
+ * `egress`: a lookup that did not name the key, as when the database refuses connections, may name it next time
+ * (SMD-2752). `regate` is null where no row is sent to the provider (consolidate.ts's review).
  */
 export async function startIdentity(start: PassStart, o: {
   env: Record<string, string | undefined>;

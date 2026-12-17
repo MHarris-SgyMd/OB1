@@ -1404,8 +1404,8 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
      `…atStart: without waits the statement runs once and rejects; a follower's waits the outage out, said once, and a stop ends it with null (${rejected}, ${tries} try; ${calls} call, ${JSON.stringify(w3.errs)})`);
   const answers = passStart({}, capture(), { stopped: "STOPPED", waits: true });
   ok((await answers.atStart(async () => 7)) === 7, "…and a statement that answers is its answer");
-  // chatStartRefusal: the model unserved and the endpoint refusing are each refused, in the engine's words; a probe that
-  // answered, or got no answer, is not.
+  // chatStartRefusal: the model unserved, named with its knob, and the endpoint refusing are each refused; a probe that
+  // found the model up, or got no answer, is not.
   const missing = chatStartRefusal({ state: "missing", why: "404" }, "http://b/v1", { model: "m", knob: "K" });
   const endpoint = chatStartRefusal({ state: "refused", why: "401" }, "http://b/v1", { model: "m", knob: "K" });
   const long = chatStartRefusal({ state: "refused", why: `${"r".repeat(300)}CUT` }, "b", { model: "m", knob: "K" });
@@ -1449,8 +1449,8 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   // The worker key's lookup, still without a database: a key listed in MCP_ACCESS_KEYS whose lookup cannot connect.
   // A one-shot run's warns and resolves no name; a follower's start waits the outage out, and a stop ends it, 130.
   // (Each call's rejection is caught, so a lookup that throws where it should warn fails its row, not the suite.)
-  // Unresolved, the egress gate is asked again: its refusal is the lookup's, which a scheduler retries, in the
-  // gate's words; none, or no gate to ask (a review), goes on.
+  // Unresolved, the egress gate is asked again: its refusal is said in the gate's words and heard as the lookup's,
+  // which a scheduler retries; a gate that admits, or none to ask (a review), goes on.
   const { hashKey } = await import("../server-portable/auth.ts");
   const keyEnv = { OB1_WORKER_KEY: "raw-key", MCP_ACCESS_KEYS: `laptop:write:${hashKey("raw-key")}` };
   const closed = "postgres://u@127.0.0.1:1/x";

@@ -697,10 +697,10 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   const NOTE = opts.note ?? undefined;
   const REVIEW_ONLY = takesThePassPlace(opts, STALE_DAYS);
   /**
-   * The start's helpers (db/claim-run.ts's passStart). A stop before the pass — before its next write: the agent's
-   * registration, the --retry-failed statement, the pool — says a decision's line when it is one. A follower's
-   * start waits out a database outage, as extract-entities.ts's does; a read or review beside it does not (review
-   * pass 3). run() refused the check beside anything but a follower run.
+   * The start's helpers (db/claim-run.ts's passStart). A stop before the pass comes before its next write — the
+   * agent's registration, the --retry-failed statement, the pool — and says a decision's line when it is one. A
+   * follower's start waits out a database outage; a read or review beside it does not (review pass 3). run() refused
+   * the check beside anything but a follower run.
    */
   const start = passStart(opts, { out, err }, { stopped: DECIDING ? DECISION_STOPPED : STOPPED_EARLY, waits: !!FOLLOW && !STATUS_ONLY && !DRY_RUN && !REVIEW_ONLY });
   const { stoppedEarly, atStart, stoppedWaiting, check: CHECK, say, summary: SUMMARY, admit: ADMIT, refused } = start;
@@ -870,7 +870,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   let keyName: string | undefined;
   // A run, or a decision: both write and are attributed (run()'s `writes`, the one rule). --status, --dry-run, --list, --parts and --stale only read.
   if (writes) {
-    // A decision is audited as the key's too; a review sends no row to the provider, so it is not gated again.
+    // A review is audited as the key's too, but sends no row to the provider, so it is not gated again.
     const id = await startIdentity(start, {
       env, follow: !!FOLLOW,
       noKey: `  ⚠  OB1_WORKER_KEY is not set: ${ACCEPT || REJECT ? "the review is audited as 'consolidate' with no agent id" : ACCEPT_PART || REJECT_PART ? "the part records 'consolidate' as who decided, with no agent id" : "proposals will carry no agent id"}. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.`,
