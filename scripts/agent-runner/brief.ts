@@ -93,7 +93,43 @@ export type BriefInput = {
   installed: string[];
   /** The work next door, from the run's read after its claim (SMD-5137 PR 3b); absent, the brief says nothing of it. */
   neighbours?: BriefNeighbours;
+  /**
+   * The limits the session is started with and where it writes a checkpoint bundle after each commit (SMD-5313), so the
+   * worker can pace its work. run.ts always gives it. Optional only for the mock probes' brief (probes.ts), which runs
+   * no real session and is a probed file: absent, the brief has no limits section.
+   */
+  pacing?: { limits: SessionBriefLimits; checkpointPath: string };
 };
+
+/**
+ * A session's own limits as its brief names them (SMD-5313): the time it is given, its turns and its budget, the same
+ * figures run.ts starts it with. Reaching any of them ends the session with no reason handed back.
+ */
+export type SessionBriefLimits = { timeMs: number; turns: number; budgetUsd: number };
+
+/** A time limit in whole minutes, rounded down, at least 1, as a brief says it: "30 minutes", "1 minute". */
+export const minutesOf = (ms: number): string => {
+  const m = Math.max(1, Math.floor(ms / 60_000));
+  return `${m} minute${m === 1 ? "" : "s"}`;
+};
+
+/** A budget in dollars to the cent, as a brief says it. */
+export const dollarsOf = (usd: number): string => `$${usd.toFixed(2)}`;
+
+/**
+ * The brief's section on the session's limits (SMD-5313): the three that end it, what a limit's end costs (no reason
+ * handed back), and what to do about them: pace the work, stop by the way out when it won't fit, and keep a checkpoint
+ * bundle after each commit, so work done before a limit is there for the runner to read. The done condition's bundle
+ * still means the work is finished, and the way out still writes none. brief-check.ts holds the text word for word.
+ */
+export function limitsSection(limits: SessionBriefLimits, branch: string, checkpointPath: string): string[] {
+  return [
+    "# Your limits",
+    `- This session stops at the first of these: ${minutesOf(limits.timeMs)}, ${limits.turns} turns, or ${dollarsOf(limits.budgetUsd)} of spend. A session stopped by one hands back no report and no reason.`,
+    "- Pace the work to fit: prefer the checks the directories you touched need over long suites, and leave to CI what your sandbox can't run. If the work won't fit, stop and say why (the way out) before a limit stops you.",
+    `- After each commit, write a checkpoint bundle of the branch to ${checkpointPath} (\`git bundle create ${checkpointPath} ${branch}\`), replacing the last one, so work you committed before a limit stopped you is there for the runner. It is not the done condition's bundle: write that one only when the work is done, and none when you take the way out.`,
+  ];
+}
 
 /**
  * The brief's section on what the sandbox can run (SMD-4973): what the runner installed, that nothing more can be
@@ -188,7 +224,7 @@ export function fence(text: string): string {
  * instruction. Call `ticketProblem` first: this assumes the ticket is clean.
  */
 export function buildBrief(input: BriefInput): string {
-  const { ticket, clonePath, branch, base, claimId, bundlePath, installed, neighbours } = input;
+  const { ticket, clonePath, branch, base, claimId, bundlePath, installed, neighbours, pacing } = input;
   return [
     "You are an autonomous worker session. Do the one ticket below on the branch you are given, then stop. No one will reply to you while you run.",
     "",
@@ -216,6 +252,7 @@ export function buildBrief(input: BriefInput): string {
     "",
     ...sandboxSection(installed),
     "",
+    ...(pacing ? [...limitsSection(pacing.limits, branch, pacing.checkpointPath), ""] : []),
     "# House rules",
     `- Follow CLAUDE.md (the copy in your config), the commit grammar, and "a [core] subject ends in its ticket" — here, ${ticket.identifier}.`,
     recordRule(ticket.identifier),
@@ -314,6 +351,10 @@ export type ResumeBriefInput = {
   branch: string;
   /** The path, in the run's temp directory, where the worker writes its fresh bundle (the same path the first brief named). */
   bundlePath: string;
+  /** The resumed session's own limits (SMD-5313): its time, its turns and the budget its first run left. */
+  limits: SessionBriefLimits;
+  /** Where it writes a checkpoint bundle after each commit (the same path the first brief named). */
+  checkpointPath: string;
 };
 
 /**
@@ -323,7 +364,7 @@ export type ResumeBriefInput = {
  * work, like buildBrief. Call this only when there are findings to address.
  */
 export function buildResumeBrief(input: ResumeBriefInput): string {
-  const { findings, branch, bundlePath } = input;
+  const { findings, branch, bundlePath, limits, checkpointPath } = input;
   return [
     "A review session read your diff against the ticket and reported the findings below. Address them on the same branch, then stop. No one will reply to you while you run.",
     "",
@@ -336,6 +377,8 @@ export function buildResumeBrief(input: ResumeBriefInput): string {
     "- As before, name no absolute path of this machine, nor its host name, in a commit message or a line you add: the gate fails a commit that holds one.",
     "- Keep your change's record saying what the branch does once these changes are in, and keep it in the branch: the gate fails a branch without it.",
     "- If you disagree with a finding, or cannot address it safely within this ticket, leave it and say so in your report — it will be listed on the PR for a person.",
+    "",
+    ...limitsSection(limits, branch, checkpointPath),
     "",
     "# Before you stop",
     "- Re-run the checks for the directories you touched, and say in your report how each went.",

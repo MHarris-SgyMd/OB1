@@ -724,8 +724,16 @@ export function runInputFor(a: { state: string; ticket: BriefTicket; base: strin
   // `runner` is required here, though optional in RunInput: a live run always records what it ran on (SMD-5250).
   return { state: a.state, ticket: a.ticket, base: a.base, bareRepo: a.bareRepo, bot: { name: a.bot.name, email: a.bot.email }, sizeCapBytes: SIZE_CAP, limits: runLimitsOf(a.cfg.limits), deps: a.deps, runner: { commit: a.runner.commit, pinned: a.runner.pinned } };
 }
-/** The sessions' model and effort (decision 4: claude-opus-5-5 at xhigh); run.ts sets each session's budget, and the turns are bounded. */
-const SESSION_LIMITS: Omit<SessionLimits, "maxBudgetUsd"> = { model: "claude-opus-5-5", effort: "xhigh", maxTurns: 200 };
+/**
+ * The sessions' model and effort (decision 4: claude-opus-5-5 at xhigh). run.ts sets each session's budget and its turns
+ * (RUN_LIMITS `maxTurns`), so the turns a worker's brief names are the ones it is started with (SMD-5313).
+ */
+const SESSION_LIMITS: Omit<SessionLimits, "maxBudgetUsd" | "maxTurns"> = { model: "claude-opus-5-5", effort: "xhigh" };
+
+/** A session's limits as it is started: the model and effort, and the budget and the turns its request carries, which its brief names (SMD-5313). */
+export function sessionLimitsFor(req: Pick<SessionRequest, "maxBudgetUsd" | "maxTurns">): SessionLimits {
+  return { ...SESSION_LIMITS, maxBudgetUsd: req.maxBudgetUsd, maxTurns: req.maxTurns };
+}
 /** The gate's diff size cap, in bytes (run-check uses the same). */
 const SIZE_CAP = 1_000_000;
 
@@ -857,7 +865,7 @@ function makeRunSession(ctx: ExecCtx, role: "worker" | "review"): RunSession {
     const paths = sessionPaths(ctx, req.root, role);
     mkdirSync(paths.record, { recursive: true, mode: 0o700 });
     ensureConfigDir(ctx, paths.configDir);
-    const limits: SessionLimits = { ...SESSION_LIMITS, maxBudgetUsd: req.maxBudgetUsd };
+    const limits = sessionLimitsFor(req);
     return runSession({
       role, paths, limits, pinned: ctx.pinned, prompt: req.prompt,
       settings: settingsText(role, paths), timeLimitMs: req.timeLimitMs,
