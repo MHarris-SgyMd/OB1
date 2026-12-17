@@ -27,7 +27,7 @@ import type { Change, Status } from "./stated-status.ts";
 import { PLUGIN_NAME_RE } from "../db/config.mjs";
 import { isRecord } from "./is-record.ts";
 import { sqlState } from "./sqlstate.ts";
-import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type PriorityKind } from "./priority-kinds.ts";
+import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, isOverrideStep, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type OverrideStep, type PriorityKind } from "./priority-kinds.ts";
 import type { ItemAnswer, ItemListRow, ItemRecord, ItemStatus } from "./open-items.ts";
 import type { DeliverableAnswer, DeliverableRecord, VerifyStatus } from "./deliverables.ts";
 import type { ValidityAnswer } from "./validity.ts";
@@ -1255,6 +1255,21 @@ export type EntityCounts = {
   roles: { role: string | null; mentions: number }[];
   total: EntityCountLine;
 };
+/**
+ * One hop of an entity path (SMD-2993 PR 3): the relation, with its direction, that the most thoughts state between two
+ * consecutive entities (ties by relation, then direction), which way it runs along the path — `out` from the hop's
+ * first entity, `in` to it, `both` for a symmetric one — how many thoughts state it (one edge row each), and the
+ * highest confidence among them.
+ */
+export type EntityPathLink = { relation: string; direction: "out" | "in" | "both"; support: number; confidence: number };
+/**
+ * A bounded path between two entities (SMD-2993 PR 3), read in one snapshot: `found` with the entities in order and a
+ * link a hop; `none` when no path of `maxHops` or fewer stands, `capReached` saying whether the cap ended the search
+ * (false: an end's entities ran out, so none stands at any length; null for another outcome); `bound` when the search's
+ * next step would read past its budget of edge rows (a path may still exist); `missing`, the ids no entity has (with
+ * `none` and a null `capReached`: no search run). `read` counts the edge rows of the steps the search took.
+ */
+export type EntityPath = { outcome: "found" | "none" | "bound"; entities: EntityRecord[]; links: EntityPathLink[]; read: number; missing: string[]; capReached: boolean | null };
 
 const numberOr = (v: unknown, fallback: number): number => {
   const n = Number(v);
@@ -1954,7 +1969,16 @@ export type PriorityAnswer = {
   item: PriorityItem | null;
   /** Every statement the call closed, newest first (migration 138); null from a brain before 138, which named the newest alone. */
   closed: PriorityAssertion[] | null;
+  /**
+   * What the call's override step did (migration 172, SMD-5390): the override finding it opened, reopened (the item's
+   * moot one, within the window), refreshed or left pending, the decided one holding it back (`suppressed`), or the one
+   * it made moot; null when there was nothing to say, the step was skipped, the key is capture-only (never shown it, as
+   * the winner), or the brain is before 172.
+   */
+  overrideFinding: OverrideFinding | null;
 };
+/** One override finding a writer's step names (172): its id, its status now, and what the step did. */
+export type OverrideFinding = { id: string; status: FindingStatus; step: OverrideStep };
 /**
  * One item's record, read in one statement: the rule's winner (ob1_priority_winner), its level, and every statement
  * in the order written (priority_history); `exists`, whether the brain holds the item now (116's own test) — a thought deleted since
@@ -2249,10 +2273,10 @@ export type FindingPosition = { grp: 0 | 1; sk: string; id: string };
 export type FindingItem = { kind: PriorityKind | (string & {}); key: string };
 /**
  * A statement a priority finding is about (migration 142, SMD-3671), from its evidence: a stale or settled finding's
- * `statements`, or a disagreement's operator and source (`role`). An overdue finding's evidence names a due time, not
- * statements, so it lists none. A field the evidence lacks is null.
+ * `statements`, a disagreement's operator and source, or an override's agents and source (172, SMD-5390) (`role`). An
+ * overdue finding's evidence names a due time, not statements, so it lists none. A field the evidence lacks is null.
  */
-export type FindingStatement = { id: string; level: number | null; maker: string | null; assertedAt: string | null; role: "operator" | "source" | null };
+export type FindingStatement = { id: string; level: number | null; maker: string | null; assertedAt: string | null; role: "operator" | "source" | "agent" | null };
 /**
  * One priority finding as the list reads it (migration 142's priority_findings row): its kind, its item (keyed by its
  * pool: a ticket and its own rows are one item), its status, the statements it is about, its evidence as the scan
@@ -2288,7 +2312,8 @@ export function readAnswerLeniently(raw: unknown, what: string): { answer: Prior
 
 /**
  * A finding's statements from its evidence (see FindingStatement), and the evidence keys read into them: `statements`
- * when every entry was read, `operator` and `source` each when it was. A key not read stays in the evidence, as written.
+ * or an override's `agents` when every entry was read, `operator` and `source` each when it was. A key not read stays
+ * in the evidence, as written.
  */
 function findingStatements(evidence: Record<string, unknown>): { statements: FindingStatement[]; read: string[] } {
   const one = (s: unknown, role: FindingStatement["role"]): FindingStatement | null => {
@@ -2302,8 +2327,14 @@ function findingStatements(evidence: Record<string, unknown>): { statements: Fin
     const statements = listed.filter(isStatement);
     return { statements, read: statements.length === listed.length ? ["statements"] : [] };
   }
+  // An override's agents (172, SMD-5390), each its own statement, beside its source.
+  const agents = Array.isArray(evidence.agents) ? evidence.agents.map((s) => one(s, "agent")) : null;
+  const agentsRead = agents !== null && agents.every(isStatement);
   const op = one(evidence.operator, "operator"), src = one(evidence.source, "source");
-  return { statements: [op, src].filter(isStatement), read: [...(op ? ["operator"] : []), ...(src ? ["source"] : [])] };
+  return {
+    statements: [op, ...(agents ?? []), src].filter(isStatement),
+    read: [...(op ? ["operator"] : []), ...(agentsRead ? ["agents"] : []), ...(src ? ["source"] : [])],
+  };
 }
 
 /**
@@ -2947,6 +2978,12 @@ export function normalisePriorityAnswer(r: unknown, what: string): PriorityAnswe
   const item = o.item === undefined ? null : priorityItemOf(o.item);
   if (o.item !== undefined && !item) throw new Error(`${what} answered an item this server cannot read`);
   if (o.closed !== undefined && !Array.isArray(o.closed)) throw new Error(`${what} answered a closed list this server cannot read`);
+  // 172's key: absent from a brain before it, null for nothing to say; any other shape a fault.
+  const over = o.override_finding;
+  if (over != null && !(isRecord(over) && typeof over.id === "string" && UUID_RE.test(over.id) && isFindingStatus(over.status)
+      && isOverrideStep(over.step))) {
+    throw new Error(`${what} answered an override finding this server cannot read`);
+  }
   return {
     outcome: o.outcome as PriorityAnswer["outcome"],
     code: (o.code ?? null) as PriorityRefusalCode | null,
@@ -2954,6 +2991,7 @@ export function normalisePriorityAnswer(r: unknown, what: string): PriorityAnswe
     assertion: one(o.assertion), replaced: one(o.replaced), winner: one(o.winner),
     item,
     closed: o.closed === undefined ? null : (o.closed as unknown[]).map((a) => normalisePriorityAssertion(a, what)),
+    overrideFinding: over == null ? null : { id: over.id as string, status: over.status as FindingStatus, step: over.step as OverrideStep },
   };
 }
 
@@ -4125,6 +4163,14 @@ export interface ThoughtStore {
   entityCounts(filter: { types: readonly string[] | null; role?: string; extractionKey?: string }): Promise<EntityCounts>;
 
   /**
+   * The shortest path between two entities over 016's edges, either way round, of `maxHops` or fewer (SMD-2993 PR 3):
+   * a breadth-first search from both ends, each step the side whose frontier has fewer edge rows, stopping where its
+   * next step would read past the store's budget of edge rows. An end no entity has is named in `missing`, and no
+   * search runs.
+   */
+  entityPath(from: string, to: string, maxHops: number): Promise<EntityPath>;
+
+  /**
    * Migration 029's review queue (SMD-1294): the pairs db/consolidate.ts
    * judged to conflict, in one status (null for every status), most confident
    * first, each with both thoughts. Read-only — accepting or rejecting is the
@@ -4306,7 +4352,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
   resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
-  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
+  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, staleUnreviewedOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 

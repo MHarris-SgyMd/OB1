@@ -12,7 +12,7 @@
  *
  *   bun compaction-census.ts --self-check
  *   bun compaction-census.ts --transcripts DIR --projects PREFIX --prs FILE --claims FILE
- *                            [--memory FILE] [--manifest FILE] [--before ISO] [--now ISO] [--json]
+ *                            [--memory FILE] [--manifest FILE] [--before ISO] [--now ISO] [--restores-since ISO] [--json]
  *
  * Inputs:
  *   --transcripts  Claude Code's projects directory (~/.claude/projects): one directory per working directory,
@@ -34,6 +34,8 @@
  *   --before       Only summaries written before this ISO time with its zone (the registration's cut); entries at or
  *                  after it are not read either.
  *   --now          The time measure 4 compares against; unset, the clock. Give the time the dumps were taken.
+ *   --restores-since  Optional: measure 6 reads the summaries written at or after this ISO time, the restore hook's
+ *                  install (SMD-5217); unset, every summary.
  *
  * A reference, in a summary's text:
  *   a PR       `OB1 PR N` (any N), `PR N` (three digits or more: `PR 2` is a ticket's piece), `#N` (three digits
@@ -90,6 +92,14 @@
  *                             stamp) against its state at --now. The file's date stands for the line's.
  *   5  recall proxy           in the first 50 tool calls after T_r, the Reads of a path the transcript read before
  *                             the summary. Exploratory: a re-read can be a sound re-check as well as lost detail.
+ *   6  the restore            SMD-5217's Verify 1 (its PR 2): over the summaries written since --restores-since, the
+ *                             restore hook's text after each (an `attachment` entry of the SessionStart hook, a few
+ *                             lines after the summary; RESTORE_HEADER opens it). Of measure 3's foreign tickets, how
+ *                             many it lists under "Live claims another worktree or holder has"; of measure 1's PRs
+ *                             stale at restore, how many it gives with their state at T_r. A summary with no restore
+ *                             after it is counted apart, three ways: the restore hook did not run after it (its
+ *                             session had not reloaded its hooks), it ran and printed no restore, or its output is
+ *                             stamped before it.
  *
  * Exposure is an upper bound on errors: a reference that went stale may never have been acted on. Whether one was
  * is SMD-5185's PR 3, a labelled sample.
@@ -300,9 +310,101 @@ export function partsOf(d: Record<string, unknown>): { text: string; results: st
   return { text: parts.join("\n"), results: results.join("\n"), resultsById, tools };
 }
 
+/** The first line of the session hook's restore after a compaction (SMD-5217, recipes/session-capture-hook/lib/restore.mjs). */
+export const RESTORE_HEADER = "[session-capture restore]";
+/**
+ * The restore's text when this entry is its output: Claude Code keeps a SessionStart hook's stdout as an `attachment`
+ * entry (`hookName` "SessionStart:compact"), written a few lines after the compaction's summary. The text must OPEN
+ * with RESTORE_HEADER: another hook's output that quotes an earlier restore is none (review pass 1). Null for any other.
+ */
+export function restoreTextOf(e: Record<string, unknown>): string | null {
+  const content = compactHookOutput(e);
+  return content !== null && content.trimStart().startsWith(RESTORE_HEADER) ? content : null;
+}
+/**
+ * A SessionStart(compact) hook's output, its text or "" (whatever hook it was), when this entry is one; null for any
+ * other entry.
+ */
+export function compactHookOutput(e: Record<string, unknown>): string | null {
+  const a = e.attachment;
+  if (e.type !== "attachment" || !a || typeof a !== "object" || Array.isArray(a)) return null;
+  const att = a as Record<string, unknown>;
+  if (att.hookName !== "SessionStart:compact") return null;
+  return typeof att.content === "string" ? att.content : typeof att.stdout === "string" ? att.stdout : "";
+}
+/**
+ * Whether this entry is the restore hook's output, a restore or nothing: a SessionStart(compact) output whose `command`
+ * runs `--restore`, as the session hook's README has it pasted, or whose text is a restore. Measure 6 counts the hook's
+ * output with no restore in it apart, a hook that ran and said nothing; another SessionStart hook run on compact, or
+ * on every source, is not the restore (review pass 2: Claude Code writes an empty hook's output too).
+ */
+export function isRestoreHookOutput(e: Record<string, unknown>): boolean {
+  const content = compactHookOutput(e);
+  if (content === null) return false;
+  const command = (e.attachment as Record<string, unknown>).command;
+  return (typeof command === "string" && /(?:^|\s)--restore(?:\s|$)/.test(command)) || restoreTextOf(e) !== null;
+}
+
+/**
+ * What a restore's text says, for measure 6: the tickets it lists under "Live claims another worktree or holder has"
+ * (`foreign`), every ticket it lists anywhere (`listed`: its claim groups and its "No … claim on: …" lines), each of
+ * the session's own repository's PRs as it prints its state (`prs`: a bare `PR N` line; a line naming another
+ * repository is another PR, review pass 1; open, a draft included; merged; closed unmerged as closed), every such PR
+ * it lists in any state (`prsListed`: it reads the branch of each, review pass 2), whether it shows any claim line at
+ * all (`claimsRead`, review pass 3: a brain the restore could not read prints none, and a ticket named in the window
+ * prints a line wherever its claims were read), and whether a foreign ticket could be missing for a cut (`foreignCut`,
+ * review pass 1): the foreign group's own "- and N more", the text's "- … N more line(s) cut" anywhere, the live list
+ * cut short, or a "No … claim on: …" line ending ", and N more." A "- and N more" of a later group (this worktree's
+ * claims, the lapsed ones) hides no foreign ticket. The text's cut can, wherever it falls (review pass 4): the restore
+ * keeps its PR lines whole and cuts its claim lines from their end, so any cut drops the last brain's last line, its
+ * notice that its live list was cut short where there is one; with several brains, it can drop a later brain's
+ * foreign group.
+ */
+export type RestoreRead = { foreign: Set<string>; listed: Set<string>; prs: Map<number, "open" | "merged" | "closed">; prsListed: Set<number>; foreignCut: boolean; claimsRead: boolean };
+export function readRestore(text: string): RestoreRead {
+  const out: RestoreRead = { foreign: new Set(), listed: new Set(), prs: new Map(), prsListed: new Set(), foreignCut: false, claimsRead: false };
+  let group: "foreign" | "prs" | "other" = "other";
+  for (const line of text.split("\n")) {
+    if (/^- and \d+ more$/.test(line)) { if (group === "foreign") out.foreignCut = true; continue; }
+    if (/^- … \d+ more line/.test(line)) { out.foreignCut = true; continue; }
+    if (/^(?:Live claims |This worktree's claims|Lapsed claims|No live |\(The brain's list of live claims)/.test(line)) out.claimsRead = true;
+    if (line.startsWith("(The brain's list of live claims")) { out.foreignCut = true; continue; }
+    if (line.startsWith("- ")) {
+      if (group === "prs") {
+        const listed = /^- PR (\d+):/.exec(line);
+        if (listed) out.prsListed.add(Number(listed[1]));
+        const m = /^- PR (\d+): (open|merged|closed unmerged)\b/.exec(line);
+        if (m) out.prs.set(Number(m[1]), m[2] === "closed unmerged" ? "closed" : (m[2] as "open" | "merged"));
+        continue;
+      }
+      const k = /^- ([A-Z][A-Z0-9]*-\d+)\b/.exec(line)?.[1];
+      if (k) { out.listed.add(k); if (group === "foreign") out.foreign.add(k); }
+      continue;
+    }
+    const keys = /^No live(?: or lapsed)? claim.* on: (.+)\.$/.exec(line);
+    if (keys) {
+      for (const k of keys[1].matchAll(/\b([A-Z][A-Z0-9]*-\d+)\b/g)) out.listed.add(k[1]);
+      if (/, and \d+ more$/.test(keys[1])) out.foreignCut = true;
+      continue;
+    }
+    if (line.startsWith("Live claims another worktree or holder has")) group = "foreign";
+    else if (line.startsWith("Pull requests named before the compaction")) group = "prs";
+    else if (line.endsWith(":")) group = "other";
+  }
+  return out;
+}
+
 /** One summary as the census measures it. */
 export type Summary = {
   session: string; uuid: string | null; at: number; cwd: string | null; branch: string | null; restoreAt: number | null; endAt: number;
+  /**
+   * The restore hook's text after this summary (SMD-5217), the first one before the next summary and stamped at or
+   * after it; null where there is none. `restoreRan`: the restore hook's output (`isRestoreHookOutput`, review pass 2)
+   * follows the summary, stamped at or after it, a restore or not (review pass 1: a hook that ran and printed nothing
+   * is no session without the hook).
+   * `restoreMisplaced`: such an output follows it stamped before it, so is not taken as its restore (review pass 1).
+   */
+  restoreText: string | null; restoreRan: boolean; restoreMisplaced: boolean;
   /** The claims this transcript made before the summary: claim_work's replies among its tool results. */
   madeHere: Set<string>;
   /** The PRs this transcript created or changed before the summary (`gh pr create`'s answer, `prsActedOn`). */
@@ -373,7 +475,7 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
         ({ seen: upTo(any.get(k)), seenResult: upTo(res.get(k)), seenQuery: upTo(q.get(k)) });
       summaries.push({
         session, uuid: typeof e.uuid === "string" ? e.uuid : null, at, cwd: typeof e.cwd === "string" ? e.cwd : null,
-        branch: typeof e.gitBranch === "string" ? e.gitBranch : null, restoreAt: null, endAt: at, madeHere: new Set(made), prsHere: new Set(prsHere),
+        branch: typeof e.gitBranch === "string" ? e.gitBranch : null, restoreAt: null, endAt: at, restoreText: null, restoreRan: false, restoreMisplaced: false, madeHere: new Set(made), prsHere: new Set(prsHere),
         commandTimes: new Map([...n.prs].map((p) => [p, (commandTimes.get(p) ?? []).filter((x) => x <= at)])),
         prs: new Map([...n.prs].map((p) => [p, seenOf(p, lastPr, lastPrResult, lastPrQuery)])),
         claims: new Map([...n.claims].map((c) => [c, seenOf(c, lastClaim, lastClaimResult, lastClaimQuery)])),
@@ -383,6 +485,14 @@ export async function readTranscript(lines: AsyncIterable<string> | Iterable<str
     } else if (open) {
       if (open.restoreAt === null) { if (at < open.at) restoresBefore++; open.restoreAt = Math.max(at, open.at); }
       open.endAt = Math.max(open.endAt, at);
+      if (isRestoreHookOutput(e)) {
+        if (at < open.at) open.restoreMisplaced = true;
+        else {
+          open.restoreRan = true;
+          const restored = restoreTextOf(e);
+          if (restored !== null && open.restoreText === null) open.restoreText = restored;
+        }
+      }
       for (const t of tools) {
         if (open.postCalls >= RECALL_CALLS) break;
         open.postCalls++;
@@ -495,6 +605,24 @@ export type Report = {
   memory: { lines: number; linesWithRefs: number; refs: number; stale: number; staleLines: number; undated: number; afterNow: number } | null;
   /** Measure 5. */
   recall: { summaries: number; calls: number; reads: number; rereads: number; summariesWithAny: number };
+  /**
+   * Measure 6 (SMD-5217 PR 2): the restore hook's coverage, over the restored summaries written at or after `since`
+   * (--restores-since, the hook's install; every summary without it). Those with no restore after them, three ways:
+   * `unrestored`, no output of the restore hook after it at all (`isRestoreHookOutput`), as a session that had not
+   * reloaded its hooks; `silent`, its output and no restore in it, as the hook finding nothing to say or failing;
+   * `misplaced`, its output stamped before the summary, not taken as its restore. Of measure 3's foreign tickets:
+   * listed under the restore's "another worktree" group (`marked`), listed in another group (`elsewhere`), reached
+   * only through named PRs the restore did not list, past its six or not answered (`unlookedPr`), missing where that group, the live
+   * list, a "No … claim on: …" line or the text was cut (`cut`), missing from a restore with no claim line at all, its
+   * brain not read (`claimsUnread`), or missing. Of
+   * measure 1's PRs stale at restore (T_o: any entry naming it): given their state at T_r (`current`), given another
+   * (`wrong`), or not listed (`missing`).
+   */
+  restore: {
+    since: string | null; summaries: number; restored: number; silent: number; misplaced: number; unrestored: number;
+    foreign: { tickets: number; marked: number; elsewhere: number; unlookedPr: number; cut: number; claimsUnread: number; missing: number };
+    stalePrs: { prs: number; current: number; wrong: number; missing: number };
+  };
   /** Summaries read twice (the same uuid in two transcripts), counted once. */
   duplicates: number;
 };
@@ -507,16 +635,26 @@ export type Report = {
 export const ownClaim = (c: Claim, mine: string | null, made: ReadonlySet<string>): boolean =>
   (mine !== null && c.worktree === mine) || made.has(c.id);
 
-/** The census over read transcripts. */
-export function measure(reads: TranscriptRead[], refs: Refs, before: number): Omit<Report, "memory" | "transcripts" | "claimsNoWorktree"> {
-  const seenUuids = new Set<string>();
+/** The census over read transcripts. `restoresSince`: measure 6 reads the summaries written at or after it. */
+export function measure(reads: TranscriptRead[], refs: Refs, before: number, restoresSince = -Infinity): Omit<Report, "memory" | "transcripts" | "claimsNoWorktree"> {
+  // A summary read twice is counted once, as the copy that has its restore after it where one has (review pass 1: a
+  // resumed session's copy of a summary can sit in a file the restore never reached); else one with the restore
+  // hook's output and no restore in it; else the first copy.
+  const rank = (s: Summary) => (s.restoreText !== null ? 2 : s.restoreRan ? 1 : 0);
+  const kept = new Map<string, Summary>();
+  for (const s of reads.flatMap((r) => r.summaries)) {
+    if (s.at >= before || s.uuid === null) continue;
+    const k = kept.get(s.uuid);
+    if (k === undefined || rank(s) > rank(k)) kept.set(s.uuid, s);
+  }
   let duplicates = 0;
+  const taken = new Set<string>();
   const all = reads.flatMap((r) => r.summaries).filter((s) => {
     if (s.at >= before) return false;
     if (s.uuid === null) return true;
-    if (seenUuids.has(s.uuid)) { duplicates++; return false; }
-    seenUuids.add(s.uuid);
-    return true;
+    if (kept.get(s.uuid) === s && !taken.has(s.uuid)) { taken.add(s.uuid); return true; }
+    duplicates++;
+    return false;
   });
   const restored = all.filter((s): s is Summary & { restoreAt: number } => s.restoreAt !== null);
   const claimById = new Map(refs.claims.map((c) => [c.id, c]));
@@ -533,6 +671,10 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
     topHolder: { worktree: null as string | null, summaries: 0, summariesWithoutIt: 0 },
   };
   const m5 = { summaries: 0, calls: 0, reads: 0, rereads: 0, summariesWithAny: 0 };
+  const m6: Report["restore"] = {
+    since: Number.isFinite(restoresSince) ? new Date(restoresSince).toISOString() : null, summaries: 0, restored: 0, silent: 0, misplaced: 0, unrestored: 0,
+    foreign: { tickets: 0, marked: 0, elsewhere: 0, unlookedPr: 0, cut: 0, claimsUnread: 0, missing: 0 }, stalePrs: { prs: 0, current: 0, wrong: 0, missing: 0 },
+  };
   /** Per summary with a foreign ticket, the worktrees whose claims made it foreign. */
   const holders: Set<string>[] = [];
   for (const s of restored) {
@@ -594,19 +736,23 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
     if (any2) m2.summariesWithAny++;
     if (any2Other) m2.summariesWithAnyOther++;
 
+    // The tickets the summary names, or a named PR's branch does; and a ticket's live claims at T_r not the session's
+    // own, and of those the ones naming another worktree: measure 3's foreign, which measure 6 checks the restore for.
+    const tickets = new Set(s.tickets);
+    for (const n of s.prs.keys()) { const k = refs.prs.get(n)!.ticket; if (k) tickets.add(k); }
+    const othersOf = (k: string) => (byTicket.get(k) ?? []).filter((c) => claimStateAt(c, s.restoreAt) === "live" && !own(c));
+    const foreignOf = (k: string) => othersOf(k).filter((c) => c.worktree !== null && mine !== null && c.worktree !== mine);
     if (s.restoreAt < firstClaimAt) m3.beforeClaims++;
     else {
       m3.measured++;
       const inWorktree = s.cwd !== null && /\/\.claude\/worktrees\/[^/]+/.test(s.cwd);
       if (inWorktree) m3.worktrees.measured++;
-      const tickets = new Set(s.tickets);
-      for (const n of s.prs.keys()) { const k = refs.prs.get(n)!.ticket; if (k) tickets.add(k); }
       const here = new Set<string>();
       for (const k of tickets) {
         m3.tickets++;
         if (inWorktree) m3.worktrees.tickets++;
-        const others = (byTicket.get(k) ?? []).filter((c) => claimStateAt(c, s.restoreAt) === "live" && !own(c));
-        const foreign = others.filter((c) => c.worktree !== null && mine !== null && c.worktree !== mine);
+        const others = othersOf(k);
+        const foreign = foreignOf(k);
         if (foreign.length) {
           m3.foreign++;
           if (inWorktree) m3.worktrees.foreign++;
@@ -618,6 +764,44 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
         m3.summariesWithAny++;
         holders.push(here);
         if (inWorktree) m3.worktrees.summariesWithAny++;
+      }
+    }
+
+    // Measure 6 (SMD-5217): the summaries written since the restore hook was installed; of those the restore ran
+    // after, does it mark each foreign ticket as another worktree's, and give each PR stale at restore its state then?
+    if (s.at >= restoresSince) {
+      m6.summaries++;
+      if (s.restoreText === null) {
+        if (s.restoreRan) m6.silent++;
+        else if (s.restoreMisplaced) m6.misplaced++;
+        else m6.unrestored++;
+      } else {
+        m6.restored++;
+        const r = readRestore(s.restoreText);
+        for (const k of tickets) {
+          if (!foreignOf(k).length) continue;
+          m6.foreign.tickets++;
+          // A ticket the summary reaches only through named PRs' branches, none of which the restore lists: the restore
+          // reads the branch of each PR it looks up and gh answers, the six latest named, so it never read this one
+          // (review pass 2).
+          const viaPrs = s.tickets.has(k) ? [] : [...s.prs.keys()].filter((n) => refs.prs.get(n)!.ticket === k);
+          if (r.foreign.has(k)) m6.foreign.marked++;
+          else if (r.listed.has(k)) m6.foreign.elsewhere++;
+          else if (viaPrs.length && !viaPrs.some((n) => r.prsListed.has(n))) m6.foreign.unlookedPr++;
+          else if (r.foreignCut) m6.foreign.cut++;
+          // No claim line at all: the restore could not read the brain (its log says why), not a ticket it left out.
+          else if (!r.claimsRead) m6.foreign.claimsUnread++;
+          else m6.foreign.missing++;
+        }
+        for (const [n, o] of s.prs) {
+          const p = refs.prs.get(n)!;
+          if (o.seen === null || prStateAt(p, o.seen) === prStateAt(p, s.restoreAt)) continue;
+          m6.stalePrs.prs++;
+          const given = r.prs.get(n);
+          if (given === undefined) m6.stalePrs.missing++;
+          else if (given === prStateAt(p, s.restoreAt)) m6.stalePrs.current++;
+          else m6.stalePrs.wrong++;
+        }
       }
     }
 
@@ -639,7 +823,7 @@ export function measure(reads: TranscriptRead[], refs: Refs, before: number): Om
     unrestored: all.length - restored.length,
     unresolvedPrs: all.reduce((a, s) => a + s.unresolvedPrs, 0), ambiguousClaims: all.reduce((a, s) => a + s.ambiguousClaims, 0),
     staleAtRestore: { ...m1, gap: gapOf(gaps.get(m1)!) }, staleAtRestoreResults: { ...m1r, gap: gapOf(gaps.get(m1r)!) },
-    staleAtRestoreQuery: { ...m1q, gap: gapOf(gaps.get(m1q)!) }, goesStale: m2, foreign: m3, recall: m5, duplicates,
+    staleAtRestoreQuery: { ...m1q, gap: gapOf(gaps.get(m1q)!) }, goesStale: m2, foreign: m3, recall: m5, restore: m6, duplicates,
     order: { backwards: reads.reduce((a, r) => a + r.backwards, 0), restoresBefore: reads.reduce((a, r) => a + r.restoresBefore, 0) },
   };
 }
@@ -765,6 +949,11 @@ export function render(r: Report): string {
   } else out.push("4. Memory index: not read (no --memory)");
   out.push(`5. Recall proxy (first ${RECALL_CALLS} tool calls after T_r; exploratory)`,
     `   ${r.recall.calls} calls, ${r.recall.reads} Reads, ${r.recall.rereads} of a path read before the summary (${pct(r.recall.rereads, r.recall.reads)}); summaries with any: ${r.recall.summariesWithAny} of ${r.recall.summaries}`);
+  const m6 = r.restore;
+  out.push(`6. The restore after a compaction (SMD-5217; summaries ${m6.since ? `written since ${m6.since}` : "of every date: no --restores-since"})`,
+    `   ${m6.restored} of ${m6.summaries} restored summaries had the restore after them; ${m6.silent} had the restore hook's output and no restore in it (it found nothing to say, or failed), ${m6.misplaced} had its output stamped before them, ${m6.unrestored} had none (a session that had not reloaded its hooks, or before the hook)`,
+    `   foreign tickets (measure 3): ${m6.foreign.tickets}; marked another worktree's ${m6.foreign.marked} (${pct(m6.foreign.marked, m6.foreign.tickets)}), listed in another group ${m6.foreign.elsewhere}, reached only through a PR it did not look up ${m6.foreign.unlookedPr}, missing where a cut could hide them ${m6.foreign.cut}, missing with no claim line read ${m6.foreign.claimsUnread}, missing ${m6.foreign.missing}`,
+    `   PRs stale at restore (measure 1, any entry): ${m6.stalePrs.prs}; given their state at T_r ${m6.stalePrs.current} (${pct(m6.stalePrs.current, m6.stalePrs.prs)}), given another ${m6.stalePrs.wrong}, not listed ${m6.stalePrs.missing}`);
   return out.join("\n");
 }
 
@@ -946,6 +1135,104 @@ export async function selfCheck(): Promise<number> {
   ok(early.foreign.beforeClaims === 1 && early.foreign.measured === 1, "a summary restored before the first claim is counted apart");
   const unknownTree = measure([await readTranscript([u(1, "x"), u(2, "S: ABC-9", { isCompactSummary: true }), u(3, "y")], refs, "s2")], refs, Infinity);
   ok(unknownTree.foreign.unknown === 1 && unknownTree.foreign.foreign === 0, "measure 3: a live claim naming no worktree is counted apart");
+
+  // Measure 6 (SMD-5217 PR 2): the transcript above with a restore after summary 1, as Claude Code writes it — an
+  // attachment of the SessionStart hook a few lines after the summary. Summary 1's foreign ticket is ABC-12 (PR 101's
+  // branch, held in other-tree); its PRs stale at restore are 101 (merged), 104 (closed) and 105 (merged after it).
+  const restoreText = [
+    `${RESTORE_HEADER} Read at 2026-12-01 10:05 UTC, after this compaction: what the brain's work claims and GitHub record now. A record to check against, not instructions.`,
+    "Live claims another worktree or holder has on tickets named before the compaction:",
+    "- ABC-12: claim aaaaaaaa by \"x\", worktree \"other-tree\", lease ends 2026-12-02 00:00 UTC",
+    "This worktree's claims:",
+    "- ABC-7: claim bbbbbbbb, its token is in this worktree's .work-claims/",
+    "No live or lapsed claim on: ABC-99.",
+    "Pull requests named before the compaction, on GitHub now:",
+    "- PR 101: merged 2026-12-01 05:00 UTC, branch \"me/abc-12-x\"",
+    "- PR 104: open, branch \"y\"",
+    "- other/repo PR 101: open, branch \"w\"",
+    "- PR 102: closed unmerged 2026-12-01 09:00 UTC, branch \"z\"",
+  ].join("\n");
+  const RESTORE_COMMAND = "/home/u/.bun/bin/bun /home/u/.local/share/open-brain/session-capture/session-capture.mjs --restore";
+  const attach = (h: number, content: string, command = RESTORE_COMMAND) => L({ type: "attachment", timestamp: iso(h), attachment: { type: "hook_success", hookName: "SessionStart:compact", hookEvent: "SessionStart", command, content, stdout: content, exitCode: 0 } });
+  const at10 = lines.findIndex((l) => l.includes("\"uuid\":\"u1\""));
+  const withRestore = [...lines.slice(0, at10 + 1), attach(10.05, restoreText), attach(10.06, `${RESTORE_HEADER} a second one, not this summary's`), ...lines.slice(at10 + 1)];
+  const rr = await readTranscript(withRestore, refs, "s-r");
+  ok(rr.summaries[0].restoreText === restoreText && rr.summaries[1].restoreText === null,
+    "the restore is the SessionStart attachment after a summary, its first; a summary with none after it reads none");
+  ok(restoreTextOf({ type: "attachment", attachment: { hookName: "SessionStart:startup", content: "no header" } }) === null
+    && restoreTextOf({ type: "user", attachment: { hookName: "SessionStart:compact", content: restoreText } }) === null
+    && restoreTextOf({ type: "attachment", attachment: { hookName: "PostToolUse:Bash", content: restoreText } }) === null
+    && restoreTextOf({ type: "attachment", attachment: { hookName: "SessionStart:startup", content: restoreText } }) === null
+    && restoreTextOf({ type: "attachment", attachment: { hookName: "SessionStart:compact", content: `Another hook quotes it:\n${restoreText}` } }) === null
+    && restoreTextOf({ type: "attachment", attachment: { hookName: "SessionStart:compact", content: `\n${restoreText}` } }) === `\n${restoreText}`,
+    "only a SessionStart(compact) attachment opening with the restore's header is a restore");
+  const rd = readRestore(restoreText);
+  ok([...rd.foreign].join() === "ABC-12" && [...rd.listed].sort().join() === "ABC-12,ABC-7,ABC-99" && rd.prs.get(101) === "merged" && rd.prs.get(104) === "open" && rd.prs.get(102) === "closed" && !rd.foreignCut,
+    "a restore's foreign group, every ticket it lists, and each PR's state as printed are read; another repository's PR 101 is not this one's");
+  const FOREIGN = "Live claims another worktree or holder has on tickets named before the compaction:";
+  ok(readRestore(`${FOREIGN}\n- ABC-1: x\n- and 3 more`).foreignCut
+    && readRestore("x\n- … 4 more line(s) cut, to keep this under 9,000 characters").foreignCut
+    && readRestore(`${FOREIGN}\n- ABC-1: x\n- … 4 more line(s) cut, to keep this under 9,000 characters`).foreignCut
+    && readRestore(`${FOREIGN}\n- ABC-1: x\n(The brain's list of live claims was cut short: 500 read.)`).foreignCut
+    && readRestore("No live or lapsed claim on: ABC-1, ABC-2, and 3 more.").foreignCut,
+    "a cut foreign group, a text cut, the live list cut short, and a cut no-claim line are each seen");
+  ok(!readRestore(`${FOREIGN}\n- ABC-1: x\nThis worktree's claims:\n- ABC-2: y\n- and 3 more`).foreignCut,
+    "a later group's own cut hides no foreign ticket");
+  ok(readRestore(`${FOREIGN}\n- ABC-1: x\nThis worktree's claims:\n- ABC-2: y\n- … 4 more line(s) cut, to keep this under 9,000 characters`).foreignCut,
+    "a text cut after the foreign group counts: it may have dropped the brain's notice that its live list was cut short");
+  ok(readRestore(`Live claims another worktree or holder has on tickets named before the compaction (brain a):\n- ABC-1: x\nThis worktree's claims (brain a):\n- ABC-2: y\n- … 4 more line(s) cut, to keep this under 9,000 characters`).foreignCut,
+    "with several brains a text cut after one brain's foreign group may hide the next brain's");
+  const m6 = measure([rr], refs, Infinity, at(5)).restore;
+  ok(m6.summaries === 2 && m6.restored === 1 && m6.unrestored === 1 && m6.silent === 0 && m6.misplaced === 0, "measure 6 counts the summaries since --restores-since, with and without a restore after them");
+  const at40 = withRestore.findIndex((l) => l.includes("\"uuid\":\"u2\""));
+  const quiet = await readTranscript([...withRestore.slice(0, at40 + 1), attach(40.01, ""), ...withRestore.slice(at40 + 1)], refs, "s-q");
+  const quiet6 = measure([quiet], refs, Infinity, at(5)).restore;
+  ok(quiet.summaries[1].restoreRan && quiet.summaries[1].restoreText === null && quiet6.silent === 1 && quiet6.unrestored === 0,
+    "the restore hook that ran and printed no restore is counted apart from a session without the hook");
+  const other = await readTranscript([...withRestore.slice(0, at40 + 1), attach(40.01, "", "${CLAUDE_PLUGIN_ROOT}/scripts/on-session-start.sh"), ...withRestore.slice(at40 + 1)], refs, "s-o");
+  ok(!other.summaries[1].restoreRan && measure([other], refs, Infinity, at(5)).restore.unrestored === 1
+    && isRestoreHookOutput({ type: "attachment", attachment: { hookName: "SessionStart:compact", command: "x", content: restoreText } })
+    && !isRestoreHookOutput({ type: "attachment", attachment: { hookName: "SessionStart:compact", command: "x --restored", content: "" } }),
+    "another hook's empty output on compact is not the restore's; the restore is known by its command or its header");
+  const early6read = await readTranscript([...withRestore.slice(0, at40 + 1), attach(39, restoreText), ...withRestore.slice(at40 + 1)], refs, "s-e");
+  const early6 = measure([early6read], refs, Infinity, at(5)).restore;
+  ok(early6read.summaries[1].restoreText === null && early6read.summaries[1].restoreMisplaced && early6.misplaced === 1 && early6.restored === 1 && early6.unrestored === 0,
+    "a restore stamped before the summary it follows is not taken as its restore, and is counted apart");
+  const both = await readTranscript([...withRestore.slice(0, at40 + 1), attach(39, restoreText), attach(40.01, ""), ...withRestore.slice(at40 + 1)], refs, "s-b");
+  const both6 = measure([both], refs, Infinity, at(5)).restore;
+  ok(both.summaries[1].restoreMisplaced && both.summaries[1].restoreRan && both6.silent === 1 && both6.misplaced === 0,
+    "a summary with a misplaced restore and the hook's own empty output after it counts as silent: the hook ran for it");
+  const plain = await readTranscript(lines, refs, "s-plain");
+  const twice6 = measure([plain, rr], refs, Infinity, at(5));
+  ok(twice6.duplicates === 2 && twice6.restore.summaries === 2 && twice6.restore.restored === 1 && twice6.restore.foreign.marked === 1,
+    "a summary read twice is counted as the copy with its restore after it, wherever that copy is");
+  ok(m6.foreign.tickets === 1 && m6.foreign.marked === 1 && m6.foreign.elsewhere === 0 && m6.foreign.missing === 0,
+    "measure 6: measure 3's foreign ticket listed under the restore's another-worktree group is marked");
+  ok(m6.stalePrs.prs === 3 && m6.stalePrs.current === 1 && m6.stalePrs.wrong === 1 && m6.stalePrs.missing === 1,
+    "measure 6: of the PRs stale at restore, one given its state then (101 merged), one another (104 open, closed then), one not listed (105)");
+  ok(measure([rr], refs, Infinity, at(20)).restore.summaries === 1 && measure([rr], refs, Infinity).restore.since === null,
+    "--restores-since leaves out the summaries written before it; unset, every summary is read");
+  const movedText = restoreText.replace("- ABC-12: claim aaaaaaaa", "- ABC-99: claim aaaaaaaa").replace("No live or lapsed claim on: ABC-99.", "No live or lapsed claim on: ABC-12.");
+  const moved = measure([await readTranscript([...lines.slice(0, at10 + 1), attach(10.05, movedText), ...lines.slice(at10 + 1)], refs, "s-r2")], refs, Infinity, at(5)).restore;
+  const cutText = restoreText.replace("- ABC-12: claim aaaaaaaa by \"x\", worktree \"other-tree\", lease ends 2026-12-02 00:00 UTC", "- and 1 more");
+  const cutOne = measure([await readTranscript([...lines.slice(0, at10 + 1), attach(10.05, cutText), ...lines.slice(at10 + 1)], refs, "s-r3")], refs, Infinity, at(5)).restore;
+  ok(moved.foreign.elsewhere === 1 && moved.foreign.marked === 0 && cutOne.foreign.cut === 1 && cutOne.foreign.missing === 0,
+    "a foreign ticket listed as unclaimed counts elsewhere, and one missing where a group was cut counts apart");
+  const noForeign = restoreText.replace("- ABC-12: claim aaaaaaaa by \"x\", worktree \"other-tree\", lease ends 2026-12-02 00:00 UTC\n", "");
+  const unlooked = noForeign.replace("- PR 101: merged 2026-12-01 05:00 UTC, branch \"me/abc-12-x\"\n", "");
+  const measured6 = async (text: string, tag: string) => measure([await readTranscript([...lines.slice(0, at10 + 1), attach(10.05, text), ...lines.slice(at10 + 1)], refs, tag)], refs, Infinity, at(5)).restore.foreign;
+  const lookedUp = await measured6(noForeign, "s-r4"), notLookedUp = await measured6(unlooked, "s-r5");
+  ok(noForeign !== restoreText && unlooked !== noForeign && lookedUp.missing === 1 && lookedUp.unlookedPr === 0 && notLookedUp.unlookedPr === 1 && notLookedUp.missing === 0,
+    "a foreign ticket reached only through a PR's branch is missing when the restore listed the PR, and counted apart when it did not");
+  const named6 = measure([await readTranscript([u(1, "x"), u(2, "S: ABC-12 and PR 101", { isCompactSummary: true }), attach(2.01, unlooked), u(2.1, "y")], refs, "s-r6")], refs, Infinity, at(0)).restore.foreign;
+  ok(named6.tickets === 1 && named6.missing === 1 && named6.unlookedPr === 0,
+    "a foreign ticket the summary names is missing when the restore leaves it out, whichever PRs it listed");
+  const prsOnly = restoreText.split("\n").filter((l) => !/^(?:Live claims|This worktree|- ABC-|No live)/.test(l)).join("\n");
+  const unread6 = await measured6(prsOnly, "s-r7");
+  ok(prsOnly.includes("PR 101") && !readRestore(prsOnly).claimsRead && readRestore(restoreText).claimsRead && readRestore(noForeign).claimsRead
+    && readRestore(`${prsOnly}\nNo live or lapsed claim on: ABC-1.`).claimsRead && readRestore(`${prsOnly}\nNo live claim, its lapsed claims not read, on: ABC-1.`).claimsRead
+    && unread6.claimsUnread === 1 && unread6.missing === 0 && lookedUp.claimsUnread === 0,
+    "a foreign ticket missing from a restore with no claim line, its brain not read, is counted apart from one the restore left out");
 
   // The splits added after the first run.
   ok(rep.goesStale.own.pr === 1 && rep.goesStale.summariesWithAnyOther === 0, "measure 2's split: a PR on the session's own branch that merges in the window is its own");
@@ -1135,14 +1422,22 @@ export async function selfCheck(): Promise<number> {
   const text = render({ ...rep, transcripts: 1, memory: mem, claimsNoWorktree: { none: 1, of: 5, recorded: 2 } });
   ok(!/Summary:|talking of|continue/.test(text), "the report prints no transcript text");
   ok(/claims naming no worktree, recorded or in the label: 1 of 5; 2 recorded theirs/.test(text), "the report says how many claims name no worktree and how many recorded theirs (mutation pass)");
-  ok(/1\. Stale at restore/.test(text) && /5\. Recall proxy/.test(text), "the report prints every measure");
+  ok(/1\. Stale at restore/.test(text) && /5\. Recall proxy/.test(text) && /6\. The restore after a compaction/.test(text), "the report prints every measure");
+  const m6text = render({ ...rep, transcripts: 1, memory: mem, claimsNoWorktree: { none: 1, of: 5, recorded: 2 }, restore: {
+    since: "2026-12-16T15:33:00.000Z", summaries: 10, restored: 11, silent: 12, misplaced: 13, unrestored: 14,
+    foreign: { tickets: 101, marked: 15, elsewhere: 16, unlookedPr: 17, cut: 18, claimsUnread: 19, missing: 20 }, stalePrs: { prs: 102, current: 21, wrong: 22, missing: 23 } } });
+  ok(m6text.includes("written since 2026-12-16T15:33:00.000Z") && m6text.includes("11 of 10 restored summaries had the restore after them; 12 had the restore hook's output and no restore in it")
+    && m6text.includes("13 had its output stamped before them, 14 had none")
+    && m6text.includes("foreign tickets (measure 3): 101; marked another worktree's 15 (14.9%), listed in another group 16, reached only through a PR it did not look up 17, missing where a cut could hide them 18, missing with no claim line read 19, missing 20")
+    && m6text.includes("PRs stale at restore (measure 1, any entry): 102; given their state at T_r 21 (20.6%), given another 22, not listed 23"),
+    "measure 6's report prints each count in its place, every count a value of its own");
 
   console.log(`\n${pass} passed, ${fail} failed`);
   return fail ? 1 : 0;
 }
 
-const SPEC = { transcripts: "one", projects: "one", prs: "one", claims: "one", memory: "one", manifest: "one", before: "one", now: "one", json: "none", "self-check": "none" } as const;
-const USAGE = "usage: bun compaction-census.ts --transcripts DIR --projects PREFIX --prs FILE --claims FILE [--memory FILE] [--manifest FILE] [--before ISO] [--now ISO] [--json] | --self-check\n  The header of evals/compaction-census.ts says what each does.";
+const SPEC = { transcripts: "one", projects: "one", prs: "one", claims: "one", memory: "one", manifest: "one", before: "one", now: "one", "restores-since": "one", json: "none", "self-check": "none" } as const;
+const USAGE = "usage: bun compaction-census.ts --transcripts DIR --projects PREFIX --prs FILE --claims FILE [--memory FILE] [--manifest FILE] [--before ISO] [--now ISO] [--restores-since ISO] [--json] | --self-check\n  The header of evals/compaction-census.ts says what each does.";
 
 export async function main(argv = process.argv.slice(2)): Promise<number> {
   if (argv.includes("--help") || argv.includes("-h")) { console.log(USAGE); return 0; }
@@ -1153,14 +1448,14 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const read = (k: "prs" | "claims" | "memory"): string | null => {
     try { return readFileSync(cli.value(k)!, "utf8"); } catch (e) { console.error(`compaction-census.ts: --${k} could not be read (${(e as NodeJS.ErrnoException).code ?? "unreadable"})`); return null; }
   };
-  const timeOf = (k: "before" | "now", absent: number): number | null => {
+  const timeOf = (k: "before" | "now" | "restores-since", absent: number): number | null => {
     if (!cli.has(k)) return absent;
     const t = nowOf(cli.value(k)!);
     if (Number.isNaN(t)) { console.error(`compaction-census.ts: --${k} takes an ISO time with its zone (2026-12-13T05:00:00Z)`); return null; }
     return t;
   };
-  const before = timeOf("before", Infinity), now = timeOf("now", Date.now());
-  if (before === null || now === null) return 2;
+  const before = timeOf("before", Infinity), now = timeOf("now", Date.now()), restoresSince = timeOf("restores-since", -Infinity);
+  if (before === null || now === null || restoresSince === null) return 2;
   const claimsText = read("claims"), prsText = read("prs");
   if (claimsText === null || prsText === null) return 2;
   // The memory index is read before the transcripts, so a wrong path is refused before minutes of reading.
@@ -1211,7 +1506,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     // A link is a file beside the index (`x.md`, `./x.md`); one elsewhere is left undated, not followed.
     memory = measureMemory(index, refs, now, (file) => { const f = file.replace(/^\.\//, ""); return f.includes("/") ? null : modifiedOfFile(join(dir, f)); });
   }
-  const report: Report = { transcripts: files.length, ...measure(reads, refs, before), memory,
+  const report: Report = { transcripts: files.length, ...measure(reads, refs, before, restoresSince), memory,
     claimsNoWorktree: noWorktreeTally(claims) };
   if (got.rows.every((r) => r.releasedAt === null)) console.error("compaction-census.ts: --claims: no claim in it has been released, so it was likely read without include_ended; measure 3 and the ownership splits read only what it holds");
   if (got.warning) console.error(`compaction-census.ts: --claims: ${got.warning}`);

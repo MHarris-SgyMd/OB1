@@ -766,9 +766,12 @@ export default definePlugin({
         if (unsafe.length > 0) return refuse(422, "UNSAFE_WRITEBACK", { unsafe });
         // The new text's thought first, so a refused capture changes nothing here. Captured, not edited in place: the old
         // thought may be another memory's too. It stays, as any captured thought does.
+        // Its label says the provenance the edit leaves (SMD-5384 review pass 1): a non-approver's new text on a person's
+        // word is generated, as the row becomes below, never the person's word a search reader would take it for.
         let thoughtId: string | null = null;
         if (r.action === "edit" && r.content !== undefined) {
-          const captured = await ctx.call("capture_thought", { content: r.content, source: "agent-memory", metadata: thoughtMetadata(first) });
+          const dropsWord = !actor.approver && isPersonsWord(first.provenance_status) && editChanges(first, r.content, r.summary ?? null);
+          const captured = await ctx.call("capture_thought", { content: r.content, source: "agent-memory", metadata: thoughtMetadata({ ...first, provenance_status: dropsWord ? "generated" : first.provenance_status }) });
           if (!captured.ok) return coreRefused(captured.refusal);
           thoughtId = captured.value.id;
         }

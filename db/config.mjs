@@ -1020,7 +1020,7 @@ export const CHUNK_CONTEXT = resolveChunkContext(ENV.OB1_CHUNK_CONTEXT);
  * The values substituted into `{{...}}` in db/migrations/*.sql.
  *
  * Here rather than in the runner because there are three callers — migrate.ts,
- * db/test-support.ts and db/test-schema.ts — and until this existed each kept its
+ * db/test-support.ts and db/test-schema/support.ts — and until this existed each kept its
  * own pair of hardcoded `.replace()` calls. Two of them would have silently
  * ignored a new variable: a `{{TRGM_INDEX}}` nobody substitutes is not an error
  * in a `.replace()` chain, it is a literal left in the SQL. Daemonic Brain's
