@@ -2122,11 +2122,24 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   either replaces the caller's on the other, and the winner is the two's. The reply
   names the item asked (`item`) and every statement it replaced (`closed`, newest
   first, each on its own item; SMD-4238, migration 138); `replaced` is the newest.
+  `overrideFinding` (SMD-5390, migration 172) is what the write's override step did:
+  where the winner is a declared source's statement and an agent-tier key's newest
+  there states another level, the brain opens an override finding at once for an
+  operator to decide. `{id, status, step}`, step `found` (opened), `reopened` (the
+  item's newest moot override from within its window open again, one row while a
+  level flaps), `refreshed` or `unchanged` (pending already), `suppressed` (an
+  operator decided it at these same levels — the source's level and each agent's
+  level as they were — so a level said again raises nothing: `id` and `status` that
+  decision's) or `moot` (this write ended it); null when there is nothing to say, the
+  step was skipped (the scan running, or a role without the findings' grants), or
+  the key is capture-only, which is never shown it, as the winner. The text says it,
+  naming `review_priority_finding`.
 - **`clear_priority`** (`DELETE /v1/priorities/{kind}/{key}`, capture scope): closes
   the caller's own statement, never another key's, and names the winner after. On a
   ticket or one of its rows it closes the caller's statements on both, and the reply
   names the item asked (`item`) and every statement closed (`closed`, newest first;
-  `assertion` is the newest).
+  `assertion` is the newest), and `overrideFinding` as `set_priority`'s does (a clear
+  that closed nothing runs no step).
 - **`priority_history`** (`GET /v1/priorities/{kind}/{key}`, read scope): the winner
   and its level (null: unknown, not low), and every statement in the order written,
   each with its maker, tier, reason and how its window closed. A ticket's history and
@@ -2231,9 +2244,11 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   as history.
 - **`list_priority_findings`** (`GET /v1/priority-findings`, read scope; SMD-3671 PR 2,
   migration 142): the priority review's findings, which sleep's scan proposes —
-  `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142). `status`
+  `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142), and
+  `override` (migration 172: the source's level wins and an agent-tier key's newest
+  states another, which `set_priority` opens at once too). `status`
   (`pending` by default, `accepted`, `rejected`, `moot` or `all`), `kind` (one of the
-  four), `limit` (1 to 200, 20 by default) and `after` (the previous page's
+  five), `limit` (1 to 200, 20 by default) and `after` (the previous page's
   `cursor`). The answer is `{status, kind, total, before, findings, cursor}`: `total`
   counts every finding matching, `before` those ahead of the page, and `cursor`, while
   more follow (null at the end), is the last listed row's place, made under the status
@@ -2246,8 +2261,9 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   recently decided or mooted first, ties by id. Each finding is `{id, kind, item: {kind, key}, status, statements,
   evidence, windowDays, foundAt, refreshedAt, mootAt, decidedAt, decidedBy, note,
   outcome, suppressedUntil}`: `statements` are read out of the evidence (a stale or
-  settled finding's statements; a disagreement's operator and source, each with its
-  `role`; an overdue finding names a due time, so none), and `evidence` keeps the rest
+  settled finding's statements; a disagreement's operator and source, and an
+  override's agents and source, each with its `role`; an overdue finding names a due
+  time, so none), and `evidence` keeps the rest
   (a stale finding's `last_activity` and `window_days`, an overdue one's `due_at`,
   `due_from` and `level`); `outcome` is what an accept's writer
   answered, in the shape `review_priority_finding`'s reply gives it (null for a

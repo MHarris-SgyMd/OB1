@@ -4681,6 +4681,56 @@ console.log("\n[26] The priority review's findings through both doors (SMD-3671 
   }
 }
 
+console.log("\n[26b] Override findings through both doors (SMD-5390 PR 1, migration 172): an agent key's set_priority under a source's level answers `overrideFinding` over REST and says it over MCP, the same call again naming the same finding; list_priority_findings takes kind override, its agents and source as statements, one value over both doors; the operator accepts it over REST with a level and its statement wins; the agent's statement at the source's level moots another at once, said");
+{
+  await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
+  type Over = { id: string; status: string; step: string } | null;
+  type Finding = { id: string; kind: string; status: string; statements: { id: string; level: number | null; maker: string | null; role: string | null }[] };
+  const thought = String((await rest("POST", "/v1/thoughts", { content: "[26b] a note its source and an agent disagree on, mu" })).body.id);
+  const other = String((await rest("POST", "/v1/thoughts", { content: "[26b] a second such note, nu" })).body.id);
+  // The source's statement, as board-sync writes one (tier 2, maker_source), on each.
+  const source = async (key: string) => String((await sql`INSERT INTO priority_assertions (item_kind, item_key, level, maker_name, maker_kind, maker_trust, maker_scope, maker_source, tier, asserted_at)
+    VALUES ('thought', ${key}, 3, '[26b] board-sync', 'ingested', 'ingested', 'write', true, 2, now()) RETURNING id::text AS id`)[0].id);
+  const srcId = await source(thought);
+  await source(other);
+  try {
+    const first = await rest("POST", `/v1/priorities/thought/${thought}`, { level: 2, reason: "[26b] the agent's word" }, KEYS.rival);
+    const over = first.body.overrideFinding as Over;
+    const againM = await mcp("set_priority", { kind: "thought", key: thought, level: 2, reason: "[26b] the agent's word" }, KEYS.rival);
+    const againOver = againM.sc.overrideFinding as Over;
+    assert(first.status === 200 && first.body.outcome === "asserted" && over?.step === "found" && over.status === "pending"
+        && !againM.isError && againM.sc.outcome === "unchanged" && againOver?.id === over.id && againOver.step === "unchanged"
+        && againM.text.includes(`override finding ${over.id} stays pending, and an operator can accept it with review_priority_finding`),
+      `an agent key's set_priority under its source's level answers overrideFinding (found) over REST; the same call over MCP is unchanged, naming the same finding in its value and its words (${JSON.stringify(over)} | ${againM.text.slice(-160)})`);
+
+    const listR = await rest("GET", "/v1/priority-findings?kind=override&limit=200");
+    const listM = await mcp("list_priority_findings", { kind: "override", limit: 200 });
+    const mine = (listR.body.findings as Finding[] | undefined)?.find((f) => f.id === over?.id);
+    assert(listR.status === 200 && listR.body.kind === "override" && (listR.body.findings as Finding[]).every((f) => f.kind === "override")
+        && mine?.statements.map((s) => `${s.role}:${s.level}:${s.maker}`).join() === `agent:2:rival,source:3:[26b] board-sync` && mine.statements[1].id === srcId
+        && !listM.isError && same(listM.sc, listR.body) && listM.text.includes(`override finding ${over?.id} on thought ${thought}: the agent's medium (2) by rival`)
+        && /outvoted by the source's high \(3\) by \[26b\] board-sync/.test(listM.text),
+      `list_priority_findings takes kind override: the agent's statement and the source's, each with its role, one value over both doors, said (${listM.text.split("\n").find((l) => l.includes(String(over?.id)))?.slice(0, 200)})`);
+
+    const decided = await rest("POST", `/v1/priority-findings/${over?.id}/review`, { decision: "accept", level: 2, note: "[26b] the agent is right" });
+    const history = await rest("GET", `/v1/priorities/thought/${thought}`);
+    const [row] = await sql`SELECT status, moot_at FROM priority_findings WHERE id = ${over?.id}::uuid`;
+    assert(decided.status === 200 && decided.body.status === "accepted" && decided.body.kind === "override" && row.status === "accepted" && row.moot_at === null
+        && (history.body.winner as { tierName?: string; level?: number } | undefined)?.tierName === "operator" && (history.body.winner as { level?: number }).level === 2,
+      `the operator accepts it over REST with the agent's level: its own statement is the winner, the finding accepted (${decided.status} ${JSON.stringify(decided.body).slice(0, 120)})`);
+
+    const opened = await mcp("set_priority", { kind: "thought", key: other, level: 1 }, KEYS.rival);
+    const rounded = await mcp("set_priority", { kind: "thought", key: other, level: 3 }, KEYS.rival);
+    const openedOver = opened.sc.overrideFinding as Over;
+    const roundedOver = rounded.sc.overrideFinding as Over;
+    assert(openedOver?.step === "found" && roundedOver?.step === "moot" && roundedOver.id === openedOver?.id
+        && rounded.text.includes(`Override finding ${roundedOver.id} no longer holds`),
+      `the agent coming to the source's level moots its finding at once, said over MCP (${rounded.text.slice(-140)})`);
+  } finally {
+    await sql`UPDATE priority_findings SET status = 'moot', moot_at = now() WHERE status = 'pending'`;
+  }
+}
+
 console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's scan finds two agents' statements on a ticket stale, and every read that shows its priority — search, search_thoughts, search_thoughts_keyword, list_thoughts and fetch, through both doors — says the newer statement, an agent's medium stated 75 days ago, unreviewed, beside board-sync's counted urgent; a thought's own, a level's source (an open item, a ticket inherited from) and the agenda's and plan_context's board ticket alike; search's and fetch's notes; a board-sync statement never marked; the operator's reject takes the mark away; the order and every effective priority the same with it and without; a brain without the table marks nothing and keeps the priorities");
 {
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;

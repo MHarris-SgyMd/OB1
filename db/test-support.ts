@@ -515,6 +515,10 @@ const FUNCTIONS = [
   "ob1_priority_activity(text, text)",
   "ob1_priority_review(integer, timestamp with time zone)",
   "review_priority_finding(uuid, text, integer, timestamp with time zone, boolean, text, jsonb)",
+  // 172 (SMD-5390): the override finding's condition, one finding's write (the scan's and the writers' step's), the step.
+  "ob1_priority_override_found(text, text)",
+  "ob1_priority_finding_put(text, text, text, uuid[], jsonb, integer, timestamp with time zone, boolean)",
+  "ob1_priority_override_step(text, text, timestamp with time zone)",
   "ob1_priority_merge_entity(uuid, uuid)",
   // 117 (SMD-3665): open items — the six calls, the drift check, the rebuild,
   // the triggers' functions and the helpers (those taking or returning a row
