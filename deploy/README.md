@@ -1218,7 +1218,7 @@ container for a changed inline config alone (docker/compose#11900, measured on
 MCP server holds the listen stream of each connected client that asks for
 one, as Claude Code does, and a stream's end is what has a client list its
 tools again. Claude Code asks for its stream again 6, 8 and 12 seconds after
-the end and then stops asking (measured): an MCP server that is back inside
+the end and then stops asking (measured): an MCP server that is back, with the REST core serving behind it, inside
 those seconds is listed again with no reconnect, and one that is not leaves
 the session with the list it had, its calls still served, for as long as one
 was watched (160 seconds at the most); a new session lists afresh. So the
@@ -1251,7 +1251,8 @@ Before the commands:
 
 - **A backup, where a way back is wanted.** This page gives no way back from
   a migration that fails part of the way (step 3), and describes no restore.
-  The `postgres` row of "What is reachable from where" has a dump's command.
+  The `postgres` row of "What is reachable from where" has a dump's command; write
+  it outside the checkout, to a new name, with the stack's `-p` and env file.
   A backup taken before the second command lacks what is written until the
   REST core stops; one taken after it lengthens the outage by its own time.
 - **What else writes to the database.** The second command stops the two
@@ -1259,7 +1260,8 @@ Before the commands:
   stopped before the third command:
   - with `--profile orchestration`, `orchestration-runner`, the import
     runner, which has a login of its own: name it on the second command.
-    `deploy/canary.sh` refuses to migrate the canary while it runs;
+    `deploy/canary.sh` refuses to migrate the canary while it runs, and no upgrade
+    was run with that profile on;
   - a one-off of the coordinator (`compose run … coordinator …`, as this page
     starts a backlog's extraction), which `stop` does not reach: stop it by
     its container's name. The last command does not bring it back;
@@ -1275,12 +1277,15 @@ Before the commands:
   release changes `jev`, the last command replaces it with the rest, and its
   start, a model's load, is inside the client's 12 seconds: expect a
   connected session to keep the list it had.
+- **With `--profile auth`,** a token caller's stream, asked for again, needs
+  the authorization server too, which the last command replaces where the
+  build changed it. Not measured.
 
 From the new checkout, in `deploy/`, each command with the `-f` files, the
 profiles, the env file and the `-p` the stack was started with. (A release
 install has no checkout: the new tag's `compose.yaml` and
 `compose.release.yaml` are downloaded over the old ones first, "Pinning a
-release", above, and `pull` stands where `build` does.) Run them one at a
+release", above, and `pull` stands where `build` does; that was not run.) Run them one at a
 time, and stop at the first that fails:
 
 ```bash
@@ -1309,7 +1314,8 @@ docker compose up -d --wait
    listen pass is not answered" (pending once its gauge has passed 180 s,
    firing two minutes on), and each failed call counts toward "The server
    failed requests", as each keyed `/health` reading in that time may, its
-   line being `error` too.
+   line being `error` too. Neither rule's state was read in the upgrade
+   measured.
 3. `run --rm --no-deps migrate` applies the new migrations with the new
    migrator, which the `build` before it made: with no image built, `run`
    uses the old one. A migrator that fails leaves the REST core and the
@@ -1332,7 +1338,10 @@ docker compose up -d --wait
    listen that arrives before the REST core serves is answered 500, and uses
    up one of the three attempts. No commit is named on this command: the
    image the `build` made carries it. Where the release changes a route,
-   this command recreates the proxy too.
+   this command recreates the proxy too; what a connected client meets
+   then was not measured ("What the servers log" has the proxy recreated by
+   itself). Where the command does not come healthy, `logs api` has the REST
+   core's preflight, which says why.
    Where the upgrade also replaces the observability profile's collector, as
    one that changes the dashboard or a rule does, compose stops it at the
    same time as the MCP server: that server's stop then waits out its flush,
@@ -1346,10 +1355,12 @@ a stub (SMD-4347, `docs/mcp-client-refresh.md`): the session's stream was
 held through the build and the migrator's 21 seconds, and ended with its
 closing frame as the `up` began; the new MCP process started 1.1 seconds
 after that end; and Claude Code opened its stream again 6.05 seconds after
-it, and listed. How long the REST core's preflight takes on a brain with
-rows was not measured, and it is inside those 12 seconds. Replacing the REST
+it, and listed. The REST core's start, its preflight included, is inside
+those 12 seconds. On the two brains this project runs for itself, each with
+rows and a real model endpoint, the REST core was 1.3 and 2.9 seconds from
+its container's start to its serving line, read once each from their logs. Replacing the REST
 core by itself before the last command (`up -d --wait --no-deps api`) takes
-it out of them, and was measured once too: it is not given here, because
+it out of them, and was measured once too: it is not among the steps, because
 from then to the last command an old MCP server stands in front of a new
 REST core, and this stack otherwise keeps its servers on one build
 (`docs/mcp-listen-streams.md`, "As built in PR 2b-2"). Each upgrade is one

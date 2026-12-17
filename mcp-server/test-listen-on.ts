@@ -10,7 +10,9 @@
 // So, where OB1_TEST_LISTEN_OFF is 1, it loads that one module with the one word changed. If the line that says
 // `true` is not there, this throws and the entry does not start, whether or not the word is to be changed: a suite
 // that ran with the streams off would hold nothing. Where the suite names them it changes five lines more, each
-// said below, and throws the same way for one that is not there.
+// said below, and throws the same way for one that is not there, or, of the count's, there more than once. And it
+// gives the module one statement more, its last, which stops the entry where the module does not say what this
+// preload read of it.
 import { plugin } from "bun";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
