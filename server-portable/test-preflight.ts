@@ -2951,7 +2951,7 @@ else {
   // the clause had no tooth). The proposals row's since SMD-2680.
   await claims`UPDATE supersession_proposals SET status = 'stale' WHERE older_id = ${ids[0]}::uuid AND newer_id = ${ids[1]}::uuid`;
   const consStale = await run(SQL_ENV);
-  assert(/^\s*✓\s+proposals\s+none pending; 1 stale \(a text moved under the verdict; the next pass replaces one it finds in conflict again and settles one it does not\) — the next pass settles them; to decide one sooner, cd db && bun consolidate\.ts --url \$DATABASE_URL --list stale shows each with its --accept --force or --reject\s*$/m.test(consStale.out) && /consolidate pass\s+none unfinished\s*$/m.test(consStale.out),
+  assert(/^\s*✓\s+proposals\s+none pending; 1 stale \(a text moved under the verdict, or a rejudge was asked; the next pass replaces one it finds in conflict again and settles one it does not\) — the next pass settles them; to decide one sooner, cd db && bun consolidate\.ts --url \$DATABASE_URL --list stale shows each with its --accept --force or --reject\s*$/m.test(consStale.out) && /consolidate pass\s+none unfinished\s*$/m.test(consStale.out),
          `a stale proposal alone is counted with the pass's rule (067), ok (${row(consStale.out, "proposals").slice(0, 240)})`);
   // SMD-4446 PR 2b-2, review pass 5: a judge-mode server's pass leaves a stale proposal on a pair that holds an
   // undecided settled part to a decide-mode pass: it neither judges the pair nor settles the proposal. The row says
@@ -2979,10 +2979,10 @@ else {
   await claims.unsafe(`UPDATE settled_parts SET status = 'rejected', reviewed_at = now(), review_note = 'for this row' WHERE id = '${heldPart}'::uuid`);
   const leftDecided = row((await run(SQL_ENV)).out, "proposals").trimEnd();
   await claims.unsafe(`DELETE FROM settled_parts WHERE id = '${heldPart}'::uuid`);
-  assert(typeof heldPart === "string" && leftDecided.endsWith(`none pending; 1 stale (a text moved under the verdict; the next pass ${NEXT_WORDS}) — the next pass settles them; ${SOONER}`)
-      && leftAll.endsWith(`none pending; 1 stale (a text moved under the verdict, each ${LEFT_WORDS}, which ${NEXT_WORDS}) — a decide-mode pass settles them; ${SOONER}`)
-      && leftSome.endsWith(`none pending; 2 stale (a text moved under the verdict; the next pass ${NEXT_WORDS}, but for 1 ${LEFT_WORDS}) — the next pass settles the others, and a decide-mode pass those; ${SOONER}`)
-      && leftDecideMode.endsWith(`none pending; 1 stale (a text moved under the verdict; the next pass ${NEXT_WORDS}) — the next pass settles them; ${SOONER}`),
+  assert(typeof heldPart === "string" && leftDecided.endsWith(`none pending; 1 stale (a text moved under the verdict, or a rejudge was asked; the next pass ${NEXT_WORDS}) — the next pass settles them; ${SOONER}`)
+      && leftAll.endsWith(`none pending; 1 stale (a text moved under the verdict, or a rejudge was asked, each ${LEFT_WORDS}, which ${NEXT_WORDS}) — a decide-mode pass settles them; ${SOONER}`)
+      && leftSome.endsWith(`none pending; 2 stale (a text moved under the verdict, or a rejudge was asked; the next pass ${NEXT_WORDS}, but for 1 ${LEFT_WORDS}) — the next pass settles the others, and a decide-mode pass those; ${SOONER}`)
+      && leftDecideMode.endsWith(`none pending; 1 stale (a text moved under the verdict, or a rejudge was asked; the next pass ${NEXT_WORDS}) — the next pass settles them; ${SOONER}`),
     `a stale proposal on a pair that holds an undecided settled part is said to be a decide-mode pass's where this server's pass runs judge mode: the one, then one of two, and none on a decide-mode server or once the part is decided (${leftAll.slice(-330)} | ${leftSome.slice(-330)} | ${leftDecideMode.slice(-200)} | ${leftDecided.slice(-200)})`);
   // The settled parts row (SMD-4446 PR 3a-3, migration 151), from the record's own read: the pending counted with the
   // oldest pending part's age, the stale beside them, a decided part not counted, and the age the oldest PENDING
@@ -3027,7 +3027,7 @@ else {
   // The parts are gone again by this run, which no part is written before (review pass 2: a preflight run of its own
   // was spent on this line).
   assert(/^\s*✓\s+settled parts\s+none pending\s*$/m.test(consBoth.out), `…and with no part pending or stale the settled parts row says none (${row(consBoth.out, "settled parts").trim()})`);
-  assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool/m.test(consBoth.out),
+  assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict, or a rejudge was asked[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool/m.test(consBoth.out),
          `…and pending beside stale reads as two clauses, the listing naming both (${row(consBoth.out, "proposals").slice(0, 240)})`);
   // The queue's age (SMD-2680): the oldest pending row past
   // OB1_PROPOSALS_WARN_DAYS (7 unset) warns — a backlog, never a failure —

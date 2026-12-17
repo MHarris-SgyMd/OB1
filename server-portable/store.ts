@@ -775,7 +775,7 @@ export const PROPOSAL_VERDICT_WORDS = ["newer_supersedes_older", "older_supersed
  */
 export type SupersessionProposal = {
   id: string;
-  /** `stale` since migration 063: rebuild_derived found a text moved under a pending verdict; the next consolidation pass replaces the row when it proposes the pair again, and settles one it does not (SMD-1732). */
+  /** `stale` since migration 063: rebuild_derived found a text moved under a pending verdict, or since 173 an operator asked for the pair to be judged again (rejudge_supersession_proposal); the next consolidation pass replaces the row when it proposes the pair again, and settles one it does not (SMD-1732). */
   status: (typeof PROPOSAL_STATUS_WORDS)[number];
   verdict: (typeof PROPOSAL_VERDICT_WORDS)[number];
   confidence: number;

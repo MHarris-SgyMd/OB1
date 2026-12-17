@@ -122,8 +122,8 @@ async function writersOf(q: SQL, id: string, direction: "newer" | "older" | unde
     ({ name: text(r[`${side}_actor_name`]), kind: text(r[`${side}_actor_kind`]), trust: text(r[`${side}_trust`]), captureOnly: r[`${side}_capture_only`] === true });
   const older = w("older"), newer = w("newer");
   const flags = standingFlags({ verdict: String(r.verdict), sameCapturer: r.same_capturer === true, older: { writer: older, takes: r.older_takes === true }, newer: { writer: newer, takes: r.newer_takes === true } }, direction);
-  // A row goes stale when a text moved under its verdict (063), and what
-  // force waives there is that move, 029's edit check.
+  // A row goes stale when a text moved under its verdict (063), or on request at texts that have not moved (173): what
+  // force waives is the move, 029's edit check, read from the texts and not from the status.
   const arr = (v: unknown): unknown[] => { const a = typeof v === "string" ? JSON.parse(v) : v; return Array.isArray(a) ? a : []; };
   return { flags, older, newer, edited: r.older_moved === true || r.newer_moved === true, status: String(r.proposal_status),
     sides: { older: { lapses: arr(r.older_lapses) }, newer: { lapses: arr(r.newer_lapses) } } };

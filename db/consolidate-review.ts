@@ -43,7 +43,7 @@ import type { EmbedConfig } from "../server-portable/embed.ts";
 import type { SQL } from "bun";
 import { isDecideKey, pairHoldsPartSql, PARTS_LISTING_HINT, PARTS_STORE_SQL, type PartsStoreRow, PARTS_UNREAD, partsClaimsFor, partsStanding, partsToPoolSql, repooled, type PartsStanding } from "../server-portable/consolidate-decide.ts";
 import { type JevConfig } from "../server-portable/jev.ts";
-import { staleStandings, staleStandingsText, staleStandingText, PASS_SETTLED_PREFIX, STALE_STANDING_ROWS_SQL, type StaleStandingRow } from "../server-portable/consolidate.ts";
+import { staleStandings, staleStandingsText, staleStandingText, PASS_SETTLED_PREFIX, STALE_STANDING_ROWS_SQL, STALE_WHY, type StaleStandingRow } from "../server-portable/consolidate.ts";
 import { actorPayload, isoDay, normaliseProposal, timeCastFailed, withWriters, WRITERS_MISSING, type ProposalSide } from "../server-portable/store.ts";
 import { reviewersOf, reviewProposal, type Reviewer } from "../server-portable/proposal-review.ts";
 import { PART_REVIEW_MISSING, reviewPart } from "../server-portable/part-review.ts";
@@ -150,7 +150,7 @@ export const readStaleStandings = async (ctx: ReviewContext) => {
 export const lineageClause = (n: number, has110: boolean): string =>
   `${n} unreviewed standing on a lineage pair (${has110 ? "--list lineage shows them" : "apply migration 110 first — cd db && bun migrate.ts --url <url> — then --list lineage shows them"}; the reviewer rejects each — the pass never replaces a pending one)`;
 export const staleClause = ({ job: JOB }: ReviewContext, st: ReturnType<typeof staleStandings>): string =>
-  `${st.total} stale (a text moved under the verdict: ${staleStandingsText(st, JOB)}; the pass replaces one it proposes again and settles one it does not)`;
+  `${st.total} stale (${STALE_WHY}: ${staleStandingsText(st, JOB)}; the pass replaces one it proposes again and settles one it does not)`;
 
 // A timestamptz as Bun's driver hands it over on these raw reads: a Date, the
 // number ±Infinity for infinity, null — not the store's ISO string (SMD-1842).
@@ -322,9 +322,9 @@ export async function printList(ctx: ReviewContext, status: string | undefined, 
     if (p.status === "pending" || p.status === "stale") {
       // Commands as they run: a placeholder the shell cannot parse rather
       // than `newer|older`, which it would read as a pipe (review pass 3).
-      // A stale row (063: a text moved under the verdict) is the next pass's
-      // to replace or settle (067), and a reviewer's to decide sooner — its
-      // texts moved, so an accept takes --force.
+      // A stale row (063: a text moved under the verdict; 173: a rejudge was asked) is the next pass's
+      // to replace or settle (067), and a reviewer's to decide sooner — where its
+      // texts moved an accept takes --force, and the line gives it for every stale row.
       const dir = p.verdict === "conflict_undirected" ? " --direction <newer|older>" : "";
       // SMD-2707: an undirected verdict a flag splits gets one accept per
       // direction, --force on the one that needs it (review pass 1).
@@ -708,6 +708,7 @@ export type ReviewRun = {
   parts: PartSelectionWord | undefined;
   accept: string | undefined;
   reject: string | undefined;
+  rejudge: string | undefined;
   acceptPart: string | undefined;
   rejectPart: string | undefined;
   was: PartStatus | undefined;
@@ -721,9 +722,14 @@ export type ReviewRun = {
   stoppedEarly: () => boolean;
 };
 
+/** 173's answers (rejudge_supersession_proposal): the request made or already standing, or a refusal as a value. */
+type Rejudged = { ok: boolean; error?: string; action?: "requested" | "stands"; id?: string; was?: string; status?: string; newer_id?: string };
+/** Postgres's words for a brain short of 173: no such function. */
+const REJUDGE_MISSING = /rejudge_supersession_proposal\(uuid\) does not exist/;
+
 /**
- * --accept or --reject, --accept-part or --reject-part, --list, --parts and
- * --stale: a decision first, a proposal's or a settled part's, then
+ * --accept or --reject, --rejudge, --accept-part or --reject-part, --list, --parts and
+ * --stale: a decision first, a proposal's or a settled part's, or a request to judge a proposal's pair again, then
  * the listings and the stale entities it was asked for, in that order. A --after
  * time Postgres cannot read is refused before anything is written. Returns the
  * run's exit code: 0, 1 when a decision is refused or a listing's migration is
@@ -731,7 +737,7 @@ export type ReviewRun = {
  */
 export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number> {
   const { sql, out, err, after: AFTER, partsAfter: PARTS_AFTER } = ctx;
-  const { list: LIST, parts: PARTS, accept: ACCEPT, reject: REJECT, acceptPart: ACCEPT_PART, rejectPart: REJECT_PART, was: WAS, wasAt: WAS_AT, direction: DIRECTION, force: FORCE, note: NOTE, staleDays: STALE_DAYS, passActor, actorName, stoppedEarly } = run;
+  const { list: LIST, parts: PARTS, accept: ACCEPT, reject: REJECT, rejudge: REJUDGE, acceptPart: ACCEPT_PART, rejectPart: REJECT_PART, was: WAS, wasAt: WAS_AT, direction: DIRECTION, force: FORCE, note: NOTE, staleDays: STALE_DAYS, passActor, actorName, stoppedEarly } = run;
   let code = 0;
   // A --after time Postgres cannot read — a year 0, past its range, which the cursor's shape admits — is the caller's,
   // refused in --after's words before anything is written (review pass 2: refused at the listing, it came after a
@@ -788,6 +794,30 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
         SUPERSEDES_NOT_FOUND: `${res.superseded_id} no longer exists, so there is nothing to supersede; --reject this`,
       };
       err(`  ${decision} refused: ${why[res.error ?? ""] ?? res.error}`);
+    }
+  }
+  if (REJUDGE) {
+    // The key resolved; the request is the next write.
+    if (stoppedEarly()) return 130;
+    // 173's request (SMD-4446 PR 4): a pending proposal set stale, under 029's lock, and nothing else written. A
+    // brain short of 173 has no such function: the one error the request meets there, named with its file.
+    const res = await sql`SELECT rejudge_supersession_proposal(${REJUDGE}::uuid) AS r`
+      .then((rows: { r: Rejudged }[]) => rows[0].r, (e: unknown) => (REJUDGE_MISSING.test((e as Error).message) ? null : Promise.reject(e)));
+    if (res === null) {
+      err(`  --rejudge needs migration 173 (db/migrations/173_rejudge_proposal.sql), which this brain has not applied: cd db && bun migrate.ts --url <url>`);
+      code = 1;
+    } else if (res.ok) {
+      out(res.action === "requested"
+        ? `  rejudge asked for ${REJUDGE}: the proposal is stale now, and the next run of the pass pools its newer thought ${res.newer_id} and judges the pair again, then replaces the proposal or settles it (--status places it; --list stale shows it)`
+        : `  ${REJUDGE} is stale already: the next run of the pass judges its pair again; nothing written`);
+    } else {
+      code = 1;
+      const status = snipText(res.status ?? "unknown", 20);
+      const why: Record<string, string> = {
+        NOT_FOUND: "no such proposal (or the thought it names is gone)",
+        NOT_PENDING: `the proposal is ${status}: a decision stands, and only a pending proposal is judged again on request${res.status === "accepted" ? ` (--reject ${REJUDGE} undoes the accept, and that rejection then holds the pair)` : ""}`,
+      };
+      err(`  rejudge refused: ${why[res.error ?? ""] ?? res.error}`);
     }
   }
   if ((ACCEPT_PART || REJECT_PART) && WAS !== undefined) {

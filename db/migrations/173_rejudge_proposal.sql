@@ -1,0 +1,165 @@
+-- =============================================================================
+-- Migration 173: a pending supersession proposal is set stale on request, so
+--                the next consolidation pass judges its pair again —
+--                rejudge_supersession_proposal (SMD-4446 PR 4)
+-- =============================================================================
+--
+-- WHY
+--   A pair that holds a proposal is not judged again while that proposal is
+--   pending, accepted or rejected: consolidation_candidates leaves it out
+--   (029), and record_supersession_proposal writes nothing on it. A stale
+--   proposal does not hold its pair (063): the next pass judges the pair
+--   again, whatever key wrote the row, and replaces the row or settles it
+--   (067). Until this file one thing made a pending row stale: rebuild_derived,
+--   when a text of the pair has moved, or under its force for every derived
+--   row of a thought at once.
+--
+--   So a pass that judges otherwise than the one that wrote a pending
+--   proposal never reaches that proposal's pair. Decide version 6 records the
+--   settled part of a pair (151, SMD-4446), where version 5 proposed that a
+--   whole thought is outdated. The maintainer marked 32 of version 5's pending
+--   proposals on the canary right about a part and wrong about the whole
+--   thought (2026-11-19), and they were left pending for this: a reviewer's
+--   reject would keep each pair from being judged again for good, and nothing
+--   offered the pair to the pass that names parts.
+--
+-- WHAT
+--   * rejudge_supersession_proposal(p_id) → jsonb. Under the supersession
+--     advisory lock and the row's own, it answers, as values:
+--       {ok: false, error: NOT_FOUND, id}: no such proposal (or a thought of
+--         its pair is gone and took it);
+--       {ok: false, error: NOT_PENDING, id, status}: accepted or rejected. A
+--         decision stands, a person's and the pass's own alike (a text move
+--         under the pass's reopens that one: 067);
+--       {ok: true, action: stands, id, was: stale, newer_id}: already stale.
+--         The request stands, and nothing is written;
+--       {ok: true, action: requested, id, was: pending, newer_id}: the row
+--         is set stale. Its verdict, reason, confidence, judge key and both
+--         fingerprints stay as judged, until the pass replaces or settles it.
+--     Nothing else is written. No thought's work is queued: since 067 every
+--     run of the pass pools the newer thought of each stale row under its own
+--     key first, and a claim queued under the row's key, as a rebuild queues
+--     one, would wait under a key no pass may hold any more. The lineage row
+--     is left alone, as a rebuild leaves it (063): the row's status is its
+--     mark. Who asked is not recorded: the request decides nothing, and the
+--     judgement that follows is recorded under the pass that makes it.
+--   * supersession_proposals.status: its comment gains one sentence, in
+--     place, saying that a pending row may be set stale on request.
+--
+--   What the pass then does with the pair is unchanged and its own
+--   (db/consolidate.ts): the newer thought's pairs are judged again; a
+--   conflict found again at the floor replaces the row in place, pending
+--   under the pass's key (063); anything else settles it, rejected with the
+--   pass's note, which a later text move reopens (067); and a decide-mode
+--   pass of version 6 records the pair's settled parts before either (151).
+--
+-- WHO CALLS
+--   db/consolidate.ts --rejudge <proposal id>, the operator's. No grant
+--   changes: the function runs as its caller and updates one row of
+--   supersession_proposals, which the worker and the server groups hold
+--   UPDATE on since 029.
+--
+-- SAFETY
+--   One new function and one comment amended in place. No table, column,
+--   trigger or index; nothing runs at apply time but the DDL, and no row is
+--   written. MINOR under MAINTAINING.md's versioning.
+--   test-schema [157], test-upgrade [20de].
+--
+-- Prerequisites
+--   029 (supersession_proposals) and 063 (the stale status). Applied by
+--   `bun db/migrate.ts`. Re-applied, the function is replaced as it was and
+--   the comment is left as the first apply made it.
+-- =============================================================================
+
+-- Refused up front, by name, on a schema the ledger records but does not hold
+-- (052's shape).
+DO $qc$
+BEGIN
+  -- The status CHECK as 063 left it. The table by to_regclass and not by a
+  -- cast: a table that is not there has no such CHECK, where a cast of its
+  -- name would raise in Postgres's own words, not this file's.
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                  WHERE conrelid = to_regclass('supersession_proposals')
+                    AND conname = 'supersession_proposals_status_check'
+                    AND pg_get_constraintdef(oid) LIKE '%''stale''%') THEN
+    RAISE EXCEPTION USING
+      MESSAGE = 'migration 173 needs 029 (supersession_proposals) and 063 (the stale proposal status); this schema lacks them',
+      -- ASCII only: Bun's client hands a HINT holding a non-ASCII character back mis-decoded (030's fourth review pass).
+      HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
+      ERRCODE = 'invalid_schema_definition';
+  END IF;
+END
+$qc$;
+
+-- ---------------------------------------------------------------------------
+-- 1. rejudge_supersession_proposal — a pending row is set stale on request
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION rejudge_supersession_proposal(
+  p_id uuid
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  r supersession_proposals%ROWTYPE;
+BEGIN
+  IF p_id IS NULL THEN
+    RAISE EXCEPTION USING
+      MESSAGE = 'rejudge_supersession_proposal: the proposal''s id is required',
+      ERRCODE = 'invalid_parameter_value';
+  END IF;
+
+  -- The locks in review_supersession_proposal's order (036): the supersession
+  -- advisory lock first, then the row. A rebuild takes the same lock before
+  -- it moves a proposal, the pass's replacement and its settle before they
+  -- write one, so the status read here is the one this call acts on.
+  PERFORM pg_advisory_xact_lock(hashtext('ob1:supersession-review'));
+
+  SELECT * INTO r FROM supersession_proposals WHERE id = p_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'NOT_FOUND', 'id', p_id);
+  END IF;
+  IF r.status = 'stale' THEN
+    RETURN jsonb_build_object('ok', true, 'action', 'stands', 'id', p_id, 'was', r.status, 'newer_id', r.newer_id);
+  END IF;
+  -- ob1:a-rejudge-asks-and-decides-nothing — a CONTRACT SENTINEL (the 014
+  -- convention), read by db/test-schema.ts. Only a pending row is set stale.
+  -- An accepted row carries a pointer on a thought and a rejected one holds
+  -- its pair on purpose: each is undone by a decision, which records who
+  -- made it, and never by a request. The pass's own rejection is left too:
+  -- a text move under it reopens it (067).
+  IF r.status <> 'pending' THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'NOT_PENDING', 'id', p_id, 'status', r.status);
+  END IF;
+
+  -- The status alone, as a rebuild sets it (063): the verdict, the reason,
+  -- the judge key and both fingerprints stay as judged until the pass
+  -- replaces or settles the row, and reviewed_at is NULL already (063's
+  -- unreviewed CHECK reads pending and stale alike). A stale row carries no
+  -- note.
+  UPDATE supersession_proposals SET status = 'stale', review_note = NULL WHERE id = p_id;
+  RETURN jsonb_build_object('ok', true, 'action', 'requested', 'id', p_id, 'was', r.status, 'newer_id', r.newer_id);
+END;
+$$;
+
+COMMENT ON FUNCTION rejudge_supersession_proposal(uuid) IS
+  'Asks for a pending supersession proposal''s pair to be judged again (173, SMD-4446): sets the row stale, so the next consolidation pass, whatever key wrote the row, judges the pair at the texts as they stand and replaces the row (a conflict found again at the floor: 063) or settles it (rejected with the pass''s note: 067); a decide-mode pass of version 6 records the pair''s settled parts first (151). For a pending proposal a pass that judges otherwise should see: a pair that holds a proposal that is not stale is never a candidate. Two answers write nothing and are values, each {ok: false, error, id}: NOT_FOUND (no such proposal, or a thought of its pair is gone and took it); NOT_PENDING, with status (accepted or rejected: a decision stands, and is undone by a decision). Otherwise {ok: true, action, id, was, newer_id}: action requested (was pending, now stale) or stands (already stale: nothing written); newer_id is the thought the pass pools for it. Only the status moves: the verdict, reason, judge key and fingerprints stay as judged, the lineage row is left alone, and no work is queued (the pass pools a stale row''s newer thought itself). Who asked is not recorded. Raises (invalid_parameter_value) on a NULL id. Takes the supersession advisory lock, then the row, as review_supersession_proposal does; the lock is held to the end of the caller''s transaction, so call it as a statement of its own. Writes no thought. Migration 173 / SMD-4446.';
+
+-- ---------------------------------------------------------------------------
+-- 2. The status column's comment, which names one way to stale
+-- ---------------------------------------------------------------------------
+-- 067's comment says a row is stale where rebuild_derived found a text moved.
+-- It gains one sentence, in place, unless it names this function already: a
+-- re-apply changes nothing, and a comment a later file has rewritten without
+-- the name gains the sentence at a re-apply. (067 applied by hand over this
+-- file writes its own comment back.)
+DO $$
+DECLARE
+  v_status text := col_description('supersession_proposals'::regclass,
+                     (SELECT attnum::int FROM pg_attribute WHERE attrelid = 'supersession_proposals'::regclass AND attname = 'status'));
+BEGIN
+  IF v_status IS NOT NULL AND position('rejudge_supersession_proposal' IN v_status) = 0 THEN
+    EXECUTE format('COMMENT ON COLUMN supersession_proposals.status IS %L', v_status
+      || ' A pending row is also set stale on request, its texts unmoved, for the next pass to judge its pair again (rejudge_supersession_proposal, migration 173).');
+  END IF;
+END $$;

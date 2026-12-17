@@ -9936,7 +9936,7 @@ if (want("10h")) {
         const withPartsRebuild = await runScript(["bun", join(HERE, "rebuild.ts"), "--url", sUrl, "--status"], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" }, cwd: HERE });
         const unread = "not read — this role holds no SELECT on settled_parts (the server group's and the worker group's since 151)";
         assert(noPartsRebuild.code === 0 && noPartsRebuild.out.includes(`  parts:       ${unread}\n`) && /^ {2}pools: /m.test(noPartsRebuild.out)
-            && noPartsPass.code !== 2 && noPartsPass.out.includes(`  settled parts: ${unread}\n`) && /^ {2}queue: .*, \d+ stale \(a text moved under the verdict: /m.test(noPartsPass.out)
+            && noPartsPass.code !== 2 && noPartsPass.out.includes(`  settled parts: ${unread}\n`) && /^ {2}queue: .*, \d+ stale \(a text moved under the verdict, or a rejudge was asked: /m.test(noPartsPass.out)
             && staleForStatus !== null && !/permission denied/.test(noPartsRebuild.out + noPartsPass.out)
             && /^ {2}parts: {7}\d+ stale \(a text moved under the settled part\)/m.test(withPartsRebuild.out),
           `a role that may not read settled_parts: db/rebuild.ts --status and the pass's --status say the parts were not read and print the rest, a stale proposal's standing among it, and with the grant back the count is read (exits ${noPartsRebuild.code} and ${noPartsPass.code}: ${(noPartsRebuild.out + noPartsPass.out).split("\n").filter((l) => /parts:|denied/.test(l)).map((l) => l.trim().slice(0, 110)).join(" | ")}; then ${withPartsRebuild.out.split("\n").find((l) => /^ {2}parts: /.test(l))?.trim().slice(0, 60)})`);
@@ -17968,7 +17968,7 @@ if (want("16")) {
     const rb1 = await rebuild(atlasNew);
     assert(rb1.ok === true && rb1.stale_proposals === 1 && (await proposalRow(atlas!.id)).status === "stale", "a raw text move under the verdict: the rebuild sets the proposal stale and requeues the pair under the judge's key");
     const staleStatus = await consolidate("--status");
-    assert(/1 stale \(a text moved under the verdict: 1 in this pass's pool; the pass replaces one it proposes again and settles one it does not\)/.test(staleStatus.out), `--status places the stale row in this pass's pool — its claim is pending (${staleStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
+    assert(/1 stale \(a text moved under the verdict, or a rejudge was asked: 1 in this pass's pool; the pass replaces one it proposes again and settles one it does not\)/.test(staleStatus.out), `--status places the stale row in this pass's pool — its claim is pending (${staleStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
     const staleList = await consolidate("--list", "stale");
     assert(staleList.code === 0 && /1 stale proposal\(s\)/.test(staleList.out) && /\(stale — in this pass's pool\)/.test(staleList.out) && staleList.out.includes(`--accept ${atlas!.id} --force    --reject ${atlas!.id}`), `--list stale tags the row's standing and still offers the reviewer's decision (${staleList.out.split("\n").find((l) => /stale —/.test(l))?.trim().slice(0, 200)})`);
     // 070 (SMD-2313): the same stale row standing on a lineage pair — the
@@ -18019,6 +18019,80 @@ if (want("16")) {
     const again = await consolidate();
     assert(again.code === 0 && !seen.some((p) => /atlas/.test(p.a) || /atlas/.test(p.b)) && (await proposals()).length === proposalsBefore + 1 && (await proposalRow(atlas!.id)).status === "rejected",
            "a second pass shows the settled pair to the judge no more and proposes nothing on it — 029's candidate rule, a rejected pair");
+    // 173 (SMD-4446 PR 4): --rejudge. The delta pair holds a pending proposal an earlier pass wrote under another
+    // judge's key, at texts that have not moved: no run shows the pair to the judge. Asked for, the row is stale,
+    // --status and --list stale place it, and the next run judges the pair again: the stub finds the two unrelated,
+    // and the pass settles the row with a note saying the judgement was asked for, where every settle said a text
+    // had moved. A decided row and an id of no proposal are refused, and a brain short of 173 is told the file.
+    {
+      const deltaOld = await seed("Parking is assigned by the delta office.", 16, 12, ["delta"]);
+      const deltaNew = await seed("The delta office moved to the third floor.", 16, 0, ["delta"]);
+      const EARLIER = consolidateKey("earlier-judge");
+      const [{ id: delta }] = (await sql`SELECT record_supersession_proposal(${deltaOld}::uuid, ${deltaNew}::uuid, 'newer_supersedes_older', 0.9, 'the office moved', 0.9, ${EARLIER}, NULL) AS id`) as { id: string }[];
+      seen.length = 0;
+      const unasked = await consolidate();
+      assert(unasked.code === 0 && !seen.some((p) => /delta/.test(p.a + p.b)) && (await proposalRow(delta)).status === "pending",
+             `a pair that holds a pending proposal is shown to no judge, whatever key wrote the row (exit ${unasked.code}; ${seen.length} pair(s) judged)`);
+      const asked = await consolidate("--rejudge", delta);
+      const deltaStale = await proposalRow(delta);
+      assert(asked.code === 0 && asked.out.includes(`  rejudge asked for ${delta}: the proposal is stale now, and the next run of the pass pools its newer thought ${deltaNew} and judges the pair again, then replaces the proposal or settles it (--status places it; --list stale shows it)`)
+          && deltaStale.status === "stale" && deltaStale.judge_key === EARLIER && deltaStale.reviewed_at === null && deltaStale.review_note === null && (await lineageOf(delta)).length === 1 && (await lineageOf(delta))[0].by === EARLIER && (await lineageOf(delta))[0].why === null,
+             `--rejudge sets the pending row stale and says what follows: its judge key and its lineage row as they were, no note, no reviewer (exit ${asked.code}: ${asked.out.trim().slice(0, 200)}; ${JSON.stringify(deltaStale)})`);
+      const askedStatus = await consolidate("--status");
+      const askedList = await consolidate("--list", "stale");
+      assert(/1 stale \(a text moved under the verdict, or a rejudge was asked: 1 waiting for the next run; the pass replaces one it proposes again and settles one it does not\)/.test(askedStatus.out)
+          && /\(stale — waiting for the next run to re-pool it\)/.test(askedList.out) && askedList.out.includes(`--accept ${delta} --force    --reject ${delta}`)
+          && /add 0 thoughts to the pool and re-pool 1 for stale proposals/.test((await consolidate("--dry-run")).out),
+             `--status counts it stale by either cause and places it, --list stale shows it with a reviewer's two commands, and --dry-run counts its thought (${askedStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
+      const askedAgain = await consolidate("--rejudge", delta);
+      assert(askedAgain.code === 0 && askedAgain.out.includes(`  ${delta} is stale already: the next run of the pass judges its pair again; nothing written`) && (await proposalRow(delta)).status === "stale",
+             `asked again, the request stands and nothing is written (exit ${askedAgain.code}: ${askedAgain.out.trim().slice(0, 160)})`);
+      seen.length = 0;
+      const rejudged = await consolidate();
+      const deltaAfter = await proposalRow(delta);
+      const deltaLin = await lineageOf(delta);
+      assert(rejudged.code === 0 && /pool: 0 thought\(s\) added \(1 more re-pooled for stale proposals\)/.test(rejudged.out) && seen.some((p) => /Parking/.test(p.a) && /third floor/.test(p.b))
+          && /stale proposals: 1 settled by the pass \(1 judged again with no proposal at the floor\)/.test(rejudged.out)
+          && deltaAfter.status === "rejected" && deltaAfter.review_note === passSettledNote("judged again on request — unrelated", KEY)
+          && deltaLin.length === 1 && deltaLin[0].by === KEY && deltaLin[0].recipe.settled === "unrelated",
+             `the next run pools the thought again, shows the pair to the judge and settles the row, its note saying the judgement was asked for and its lineage row the pass's (exit ${rejudged.code}: ${staleLine(rejudged.out)}; ${JSON.stringify(deltaAfter)})`);
+      // The note reads both texts: a stale row whose OLDER text alone moved is settled as judged after a move. (The
+      // rows above move a newer text, and this block none: a note that read the newer text alone passed them all.)
+      const emberOld = await seed("Parking is assigned by the ember office.", 17, 12, ["ember"]);
+      const emberNew = await seed("The ember office moved to the third floor.", 17, 0, ["ember"]);
+      const [{ id: ember }] = (await sql`SELECT record_supersession_proposal(${emberOld}::uuid, ${emberNew}::uuid, 'newer_supersedes_older', 0.9, 'the office moved', 0.9, ${EARLIER}, NULL) AS id`) as { id: string }[];
+      await moveRaw(emberOld, "Parking is assigned by the ember office, by lot.");
+      const emberRebuilt = await rebuild(emberOld);
+      const emberRun = await consolidate();
+      const emberAfter = await proposalRow(ember);
+      assert(emberRebuilt.stale_proposals === 1 && emberRun.code === 0 && emberAfter.status === "rejected" && emberAfter.review_note === passSettledNote("judged again after a text moved — unrelated", KEY),
+             `a stale row whose older text alone moved is settled as judged again after a text moved, not as asked for (exit ${emberRun.code}: ${staleLine(emberRun.out)}; ${JSON.stringify(emberAfter)})`);
+      await sql`DELETE FROM thoughts WHERE id IN (${emberOld}::uuid, ${emberNew}::uuid)`;
+      // Refused, each as its own cause, and nothing moved.
+      const ofDecided = await consolidate("--rejudge", delta);
+      const ofAccepted = await consolidate("--rejudge", undirected.id);
+      const ofNone = await consolidate("--rejudge", "00000000-0000-4000-8000-000000000173");
+      assert(ofDecided.code === 1 && /rejudge refused: the proposal is rejected: a decision stands, and only a pending proposal is judged again on request\s*$/m.test(ofDecided.out) && (await proposalRow(delta)).status === "rejected"
+          && ofNone.code === 1 && /rejudge refused: no such proposal \(or the thought it names is gone\)/.test(ofNone.out),
+             `a decided proposal and an id of no proposal are refused, exit 1, the row as it was (${ofDecided.out.trim().slice(0, 140)} | ${ofNone.out.trim().slice(0, 100)})`);
+      assert((await proposalRow(undirected.id)).status === "accepted" && ofAccepted.code === 1
+          && ofAccepted.out.includes(`rejudge refused: the proposal is accepted: a decision stands, and only a pending proposal is judged again on request (--reject ${undirected.id} undoes the accept, and that rejection then holds the pair)`),
+             `…and an accepted one is told what undoes an accept, and stays accepted (${ofAccepted.out.trim().slice(0, 220)})`);
+      // A brain short of 173 gets the file named, not a driver stack; an unrelated failure inside the request is shown as itself.
+      const rejudgeFile = (f: string) => f.endsWith("_rejudge_proposal.sql");
+      await sql.unsafe(`CREATE OR REPLACE FUNCTION rejudge_supersession_proposal(p_id uuid) RETURNS jsonb LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'boom: an unrelated failure inside the request'; END $f$`);
+      const rejudgeBoom = await consolidate("--rejudge", delta);
+      await sql.unsafe(`DROP FUNCTION rejudge_supersession_proposal(uuid)`);
+      const rejudgeShort = await consolidate("--rejudge", delta);
+      await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: rejudgeFile });
+      const rejudgeBack = await consolidate("--rejudge", delta);
+      assert(rejudgeBoom.code !== 0 && /boom: an unrelated failure inside the request/.test(rejudgeBoom.out) && !/needs migration 173/.test(rejudgeBoom.out)
+          && rejudgeShort.code === 1 && /--rejudge needs migration 173 \(db\/migrations\/173_rejudge_proposal\.sql\), which this brain has not applied: cd db && bun migrate\.ts --url <url>/.test(rejudgeShort.out) && !/PostgresError/.test(rejudgeShort.out)
+          && rejudgeBack.code === 1 && /rejudge refused: the proposal is rejected/.test(rejudgeBack.out),
+             `on a brain without 173 --rejudge names the file, an unrelated error inside it is shown as itself, and with the file back the request is answered (exit ${rejudgeShort.code}: ${rejudgeShort.out.trim().slice(0, 160)})`);
+      // The pair's thoughts go, and its proposal with them: the rows after this block count what they counted.
+      await sql`DELETE FROM thoughts WHERE id IN (${deltaOld}::uuid, ${deltaNew}::uuid)`;
+    }
     // The other outcome: the beacon pair still conflicts after the move — replaced in place.
     const beaconOld = await seed("Fees are billed monthly for the beacon account.", 10, 12, ["beacon"]);
     const beaconNew = await seed("Fees are billed annually for the beacon account.", 10, 0, ["beacon"]);
@@ -18046,7 +18120,7 @@ if (want("16")) {
     assert(waited.code === 0 && /stale proposals: 1 wait on a vector the reembed pool writes \(re-pooled by the run after it lands\)/.test(waited.out) && (await proposalRow(beacon.id)).status === "stale",
            `a stale row whose newer thought has no vector is left stale and reported waiting (exit ${waited.code}: ${staleLine(waited.out)})`);
     const waitStatus = await consolidate("--status");
-    assert(/1 stale \(a text moved under the verdict: 1 waiting for a vector the reembed pool writes; the pass replaces/.test(waitStatus.out) && /\(stale — waiting for a vector the reembed pool writes\)/.test((await consolidate("--list", "stale")).out),
+    assert(/1 stale \(a text moved under the verdict, or a rejudge was asked: 1 waiting for a vector the reembed pool writes; the pass replaces/.test(waitStatus.out) && /\(stale — waiting for a vector the reembed pool writes\)/.test((await consolidate("--list", "stale")).out),
            `--status and --list stale place it as waiting for a vector (${waitStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
     // …and a run meanwhile does not re-pool it (the mutant dropping the
     // vector condition from the re-pool churned a claim every run — first
@@ -18088,7 +18162,7 @@ if (want("16")) {
     slowMs = 0;
     assert(timedOut.code === 1 && /timed out after 1 s/.test(timedOut.out) && !/stale proposals:/.test(timedOut.out) && (await proposalRow(cedar.id)).status === "stale",
            `a stale pair whose call timed out is left stale with the thought failed, not settled (exit ${timedOut.code}: ${timedOut.out.split("\n").find((l) => /timed out/.test(l))?.trim().slice(0, 160)})`);
-    assert(/1 stale \(a text moved under the verdict: 1 failed in this pass — --retry-failed;/.test((await consolidate("--status")).out) && /\(stale — failed in this pass — --retry-failed\)/.test((await consolidate("--list", "stale")).out),
+    assert(/1 stale \(a text moved under the verdict, or a rejudge was asked: 1 failed in this pass — --retry-failed;/.test((await consolidate("--status")).out) && /\(stale — failed in this pass — --retry-failed\)/.test((await consolidate("--list", "stale")).out),
            "--status and --list stale place it as failed in this pass, with the remedy");
     // …and a live claim under ANOTHER judge's key does not hide this pass's
     // failure (second review pass, mutant: the rank swapped survived every
@@ -20177,7 +20251,7 @@ if (want("16")) {
           : /gateway/.test(both) ? { unrelated: 0.02, related: 0.15, evolves: 0.1, duplicate: 0.03, outdates: 0.7 }
           : /pager/.test(both) ? { unrelated: 0.05, related: 0.2, evolves: 0.6, duplicate: 0.05, outdates: 0.1 }
           // Decide version 6's pairs (SMD-4446), each an outdates at the floor the writer names a part of.
-          : /audit export|rota|badge|locker|vault|kiosk|ferry|gazebo|harbor|marina|orchard|paddock|quarry|silo|jetty|grove|meadow|lagoon|canal|quay crane|slipway winch|pier lamp|wharf office|depot roof|hangar door|kiln vent|mill wheel|yard gate|causeway|belfry|cistern|dovecote|easel|foundry|granary|gantry|hayloft|icehouse|kennel|larder|mews|nave|oast|pantry|quire|rood|sacristy|tannery|wyvern|griffin|kraken|harrow|plough|ostler|pinfold|quoin|sexton|chantry|verger|lectern|almonry|sundial|garret|turret|smithy|barbican|postern|vinery|undercroft|saltern|bakehouse|brewhouse|lychgate|tollhouse|pightle|wainscot|wicket|lodge|byre|stile|penstock|weighbridge|malthouse|thurible|pyx|aumbry|piscina|croft|transept|clerestory|reredos|galilee|narthex|chancel|infirmary|hospice|chapter roof|slype|sedilia|credence|frater|lavabo|cloister|garth|dorter/.test(both) ? { unrelated: 0.03, related: 0.15, evolves: 0.1, duplicate: 0.02, outdates: 0.7 }
+          : /audit export|rota|badge|locker|vault|kiosk|ferry|gazebo|harbor|marina|orchard|paddock|quarry|silo|jetty|grove|meadow|lagoon|canal|quay crane|slipway winch|pier lamp|wharf office|depot roof|hangar door|kiln vent|mill wheel|yard gate|causeway|belfry|cistern|dovecote|easel|foundry|granary|gantry|hayloft|icehouse|kennel|larder|mews|nave|oast|pantry|quire|rood|sacristy|tannery|wyvern|griffin|kraken|harrow|plough|ostler|pinfold|quoin|sexton|chantry|verger|lectern|almonry|sundial|garret|turret|smithy|barbican|postern|vinery|undercroft|saltern|bakehouse|brewhouse|lychgate|tollhouse|pightle|wainscot|wicket|lodge|byre|stile|penstock|weighbridge|malthouse|thurible|pyx|aumbry|piscina|croft|transept|clerestory|reredos|galilee|narthex|chancel|infirmary|hospice|chapter roof|slype|sedilia|credence|frater|lavabo|cloister|garth|dorter|weir/.test(both) ? { unrelated: 0.03, related: 0.15, evolves: 0.1, duplicate: 0.02, outdates: 0.7 }
           : { unrelated: 0.9, related: 0.05, evolves: 0.02, duplicate: 0.01, outdates: 0.02 };
         const probabilities: Record<string, number> = { ...Object.fromEntries(d.options.map((o) => [o.id, p[o.id] ?? 0])), __insufficient_evidence__: 0 };
         const ids = Object.keys(probabilities);
@@ -20371,6 +20445,10 @@ if (want("16")) {
           // A part and no whole, on a pair that holds a stale proposal; the newer thought is edited during the first call.
           if (called("jetty") === 1) await move(parts6.jettyNew, "[16d] The jetty lamp was replaced in May, with a brighter one, the warden says.");
           answer = { parts: [partOf("lamp is broken", "lamp was replaced in May", "resolves", "the lamp was replaced")], a_falls: "no", b_falls: "no" };
+        } else if (/weir/.test(both)) {
+          // SMD-4446 PR 4: a part and no whole, on a pair whose pending proposal an earlier decide version wrote and --rejudge set stale.
+          called("weir");
+          answer = { parts: [partOf("gauge is stuck", "gauge was freed in May", "resolves", "the gauge was freed")], a_falls: "no", b_falls: "no" };
         } else if (/gazebo/.test(both)) {
           answer = "The roof was patched, so the first note is out of date.";
         } else if (/harbor/.test(both)) {
@@ -22705,6 +22783,45 @@ if (want("16")) {
               && partsMovedLine(eachRun.out) === "parts whose text moved: 3 removed by the pass (3 judged again and not recorded again); 5 kept, their statement named again in an item of the answer that is not recorded (each said on its thought's claim, which failed); 1 kept, their pair's answer unread or not read whole (each said on its thought's claim, which failed); 1 kept, an item of their pair's answer quoting a statement of their thought that was not read back (each said on its thought's claim, which failed)",
             `…and a statement its thought writes over a line break, the break moved by an edit, is the same statement as the store reads one, and its part is kept; one named as the OTHER thought's statement, where that thought holds the words too, is another statement, and its part is removed; the summary counts each part by its end (slype ${slypeKept.map((r) => r.status).join() || "gone"}, claim ${JSON.stringify(slypeClaim ?? null)}; lavabo ${lavaboAfter.length} part(s), claim ${lavaboClaim?.status}, writer calls ${parts6.calls.lavabo}; ${judgedLine(eachRun.out)}; ${partsMovedLine(eachRun.out)})`);
           await sql`DELETE FROM thoughts WHERE id IN (${fraterOld}::uuid, ${fraterNew}::uuid, ${reredosOld}::uuid, ${reredosNew}::uuid, ${galileeOld}::uuid, ${galileeNew}::uuid, ${narthexOld}::uuid, ${narthexNew}::uuid, ${chapterOld}::uuid, ${chapterNew}::uuid, ${slypeOld}::uuid, ${slypeNew}::uuid, ${lavaboOld}::uuid, ${lavaboNew}::uuid, ${chancelOld}::uuid, ${chancelNew}::uuid)`;
+
+          // SMD-4446 PR 4: version 5's pending proposals, the case --rejudge was made for. The weir pair holds a pending
+          // whole-thought proposal an earlier decide version wrote, at texts that have not moved, so no run asks either
+          // model about the pair. Asked for with --rejudge, the row is stale and no model has been called. The next
+          // decide-mode run asks the tier, the link step and the writer, records the part the writer names, and
+          // settles the whole-thought row with a note that says the judgement was asked for.
+          {
+            const weirOld = await seed("[16d] The weir gauge is stuck.", 224, 3, ["weir"]);
+            const weirNew = await seed("[16d] The weir gauge was freed in May.", 224, 0, ["weir"]);
+            const V5KEY = DKEY.replace(/d\d+$/, "d5");
+            const [{ id: weirProp }] = (await sql`SELECT record_supersession_proposal(${weirOld}::uuid, ${weirNew}::uuid, 'newer_supersedes_older', 0.9, 'the gauge was freed', 0.9, ${V5KEY}, NULL) AS id`) as { id: string }[];
+            const weirRow = async () => ((await sql`SELECT status, review_note, judge_key FROM supersession_proposals WHERE id = ${weirProp}::uuid`) as { status: string; review_note: string | null; judge_key: string }[])[0];
+            const callsNow = () => ({ tier: tierCalls, writer: writerCalls, link: linkCalls });
+            const c0 = callsNow();
+            await decide(denv);
+            const c1 = callsNow();
+            assert(V5KEY !== DKEY && JSON.stringify(c1) === JSON.stringify(c0) && (parts6.calls.weir ?? 0) === 0 && (await partsOf(weirOld, weirNew)).length === 0 && (await weirRow())?.status === "pending" && (await claim6(weirNew))?.status === "succeeded",
+              `a pair that holds an earlier decide version's pending proposal is asked of no model by a version 6 run, and no part of it is recorded: its thought's claim succeeds with the pair unjudged (calls ${JSON.stringify(c0)} then ${JSON.stringify(c1)}; proposal ${JSON.stringify(await weirRow())})`);
+            const weirAsked = await decide(denv, "--rejudge", weirProp);
+            const c2 = callsNow();
+            const weirStale = await weirRow();
+            assert(weirAsked.code === 0 && weirAsked.out.includes(`  rejudge asked for ${weirProp}: the proposal is stale now, and the next run of the pass pools its newer thought ${weirNew} and judges the pair again`)
+                && JSON.stringify(c2) === JSON.stringify(c1) && weirStale?.status === "stale" && weirStale.judge_key === V5KEY && weirStale.review_note === null,
+              `--rejudge in decide mode sets the row stale, calls no model and leaves the row its earlier key (exit ${weirAsked.code}: ${last(weirAsked.out)}; ${JSON.stringify(weirStale)})`);
+            const weirRun = await decide(denv);
+            const c3 = callsNow();
+            const [weirParts, weirAfter] = [await partsOf(weirOld, weirNew), await weirRow()];
+            assert(parts6.calls.weir === 1 && c3.tier - c2.tier === 1 && c3.link - c2.link === 1 && c3.writer - c2.writer === 1
+                && weirParts.length === 1 && weirParts[0].statement === "gauge is stuck" && weirParts[0].shown_by === "gauge was freed in May" && weirParts[0].holder === "older" && weirParts[0].status === "pending" && weirParts[0].judge_key === DKEY
+                && weirParts[0].ofp === weirParts[0].ofp_now && weirParts[0].nfp === weirParts[0].nfp_now
+                && weirAfter?.status === "rejected" && weirAfter.review_note === passSettledNote("judged again on request — related", DKEY)
+                && /stale proposals: 1 settled by the pass \(1 judged again with no proposal at the floor\)/.test(weirRun.out) && (await claim6(weirNew))?.status === "succeeded",
+              `the next version 6 run asks the tier, the link step and the writer about the pair once each, records the part the writer names, pending under its own key at the texts as they stand, and settles the earlier version's whole-thought proposal, its note saying the judgement was asked for (calls ${JSON.stringify(c2)} then ${JSON.stringify(c3)}; ${weirParts.map((r) => `${r.statement}: ${r.status}`).join(", ") || "no part"}; proposal ${JSON.stringify(weirAfter ?? null)})`);
+            const c4before = callsNow();
+            await decide(denv);
+            assert(JSON.stringify(callsNow()) === JSON.stringify(c4before) && (await weirRow())?.status === "rejected" && (await partsOf(weirOld, weirNew)).length === 1,
+              `…and a run after it asks nothing more of the pair: the pass's rejection holds it, and the part stands for a reviewer (calls ${JSON.stringify(callsNow())})`);
+            await sql`DELETE FROM thoughts WHERE id IN (${weirOld}::uuid, ${weirNew}::uuid)`;
+          }
 
           // Review pass 4: what a kept part leaves of its pair's judgement, and what holds no part back.
           //   undercroft: a whole and its part, the text edited and rebuilt, so the pair's proposal is stale too, and

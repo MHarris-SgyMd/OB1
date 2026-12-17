@@ -32,6 +32,7 @@ import { EGRESS_UNITS, KEYED_UNITS, hostOf, localKnob, type EgressTerm, type Egr
 import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
+import { STALE_WHY } from "./consolidate.ts";
 import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding, type PartsStoreRow } from "./consolidate-decide.ts";
 import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, settledPartsCheck, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
@@ -5896,9 +5897,9 @@ if (configFailed) {
             const NEXT_PASS = "replaces one it finds in conflict again and settles one it does not";
             const LEFT = "on a pair that holds an undecided settled part: this server's judge-mode pass leaves those to a decide-mode pass";
             const stale = !p.stale ? ""
-              : staleLeft === 0 ? `; ${p.stale} stale (a text moved under the verdict; the next pass ${NEXT_PASS})`
-              : staleLeft === p.stale ? `; ${p.stale} stale (a text moved under the verdict, each ${LEFT}, which ${NEXT_PASS})`
-              : `; ${p.stale} stale (a text moved under the verdict; the next pass ${NEXT_PASS}, but for ${staleLeft} ${LEFT})`;
+              : staleLeft === 0 ? `; ${p.stale} stale (${STALE_WHY}; the next pass ${NEXT_PASS})`
+              : staleLeft === p.stale ? `; ${p.stale} stale (${STALE_WHY}, each ${LEFT}, which ${NEXT_PASS})`
+              : `; ${p.stale} stale (${STALE_WHY}; the next pass ${NEXT_PASS}, but for ${staleLeft} ${LEFT})`;
             const settles = staleLeft === 0 ? "the next pass settles them" : staleLeft === p.stale ? "a decide-mode pass settles them" : "the next pass settles the others, and a decide-mode pass those";
             const words = p.pending === 0
               ? `none pending${stale}`

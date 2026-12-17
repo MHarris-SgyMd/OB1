@@ -579,6 +579,32 @@ const FIRST_REFUSAL: Record<string, string> = {
   ];
   const wrong = refusals.filter(([o, said]) => reviewProblem(o as never) !== said).map(([o]) => `${JSON.stringify(o)} → ${reviewProblem(o as never)}`);
   ok(wrong.length === 0, `…and refuses, each in its own words: an id that is none, a second decision, no read or one that is no status, a decided read with no time, a time with an undecided read or that is no time, the read with no part's decision, the pass's report beside one, and force or a direction that is not its own (${refusals.length} cases${wrong.length ? `; ${wrong.join(" | ").slice(0, 400)}` : ""})`);
+  // SMD-4446 PR 4: --rejudge, a request and no decision. Alone, or beside a listing or --stale, it is taken. An id
+  // that is none, a decision beside it, the pass's report, one of the pass's own flags, a note, force and a direction
+  // are refused, each in its own words: the first three kinds by its own rules, the rest by the rules they had.
+  ok(reviewProblem({ rejudge: ID }) === null && reviewProblem({ rejudge: ID, list: "stale" }) === null && reviewProblem({ rejudge: ID, stale: 30 }) === null
+      && reviewProblem({ rejudge: null, limit: 5, status: true } as never) === null && reviewProblem({ rejudge: ID, limit: undefined, follow: undefined, retryFailed: false, dump: undefined }) === null,
+     "consolidate's reviewProblem admits --rejudge alone and beside a listing or --stale; null is none, and the pass's flags absent are no problem");
+  const REJUDGE_ASKS = "--rejudge asks the pass to judge a pending proposal's pair again, and";
+  const rejudgeRefusals: [Record<string, unknown>, string][] = [
+    [{ rejudge: "not-a-uuid" }, "--rejudge needs a proposal id (a UUID from --list or the list_supersession_proposals tool)."],
+    [{ rejudge: ID, accept: ID }, `${REJUDGE_ASKS} --accept writes a decision; pass one.`],
+    [{ rejudge: ID, reject: ID }, `${REJUDGE_ASKS} --reject writes a decision; pass one.`],
+    [{ rejudge: ID, acceptPart: ID, was: "pending" }, `${REJUDGE_ASKS} --accept-part writes a decision; pass one.`],
+    [{ rejudge: ID, rejectPart: ID, was: "pending" }, `${REJUDGE_ASKS} --reject-part writes a decision; pass one.`],
+    [{ rejudge: ID, dryRun: true }, "--dry-run writes nothing, and --rejudge sets a proposal stale; pass one (--list shows the proposal without moving it)."],
+    [{ rejudge: ID, status: true, list: "stale" }, "--status writes nothing, and --rejudge sets a proposal stale; pass one (--list shows the proposal without moving it)."],
+    [{ rejudge: ID, limit: 5 }, "--limit goes with a run of the pass, and --rejudge takes the pass's place, so --limit would be dropped without a word; pass one (the next run judges the pair)."],
+    [{ rejudge: ID, follow: 15 }, "--follow goes with a run of the pass, and --rejudge takes the pass's place, so --follow would be dropped without a word; pass one (the next run judges the pair)."],
+    [{ rejudge: ID, retryFailed: true }, "--retry-failed goes with a run of the pass, and --rejudge takes the pass's place, so --retry-failed would be dropped without a word; pass one (the next run judges the pair)."],
+    [{ rejudge: ID, dump: "/tmp/pairs.jsonl", list: "stale" }, "--dump goes with a run of the pass, and --rejudge takes the pass's place, so --dump would be dropped without a word; pass one (the next run judges the pair)."],
+    [{ rejudge: ID, note: "why" }, "--note goes with --accept, --reject, --accept-part or --reject-part: it is recorded with the decision."],
+    [{ rejudge: ID, direction: "newer" }, "--direction takes newer or older, and only with --accept."],
+    [{ rejudge: ID, was: "pending" }, "--was goes with --accept-part or --reject-part: it is the part's read the decision is made on."],
+  ];
+  const rejudgeWrong = rejudgeRefusals.filter(([o, said]) => reviewProblem(o as never) !== said).map(([o]) => `${JSON.stringify(o)} → ${reviewProblem(o as never)}`);
+  ok(rejudgeWrong.length === 0 && reviewProblem({ rejudge: ID, force: true })?.startsWith("--force goes with --accept: it accepts a proposal") === true,
+     `…and refuses, each in its own words: an id that is none, a decision of either kind beside it, the pass's report, each of the pass's own flags, a note, a direction, a part's read, and force (${rejudgeRefusals.length} refusals; wrong: ${rejudgeWrong.join(" | ") || "none"})`);
   // SMD-4446 PR 3a-2, review pass 4: --list takes each of a proposal's statuses, from the store's one list of them,
   // and its own three; its refusal names every word it takes. (The words were typed in the flag's hint, its list and
   // its refusal: a status added to the store's list was taken by the tool and refused here.)
@@ -636,15 +662,18 @@ const FIRST_REFUSAL: Record<string, string> = {
   ok([checkedParts, checkedList].every((r) => r.code === 2 && /check is a follower run's start/.test(r.err) && r.seen === 0),
      `…and refuses check beside --parts as beside --list, before connecting (exit ${checkedParts.code}, ${checkedList.code}; ${checkedParts.seen + checkedList.seen} connection(s))`);
   ok(takesThePassPlace({ parts: "pending" }, 0) && takesThePassPlace({ list: "all" }, 0) && takesThePassPlace({ accept: ID }, 0) && takesThePassPlace({ reject: ID }, 0) && takesThePassPlace({}, 1)
-      && takesThePassPlace({ acceptPart: ID }, 0) && takesThePassPlace({ rejectPart: ID }, 0)
+      && takesThePassPlace({ acceptPart: ID }, 0) && takesThePassPlace({ rejectPart: ID }, 0) && takesThePassPlace({ rejudge: ID }, 0) && !takesThePassPlace({ rejudge: null } as never, 0)
       && !takesThePassPlace({}, 0) && !takesThePassPlace({ parts: null, list: null, accept: null, reject: null, acceptPart: null, rejectPart: null } as never, 0),
-     "…by one rule: a listing of either kind, a decision or --stale takes the pass's place, and none of them given, or each null, does not");
+     "…by one rule: a listing of either kind, a decision, a --rejudge request or --stale takes the pass's place, and none of them given, or each null, does not");
   // A null after is none, as every other option reads null: each listing reads on to its query.
   const nullAfterParts = await reads({ parts: "pending", after: null }), nullAfterList = await reads({ list: "pending", after: null });
   ok(nullAfterParts === "stub queried" && nullAfterList === "stub queried", `…and reads a null after as none, for --parts and for --list (${nullAfterParts.slice(0, 40)}; ${nullAfterList.slice(0, 40)})`);
   // A decision writes: an aborted signal stops it before anything opens, as it stops a run (review pass 1).
   const decisionAborted = await inProcess({ url: AT, accept: ID, signal: AbortSignal.abort() });
   ok(decisionAborted.code === 130 && decisionAborted.err === "\n  stopped before the decision was written: the caller's signal was aborted\n" && decisionAborted.seen === 0, `…while a decision under an aborted signal returns 130 before connecting, in words that name no pass (exit ${decisionAborted.code}, ${decisionAborted.seen} connection(s))`);
+  // SMD-4446 PR 4: a --rejudge request writes too, and stops the same way, in words that name a request.
+  const requestAborted = await inProcess({ url: AT, rejudge: ID, signal: AbortSignal.abort() });
+  ok(requestAborted.code === 130 && requestAborted.err === "\n  stopped before the request was written: the caller's signal was aborted\n" && requestAborted.seen === 0, `…and a --rejudge request under an aborted signal returns 130 before connecting, in words that name a request and no decision (exit ${requestAborted.code}, ${requestAborted.seen} connection(s))`);
   // …beside --dry-run, refused before the signal is read: a decision beside the pass's report is a usage error (SMD-2405; before it, the decision wrote whatever else was asked).
   const dryDecision = await inProcess({ url: AT, reject: ID, dryRun: true, signal: AbortSignal.abort() });
   ok(dryDecision.code === 2 && /^--dry-run writes nothing, and --reject writes a decision/.test(dryDecision.err) && dryDecision.seen === 0, `…and a decision beside --dry-run is refused before connecting, whatever the signal (exit ${dryDecision.code}, ${dryDecision.seen} connection(s))`);
