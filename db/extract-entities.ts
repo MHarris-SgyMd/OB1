@@ -627,10 +627,12 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
       stopping = true;
     }
   }
-  /** The start's refusal of what a probe found — a model unserved, or the endpoint refusing — or null. */
-  function startRefusal(p: Probe, model: string, knob: string): string | null {
-    // The model named with its knob, which says which of the two is meant.
-    return chatStartRefusal(p, cfg.chat.base, { model: `${model}, ${knob},`, knob, also: knob === "OB1_EXTRACT_ESCALATE_MODEL" ? ", or unset it for the penalised retry" : "" });
+  /**
+   * The start's refusal of what a probe found — the metadata model unserved, or the endpoint refusing — or null. The
+   * model is named with its knob, as the escalation model's refusal below names its own.
+   */
+  function startRefusal(p: Probe): string | null {
+    return chatStartRefusal(p, cfg.chat.base, { model: `${cfg.metadataModel}, OB1_METADATA_MODEL,`, knob: "OB1_METADATA_MODEL" });
   }
   /**
    * The escalation model's refusal, or null. Asked at start only (review
@@ -651,7 +653,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   }
   /** The start's refusal of a probe that answered: the metadata model's, then the escalation model's (by GET /models). */
   const refusalAtStart = async (p: Probe, wake?: AbortSignal): Promise<FollowerRefusal | null> => {
-    const own = startRefusal(p, cfg.metadataModel, "OB1_METADATA_MODEL");
+    const own = startRefusal(p);
     if (own) return { kind: probeRefusal(p), line: own };
     const escalation = await escalationRefusal(wake);
     return escalation ? { kind: "model", line: escalation } : null;

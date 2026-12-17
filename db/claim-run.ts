@@ -221,12 +221,12 @@ export function passStart(opts: StartOptions, writer: Writer, o: { stopped: stri
 /**
  * The start's refusal of a chat probe that answered with the model unserved, or the endpoint refusing a one-token
  * call; null otherwise (the followers' words, SMD-2599). `missing.model` names the model as the line says it, and
- * `missing.knob` the knob that picks it; `missing.also`, any other remedy the engine has.
+ * `missing.knob` the knob that picks it.
  */
-export function chatStartRefusal(p: Probe, base: string, missing: { model: string; knob: string; also?: string }): string | null {
+export function chatStartRefusal(p: Probe, base: string, missing: { model: string; knob: string }): string | null {
   if (p.state === "missing") {
     return `\n  ${base} does not serve ${missing.model} at start (${p.why.slice(0, 300)}).\n` +
-      `  A --follow worker refuses this before it claims anything (SMD-2599): pull the model, or set ${missing.knob} to one the provider serves${missing.also ?? ""}. Once running, a model that goes missing is waited for.`;
+      `  A --follow worker refuses this before it claims anything (SMD-2599): pull the model, or set ${missing.knob} to one the provider serves. Once running, a model that goes missing is waited for.`;
   }
   if (p.state === "refused") {
     return `\n  ${base} refuses a one-token call at start (${p.why.slice(0, 300)}).\n` +
@@ -251,7 +251,9 @@ export async function startProbe(start: PassStart, o: { probe: (wake?: AbortSign
  * The worker key's identity, for a run that writes (worker-bootstrap.ts's workerIdentity): the code to return, or
  * the agent id and the key's name. Resolution writes (first sight registers the agent), so a read resolves nothing:
  * the engine calls this only for a run that writes. Without a key the URL is not read; with one, run() refused a
- * missing URL. A follower's lookup waits a database outage out (atStart), rather than writing unattributed. The
+ * missing URL. Where the start waits out an outage (`waits`), a follower's lookup waits a database outage out
+ * (atStart) rather than writing unattributed; re-tag's start waits out none, so its follower's lookup rejects on one,
+ * as on main, where a one-shot run's warns and goes on unattributed. The
  * agent line and the no-key warning are the banner's; a lookup that could not resolve is warned of whatever the
  * banner (SMD-2752). A key that was set but did not resolve to a name is no actor: the blanket gate credited one,
  * so `regate` asks the egress policy again without, and its refusal is `lookup`, not `egress` — a lookup that did
@@ -295,6 +297,8 @@ export async function startWait(start: PassStart, o: {
   base: string;
   probe: (wake: AbortSignal) => Promise<Probe>;
   refusal: (p: Probe, wake: AbortSignal) => Promise<FollowerRefusal | null>;
+  /** db/lease.ts's sleepUnless; the suite's own, to run the wait without the wall clock. */
+  sleep?: (ms: number, wake: AbortSignal) => Promise<void>;
 }): Promise<number | null> {
   if (o.why === null) return null;
   const waited = await waitAtStart({
@@ -306,6 +310,7 @@ export async function startWait(start: PassStart, o: {
     wake: start.signal ?? new AbortController().signal,
     writer: start.writer,
     stamper: start.stamper,
+    sleep: o.sleep,
   });
   if (waited === null) return start.stoppedWaiting();
   if (waited !== "up") return start.refused(waited.refused.kind, waited.refused.line);

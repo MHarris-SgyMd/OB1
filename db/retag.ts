@@ -346,8 +346,8 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   const STATUS_ONLY = opts.status === true;
   const DRY_RUN = opts.dryRun === true;
   const READ_ONLY = STATUS_ONLY || DRY_RUN;
-  // The start's helpers (db/claim-run.ts's passStart). Re-tag's start waits out no database outage: its lookups run
-  // once, a follower's as a one-shot run's.
+  // The start's helpers (db/claim-run.ts's passStart). Re-tag's start waits out no database outage, as on main: each
+  // lookup runs once, and a follower's key lookup rejects on an outage where a one-shot run's warns and goes on.
   const start = passStart(opts, { out, err }, { stopped: STOPPED_EARLY, waits: false });
   const { stoppedEarly, check: CHECK, say, summary: SUMMARY, admit: ADMIT, refused: refuse } = start;
   const resolved = resolveEmbedConfig(env as EmbedEnv);
