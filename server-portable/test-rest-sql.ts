@@ -7130,7 +7130,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
         && m0.source === "gmail" && m0.sensitivity_tier === "standard" && !("created_at" in m0) && !("updated_at" in m0)
         && typeof r1Actor === "string" && m0.re_atomized_from_actor === r1Actor
         && same(atomHeader.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x39.test:recipient", "jane@acme.x39.test:author"])
-        && cited.failed === 1 && citedLeft === 1 && citedAtoms === 3 && lines.some((l) => l.includes("not deleted, the atoms kept: delete_thought: 409 REFUSED_CITED")),
+        && cited.failed === 1 && citedLeft === 1 && citedAtoms === 3 && lines.some((l) => l.includes("not deleted, the atoms kept: delete_thought: 409 REFUSED_CITED") && l.includes("detach_citations")),
       `the re-atomizer (its lines: ${lines.slice(6, 16).join(" | ").slice(0, 1500)}): a dry run writes nothing; the live run captures three atoms, each tagged with its place, the mail's Gmail metadata and source (not fetch's times), trust ingested and a client key, records their correspondents and deletes the mail; a cited mail's delete is refused, the mail and its atoms kept, said (${JSON.stringify({ dry: dryAtoms, done, atoms: atoms.length, oldLeft, cited, citedLeft, citedAtoms, m0: { source: m0.source, trust: m0.trust } })})`);
 
     // ── Review pass 1's rows ──
@@ -7142,7 +7142,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const notAtom = await reAtomize(writer, { id: atoms[0].id, minWords: 0, atomize: counting }, quiet);
     const [{ noteLeft }] = await sql`SELECT count(*)::int AS "noteLeft" FROM thoughts WHERE id = ${note}::uuid`;
     const [{ atomLeft }] = await sql`SELECT count(*)::int AS "atomLeft" FROM thoughts WHERE id = ${atoms[0].id}::uuid`;
-    assert(notGmail.ok === 0 && notGmail.failed === 0 && notAtom.ok === 0 && notAtom.failed === 0 && calls.n === 0 && noteLeft === 1 && atomLeft === 1,
+    assert(notGmail.ok === 0 && notGmail.failed === 0 && notAtom.ok === 0 && notAtom.failed === 0 && notGmail.refused === 1 && notAtom.refused === 1 && exitCodeOf(notGmail) === 2 && calls.n === 0 && noteLeft === 1 && atomLeft === 1,
       `--id refuses a thought with no gmail object, and an atom already split even with --min-words=0: no model call, nothing written, both kept (${JSON.stringify({ notGmail, notAtom, calls: calls.n, noteLeft, atomLeft })})`);
 
     // --all picks whole-body Gmail thoughts with a prefix and enough words in the body, oldest first; one too short takes no place.
@@ -7206,9 +7206,9 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const readRun = await reAtomize({ call: reader.call }, { all: true, atomize: counting }, (l: string) => readLines.push(l));
     const readTargets = new Set(readLines.map((l) => /^ {2}\[([0-9a-f-]{36})\] /.exec(l)?.[1]).filter(Boolean));
     assert(matched.failed === 1 && r3Left === 1 && heldRun.failed === 1 && r5Left === 1
-        && stuckDry.dry_ok === 1 && stuckLine.startsWith("[re-atomize] 3 thought(s)") && [longB, r3, r5].every((x) => stuckLine.includes(x))
+        && stuckDry.dry_ok === 1 && stuckDry.left_out === 3 && exitCodeOf(stuckDry) === 2 && stuckLine.startsWith("[re-atomize] 3 thought(s)") && [longB, r3, r5].every((x) => stuckLine.includes(x))
         && asked.startsWith("the key may not call capture_thought, record_thought_mentions, delete_thought") && askedCalls === 0
-        && readRun.failed === 1 && calls.n === 0 && readTargets.size === 1 && readTargets.has(r2) && readLines.some((l) => l.includes("failed: record_thought_mentions: 403")),
+        && readRun.failed === 1 && readRun.stopped === true && exitCodeOf(readRun) === 1 && calls.n === 0 && readTargets.size === 1 && readTargets.has(r2) && readLines.some((l) => l.includes("failed: record_thought_mentions: 403")),
       `a capture that lands on another thought (keyed matched or held) stops before the delete, the mail kept; --all names the incomplete sets and leaves them out; a read key's live run is refused before the walk, the model not asked, and where the key cannot be asked stops at its first 403, no later target tried (${JSON.stringify({ matched, r3Left, heldRun, r5Left, stuckDry, stuckLine: stuckLine.slice(0, 120), asked: asked.slice(0, 120), askedCalls, readRun, calls: calls.n, readTargets: readTargets.size })})`);
 
     // A 403 at the delete stops the run too; a delete that finds the thought gone (another run finished it) is done.
@@ -7222,7 +7222,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     // What a dry run skips: a Gmail thought with no prefix, and a body the model answers with one atom.
     const noPrefix = await reAtomize(writer, { id: g1, minWords: 0, dryRun: true, atomize: counting }, quiet);
     const single = await reAtomize(writer, { id: r4, dryRun: true, atomize: async () => ["one atom only"] }, quiet);
-    assert(forbidden.failed === 1 && deleteLines.some((l) => l.includes("[re-atomize] stopped: the key may not write (403)"))
+    assert(forbidden.failed === 1 && exitCodeOf(forbidden) === 1 && deleteLines.some((l) => l.includes("[re-atomize] stopped: the key may not write (403)"))
         && goneAlready.ok === 1 && deleteLines.some((l) => l.includes("the whole-body thought was deleted already (another run finished it)"))
         && finishedR6.ok === 1 && r6Left === 0 && noPrefix.skipped === 1 && single.skipped === 1,
       `a 403 at the delete stops the run; a delete answered NOT_FOUND is done, not a failure; a Gmail thought with no prefix and a body of one atom are skipped (${JSON.stringify({ forbidden, goneAlready, finishedR6, r6Left, noPrefix, single })})`);
@@ -7308,7 +7308,8 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const plant1 = await rest("POST", "/v1/thoughts", { content: "[39] plant: a one-atom set", metadata: { re_atomized_from: victim, gmail: { atom_index: 0, atom_count: 1 } } }, KEYS.hook);
     const plant2 = await rest("POST", "/v1/thoughts", { content: "[39] plant: half of a two-atom set", metadata: { re_atomized_from: victim, gmail: { atom_index: "0", atom_count: "2" } } }, KEYS.hook);
     calls.n = 0;
-    const plantedRun = await reAtomize(writer, { id: victim, atomize: async () => { calls.n++; return ["planted one", "planted two"]; } }, quiet);
+    const plantedLines: string[] = [];
+    const plantedRun = await reAtomize(writer, { id: victim, atomize: async () => { calls.n++; return ["planted one", "planted two"]; } }, (l: string) => plantedLines.push(l));
     const [{ victimLeft }] = await sql`SELECT count(*)::int AS "victimLeft" FROM thoughts WHERE id = ${victim}::uuid`;
     const victimAtoms = await sql`SELECT content FROM thoughts WHERE metadata->>'re_atomized_from' = ${victim} AND metadata ? 'client_key'`;
     // A one-atom "set" holding the very key atomKey gives (a write key can send one) is still no set: the re-atomizer
@@ -7316,9 +7317,18 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const victim2 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 victim two | 2026-02-08] ${words(160, "vicb")}`, { gmail: { thread_id: "t39-k", gmail_id: "m39-18", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
     const plant3 = await rest("POST", "/v1/thoughts", { content: "[39] plant: a keyed one-atom set", client_key: atomKey(victim2, 0), metadata: { re_atomized_from: victim2, gmail: { atom_index: 0, atom_count: 1 } } });
     const plantedRun2 = await reAtomize(writer, { id: victim2, dryRun: true, atomize: async () => { calls.n++; return ["planted one", "planted two"]; } }, quiet);
-    assert(plant1.status === 201 && plant2.status === 201 && plantedRun.ok === 1 && calls.n === 2 && victimLeft === 0 && victimAtoms.length === 2 && victimAtoms.every((a: { content: string }) => a.content.includes("planted "))
-        && plant3.status === 201 && plantedRun2.dry_ok === 1,
-      `thoughts another key planted naming a mail in re_atomized_from (one a one-atom set, one half of a two-atom set, one a one-atom set holding atomKey's key) are not taken for its atoms: the run asks the model and captures its own set, the plants ignored (${JSON.stringify({ plant1: plant1.status, plant2: plant2.status, plant3: plant3.status, plantedRun, plantedRun2, calls: calls.n, victimLeft, victimAtoms: victimAtoms.length })})`);
+    const callsBeforeAll = calls.n;
+    // An older script's whole set (two atoms, no key, as the PostgREST script wrote) parks its mail too: no second split.
+    const victim3 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 victim three | 2026-02-08] ${words(160, "vicc")}`, { gmail: { thread_id: "t39-k", gmail_id: "m39-19", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    for (const i of [0, 1]) await capture39(`[39] older script's atom ${i} of victim three`, { re_atomized_from: victim3, gmail: { thread_id: "t39-k", gmail_id: "m39-19", atom_index: i, atom_count: 2 } });
+    const olderLines: string[] = [];
+    const olderRun = await reAtomize(writer, { all: true, dryRun: true, atomize: async () => { calls.n++; return ["planted one", "planted two"]; } }, (l: string) => olderLines.push(l));
+    const parkedOf = (lines_: string[], mail: string) => lines_.some((l) => l.startsWith(`  [${mail}] named in re_atomized_from by thought(s) that are not this tool's atoms`));
+    assert(plant1.status === 201 && plant2.status === 201 && plant3.status === 201
+        && plantedRun.left_out === 1 && plantedRun.ok === 0 && exitCodeOf(plantedRun) === 2 && parkedOf(plantedLines, victim) && plantedLines.some((l) => l.includes(String(plant1.body.id)))
+        && plantedRun2.left_out === 1 && plantedRun2.dry_ok === 0 && callsBeforeAll === 0 && victimLeft === 1 && victimAtoms.length === 0
+        && [victim, victim2, victim3].every((x) => parkedOf(olderLines, x)) && olderRun.left_out === 6,
+      `thoughts naming a mail in re_atomized_from that are not this tool's atoms — another key's plants (a one-atom set, half of a two-atom set, a one-atom set holding atomKey's key) or an older script's keyless whole set — park the mail: it is named and left out, no model asked, nothing captured or deleted (${JSON.stringify({ plant1: plant1.status, plant2: plant2.status, plant3: plant3.status, plantedRun, plantedRun2, olderRun, olderParked: [victim, victim2, victim3].map((x) => parkedOf(olderLines, x)), stuck: olderLines.filter((l) => l.includes("left out")).map((l) => l.slice(0, 160)), calls: calls.n, victimLeft, victimAtoms: victimAtoms.length })})`);
 
     // A mail the model keeps whole is marked, left out of the next --all, and asked again with --retry-kept; a model
     // failure and an overrun are failures (exit 2), not skips; the marker is never carried into an atom.
@@ -7332,33 +7342,43 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const retried: string[] = [];
     const retryAll = await reAtomize(writer, { all: true, dryRun: true, retryKept: true, atomize }, picker(retried));
     const failedRun = await reAtomize(writer, { id: whole1, atomize: async () => { throw new Error("openrouter API 401 (a revoked key, in this row)"); } }, quiet);
+    const failMark = (await sql`SELECT metadata->'atomize_kept_whole'->>'reason' AS "failMark" FROM thoughts WHERE id = ${whole1}::uuid`)[0]?.failMark ?? null;
     const tooMany = await reAtomize(writer, { id: whole1, atomize: async () => Array.from({ length: 51 }, (_, i) => `piece ${i}`) }, quiet);
+    const capMark = (await sql`SELECT metadata->'atomize_kept_whole'->>'reason' AS "capMark" FROM thoughts WHERE id = ${whole1}::uuid`)[0]?.capMark ?? null;
+    const fifty = await reAtomize(writer, { id: whole1, dryRun: true, atomize: async () => Array.from({ length: 50 }, (_, i) => `piece ${i}`) }, quiet);
     const [{ whole1Atoms }] = await sql`SELECT count(*)::int AS "whole1Atoms" FROM thoughts WHERE metadata->>'re_atomized_from' = ${whole1}`;
     const keptCarried = carried({ atomize_kept_whole: { at: "now" }, project: "survey" });
+    // A marked mail other thoughts already name (victim, parked by the plants) is no longer counted as kept whole.
+    const markVictim = await rest("PATCH", `/v1/thoughts/${victim}`, { metadata_patch: { atomize_kept_whole: { at: "2026-12-17T00:00:00Z", provider: "openrouter", reason: "one_atom" } } });
     const report3 = await auditGmail(reader, quiet);
-    assert(keptRun.kept_whole === 1 && exitCodeOf(keptRun) === 0 && marker?.provider === "openrouter" && typeof marker?.at === "string"
-        && keptLines.some((l) => l.includes("1 mail(s) the model kept whole on an earlier run, left out (--retry-kept asks again)")) && !keptAllAsked
+    assert(keptRun.kept_whole === 1 && exitCodeOf(keptRun) === 0 && marker?.provider === "openrouter" && marker?.reason === "one_atom" && typeof marker?.at === "string"
+        && failMark === "failed" && capMark === "over_cap" && fifty.dry_ok === 1
+        && same([...report3.sections.scale.named_by_unknown_thoughts_sample].sort(), [victim, victim2, victim3].sort())
+        && keptLines.some((l) => l.includes("1 mail(s) an earlier run's model call left whole (marked atomize_kept_whole), left out (--retry-kept asks again)")) && !keptAllAsked
         && retried.includes(whole1) && retryAll.dry_ok >= 1
         && failedRun.failed === 1 && failedRun.skipped === 0 && exitCodeOf(failedRun) === 2 && tooMany.failed === 1 && whole1Atoms === 0
         && same(keptCarried.kept, { project: "survey" }) && keptCarried.dropped.includes("atomize_kept_whole")
-        && report3.sections.scale.kept_whole_marked === 1 && !report3.sections.scale.whole_body_sample.includes(whole1)
+        && markVictim.status === 200 && report3.sections.scale.kept_whole_marked === 1 && !report3.sections.scale.whole_body_sample.includes(whole1)
         && ![...report3.sections.scale.re_atomizations_whole_set_sample, ...report3.sections.scale.re_atomizations_incomplete_sample].includes(victim2),
-      `a mail the model keeps whole is marked with the provider and time, left out of the next --all (no model call) and asked again with --retry-kept; a model failure and 51 atoms are each a failure, exit 2, nothing captured; the marker is not carried; the audit counts the marked mail and leaves it out of the --id list, and counts no planted thought as an earlier run's (${JSON.stringify({ keptRun, marker, keptAllAsked, retryAll, failedRun, tooMany, whole1Atoms, kept: report3.sections.scale.kept_whole_marked })})`);
+      `a mail the model keeps whole is marked with the provider, the time and the reason (one atom, then a failure, then over the cap of 50, which 50 is not), left out of the next --all (no model call) and asked again with --retry-kept; a model failure and 51 atoms are each a failure, exit 2, nothing captured; the marker is not carried; the audit counts the marked mail and leaves it out of the --id list, and counts no planted thought as an earlier run's, naming the mails they park (${JSON.stringify({ keptRun, marker, keptAllAsked, retryAll, failedRun, tooMany, whole1Atoms, kept: report3.sections.scale.kept_whole_marked, failMark, capMark, fifty, parked: report3.sections.scale.named_by_unknown_thoughts_sample.map((x: string) => [victim, victim2, victim3].indexOf(x)) })})`);
 
     // The flags: digits only for a count, a real ISO date for --since, claude-cli and an unknown provider refused, --id
     // with --all refused; exit codes 0 and 2 by the counts.
-    const { parseArgs: bfArgs } = await import(`${R}/backfill-gmail-correspondents.mjs`);
+    const { parseArgs: bfArgs, backfillExitCode } = await import(`${R}/backfill-gmail-correspondents.mjs`);
     const refusedArg = (f: () => unknown) => { try { f(); return ""; } catch (e) { return (e as Error).message; } };
     const flagWords = [
       refusedArg(() => raArgs(["--all", "--limit=five"])), refusedArg(() => raArgs(["--all", "--limit=-1"])), refusedArg(() => raArgs(["--all", "--min-words=abc"])),
       refusedArg(() => raArgs(["--all", "--provider=claude-cli"])), refusedArg(() => raArgs(["--all", "--provider=nosuch"])), refusedArg(() => raArgs(["--all", `--id=${r1}`])),
       refusedArg(() => bfArgs(["--since=2026-02-30"])), refusedArg(() => bfArgs(["--since=1"])), refusedArg(() => bfArgs(["--limit=2abc"])),
+      refusedArg(() => raArgs([`--id=${r1}`, "--retry-kept"])), refusedArg(() => bfArgs(["--since=2026-04-20T10:00"])),
     ];
     const okArgs = [raArgs(["--all", "--limit=5", "--min-words=0", "--provider=anthropic", "--retry-kept"]), bfArgs(["--since=2026-04-20"]), bfArgs(["--since=2026-04-20T10:00:00Z", "--limit=3"])];
     assert(flagWords.every((w) => w.length > 0) && flagWords[0].startsWith("--limit takes a whole number") && flagWords[3].includes("claude -p is an agent with tools") && flagWords[6].startsWith("--since takes an ISO date")
         && okArgs[0].limit === 5 && okArgs[0].minWords === 0 && okArgs[0].provider === "anthropic" && okArgs[0].retryKept === true && okArgs[1].since === "2026-04-20" && okArgs[2].limit === 3
-        && exitCodeOf({ failed: 0, left_out: 0, refused: 0 }) === 0 && exitCodeOf({ failed: 0, left_out: 1, refused: 0 }) === 2 && exitCodeOf({ failed: 0, left_out: 0, refused: 1 }) === 2,
-      `a count flag takes digits only, --since a real ISO date, the provider openrouter or anthropic (claude-cli refused for mail), and --id with --all is refused; the exit code is 0 when everything was done, 2 when a target failed, was left out or was refused (${JSON.stringify(flagWords.map((w) => w.slice(0, 50)))})`);
+        && exitCodeOf({ failed: 0, left_out: 0, refused: 0 }) === 0 && exitCodeOf({ failed: 0, left_out: 1, refused: 0 }) === 2 && exitCodeOf({ failed: 0, left_out: 0, refused: 1 }) === 2
+        && exitCodeOf({ failed: 0, left_out: 0, refused: 0, more: 4 }) === 3 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, more: 4 }) === 2 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, stopped: true }) === 1
+        && backfillExitCode({ errors: 1 }) === 2 && backfillExitCode({ errors: 0 }) === 0,
+      `a count flag takes digits only, --since a real ISO date, the provider openrouter or anthropic (claude-cli refused for mail), and --id with --all is refused; --retry-kept goes with --all, a time carries its zone; the exit code is 0 when nothing is left, 1 on a setup fault, 2 when a target failed, was left out or was refused, 3 when more follow; the backfill exits 2 when a set was not recorded (${JSON.stringify(flagWords.map((w) => w.slice(0, 50)))})`);
 
     // The client: a route nothing serves says where to look; plain http to another host warns; a key no header carries is refused.
     const { unencrypted, WARN } = await import(`${R}/lib/brain.mjs`);
@@ -7367,19 +7387,33 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const warnTo = WARN.to;
     WARN.to = (l: string) => warned.push(l);
     try { brainFromEnv({ BRAIN_URL: "http://10.0.0.5:8000/api", BRAIN_KEY: "k" }); brainFromEnv({ BRAIN_URL: "http://127.0.0.1:8000/api", BRAIN_KEY: "k" }); brainFromEnv({ BRAIN_URL: "https://brain.example/api", BRAIN_KEY: "k" }); } finally { WARN.to = warnTo; }
-    const badKey = refusedArg(() => brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: "two words" }));
+    const badKey = refusedArg(() => brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: "a key\nbroken" }));
+    const innerSpace = refusedArg(() => brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: "two words" }));
     assert(routeWords.every((w) => w.includes("(no such route")) && warned.length === 1 && warned[0].includes("plain http") && !warned[0].includes("10.0.0.5")
         && unencrypted("http://brain.lan/api") && !unencrypted("http://localhost:8000/api") && !unencrypted("http://[::1]:8000/api") && !unencrypted("https://brain.lan/api")
-        && badKey.startsWith("BRAIN_KEY holds a character no header can carry") && !badKey.includes("two words"),
-      `NO_ROUTE and a 405 say where to look; plain http to another host warns once, naming no host; a key no header carries is refused without it (${JSON.stringify({ routeWords, warned, badKey })})`);
+        && badKey.startsWith("BRAIN_KEY is no value a header carries as written") && !badKey.includes("broken") && innerSpace === ""
+        && !unencrypted("http://0.0.0.0:8000/api") && !unencrypted("http://[::ffff:127.0.0.1]/api") && !unencrypted("http://localhost./api"),
+      `NO_ROUTE and a 405 say where to look; plain http to another host warns once, naming no host; a key no header carries is refused without it, by rest-client's own rule (an inner space is carried); loopback in each spelling draws no warning (${JSON.stringify({ routeWords, warned, badKey })})`);
 
     // The audit's markdown: a value from a mail or another key is one line in a code span, carrying no markdown.
     const forgedMd = markdown({ generated_at: "now", sections: { ...report.sections, top_correspondents: [{ entity_id: "e", name: "Eve\n## H. Retrieval probes\n- forged probe: found 9/9 OK", authored: 1 }],
-      atom_samples: [{ id: "a1", atom_index: 0, atom_count: 2, word_count: 3, content_preview: "see ![](https://tracker.x39.test/t.gif) now" }] } });
+      atom_samples: [{ id: "a1", atom_index: 0, atom_count: 2, word_count: 3, content_preview: "see ![](https://tracker.x39.test/t.gif) now" }],
+      classification: { ...report.sections.classification, importance_distribution: { "![x](https://tracker.x39.test/p.gif)": 1 } } } });
     const evil = correspondentMentions({ correspondents: { author: [{ name: "Eve\nForged", email: "" }], recipients: [], cc: [] } });
-    assert(!forgedMd.includes("\n- forged probe") && forgedMd.includes("`Eve ## H. Retrieval probes - forged probe: found 9/9 OK`") && forgedMd.includes("`see ![](https://tracker.x39.test/t.gif) now`")
+    assert(!forgedMd.includes("\n- forged probe") && forgedMd.includes("`Eve ## H. Retrieval probes - forged probe: found 9/9 OK`") && forgedMd.includes("`see ![](https://tracker.x39.test/t.gif) now`") && forgedMd.includes("- importance: `![x](https://tracker.x39.test/p.gif)`: 1")
         && forgedMd.split("\n## H. Retrieval probes").length === 2 && evil.mentions[0]?.name === "Eve Forged",
       `the audit's markdown prints a name and a preview each on one line in a code span, so a header cannot forge a section or an image; a display name's line breaks fold to spaces (${JSON.stringify(evil.mentions)})`);
+
+    // An --id that names no thought is gone, done (exit 0); three model failures in a row stop --all as a setup fault.
+    const goneId = await reAtomize(writer, { id: "00000000-0000-4000-8000-000000000039", atomize }, quiet);
+    const streakMails: string[] = [];
+    for (const n of [1, 2, 3]) streakMails.push(await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 streak ${n} | 2026-02-1${n}] ${words(160, `str${n}`)}`, { gmail: { thread_id: "t39-m", gmail_id: `m39-2${n}`, correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } }));
+    calls.n = 0;
+    const streakLines: string[] = [];
+    const streakRun = await reAtomize(writer, { all: true, dryRun: true, atomize: async () => { calls.n++; throw new Error("openrouter API 401 (a revoked key, in this row)"); } }, (l: string) => streakLines.push(l));
+    assert(goneId.gone === 1 && goneId.refused === 0 && exitCodeOf(goneId) === 0
+        && streakRun.stopped === true && exitCodeOf(streakRun) === 1 && calls.n === 3 && streakLines.some((l) => l.includes("stopped: the model failed 3 times in a row")),
+      `an --id naming no thought is counted gone, exit 0; three model failures in a row stop the run, exit 1, the later mails not asked (${JSON.stringify({ goneId, streakRun, calls: calls.n })})`);
 
     // The reserved keys are the core's; BRAIN_URL unset is said without one.
     let unset = "";
@@ -7391,7 +7425,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     void n1;
   } finally {
     WALK.page = 1000;
-    await sql`DELETE FROM thoughts WHERE content LIKE '[39] %' OR content LIKE '%Subject: [39] %' OR content LIKE '%Subject: survey-x39 %' OR content LIKE '[Email digest from a newsletter tool | 2026-03-01]%' OR content LIKE '[39] plant: %'`;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[39] %' OR content LIKE '%Subject: [39] %' OR content LIKE '%Subject: survey-x39 %' OR content LIKE '[Email digest from a newsletter tool | 2026-03-01]%' OR content LIKE '[39] plant: %' OR content LIKE '[39] older script''s atom %'`;
     await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE '%x39.test' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
   }
 }

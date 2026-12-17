@@ -75,12 +75,17 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   const gmail = [];
   const samples = [];
   const cutFrom = new Map();
+  const unknownNamed = new Set();
   let walked = 0;
   for await (const t of thoughts(brain)) {
     walked++;
     const from = t.metadata?.re_atomized_from;
-    // The re-atomizer's own atoms alone (ownAtom), as its walk counts them (review pass 3: another key's plant counted).
-    if (typeof from === "string" && ownAtom(from, t)) cutFrom.set(from, [...(cutFrom.get(from) ?? []), { metadata: { gmail: t.metadata?.gmail } }]);
+    // The re-atomizer's own atoms alone (ownAtom), as its walk counts them (review pass 3: another key's plant counted);
+    // a thought naming a mail without this tool's key parks it, as the re-atomizer does (review pass 4).
+    if (typeof from === "string") {
+      if (ownAtom(from, t)) cutFrom.set(from, [...(cutFrom.get(from) ?? []), { metadata: { gmail: t.metadata?.gmail } }]);
+      else unknownNamed.add(from);
+    }
     const g = gmailOf(t);
     if (!g) continue;
     const atom = atomOf(g);
@@ -96,8 +101,10 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   const partCut = halfDone.filter((id) => !wholeSet(cutFrom.get(id)));
   // The whole-body mails --id would split at the default --min-words, the model not having kept them whole (review pass
   // 3: the list held mails too short to split).
-  const keptWhole = gmail.filter((t) => !t.atom && t.meta[KEPT_WHOLE]).length;
-  const wholeBodyIds = gmail.filter((t) => t.splits && !cutFrom.has(t.id) && !t.meta[KEPT_WHOLE]).map((t) => t.id);
+  const parked = gmail.filter((t) => !t.atom && unknownNamed.has(t.id)).map((t) => t.id);
+  // A marked mail counts as kept whole only while no run has atoms of it (review pass 4: it counted twice).
+  const keptWhole = gmail.filter((t) => !t.atom && t.meta[KEPT_WHOLE] && !cutFrom.has(t.id) && !unknownNamed.has(t.id)).length;
+  const wholeBodyIds = gmail.filter((t) => t.splits && !cutFrom.has(t.id) && !unknownNamed.has(t.id) && !t.meta[KEPT_WHOLE]).map((t) => t.id);
 
   // ── A. Scale & coverage ──
   const atomized = gmail.filter((t) => t.atom).length;
@@ -112,6 +119,8 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
     whole_body_thoughts: gmail.length - atomized,
     whole_body_sample: wholeBodyIds.slice(0, 10),
     kept_whole_marked: keptWhole,
+    named_by_unknown_thoughts: parked.length,
+    named_by_unknown_thoughts_sample: parked.slice(0, 10),
     re_atomizations_not_finished: halfDone.length,
     re_atomizations_whole_set: wholeCut.length,
     re_atomizations_whole_set_sample: wholeCut.slice(0, 10),
@@ -216,7 +225,8 @@ export function markdown(report) {
   lines.push(`- Atomized: **${s.scale.atomized_thoughts}**`);
   lines.push(`- Whole-body: **${s.scale.whole_body_thoughts}**`);
   if (s.scale.whole_body_sample.length) lines.push(`  - Whole-body, the oldest --id would split: ${s.scale.whole_body_sample.join(", ")}`);
-  if (s.scale.kept_whole_marked) lines.push(`  - Kept whole by the model, marked (--all leaves them out; --retry-kept asks again): **${s.scale.kept_whole_marked}**`);
+  if (s.scale.kept_whole_marked) lines.push(`  - Left whole by an earlier model call, marked (--all leaves them out; --retry-kept asks again): **${s.scale.kept_whole_marked}**`);
+  if (s.scale.named_by_unknown_thoughts) lines.push(`  - Named in re_atomized_from by thoughts that are not this tool's atoms (an older script's, or another key's), left out (README, Partial-failure recovery): **${s.scale.named_by_unknown_thoughts}** — ${s.scale.named_by_unknown_thoughts_sample.join(", ")}`);
   lines.push(`- Re-atomizations not finished (atoms captured, the whole-body thought still there): **${s.scale.re_atomizations_not_finished}**`);
   if (s.scale.re_atomizations_whole_set) lines.push(`  - Every atom captured — re-run to finish (a cited thought needs detach_citations; README, Partial-failure recovery): **${s.scale.re_atomizations_whole_set}** — ${s.scale.re_atomizations_whole_set_sample.join(", ")}`);
   if (s.scale.re_atomizations_incomplete) lines.push(`  - An incomplete set — delete its atoms, then re-run (README, Partial-failure recovery): **${s.scale.re_atomizations_incomplete}** — ${s.scale.re_atomizations_incomplete_sample.join(", ")}`);
@@ -233,9 +243,11 @@ export function markdown(report) {
   if (s.entity_graph.gmail_thoughts_missing_author > 0) lines.push(`  - Sample ids: ${s.entity_graph.gmail_thoughts_missing_author_sample.join(", ")}`);
   if (s.entity_graph.gmail_thoughts_gone_since_the_walk > 0) lines.push(`- Gmail thoughts gone between the walk and their check: **${s.entity_graph.gmail_thoughts_gone_since_the_walk}**`);
   lines.push(`\n## D. Classification\n`);
-  lines.push(`- type: ${JSON.stringify(s.classification.type_distribution)}`);
-  lines.push(`- importance: ${JSON.stringify(s.classification.importance_distribution)}`);
-  lines.push(`- sensitivity_tier: ${JSON.stringify(s.classification.sensitivity_tier_distribution)}`);
+  // Each value as code: a key that may capture sets importance and sensitivity_tier (review pass 4: printed as JSON).
+  const tallied = (dist) => Object.entries(dist).map(([k, v]) => `${code(k)}: ${v}`).join(", ");
+  lines.push(`- type: ${tallied(s.classification.type_distribution)}`);
+  lines.push(`- importance: ${tallied(s.classification.importance_distribution)}`);
+  lines.push(`- sensitivity_tier: ${tallied(s.classification.sensitivity_tier_distribution)}`);
   const none = (list) => { if (!list.length) lines.push("- none"); };
   lines.push(`\n## E. Thread grouping (five threads)\n`);
   const threadRows = Object.entries(s.threads_sample);

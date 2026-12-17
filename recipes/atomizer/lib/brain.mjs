@@ -22,8 +22,11 @@ export function brainFromEnv(env, { fetch } = {}) {
   const url = env.BRAIN_URL ?? "";
   const key = env.BRAIN_KEY ?? "";
   if (!url || !key) throw new Error("BRAIN_URL and BRAIN_KEY must be set: the brain's REST core, and a key for it");
-  // A key no header can carry is said here, once, for every call alike (review pass 3: whoami said a TypeError).
-  if (!/^[\x21-\x7e]+$/.test(key)) throw new Error("BRAIN_KEY holds a character no header can carry (not shown): spaces, line breaks or non-ASCII");
+  // A key no header can carry is said here, once, for every call alike (review pass 3: whoami said a TypeError), by
+  // rest-client's own rule, its `headerSafe` (review pass 4: a stricter one refused keys a header carries).
+  if (!/^[\t\x20-\x7e\x80-\xff]+$/.test(key) || /^[ \t]|[ \t]$/.test(key)) {
+    throw new Error("BRAIN_KEY is no value a header carries as written (not shown): tab, printable ASCII and U+0080–U+00FF alone, no space or tab at either end");
+  }
   let rest;
   try {
     rest = createRestClient({ baseUrl: url, timeoutMs: TIMEOUT_MS, ...(fetch ? { fetch } : {}) });
@@ -66,10 +69,11 @@ export function wholeNumber(flag, raw) {
  * March 2nd, `1` as 2001).
  */
 export function isoDate(flag, raw) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/.exec(raw);
+  // A time carries its zone (review pass 4: one without was read as this machine's local time).
+  const m = /^(\d{4})-(\d{2})-(\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$/.exec(raw);
   const day = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
   if (!m || !day || day.toISOString().slice(0, 10) !== raw.slice(0, 10) || Number.isNaN(Date.parse(raw))) {
-    throw new Error(`${flag} takes an ISO date such as 2026-04-20 (or a date and time), not ${JSON.stringify(String(raw).slice(0, 30))}`);
+    throw new Error(`${flag} takes an ISO date such as 2026-04-20 (or a date and time with its zone, 2026-04-20T10:00Z), not ${JSON.stringify(String(raw).slice(0, 30))}`);
   }
   return raw;
 }
@@ -83,8 +87,10 @@ export function unencrypted(url) {
   let u;
   try { u = new URL(url); } catch { return false; }
   if (u.protocol !== "http:") return false;
-  const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return !(host === "localhost" || host.endsWith(".localhost") || /^127\./.test(host) || host === "::1");
+  // Loopback in each spelling (review pass 4: 0.0.0.0, a mapped 127 and a trailing dot warned).
+  const host = u.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  return !(host === "localhost" || host.endsWith(".localhost") || /^127\./.test(host) || host === "::1" || host === "0.0.0.0"
+    || /^::ffff:(127\.|7f[0-9a-f]{2}:)/.test(host));
 }
 
 /**

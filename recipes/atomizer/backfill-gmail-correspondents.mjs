@@ -112,6 +112,9 @@ const USAGE = `bun backfill-gmail-correspondents.mjs [--dry-run] [--since=<ISO d
   Env: BRAIN_URL, BRAIN_KEY (write scope; read for --dry-run), SELF_EMAILS (optional).
   Exit: 0 done; 1 a setup fault, nothing more tried; 2 some sets not recorded (the [err] lines say which).`;
 
+/** 0 every set recorded; 2 some were not (re-run); a setup fault or a 403 exits 1 (review pass 3: one code for all). */
+export const backfillExitCode = (run) => (run.errors ? 2 : 0);
+
 /** The run said: what was walked and stated, and, live, what the core did with it. */
 export function report(run, dryRun) {
   const lines = [
@@ -149,8 +152,7 @@ if (import.meta.main) {
     console.log(`[backfill-correspondents] start${args.dryRun ? " (DRY-RUN)" : ""}${args.since ? ` since=${args.since}` : ""}${args.limit ? ` limit=${args.limit}` : ""} self_emails=${selfEmails.size}`);
     const run = await backfillCorrespondents(brain, { ...args, selfEmails });
     console.log(`\n[backfill-correspondents] done${args.dryRun ? " (DRY-RUN)" : ""}\n${report(run, args.dryRun)}`);
-    // 2: some thoughts' sets were not recorded (re-run); 1: a setup fault, below (review pass 3: one code for both).
-    if (run.errors) process.exit(2);
+    process.exit(backfillExitCode(run));
   } catch (err) {
     console.error(`[backfill-correspondents] FAILED: ${err.message}`);
     process.exit(1);
