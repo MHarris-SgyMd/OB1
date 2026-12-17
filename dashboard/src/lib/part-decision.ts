@@ -3,12 +3,13 @@
 // review_settled_part (PR 3b-2), made under the visitor's own credential: an accept or a reject, with the read the
 // reviewer made. That read is what the page showed: the part's status and, for a decided part, the time of that
 // decision, each carried by the row's own form. So a decision made on a row that has changed since is refused, and
-// the page says so beside the row as it is now.
+// the page says so beside the row as it is now, or at its top where the list no longer holds the part.
 //
 // Pure, as $lib/parts is, and shared by the server's actions, the page and the suites: nothing here reads the
 // session or the environment, and no sentence here prints a text another wrote. A refusal's words are made from its
 // code and from words this module knows (a status, a side); a word off the wire that is none of them is said to be
-// unknown to this page.
+// unknown to this page. The one word printed as the wire gave it is REFUSED_REVIEW_ARGUMENT's `problem`, and only
+// where it is lower-case letters and underscores, 40 at most: otherwise the refusal's code is said.
 
 import { PART_STATUSES } from './parts';
 
@@ -197,7 +198,8 @@ export function partReread(code: string | undefined, facts: Record<string, unkno
 /**
  * The status a refusal says the part is in now, where it says one this page knows: what a refusal with no row to
  * stand beside names, with that status's list, so its reader has somewhere to look (review pass 2). The two refusals
- * of a part no longer as read carry it; null for every other.
+ * of a part no longer as read carry it, and so does a plain repeat's, which has the second's code; null for every
+ * other.
  */
 export function partNow(code: string | undefined, facts: Record<string, unknown>): PartWas | null {
 	if (code !== 'REFUSED_PART_STALE_READ' && code !== 'REFUSED_PART_ALREADY_DECIDED') return null;
@@ -216,10 +218,10 @@ export const partUnsure = (code: string | undefined, status: number): boolean =>
 
 /**
  * What a decision that did not land hands the page: the part it named (null for none), which decision it was (null
- * where no form was read), the read and the note its form carried, whether force would waive the refusal, whether the part is gone, what to say of the part's row
- * beside it (partReread), the status the part is in now where the refusal says (partNow), whether the decision may
- * have been made all the same (partUnsure), and the refusal's words. One shape, so the page reads each field of
- * every refusal.
+ * where no form was read), the read and the note its form carried, whether force would waive the refusal, whether
+ * the part is gone, what to say of the part's row beside it (partReread), the status the part is in now where the
+ * refusal says (partNow), whether the decision may have been made all the same (partUnsure), and the refusal's
+ * words. One shape, so the page reads each field of every refusal.
  */
 export type PartRefused = { id: string | null; decision: PartDecision | null; was: string | null; wasAt: string | null; note: string; forceable: boolean; gone: boolean; reread: string | null; now: PartWas | null; unsure: boolean; error: string };
 export const partRefused = (r: Partial<PartRefused> & { error: string }): PartRefused => ({ id: null, decision: null, was: null, wasAt: null, note: '', forceable: false, gone: false, reread: null, now: null, unsure: false, ...r });

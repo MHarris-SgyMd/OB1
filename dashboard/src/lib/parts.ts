@@ -1,6 +1,7 @@
 // The settled parts page's data (SMD-4446 PR 3d-1): its address read, what it asks of the core, and one page of the
 // core's listing (list_settled_parts) as the page shows it, and no more. A decision on a part (PR 3d-2) is
-// part-decision.ts's, which reads this module's statuses. A settled part is a statement in one thought
+// part-decision.ts's, which reads this module's statuses, but for two sentences the markup makes for one, which
+// its script's header names. A settled part is a statement in one thought
 // that the other thought of its pair shows is no longer true or no longer open; both thoughts stand whatever is
 // decided.
 //

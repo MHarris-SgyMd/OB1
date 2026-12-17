@@ -49,8 +49,8 @@ import svelteConfig from './svelte.config.js';
 // what it was asked. PR 3d-2: and the writer the actions call it through, which answers `core.writes` and keeps what
 // it was asked to write, with whether the session may decide (`core.may`) and of which operation that was asked.
 const LIB = join(import.meta.dir, 'src/lib');
-// The session the load and the actions run as, and the tag its flash carries (review pass 2): the first 16 hex digits
-// of its id's SHA-256, worked out here and not asked of the module that makes it.
+// The session the load and the actions run as, and the tag its flash carries (PR 3d-2's review pass 2): the first 16
+// hex digits of its id's SHA-256, worked out here and not asked of the module that makes it.
 const SESSION = 'session-one';
 const flashTagOf = (id: string): string => createHash('sha256').update(id).digest('hex').slice(0, 16);
 const TAG = flashTagOf(SESSION);
@@ -369,11 +369,11 @@ console.log('▸ a part that waits, a quote that is not in place, outside text')
 	// Three pages, so that each of the page's own lines is met: a decided part beside a proposal the pass settled; a
 	// pending and a stale part, the stale one at an outside thought a third supersedes; an accepted part at a moved text.
 	// PR 3d-2: and a fourth, a session that may decide, on a part whose accept was refused with force offered.
-	// Review pass 1: and a fifth, the planted part itself to such a session, a refusal beside it. The row that holds
-	// "no line of the page's own prints a planted text" read the planted part with no session and no refusal, so the
-	// two new marks stood on a page with no planted text: a later change that printed a judge's reason or a
-	// reviewer's note inside the form, in a label or a hidden field, would have passed, the form being exempt from
-	// the indent by its mark.
+	// PR 3d-2's review pass 1: and a fifth, the planted part itself to such a session, a refusal beside it. The row
+	// that holds "no line of the page's own prints a planted text" read the planted part with no session and no
+	// refusal, so the two new marks stood on a page with no planted text: a later change that printed a judge's
+	// reason or a reviewer's note inside the form, in a label or a hidden field, would have passed, the form being
+	// exempt from the indent by its mark.
 	const MAY_DECIDE_HERE = { canReview: true, done: null };
 	const deciding = page([{}], 'status=all&limit=5', {}, MAY_DECIDE_HERE, partRefused({ id: P, was: 'pending', note: 'a note typed', forceable: true, error: 'the words of a refusal' }));
 	const othersDeciding = page([OTHERS], 'status=all&limit=5', {}, MAY_DECIDE_HERE, partRefused({ id: P, was: 'accepted', wasAt: DECIDED.reviewed_at, note: 'a note typed', error: 'the words of a refusal' }));
@@ -723,11 +723,11 @@ console.log('▸ a decision on a part');
 			&& refusal('REFUSED_PART_ALREADY_DECIDED', { status: 'rejected', sinceRead: false }, 'reject') === 'This part is already rejected; the decision would change nothing.'
 			&& refusal('REFUSED_PART_ALREADY_DECIDED', { status: '<b>gone</b>' }, 'reject') === 'This part is already rejected; the decision would change nothing.',
 		`a part that is gone, one that is no longer as the page showed it (decided since, set stale since, decided again to the same status, or in a status the page does not know) and a decision that would change nothing are each refused in the page's words, with no time of the part's decision: the row, listed again, is the read (${refusal('REFUSED_PART_STALE_READ', { status: 'rejected', sameStatus: false }).slice(0, 80)})`);
-	// Review pass 2. What a refusal says of the part's row is a sentence of its own, for the page to say beside that
-	// row alone; the status the part is in now, for a refusal with no row; and whether the decision may have been made
-	// though the brain did not confirm it. The refusal's last words sent a reader to a row the page did not hold, on
-	// the default list above all, which a part decided since has left; and the top of the page said "refused, and
-	// nothing was written" of a decision the brain did not answer in time.
+	// PR 3d-2's review pass 2. What a refusal says of the part's row is a sentence of its own, for the page to say
+	// beside that row alone; the status the part is in now, for a refusal with no row; and whether the decision may
+	// have been made though the brain did not confirm it. The refusal's last words sent a reader to a row the page did
+	// not hold, on the default list above all, which a part decided since has left; and the top of the page said
+	// "refused, and nothing was written" of a decision the brain did not answer in time.
 	const REREAD = 'Its row shows it as it is now: read it, then decide from there.';
 	const REREAD_AGAIN = 'Its row shows who decided it, when and with what note: read it, then decide from the row as it is now.';
 	const REREAD_DONE = 'Its row shows who decided it and with what note.';
@@ -800,10 +800,11 @@ console.log('▸ a decision on a part');
 		`a reject of an accepted part carries the time of the accept the row showed, and lands at the default list's bare address (${undone.location ?? undone.threw}; ${undone.set[0]?.value})`);
 	// A refusal: the page's data for it, no cookie, and the page it renders. The row is the part as it is now, the
 	// refusal beside it, before its form and described on its buttons, the note kept in its field.
-	// Review pass 1: "Accept anyway" is a button of the row's own form, so it posts the note as the field holds it.
-	// It was a form of its own with the refused post's note hidden in it, beside a field that showed that note and
-	// could be changed: a reason typed after reading both thoughts was dropped. And the top of the page points to
-	// the row: the answer to a refused post opens at its top, where nothing was said of a refusal far down a list.
+	// PR 3d-2's review pass 1: "Accept anyway" is a button of the row's own form, so it posts the note as the field
+	// holds it. It was a form of its own with the refused post's note hidden in it, beside a field that showed that
+	// note and could be changed: a reason typed after reading both thoughts was dropped. And the top of the page
+	// points to the row: the answer to a refused post opens at its top, where nothing was said of a refusal far
+	// down a list.
 	const anywayOf = (form: string): string => /<button type="submit" formaction="[^"]*" name="force" value="1" [^>]*>Accept anyway<\/button>/.exec(form)?.[0] ?? '';
 	const pointerOf = (html: string): string => { const m = /<p [^>]*data-testid="review-refused">([\s\S]*?)<\/p>/.exec(html); return m ? `${unescaped(m[1].replace(/<[^>]+>/g, ''))} → ${/<a href="([^"]*)"/.exec(m[1])?.[1] ?? 'no link'}` : 'none'; };
 	const POINTS = `That post changed nothing: the row of part ${P.slice(0, 8)} says why. → #part-${P}`;
@@ -871,10 +872,10 @@ console.log('▸ a decision on a part');
 			&& /<input name="note" [^>]*value="typed before the refusal"/.test(marked(afterUnread, 'review')[0] ?? '') && marked(afterUnread, 'force').length === 0 && count(afterUnread, `id="refusal-${P}"`) === 1 && anywayOf(afterUnread) === '' && pointerOf(afterUnread) === POINTS
 			&& notMine.data?.forceable === false,
 		`a refusal of a decision on a part this page does not list is said above the page's filter, once, with where to look and, where force waives it, "Accept anyway" with the read the form carried; a part that is gone is said so with nowhere to look and no force; and a form that names no part, or does not say what the page showed, is refused by the page, nothing asked of the core, the note typed handed back and no force offered (${topOf(elsewhere).slice(-90)})`);
-	// Review pass 2. A part decided since the page showed it, through the action. Where the page lists it, the refusal
-	// stands beside its row and ends on what the row shows. Where it does not, as on the pending list the part has
-	// left, the refusal is at the top and names the status the part is in now, with that status's list a link away,
-	// at the page's size: it sent its reader to "its row" on a page that held none.
+	// PR 3d-2's review pass 2. A part decided since the page showed it, through the action. Where the page lists it,
+	// the refusal stands beside its row and ends on what the row shows. Where it does not, as on the pending list the
+	// part has left, the refusal is at the top and names the status the part is in now, with that status's list a link
+	// away, at the page's size: it sent its reader to "its row" on a page that held none.
 	core.writes = { status: 409, ok: false, body: { code: 'REFUSED_PART_STALE_READ', retryable: false, id: P, status: 'rejected', sameStatus: false } };
 	const stale = await run('accept', 'status=pending&limit=5', { id: P, was: 'pending' });
 	const STALE_SAID = 'This part is not as this page showed it: it is rejected now (a reviewer decided it since).';
@@ -888,7 +889,8 @@ console.log('▸ a decision on a part');
 			// A refusal that names no status keeps the general words: the part may be on another page of this list.
 			&& whereOf(elsewhere) === 'no link' && topOf(elsewhere).includes('it may be on another page of this list, or under another status'),
 		`a part decided since the page showed it is refused with the status it is in now: beside its row the refusal ends on what the row shows, and on a list that no longer holds the part it is said at the top with that status's list a link away, at the page's size, and no word of a row (${whereOf(staleGone)})`);
-	// A decision the brain did not confirm: the top of the page does not say it was refused, nor that nothing was written.
+	// A decision the brain did not confirm: the top of the page says it may have been made. One that was never sent
+	// was not made, and the top says its post changed nothing.
 	core.writes = { status: 504, ok: false, body: { code: 'GUI_TIMEOUT' } };
 	const late = await run('accept', ALL, { id: P, was: 'pending' });
 	core.writes = { status: 502, ok: false, body: { code: 'GUI_UNREACHABLE' } };
@@ -896,13 +898,13 @@ console.log('▸ a decision on a part');
 	assert(late.status === 504 && late.data?.unsure === true && pointerOf(page([{ ...DECIDED }], ALL, {}, MAY, late.data)) === POINTS_UNSURE
 			&& unsent.status === 502 && unsent.data?.unsure === false && pointerOf(page([{}], ALL, {}, MAY, unsent.data)) === POINTS,
 		`a decision the brain did not answer in time is pointed to as one that may have been made, with what is known on its row, and one that was never sent as a post that changed nothing (${pointerOf(page([{ ...DECIDED }], ALL, {}, MAY, late.data)).slice(0, 80)})`);
-	// Review pass 3. A note is typed for one decision. The row's field took a refused decision's note back whatever
-	// the row then offered: a part another reviewer accepted first lists as accepted, its form offering the reject
-	// alone, with a note typed for the accept in its field, a click from being recorded with the reject. It comes back
-	// only where the row still offers the decision it was typed for.
-	// And a second click's post, refused because the first click made the decision: the top said "That decision was
-	// not made, and nothing was written" of a decision the visitor had just made. It says the post changed nothing,
-	// which holds there too, and the row says the part already is what the decision asked.
+	// PR 3d-2's review pass 3. A note is typed for one decision. The row's field took a refused decision's note back
+	// whatever the row then offered: a part another reviewer accepted first lists as accepted, its form offering the
+	// reject alone, with a note typed for the accept in its field, a click from being recorded with the reject. It
+	// comes back only where the row still offers the decision it was typed for. And a second click's post, refused
+	// because the first click made the decision: the top said "That decision was not made, and nothing was written" of
+	// a decision the visitor had just made. It says the post changed nothing, which holds there too, and the row says
+	// the part already is what the decision asked.
 	const noteIn = (html: string): string => unescaped(/<input name="note" [^>]*value="([^"]*)"/.exec(marked(html, 'review')[0] ?? '')?.[1] ?? 'no field');
 	core.writes = { status: 409, ok: false, body: { code: 'REFUSED_PART_ALREADY_DECIDED', retryable: false, id: P, status: 'rejected', sinceRead: true } };
 	const again = await run('reject', ALL, { id: P, was: 'pending', note: 'does not follow from the newer thought' });
@@ -952,11 +954,11 @@ console.log('▸ a decision on a part');
 	};
 	core.mayAsked = [];
 	const flashed = await served(`${TAG}.reject.${P}.pending`, true), forged = await served(`${TAG}.Accepted every part`, true), plain = await served(undefined, false);
-	// Review pass 2: a flash another session set, or one with no tag, is cleared and not said. The cookie is the
-	// browser's for its minute, and outlives a session that ended on the page after the decision.
+	// PR 3d-2's review pass 2: a flash another session set, or one with no tag, is cleared and not said. The
+	// cookie is the browser's for its minute, and outlives a session that ended on the page after the decision.
 	const others = await served(`${flashTagOf('session-two')}.reject.${P}.pending`, true), untagged = await served(`reject.${P}.pending`, true);
-	// Review pass 1: a list the core does not answer keeps the cookie, so the next page says what the decision did.
-	// The load cleared it before the read, and the error page went out with the cookie gone.
+	// PR 3d-2's review pass 1: a list the core does not answer keeps the cookie, so the next page says what the
+	// decision did. The load cleared it before the read, and the error page went out with the cookie gone.
 	const unanswered = await served(`${TAG}.reject.${P}.pending`, true, true);
 	core.may = false;
 	core.readFails = false;
@@ -991,7 +993,7 @@ console.log('▸ the page around the list');
 	core.answer = { status: 'accepted', parts: [normalisePart(row({ ...DECIDED }))], cursor: NEXT, remaining: 7, pastCursor: false };
 	// What this load asks, and no load a row above made (PR 3d-2: the decision's rows run the load too).
 	core.asked = [];
-	let served =`the load was not loaded: ${loadFailed}`;
+	let served = `the load was not loaded: ${loadFailed}`;
 	if (load) try { served = render(Page, { props: { data: (await load({ url: new URL(`http://gui.test/dashboard/parts?status=accepted&limit=1&after=${OWN}`), locals: { session: { id: SESSION }, sessionCookie: 'sid' }, cookies: { get: () => undefined, delete: () => undefined } } as never)) as never } }).body; } catch (e) { served = `the load threw: ${(e as Error).message}`; }
 	assert(JSON.stringify(core.asked) === JSON.stringify([{ op: 'list_settled_parts', input: { status: 'accepted', limit: 1, after: OWN } }])
 			&& JSON.stringify(hrefs(served, 'next')) === JSON.stringify([`/dashboard/parts?status=accepted&limit=1&after=${NEXT}`]) && JSON.stringify(hrefs(served, 'first')) === JSON.stringify(['/dashboard/parts?status=accepted&limit=1'])

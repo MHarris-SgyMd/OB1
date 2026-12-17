@@ -14,8 +14,10 @@
 	// state and holds what it prints (review pass 2).
 	//
 	// A decision's form (SMD-4446 PR 3d-2) is markup too: which buttons a row offers and their words, what a decision
-	// that landed says and what a refusal says are $lib/part-decision's. A row's form carries what the page showed of
-	// its part, the status and a decided part's time, which the core compares with the part as it is.
+	// that landed says and what a refusal says are $lib/part-decision's. Two sentences at the top are the page's own:
+	// where to look for a part a refusal names and this page does not list, and the line that points to a refused
+	// row. A row's form carries what the page showed of its part, the status and a decided part's time, which the
+	// core compares with the part as it is.
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 	const apply = (e: Event) => (e.currentTarget as HTMLSelectElement).form?.requestSubmit();
 	const tidyForm = tidy(PARTS_FORM_DEFAULTS);
@@ -25,10 +27,11 @@
 	/** A part as a button's label names it: its id's first eight characters, enough to tell the page's rows apart. */
 	const short = (id: string) => id.slice(0, 8);
 	/**
-	 * A refusal of a decision on this row: said beside it, with "Accept anyway" where force waives it. That button is
-	 * the row's own form's (review pass 1: it was a form of its own, which posted the note of the refused decision
-	 * while the row's field beside it, filled with that note, could be changed: a reason typed after reading both
-	 * thoughts was dropped). It posts what the row shows now and the note as its field holds it, with force.
+	 * A refusal of a decision on this row: said beside it, with "Accept anyway" where force waives it and the row
+	 * still takes an accept. That button is the row's own form's (PR 3d-2's review pass 1: it was a form of its own,
+	 * which posted the note of the refused decision while the row's field beside it, filled with that note, could be
+	 * changed: a reason typed after reading both thoughts was dropped). It posts what the row shows now and the note
+	 * as its field holds it, with force.
 	 */
 	const refusalOf = (p: Part) => (form?.id === p.id ? form : null);
 	/**
@@ -37,9 +40,9 @@
 	 */
 	const unplaced = $derived(form?.error && !data.parts.some((p) => p.id === form?.id) ? form : null);
 	/**
-	 * The part a refusal stands beside, for the line at the top that points to it (review pass 1). The answer to a
-	 * refused decision is a new document, which opens at its top: on a list of 25 to 200 parts a refusal beside a row
-	 * far down was out of view, and the page looked as if the decision had been made.
+	 * The part a refusal stands beside, for the line at the top that points to it (PR 3d-2's review pass 1). The
+	 * answer to a refused decision is a new document, which opens at its top: on a list of 25 to 200 parts a refusal
+	 * beside a row far down was out of view, and the page looked as if the decision had been made.
 	 */
 	const placed = $derived(form?.error && form.id && !unplaced ? form : null);
 </script>
@@ -56,8 +59,8 @@
 	{/if}
 	{#if unplaced}
 		<!-- Where to look, but for a part gone: no status lists that one. Where the refusal says the status the part
-		     is in now, that status's list, a link away (review pass 2: a part decided since has left the pending list,
-		     and the refusal's last words sent its reader to a row this page did not hold). -->
+		     is in now, that status's list, a link away (PR 3d-2's review pass 2: a part decided since has left the
+		     pending list, and the refusal's last words sent its reader to a row this page did not hold). -->
 		<p class="text-sm text-amber-300 [overflow-wrap:anywhere]" role="alert" data-testid="review-error">{unplaced.error}{#if unplaced.id && !unplaced.gone}{' '}(part <span class="font-mono">{unplaced.id}</span> is not on this page{#if unplaced.now}: it is under <a href={firstPageOf({ status: unplaced.now, limit: data.q.limit }, `${base}/parts`)} class="underline hover:text-primary-light" data-testid="review-where">Status “{unplaced.now}”</a> now, a list oldest judged first, a page at a time{:else}: it may be on another page of this list, or under another status; Status “all” lists every part, oldest judged first, a page at a time{/if}){/if}</p>
 		{#if unplaced.id && unplaced.forceable}
 			<!-- "Accept anyway" for a part this page does not list: no row's form can carry it, so the decision as it was
@@ -74,10 +77,11 @@
 	{/if}
 	{#if placed?.id}
 		<!-- Where the refusal is: the row's own line is the alert, and this one the way to it from the top of the page.
-		     Review pass 2: it said "refused, and nothing was written" of every decision that did not land, one the
-		     brain did not answer in time among them, which may have been made. Review pass 3: and then "That decision
-		     was not made" of a second click's post, refused because the first click had made it. The line says what
-		     holds on every path to it, that this post changed nothing, and the row says the rest. -->
+		     PR 3d-2's review pass 2: it said "refused, and nothing was written" of every decision that did not land,
+		     one the brain did not answer in time among them, which may have been made. PR 3d-2's review pass 3: and
+		     then "That decision was not made" of a second click's post, refused because the first click had made it.
+		     A decision the brain did not confirm is said as one that may have been made. Of every other the line says
+		     what holds on each path to it, that this post changed nothing, and the row says the rest. -->
 		<p class="text-sm text-amber-300" data-testid="review-refused">{placed.unsure ? 'That decision may have been made, though the brain did not confirm it' : 'That post changed nothing'}: <a href="#part-{placed.id}" class="underline hover:text-primary-light">the row of part <span class="font-mono">{short(placed.id)}</span></a> says {placed.unsure ? 'what is known' : 'why'}.</p>
 	{/if}
 

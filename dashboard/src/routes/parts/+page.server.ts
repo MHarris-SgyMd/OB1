@@ -29,13 +29,14 @@ export const load: PageServerLoad = async (event) => {
 	const said = event.cookies.get(flash);
 	const q = readParts(event.url.searchParams);
 	const v = (await read(event, session, 'list_settled_parts', partsInput(q))) as PartsResult;
-	// Cleared once the list has answered, on the page that says it (review pass 1: it was cleared before the read, so
-	// a list the core did not answer sent the error page with the cookie gone, and what the decision did, and what
-	// force waived, was never said). Kept past a failed load, it is said by the next page within its minute.
+	// Cleared once the list has answered, on the page that says it (PR 3d-2's review pass 1: it was cleared before
+	// the read, so a list the core did not answer sent the error page with the cookie gone, and what the decision
+	// did, and what force waived, was never said). Kept past a failed load, it is said by the next page within its
+	// minute.
 	if (said !== undefined) event.cookies.delete(flash, cookieOptions(event.url, event.locals.breakglass));
-	// The flash is the session's that made the decision (review pass 2): kept past a load that failed, or a session
-	// that ended there, it could be met by another key signed in on the same browser within its minute, and told it
-	// of a decision that key did not make. Another session's is cleared and not said.
+	// The flash is the session's that made the decision (PR 3d-2's review pass 2): kept past a load that failed, or
+	// a session that ended there, it could be met by another key signed in on the same browser within its minute,
+	// and told it of a decision that key did not make. Another session's is cleared and not said.
 	const mine = said ? flashOf(session.id, said) : null;
 	return partsPage(v, q, `${base}/parts`, { canReview: may(session, 'review_settled_part'), done: mine ? partDone(mine) : null });
 };
@@ -76,7 +77,8 @@ async function decide(event: RequestEvent, decision: PartDecision) {
 		// No such part: no status lists it, so the page says nothing of where to find it.
 		gone: code === 'NOT_FOUND',
 		// What a part no longer as the form read it says of its row, the status it is in now, and whether the
-		// decision may have been made though the brain did not confirm it: the page's to place (review pass 2).
+		// decision may have been made though the brain did not confirm it: the page's to place (PR 3d-2's review
+		// pass 2).
 		reread: partReread(code, facts),
 		now: partNow(code, facts),
 		unsure: partUnsure(code, answer.status),

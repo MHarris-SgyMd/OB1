@@ -1076,8 +1076,8 @@ async function writesArm() {
       `…its proposals page lists them but offers no decision, and its reject is refused (${readProposals.status}, ${readReject.status})`);
     // The settled parts page (SMD-4446 PR 3d-2): read, its parts listed, the page saying this session decides none
     // and who may; no form in the page but its filter, a GET, and no action named; and a reject a form would post
-    // refused. Review pass 1: the row asked for no form marked as a decision's, which a POST form under another mark
-    // passed; it asks what the read rows asked of this page before any session was offered a decision.
+    // refused. PR 3d-2's review pass 1: the row asked for no form marked as a decision's, which a POST form under
+    // another mark passed; it asks what the read rows asked of this page before any session was offered a decision.
     const readPartsPage = await get("/parts?status=all&limit=200");
     const listedPart = /<li[^<>]*id="part-([0-9a-f-]{36})"/.exec(readPartsPage.html)?.[1] ?? "00000000-0000-4000-8000-000000000000";
     const readPartReject = await post("/parts?/reject&status=all&limit=200", { id: listedPart, was: "pending" });
@@ -1208,9 +1208,10 @@ async function writesArm() {
   // older thought of the stale one on that thought's own edit page, as a visitor would, so the part was judged at a
   // text that has changed (a part's recorded fingerprints cannot be planted as moved: 151's trigger keeps them): its
   // accept is refused, said beside it with "Accept anyway", a button of the row's own form, made through it under a
-  // note changed in the row's field after the refusal, and rejected again, so no accepted part outlives the arm. Each by its row's own form, posted as a browser posts it, its hidden fields and the action
-  // it names, answered by a redirect to the page's own place and a flash cookie, as the proposals' are. What the page
-  // says of each is its library's own sentence, read from it (part-decision.ts), as the read rows above read theirs.
+  // note changed in the row's field after the refusal, and rejected again, so no accepted part outlives the arm. Each
+  // by its row's own form, posted as a browser posts it, its hidden fields and the action it names, answered by a
+  // redirect to the page's own place and a flash cookie, as the proposals' are. What the page says of each is its
+  // library's own sentence, read from it (part-decision.ts), as the read rows above read theirs.
   const PARTS_AT = "/parts?status=all&limit=200";
   const PLANTED_JUDGE = "consolidate:ci-gui-smoke@p4d6";
   const unhtml = (v: string) => v.replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
@@ -1233,7 +1234,7 @@ async function writesArm() {
     /** What the first element with this mark says, in the markup given: a refusal's words, or what a decision did. */
     const saidIn = (html: string, testid: string) => unhtml((new RegExp(`<p [^<>]*data-testid="${testid}"[^<>]*>([\\s\\S]*?)</p>`).exec(html.replace(/<!--[\s\S]*?-->/g, ""))?.[1] ?? "").replace(/<[^<>]+>/g, "").replace(/\s+/g, " ").trim());
     const errors = (html: string) => [...html.matchAll(/<p [^<>]*data-testid="review-error"/g)].length;
-    /** The row the top of a page points to after a refusal beside a row, by its anchor (review pass 1): the answer to a refused post opens at its top. */
+    /** The row the top of a page points to after a refusal beside a row, by its anchor (PR 3d-2's review pass 1): the answer to a refused post opens at its top. */
     const pointsTo = (html: string) => /<p [^<>]*data-testid="review-refused"[^<>]*>[^<]*<a href="#part-([0-9a-f-]{36})"/.exec(html.replace(/<!--[\s\S]*?-->/g, ""))?.[1] ?? "";
     const partDecidedBy = (row: string) => /data-testid="decided-by"[^<>]*>Decided by ([^<]+)</.exec(row)?.[1] ?? "";
     // The signed-in key's name, as the nav shows it: a decided part's line must name it.
@@ -1272,10 +1273,10 @@ async function writesArm() {
         && partForm(twice.html, "force") === "" && !/name="force"/.test(twiceRow) && /· rejected /.test(twiceRow) && fieldsOf(partForm(twiceRow, "review")).was === "rejected"
         && pointsTo(twice.html) === pendingPart.id && twice.html.search(/<p [^<>]*data-testid="review-refused"/) < twice.html.search(/<form [^<>]*data-testid="filters"/) && pointsTo(rejected.html) === "",
       `an accept posted from the form the page showed before that reject is refused, the part no longer as that page showed it: said beside the row, which is rejected and carries that read now, with no force offered, and the top of the page points to that row, as it does after no decision that landed (${twice.status})`);
-    // Review pass 2: the same post from the pending list, which the part has left. That is where a reviewer's second
-    // tab stands by default. The refusal has no row to stand beside: it is said at the top, with the status the part
-    // is in now and that status's list a link away, and no word of a row (its last words sent the reader to "its
-    // row" on a page that held none).
+    // PR 3d-2's review pass 2: the same post from the pending list, which the part has left. That is where a
+    // reviewer's second tab stands by default. The refusal has no row to stand beside: it is said at the top, with
+    // the status the part is in now and that status's list a link away, and no word of a row (its last words sent
+    // the reader to "its row" on a page that held none).
     const twiceGone = await post("/parts?/accept&status=pending&limit=200", fieldsOf(firstForm));
     const goneSaid = saidIn(twiceGone.html, "review-error");
     const whereNow = unhtml(/<a href="([^"]*)"[^<>]*data-testid="review-where"/.exec(twiceGone.html)?.[1] ?? "");
@@ -1290,10 +1291,10 @@ async function writesArm() {
     const movedText = olderText === "" ? { status: 0 } : await post(`/thoughts/${olderOfStale}/edit?/save`, { content: `${olderText} The operator GUI smoke's write arm added this sentence, so a part judged at this text has moved (SMD-4446).`, if_unchanged_since: hidden(editOlder.html, "if_unchanged_since") ?? "" }, true);
     assert(olderOfStale !== "" && movedText.status === 303, `the arm edits the older thought of the planted stale part on that thought's edit page (${editOlder.status}, ${movedText.status})`);
     // An accept the core refuses for a moved text is said beside its part with "Accept anyway", nothing written.
-    // Review pass 1: that is a button of the row's own form, whose field holds the note the accept posted, so the
-    // forced accept carries the note as the field holds it when the button is clicked (it was a form of its own with
-    // the refused post's note hidden in it, and a note changed in the row's field after the refusal was dropped).
-    // The arm changes the note before it clicks, as a reviewer who then read both thoughts would.
+    // PR 3d-2's review pass 1: that is a button of the row's own form, whose field holds the note the accept posted,
+    // so the forced accept carries the note as the field holds it when the button is clicked (it was a form of its
+    // own with the refused post's note hidden in it, and a note changed in the row's field after the refusal was
+    // dropped). The arm changes the note before it clicks, as a reviewer who then read both thoughts would.
     const staleRow = rowOf((await get(PARTS_AT)).html, stalePart.id);
     const staleForm = partForm(staleRow, "review");
     const refusedAccept = await post(`/parts${partAction(staleForm, "accept")}`, { ...fieldsOf(staleForm), note: "the GUI smoke read both" });

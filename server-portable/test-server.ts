@@ -14707,7 +14707,8 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
     if (o.ok) return decision.partDone(decision.partFlash(d, asked.input.id, o.value)) ?? "no words for the decision";
     const body = refusalValue(o.refusal);
     // The refusal's own words, then what it says of the part's row, which the page says beside that row alone
-    // (review pass 2), and after a bar the status the page takes the part to be in now, for a refusal with no row.
+    // (PR 3d-2's review pass 2), and after a bar the status the page takes the part to be in now, for a refusal
+    // with no row.
     const reread = decision.partReread(String(body.code), body), now = decision.partNow(String(body.code), body);
     return `${decision.partForceable(String(body.code), d, asked.posted.force) ? "force offered: " : ""}${decision.partRefusal(String(body.code), body, d, asked.posted.was) ?? `no words for ${String(body.code)}`}${reread ? ` ${reread}` : ""}${now ? ` | ${now}` : ""}`;
   };
