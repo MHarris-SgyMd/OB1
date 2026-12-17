@@ -5638,7 +5638,7 @@ console.log("\n[99] Migration 111: a thought's own subject — a `subject` facet
     assert(/111/.test(c) && /SMD-3306/.test(c), `${sig}'s comment names 111 and the ticket`);
   }
   const tableComment = (await one<{ c: string | null }>(TABLE_COMMENT_SQL, ["thought_facets"])).c ?? "";
-  assert(/five kinds registered/.test(tableComment) && /subject \(111\)/.test(tableComment) && /111/.test((await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["thought_facets_validate()"])).c ?? ""),
+  assert(/six kinds registered/.test(tableComment) && /subject \(111\)/.test(tableComment) && /111/.test((await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["thought_facets_validate()"])).c ?? ""),
     "thought_facets' comment registers the subject kind (five since 134), and the validator's names 111");
 
   // The key's shape: one rule, four namespaces.
@@ -7324,15 +7324,15 @@ console.log("\n[108] Migration 120: a work thread's edges — the thoughts holdi
     assert(/120/.test(c) && /SMD-3306/.test(c), `${sig}'s comment names 120 and the ticket`);
   }
   const validatorComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["thought_facets_validate()"])).c ?? "";
-  assert(/For a relation since 120: one naming a subject key is a thread's edge/.test(validatorComment) && /Migrations 042, 053, 084, 102, 111, 120, 134, 169\.$/.test(validatorComment),
-    `the validator's comment says what a thread's edge is and names its migrations, 120, 134 and 169 the last (${validatorComment.slice(-60)})`);
+  assert(/For a relation since 120: one naming a subject key is a thread's edge/.test(validatorComment) && /Migrations 042, 053, 084, 102, 111, 120, 134, 169, 173\.$/.test(validatorComment),
+    `the validator's comment says what a thread's edge is and names its migrations, 120, 134, 169 and 173 the last (${validatorComment.slice(-60)})`);
   const closeComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["close_thought_subject(uuid, uuid, text)"])).c ?? "";
   const indexComments = await q<{ c: string | null }>(`SELECT obj_description(to_regclass(n), 'pg_class') AS c FROM unnest(ARRAY['thought_facets_relation_active_uniq', 'thought_facets_relation_thread_uniq', 'thought_facets_thread_key_idx']) n`);
   const payloadComment = (await one<{ c: string | null }>(`SELECT col_description('thought_facets'::regclass, attnum) AS c FROM pg_attribute WHERE attrelid = 'thought_facets'::regclass AND attname = 'payload'`)).c ?? "";
   const tableComment = (await one<{ c: string | null }>(TABLE_COMMENT_SQL, ["thought_facets"])).c ?? "";
   assert(/113/.test(closeComment) && /since 120 a close re-links the subject''?s thread/.test(closeComment) && indexComments.every((r) => /120/.test(r.c ?? ""))
-         && /Since 120 a relation may be a thread's edge/.test(payloadComment) && /Since 120 a relation is also a work thread's edge/.test(tableComment) && /Migrations 042, 053, 084, 102, 111, 120, 130, 134 /.test(tableComment),
-    `the catalog: close_thought_subject's comment says a close re-links, the indexes', the payload's and the table's name 120 (the table's restated by 130, [116], and 134, [121]) (${closeComment.slice(-200)})`);
+         && /Since 120 a relation may be a thread's edge/.test(payloadComment) && /Since 120 a relation is also a work thread's edge/.test(tableComment) && /Migrations 042, 053, 084, 102, 111, 120, 130, 134, 173 /.test(tableComment),
+    `the catalog: close_thought_subject's comment says a close re-links, the indexes', the payload's and the table's name 120 (the table's restated by 130, [116], 134, [121], and 173, [157]) (${closeComment.slice(-200)})`);
 
   // A thread kept by the triggers, through the door: written, a thought come between, one re-keyed away, one closed.
   const a = await thought("a", "2026-11-01T00:00:00Z"), b = await thought("b", "2026-11-02T00:00:00Z"), c = await thought("c", "2026-11-03T00:00:00Z"), d = await thought("d", "2026-11-04T00:00:00Z");
@@ -18229,7 +18229,7 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
     assert(closed === false, `once the source stops stating the parent_of link it is closed, and the two are no longer linked (${closed})`);
     await record(parent, [{ relation: "parent_of", target: "SMD-8762" }, { relation: "child_of", target: "SMD-8760" }]);
     const comments = [await comment("thought_facets_validate()"), await comment("record_source_links(uuid, text, jsonb)"), await comment("consolidation_tickets_linked(jsonb, jsonb)")];
-    assert(/references \| child_of \| parent_of \(since 169\) \| blocks/.test(comments[0]) && /Migrations 042, 053, 084, 102, 111, 120, 134, 169\./.test(comments[0])
+    assert(/references \| child_of \| parent_of \(since 169\) \| blocks/.test(comments[0]) && /Migrations 042, 053, 084, 102, 111, 120, 134, 169[,.]/.test(comments[0])
         && /since 169, parent_of \(SMD-5218\)/.test(comments[1]) && /child_of \| parent_of \(since 169\) \| blocks/.test(comments[2]) && /Migrations 079, 169 \(SMD-2448, SMD-5218\)/.test(comments[2]),
       "each function's comment names parent_of and 169");
     // 079 and 134 re-applied by hand each put back a body with no parent_of (preflight's remedies name 169 after them);
@@ -18250,6 +18250,8 @@ console.log("\n[153] Migration 169: the parent's side of child_of (SMD-5218) —
     assert(reapplied === file && (await functionsNamed("record_source_links")) === 1 && (await functionsNamed("consolidation_tickets_linked")) === 1 && (await functionsNamed("thought_facets_validate")) === 1
         && await linked("SMD-8761", "SMD-8762"),
       "a re-apply of 169 leaves one body of each and the link standing");
+    // 169 re-applied puts back its validator, from before the support kind (SMD-3896): the shipped one restored.
+    await restoreShipped("thought_facets_validate");
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 200)})`);
   } finally {
@@ -18974,6 +18976,317 @@ console.log("\n[156] Migration 172: priority override findings — on an unsettl
       `a re-apply is a no-op: every finding as it was, one CHECK on the kind, the seven bodies the same (${reapplied.slice(0, 80)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[157] Migration 173: support records for derived thoughts (SMD-3896) — applied over a brain holding derived_from, no stored row changes and every derived_from element reads through thought_support_entries as one set, coverage unknown; record_support writes a support facet naming each source at its version, its relation and its set, and support_of reads it one level deep: a summary of A and B as two sets stays supported with A deleted or superseded, and as one set does not; a moved source still counts; a thought with no record reads none and coverage unknown, a complete record whose every set fell unsupported; a self-reference refused by name, through the writer and on a raw insert; a cycle stored and read each way; SOURCE_NOT_FOUND (forgotten said), SOURCE_MOVED, THOUGHT_MOVED, FORGOTTEN, BAD_RECORD as values; a second record replaces the first, an identical one is unchanged, a raw rewrite refused, one standing per thought; the writer the key's; support_dependents both origins, the support side through its GIN index; the view reads a thought with a record through it alone; the support group's grants; each comment; 169 by hand refuses the kind and the restore brings it back; a re-apply a no-op");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_support_records.sql")) ?? "no NNN_support_records.sql";
+  type Rec = { ok: boolean; error?: string; id?: string; replaced?: string | null; unchanged?: boolean; entries?: number; sets?: number; reason?: string;
+               sources?: { source_id: string; forgotten?: boolean; fingerprint?: string; now?: string }[]; fingerprint?: string; now?: string; forgotten_at?: string };
+  type Entry = { source_id: string; relation: string; set: number | null; source_state: string };
+  type Of = { thought_id: string; origin: string; state: string; coverage: string; thought_moved: boolean | null; entries: Entry[];
+              sets: { set: number; standing: boolean; entries: number }[]; facet_id: string | null; writer: Record<string, unknown> | null;
+              recipe: Record<string, unknown> | null; written_at: string | null } | { forgotten: true } | null;
+  const thought = async (content: string, extra: Record<string, unknown> = {}) =>
+    (await db.query<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, NULL::vector) AS r`, [`[157] ${content}`, JSON.stringify({ metadata: { source: "test" }, ...extra })])).rows[0].r.id;
+  const rec = async (id: string, record: unknown) =>
+    (await db.query<{ r: Rec }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [id, JSON.stringify(record)])).rows[0].r;
+  const of = async (id: string) => (await db.query<{ r: Of }>(`SELECT support_of($1::uuid) AS r`, [id])).rows[0].r;
+  const read = async (id: string) => { const r = await of(id); if (!r || "forgotten" in r) throw new Error(`support_of(${id}) read ${JSON.stringify(r)}`); return r; };
+  const setsOf = (r: { sets: { set: number; standing: boolean; entries: number }[] }) => r.sets.map((x) => `${x.set}:${x.standing ? "stands" : "fell"}:${x.entries}`).join(" ");
+  const states = async (id: string) => (await read(id)).entries.map((e) => `${e.set ?? "-"}:${e.source_state}`).join(" ");
+  const fp = async (id: string) => (await db.query<{ f: string }>(`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = $1::uuid`, [id])).rows[0].f;
+  const edit = async (id: string, content: string) =>
+    db.query(`UPDATE thoughts SET content = $2, content_fingerprint = content_fingerprint_of($2) WHERE id = $1::uuid`, [id, `[157] ${content}`]);
+  const raw = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "taken"; } catch (e) { return `refused: ${(e as Error).message.split("\n")[0]}`; } };
+  const e = (source_id: string, relation: string, set: number | null) => ({ source_id, relation, set });
+  const standing = async (id: string) => (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM thought_facets WHERE thought_id = $1::uuid AND kind = 'support' AND superseded_by IS NULL AND valid_until IS NULL`, [id])).rows[0].n;
+  const comment = async (sig: string) => (await db.query<{ c: string | null }>(`SELECT obj_description($1::regprocedure, 'pg_proc') AS c`, [sig])).rows[0].c ?? "";
+  try {
+    await restoreShipped("thought_facets_validate", "record_support", "support_of", "support_dependents");
+
+    // Applied over a brain holding derived_from: the file's objects taken away and 169's validator put back, the rows
+    // read, the file applied, the rows read again.
+    const d1 = await thought("a first report"), d2 = await thought("a second report");
+    const child = await thought("a digest of both reports", { derived_from: [d1, d2.toUpperCase()] });
+    await db.exec(`DROP VIEW thought_support_entries; DROP FUNCTION support_dependents(uuid, integer); DROP FUNCTION support_of(uuid); DROP FUNCTION record_support(uuid, jsonb);
+                   DROP INDEX thought_facets_support_active_uniq; DROP INDEX thought_facets_support_sources_idx`);
+    await reapply("169");
+    const snap = async () => (await db.query<{ t: string; f: string }>(
+      `SELECT (SELECT md5(COALESCE(string_agg(t::text, '|' ORDER BY t.id), '')) FROM thoughts t) AS t,
+              (SELECT md5(COALESCE(string_agg(f::text, '|' ORDER BY f.id), '')) FROM thought_facets f) AS f`)).rows[0];
+    const before = await snap();
+    const applied = await reapply(file.slice(0, 4));
+    const after = await snap();
+    const unread = (await db.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM thoughts t CROSS JOIN LATERAL jsonb_array_elements_text(t.derived_from) x
+        WHERE jsonb_typeof(t.derived_from) = 'array'
+          AND NOT EXISTS (SELECT 1 FROM thought_support_entries v WHERE v.thought_id = t.id AND v.source_id = lower(x)::uuid
+                            AND v.origin = 'derived_from' AND v.relation = 'derived_from' AND v.set_no = 1 AND v.coverage = 'unknown'
+                            AND v.facet_id IS NULL AND v.source_fingerprint IS NULL)`)).rows[0].n;
+    const childRows = (await db.query<{ s: string }>(`SELECT origin || '/' || relation || '/' || set_no || '/' || coverage AS s FROM thought_support_entries WHERE thought_id = $1::uuid ORDER BY source_id`, [child])).rows.map((r) => r.s);
+    const childOf = await read(child);
+    assert(applied === file && before.t === after.t && before.f === after.f && unread === 0
+        && JSON.stringify(childRows) === JSON.stringify(["derived_from/derived_from/1/unknown", "derived_from/derived_from/1/unknown"])
+        && childOf.origin === "derived_from" && childOf.coverage === "unknown" && childOf.state === "supported" && childOf.thought_moved === null
+        && setsOf(childOf) === "1:stands:2" && childOf.facet_id === null,
+      `applied over a brain holding derived_from, no row of thoughts or thought_facets changes, and every derived_from element reads through the view as one set, coverage unknown; support_of reads the same (${JSON.stringify(childRows)} | ${childOf.origin}, ${childOf.state}, ${setsOf(childOf)})`);
+
+    // The ticket's Verify: a summary of A and B as two sets, either suffices.
+    const a = await thought("report A"), b = await thought("report B");
+    const s = await thought("a summary of A and B");
+    const written = await rec(s, { entries: [e(a, "summarises", 1), e(b, "summarises", 2)], coverage: "complete" });
+    const fresh = await read(s);
+    assert(written.ok && written.entries === 2 && written.sets === 2 && written.replaced === null
+        && fresh.origin === "support" && fresh.state === "supported" && fresh.coverage === "complete" && fresh.thought_moved === false
+        && fresh.facet_id === written.id && fresh.entries.every((x) => x.source_state === "standing"),
+      `record_support writes a two-set record and support_of reads it standing (${JSON.stringify(written)} | ${JSON.stringify({ state: fresh.state, entries: fresh.entries })})`);
+    await db.query(`SELECT delete_thought($1::uuid)`, [a]);
+    const aGone = await read(s);
+    assert(aGone.state === "supported" && setsOf(aGone) === "1:fell:1 2:stands:1"
+        && (await states(s)) === "1:gone 2:standing",
+      `A deleted: set 2 still stands, so the summary reads supported, A's entry gone (${await states(s)} | ${setsOf(aGone)})`);
+    // The same with A superseded rather than deleted.
+    const a2 = await thought("report A, first text"), b2 = await thought("report B, first text");
+    const s2 = await thought("a summary of the first texts");
+    await rec(s2, { entries: [e(a2, "summarises", 1), e(b2, "summarises", 2)], coverage: "complete" });
+    await thought("report A, its correction", { supersedes: a2 });
+    const aSuperseded = await read(s2);
+    assert(aSuperseded.state === "supported" && (await states(s2)) === "1:superseded 2:standing",
+      `A superseded: set 2 still stands, the summary supported, A's entry superseded (${await states(s2)})`);
+    // One set {A, B}: losing A loses it.
+    const a3 = await thought("report A, joint"), b3 = await thought("report B, joint");
+    const s3 = await thought("a conclusion needing both");
+    await rec(s3, { entries: [e(a3, "supports", 1), e(b3, "assumes", 1)], coverage: "complete" });
+    await db.query(`SELECT delete_thought($1::uuid)`, [a3]);
+    const oneSet = await read(s3);
+    assert(oneSet.state === "unsupported" && setsOf(oneSet) === "1:fell:2" && (await states(s3)) === "1:gone 1:standing",
+      `recorded as one set {A, B}, A deleted reads unsupported (${await states(s3)})`);
+
+    // A moved source still counts; a thought edited since its record says so.
+    const m = await thought("a source that will be edited"), sm = await thought("a note resting on it");
+    await rec(sm, { entries: [e(m, "supports", 1)], coverage: "unknown" });
+    await edit(m, "a source, edited since");
+    await edit(sm, "a note resting on it, edited since");
+    const moved = await read(sm);
+    assert(moved.state === "supported" && (await states(sm)) === "1:moved" && moved.sets[0].standing === true && moved.thought_moved === true && moved.coverage === "unknown",
+      `a source edited since the record reads moved and still counts; the thought edited since reads thought_moved (${await states(sm)}, ${moved.thought_moved})`);
+
+    // No record: none, coverage unknown. A complete record every set of which fell: unsupported, not none.
+    const bare = await read(await thought("a first-hand note, or one whose sources nobody recorded"));
+    const f1 = await thought("source one of two"), f2 = await thought("source two of two"), sf = await thought("a note on two sources, both gone");
+    await rec(sf, { entries: [e(f1, "supports", 1), e(f2, "supports", 2)], coverage: "complete" });
+    await db.query(`DELETE FROM thoughts WHERE id = ANY($1::uuid[])`, [[f1, f2]]);
+    const fell = await read(sf);
+    const onlyAgainst = await thought("a note only contradicted"), against = await thought("the contradicting note");
+    await rec(onlyAgainst, { entries: [{ source_id: against, relation: "contradicts" }], coverage: "complete" });
+    const contradicted = await read(onlyAgainst);
+    assert(bare.origin === "none" && bare.coverage === "unknown" && bare.state === "none" && bare.entries.length === 0 && bare.sets.length === 0 && bare.thought_moved === null
+        && fell.state === "unsupported" && fell.coverage === "complete"
+        && contradicted.state === "none" && contradicted.sets.length === 0 && contradicted.entries[0].set === null && contradicted.entries[0].relation === "contradicts",
+      `no record reads none with coverage unknown; a complete record whose every set fell reads unsupported, never none; a record of contradicting sources alone has no set and reads none (${bare.state}/${bare.coverage} | ${fell.state} | ${contradicted.state})`);
+
+    // A self-reference refused by name, through the writer and on a raw insert.
+    const self = await rec(s, { entries: [e(b, "supports", 1), e(s.toUpperCase(), "supports", 2)], coverage: "unknown" });
+    const rawSelf = await raw(`INSERT INTO thought_facets (thought_id, kind, payload) VALUES ($1::uuid, 'support', jsonb_build_object('entries', jsonb_build_array(jsonb_build_object('source_id', $1::text, 'source_fingerprint', 'x', 'relation', 'supports', 'set', 1)), 'coverage', 'unknown', 'fingerprint', 'x', 'writer', '{}'::jsonb))`, [sm]);
+    assert(self.ok === false && self.error === "SELF_REFERENCE" && self.id === s && /self-reference/.test(rawSelf) && /^refused: a support record does not name its own thought as a source: entry 1 is a self-reference/.test(rawSelf),
+      `a self-reference is refused by name: SELF_REFERENCE with the id from the writer, and the validator's check_violation on a raw insert (${JSON.stringify(self)} | ${rawSelf.slice(0, 120)})`);
+
+    // A cycle: stored both ways and read once each way.
+    const x = await thought("X, which rests on Y"), y = await thought("Y, which rests on X");
+    const xy = await rec(x, { entries: [e(y, "supports", 1)], coverage: "complete" }), yx = await rec(y, { entries: [e(x, "supports", 1)], coverage: "complete" });
+    const [ofX, ofY] = [await read(x), await read(y)];
+    assert(xy.ok && yx.ok && ofX.state === "supported" && ofY.state === "supported" && ofX.entries[0].source_id === y && ofY.entries[0].source_id === x,
+      `a cycle A on B, B on A is stored, and support_of answers on each, one level deep (${ofX.state}, ${ofY.state})`);
+
+    // The refusals as values.
+    const src = await thought("a source read before its edit"), tgt = await thought("a note on it");
+    const readFp = await fp(src);
+    await edit(src, "a source read before its edit, edited after");
+    const srcMoved = await rec(tgt, { entries: [{ source_id: src, source_fingerprint: readFp, relation: "supports", set: 1 }], coverage: "unknown" });
+    const nowhere = "00000000-0000-4000-8000-000000000157";
+    const notFound = await rec(tgt, { entries: [e(nowhere, "supports", 1), e(src, "supports", 2)], coverage: "unknown" });
+    const thoughtMoved = await rec(tgt, { entries: [e(src, "supports", 1)], coverage: "unknown", fingerprint: "not the thought's" });
+    const noThought = await rec(nowhere, { entries: [e(src, "supports", 1)], coverage: "unknown" });
+    const forgottenSrc = await thought("a source to forget"), forgottenNote = await thought("a note to forget");
+    const forgetActor = JSON.stringify({ name: "[157] operator", scope: "write" });
+    await db.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [forgottenSrc, forgetActor]);
+    await db.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [forgottenNote, forgetActor]);
+    const srcForgotten = await rec(tgt, { entries: [e(forgottenSrc, "supports", 1)], coverage: "unknown" });
+    const noteForgotten = await rec(forgottenNote, { entries: [e(src, "supports", 1)], coverage: "unknown" });
+    const ofForgotten = await of(forgottenNote), ofNowhere = await of(nowhere);
+    const bad = [
+      await rec(tgt, { entries: [e(src, "mentions", 1)], coverage: "unknown" }),
+      await rec(tgt, { entries: [{ source_id: src, relation: "supports" }], coverage: "unknown" }),
+      await rec(tgt, { entries: [e(src, "supports", 1), e(src, "assumes", 1)], coverage: "unknown" }),
+      await rec(tgt, { entries: [e(src, "supports", 1)], coverage: "partial" }),
+      await rec(tgt, { entries: [e(src, "supports", 1)], coverage: "unknown", extra: true }),
+      await rec(tgt, { entries: [], coverage: "unknown" }),
+      await rec(tgt, { entries: [e(src, "supports", 1)], coverage: "unknown", recipe: { model: "m" } }),
+      await rec(tgt, { entries: [e(src, "contradicts", 1)], coverage: "unknown" }),
+    ];
+    assert(srcMoved.error === "SOURCE_MOVED" && srcMoved.sources?.length === 1 && srcMoved.sources[0].source_id === src && srcMoved.sources[0].fingerprint === readFp && srcMoved.sources[0].now === await fp(src)
+        && notFound.error === "SOURCE_NOT_FOUND" && notFound.sources?.map((x) => `${x.source_id}:${x.forgotten}`).join() === `${nowhere}:false`
+        && thoughtMoved.error === "THOUGHT_MOVED" && thoughtMoved.fingerprint === "not the thought's" && thoughtMoved.now === await fp(tgt)
+        && noThought.error === "THOUGHT_NOT_FOUND" && noThought.id === nowhere
+        && srcForgotten.error === "SOURCE_NOT_FOUND" && srcForgotten.sources?.map((x) => `${x.source_id}:${x.forgotten}`).join() === `${forgottenSrc}:true`
+        && noteForgotten.error === "FORGOTTEN" && typeof noteForgotten.forgotten_at === "string"
+        && JSON.stringify(ofForgotten) === JSON.stringify({ forgotten: true }) && ofNowhere === null && (await standing(tgt)) === 0,
+      `the refusals are values, and write nothing: SOURCE_MOVED naming the source, the fingerprint read and the one now; SOURCE_NOT_FOUND naming each source, forgotten said; THOUGHT_MOVED; THOUGHT_NOT_FOUND; FORGOTTEN; support_of reads a forgotten thought {forgotten: true} and an unknown one null (${JSON.stringify([srcMoved.error, notFound.error, thoughtMoved.error, noThought.error, srcForgotten.error, noteForgotten.error, ofForgotten, ofNowhere])})`);
+    assert(bad.every((r) => r.ok === false && r.error === "BAD_RECORD")
+        && /relation supports, assumes, summarises, contradicts or derived_from, got 'mentions'/.test(bad[0].reason ?? "")
+        && /exactly source_id, source_fingerprint, relation and set/.test(bad[1].reason ?? "")
+        && /a source is named once in a set: entry 2 names .* again in set 1/.test(bad[2].reason ?? "")
+        && /coverage is complete .* or unknown, got 'partial'/.test(bad[3].reason ?? "")
+        && /holds entries, coverage, fingerprint, writer and recipe alone, got extra/.test(bad[4].reason ?? "")
+        && /entries must be an array of 1 to 200 sources/.test(bad[5].reason ?? "")
+        && /recipe, where a model wrote it, is exactly \{model, prompt_version\}/.test(bad[6].reason ?? "")
+        && /a contradicting source belongs to no set/.test(bad[7].reason ?? "") && (await standing(tgt)) === 0,
+      `a malformed record is BAD_RECORD with the rule it broke as its reason, a value, nothing written (${bad.map((r) => r.reason?.slice(0, 50)).join(" | ")})`);
+
+    // Replacement: a second record supersedes the first, kept as history; the same record again writes nothing.
+    const r1 = await thought("a first source of R"), r2 = await thought("a second source of R"), rr = await thought("R, recorded twice");
+    const first = await rec(rr, { entries: [e(r1, "supports", 1)], coverage: "unknown" });
+    const second = await rec(rr, { entries: [e(r1, "supports", 1), e(r2, "supports", 2)], coverage: "complete", recipe: { model: "m-1", prompt_version: "p-1" } });
+    const same = await rec(rr, { entries: [e(r2.toUpperCase(), "supports", 2), { source_id: r1, source_fingerprint: await fp(r1), relation: "supports", set: 1.0 }], coverage: "complete", recipe: { model: "m-1", prompt_version: "p-1" } });
+    const old = (await db.query<{ superseded_by: string | null; closed: boolean }>(`SELECT superseded_by::text AS superseded_by, valid_until IS NOT NULL AS closed FROM thought_facets WHERE id = $1::uuid`, [first.id])).rows[0];
+    const ofR = await read(rr);
+    assert(first.ok && second.ok && second.replaced === first.id && second.sets === 2 && old.superseded_by === second.id && old.closed
+        && same.ok && same.unchanged === true && same.id === second.id && (await standing(rr)) === 1
+        && ofR.facet_id === second.id && JSON.stringify(ofR.recipe) === JSON.stringify({ model: "m-1", prompt_version: "p-1" }),
+      `a second record replaces the first (closed, superseded_by the new one, kept), one stands, and the same record again — another spelling, another order — writes nothing (${JSON.stringify({ first: first.id, second, same, old })})`);
+    const rewrite = await raw(`UPDATE thought_facets SET payload = jsonb_set(payload, '{coverage}', '"unknown"') WHERE id = $1::uuid`, [second.id]);
+    const reopen = await raw(`UPDATE thought_facets SET valid_until = NULL, superseded_by = NULL WHERE id = $1::uuid`, [first.id]);
+    const twin = await raw(`INSERT INTO thought_facets (thought_id, kind, payload) SELECT thought_id, kind, payload FROM thought_facets WHERE id = $1::uuid`, [second.id]);
+    assert(/^refused: a support record is never edited/.test(rewrite) && /^refused: a support record is never edited/.test(reopen) && /thought_facets_support_active_uniq/.test(twin),
+      `a raw rewrite of a record's entries or coverage is refused, and so is re-opening a replaced one; a second standing record is refused by the unique index (${rewrite.slice(0, 70)} | ${reopen.slice(0, 70)} | ${twin.slice(0, 90)})`);
+    // The replacement deleted by hand: the foreign key clears the pointer on the old row, which stays closed.
+    const dropNew = await raw(`DELETE FROM thought_facets WHERE id = $1::uuid`, [second.id]);
+    const cleared = (await db.query<{ p: string | null }>(`SELECT superseded_by::text AS p FROM thought_facets WHERE id = $1::uuid`, [first.id])).rows[0].p;
+    const none = await read(rr);
+    assert(dropNew === "taken" && cleared === null && none.origin === "none",
+      `the replacing record deleted by hand: the foreign key clears superseded_by on the old row (admitted), which stays closed, so none stands (${dropNew}, ${cleared}, ${none.origin})`);
+
+    // The writer is the key's: ob1.actor's, never the payload's.
+    let byKey: Rec | null = null;
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [JSON.stringify({ name: "[157] a writing key", scope: "write" })]);
+      byKey = (await tx.query<{ r: Rec }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [rr, JSON.stringify({ entries: [e(r1, "derived_from", 1)], coverage: "unknown", writer: { name: "forged" } })])).rows[0].r;
+    });
+    const writer = (await read(rr)).writer;
+    const anonymous = (await read(s)).writer;
+    assert((byKey as Rec | null)?.ok === true && writer?.name === "[157] a writing key" && writer?.scope === "write" && JSON.stringify(anonymous) === "{}",
+      `the writer is stamped from ob1.actor and the payload's writer is ignored; with no envelope the writer is empty (${JSON.stringify(writer)} | ${JSON.stringify(anonymous)})`);
+
+    // support_dependents: both origins, in a stated order, the limit clamped.
+    const p = await thought("P, a much-used source");
+    const onP = await thought("a note resting on P twice over");
+    await rec(onP, { entries: [e(p, "supports", 1), { source_id: p, relation: "contradicts" }, e(b, "supports", 2)], coverage: "unknown" });
+    const childP = await thought("a digest derived from P", { derived_from: [p] });
+    const recordedChild = await thought("a digest derived from P, with a record of its own", { derived_from: [p] });
+    await rec(recordedChild, { entries: [e(b, "summarises", 1)], coverage: "complete" });
+    type Dep = { thought_id: string; origin: string; relation: string; set_no: number | null; facet_id: string | null };
+    const deps = (await db.query<Dep>(`SELECT * FROM support_dependents($1::uuid)`, [p])).rows;
+    const want = [
+      ...[{ thought_id: onP, origin: "support", relation: "supports", set_no: 1 }, { thought_id: onP, origin: "support", relation: "contradicts", set_no: null }].map((r) => ({ ...r, k: onP })),
+      { thought_id: childP, origin: "derived_from", relation: "derived_from", set_no: 1, k: childP },
+    ].sort((u, v) => (u.k < v.k ? -1 : u.k > v.k ? 1 : 0)).map(({ k: _k, ...r }) => r);
+    const got = deps.map(({ facet_id: _f, ...r }) => r);
+    const one1 = (await db.query(`SELECT * FROM support_dependents($1::uuid, 0)`, [p])).rows.length;
+    const facetOf = deps.find((r) => r.origin === "support")?.facet_id;
+    assert(JSON.stringify(got) === JSON.stringify(want) && facetOf === (await read(onP)).facet_id && deps.find((r) => r.origin === "derived_from")?.facet_id === null && one1 === 1,
+      `support_dependents gives each entry of an active record naming P and each derived_from child with no record of its own, by thought then set, the limit clamped to at least one (${JSON.stringify(got)})`);
+    // The plan, on a table large enough to choose between them: three hundred records naming another source, planted
+    // and analysed in a transaction rolled back after, so no row and no statistic outlives it. A GIN index answers a
+    // bitmap scan alone; a sequential scan is kept off, as the suite's other plan rows keep it.
+    let viaIndex = "";
+    await db.transaction(async (tx) => {
+      await tx.query(`INSERT INTO thoughts (content, content_fingerprint) SELECT '[157] filler ' || g, content_fingerprint_of('[157] filler ' || g) FROM generate_series(1, 300) g`);
+      await tx.query(`INSERT INTO thought_facets (thought_id, kind, payload)
+                      SELECT t.id, 'support', jsonb_build_object('entries', jsonb_build_array(jsonb_build_object('source_id', $1::text, 'source_fingerprint', 'f', 'relation', 'supports', 'set', 1)),
+                                                                 'coverage', 'unknown', 'fingerprint', 'f', 'writer', '{}'::jsonb)
+                        FROM thoughts t WHERE t.content LIKE '[157] filler %'`, [b]);
+      await tx.exec(`ANALYZE thought_facets; ANALYZE thoughts; SET LOCAL enable_seqscan = off`);
+      viaIndex = (await tx.query<{ "QUERY PLAN": string }>(`EXPLAIN (COSTS OFF) SELECT * FROM support_dependents($1::uuid)`, [p])).rows.map((r) => r["QUERY PLAN"]).join(" | ");
+      await tx.rollback();
+    });
+    const planted = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[157] filler %'`)).rows[0].n;
+    assert(/Bitmap Index Scan on thought_facets_support_sources_idx/.test(viaIndex) && /Bitmap Index Scan on idx_thoughts_derived_from/.test(viaIndex) && planted === 0,
+      `support_dependents reads the support side through thought_facets_support_sources_idx and the derived_from side through idx_thoughts_derived_from; the planted rows rolled back (${planted} left | ${viaIndex})`);
+    // The view reads a thought with an active record through it alone, its derived_from left aside.
+    const viewed = (await db.query<{ s: string }>(`SELECT origin || '/' || relation || '/' || set_no || '/' || coverage AS s FROM thought_support_entries WHERE thought_id = $1::uuid`, [recordedChild])).rows.map((r) => r.s);
+    assert(JSON.stringify(viewed) === JSON.stringify(["support/summarises/1/complete"]),
+      `a thought with an active support record reads through the view by it alone, not its derived_from too (${JSON.stringify(viewed)})`);
+
+    // The support group: with capture beside it, a role writes, reads and looks up; without it, refused naming the table.
+    const ROLE = "ob1_test_support";
+    await db.exec(`CREATE ROLE ${ROLE} NOLOGIN`);
+    for (const st of [`GRANT USAGE ON SCHEMA public TO ${ROLE}`, ...grantStatements(ROLE, { groups: ["capture", "support"] })]) await db.exec(st);
+    const asRole = async (body: (tx: { query: typeof db.query }) => Promise<unknown>) => {
+      try { let r: unknown; await db.transaction(async (tx) => { await tx.exec(`SET LOCAL ROLE ${ROLE}`); r = await body(tx as never); }); return { code: "", r }; }
+      catch (err) { return { code: String((err as { code?: string }).code ?? "?"), message: (err as Error).message.split("\n")[0] }; }
+    };
+    const roleNote = await thought("a note a role records");
+    const roleUse = await asRole(async (tx) => {
+      const w = (await tx.query<{ r: Rec }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [roleNote, JSON.stringify({ entries: [e(b, "supports", 1)], coverage: "unknown" })])).rows[0].r;
+      const o = (await tx.query<{ r: { state: string } }>(`SELECT support_of($1::uuid) AS r`, [roleNote])).rows[0].r;
+      const n = (await tx.query(`SELECT * FROM support_dependents($1::uuid)`, [b])).rows.length;
+      const v = (await tx.query(`SELECT * FROM thought_support_entries WHERE thought_id = $1::uuid`, [roleNote])).rows.length;
+      return `${w.ok},${o.state},${n > 0},${v}`;
+    });
+    await db.exec(`REVOKE ALL ON thought_support_entries FROM ${ROLE}; REVOKE INSERT ON thought_facets FROM ${ROLE}`);
+    const roleNoView = await asRole((tx) => tx.query(`SELECT * FROM thought_support_entries LIMIT 1`));
+    const roleNoWrite = await asRole((tx) => tx.query(`SELECT record_support($1::uuid, $2::jsonb)`, [roleNote, JSON.stringify({ entries: [e(a2, "supports", 1)], coverage: "unknown" })]));
+    await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
+    assert(roleUse.code === "" && roleUse.r === "true,supported,true,1"
+        && roleNoView.code === "42501" && /permission denied for view thought_support_entries/.test(roleNoView.message ?? "")
+        && roleNoWrite.code === "42501" && /permission denied for table thought_facets/.test(roleNoWrite.message ?? ""),
+      `a role granted capture and support writes a record, reads it, looks up its dependents and reads the view; without the group's grants it is refused naming the view or the table (${JSON.stringify(roleUse)} | ${roleNoView.message?.slice(0, 60)} | ${roleNoWrite.message?.slice(0, 60)})`);
+
+    // The comments: each function and the view name 173; the validator's names the kind and every file that wrote it.
+    const validatorComment = await comment("thought_facets_validate()");
+    const hint = await raw(`INSERT INTO thought_facets (thought_id, kind, payload) VALUES ($1::uuid, 'procedure', '{}')`, [s]);
+    const viewComment = (await db.query<{ c: string | null }>(`SELECT obj_description('thought_support_entries'::regclass, 'pg_class') AS c`)).rows[0].c ?? "";
+    const tableComment = (await db.query<{ c: string | null }>(TABLE_COMMENT_SQL, ["thought_facets"])).rows[0].c ?? "";
+    assert(/For a support record \(173, SMD-3896\)/.test(validatorComment) && /Migrations 042, 053, 084, 102, 111, 120, 134, 169, 173\./.test(validatorComment)
+        && [await comment("record_support(uuid, jsonb)"), await comment("support_of(uuid)"), await comment("support_dependents(uuid, integer)"), viewComment].every((c) => /Migration 173 \/ SMD-3896/.test(c))
+        && /six kinds registered/.test(tableComment) && /support \(173\)/.test(tableComment) && /^refused: thought_facets\.kind 'procedure' is not a registered facet kind/.test(hint),
+      `the validator's comment names the support kind and 173 after 169, each new function and the view name 173, the table's names six kinds (${validatorComment.slice(-80)})`);
+
+    // 169 by hand puts back a validator that refuses the kind; the restore brings it back.
+    await reapply("169");
+    const under169 = await rec(roleNote, { entries: [e(a2, "supports", 1)], coverage: "unknown" });
+    const restored = await restoreShipped("thought_facets_validate");
+    const after169 = await rec(roleNote, { entries: [e(a2, "supports", 1)], coverage: "unknown" });
+    assert(under169.error === "BAD_RECORD" && /thought_facets\.kind 'support' is not a registered facet kind/.test(under169.reason ?? "") && after169.ok === true,
+      `169 applied by hand refuses every support record (its validator has no such kind); the restore admits it again (${under169.reason?.slice(0, 80)} | ${restored} | ${after169.ok})`);
+
+    // Refused up front, by name, on a schema that lacks what the file needs: here 068's projection and 134's lock, which
+    // the carried validator calls.
+    await db.exec(`ALTER TABLE ob1_superseded_by RENAME TO ob1_superseded_by_157; ALTER FUNCTION ob1_deliverable_lock(uuid) RENAME TO ob1_deliverable_lock_157`);
+    let refusedUp = "";
+    try { await reapply(file.slice(0, 4)); refusedUp = "applied"; } catch (err) { refusedUp = (err as Error).message; }
+    await db.exec(`ALTER TABLE ob1_superseded_by_157 RENAME TO ob1_superseded_by; ALTER FUNCTION ob1_deliverable_lock_157(uuid) RENAME TO ob1_deliverable_lock`);
+    assert(new RegExp(`^migration ${file.slice(0, 3)} needs 068 \\(ob1_superseded_by\\), 134 \\(ob1_deliverable_lock\\); this schema lacks it`).test(refusedUp),
+      `on a schema without 068's projection and 134's lock the file is refused up front, naming both (${refusedUp.slice(0, 120)})`);
+
+    // A re-apply is a no-op: the records as they were, one body of each function, the view's rows the same.
+    const rows = async () => (await db.query<{ h: string }>(`SELECT md5(COALESCE(string_agg(f::text, '|' ORDER BY f.id), '') || (SELECT COALESCE(string_agg(v::text, '|' ORDER BY v::text), '') FROM thought_support_entries v)) AS h FROM thought_facets f WHERE kind = 'support'`)).rows[0].h;
+    const was = await rows();
+    let again: string;
+    try { again = await reapply(file.slice(0, 4)); } catch (err) { again = `threw: ${(err as Error).message}`; }
+    assert(again === file && (await rows()) === was && (await functionsNamed("record_support")) === 1 && (await functionsNamed("support_of")) === 1
+        && (await functionsNamed("support_dependents")) === 1 && (await functionsNamed("thought_facets_validate")) === 1,
+      `a re-apply of 173 is a no-op: every record and the view's rows as they were, one body of each (${again.slice(0, 80)})`);
+  } catch (err) {
+    assert(false, `the section ran to its end (it threw: ${(err as Error).message.slice(0, 300)})`);
+  } finally {
+    // Every support record goes with its thought: a later re-apply of an older validator would refuse the kind.
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[157]%'`).catch(() => {});
+    const left = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM thought_facets WHERE kind = 'support'`)).rows[0].n;
+    assert(left === 0, `the section leaves no support record behind (${left})`);
   }
 }
 
