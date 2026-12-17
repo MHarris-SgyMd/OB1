@@ -21,6 +21,7 @@ import { displayDate } from "./thoughts.ts";
 import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { PASS_SETTLED_PREFIX, REASON_MAX, snipText } from "./consolidate.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN, visibleIn } from "./one-line.ts";
+import { shownOf } from "./hit-text.ts";
 import { PART_WORDS, PARTS_LISTING_HINT } from "./consolidate-decide.ts";
 import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, OverrideFinding, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
@@ -444,10 +445,10 @@ const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   hits: v.hits.map(safeHit),
   ...unreviewedReadField(f),
 });
-/** A search_thoughts hit's safe fields (and a plan_context knowledge hit's, SMD-2684): ids, times, scores, trust and its labels. */
-function safeHit(h: SearchHit) {
+/** A search_thoughts hit's safe fields: ids, times, scores, trust, its labels, and how much of its text the reply shows (SMD-3251). */
+function safeHit(h: SearchHit & { contentChars?: number; contentFrom?: number }) {
   return {
-    id: h.id, created_at: h.created_at, similarity: h.similarity, score: h.score, fused: h.fused,
+    id: h.id, created_at: h.created_at, ...textFields(shownOf(h, h.matchedNeedles)), similarity: h.similarity, score: h.score, fused: h.fused,
     supersededBy: h.supersededBy, demoted: h.demoted.map(demotionOf).filter((d) => d !== null),
     // null when the hit's tickets were not checked — and from a REST core older than this MCP server.
     trust: trustOf(h.metadata), moved: Array.isArray(h.moved) ? movedField(h.moved) : null, movedNotRead: h.movedNotRead ?? 0,
@@ -455,15 +456,15 @@ function safeHit(h: SearchHit) {
     ...priorityFields(h), ...settledFields(h),
   };
 }
-/** search_thoughts_keyword: the page's place in the whole match set, and per hit its id, date, occurrence count, trust and claims. */
+/** search_thoughts_keyword: the page's place in the whole match set, and per hit its id, date, how much of its text the reply shows (SMD-3251), occurrence count, trust and claims. */
 const safeKeyword = (f: MarkFacts): Safe<KeywordResult> => (v) => ({
   offset: v.offset, total: v.total,
-  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
+  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, ...textFields(shownOf(h, [v.query])), occurrences: h.occurrences, trust: trustOf(h.metadata), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
   ...unreviewedReadField(f),
 });
-/** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust and its claims; the page's sort and the next page's cursor (SMD-2995). */
+/** list_thoughts: per thought its id, date, how much of its text the reply shows (SMD-3251), the newer thought that supersedes it, its trust and its claims; the page's sort and the next page's cursor (SMD-2995). */
 const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
-  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
+  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, ...textFields(shownOf(t, [])), supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
   sort: v.sort,
   cursor: v.cursor,
   ...unreviewedReadField(f),
@@ -1132,11 +1133,13 @@ export const renderFetch = (o: Outcome<FetchedThought>): Reply =>
  * search_thoughts' hit blocks, one a hit: its header, labels, who wrote it, its metadata one value a line, and its text
  * fenced. Shared with plan_context's knowledge section (SMD-2684), so a hit reads the same in both.
  */
-function hitBlocks(data: readonly SearchHit[], literal: string | null): string[] {
+function hitBlocks(data: readonly (SearchHit & { contentChars?: number; contentFrom?: number })[], literal: string | null): string[] {
   const onPage = new Map(data.map((t, i) => [t.id, `Result ${i + 1}`]));
   return data.map(
     (t, i) => {
       const m = t.metadata || {};
+      // SMD-3251: the text held to its bound, around the first literal it matched where that is past the head.
+      const shown = shownOf(t, t.matchedNeedles);
       // A keyword hit with no vector has no similarity to report; it is
       // here because it contains the literal, and the header says which.
       // Without a query vector (SMD-2891) every hit is one, whether or not it has a vector of its own.
@@ -1190,18 +1193,55 @@ function hitBlocks(data: readonly SearchHit[], literal: string | null): string[]
       // it stood above both, so an outside text's words came before the notice that they are outside text).
       const settled = settledWords(t, onPage);
       if (settled) parts.push(`⚠ Settled in part: ${settled}`);
-      if (t.matchedNeedles.length) parts.push(`Contains: ${t.matchedNeedles.join(", ")}`);
+      parts.push(...containsLines(t.matchedNeedles, shown));
       // SMD-2510: each metadata value on its one line, as the text is fenced.
       const topics = metaList(m.topics, TAG_MAX), people = metaList(m.people, TAG_MAX), actions = metaList(m.action_items, ACTION_MAX);
       if (topics.length) parts.push(`Topics: ${topics.join(", ")}`);
       if (people.length) parts.push(`People: ${people.join(", ")}`);
       if (actions.length) parts.push(`Actions: ${actions.join("; ")}`);
       // SMD-2483: the text fenced, so no line of it reads as this reply's own.
-      parts.push(`\n${fenceText(t.content)}`);
+      parts.push(`\n${fenceText(shown.content)}`);
+      // A hit cut says so under its text, and how to read the whole (SMD-4191 for plan_context's, SMD-3251 for every page's).
+      const cut = cutLine(t.id, shown);
+      if (cut) parts.push(cut);
       return parts.join("\n");
     }
   );
 }
+
+/** What a reply shows of a hit's text (hit-text.ts's shownOf). */
+type Shown = ReturnType<typeof shownOf>;
+
+/**
+ * A hit's exact matches: one line, or, with its text cut, the ones shown and the ones in the whole text alone — past
+ * what is shown for a head, outside it for a window (plan_context's review passes 1 and 2, SMD-4191: an exact match
+ * past the head was said as shown). Lower-cased as the search's ILIKE folds ASCII, which keys and quoted spans are.
+ */
+function containsLines(needles: readonly string[], shown: Shown): string[] {
+  if (!needles.length) return [];
+  if (shown.more === 0) return [`Contains: ${needles.join(", ")}`];
+  const seen = shown.content.toLowerCase();
+  const inShown = needles.filter((n) => seen.includes(n.toLowerCase())), elsewhere = needles.filter((n) => !seen.includes(n.toLowerCase()));
+  return [inShown.length ? `Contains: ${inShown.join(", ")}` : null,
+    elsewhere.length ? `Contains (in the whole text, ${shown.from > 0 ? "outside" : "past"} what is shown): ${elsewhere.join(", ")}` : null].filter((l): l is string => l !== null);
+}
+
+/**
+ * The line under a hit whose text is cut (SMD-3251): where what is shown stands in the whole text, how much more there
+ * is, and that fetch with its id returns it whole; null for a text shown whole. A head is said as plan_context said
+ * its own (SMD-4191), with the count of the rest; a window by its first and last characters, counted from 1.
+ */
+export function cutLine(id: string, s: Shown): string | null {
+  if (s.more <= 0) return null;
+  const at = s.from > 0 ? `shown from character ${s.from + 1} to ${s.from + s.content.length} of ${s.whole}, around the first match` : `cut at ${s.content.length} of ${s.whole} characters`;
+  return `… ${at} (${s.more} more): fetch ${id} for the whole text.`;
+}
+
+/**
+ * A cut hit's text in a structured value (SMD-3251), as the REST core's answer gives it: the whole text's length, where
+ * the shown text starts in it and how much more there is. A hit shown whole carries none of the three.
+ */
+const textFields = (s: Shown) => (s.more > 0 ? { contentChars: s.whole, contentFrom: s.from, contentMore: s.more } : {});
 
 export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPreferCurrent: boolean): Reply {
   const marks = factsOfReply(o, (v) => v.hits);
@@ -1341,7 +1381,11 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
       if (related) parts.push(`↔ Relations: ${related}`);
       const topics = metaList(m.topics, TAG_MAX);
       if (topics.length) parts.push(`Topics: ${topics.join(", ")}`);
-      parts.push(`\n${fenceText(t.content)}`);
+      // SMD-3251: the text held to its bound, around the query's first match where that is past the head, the cut said.
+      const shown = shownOf(t, [query]);
+      parts.push(`\n${fenceText(shown.content)}`);
+      const cut = cutLine(t.id, shown);
+      if (cut) parts.push(cut);
       return parts.join("\n");
     });
 
@@ -1395,7 +1439,11 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         // SMD-2483: the text fenced and indented as the block is, every line
         // of it — no blank line inside an item, and no line of the text a
         // next item or an `ID:` line.
-        return `${i + 1}. [${displayDate(t.created_at) ?? "undated"}] (${metaText(m.type, TYPE_MAX) || "??"}${tags ? " - " + tags : ""})${warn}\n${fenceText(t.content, "   ")}\n   ID: ${t.id}${who}${mark}`;
+        // SMD-3251: its head held to the bound, and a cut said after the id and who wrote it, so the text still
+        // meets its `ID:` line.
+        const shown = shownOf(t, []);
+        const cut = cutLine(t.id, shown);
+        return `${i + 1}. [${displayDate(t.created_at) ?? "undated"}] (${metaText(m.type, TYPE_MAX) || "??"}${tags ? " - " + tags : ""})${warn}\n${fenceText(shown.content, "   ")}\n   ID: ${t.id}${who}${cut ? `\n   ${cut}` : ""}${mark}`;
       }
     );
     // SMD-2995: the next page's cursor, last, when more follow — what a caller passes as `after`.
@@ -4550,19 +4598,9 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
     notes.push(...settledNotes(k.hits));
     if (anyStale(k.hits)) notes.push(STALE_KEY);
     notes.push(...knowledgeMarkNotes);
-    // A hit cut to its head says so under its text, and how to read the whole (SMD-4191).
-    const blocks = hitBlocks(k.hits, literal).map((b, i) => {
-      const h = k.hits[i];
-      if (h.contentChars <= h.content.length) return b;
-      // An exact match past the head is in the whole text, not in what is shown (review pass 1); a shown one stays said
-      // as shown (review pass 2). Lower-cased as the search's ILIKE folds ASCII, which keys and quoted spans are.
-      const shown = h.content.toLowerCase();
-      const inHead = h.matchedNeedles.filter((n) => shown.includes(n.toLowerCase())), past = h.matchedNeedles.filter((n) => !shown.includes(n.toLowerCase()));
-      const contains = [inHead.length ? `Contains: ${inHead.join(", ")}` : null, past.length ? `Contains (in the whole text, past what is shown): ${past.join(", ")}` : null].filter(Boolean).join("\n");
-      // A function, not a string: a quoted span holding `$'` or `$$` is a needle, never a replacement pattern (review pass 3).
-      return `${past.length ? b.replace(/^Contains: .*$/m, () => contains) : b}\n… cut at ${h.content.length} of ${h.contentChars} characters: fetch ${h.id} for the whole text.`;
-    });
-    out.push(...notes, "", blocks.join("\n\n"));
+    // A hit cut to its head says so under its text, and how to read the whole (SMD-4191): hitBlocks' own line since
+    // SMD-3251 held every page's hits to a bound, and its exact matches split into the shown and the rest there too.
+    out.push(...notes, "", hitBlocks(k.hits, literal).join("\n\n"));
   }
   const b = v.board;
   out.push("\n## Board: the tickets the hits name");
