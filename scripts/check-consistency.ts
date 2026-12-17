@@ -16255,7 +16255,7 @@ checkDefinerPins();
 // Each one's imports are read by Bun's own parser (Bun.Transpiler's
 // scanImports and scan, which between them list an `import`, an
 // `export … from`, an `import()` and a `require()` of a written name, and
-// a `require.resolve` of one; an import only a type uses is none, as at run
+// a `require.resolve` of one; an import written as a type's is none, as at run
 // time), under its hashbang line, and a file the parser refuses fails. A
 // name is a package's unless it is a relative or an absolute path or a
 // module Bun or Node serves itself (node:module's isBuiltin); a path that
@@ -16302,10 +16302,16 @@ checkDefinerPins();
 //     (scripts/agent-runner/install.ts), which asks a run's check of the
 //     install's packages and then loads it. So no file but another the
 //     list names imports it, in any form the parser lists and by its name
-//     with an ending or without, from scripts/ or from a file the scripts
-//     reach; and a listed file is a `.ts` file of scripts/agent-runner/
-//     itself that names no `import.meta.main` and begins with no hashbang:
-//     a module, never a command. An import of it written anywhere else can
+//     with an ending or without, in either case of its letters, from
+//     scripts/ or from a file the scripts reach; none writes its relative
+//     path as a string in its code, once Bun's transpiler has cut the types
+//     (a `new Worker(new URL("./x.ts", import.meta.url))`, an
+//     `import.meta.require` and a `createRequire` take a path written so,
+//     and the parser lists none of them); and a listed file is a `.ts` file
+//     of scripts/agent-runner/ itself, by a name loadPackaged takes, that
+//     names no `import.meta.main` and begins with no hashbang: a module,
+//     never a command. A name that is another file under scripts/, the
+//     listed file's with another ending, is that file. An import of it written anywhere else can
 //     run the package's code before the check (at a module's top, in a
 //     file's main block, under a condition, in step 0 of the tick, which
 //     runs before a run's own check), and with the package gone a file
@@ -16314,9 +16320,10 @@ checkDefinerPins();
 //     (install-packages-check.ts) shows what loads with a file and not what
 //     a started one does (review passes 1 to 4), so the import is refused
 //     whole and the one load is loadPackaged's, by a name computed there.
-// Not held: a name computed at run time (`require("a" + "b")`, or a listed
-// file loaded by one as loadPackaged loads it), or
-// spelled with an escape where the string rule reads it; a relative import
+// Not held: a name computed at run time (`require("a" + "b")`), or
+// spelled with an escape where the string rule reads it; a listed file
+// loaded by a path computed at run time, as loadPackaged's own load is, by
+// an absolute path, by one from the working directory, or by starting it; a relative import
 // written without its file's ending, which the reach outside scripts/ does
 // not follow; a load by one of the forms the parser does not list of a
 // package that is not pinned, which fails at its start for want of the
@@ -16366,7 +16373,7 @@ function packagesImported(file: string, text: string): string[] | null {
 
 /** Where a relative import written in `file` leads, as a path from the repository's root; null for any other name. */
 function importTarget(file: string, spec: string): string | null {
-  // A `?query` or a `#fragment` after the name is the same file to Bun (measured: `./m.ts?x=1` loads m.ts).
+  // A `?query` after the name is the same file to Bun (measured: `./m.ts?x=1` loads m.ts); a `#fragment` it does not load, and is read here as the file all the same.
   return spec.startsWith(".") ? posix.normalize(posix.join(posix.dirname(file), spec.replace(/[?#].*$/, ""))) : null;
 }
 
@@ -16377,13 +16384,28 @@ const withoutEnding = (rel: string): string => rel.replace(SCRIPT_CODE, "");
 function listedFile(target: string | null, packages: Record<string, string[]>): { file: string; name: string } | null {
   if (target === null) return null;
   for (const [name, listed] of Object.entries(packages)) {
-    const file = listed.find((f) => withoutEnding(f) === withoutEnding(target));
+    // In either case of its letters: a disk that folds case loads the file by a name written in another.
+    const file = listed.find((f) => withoutEnding(f).toLowerCase() === withoutEnding(target).toLowerCase());
     if (file !== undefined) return { file, name };
   }
   return null;
 }
-/** What a listed file is: a `.ts` file of the runner's own directory, where loadPackaged loads from. */
-const LISTED_FILE = /^scripts\/agent-runner\/[^/]+\.ts$/;
+/** What a listed file is: a `.ts` file of the runner's own directory, where loadPackaged loads from, by a name it takes (install.ts PACKAGED_FILE). */
+const LISTED_FILE = /^scripts\/agent-runner\/[A-Za-z0-9][A-Za-z0-9._-]*\.ts$/;
+
+/**
+ * The relative paths a code file writes as strings in its run-time code: read from what Bun's own transpiler makes of
+ * it, its types and comments cut, so a path only a type names (`import type`, `typeof import()`) is none.
+ */
+function pathStrings(file: string, text: string): string[] {
+  const loader = /\.[cm]?js$/.test(file) ? "js" : file.endsWith(".jsx") ? "jsx" : file.endsWith(".tsx") ? "tsx" : "ts";
+  try {
+    const js = new Bun.Transpiler({ loader }).transformSync(text.replace(/^#![^\n]*/, ""));
+    return [...new Set([...js.matchAll(/(["'`])(\.{1,2}\/[^"'`\n\\$]*)\1/g)].map((m) => m[2] as string))];
+  } catch {
+    return [];
+  }
+}
 
 /** Whether `text`'s code, its comments cut and its strings kept, writes `name` or a path inside it as a string. */
 function namesPackage(text: string, name: string): boolean {
@@ -16436,22 +16458,33 @@ function scriptImportProblems(texts: Map<string, string>, packages: Record<strin
       continue;
     }
     imports.set(file, read);
-    // A file the list names is loaded through loadPackaged alone: any written import of it, from a file the list does not name, fails.
-    if (!everyListed.has(file)) {
+    // A file the list names is loaded through loadPackaged alone: an import of it the parser lists, or its relative
+    // path written as a string, in a file the list does not name, fails. A name that is another file under scripts/
+    // (the listed file's, with another ending) is that file.
+    if (!everyListed.has(file) && everyListed.size > 0) {
+      const listedBy = (spec: string): { file: string; name: string } | null => {
+        const written = importTarget(file, spec);
+        return written !== null && texts.has(written) && !everyListed.has(written) ? null : listedFile(written, packages);
+      };
+      const imported = new Set(read.map((i) => i.path));
+      for (const path of file === self ? [] : pathStrings(file, text)) {
+        const to = imported.has(path) ? null : listedBy(path);
+        if (to !== null) problems.push([file, `writes the path of ${to.file} as a string in its code (${JSON.stringify(path)}), and RUNNER_PACKAGES in ${self} lists that file as importing ${to.name}. A path written so is what a load Bun's parser does not list takes (a Worker, import.meta.require, a createRequire, a resolve and then an import()), and such a load runs the package's code with no check of the install's packages: load the file through loadPackaged (scripts/agent-runner/install.ts), which takes its name alone, or write the path some other way if nothing loads it (check 66, SMD-5376)`]);
+      }
       for (const i of read) {
-        const to = listedFile(importTarget(file, i.path), packages);
+        const to = listedBy(i.path);
         if (to !== null) problems.push([file, `imports ${to.file} (${i.kind}), which RUNNER_PACKAGES in ${self} lists as importing ${to.name}. A listed file is loaded through loadPackaged alone (scripts/agent-runner/install.ts), which asks the run's check of the install's packages and then loads it: an import written here, in a function even or under a condition, can run the package's code before that check, and with the package gone a file launchd starts would not load. Call loadPackaged where the module is needed, and take its types by \`import type\` (check 66, SMD-5376)`]);
       }
     }
     for (const name of new Set(read.map((i) => packageNamed(i.path)).filter((n): n is string => n !== null))) {
       const listed = Object.hasOwn(packages, name) ? packages[name] : undefined;
       if (listed === undefined) problems.push([file, `imports the package ${name}. The scripts run on Bun's and Node's own modules and this repository's files; the one exception is a run-time package of the agent runner's, pinned in ${SCRIPTS_MANIFEST}'s dependencies and listed in RUNNER_PACKAGES in ${self} with the files that may import it (${Object.keys(packages).sort().join(", ")} today). Do without the package, or add it there with its reason (check 66, SMD-5376)`]);
-      else if (!listed.includes(file)) problems.push([file, `imports ${name}, and RUNNER_PACKAGES in ${self} does not list this file under it (it lists ${listed.length ? listed.join(", ") : "none"}). The agent runner's install holds the package for those files alone: import it there, or add this file to the entry with its reason (check 66, SMD-5376)`]);
+      else if (!listed.includes(file)) problems.push([file, `imports ${name}, and RUNNER_PACKAGES in ${self} does not list this file under it (it lists ${listed.length ? listed.join(", ") : "none"}). The agent runner's install holds the package for those files alone: import it there, or add this file to the entry with its reason (a file that is started is never listed: it takes what it needs from a listed module, loaded through loadPackaged) (check 66, SMD-5376)`]);
       importers.set(name, (importers.get(name) ?? new Set()).add(file));
     }
     for (const name of Object.keys(packages)) {
       // Said where the import rule above has not already named this file for the same package.
-      if (file !== self && !packages[name].includes(file) && !importers.get(name)?.has(file) && namesPackage(text, name)) problems.push([file, `writes the package ${name}'s name as a string in its code, and RUNNER_PACKAGES in ${self} does not list this file under it. If this is an \`import type\` from the package, take the type from the listed file instead: re-export it there (\`export type { … } from "${name}"\`) and \`import type\` it from that file; a file of types alone imports nothing and cannot be listed. Otherwise a call Bun's parser does not list (import.meta.require, import.meta.resolve, a createRequire, Bun.resolveSync, a Worker) takes a name written so and loads the package, which no file may do that way, a listed one neither (the list holds what the parser reads): load the package by a written import in a listed file, or write the name some other way if this is no such call (check 66, SMD-5376)`]);
+      if (file !== self && !packages[name].includes(file) && !importers.get(name)?.has(file) && namesPackage(text, name)) problems.push([file, `writes the package ${name}'s name as a string in its code, and RUNNER_PACKAGES in ${self} does not list this file under it. If this is an \`import type\` from the package, take the type from the listed file instead: re-export it there (\`export type { … } from "${name}"\`) and \`import type\` it from that file; a file of types alone imports nothing and cannot be listed. Otherwise a call Bun's parser does not list (import.meta.require, import.meta.resolve, a createRequire, Bun.resolveSync, a Worker) takes a name written so and loads the package where the list cannot see it: load the package by a written import in a listed file, or write the name some other way if this is no such call (check 66, SMD-5376)`]);
     }
   }
   for (const [name, listed] of Object.entries(packages)) {
@@ -16559,7 +16592,10 @@ function checkRunnerPackages() {
     ["a listed file imports another listed file", { [M]: uses, "scripts/agent-runner/paths.ts": 'import "./machine.ts";\nimport "xstate/graph";' }, { xstate: [M, "scripts/agent-runner/paths.ts"] }, []],
     ["a listed file that names import.meta.main", { [M]: `${uses}\nif (import.meta.main) createMachine({});` }, { xstate: [M] }, [`${M}: is listed in RUNNER_PACKAGES in ${SELF} as importing xstate, and names \`import.meta.main\`. A listed file is a module`]],
     ["a listed file that begins with a hashbang, outside the runner's own directory", { "scripts/machine.ts": `#!/usr/bin/env bun\n${uses}` }, { xstate: ["scripts/machine.ts"] }, ["scripts/machine.ts: is listed in RUNNER_PACKAGES in scripts/check-consistency.ts as importing xstate, and is not a .ts file of scripts/agent-runner/ itself, and begins with a hashbang line. A listed file"]],
-    ["a listed file in a directory under the runner's, and one that is no .ts file", { "scripts/agent-runner/lib/machine.ts": uses, "scripts/agent-runner/machine.mjs": uses }, { xstate: ["scripts/agent-runner/lib/machine.ts", "scripts/agent-runner/machine.mjs"] }, ["scripts/agent-runner/lib/machine.ts: is listed in RUNNER_PACKAGES", "scripts/agent-runner/machine.mjs: is listed in RUNNER_PACKAGES"]],
+    ["a listed file in a directory under the runner's, one that is no .ts file, and one by a name the loader does not take", { "scripts/agent-runner/lib/machine.ts": uses, "scripts/agent-runner/machine.mjs": uses, "scripts/agent-runner/_machine.ts": uses }, { xstate: ["scripts/agent-runner/lib/machine.ts", "scripts/agent-runner/machine.mjs", "scripts/agent-runner/_machine.ts"] }, ["scripts/agent-runner/lib/machine.ts: is listed in RUNNER_PACKAGES", "scripts/agent-runner/machine.mjs: is listed in RUNNER_PACKAGES", "scripts/agent-runner/_machine.ts: is listed in RUNNER_PACKAGES"]],
+    ["the listed file's path written as a string, for a load the parser does not list: a Worker, a guarded import.meta.require by its name with no ending, and a path in another case", { [M]: uses, "scripts/agent-runner/a.ts": 'export const w = () => new Worker(new URL("./machine.ts", import.meta.url));', "scripts/agent-runner/b.ts": 'try { import.meta.require("./machine"); } catch { /* none */ }', "scripts/c.ts": 'export const where = "./agent-runner/Machine.ts";' }, { xstate: [M] }, [`scripts/agent-runner/a.ts: writes the path of ${M} as a string in its code ("./machine.ts"), and RUNNER_PACKAGES`, `scripts/agent-runner/b.ts: writes the path of ${M} as a string in its code ("./machine")`, `scripts/c.ts: writes the path of ${M} as a string in its code ("./agent-runner/Machine.ts")`]],
+    ["the listed file's name alone, as the loader takes it, its path in a sentence, in a comment, in a type and from the repository's top are none", { [M]: uses, "scripts/agent-runner/a.ts": 'export type Machine = typeof import("./machine.ts");\n// "./machine.ts"\nexport const name = "machine.ts";\nexport const said = "see ./machine.ts for the machine";\nexport const where = "scripts/agent-runner/machine.ts";' }, { xstate: [M] }, []],
+    ["a file of the listed file's name with another ending, imported and written by its own name, is that file", { [M]: uses, "scripts/agent-runner/machine.mjs": "export {};", "scripts/agent-runner/a.ts": 'import "./machine.mjs";\nexport const w = () => new Worker(new URL("./machine.mjs", import.meta.url));' }, { xstate: [M] }, []],
     ["a listed file that loads its package by a call the parser does not list is none to the list", { [M]: 'export const m = import.meta.require("xstate");' }, { xstate: [M] }, [`${SELF}: RUNNER_PACKAGES lists ${M} as importing xstate, which it does not`]],
     ["a file imports a package no list holds", { "scripts/a.ts": 'import "zod";' }, { xstate: [] }, ["scripts/a.ts: imports the package zod."]],
     ["a file imports a listed package and is not listed", { [M]: uses, "scripts/a.ts": uses }, { xstate: [M] }, ["scripts/a.ts: imports xstate, and RUNNER_PACKAGES"]],
@@ -16575,6 +16611,9 @@ function checkRunnerPackages() {
     return got.length !== want.length || want.some((w, k) => !got[k].startsWith(w));
   }).map(([why]) => why);
   if (mistreed.length) fail(SELF, `check 66's rules on the scripts' imports no longer find what is written in these made-up trees: ${mistreed.join("; ")} (SMD-5376)`);
+  // What two of its messages say to do, held to their words: each once sent a developer to a fix the check then refuses.
+  const told = scriptImportProblems(new Map([[M, uses], ["scripts/a.ts", 'export const m = import.meta.require("xstate");'], ["scripts/b.ts", 'import "xstate/graph";']]), { xstate: [M] }, SELF).problems.map(([, msg]) => msg);
+  if (told.length !== 2 || !told[0].includes("load the package by a written import in a listed file, or write the name some other way") || told[0].includes("or list the file") || !told[1].includes("a file that is started is never listed")) fail(SELF, `check 66's messages for a load the parser does not list, and for an import in a file the list does not name, no longer say what mends each (SMD-5376)`);
   const manifestOf = (dependencies: Record<string, string>, more: Record<string, unknown> = {}): string => JSON.stringify({ name: "t", dependencies, devDependencies: { "a-tool": "1.0.0" }, ...more });
   const manifests: [string, string, Record<string, string[]>, string[]][] = [
     ["the list's package, pinned", manifestOf({ xstate: "5.33.5" }), { xstate: [] }, []],

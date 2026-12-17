@@ -27,7 +27,7 @@
  * import, however far, or by a load at a module's top that is not guarded. That is what this shows, and all of it: a
  * file is imported here, not started, so its main block and its functions are not run, and a guarded load passes.
  * What holds that no package's code runs before a run's check is not this but the consistency checker's check 66: a
- * file that imports a package is imported by no other, and is loaded through install.ts loadPackaged alone (review
+ * file that imports a package is imported by no file its list does not name, and is loaded through install.ts loadPackaged alone (review
  * passes 2 to 4; a second load with stand-in packages, pass 3's, saw guarded loads at a module's top and no more).
  *
  * The registry is a child process: the real install is a synchronous spawn, and a registry in this process could not
@@ -87,7 +87,7 @@ export async function selfCheck(): Promise<number> {
   };
 
   console.log("The install's run-time packages, installed by a real Bun from a frozen lockfile");
-  ok(JSON.stringify(PACKAGES_INSTALL_ARGS) === JSON.stringify(["install", "--frozen-lockfile", "--production", "--ignore-scripts", "--backend=copyfile", "--no-progress"]), "the install's arguments are the six measured below");
+  ok(JSON.stringify(PACKAGES_INSTALL_ARGS) === JSON.stringify(["install", "--frozen-lockfile", "--production", "--ignore-scripts", "--backend=copyfile", "--no-progress"]), "the install's arguments are these six, in this order");
   let root: string;
   try {
     root = realpathSync(mkdtempSync(join(tmpdir(), "install-packages-check-")));

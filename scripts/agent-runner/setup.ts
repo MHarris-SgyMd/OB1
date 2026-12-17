@@ -1049,7 +1049,7 @@ export function selfCheck(): number {
       const manyDirs = join(base, "d12");
       for (let k = 0; k < 6; k++) mkdirSync(join(manyDirs, `empty-${k}`), { recursive: true });
       const tooManyDirs = treeDigest(manyDirs, 5);
-      ok(!tooMany.ok && tooMany.problem.includes("more than 4 files and directories") && !tooBig.ok && tooBig.problem.includes("more than 20 bytes") && within.ok && !tooManyDirs.ok, "a directory over its bound of files and directories together, or of bytes by their sizes, is refused, six empty directories on a bound of five among them; one at both bounds is read (3 files in 2 directories, 41 bytes)");
+      ok(!tooMany.ok && tooMany.problem.includes("more than 4 files and directories (PACKAGE_MAX_FILES and PACKAGE_MAX_BYTES in install-packages.ts bound") && !tooBig.ok && tooBig.problem.includes("more than 20 bytes (PACKAGE_MAX_FILES and PACKAGE_MAX_BYTES") && within.ok && !tooManyDirs.ok, "a directory over its bound of files and directories together, or of bytes by their sizes, is refused, naming the two bounds, six empty directories on a bound of five among them; one at both bounds is read (3 files in 2 directories, 41 bytes)");
       // A file that can't be read: a problem, not a throw (review pass 1). Root reads any file, so it is not tried as root.
       const closed = tree("d10", plain);
       chmodSync(join(closed, "dist", "index.js"), 0o000);
@@ -1197,8 +1197,15 @@ export function selfCheck(): number {
       ok(longState.length > 200 && longProblem.includes(`there is no record of its packages at ${join(longState, PACKAGES_RECORD)}: run`) && longProblem.includes(`${join(longInstall, "scripts/agent-runner/setup.ts")} checkout --commit `), "a state directory whose path is over 200 characters is named whole, in the record's place and in the command that mends");
       const longAdded = scriptsProblem(() => ({ code: 0, stdout: `?? ${PACKAGES_DIR}/added.json\0`, stderr: "" }), longInstall) ?? "";
       const longUnread = scriptsProblem(() => ({ code: 128, stdout: "", stderr: "fatal: (the test)" }), longInstall) ?? "";
-      const longElsewhere = packagesLine(() => ({ code: 1, stdout: "", stderr: "" }), longState, base).text;
-      ok(longAdded.endsWith(`Put a changed file back with \`git -C ${longInstall} checkout -- <its path>\`, and remove what was added (a line that begins ?? or !!)`) && longUnread.endsWith(`look at ${longInstall}`) && longElsewhere.includes(`${join(longInstall, "scripts/agent-runner/setup.ts")} verify\``), "so is the install, in the command that puts a changed file back, where a reading that fails says to look, and in the command another checkout's line gives");
+      mkdirSync(join(longInstall, ".git"));
+      const longElsewhere = packagesLine(() => ({ code: 1, stdout: "", stderr: "" }), longState, longState).text;
+      const longNoInstall = packagesLine(() => ({ code: 1, stdout: "", stderr: "" }), join(longState, "a-state-with-no-install"), base).text;
+      rmSync(join(longInstall, PACKAGES_DIR, "bun.lock"));
+      const longNoLock = packagesProblem(longState, longInstall) ?? "";
+      writeFileSync(join(longInstall, PACKAGES_DIR, "package.json"), manifestOf(null));
+      mkdirSync(join(longInstall, PACKAGES_DIR, "node_modules", "a-package"), { recursive: true });
+      const longLeft = packagesProblem(longState, longInstall) ?? "";
+      ok(longAdded.endsWith(`Put a changed file back with \`git -C ${longInstall} restore --source=HEAD --staged --worktree -- <its path>\`, and remove what was added (a line that begins ?? or !!)`) && longUnread.endsWith(`look at ${longInstall}`) && longElsewhere.includes(`${join(longInstall, "scripts/agent-runner/setup.ts")} verify\``) && longElsewhere.includes(`this checkout (${longState})`) && longNoInstall.includes(`There is no install at ${join(longState, "a-state-with-no-install", INSTALL_DIR)} yet`) && longNoLock.includes(`\`git -C ${longInstall} checkout -- ${PACKAGES_DIR}/bun.lock\``) && longLeft.endsWith(`remove ${join(longInstall, PACKAGES_DIR, "node_modules")}`), "so is the install, in the command that puts a changed file back, where a reading that fails says to look, in the command and the checkout another checkout's line gives, where no install is made yet, in the command that puts a lockfile back, and in the directory to remove");
       const toPut = stagePackages(putState, manifestOf(pins1), lock1, pins1, installer(), at);
       // Something set aside that came to be there after the stage, which removes what it finds: the put removes it
       // first too, or its own move aside would fail on it.
@@ -1321,9 +1328,9 @@ export function selfCheck(): number {
       const more = after(() => writeFileSync(manifestPath, manifestOf({ ...pins1, "b-package": "1.0.0" })), () => writeFileSync(manifestPath, manifestOf(pins1)), true);
       ok(more.includes("the install pins a-package 1.0.0, b-package 1.0.0 and its packages were put for a-package 1.0.0") && mended(more), "nor one that pins a package more");
       const ranged = after(() => writeFileSync(manifestPath, manifestOf({ "a-package": "^1.0.0" })), () => writeFileSync(manifestPath, manifestOf(pins1)), true);
-      ok(ranged.includes("not one exact version") && mended(ranged), "nor one whose package.json gives a range");
+      ok(ranged.includes("not one exact version") && ranged.endsWith("`setup.ts checkout` takes no commit with such a file, so move the install to one it takes (`setup.ts checkout`, from the main checkout)") && !ranged.includes("checkout --commit"), "nor one whose package.json gives a range, which ends on a move of the install: the mend's own checkout would refuse that commit");
       const keyed = after(() => writeFileSync(manifestPath, manifestOf(pins1, { overrides: { "a-package": "npm:another@1.0.0" } })), () => writeFileSync(manifestPath, manifestOf(pins1)), true);
-      ok(keyed.includes("has overrides beside") && mended(keyed), "nor one whose package.json has a key beside the six");
+      ok(keyed.includes("has overrides beside") && keyed.endsWith("from the main checkout)") && !keyed.includes("checkout --commit"), "nor one whose package.json has a key beside the six");
       // The install's own lockfile: the one the packages were put from (review pass 1).
       const lockPath = join(putInstall, PACKAGES_DIR, "bun.lock");
       const otherLock = after(() => writeFileSync(lockPath, lockOf("1.0.0", "sha512-another")), () => writeFileSync(lockPath, lock1), true);
@@ -1576,9 +1583,9 @@ export function selfCheck(): number {
       const configs = ["tsconfig.json", "jsconfig.json"].map((n) => changed(() => writeFileSync(join(runner, n), '{"compilerOptions":{"paths":{"a-package":["./guard.ts"]}}}'), () => rmSync(join(runner, n))));
       ok(selfNamed.git.includes(`?? ${PACKAGES_RUNNER_DIR}/package.json`) && selfNamed.packages === null && configs[0].git.includes(`?? ${PACKAGES_RUNNER_DIR}/tsconfig.json`) && configs[1].git.includes(`?? ${PACKAGES_RUNNER_DIR}/jsconfig.json`), "so does a package.json beside the runner's files that names itself the pinned package (Bun resolves a package's own name by the nearest one), and a tsconfig.json or a jsconfig.json there");
       const lockEdited = changed(() => writeFileSync(join(path, PACKAGES_DIR, "bun.lock"), lockOf("1.1.0", "sha512-edited")), () => undefined);
-      ok(lockEdited.git.includes(`M ${PACKAGES_DIR}/bun.lock`) && lockEdited.git.endsWith(`Put a changed file back with \`git -C ${path} checkout -- <its path>\`, and remove what was added (a line that begins ?? or !!)`) && (lockEdited.packages ?? "").includes("is not the lockfile its packages were put from"), "an edit to the install's bun.lock is named by git with the command that puts it back, before the packages' reading names a checkout that would be refused for it");
+      ok(lockEdited.git.includes(`M ${PACKAGES_DIR}/bun.lock`) && lockEdited.git.endsWith(`Put a changed file back with \`git -C ${path} restore --source=HEAD --staged --worktree -- <its path>\`, and remove what was added (a line that begins ?? or !!)`) && (lockEdited.packages ?? "").includes("is not the lockfile its packages were put from"), "an edit to the install's bun.lock is named by git with the command that puts it back, before the packages' reading names a checkout that would be refused for it");
       const refusedDirty = makeInstall(git, state, src, p3, using());
-      ok(!refusedDirty.ok && refusedDirty.problem.includes(`has changes of its own (1 path(s): M ${PACKAGES_DIR}/bun.lock): it is left as it is. Put a changed file back with \`git -C ${path} checkout -- <its path>\``), "and a make refused for a change of the install's own names the path and how it is put back");
+      ok(!refusedDirty.ok && refusedDirty.problem.includes(`has changes of its own (1 path(s): M ${PACKAGES_DIR}/bun.lock): it is left as it is. Put a changed file back with \`git -C ${path} restore --source=HEAD --staged --worktree -- <its path>\``), "and a make refused for a change of the install's own names the path and how it is put back");
       git(["-C", path, "checkout", "--", `${PACKAGES_DIR}/bun.lock`]);
       ok(runPackagesProblem(git, state, path) === null, "followed as written, the install holds again");
       const tracked = changed(() => writeFileSync(join(path, PROFILE_FILES[0]), "// edited in place\n"), () => git(["-C", path, "checkout", "--", PROFILE_FILES[0]]));
@@ -1602,6 +1609,9 @@ export function selfCheck(): number {
       const oddAdded = changed(() => { mkdirSync(oddNames[0]); writeFileSync(join(oddNames[0], "package.json"), "{}"); }, () => rmSync(oddNames[0], { recursive: true }));
       const finderDirectory = changed(() => { mkdirSync(join(runner, ".DS_Store")); writeFileSync(join(runner, ".DS_Store", "package.json"), '{"name":"a-package"}'); }, () => rmSync(join(runner, ".DS_Store"), { recursive: true }));
       ok(oddlyNamed.git === "" && oddAdded.git.includes(`(1 path(s): ?? ${PACKAGES_DIR}/a directory with spaces/)`) && finderDirectory.git.includes(`!! ${PACKAGES_RUNNER_DIR}/.DS_Store/`), `Finder's file is let be in a directory whose name has a space or a letter outside ASCII, which git would otherwise write in quotes, and a path added there is named as it is; a directory of Finder's file's own name is not Finder's file, and is refused with what it holds (${oddlyNamed.git.slice(0, 120)})`);
+      const renamed = changed(() => git(["-C", path, "mv", PROFILE_FILES[0], `${PACKAGES_RUNNER_DIR}/moved-by-hand.ts`]), () => git(["-C", path, "mv", `${PACKAGES_RUNNER_DIR}/moved-by-hand.ts`, PROFILE_FILES[0]]));
+      const endsOnSpace = changed(() => writeFileSync(join(runner, "ends on a space "), "x"), () => rmSync(join(runner, "ends on a space ")));
+      ok(renamed.git.includes(`(1 path(s): R ${PACKAGES_RUNNER_DIR}/moved-by-hand.ts (from ${PROFILE_FILES[0]}))`) && endsOnSpace.git.includes(`(1 path(s): ?? ${JSON.stringify(`${PACKAGES_RUNNER_DIR}/ends on a space `)})`) && runPackagesProblem(git, state, path) === null, `a staged rename is one path, said with where it came from, and a name that showing would change is said in quotes, whole (${renamed.git.slice(0, 140)})`);
       // The install's own config says how its status is listed by default; the run's reading does not take its word.
       const configured = (value: string, change: () => void, undo: () => void): string => {
         git(["-C", path, "config", "status.showUntrackedFiles", value]);
@@ -1614,7 +1624,7 @@ export function selfCheck(): number {
       ok(hidden.includes(`?? ${PACKAGES_RUNNER_DIR}/package.json`) && spread === "", `an install whose config hides untracked files still has an added package.json named, and one whose config lists every file apart is not refused for the files of the put node_modules (${spread.slice(0, 120)})`);
       // No repository of its own where the install should be: git is told which one, and does not answer for one above.
       ok((scriptsProblem(git, join(path, PACKAGES_DIR)) ?? "").includes("couldn't be read"), "a directory with no .git of its own, inside a repository, is not read as that repository: the reading fails, and refuses");
-      // A move is refused for what a run is: the same reading, in the same words.
+      // A move is refused for what a run is: the same reading.
       const refusedNearer = ((): string => {
         mkdirSync(join(runner, "node_modules", "a-package"), { recursive: true });
         writeFileSync(join(runner, "node_modules", "a-package", "package.json"), "{}");
@@ -1673,8 +1683,10 @@ export function selfCheck(): number {
       const fromElsewhere = packagesLine(git, state, src);
       ok(!fromInstall.ok && fromInstall.text === packagesProblem(state, path) && runPackagesProblem(git, state, path) === fromInstall.text, "from the install, a command's line and a run's check are the reading of the install's packages");
       ok(fromElsewhere.ok && fromElsewhere.text.includes(`this checkout (${src}) is not the runner's install`) && fromElsewhere.text.includes(`Run \`bun ${START_FLAGS.join(" ")} ${join(path, "scripts/agent-runner/setup.ts")} verify\` to read them (an install that prints no \`packages:\` line there is from before this check: move it first)`) && fromElsewhere.text.endsWith("loads this checkout's own node_modules, which nothing checks") && runPackagesProblem(git, state, src) === null, "from any other checkout the line says they are not read there, gives the command that reads them, and says what a run from there would load unchecked; a run's check there is the stamp's alone");
+      // An empty directory where the install would be is no install: no command of it could be run.
+      mkdirSync(join(base, "state-with-no-install", INSTALL_DIR), { recursive: true });
       const beforeAnyInstall = packagesLine(git, join(base, "state-with-no-install"), src);
-      ok(beforeAnyInstall.ok && beforeAnyInstall.text.includes(`There is no install at ${join(base, "state-with-no-install", INSTALL_DIR)} yet: \`setup.ts checkout\` makes one.`) && !beforeAnyInstall.text.includes(" verify`"), "and with no install made yet it says so, and names no command of an install that is not there");
+      ok(beforeAnyInstall.ok && beforeAnyInstall.text.includes(`There is no install at ${join(base, "state-with-no-install", INSTALL_DIR)} yet: \`setup.ts checkout\` makes one.`) && !beforeAnyInstall.text.includes(" verify`"), "and with no install made yet, an empty directory in its place even, it says so, and names no command of an install that is not there");
 
       // A lockfile git writes out otherwise than the commit has it, by a line-ending rule: a run reads the file, and
       // could not tell it from an edited one, so the packages are not put (review pass 2).
@@ -1691,11 +1703,17 @@ export function selfCheck(): number {
       writeFileSync(join(path, ".git", "info", "attributes"), `${PACKAGES_DIR}/bun.lock text eol=crlf\n`);
       const pOwn = commitOf(manifestOf({ "a-package": "1.3.0" }), lockOf("1.3.0"), "a pin, moved to under a rule of the install's own");
       const ownRule = makeInstall(git, state, src, pOwn, using());
+      // git holds the file it wrote for unchanged once its index is older than the file's own time: made so here, as
+      // a status a moment later makes it on a real machine. Then the rule off, and the same make again: still not put.
+      const longAgo = new Date(Date.now() - 60_000);
+      utimesSync(join(path, PACKAGES_DIR, "bun.lock"), longAgo, longAgo);
+      git(["-C", path, "status", "--porcelain"]);
       rmSync(join(path, ".git", "info", "attributes"));
+      const ruleOffAlone = makeInstall(git, state, src, pOwn, using());
       rmSync(join(path, PACKAGES_DIR, "bun.lock"));
       git(["-C", path, "checkout", "--", `${PACKAGES_DIR}/bun.lock`]);
       const followed = makeInstall(git, state, src, pOwn, using());
-      ok(ownRule.ok && ownRule.packages.put === "staged, not put" && (ownRule.packages.problem ?? "").endsWith(`Take the rule off that file, remove ${join(path, PACKAGES_DIR, "bun.lock")}, put it back with \`git -C ${path} checkout -- ${PACKAGES_DIR}/bun.lock\` (git holds the file as it is for unchanged, and writes it out again only once it is gone), and run this again`) && followed.ok && followed.packages.put === "installed" && versionIn() === "1.3.0" && runPackagesProblem(git, state, path) === null, `the problem says how it is undone, and followed as written the packages are put and hold (${(followed.ok ? (followed.packages.problem ?? followed.packages.put) : followed.problem).slice(0, 160)})`);
+      ok(ownRule.ok && ownRule.packages.put === "staged, not put" && ruleOffAlone.ok && ruleOffAlone.packages.put === "staged, not put" && (ownRule.packages.problem ?? "").endsWith(`Take the rule off that file (one in the commit's own .gitattributes is the commit's: move the install to a commit without it), remove ${join(path, PACKAGES_DIR, "bun.lock")}, put it back with \`git -C ${path} checkout -- ${PACKAGES_DIR}/bun.lock\` (git holds the file as it is for unchanged, and writes it out again only once it is gone), and run this again`) && followed.ok && followed.packages.put === "installed" && versionIn() === "1.3.0" && runPackagesProblem(git, state, path) === null, `the problem says how it is undone; with the rule taken off and no more, the same make stages and does not put again; followed as written the packages are put and hold (${(followed.ok ? (followed.packages.problem ?? followed.packages.put) : followed.problem).slice(0, 160)})`);
       makeInstall(git, state, src, p1, using());
 
       // The one way a file that imports a package is loaded (review pass 4): loadPackaged asks the run's check, then
@@ -1710,8 +1728,9 @@ export function selfCheck(): number {
         "const r = await loadPackaged<{ got: string }>(git, state, here, file);",
         "console.log(JSON.stringify(r.ok ? { ok: true, got: r.module.got } : r));",
       ].join("\n") + "\n");
-      const loaded = (of: string, file: string): { ok: boolean; got?: string; problem?: string } => {
-        const r = Bun.spawnSync([process.execPath, ...START_FLAGS, loaderScript, GIT, root, of, path, file], { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: root, TMPDIR: base, NO_COLOR: "1" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000, killSignal: "SIGKILL" });
+      // A start without the third flag is given a registry that is not there: were the loader to load for it, and a package be missing, Bun would ask.
+      const loaded = (of: string, file: string, flags: readonly string[] = START_FLAGS, here = path): { ok: boolean; got?: string; problem?: string } => {
+        const r = Bun.spawnSync([process.execPath, ...flags, loaderScript, GIT, root, of, here, file], { cwd: state, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: root, TMPDIR: base, NO_COLOR: "1", ...(flags.includes("--no-install") ? {} : { BUN_CONFIG_REGISTRY: "http://127.0.0.1:9" }) }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000, killSignal: "SIGKILL" });
         try {
           return JSON.parse(r.stdout.toString().trim().split("\n").at(-1) ?? "") as { ok: boolean; got?: string; problem?: string };
         } catch {
@@ -1732,7 +1751,10 @@ export function selfCheck(): number {
       const refusedForGit = loaded(state, "uses-a-package.ts");
       rmSync(join(runner, "added.json"));
       ok(!refusedForGit.ok && (refusedForGit.problem ?? "").includes(`the install has changes of its own under ${PACKAGES_DIR}/ (1 path(s): ?? ${PACKAGES_RUNNER_DIR}/added.json)`) && loaded(state, "uses-a-package.ts").ok, "it is refused for a change git sees under scripts/ too, and loads again once that is gone and the packages are put afresh");
-      const noSuchNames = ["../agent-runner/uses-a-package.ts", "lib/uses-a-package.ts", join(runner, "uses-a-package.ts"), "uses-a-package.js", "uses-a-package", ""].map((n) => loaded(state, n));
+      const unflagged = loaded(state, "uses-a-package.ts", START_FLAGS.filter((f) => f !== "--no-install"));
+      const notWhole = loaded(state, "uses-a-package.ts", START_FLAGS, INSTALL_DIR);
+      ok(!unflagged.ok && (unflagged.problem ?? "").startsWith(`uses-a-package.ts is not loaded: start Bun with ${START_FLAGS.join(" ")} (this start had no --no-install)`) && !notWhole.ok && (notWhole.problem ?? "").includes("is not a checkout's whole path"), `a start without the runner's three flags is loaded nothing, the packages held even: Bun would ask the registry for one it could not find; nor is anything loaded from a path that is not whole, which Bun would read as a package's name (${(unflagged.problem ?? "LOADED").slice(0, 100)})`);
+      const noSuchNames = ["../agent-runner/uses-a-package.ts", "lib/uses-a-package.ts", join(runner, "uses-a-package.ts"), "uses-a-package.js", "uses-a-package.TS", ".uses-a-package.ts", "-uses-a-package.ts", "uses-a-package", ""].map((n) => loaded(state, n));
       ok(noSuchNames.every((r) => !r.ok && (r.problem ?? "").includes("is no file of the runner's own directory")), `a name with a path, with another ending or with none is no file it loads (${noSuchNames.map((r) => (r.ok ? "LOADED" : "refused")).join(", ")})`);
       const thrownLoad = loaded(state, "throws-as-it-loads.ts");
       ok(!thrownLoad.ok && (thrownLoad.problem ?? "").startsWith("throws-as-it-loads.ts couldn't be loaded: ") && (thrownLoad.problem ?? "").includes("thrown as it loads (the test)"), `a file that throws as it loads is answered as a problem, not thrown on (${(thrownLoad.problem ?? "").slice(0, 120)})`);

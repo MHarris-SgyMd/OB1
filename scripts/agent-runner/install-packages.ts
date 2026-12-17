@@ -24,15 +24,16 @@
  *     than committed: that is what would turn a package's name elsewhere.
  *
  * The packages are staged before the install moves, so a failed install (no network, a lockfile that disagrees) moves
- * nothing. A move that changes neither a pin nor the lockfile stages nothing and needs no network. The record is no
+ * nothing. A move that changes neither a pin nor the lockfile, the packages there as they were put, stages nothing
+ * and needs no network. The record is no
  * part of the probe stamp (the maintainer's choice, 2026-12-16): the stamp says which sandbox profile the probes ran
  * on, and a package is none of it, so a move of a pin needs `setup.ts checkout` and no sweep.
  *
  * What the check is not. It reads files, and a file that imports a package has loaded it by the time anything is
  * read unless the check is asked first. So a file that imports one is loaded through install.ts loadPackaged alone,
- * which asks this check and then loads it; the consistency checker's check 66 fails any other written import of such
- * a file, and install-packages-check.ts shows that each file of the runner that can be started loads with no
- * package beside it. And the check is the install's: a run started from another checkout, under a stamp made there,
+ * which asks this check and then loads it; the consistency checker's check 66 fails any other import of such a file
+ * that Bun's parser lists, and its path written as a string, in a file its list does not name; and
+ * install-packages-check.ts shows that each file of the runner that can be started loads with no package beside it. And the check is the install's: a run started from another checkout, under a stamp made there,
  * loads that checkout's own node_modules, which no record covers (install.ts runPackagesProblem).
  *
  * Nothing here imports a package: it reads their files. Nothing here is hashed into the probe stamp, and nothing
@@ -349,12 +350,14 @@ function notAsPut(state: string, nodeModules: string, pins: Pins, lock: string):
 }
 
 /** What the install's own package.json pins, or why that can't be known: no package.json there pins nothing. */
-function installPins(install: string): { ok: true; pins: Pins } | { ok: false; problem: string; mended: boolean } {
+function installPins(install: string): { ok: true; pins: Pins } | { ok: false; problem: string } {
   const manifestPath = join(install, PACKAGES_DIR, "package.json");
   const manifest = plainText(manifestPath);
-  if (!manifest.ok && !manifest.gone) return { ok: false, mended: false, problem: `the install's ${PACKAGES_DIR}/package.json can't be read (${manifest.why}), so what it pins can't be known: look at ${shownPath(manifestPath)}` };
+  if (!manifest.ok && !manifest.gone) return { ok: false, problem: `the install's ${PACKAGES_DIR}/package.json can't be read (${manifest.why}), so what it pins can't be known: look at ${shownPath(manifestPath)}` };
   const want = manifest.ok ? pinsOf(manifest.text) : { ok: true as const, pins: {} as Pins };
-  return want.ok ? want : { ok: false, mended: true, problem: `the install's ${PACKAGES_DIR}/${want.problem}` };
+  // A file git has changed is git's to name, asked before this is. So this one is the commit's own, and no
+  // `setup.ts checkout` puts an install at a commit with such a file: the command that mends the others would refuse.
+  return want.ok ? want : { ok: false, problem: `the install's ${PACKAGES_DIR}/${want.problem}: \`setup.ts checkout\` takes no commit with such a file, so move the install to one it takes (\`setup.ts checkout\`, from the main checkout)` };
 }
 
 /**
@@ -366,15 +369,15 @@ function installPins(install: string): { ok: true; pins: Pins } | { ok: false; p
  *     bun.lock, and its node_modules is as it was put, by its digest.
  * It reads the packages and the record. What else in the install could turn a package's name (a nearer node_modules,
  * a package.json or a tsconfig beside the runner's files, an edit to a tracked file) is git's to say, asked before
- * this is (install.ts scriptsProblem). A problem here that a `setup.ts checkout` mends ends on that command; the
- * three it doesn't say what to do instead: a package.json or a bun.lock that can't be read (look at it), and
- * packages left under an install that pins nothing, whose own code may be from before this change and remove
- * nothing (remove the directory).
+ * this is (install.ts scriptsProblem). A problem here that a `setup.ts checkout` at the install's commit mends ends
+ * on that command; the others say what to do instead: a package.json or a bun.lock that can't be read (look at it),
+ * a package.json no checkout takes (move the install), and packages left under an install that pins nothing,
+ * whose own code may be from before this change and remove nothing (remove the directory).
  */
 export function packagesProblem(state: string, install: string): string | null {
   const nodeModules = join(install, PACKAGES_DIR, "node_modules");
   const want = installPins(install);
-  if (!want.ok) return want.mended ? `${want.problem}: ${mend(install)}` : want.problem;
+  if (!want.ok) return want.problem;
   if (Object.keys(want.pins).length === 0) {
     const left = strays(nodeModules, {});
     return left.length ? `the install pins no run-time package and its ${PACKAGES_DIR}/node_modules holds ${strayWords(left)}, which a file could still import: remove ${shownPath(nodeModules)}` : null;
