@@ -23,10 +23,13 @@ const ON = "export const HOLD_LISTEN_STREAMS = true;";
 const DECLARED = /^export const HOLD_LISTEN_STREAMS\b.*$/gm;
 // …and the module, once loaded, must say what this preload's reading of that line made it. The line read above is
 // one shape of the word. A module that quotes the line and says its real word in another shape (`export let`, an
-// indent, a re-export) passed the reading and held otherwise than it was started to (review pass 3), so the module
-// is given a last line that looks at the word itself and stops the entry where the two differ.
+// indent) passed the reading and held otherwise than it was started to (review pass 3), so the module is given a
+// last statement that looks at the word and stops the entry where the two differ. It reads the module's own name
+// as the module finishes loading: a name exported under another's, or changed later, is past it, and a module
+// with no such name of its own (a re-export) is stopped in these words too (review pass 4). It begins with a `;`,
+// so that it is no body of a statement the module left open.
 const said = (contents: string, hold: boolean) =>
-  `${contents}\nif (HOLD_LISTEN_STREAMS !== ${hold}) throw new Error("test-listen-on.ts: the module's HOLD_LISTEN_STREAMS is " + String(HOLD_LISTEN_STREAMS) + ", where this preload's reading of its one line made it ${hold}");\n`;
+  `${contents}\n;if (typeof HOLD_LISTEN_STREAMS === "undefined" || HOLD_LISTEN_STREAMS !== ${hold}) throw new Error("test-listen-on.ts: the module's HOLD_LISTEN_STREAMS is " + (typeof HOLD_LISTEN_STREAMS === "undefined" ? "no name of the module's own" : String(HOLD_LISTEN_STREAMS)) + ", where this preload's reading of its one line made it ${hold}");\n`;
 const off = process.env.OB1_TEST_LISTEN_OFF;
 // …and, where the suite names one, the pass's interval (listen-pass.ts, SMD-4493): a minute as it comes, which no row
 // can wait. The suite's own word, read by this preload and by nothing in the server.
@@ -67,10 +70,10 @@ plugin({
       if (declared.length !== 1 || declared[0] !== ON) throw new Error(`test-listen-on.ts: ${args.path} has ${declared.length} line(s) that begin \`export const HOLD_LISTEN_STREAMS\`${declared.length === 1 ? `, \`${declared[0]}\`` : ""}: it wants one, \`${ON}\`, the entry's own word that it holds listen streams`);
       if (off !== undefined && off !== "1") throw new Error(`test-listen-on.ts: OB1_TEST_LISTEN_OFF is ${JSON.stringify(off)}, not 1`);
       const held = off === undefined ? source : source.replace(DECLARED, "export const HOLD_LISTEN_STREAMS = false;");
-      if (grantedN === undefined) return { contents: said(held, off === undefined), loader: "ts" };
-      if (!/^[1-9]\d{0,2}$/.test(grantedN)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTED_STREAMS is ${JSON.stringify(grantedN)}, not a whole number from 1 to 999`);
-      if (!source.includes(GRANTED_READ)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${GRANTED_READ.trim()}\` to give a count`);
-      return { contents: said(held.replace(GRANTED_READ, `    granted: () => ${grantedN},`), off === undefined), loader: "ts" };
+      if (grantedN !== undefined && !/^[1-9]\d{0,2}$/.test(grantedN)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTED_STREAMS is ${JSON.stringify(grantedN)}, not a whole number from 1 to 999`);
+      if (grantedN !== undefined && !source.includes(GRANTED_READ)) throw new Error(`test-listen-on.ts: ${args.path} has no line \`${GRANTED_READ.trim()}\` to give a count`);
+      // One place gives the module its last statement, with a count or without (review pass 4: there were two, and no row held the one with a count).
+      return { contents: said(grantedN === undefined ? held : held.replace(GRANTED_READ, `    granted: () => ${grantedN},`), off === undefined), loader: "ts" };
     });
     if (grantsS !== undefined && !/^[1-9]\d{0,5}$/.test(grantsS)) throw new Error(`test-listen-on.ts: OB1_TEST_GRANTS_UNANSWERED_S is ${JSON.stringify(grantsS)}, not a whole number of seconds from 1 to 999999`);
     if (passMs !== undefined || deadlineMs !== undefined || grantsS !== undefined) {

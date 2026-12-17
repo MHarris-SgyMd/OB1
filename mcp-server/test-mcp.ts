@@ -943,10 +943,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
 {
   const counted = { total: 3, oldest: "2026-10-01T00:00:00Z", newest: "2026-10-02T00:00:00Z", types: { idea: 3 }, topics: { rest: 2 }, people: {}, aggregated: 3 };
   const restServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => restApp.fetch(req) });
-  // An entry given this collector sends its spans here: the entry made to hold none, second below, and the second and
-  // third holding entries the preload starts, the one whose drain finishes, with its flush before its streams are
-  // closed, and the one that is cut. The entry as it ships and the first of those holding entries have none, and the
-  // three after them a collector that never answers.
+  // An entry given this collector sends its spans here. Each start below names its own: this one, the collector
+  // that never answers (`silent`), or none.
   // The environment's own OTEL_* is set aside, as [8g] does.
   const exported: string[] = [];
   // …and its metric exports, for the count of open streams (SMD-4458).
@@ -1003,9 +1001,9 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
   const shortGrace = { OB1_STOP_GRACE: "2" };
   /**
    * The entry in a process of its own. `"as it ships"` is the entry alone, with no preload. `true` is that entry
-   * under the suite's preload (test-listen-on.ts), which changes none of its lines until a row names one of the
-   * suite's times. `false` is the entry made to hold no listen stream, by the preload's one word, as every entry was
-   * until SMD-4347's last pull request.
+   * under the suite's preload (test-listen-on.ts), which gives the streams' module one last line, a check of its
+   * own reading of it, and changes no other line until a row names one of the suite's times. `false` is the entry
+   * made to hold no listen stream, by the preload's one word, as every entry was until SMD-4347's last pull request.
    */
   const start = async (holding: boolean | "as it ships", collectorPort: number | null = holding ? collector.port! : null, warmed = true, more: Record<string, string> = {}) => {
     const entry = Bun.spawn(holding === "as it ships" ? ["bun", "index.ts"] : ["bun", "--preload", "./test-listen-on.ts", "index.ts"], { cwd: import.meta.dir, env: { ...envOf, ...(collectorPort !== null ? { OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}` } : {}), ...(holding === false ? { OB1_TEST_LISTEN_OFF: "1" } : {}), ...more }, stdout: "pipe", stderr: "pipe" });
@@ -1093,7 +1091,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
       const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
       const { tmpdir } = await import("node:os");
       const { join } = await import("node:path");
-      const dir = mkdtempSync(join(tmpdir(), "ob1-test-mcp-preload-"));
+      let dir: string | null = null;
       const TRUE = "export const HOLD_LISTEN_STREAMS = true;";
       const FALSE = "export const HOLD_LISTEN_STREAMS = false;";
       const modules: [string, string, Record<string, string>, string][] = [
@@ -1109,25 +1107,39 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
         ["says true beside a longer name", `export const HOLD_LISTEN_STREAMS_MAX = 256;\n${TRUE}\n`, {}, "HOLD=true"],
         ["says false as `export let`, under a block comment whose line is the line", `/*\n${TRUE}\n*/\nexport let HOLD_LISTEN_STREAMS = false;\n`, {}, "where this preload's reading of its one line made it true"],
         ["says true behind an indent, under a block comment whose line is the line, with the word to hold none", `/*\n${TRUE}\n*/\n  ${TRUE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "where this preload's reading of its one line made it false"],
+        ["says false, with the word to hold none", `${FALSE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "has 1 line(s) that begin"],
+        ["says false as `export let`, under a template string whose line is the line", "const quoted = `\n" + TRUE + "\n`;\nexport let HOLD_LISTEN_STREAMS = false;\nvoid quoted;\n", {}, "where this preload's reading of its one line made it true"],
+        ["has the name from another module alone, under a block comment whose line is the line", `/*\n${TRUE}\n*/\nexport { HOLD_LISTEN_STREAMS } from "./other.ts";\n`, {}, "is no name of the module's own, where this preload's reading"],
+        // …and with a count of the suite's given, which changes one more line of the module: the same look at the word after it (review pass 4: no module had a count).
+        ["says false as `export let`, under a block comment whose line is the line, with a count given", `/*\n${TRUE}\n*/\nexport let HOLD_LISTEN_STREAMS = false;\nconst heldStreams: { grant?: string }[] = [];\nexport const counts = {\n    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,\n};\n`, { OB1_TEST_GRANTED_STREAMS: "3" }, "where this preload's reading of its one line made it true"],
       ];
       const got: string[] = [];
       try {
+        const made = mkdtempSync(join(tmpdir(), "ob1-test-mcp-preload-"));
+        dir = made;
         modules.forEach(([, source], i) => {
-          mkdirSync(join(dir, String(i), "mcp-server"), { recursive: true });
-          writeFileSync(join(dir, String(i), "mcp-server", "listen-streams.ts"), source);
-          writeFileSync(join(dir, String(i), "main.ts"), 'import * as m from "./mcp-server/listen-streams.ts";\nconsole.log(`HOLD=${String((m as Record<string, unknown>).HOLD_LISTEN_STREAMS)}`);\n');
+          mkdirSync(join(made, String(i), "mcp-server"), { recursive: true });
+          writeFileSync(join(made, String(i), "mcp-server", "listen-streams.ts"), source);
+          writeFileSync(join(made, String(i), "mcp-server", "other.ts"), `${TRUE}\n`);
+          writeFileSync(join(made, String(i), "main.ts"), 'import * as m from "./mcp-server/listen-streams.ts";\nconsole.log(`HOLD=${String((m as Record<string, unknown>).HOLD_LISTEN_STREAMS)}`);\n');
         });
         for (const [i, [, , more, want]] of modules.entries()) {
-          const ran = Bun.spawnSync(["bun", "--preload", join(import.meta.dir, "test-listen-on.ts"), join(dir, String(i), "main.ts")], { cwd: join(dir, String(i)), env: { ...envOf, ...more }, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+          // Stopped at 10 s, and by a signal no child can refuse (review pass 4: one that outlived SIGTERM held the suite all the same).
+          const ran = Bun.spawnSync(["bun", "--preload", join(import.meta.dir, "test-listen-on.ts"), join(made, String(i), "main.ts")], { cwd: join(made, String(i)), env: { ...envOf, ...more }, stdout: "pipe", stderr: "pipe", timeout: 10_000, killSignal: "SIGKILL" });
           const said = `${ran.stdout.toString()}\n${ran.stderr.toString()}`;
           const loaded = want.startsWith("HOLD=");
-          got.push(said.includes(want) && (ran.exitCode === 0) === loaded && (loaded || !said.includes("HOLD=")) ? "as wanted" : `exit ${ran.exitCode}: ${JSON.stringify(said.split("\n").find((l) => l.includes("HOLD=") || l.includes("line(s) that begin"))?.slice(0, 140) ?? said.slice(0, 140))}`);
+          got.push(said.includes(want) && (ran.exitCode === 0) === loaded && (loaded || !said.includes("HOLD=")) ? "as wanted" : `exit ${ran.exitCode}${ran.exitCode === null ? " (stopped at the row's 10 s, or by a signal)" : ""}: ${JSON.stringify(said.split("\n").find((l) => l.includes("HOLD=") || l.includes("line(s) that begin") || l.includes("test-listen-on.ts: "))?.slice(0, 140) ?? said.slice(0, 140))}`);
+          // A run stopped at its bound says the preload does not end: the modules after it would each take as long.
+          if (ran.exitCode === null) break;
         }
+      } catch (e) {
+        // The system's directory not made, or no `bun` for the runs: a row that fails, and the suite goes on (review pass 4).
+        got.push(`threw: ${(e as Error).message.slice(0, 160)}`);
       } finally {
-        rmSync(dir, { recursive: true, force: true });
+        if (dir !== null) rmSync(dir, { recursive: true, force: true });
       }
       assert(got.length === modules.length && got.every((x) => x === "as wanted"),
-        `the preload over a module, each run stopped at 10 s: it loads one whose one line of the name says \`true\`, a longer name beside it or not, and changes that line and no quoted one at its word to hold none; it stops, in its own words, at a module that says \`false\`, has no such line, has the line with anything after it, or has a second line that begins so, a quoted one in a block comment among them, whichever the real line says; and at a module whose real word is in another shape than the line it read, which then holds otherwise than it was started to (${modules.map(([name], i) => `${name}: ${got[i]}`).join("; ")})`);
+        `the preload over a module, each run stopped at 10 s: it loads one whose one line of the name says \`true\`, a longer name beside it or not, and changes that line and no quoted one at its word to hold none; it stops, in its own words, at a module that says \`false\`, has no such line, has the line with anything after it, or has a second line that begins so, a quoted one in a block comment among them, whichever the real line says and whether or not the word to hold none is given; and at a module whose real word is in another shape than the line it read, quoted in a block comment or a template string, which then holds otherwise than it was started to or has no such name of its own (${modules.map(([name], i) => `${name}: ${got[i]}`).join("; ")})`);
     }
 
     // An entry made to hold none, by the preload's word, as every entry was until SMD-4347's last pull request: it
@@ -1825,7 +1837,7 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
   // subscriptions/listen: acknowledged honouring nothing, then ended. No stream is held open: this app is given no streams to hold, as the entry held none until SMD-4347's PR 2b-2. [9c] has an app that holds them, and [8h] the entry as it ships.
   // Read with a deadline: a server that honoured the subscription would hold this stream open for good, and the row must fail then, not wait.
   const listening = await app.fetch(requestFor("subscriptions/listen", { notifications: { toolsListChanged: true } }, "read-raw", { modern: true }));
-  const listened = await Promise.race([listening.text(), Bun.sleep(3_000).then(() => { void listening.body?.cancel().catch(() => {}); return "(still open after 3 s)"; })]);
+  const listened = await Promise.race([listening.text().catch((e: Error) => `(unread: ${e.message})`), Bun.sleep(3_000).then(() => "(still open after 3 s)")]);
   const frames = framesOf(listened);
   assert(frames.length === 2 && frames[0].method === "notifications/subscriptions/acknowledged" && same(frames[0].params?.notifications, {}) && frames[1].result?.resultType === "complete",
     `subscriptions/listen: acknowledged with nothing honoured, then its result, and the stream ends (${frames.length} frames; ${JSON.stringify(frames[0]?.params?.notifications)}${frames.length === 0 ? `; ${listened}` : ""})`);

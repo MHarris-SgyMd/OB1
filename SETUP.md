@@ -613,7 +613,7 @@ network, with the key in clear on every request until the proxy.
 Whatever stands in front must carry an event stream without buffering it or
 cutting it. The MCP server answers in event streams, and holds one open for
 each connected client that asks for one, as Claude Code does, with a comment
-written on it every 15 seconds (SMD-4347): the stream's end, at a restart of the MCP server, is what has a
+written on it every 15 seconds (SMD-4347): the stream's end, when the MCP server is stopped or replaced, is what has a
 client list its tools again. Cloudflare's documentation says its quick tunnel
 does not carry event streams. What was measured through one, with a probe
 client and not a real one: four streams carried and read for under a minute

@@ -5484,11 +5484,12 @@ jobs:
       # the MCP server's pass has had no answer (SMD-4493), has no 0 of its
       # own either, and reads 0 while the pass is answered: it must return a
       # series, of any value (AT_REST). The two under them, of the pass's
-      # second question (SMD-5037), keep their `or vector(0)`, since a server
-      # that trades no OAuth token sends neither series: of those the step
-      # holds that the query answers and that its witness as written, the
-      # servers' process_uptime_seconds, reads a series, and nothing of their
-      # own names, matchers or sums. Loki refuses every record with its
+      # second question (SMD-5037), keep their `or vector(0)`, since an MCP
+      # server that trades no OAuth token sends neither series. This job's
+      # server is set to trade them, and sends both; the step still holds of
+      # those two only that the query answers and that its witness as written,
+      # the servers' process_uptime_seconds, reads a series, and nothing of
+      # their own names, matchers or sums. Loki refuses every record with its
       # disk past 90% (PR 3c, measured), so the runner's is read once lgtm's
       # image is pulled (in the background since the job's start, SMD-3199),
       # before Loki starts, and room made where it is tight. The step is the
@@ -5670,7 +5671,7 @@ jobs:
           while :; do
             missing=$(empty)
             [ -z "$missing" ] && break
-            [ $(($(date +%s) - t0)) -lt 180 ] || said "these dashboard queries returned no number (above 0 where they have no 0 of their own) within 3 minutes of traffic, or failed:$missing"
+            [ $(($(date +%s) - t0)) -lt 180 ] || said "these dashboard queries returned no number (above 0 where they have no 0 of their own, $AT_REST aside, which may read 0) within 3 minutes of traffic, or failed:$missing"
             traffic > /dev/null || true
             refusal > /dev/null || true
             sleep 10
@@ -5728,8 +5729,8 @@ jobs:
           echo "$st"
           judged || said "the alert rules are not the provider rule pending (the stub's 404s) and the other six normal and healthy after 18 rounds: $(tr '\n' ';' <<<"$st"); Prometheus's failed provider calls over 10 m: $(prom 'sum by (gen_ai_operation_name, error_type) (increase(gen_ai_client_operation_duration_seconds_count{error_type!="", ob1_probe=""}[10m]))')"
           # The listen stream, held until here, is closed by its client: the
-          # MCP server's own line for a stream's end says `client`, one more
-          # such line than its log held before the client left.
+          # MCP server's own line for a stream's end says `client`, and its log
+          # holds one more such line than it held before the client left.
           ends() { docker compose -f compose.yaml logs --no-log-prefix mcp 2>&1 | grep -c '"event":"listen_end".*"end":"client"' || true; }
           ends_before=$(ends)
           kill -0 "$listen_pid" 2> /dev/null || said "the listen stream ended before the alert rules were judged: $(tail -c 300 /tmp/listen-stream 2> /dev/null)"
@@ -5738,10 +5739,10 @@ jobs:
           trap - EXIT
           for _ in $(seq 10); do
             ended=$(ends)
-            [ "$ended" -gt "$ends_before" ] && break
+            [ "$ended" -eq $((ends_before + 1)) ] && break
             sleep 1
           done
-          [ "$ended" -gt "$ends_before" ] || said "the MCP server's log has no new listen_end line with end client within 10 s of the listen's client leaving ($ends_before before, $ended after; 0 and 0 may be a log that could not be read)"
+          [ "$ended" -eq $((ends_before + 1)) ] || said "the MCP server's log has not one more listen_end line with end client within 10 s of the listen's client leaving ($ends_before before, $ended after; 0 and 0 may be a log that could not be read)"
           # SMD-3023: pg-exporter's front. From telemetry (lgtm), the one path
           # answers pg_up 1; /probe (a wrong password for ob1_monitor, its
           # target without TLS, since a TLS attempt is refused before the
