@@ -44,6 +44,9 @@
  *   (check-unused names them), and update the range stated in this header and
  *   above `freshBrain()`.
  * - Run the new part alone (`bun test-schema/part-N.ts`) and the whole suite.
+ * - Citations of a section elsewhere (`test-schema [N]`, `db/test-schema.ts [N]`)
+ *   name the suite and stay: this file runs every part, and the log names
+ *   each part's file above its sections.
  * - The checker's entries that name files move with the sections (checks 47
  *   and 54 say which); stage the new file before running the checker, which
  *   reads git's index; and the pull request's record says what moved.
