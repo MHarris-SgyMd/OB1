@@ -139,7 +139,7 @@ export const splittable = (t, minWords) => {
 async function targets(brain, { id, all, limit, minWords, retryKept, dryRun }, log) {
   const atomsOf = new Map();
   const list = [];
-  const out = { list, atomsOf, stuck: [], more: 0, kept: 0, refused: 0, gone: 0 };
+  const out = { list, atomsOf, stuck: [], parked: [], more: 0, kept: 0, refused: 0, gone: 0 };
   if (!id && !all) return out;
   const wholeBodied = [];
   let named = null;
@@ -177,7 +177,7 @@ async function targets(brain, { id, all, limit, minWords, retryKept, dryRun }, l
   }
   const unknownSaid = (mailId) => `  [${mailId}] named in re_atomized_from by thought(s) that are not this tool's atoms (${unknownOf.get(mailId).slice(0, 10).join(", ")}): an older script's atoms, or another key's; left out — README, Partial-failure recovery`;
   if (named) {
-    if (unknownOf.has(named.id)) { log(unknownSaid(named.id)); out.stuck.push(named.id); return out; }
+    if (unknownOf.has(named.id)) { log(unknownSaid(named.id)); out.parked.push(named.id); return out; }
     const mark = named.metadata?.[KEPT_WHOLE];
     if (mark) log(`  [${named.id}] marked ${KEPT_WHOLE} (${String(mark.reason ?? "one_atom").slice(0, 20)}, ${String(mark.at ?? "").slice(0, 30)}): --id asks again`);
     list.push(named);
@@ -187,13 +187,14 @@ async function targets(brain, { id, all, limit, minWords, retryKept, dryRun }, l
   let fresh = 0;
   for (const t of wholeBodied) {
     const earlier = atomsOf.get(t.id);
-    if (unknownOf.has(t.id)) { log(unknownSaid(t.id)); out.stuck.push(t.id); continue; }
+    if (unknownOf.has(t.id)) { log(unknownSaid(t.id)); out.parked.push(t.id); continue; }
     if (earlier?.length) { if (wholeSet(earlier)) list.push(t); else out.stuck.push(t.id); continue; }
     if (!splittable(t, minWords)) continue;
     if (t.metadata?.[KEPT_WHOLE] && !retryKept) { out.kept++; continue; }
     if (fresh < cap) { fresh++; list.push(t); } else out.more++;
   }
   if (out.stuck.length) log(`[re-atomize] ${out.stuck.length} thought(s) an earlier run stopped inside, an incomplete set of atoms standing, left out: ${out.stuck.slice(0, 20).join(", ")}${out.stuck.length > 20 ? ", ..." : ""}; run --id=<id> --dry-run on one to see its atoms, delete them (README, Partial-failure recovery), then re-run`);
+  if (out.parked.length) log(`[re-atomize] ${out.parked.length} mail(s) named by thoughts that are not this tool's atoms, each named above, left out: look at those thoughts (README, Partial-failure recovery)`);
   if (out.kept) log(`[re-atomize] ${out.kept} mail(s) an earlier run's model call left whole (marked ${KEPT_WHOLE}), left out (--retry-kept asks again)`);
   if (out.more) log(`[re-atomize] ${out.more} more whole-body Gmail thought(s) follow past the cap of ${cap}${dryRun ? "" : `: re-run${limit > 0 ? "" : ", or pass --limit=N"}`}`);
   return out;
@@ -300,7 +301,7 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, prov
   }
 
   const { kept, source, dropped } = carried(old.metadata);
-  if (dropped.length) say(`left out of the atoms' metadata (the server writes these itself, or capture refuses their shape): ${dropped.join(", ")}`);
+  if (dropped.length) say(`left out of the atoms' metadata (the server's own keys, one it classifies, this tool's marker, or a shape capture refuses): ${dropped.join(", ")}`);
   const at = new Date().toISOString();
   // Who captured the mail: the atoms are captured under this run's key, so the old thought's actor is kept beside them
   // (review pass 3: another key's mail became the operator's).
@@ -352,9 +353,9 @@ export async function reAtomize(brain, { id = null, all = false, dryRun = false,
     const missing = await notCallable(brain, WRITES);
     if (missing?.length) throw new Error(`the key may not call ${missing.join(", ")}: a live run needs a write key; nothing was tried (use --dry-run with a read key)`);
   }
-  const { list, atomsOf, stuck, more, refused, gone } = await targets(brain, { id, all, limit, minWords, retryKept, dryRun }, log);
+  const { list, atomsOf, stuck, parked, more, refused, gone } = await targets(brain, { id, all, limit, minWords, retryKept, dryRun }, log);
   log(`[re-atomize] ${dryRun ? "DRY-RUN " : ""}targets: ${list.length}`);
-  const stats = { ok: 0, dry_ok: 0, skipped: 0, kept_whole: 0, failed: 0, left_out: stuck.length, refused, gone, more, stopped: false };
+  const stats = { ok: 0, dry_ok: 0, skipped: 0, kept_whole: 0, failed: 0, left_out: stuck.length + parked.length, refused, gone, more, stopped: false };
   let streak = 0;
   for (const t of list) {
     try {

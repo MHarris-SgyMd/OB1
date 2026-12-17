@@ -7332,6 +7332,12 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
 
     // A mail the model keeps whole is marked, left out of the next --all, and asked again with --retry-kept; a model
     // failure and an overrun are failures (exit 2), not skips; the marker is never carried into an atom.
+    const incompleteSummary = olderLines.find((l) => l.includes("thought(s) an earlier run stopped inside")) ?? "";
+    const parkedSummary = olderLines.find((l) => l.includes("mail(s) named by thoughts that are not this tool's atoms")) ?? "";
+    assert(incompleteSummary.startsWith("[re-atomize] 3 thought(s)") && [longB, r3, r5].every((x) => incompleteSummary.includes(x)) && ![victim, victim2, victim3].some((x) => incompleteSummary.includes(x))
+        && parkedSummary.startsWith("[re-atomize] 3 mail(s) named by thoughts that are not this tool's atoms"),
+      `--all's summary of incomplete sets names those alone, and the mails thoughts of unknown origin park are summed apart, each with its own step (${incompleteSummary.slice(0, 80)} | ${parkedSummary.slice(0, 80)})`);
+
     const whole1 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 kept | 2026-02-09] ${words(160, "kept")}`, { gmail: { thread_id: "t39-l", gmail_id: "m39-17", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
     const keptRun = await reAtomize(writer, { id: whole1, atomize: async () => ["the whole mail as one atom"] }, quiet);
     const [{ marker }] = await sql`SELECT metadata->'atomize_kept_whole' AS marker FROM thoughts WHERE id = ${whole1}::uuid`;
