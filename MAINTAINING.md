@@ -371,25 +371,32 @@ Dependabot does not move the pin: bump it in `scripts/package.json`, run
 **Copied code can only fall (SMD-5386).** `repo-consistency` runs
 `bun scripts/check-copies.ts`: jscpd, pinned in `scripts/package.json`, finds
 the exact copies of 70 tokens and 5 lines or more in our own code without
-tests. That is every TS and JS file git tracks, without declaration files,
-`integrations/`, `extensions/` and `recipes/`, or a test file by its name
-(`test-*`, `smoke*`, `*.test.*`; the script's `NOT_A_TEST` keeps
-`.github/ci/test-counts-page.ts` in). The copied lines of each pair of files
-must equal what `scripts/copied-code.json` records. A pair that grew or is
-new fails, naming the line ranges of both places: move the code to one place
-both import. A pair that fell fails too, so freed slack cannot be spent on a
-later copy. A change that is meant, a removal included, runs
+tests. That is every TS and JS file git tracks, but not a declaration file,
+`integrations/`, `extensions/` or `recipes/`, or a test: `test-*`, `smoke*`,
+`*.test.*`, the agent runner's `scripts/agent-runner/*-check.ts` suites and
+`db/test-schema/` (the script's `NOT_A_TEST` keeps
+`.github/ci/test-counts-page.ts` in). For each file, the lines that lie inside
+a copy, each counted once, must equal what `scripts/copied-code.json`
+records. A file whose count grew or is new fails, listing both places of each
+copy in it: move the code to one place both import. A file whose count fell
+fails too, so freed slack cannot be spent on a later copy. A change that is
+meant (a removal, a rename, a copy kept) runs
 `bun scripts/check-copies.ts --write` and commits the record with it, where
-review sees it. Two PRs that change the same pair, or pairs on adjacent lines
-of the record, conflict on it: merge, then run `--write` on the merged tree.
-jscpd reads copies of the files in which every `jscpd:ignore` marker is
-defused, so no comment hides a copy, and is given a size limit above the
-largest file (its default, 1 MB, skips `check-consistency.ts`). A file it
-skips is a finding unless it is too small to hold a copy. So is a file that
-does not parse, since jscpd reads such a file another way and finds none of
-its copies. A probe, read the same way, must find each copy it plants first.
-jscpd does not compare a TS file with a JS one. Dependabot does not move
-this pin either.
+review sees it. The count is per file, not per pair of files, because jscpd
+pairs a copy with whichever earlier place it saw, so pairs move when
+unrelated code does. Two PRs that change the record can merge cleanly and
+still leave it wrong: a block whose two remaining copies each PR removed
+one of has lost its last partner only in the merge. So after merging main,
+run the check, and `--write` when it says so. jscpd reads copies of the
+files in which every `jscpd:ignore` marker is defused and a lone CR reads
+LF, with a size limit above the largest file (its default, 1 MB, skips
+`check-consistency.ts`). A second run appends one block of code to every file
+and proves jscpd read each as code: a file that is not UTF-8, or that its
+parser (oxc) refuses, loses every copy in it without a word, so it is a
+finding. A probe, read by the same code as the tree, must find each copy it
+plants first. jscpd does not compare a TS file with a JS one, or `.ts` with
+`.tsx`. An untracked file is not read; the check names each one in scope.
+Dependabot does not move this pin either.
 
 **The runner image and every action are pinned (SMD-2093).** Every job runs on
 `ubuntu-24.04`, not `ubuntu-latest`, which GitHub moves to Ubuntu 26 from
