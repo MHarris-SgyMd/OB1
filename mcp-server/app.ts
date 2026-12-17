@@ -344,6 +344,7 @@ const WORDS: Record<ToolName, Words> = {
   entity: { render: (o) => say.renderEntity(o), fault: readFault() },
   list_entities: { render: (o) => say.renderListEntities(o), fault: readFault() },
   entity_counts: { render: (o) => say.renderEntityCounts(o), fault: readFault() },
+  entity_path: { render: (o) => say.renderEntityPath(o), fault: readFault() },
   list_supersession_proposals: { render: (o) => say.renderSupersessionProposals(o), fault: readFault(() => say.proposalsHint) },
   // The settled parts' listing (SMD-4446 PR 3a).
   list_settled_parts: { render: (o) => say.renderSettledParts(o), fault: readFault(() => say.partsHint) },

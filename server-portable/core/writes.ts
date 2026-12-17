@@ -20,7 +20,7 @@ import { decideCalls, type EgressSubject } from "../egress.ts";
 import { UUID_RE, type ActorStamp, type Citation, type ForgetEvidence, type ForgetResult, type RecaptureLabel, type ThoughtStore } from "../store.ts";
 import { canRead, type Principal } from "../auth.ts";
 import { citeRows, type Ctx } from "./context.ts";
-import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
+import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, SOURCE_RE, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { isoTime } from "./since.ts";
 import { PASS_SETTLED_PREFIX } from "../consolidate.ts";
@@ -58,6 +58,88 @@ const META_KEY_RE = /^[a-z][a-z0-9_]{1,39}$/;
  * of a closed ticket's claims trusts (migration 118), so a key that could write one could end other keys' claims.
  */
 const IMPORTER_SOURCES: ReadonlySet<string> = new Set<string>(["linear"]);
+/**
+ * A plugin's labels on a thought (SMD-5384). Each plugin of the tree (`plugins`, Ctx.pluginNames: the registry's,
+ * whether or not this brain runs it, less core/index.ts's LABEL_FREE_PLUGINS) owns:
+ * - its name as a source: a capture's `source`, a patch's, or the text of any other key a reader takes for `source`
+ *   (`Source`, `source_`, a nested `source`), a string or a list of them;
+ * - its name with hyphens made underscores as a metadata key, alone or before `_` (`agent_memory`,
+ *   `agent_memory_provenance`), at any depth.
+ * A reader takes either as that plugin's word, so only that plugin's own ctx.call writes one (`caller`:
+ * CallOptions.plugin, set by the core from the manifest, never by the caller). Each function here answers the owning
+ * plugin, or undefined when none owns the label or the owner is the caller. The longest name wins, so one plugin's
+ * name starting another's takes nothing of it. Labels are compared folded (`labelFold`), since a patch's keys, a
+ * capture's nested ones and a source's text are held to no shape.
+ */
+function sourceOwner(plugins: readonly string[], source: string, caller: string | undefined): string | undefined {
+  const folded = labelFold(source);
+  const owner = foldedNames(plugins).find((p) => p.own === folded)?.name;
+  return owner === caller ? undefined : owner;
+}
+function keyOwner(plugins: readonly string[], folded: string, caller: string | undefined): string | undefined {
+  let owner: string | undefined;
+  for (const { name, own } of foldedNames(plugins)) {
+    if ((folded === own || folded.startsWith(`${own}_`)) && name.length > (owner?.length ?? 0)) owner = name;
+  }
+  return owner === caller ? undefined : owner;
+}
+/** The plugins' names folded once per list (review pass 3: each key folded every name again, eleven times over). */
+const FOLDED_NAMES = new WeakMap<readonly string[], { name: string; own: string }[]>();
+function foldedNames(plugins: readonly string[]): { name: string; own: string }[] {
+  let folded = FOLDED_NAMES.get(plugins);
+  if (!folded) FOLDED_NAMES.set(plugins, folded = plugins.map((name) => ({ name, own: labelFold(name) })));
+  return folded;
+}
+/**
+ * The label one key and its value make: a key under a plugin's name, or a key a reader takes for `source` whose text,
+ * or any text in a list it holds, names a plugin. A patch's own top-level `source` is held to its alphabet before
+ * this; anywhere else it is a key like another.
+ */
+function labelOwner(plugins: readonly string[], key: string, value: unknown, caller: string | undefined): string | undefined {
+  const folded = labelFold(key); // once: keyOwner and the `source` test read the same fold
+  return keyOwner(plugins, folded, caller) ?? (folded === "source" ? sourceTextOwner(plugins, value, caller) : undefined);
+}
+/** The plugin a source's value names: the text itself, or any text in a list, lists in lists included; an object's keys are walked as keys. */
+function sourceTextOwner(plugins: readonly string[], value: unknown, caller: string | undefined): string | undefined {
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (typeof v === "string") {
+      const owner = sourceOwner(plugins, v, caller);
+      if (owner !== undefined) return owner;
+    } else if (Array.isArray(v)) for (const x of v) stack.push(x); // a loop, not a spread: a long list would pass too many arguments
+  }
+  return undefined;
+}
+/**
+ * The label at any depth of a metadata value: a nested object's keys are shown to a reader as a top-level key's are.
+ * Walked without recursion, as patchTextProblem walks, a patch's depth being the caller's.
+ */
+function nestedKeyOwner(plugins: readonly string[], value: unknown, caller: string | undefined): string | undefined {
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (v === null || typeof v !== "object") continue;
+    for (const [name, x] of Object.entries(v)) {
+      const owner = Array.isArray(v) ? undefined : labelOwner(plugins, name, x, caller);
+      if (owner !== undefined) return owner;
+      stack.push(x);
+    }
+  }
+  return undefined;
+}
+/**
+ * A label as a reader takes it: compatibility forms made one (NFKC); characters that show nothing dropped (format and
+ * default-ignorable characters: a zero-width space, a soft hyphen, a variation selector, a combining grapheme joiner,
+ * a Hangul filler); a camel-case word break made a separator, a run of capitals before a word's included
+ * (`AGENTMemory`); case ignored; every run of anything but letters and digits one `_` (a dash, a minus sign, a dot, a
+ * colon, a space); separators at either end dropped. A letter from another script that looks like a Latin one is not
+ * folded: no list of those is complete.
+ */
+function labelFold(label: string): string {
+  return label.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1_$2").replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1_$2")
+    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
+}
 // `evidence` is append_thought_evidence's list (SMD-2690): with nested values a capture could otherwise plant entries
 // fetch shows as evidence, or fill the list so every append is refused (SMD-4769).
 export const RESERVED_META: ReadonlySet<string> = new Set<string>([...TAG_KEYS, "source", "actor_kind", "actor_name", "trust", "embedding_model", "metadata_extraction_failed", "client_key", "evidence"]);
@@ -122,9 +204,9 @@ function patchTextProblem(patch: Record<string, unknown>): Refusal | null {
  * write). The bound is this capture's: a write key's re-capture of a text merges these keys onto the row's (080), as
  * it always has.
  */
-function metadataProblem(metadata: Record<string, unknown> | undefined, reader: boolean): Refusal | null {
+function metadataProblem(metadata: Record<string, unknown> | undefined, reader: boolean, plugins: readonly string[], plugin: string | undefined): Refusal | null {
   if (metadata === undefined) return null;
-  const at = (problem: MetadataProblem, rest: { key?: string; count?: number; length?: number } = {}): Refusal => ({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem, ...rest });
+  const at = (problem: MetadataProblem, rest: { key?: string; count?: number; length?: number; plugin?: string } = {}): Refusal => ({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem, ...rest });
   const keys = Object.keys(metadata);
   if (keys.length > META_KEYS_MAX) return at("too_many_keys", { count: keys.length });
   for (const k of keys) {
@@ -132,6 +214,8 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
     if (RESERVED_META.has(k)) return at("reserved_key", { key: k });
     if (!reader && TICKET_META.has(k)) return at("ticket_key", { key: k });
     const v = metadata[k];
+    const owner = labelOwner(plugins, k, v, plugin);
+    if (owner !== undefined) return at("plugin_key", { key: k, plugin: owner });
     if (SCALAR_META.has(k)) {
       // `kind`'s own rule first, over the type and the length: a kind is a word, so a number, a list or one of 41 to 200
       // characters was told another key's rule and then refused by this one (review passes 2, 3).
@@ -144,6 +228,11 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
   }
   const bytes = Buffer.byteLength(JSON.stringify(metadata), "utf8");
   if (bytes > META_BYTES_MAX) return at("too_large", { length: bytes });
+  // Nested keys last (review pass 3): walked once the depth and the size are held, never over a body of any size.
+  for (const k of keys) {
+    const owner = nestedKeyOwner(plugins, metadata[k], plugin);
+    if (owner !== undefined) return at("plugin_key", { key: k, plugin: owner });
+  }
   return null;
 }
 
@@ -249,7 +338,7 @@ export function captureCallSeconds(cfg: Pick<EmbedConfig, "timeoutMs" | "chunkCo
   return Math.max(rounds * cfg.timeoutMs, jev ? requestTimeoutMs(jev, 1) : 0) / 1000;
 }
 
-export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key }: Input<"capture_thought">): Promise<Outcome<Captured>> {
+export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
   // What a key that cannot read is told and allowed — decided once here
   // and read below, in the catch too (fifth review pass: six scattered
   // canRead tests; sixth: one survived in the catch).
@@ -270,10 +359,13 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // A caller `metadata` key that names a server-owned one, or a bad shape,
     // is refused BEFORE the two model calls are paid for (SMD-2014), as the
     // pointer shapes above are.
-    const badMetadata = metadataProblem(clientMetadata, reader);
+    const badMetadata = metadataProblem(clientMetadata, reader, ctx.pluginNames, opts.plugin);
     if (badMetadata) return refuse(badMetadata);
-    // The board's own label, which its importers write through the store (SMD-3600), after the metadata's refusals.
+    // The board's own label, which its importers write through the store (SMD-3600), after the metadata's refusals;
+    // and a plugin's name, which only its own ctx.call writes (SMD-5384).
     if (IMPORTER_SOURCES.has(origin)) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: origin });
+    const sourcePlugin = sourceOwner(ctx.pluginNames, origin, opts.plugin);
+    if (sourcePlugin !== undefined) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: origin, plugin: sourcePlugin });
     // The client's idempotency key (SMD-3314): a key that can read only, as
     // the reply to a key that names a thought already would tell a
     // capture-only key whether an id exists (SMD-1298's rule).
@@ -845,7 +937,7 @@ export async function targetNamed(ctx: Ctx, principal: Principal, name: string):
   return id && id !== name.toLowerCase() ? { id, byClientKey: name.toLowerCase() } : { id: name };
 }
 
-export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes }: Input<"update_thought">): Promise<Outcome<Updated>> {
+export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
   if (content === undefined && metadata_patch === undefined && supersedes === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
   // The shape here, as the two named refusals are; the function would raise on
   // it, and a raised message reads as a failure rather than a refusal. The
@@ -861,10 +953,31 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // Text jsonb cannot hold, as capture's `metadata` is refused it (SMD-2534), before the embedding a change of text pays.
   const badPatch = metadata_patch !== undefined ? patchTextProblem(metadata_patch) : null;
   if (badPatch) return refuse(badPatch);
+  // A patch's source is the origin label a capture's is (SMD-5384 review pass 2): its alphabet, trimmed and lower-cased,
+  // or null to clear it. Any other value (a list, an object, `agent-memory.`) passed every check below, and a reader
+  // took it as the label it spells.
+  if (metadata_patch !== undefined && Object.hasOwn(metadata_patch, "source") && metadata_patch.source !== null
+      && (typeof metadata_patch.source !== "string" || !SOURCE_RE.test(metadata_patch.source.trim().toLowerCase()))) {
+    return refuse({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "bad_source", key: "source" });
+  }
+  // …and stored as it was held (review pass 4): ` MCP ` was checked as `mcp` and kept as sent, which an egress
+  // policy's `source:` term, reading it exactly, missed.
+  const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source.trim().toLowerCase() : undefined;
+  if (patchSource !== undefined) metadata_patch = { ...metadata_patch, source: patchSource };
   // The board's label is its importers' (SMD-3600), by a patch as by a capture: a key's own row relabelled so would be a
   // ticket row board-sync's release trusts (review pass 2).
-  const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source.trim().toLowerCase() : undefined;
   if (patchSource !== undefined && IMPORTER_SOURCES.has(patchSource)) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource });
+  // A plugin's labels are its own by a patch too (SMD-5384): its name as the source, and every key under its prefix,
+  // whatever the value, null included, as a capture's keys are refused whatever theirs. A patch may still set another
+  // source on a plugin's thought, which makes it claim less, not more. A patch's keys are held to no shape, so one is
+  // named back only when it has a metadata key's (as patchTextProblem's are).
+  const patchPlugin = patchSource !== undefined ? sourceOwner(ctx.pluginNames, patchSource, opts.plugin) : undefined;
+  if (patchSource !== undefined && patchPlugin !== undefined) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource, plugin: patchPlugin });
+  for (const [key, value] of metadata_patch !== undefined ? Object.entries(metadata_patch) : []) {
+    if (key === "source") continue; // answered above: a string, by its owner; anything else but null, bad_source
+    const owner = labelOwner(ctx.pluginNames, key, value, opts.plugin) ?? nestedKeyOwner(ctx.pluginNames, value, opts.plugin);
+    if (owner !== undefined) return refuse({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "plugin_key", plugin: owner, ...(META_KEY_RE.test(key) ? { key } : {}) });
+  }
   // The thought and the pointer, each by id else by client_key (SMD-3314).
   const { id, byClientKey } = await targetNamed(ctx, principal, name);
   if (typeof supersedes === "string") supersedes = (await targetNamed(ctx, principal, supersedes)).id;
