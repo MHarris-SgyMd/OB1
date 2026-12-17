@@ -2719,7 +2719,7 @@ export async function selfCheck(): Promise<number> {
       ok(brief.includes("agent/smd-9-x") && brief.includes("/private/tmp/obr-x/branch.bundle"), "the brief names the branch and the bundle path");
       ok(/git bundle create/.test(brief) && /replacing the earlier one/i.test(brief), "it asks for a fresh bundle, replacing the earlier one");
       ok(brief.includes("name no absolute path of this machine, nor its host name, in a commit message or a line you add"), "it says again that a host path in a commit fails the gate (SMD-5199 review pass 1)");
-      ok(brief.includes("writing no new bundle") && brief.includes("keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them") && !brief.includes("hands the ticket back"), "its way out says the reviewed work is published with the reason beside it, as the maintainer decided (cut 3b-2b)");
+      ok(brief.includes("writing no new done bundle") && brief.includes("keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them") && !brief.includes("hands the ticket back"), "its way out says the reviewed work is published with the reason beside it, as the maintainer decided (cut 3b-2b)");
     });
 
     await section("parseFindings reads only the lines that start with the read's code: findings, or none, or unparsed (SMD-5130)", () => {
