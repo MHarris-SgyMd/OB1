@@ -1813,11 +1813,14 @@ export class SqlStore implements ThoughtStore {
   /**
    * A read under a deadline (plan_context, SMD-2684): a statement-timeout ceiling, as readDatabaseFacts sets one — 0
    * (none) or a looser setting is lowered to it, a stricter one kept — local to the read's own transaction. The agenda's
-   * and the unreviewed read's (SMD-3671 PR 3 review pass 1).
+   * and the unreviewed read's (SMD-3671 PR 3 review pass 1). The ceiling counts from the call, not from the statement
+   * (SMD-5392 review pass 2): time spent waiting for a pool connection is taken off it, so two reads given one deadline
+   * on a busy pool, or a pool of one, run under it together and not one deadline each, end to end.
    */
   private async underCeiling<T>(timeoutMs: number, run: (q: typeof this.sql) => Promise<T>): Promise<T> {
-    const ms = Math.max(1, Math.floor(timeoutMs));
+    const asked = performance.now();
     return await this.sql.begin(async (tx) => {
+      const ms = Math.max(1, Math.floor(timeoutMs - (performance.now() - asked)));
       await tx`SELECT set_config('statement_timeout', (CASE WHEN s.st = 0 OR s.st > ${ms}::int THEN ${ms}::int ELSE s.st END)::text, true)
                  FROM (SELECT setting::int AS st FROM pg_settings WHERE name = 'statement_timeout') s`;
       return run(tx as unknown as typeof this.sql);

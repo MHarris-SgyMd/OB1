@@ -2835,6 +2835,29 @@ console.log("\n[24] plan_context's store calls (migration 126, SMD-2684): logPla
     for (let i = 0; i < 12; i++) shown.add(String((await pool`SHOW statement_timeout`)[0].statement_timeout));
     assert(code === "57014" && later === 12 && !shown.has("54321ms"),
       `a 1 ms deadline cancels the agenda's statement (57014); the twelve calls after, with none, all answer; a committed call's deadline stays in its transaction (${code || "no error"}, ${later}, ${[...shown]})`);
+
+    // SMD-5392 review pass 2: the deadline counts from the call, so the wait for a pool connection is taken off it. On a
+    // pool of one held 700 ms, a call given 300 ms is cancelled when its turn comes, not given 300 ms then; and the
+    // same call on the free pool answers. Before, the two plan_context calls each took one whole deadline, end to end.
+    const one = new SqlStore(URL_, { max: 1 });
+    try {
+      const ask = { scope: { keys: ["SMD-9961"] }, limit: 100, includeBlocked: true, includeClaimed: true, includeProposed: false, includeStarted: true, timeoutMs: 300 };
+      // The pool's one connection opened first, then held: on a fresh pool the two would race for it as it opens. A
+      // tagged query starts only when asked to.
+      await (one as unknown as { sql: SQL }).sql`SELECT 1`;
+      const held = (one as unknown as { sql: SQL }).sql`SELECT pg_sleep(0.7)`.execute();
+      await Bun.sleep(20);
+      let queued = "";
+      const t0 = performance.now();
+      try { await one.agenda(ask); queued = "answered"; } catch (e) { queued = String((e as { errno?: unknown }).errno ?? (e as Error).message); }
+      const queuedMs = Math.round(performance.now() - t0);
+      await held;
+      const free = await one.agenda(ask);
+      assert(queued === "57014" && queuedMs >= 600 && free.items[0]?.key === "SMD-9961",
+        `a deadline counts the wait for a pool connection: queued behind a 700 ms statement on a pool of one, a 300 ms call is cancelled at its turn (57014), and on the free pool the same call answers (${queued} after ${queuedMs} ms)`);
+    } finally {
+      await one.close();
+    }
   } finally {
     await admin.close();
   }

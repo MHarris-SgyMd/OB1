@@ -11547,6 +11547,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
         && /"top":\{"read":true,"total":771,"claimsRead":true,"rows":\[\{"rank":1,"key":"SMD-5001","effective":3.1,"onBoard":false\},\{"rank":2,"key":"SMD-11","effective":2.2,"onBoard":true\}/.test(tsc)
         && !ts.includes("Claims could not be read here") && text(blindTop).includes("3. open item 66666666-6666-4666-8666-666666666666 \"An item\" — 2.1\nClaims could not be read here: claimed work may be among these rows.\n")
         && /"claimsRead":false/.test(JSON.stringify(blindTop.structuredContent))
+        && !text(withTop({ read: true, total: 0, claimsRead: false, rows: [] })).includes("Claims could not be read here")
         && !/Provenance|IGNORE|An item/.test(tsc.replace(/"text":"(?:[^"\\]|\\.)*"/, ""))
         && lateTop.includes("## Agenda: ranked first now, whatever the request\nNot read: it ran out of time.") && failedTop.includes("Not read: the agenda's read failed (the server's log says why).")
         && emptyTop.includes("## Agenda: ranked first now, whatever the request (nothing startable, unclaimed and unstarted)\n")

@@ -4583,8 +4583,9 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
   else {
     out.push(`\n## Agenda: ranked first now, whatever the request (${top.rows.length ? `${top.rows.length} of ${top.total}; the agenda tool says why` : "nothing startable, unclaimed and unstarted"})`,
       ...top.rows.map((row) => `${row.rank}. ${row.kind === "ticket" ? "ticket" : "open item"} ${row.key} ${quoted(row.title)} — ${row.effective}${row.onBoard ? " [also on the board]" : ""}`),
-      // Review pass 1: a role that may not read claims leaves nothing out for one, so claimed work may be here.
-      ...(top.claimsRead === false ? ["Claims could not be read here: claimed work may be among these rows."] : []));
+      // Review pass 1: a role that may not read claims leaves nothing out for one, so claimed work may be here; said only
+      // beside rows (review pass 2: with none it spoke of rows that were not there).
+      ...(top.claimsRead === false && top.rows.length ? ["Claims could not be read here: claimed work may be among these rows."] : []));
   }
   out.push("\n## Board: the tickets the hits name");
   if (!b.available) out.push(b.reason === "deadline" ? "Not read: it ran out of time." : b.reason === "no_keys_scope" ? "Not available here: this brain's agenda predates migration 126." : "Not read: the agenda's read failed (the server's log says why).");
