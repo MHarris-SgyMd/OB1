@@ -9245,7 +9245,7 @@ console.log("\n[35] Priority assertions in the tools' words (SMD-3664): a statem
     let asked: Record<string, unknown> | null = null;
     const logged: unknown[][] = [];
     const ctx = {
-      store: async () => ({ agenda: async (o: Record<string, unknown>) => { asked = o; return { items: [{ kind: "ticket", key: "SMD-1", effective: 4 }], total: 1, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, boardSync: null, claimsRead: true, claimsLive: 0, now: "2027-01-01T00:00:00.000Z" }; }, staleUnreviewedOn: async () => [] }),
+      store: async () => ({ agenda: async (o: Record<string, unknown>) => { asked = o; return { items: [{ kind: "ticket", key: "SMD-1", effective: 4 }], total: 1, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, boardSync: null, claimsRead: true, claimsLive: 0, now: "2027-01-01T00:00:00.000Z" }; }, pendingMarksOn: async () => [] }),
       logAgenda: async (...a: unknown[]) => { logged.push(a); },
     };
     await agendaRead(ctx as never, { name: "k", scope: "read", agentId: "a1" } as never,
@@ -9686,7 +9686,7 @@ console.log("\n[36c] A read's own priority weights in the core and the words (SM
     const value = { items: [{ rank: 1, kind: "ticket", key: "SMD-7", source: "linear", title: "T", project: "P", status: "Todo", statusType: "unstarted", effective: 5, level: 2, inheritedFrom: null, dueAt: null, dueFrom: null, urgency: 3, overdue: true, unblocks: 0, terms: [{ term: "level", value: 2, detail: {} }, { term: "overdue", value: 3, detail: {} }], winner: null, passedOver: [], claimed: [], lapsedClaim: [], blockers: [] }],
                     total: 1, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, boardSync: null, claimsRead: true, claimsLive: 1, now: "2027-01-01T00:00:00.000Z", order: "priority" };
     const ctx = (fail?: Error) => ({
-      store: async () => ({ agenda: async (o: Record<string, unknown>) => { asked.push(o); if (fail) throw fail; return value; }, staleUnreviewedOn: async () => [] }),
+      store: async () => ({ agenda: async (o: Record<string, unknown>) => { asked.push(o); if (fail) throw fail; return value; }, pendingMarksOn: async () => [] }),
       logAgenda: async (...a: unknown[]) => { logged.push(a); },
     });
     const P = { name: "k", scope: "read", agentId: "a1" } as never;
@@ -9721,7 +9721,7 @@ console.log("\n[36c] A read's own priority weights in the core and the words (SM
         && /^Refused: weights reweigh priority_weight's and min_priority's read, and this search asked for neither/.test(saidUnranked),
       `weights with neither priority_weight above 0 nor min_priority are refused, before the store is touched, said in words (${saidUnranked})`);
     const calls: { items: number; opts: unknown }[] = [];
-    const store = { effectivePriority: async (items: unknown[], opts?: unknown) => { calls.push({ items: items.length, opts: opts ?? null }); return []; }, staleUnreviewedOn: async () => [] };
+    const store = { effectivePriority: async (items: unknown[], opts?: unknown) => { calls.push({ items: items.length, opts: opts ?? null }); return []; }, pendingMarksOn: async () => [] };
     await readPriorities(store as never, [{ id: "t1", content: "x" }], { tickets: false, weights: { overdue: 3 } });
     await readPriorities(store as never, [{ id: "t2", content: "x" }], { tickets: false });
     await priorityOf(store as never, [{ id: "t3", content: "on SMD-5" }], new Map(), { soon: 2 });
@@ -9758,9 +9758,9 @@ console.log("\n[36b] The priority label in the core and the words (SMD-3668 PR 2
   };
   for (let i = 0; i < 12; i++) answers[`ticket:SMD-${600 + i}`] = ans("ticket", `SMD-${600 + i}`, { effective: 1 + (i % 3), level: 1 + (i % 3), terms: [lvl(1 + (i % 3))] });
   const calls: { kind: string; key: string }[][] = [];
-  // No pending stale finding on any item (SMD-3671 PR 3's unreviewed read; [36i] holds it).
+  // No pending stale or override finding on any item (the marks' one read; [36i] and [42] hold it).
   const store = (fail?: Error) => ({ effectivePriority: async (items: { kind: string; key: string }[]) => { calls.push(items); if (fail) throw fail; return items.map((i) => answers[`${i.kind}:${i.key}`]).filter(Boolean); },
-    staleUnreviewedOn: async () => [] }) as never;
+    pendingMarksOn: async () => [] }) as never;
   const sixty = Array.from({ length: 60 }, (_, i) => `SMD-${7000 + i}`).join(", ");
   const rows = [
     { id: "a", content: "A note on SMD-2 and SMD-3, filed under SMD-1", metadata: { ticket: "SMD-1" } },
@@ -9881,7 +9881,7 @@ console.log("\n[36b] The priority label in the core and the words (SMD-3668 PR 2
   const noteVal = (noteHit.structuredContent.hits as Record<string, unknown>[])[0].priority as Record<string, unknown>[];
   const noneFromItem = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [{ ...base, ...noteGot!.n3 }], facts, window: null, priority: null } } as never, false).content[0].text;
   const noteTitle = JSON.parse(say.renderSearch({ ok: true, value: { results: [{ id: base.id, title: "t", url: "u", trust: "agent", ...priorityResult(noteGot, "n1") }, { id: "z", title: "t", url: "u", trust: "agent", ...priorityResult(noteGot, "n3") }] } } as never).content[0].text).results as { title: string }[];
-  assert(n1?.self && n1.level === null && JSON.stringify(n1.fromItem) === JSON.stringify({ key: ITEM, level: 4, unreviewed: false }) && noteGot!.n2.priority.length === 0 && noteGot!.n3.priority[0]?.fromItem?.level === 0
+  assert(n1?.self && n1.level === null && JSON.stringify(n1.fromItem) === JSON.stringify({ key: ITEM, level: 4, unreviewed: false, override: false }) && noteGot!.n2.priority.length === 0 && noteGot!.n3.priority[0]?.fromItem?.level === 0
       && noteHit.content[0].text.includes(`\nPriority: this thought at 6 (urgent (4) from open item ${ITEM}; +2 due by the end of 2026-11-01 (UTC) (open item ${ITEM})).\n`)
       && JSON.stringify(noteVal[0]) === JSON.stringify({ kind: "thought", self: true, effective: 6, fromItem: { key: ITEM, level: 4 }, dueAt: "2026-11-02T00:00:00.000Z", urgency: 2 })
       && noneFromItem.includes(`\nPriority: this thought at 0 (stated none (0) from open item ${ITEM}).\n`)
@@ -10786,7 +10786,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
         events.push("priorities answered");
         return items.map((i) => answers[`${i.kind}:${i.key}`]).filter(Boolean);
       },
-      staleUnreviewedOn: async (items: { kind: string; key: string }[], opts?: unknown) => {
+      pendingMarksOn: async (items: { kind: string; key: string }[], opts?: unknown) => {
         events.push("findings asked");
         sawFindings();
         asked.push(items);
@@ -10828,7 +10828,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
     failedSourced = await priorityOf(store({}, Object.assign(new Error("permission denied"), { errno: "42501" })), [{ id: "f1", content: "the bill" }]);
   } finally { console.error = realError; }
   const unmarked = await priorityOf(store({}), rows);
-  const strip = (h: typeof marked) => JSON.stringify(Object.values(h ?? {}).map((x) => x.priority.map(({ unreviewed: _u, ...p }) => p)));
+  const strip = (h: typeof marked) => JSON.stringify(Object.values(h ?? {}).map((x) => x.priority.map(({ unreviewed: _u, override: _o, ...p }) => p)));
   assert(failed != null && strip(failed) === strip(unmarked) && strip(failed) === strip(marked) && Object.values(failed ?? {}).every((x) => x.priority.every((p) => p.unreviewed === null) && !x.unreviewedUnchecked)
       && Object.values(unmarked ?? {}).every((x) => x.priority.every((p) => p.unreviewed === false))
       && failedSourced?.f1.priority[0].fromItem?.unreviewed === null && failedSourced.f1.priority[0].level === null && failedSourced.f1.priority[0].effective === 4
@@ -10870,7 +10870,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
   const deepAsks = asked.splice(0);
   const cutRows = Object.entries(deepRead ?? {}).filter(([, h]) => h.unreviewedUnchecked?.length);
   assert(reachAsked.length === 1 && reachAsked[0].length === UNREVIEWED_READ && markOf([reach], wide[0]).mark !== false && markOf([reach], wide[1]).mark === false
-      && JSON.stringify(markOf([reach], wide[UNREVIEWED_READ])) === '{"mark":null,"cut":true}' && reach.failed === null
+      && JSON.stringify(markOf([reach], wide[UNREVIEWED_READ])) === '{"mark":null,"override":null,"cut":true}' && reach.failed === null
       && deepAsks.length === 2 && deepAsks.every((a) => a.length <= UNREVIEWED_READ) && JSON.stringify(cutRows.map(([id, h]) => [id, h.unreviewedUnchecked])) === '[["r1000",[{"kind":"thought","key":"r1000"},{"kind":"ticket","key":"INH-r1000"}]]]',
     `one read asks at most ${UNREVIEWED_READ} items; past it a mark is not checked (cut), named on its result; 1001 rows inheriting from 1001 tickets: two reads, two items named past the reach (${reachAsked[0]?.length} ${deepAsks.map((a) => a.length).join("+")} ${cutRows.map(([id, h]) => `${id}:${h.unreviewedUnchecked?.length}`).join(" ")})`);
 
@@ -10898,14 +10898,14 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
   const failedDeepAsks = asked.splice(0);
   const failedDeepReply = failedDeep ? text(say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [{ id: "33333333-3333-4333-8333-333333333333", content: "x", metadata: {}, created_at: "2026-11-01T00:00:00.000Z", similarity: 0.9, matchedNeedles: [], score: 1, fused: false, demoted: [], supersededBy: null, moved: [], movedNotRead: 0, claimed: [], claimedMore: 0, claimedNotRead: 0, ...failedDeep.r1000 }], facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null, priority: null } } as never, false)) : "";
   assert(failedDeepAsks.length === 1 && failedDeepAsks[0].length === UNREVIEWED_READ && Object.values(failedDeep ?? {}).every((h) => !h.unreviewedUnchecked)
-      && failedDeep?.r1000.priority[0].unreviewed === null && failedDeepReply.split("Whether these priorities are unreviewed could not be read").length === 2 && !failedDeepReply.includes("past the read's reach"),
+      && failedDeep?.r1000.priority[0].unreviewed === null && failedDeepReply.split("Whether these priorities are unreviewed or overridden could not be read").length === 2 && !failedDeepReply.includes("past the read's reach"),
     `a failed first read with items past its reach: one read, no second, every null the failure's — none named unchecked — and the failure said (${failedDeepAsks.length} reads, ${JSON.stringify(failedDeep?.r1000.unreviewedUnchecked)})`);
   // Review passes 4 and 5: a failed priority read under a deadline (plan_context's, its findings read bounded) settles
   // the findings read it started before it answers; with none (every other read) it answers at once, never waiting on
   // an unbounded read, which finishes on its own. Unlogged either way.
   let findingsSettled = false;
   const slowFindings = { effectivePriority: async () => { throw Object.assign(new Error("function effective_priority(jsonb) does not exist"), { errno: "42883" }); },
-    staleUnreviewedOn: async () => { await Bun.sleep(40); findingsSettled = true; return []; } };
+    pendingMarksOn: async () => { await Bun.sleep(40); findingsSettled = true; return []; } };
   const settleLog: string[] = [];
   console.error = (...x: unknown[]) => { settleLog.push(x.join(" ")); };
   let abandoned, unbounded, unboundedSettled = true;
@@ -10942,7 +10942,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
   assert(ag.ok && order3(ag) === "1:SMD-5:4 2:SMD-6:3 3:SMD-7:2" && agFailed?.ok && order3(agFailed) === order3(ag)
       && JSON.stringify(agItems(ag).map((i) => days(i.unreviewed))) === '["none",1,"none"]' && agItems(agFailed).every((i) => i.unreviewed === null)
       && agText.includes(`2. ticket SMD-6 ("Todo") "SMD-6" — 3: high (3) [stated 1 day ago, unreviewed]`) && agText.includes("\nUnreviewed: sleep's priority review found that statement stale")
-      && !agText.includes("could not be read (for instance, a brain before migration 142") && agFailedText.split("Whether these priorities are unreviewed could not be read").length === 2 && !agFailedText.includes("unreviewed]"),
+      && !agText.includes("could not be read (for instance, a brain before migration 142") && agFailedText.split("Whether these priorities are unreviewed or overridden could not be read").length === 2 && !agFailedText.includes("unreviewed]"),
     `the agenda's items marked, one a day ago said in the singular; the order, ranks and effective priorities the agenda's, with the marks or without; a failed read every mark null, said once (${order3(ag)} | ${agText.match(/2\. .*/)?.[0]})`);
 
   // Review pass 2: an agenda item's level's source — inherited, or read from an open item — carries its own mark, read
@@ -10979,7 +10979,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
     const wideAsks: { kind: string; key: string }[][] = [];
     const wideCtx = { store: async () => ({
       agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, keyed: { others: [], waiting: [], missing: [] } }),
-      staleUnreviewedOn: async (items: { kind: string; key: string }[]) => { wideAsks.push(items); return []; },
+      pendingMarksOn: async (items: { kind: string; key: string }[]) => { wideAsks.push(items); return []; },
       claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),
     }) };
     const wide = await boardOf(wideCtx as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
@@ -10996,8 +10996,8 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
     const manyText = manyAg.ok ? text(say.renderAgenda(manyAg)) : "";
     const last = manyAg.ok ? manyAg.value.items[UNREVIEWED_READ] : undefined;
     assert(last?.unreviewed === null && JSON.stringify(last.unreviewedUnchecked) === `[{"kind":"ticket","key":"SMD-${2000 + UNREVIEWED_READ}"}]`
-        && manyText.includes(`ticket SMD-${2000 + UNREVIEWED_READ} ("Todo") "SMD-${2000 + UNREVIEWED_READ}" — 3: high (3) [unreviewed not checked on 1 item: past the read's reach]`)
-        && !manyText.includes("Whether these priorities are unreviewed could not be read"),
+        && manyText.includes(`ticket SMD-${2000 + UNREVIEWED_READ} ("Todo") "SMD-${2000 + UNREVIEWED_READ}" — 3: high (3) [unreviewed or overridden not checked on 1 item: past the read's reach]`)
+        && !manyText.includes("Whether these priorities are unreviewed or overridden could not be read"),
       `an agenda item past the read's reach: not checked, said in the words search uses, never the grant's hint (${JSON.stringify(last?.unreviewedUnchecked)})`);
   }
 
@@ -11007,7 +11007,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
   const boardCtx = (findings: Record<string, ReturnType<typeof mark>>, fail?: Error) => ({ store: async () => ({
     agenda: async () => ({ ...structuredClone(agendaAnswer), keyed: { others: [], waiting: [], missing: [] } }),
     claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),
-    staleUnreviewedOn: async (items: { kind: string; key: string }[], opts?: unknown) => {
+    pendingMarksOn: async (items: { kind: string; key: string }[], opts?: unknown) => {
       boardAsks.push({ items, opts: opts ?? null });
       if (fail) throw fail;
       return items.filter((i) => findings[`${i.kind}:${i.key}`]).map((i) => ({ item: i, unreviewed: findings[`${i.kind}:${i.key}`] }));
@@ -11016,7 +11016,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
   let t = 0;
   const clock = () => t;
   const keys = { keys: ["SMD-5", "SMD-6", "SMD-7"], notRead: 0 };
-  const board = await boardOf(boardCtx({ "ticket:SMD-5": mark(75, 1, "codex") }) as never, keys, 5000, new Map([["ticket:SMD-6", false as const]]), () => (t += 1000));
+  const board = await boardOf(boardCtx({ "ticket:SMD-5": mark(75, 1, "codex") }) as never, keys, 5000, new Map([["ticket:SMD-6", { unreviewed: false as const, override: false as const }]]), () => (t += 1000));
   const tickets = board.board.available ? board.board.tickets : [];
   const firstAsk = boardAsks.splice(0);
   t = 0;
@@ -11039,7 +11039,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
   assert(lateAsks.length === 0 && lateTickets.every((x) => x.unreviewed === null && x.claimedNeighbours === null)
       && gapOf(late) === '[{"note":"unreviewed_not_read","section":"board","reason":"deadline"},{"note":"neighbours_not_read","section":"board","reason":"deadline"}]'
       && text(lateReply).includes("\nClaimed neighbours were not read (out of the read's time): no row says whether a ticket near it is under a claim.\n") && gapOf(cancelled) === '[{"note":"unreviewed_not_read","section":"board","reason":"deadline"}]' && late.gaps.length === 0
-      && text(lateReply).includes("\nWhether the board's priorities are unreviewed was not read (out of the read's time), so a ticket not marked unreviewed may still be.\n") && !text(lateReply).includes("could not be read (for instance")
+      && text(lateReply).includes("\nWhether the board's priorities are unreviewed or overridden was not read (out of the read's time), so a ticket not marked may still be.\n") && !text(lateReply).includes("could not be read (for instance")
       && text(lateReply).includes("\n## Gaps\n- None found.") && JSON.stringify((lateReply.structuredContent as { notes?: unknown }).notes) === gapOf(late),
     `the deadline spent on the agenda: the board's marks not read, none asked, a note (in notes, not the gaps) saying so in the board's section and the value, never the grant's hint; a statement cut at the deadline alike (${gapOf(late)} ${gapOf(cancelled)} ${lateAsks.length})`);
 
@@ -11056,7 +11056,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
       gotLeft = q.marks?.leftMs?.() ?? -1;
       return { rows: [hitRow], hits: [outHit], marksUnread: "deadline" as const };
     };
-    const ctx = { env: () => ({}), store: async () => ({ agenda: async () => ({ ...structuredClone(agendaAnswer), keyed: { others: [], waiting: [], missing: [] } }), staleUnreviewedOn: async () => [] }), logPlanContext: async () => {} };
+    const ctx = { env: () => ({}), store: async () => ({ agenda: async () => ({ ...structuredClone(agendaAnswer), keyed: { others: [], waiting: [], missing: [] } }), pendingMarksOn: async () => [] }), logPlanContext: async () => {} };
     const pc = await planContext(ctx as never, { name: "k", scope: "read" } as never, { request: "r", limit: 3 } as never, { deadlineMs: 10_000, now: () => pt, search: search as never });
     const pcv = pc.ok ? pc.value : null;
     const pcText = pc.ok ? text(say.renderPlanContext(pc)) : "";
@@ -11068,7 +11068,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
     assert(labelled.unread === "deadline" && labelled.hits[0]?.priority?.[0]?.unreviewed === null && labelled.hits[0].priority[0].effective === 2,
       `labelHitsRead hands plan_context the marks' answer: out of the knowledge's time, "deadline", the hit's priority kept and its mark null (${labelled.unread})`);
     assert(gotLeft === 8000 - 2000 && JSON.stringify(pcv?.notes) === '[{"note":"unreviewed_not_read","section":"knowledge","reason":"deadline"}]'
-        && pcText.includes("\nWhether the hits' priorities are unreviewed was not all read (out of the knowledge's time)") && !pcText.includes("Whether these priorities are unreviewed could not be read"),
+        && pcText.includes("\nWhether the hits' priorities are unreviewed or overridden was not all read (out of the knowledge's time)") && !pcText.includes("Whether these priorities are unreviewed or overridden could not be read"),
       `plan_context's knowledge reads its marks under its share of the deadline (what is left of the 8000 ms before the board's reserve); out of it, the read's answer a note in notes, said in the knowledge's section, never the grant's hint (${gotLeft} ${JSON.stringify(pcv?.notes)})`);
     // Review pass 5: the knowledge's note only where its failure left a mark a kept hit shows null: hits with no
     // priority carry none, in the value or the text, whether the read failed or ran out of time.
@@ -11095,10 +11095,10 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
       unreviewedUnchecked: [{ kind: "ticket", key: "SMD-D" }] };
     const keptFailed = budget(failedSrc);
     const failedReply = say.renderPlanContext({ ok: true, value: { ...(pcv as object), gaps: [], notes: [], knowledge: { preferCurrent: true, hits: [{ ...keptFailed, contentChars: 13 }] } } } as never);
-    assert(keptFailed.priority?.length === 3 && keptFailed.unreviewedUnchecked === undefined && text(failedReply).split("Whether these priorities are unreviewed could not be read").length === 2 && !text(failedReply).includes("past the read's reach"),
+    assert(keptFailed.priority?.length === 3 && keptFailed.unreviewedUnchecked === undefined && text(failedReply).split("Whether these priorities are unreviewed or overridden could not be read").length === 2 && !text(failedReply).includes("past the read's reach"),
       `a kept source a failed read left null, beside a past-reach mark the budget cut away: none counted past the reach, the failure said once (${JSON.stringify(keptFailed.unreviewedUnchecked)})`);
     assert(HIT_LABELS.priority === 3 && kept.priority?.length === 3 && JSON.stringify(kept.unreviewedUnchecked) === '[{"kind":"ticket","key":"SMD-B"}]' && keptNone.unreviewedUnchecked === undefined
-        && /\(unreviewed not checked on 1 item: past the read's reach\)\./.test(text(keptReply)) && !text(keptReply).includes("Whether these priorities are unreviewed could not be read"),
+        && /\(unreviewed or overridden not checked on 1 item: past the read's reach\)\./.test(text(keptReply)) && !text(keptReply).includes("Whether these priorities are unreviewed or overridden could not be read"),
       `a hit cut to its first ${HIT_LABELS.priority} priorities counts only the items not checked among them (1 of 3), none when it shows none, so its text neither overstates nor reads a failure (${JSON.stringify(kept.unreviewedUnchecked)} ${JSON.stringify(keptNone.unreviewedUnchecked)})`);
   }
 
@@ -11132,7 +11132,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
       && (srcVal[0].fromItem as { unreviewed?: { days: number } }).unreviewed?.days === 90 && (srcVal[1].inheritedFrom as { unreviewed?: { days: number } }).unreviewed?.days === 70 && !("unreviewed" in srcVal[0]),
     `a source's mark is said on the term and in the title that name the source, and carried on fromItem and inheritedFrom; the item itself unmarked (${text(srcReply).match(/Priority: .*/)?.[0]} | ${srcTitle[1].title})`);
   // Not read, and past the reach: each said once, apart.
-  const UNREAD = "Whether these priorities are unreviewed could not be read";
+  const UNREAD = "Whether these priorities are unreviewed or overridden could not be read";
   const unreadLabel = failed?.p1 ?? { priority: [], priorityMore: 0, priorityNotRead: 0 };
   const unreadHit = { ...base, ...unreadLabel };
   const unreadReply = st2([unreadHit, unreadHit]);
@@ -11143,7 +11143,7 @@ console.log("\n[36i] The unreviewed mark on a priority (SMD-3671 PR 3): a pendin
   assert(text(unreadReply).split(UNREAD).length === 2 && unreadVal.unreviewedRead === false && unreadVal.hits[0].priority.every((p) => !("unreviewed" in p))
       && !text(unreadReply).includes(", unreviewed") && unreadList.split(UNREAD).length === 2 && unreadList.includes("stated 75 days ago, unreviewed"),
     `marks a read failed to give: said once in the text, the value's unreviewedRead false once, no null on an item (${JSON.stringify(unreadVal.hits[0]?.priority[0])})`);
-  assert(cutRows.length > 0 && !text(cutReply).includes(UNREAD) && /\(unreviewed not checked on 2 items: past the read's reach\)\.\n/.test(text(cutReply))
+  assert(cutRows.length > 0 && !text(cutReply).includes(UNREAD) && /\(unreviewed or overridden not checked on 2 items: past the read's reach\)\.\n/.test(text(cutReply))
       && (cutReply.structuredContent as { hits: { unreviewedUnchecked?: unknown[] }[] }).hits[0].unreviewedUnchecked?.length === 2 && !("unreviewedRead" in cutReply.structuredContent),
     `a mark past the read's reach: named on its result and said as not checked, never the grant's hint (${text(cutReply).match(/Priority: .*/)?.[0]})`);
   // Review pass 4: a mark's maker is another key's words, quoted and cut, so it cannot forge a note in the agenda's brackets.
@@ -11420,7 +11420,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
   const answer = { items: [{ kind: "ticket", key: "SMD-11", effective: 3, title: "T", blockers: [], claimed: [], lapsedClaim: [] }], total: 1, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, boardSync: null, claimsRead: true, claimsLive: 0,
                    keyed: { others: [{ key: "SMD-12", title: "T", status: "Done", statusType: "completed", settled: true }], waiting: [], missing: ["OPS-3"] }, now: "2027-01-01T00:00:00.000Z" };
   let asked: Record<string, unknown> | null = null, calls = 0;
-  const store = (f: (o: Record<string, unknown>) => unknown) => ({ store: async () => ({ agenda: async (o: Record<string, unknown>) => { calls++; asked = o; return f(o); }, staleUnreviewedOn: async () => [] }) }) as never;
+  const store = (f: (o: Record<string, unknown>) => unknown) => ({ store: async () => ({ agenda: async (o: Record<string, unknown>) => { calls++; asked = o; return f(o); }, pendingMarksOn: async () => [] }) }) as never;
   const raise = (errno: string, message: string) => store(() => { throw Object.assign(new Error(message), { errno }); });
   const named = { keys: ["SMD-11", "SMD-12", "OPS-3"], notRead: 2 };
   const read = await boardOf(store(() => answer), named, 4321);
@@ -11512,7 +11512,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
       logged.length = 0;
       const ctx = {
         env: () => ({}),
-        store: async () => ({ agenda: async (o: Record<string, unknown>) => { askedTimeout = Number(o.timeoutMs); return agenda(); }, staleUnreviewedOn: async () => [] }),
+        store: async () => ({ agenda: async (o: Record<string, unknown>) => { askedTimeout = Number(o.timeoutMs); return agenda(); }, pendingMarksOn: async () => [] }),
         logPlanContext: async (_p: unknown, row: Record<string, unknown>) => { logged.push(row); },
       };
       const search = async (_c: unknown, _p: unknown, q: { limit: number }) => { askedLimit = q.limit; t += 2500; return { rows: found, hits: found.map((r) => ({ ...r, moved: [], movedNotRead: 0, claimed: [], claimedMore: 0, claimedNotRead: 0, relations: [], relationsMore: 0, priority: [], priorityMore: 0, priorityNotRead: 0, settled: [], settledMore: 0 })) }; };
@@ -11899,7 +11899,7 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   const ITEM = "66666666-6666-4666-8666-666666666666";
   const agendaAnswer = { items: [item("SMD-1", 1, 4), item("SMD-5", 2, 3), item(ITEM, 3, 3, "item"), item("SMD-9", 4, 2)], total: 4, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 },
     boardSync: null, claimsRead: true, claimsLive: 5, keyed: null, order: "priority", blockedAbove: null, now: "2026-12-11T12:00:00.000Z" };
-  const ctxWith = (a: typeof answer | Error) => ({ store: async () => ({ ...nStore(a), agenda: async () => structuredClone(agendaAnswer), staleUnreviewedOn: async () => [] }), logAgenda: async () => {} });
+  const ctxWith = (a: typeof answer | Error) => ({ store: async () => ({ ...nStore(a), agenda: async () => structuredClone(agendaAnswer), pendingMarksOn: async () => [] }), logAgenda: async () => {} });
   const P = { name: "k", scope: "read", agentId: undefined } as never;
   const I = { limit: 20, include_blocked: false, include_claimed: false, include_proposed: false, include_started: false } as never;
   const ag = await agendaRead(ctxWith(answer) as never, P, I);
@@ -11945,7 +11945,7 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   // plan_context's board: the shown tickets alone asked, in what is left of the deadline; the budget's cut counted; the
   // compact value a count; out of time a note.
   const twenty = Array.from({ length: 20 }, (_, n) => item(`SMD-${100 + n}`, n + 1, 3));
-  const boardStore = (a: typeof answer) => ({ store: async () => ({ ...nStore(a), agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, keyed: { others: [], waiting: [], missing: [] } }), staleUnreviewedOn: async () => [] }) });
+  const boardStore = (a: typeof answer) => ({ store: async () => ({ ...nStore(a), agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, keyed: { others: [], waiting: [], missing: [] } }), pendingMarksOn: async () => [] }) });
   const near = { neighbours: Array.from({ length: 3 }, (_, n) => one("SMD-100", `SMD-${30 + n}`, "relates_to")), claims: Array.from({ length: 3 }, (_, n) => claim(`SMD-${30 + n}`)), waitingUnread: "ungranted" };
   let t = 0;
   const board = await boardOf(boardStore(near) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => (t += 1000));
@@ -12000,14 +12000,14 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
         && line2.includes(`SMD-41, which relates to this ticket, a lapsed claim by "claude-code" (piece "PR 2"), never released and 1 more claim: check before starting, a lapsed claim may be work paused elsewhere]`),
       `the board's budget keeps the lapsed claim the read puts ahead of a live one, so the lapse is said (${line2.slice(-200)})`);
     // claimsRead false: nothing asked, nothing logged, every note null, no neighbours line; the claims line says it.
-    const noClaimsCtx = { store: async () => ({ ...nStore(answer), agenda: async () => ({ ...structuredClone(agendaAnswer), claimsRead: false }), staleUnreviewedOn: async () => [] }), logAgenda: async () => {} };
+    const noClaimsCtx = { store: async () => ({ ...nStore(answer), agenda: async () => ({ ...structuredClone(agendaAnswer), claimsRead: false }), pendingMarksOn: async () => [] }), logAgenda: async () => {} };
     const said0: string[] = [];
     console.error = (...x: unknown[]) => { said0.push(x.join(" ")); };
     let noClaims;
     try { noClaims = await agendaRead(noClaimsCtx as never, P, I); } finally { console.error = realError; }
     const noClaimsAsks = asks.splice(0);
     const noClaimsText = noClaims?.ok ? text(say.renderAgenda(noClaims)) : "";
-    const boardNoClaims = await boardOf({ store: async () => ({ ...nStore(near), agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, claimsRead: false, keyed: { others: [], waiting: [], missing: [] } }), staleUnreviewedOn: async () => [] }) } as never,
+    const boardNoClaims = await boardOf({ store: async () => ({ ...nStore(near), agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, claimsRead: false, keyed: { others: [], waiting: [], missing: [] } }), pendingMarksOn: async () => [] }) } as never,
       { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
     const boardNoClaimsAsks = asks.splice(0);
     const bncText = text(say.renderPlanContext({ ok: true, value: budgetPlan({ ...planValue, board: boardNoClaims.board, notes: boardNoClaims.notes, gaps: boardNoClaims.gaps } as never) } as never));
@@ -14563,7 +14563,7 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && blockLines({ status: "stale" }).includes(`   WAITS: ${gui.PART_WAITS.stale}`) && blockLines({ status: "stale", older_edited: true }).includes(`   WAITS: ${gui.PART_WAITS.staleMoved}`)
       && gui.PART_WAITS_KEY === PARTS_WAIT_KEY.replace("A part marked WAITS ", "A part marked Waits ") && gui.PART_WAITS_KEY.startsWith("A part marked Waits ")
       // Review pass 3: what a part is, above the page's list, is the listing's own sentence (it was typed in the markup).
-      && gui.PARTS_ARE === PARTS_ARE && gui.PARTS_INTRO.startsWith(`${PARTS_ARE}. `)
+      && gui.PARTS_ARE === PARTS_ARE && gui.partsIntro(false).startsWith(`${PARTS_ARE}. `) && gui.partsIntro(true).startsWith(`${PARTS_ARE}. `) && gui.partsIntro(true) !== gui.partsIntro(false)
       && blockLines({ ...DECIDED, older_edited: true }).includes(`   MOVED: ${gui.PART_MOVED}`)
       && shown({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true }).whole?.said === gui.PART_WHOLE_BY_PASS
       && blockLines({ whole_id: W, whole_status: "rejected", whole_verdict: "newer_supersedes_older", whole_by_pass: true }).at(-1) === `   WHOLE: this pair also holds a whole-thought proposal, ${gui.PART_WHOLE_BY_PASS} — proposal ${W}`
@@ -14728,19 +14728,24 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
 
   // Everything the page is given: its filters without the cursor, its parts as rows, the next page's address while
   // more follow, the first page's from a page that followed a cursor, how many follow, and an empty page's words.
-  // Nothing beside them.
+  // SMD-4446 PR 3d-2: and the session's three, whether it may decide a part, what a decision it just made says, and
+  // the page's own place for a decision's form to post to, the cursor in it. A caller that names no session reads,
+  // and decides nothing. Nothing beside them.
   const answer = (over: Record<string, unknown> = {}) => ({ status: "all", parts: [part(), part({ id: W })], cursor, remaining: 7, pastCursor: false, ...over }) as never;
   const firstPage = gui.partsPage(answer(), read("status=all&limit=2"), "/dashboard/parts");
   const laterPage = gui.partsPage(answer({ cursor: null, remaining: 0 }), read(`limit=2&after=${cursor}`), "/dashboard/parts");
   const emptyPage = (query: string) => gui.partsPage(answer({ parts: [], cursor: null, remaining: 0 }), read(query), "/dashboard/parts");
-  assert(Object.keys(firstPage).sort().join() === "empty,first,next,parts,q,remaining" && JSON.stringify(firstPage.parts) === JSON.stringify([shown(), shown({ id: W })])
+  const decidingPage = gui.partsPage(answer(), read(`status=all&limit=2&after=${cursor}`), "/dashboard/parts", { canReview: true, done: "what a decision did" });
+  assert(Object.keys(firstPage).sort().join() === "canReview,done,empty,first,here,next,parts,q,remaining" && JSON.stringify(firstPage.parts) === JSON.stringify([shown(), shown({ id: W })])
+      && firstPage.canReview === false && firstPage.done === null && firstPage.here === "status=all&limit=2" && laterPage.here === `limit=2&after=${cursor}` && emptyPage("").here === ""
+      && decidingPage.canReview === true && decidingPage.done === "what a decision did" && decidingPage.here === `status=all&limit=2&after=${cursor}` && Object.keys(decidingPage).sort().join() === Object.keys(firstPage).sort().join()
       && firstPage.next === `/dashboard/parts?status=all&limit=2&after=${cursor}` && firstPage.first === null && firstPage.remaining === 7 && firstPage.empty === null && JSON.stringify(firstPage.q) === JSON.stringify({ status: "all", limit: 2 })
       && laterPage.next === null && laterPage.first === "/dashboard/parts?limit=2" && laterPage.remaining === 0 && JSON.stringify(laterPage.q) === JSON.stringify({ status: "pending", limit: 2 })
       // The first page's address, which the error page offers too after a cursor the core refused (review pass 2: that
       // link was the bare path): the list's status and size, the defaults left out, never the cursor.
       && gui.firstPageOf(read(`status=accepted&limit=50&after=${cursor}`), "/dashboard/parts") === "/dashboard/parts?status=accepted&limit=50" && gui.firstPageOf(read(`after=${cursor}`), "/dashboard/parts") === "/dashboard/parts"
       && gui.partsPage(answer(), read(""), "/dashboard/parts").next === `/dashboard/parts?after=${cursor}`,
-    `the page is given its parts as rows, the next page's address while more follow (its filters, the defaults left out, and the cursor the page ended with), the first page's from a page that followed a cursor, and how many follow: six fields and no other, its filters without the cursor (${Object.keys(firstPage).sort().join()}; ${(firstPage.next ?? "none").replace(cursor, "…")})`);
+    `the page is given its parts as rows, the next page's address while more follow (its filters, the defaults left out, and the cursor the page ended with), the first page's from a page that followed a cursor, and how many follow; and the session's three, whether it may decide, what its decision did, and the page's own place with its cursor, none of them a session's by default: nine fields and no other, its filters without the cursor (${Object.keys(firstPage).sort().join()}; ${(firstPage.next ?? "none").replace(cursor, "…")})`);
   assert(emptyPage("").empty === "No pending settled part." && emptyPage("status=all").empty === "No settled part." && emptyPage("status=rejected").empty === "No rejected settled part."
       && emptyPage(`status=accepted&after=${cursor}`).empty === "No more accepted settled parts past this page." && emptyPage(`status=all&after=${cursor}`).empty === "No more settled parts past this page.",
     `an empty page says which empty it is: none in the status asked, or the walk's end past a cursor (${emptyPage("").empty} | ${emptyPage(`status=accepted&after=${cursor}`).empty})`);
@@ -14781,6 +14786,91 @@ console.log("\n[40] The GUI's settled parts page reads the listing's row (SMD-44
       && browse.cursorIn(` ${cursor}\n`) === cursor && browse.cursorIn("") === undefined && browse.cursorIn(null) === undefined && browse.cursorIn("a b") === undefined
       && read(`after=%20${cursor}%0A`).after === cursor && read("after=a%20b").after === undefined,
     `both lists read a cursor off the address through one reader, trimmed as the core's reader trims one: white space at its edge is no part of it, in \`after\` and in each entry of the thoughts page's trail, and a text of another shape is no cursor (${JSON.stringify(readThoughts(`after=${cursor}&back=c0.c1%20`).trail)})`);
+
+  // SMD-4446 PR 3d-2: the page decides a part, by dashboard/src/lib/part-decision.ts. Its words and bounds against
+  // the core's own, and the core's answers read through it. The page's module is pure and typed by nothing of the
+  // core's, so what holds the two together is here: a form's read is an input the core's schema takes, in each
+  // status the listing gives; the facts the page reads off a refusal are the ones the refusal's value carries; and
+  // a decision's value is the one the page's flash is made from. The store is stood in for, and answers as told.
+  const decision = await import("../dashboard/src/lib/part-decision.ts");
+  const { createCore } = await import("./core/index.ts");
+  const { refusalValue } = await import("./core/refusal.ts");
+  const { partWriterWhy } = await import("./render.ts");
+  const reviewInput = z.object(SPECS.review_settled_part.inputSchema);
+  const AT = DECIDED.reviewed_at;
+  const asksFor = (fields: Record<string, string>, d: "accept" | "reject") => decision.partDecisionOf((n) => fields[n] ?? "", d);
+  const formOf = (st: string, more: Record<string, string> = {}) => ({ id: P, was: st, ...(st === "accepted" || st === "rejected" ? { was_at: AT } : {}), ...more });
+  assert([[true, false], [false, true], [true, true], [false, false]].every(([captureOnly, lowerTrust]) => decision.partWriterWhy({ captureOnly, lowerTrust }) === partWriterWhy({ captureOnly, lowerTrust }))
+      // Each status the listing gives is a read a form carries, and what the page asks for it is an input the core takes: with the longest note, with force.
+      && PART_STATUSES.every((st) => { const r = asksFor(formOf(st, { note: "n".repeat(decision.PART_NOTE_MAX), force: "1" }), "accept"); return r.ok && reviewInput.safeParse(r.input).success && r.input.was === st && r.input.force === true; })
+      // The note's bound is the core's own: a character more is refused by both.
+      && !reviewInput.safeParse({ id: P, decision: "reject", was: "pending", note: "n".repeat(decision.PART_NOTE_MAX + 1) }).success && !asksFor(formOf("pending", { note: "n".repeat(decision.PART_NOTE_MAX + 1) }), "reject").ok
+      // A status offers the decisions the core takes of it: both of an undecided part, the other one of a decided part, whose repeat the core refuses.
+      && PART_STATUSES.every((st) => { const o = decision.partOffers(st); return st === "accepted" ? o.accept === null && o.reject !== null : st === "rejected" ? o.accept !== null && o.reject === null : o.accept !== null && o.reject !== null; })
+      && PART_STATUSES.every((st) => shown({ status: st, ...(st === "accepted" || st === "rejected" ? { reviewed_at: AT } : {}) }).reviewedAt === (st === "accepted" || st === "rejected" ? AT : null)),
+    `the page's decision is the core's: why a part is flagged for its writer in the tool's own words; a form's read of each status the listing gives is an input the core's schema takes, a decided part's time as the row gives it; a note's bound the core's; and a status is offered the decisions the core takes of it (${PART_STATUSES.map((st) => { const o = decision.partOffers(st); return `${st}: ${[o.accept, o.reject].filter(Boolean).length}`; }).join(", ")})`);
+  const deciding = { name: "writer", scope: "write", agentId: "00000000-0000-4000-8000-000000004002" } as never;
+  /** What the page says of the core's answer to a form: the form read by the page, the input parsed by the core's schema, the store answering as told, and the answer as REST gives it. */
+  const pageSays = async (store: Record<string, unknown>, fields: Record<string, string>, d: "accept" | "reject"): Promise<string> => {
+    const asked = asksFor(fields, d);
+    if (!asked.ok) return `the page refused: ${asked.error}`;
+    const parsed = reviewInput.safeParse(asked.input);
+    if (!parsed.success) return "the core's schema refused the page's input";
+    const core = createCore({ env: () => ({}) as never, door: "test", store: async () => ({ reviewSettledPart: async () => store }) as never });
+    const o = await core.reviewSettledPart(deciding, parsed.data as never);
+    if (o.ok) return decision.partDone(decision.partFlash(d, asked.input.id, o.value)) ?? "no words for the decision";
+    const body = refusalValue(o.refusal);
+    // The refusal's own words, then what it says of the part's row, which the page says beside that row alone
+    // (PR 3d-2's review pass 2), and after a bar the status the page takes the part to be in now, for a refusal
+    // with no row.
+    const reread = decision.partReread(String(body.code), body), now = decision.partNow(String(body.code), body);
+    return `${decision.partForceable(String(body.code), d, asked.posted.force) ? "force offered: " : ""}${decision.partRefusal(String(body.code), body, d, asked.posted.was) ?? `no words for ${String(body.code)}`}${reread ? ` ${reread}` : ""}${now ? ` | ${now}` : ""}`;
+  };
+  const refusedBy = (error: string, more: Record<string, unknown> = {}) => ({ ok: false, error, id: P, ...more });
+  const madeBy = (status: string, was: string, more: Record<string, unknown> = {}) => ({ ok: true, id: P, status, was, wasAt: was === "accepted" || was === "rejected" ? AT : null, reviewedAt: "2026-12-16T10:00:00.000Z", forced: false, reviewer: null, writerForced: null, ...more });
+  const saidOf = [
+    await pageSays(refusedBy("NOT_FOUND"), formOf("pending"), "reject"),
+    await pageSays(refusedBy("STALE_READ", { status: "rejected", reviewedAt: AT }), formOf("pending"), "accept"),
+    await pageSays(refusedBy("STALE_READ", { status: "stale", reviewedAt: null }), formOf("pending"), "reject"),
+    await pageSays(refusedBy("STALE_READ", { status: "accepted", reviewedAt: "2026-12-01T00:00:00.000Z" }), formOf("accepted"), "reject"),
+    await pageSays(refusedBy("STALE_READ", { status: "accepted", reviewedAt: AT }), formOf("pending"), "accept"),
+    await pageSays(refusedBy("ALREADY_REJECTED"), formOf("rejected"), "reject"),
+    await pageSays(refusedBy("EDITED_SINCE", { olderEdited: false, newerEdited: true }), formOf("stale"), "accept"),
+    await pageSays(refusedBy("EDITED_SINCE", { olderEdited: true, newerEdited: true }), formOf("rejected", { force: "1" }), "accept"),
+    await pageSays(refusedBy("WRITER", { status: "pending", writer: { shownBy: "newer", captureOnly: true, lowerTrust: false }, edited: true }), formOf("pending"), "accept"),
+    await pageSays(refusedBy("ACTOR_REQUIRED"), formOf("pending"), "accept"),
+  ];
+  const READ_ROW = "Its row shows it as it is now: read it, then decide from there.";
+  const ANYWAY = "accept anyway if the part still holds";
+  assert(saidOf[0].startsWith("No such part: ") && saidOf[1] === `This part is not as this page showed it: it is rejected now (a reviewer decided it since). ${READ_ROW} | rejected`
+      && saidOf[2] === `This part is not as this page showed it: it is stale now (a rebuild set it stale since). ${READ_ROW} | stale`
+      && saidOf[3] === "This part is accepted, as this page showed it, but it was decided again since. Its row shows who decided it, when and with what note: read it, then decide from the row as it is now. | accepted"
+      && saidOf[4] === "This part is already accepted: a reviewer made that decision since this page showed it, so there is nothing to do. Its row shows who decided it and with what note. | accepted"
+      // A plain repeat says nothing of a row to read, and names the status the part is in; the other refusals name none.
+      && saidOf[5] === "This part is already rejected; the decision would change nothing. | rejected" && [0, 6, 7, 8, 9].every((i) => !saidOf[i].includes(" | ") && !saidOf[i].includes("Its row shows"))
+      && saidOf[6].startsWith("force offered: The newer thought has been edited since this part was judged") && saidOf[6].endsWith(`${ANYWAY}, reject it if it does not, or leave it to the pass, which takes a waiting part up where it can.`)
+      // A forced accept refused again is offered no second force, and a rejected part no reject.
+      && saidOf[7].startsWith("The older and newer thoughts have been edited") && saidOf[7].endsWith(`${ANYWAY}; left as it is, it stays rejected.`)
+      && saidOf[8] === `force offered: An accept would settle this statement on the word of the newer thought, and ${partWriterWhy({ captureOnly: true, lowerTrust: false })}. Read both thoughts and who wrote each (the fetch tool names a thought’s writer on its By: line); ${ANYWAY} (that also accepts over a text edited since the part was judged), or reject it.`
+      // A refusal the core names no better than REFUSED is one the page has no words for: its code is said, by the action.
+      && saidOf[9] === "no words for REFUSED"
+      // No answer hands the page the time of the part's decision: the row, listed again, is the read.
+      && saidOf.every((s) => !s.includes(AT) && !s.includes("2026-12-01")),
+    `the page reads the core's refusals of a decision by the facts their values carry: a part gone; one decided, or set stale, since the page showed it; one decided again to the same status; a decision another reviewer made first; a repeat; a moved text and a flagged writer, each with force offered, and not offered again on an accept already forced; what a part no longer as read says of its row, and the status it is in now, are read off the same value, for those refusals alone; and none hands over the time of the part's decision (${saidOf.map((s) => s.slice(0, 34)).join(" | ")})`);
+  const doneOf = [
+    await pageSays(madeBy("accepted", "pending"), formOf("pending"), "accept"),
+    await pageSays(madeBy("accepted", "stale", { forced: true, writerForced: { shownBy: "older", captureOnly: false, lowerTrust: true } }), formOf("stale", { force: "1" }), "accept"),
+    await pageSays(madeBy("accepted", "rejected"), formOf("rejected"), "accept"),
+    await pageSays(madeBy("rejected", "pending"), formOf("pending"), "reject"),
+    await pageSays(madeBy("rejected", "accepted"), formOf("accepted"), "reject"),
+  ];
+  assert(doneOf[0].startsWith(`Accepted part ${P}: fetch now shows it on the thought that holds its statement`) && doneOf[0].endsWith("No thought was written.")
+      && doneOf[1].startsWith(`Accepted part ${P}, which was stale: `) && doneOf[1].includes("The accept was forced over a text edited since the part was judged, and the part records that.")
+      && doneOf[1].endsWith(`The accept was forced over who wrote the older thought, whose words show the part settled (${partWriterWhy({ captureOnly: false, lowerTrust: true })}); the part does not record that.`)
+      && doneOf[2].startsWith(`Accepted part ${P}, which was rejected: `) && !doneOf[2].includes("forced")
+      && doneOf[3] === `Rejected part ${P}: the statement stands, and the pass does not propose it for this pair again.`
+      && doneOf[4] === `Rejected part ${P}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared. No thought was written.`,
+    `the page says what a decision did from the core's own value: the status it replaced, whether force waived a moved text, and the writer's flag it waived, by that flag's side and causes (${doneOf.map((s) => s.slice(0, 40)).join(" | ")})`);
 }
 
 console.log("\n[41] review_settled_part, a settled part's decision over the contract (SMD-4446 PR 3b-2, migration 171): the core's argument rules, each refused by name before the store is asked; what it passes the store, the key's envelope and the read as given; each of the function's refusals as the core names it; the reply branch by branch, with the read a later decision passes back and who decided; the value's keys; the fault's hints; the tool's place in the manifest, the routes and the listing's words");
@@ -15066,6 +15156,186 @@ console.log("\n[41] review_settled_part, a settled part's decision over the cont
       && JSON.stringify(oneFormUnread) === JSON.stringify(plainRow)
       && PART_DECISION_BESIDE.includes("is refused as not unique, while this server's, which passes seven, is made") && PART_DECISION_MISSING.endsWith("every review_settled_part faults"),
     `preflight's settled parts row: one form of the decision, or none asked, is the queue's row; an older form beside the seven-argument one warns, saying which calls are refused and which are made; that form away fails where the ledger records its file, says nothing on a brain from before it, and warns where the ledger could not be read; a row that already warns keeps its own cause (${beside.status} | ${awayRecorded.status} | ${awayBefore.status} | ${refusedRead.status})`);
+}
+
+console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending override finding read in the unreviewed mark's one statement, its evidence leniently — an agent entry not read counted, a source not read null — and marked wherever unreviewed is: a search's priority and its level's source, an agenda row and its source, plan_context's board; none pending false, a failed read and past the reach null; the words once a reply and the compact value without makers; the mark moves no place");
+{
+  const { normalisePendingOverride, normalisePendingMarks } = await import("./store.ts");
+  const { priorityOf, unreviewedOf, markOf, knownMarks, UNREVIEWED_READ } = await import("./core/reads.ts");
+  const { agenda: agendaRead } = await import("./core/agenda.ts");
+  const { boardOf } = await import("./core/plan.ts");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const FID = "42424242-4242-4242-8242-424242424242", SID = "42424242-4242-4242-8242-000000000001";
+  const AT = "2027-03-01T12:00:00.000Z";
+  const agent = (id: string, level: unknown, maker: unknown) => ({ id, level, maker, asserted_at: AT });
+  const row = (over: Record<string, unknown> = {}) => ({ id: FID, kind: "override", item_kind: "ticket", item_key: "SMD-5", found_at: new Date(AT), window_days: 60, now: new Date(AT),
+    evidence: { agents: [agent("a1", 2, "claude-code")], source: agent(SID, 3, "board-sync") }, ...over });
+
+  // The store's reader: the agents and the source out of the evidence, leniently.
+  const one = normalisePendingOverride(row());
+  const lenient = normalisePendingOverride(row({ evidence: { agents: [agent("a1", 2, "claude-code"), "x", { level: 1 }, agent("a4", "high", 7)], source: "?" } }));
+  const noAgents = normalisePendingOverride(row({ evidence: [1] }));
+  const noId = normalisePendingOverride(row({ id: null }));
+  assert(JSON.stringify(one) === JSON.stringify({ item: { kind: "ticket", key: "SMD-5" }, override: { findingId: FID, agents: [{ maker: "claude-code", level: 2 }], agentsUnread: 0, newestUnread: false, source: { maker: "board-sync", level: 3 }, foundAt: AT } })
+      && JSON.stringify(lenient?.override.agents) === '[{"maker":"claude-code","level":2},{"maker":null,"level":null}]' && lenient?.override.agentsUnread === 2 && lenient.override.source === null
+      && noAgents?.override.agents.length === 0 && noAgents.override.agentsUnread === 0 && noAgents.override.source === null && noId === null,
+    `an override finding's agents and source read from its evidence; an agent entry not read counted (2: a string, one with no id), a level or maker not read null, a source not read null; a row with no id skipped (${JSON.stringify(lenient?.override)})`);
+  const stale = { id: SID, kind: "stale", item_kind: "ticket", item_key: "SMD-5", evidence: { statements: [{ id: "s1", level: 2, maker: "bot", asserted_at: "2027-01-01T12:00:00.000Z" }] }, window_days: 60, now: new Date(AT) };
+  const merged = normalisePendingMarks([stale, row(), row({ kind: "disagree", item_key: "SMD-6" }), row({ item_key: "SMD-7" })]);
+  assert(merged.length === 2 && merged[0].item.key === "SMD-5" && merged[0].unreviewed?.findingId === SID && merged[0].unreviewed.days === 59 && merged[0].override?.findingId === FID
+      && merged[1].item.key === "SMD-7" && merged[1].unreviewed === undefined && merged[1].override?.findingId === FID,
+    `one entry an item: a stale and an override finding on one item merged, another kind (disagree) skipped, an override alone kept alone (${JSON.stringify(merged.map((m) => [m.item.key, !!m.unreviewed, !!m.override]))})`);
+
+  // The core: a search's priority and its level's source marked, from the one read; none false; the order and effective
+  // priority as read.
+  const term = (t: string, value: number, detail: Record<string, unknown> = {}) => ({ term: t, value, detail });
+  const ans = (kind: string, key: string, level: number, over: Record<string, unknown> = {}) => ({ item: { kind, key }, effective: level, level, inheritedFrom: null, dueAt: null, dueFrom: null, urgency: 0, overdue: false, unblocks: 0,
+    settled: false, notBefore: null, waiting: false, terms: [term("level", level, { level, tier: 2, maker: "board-sync" })], winner: null, passedOver: [], ...over });
+  const answers: Record<string, ReturnType<typeof ans>> = {
+    "ticket:SMD-5": ans("ticket", "SMD-5", 3), "ticket:SMD-6": ans("ticket", "SMD-6", 4),
+    "thought:h1": ans("thought", "h1", 3, { level: null, inheritedFrom: { kind: "ticket", key: "SMD-50", level: 3, hops: 1 }, terms: [term("inherited", 3, { from: { kind: "ticket", key: "SMD-50", level: 3, hops: 1 } })] }),
+  };
+  const ov = (agents: { maker: string | null; level: number | null }[] = [{ maker: "claude-code", level: 2 }], agentsUnread = 0) => ({ findingId: FID, agents, agentsUnread, newestUnread: false, source: { maker: "board-sync", level: 3 }, foundAt: AT });
+  type Ov = ReturnType<typeof ov>;
+  const asked: { kind: string; key: string }[][] = [];
+  const store = (found: Record<string, Ov>, fail?: Error) => ({
+    claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),
+    effectivePriority: async (items: { kind: string; key: string }[]) => items.map((i) => answers[`${i.kind}:${i.key}`]).filter(Boolean),
+    pendingMarksOn: async (items: { kind: string; key: string }[]) => {
+      asked.push(items);
+      if (fail) throw fail;
+      return items.filter((i) => found[`${i.kind}:${i.key}`]).map((i) => ({ item: i, override: found[`${i.kind}:${i.key}`] }));
+    },
+  }) as never;
+  const rows = [{ id: "p1", content: "names SMD-5 and SMD-6", metadata: {} }, { id: "h1", content: "a note", metadata: {} }];
+  const marked = await priorityOf(store({ "ticket:SMD-5": ov(), "ticket:SMD-50": ov() }), rows);
+  const unmarked = await priorityOf(store({}), rows);
+  const askedN = asked.splice(0).length;
+  const mk = (o: unknown) => (o === false ? "none" : o === null ? "unread" : o === undefined ? "absent" : (o as Ov).findingId === FID ? "marked" : "?");
+  const flat = (h: typeof marked) => JSON.stringify(Object.fromEntries(Object.entries(h ?? {}).map(([id, x]) => [id, x.priority.map((p) => [p.kind, p.key, p.effective, mk(p.override), mk(p.unreviewed), mk(p.inheritedFrom?.override)])])));
+  const strip = (h: typeof marked) => JSON.stringify(Object.values(h ?? {}).map((x) => x.priority.map(({ override: _o, unreviewed: _u, inheritedFrom: _i, ...p }) => p)));
+  assert(flat(marked) === JSON.stringify({ p1: [["ticket", "SMD-6", 4, "none", "none", "absent"], ["ticket", "SMD-5", 3, "marked", "none", "absent"]], h1: [["thought", "h1", 3, "none", "none", "marked"]] })
+      && strip(marked) === strip(unmarked) && askedN === 4,
+    `a pending override marks its ticket's priority and, inherited, the source's on inheritedFrom, read in the unreviewed mark's reads; an item with none false, its unreviewed mark false beside it; the order and effective priorities those of a read with none (${flat(marked)})`);
+  // A failed read: every override null, the priorities as read; past the read's reach, not checked.
+  const realError = console.error;
+  console.error = () => {};
+  let failed;
+  try { failed = await priorityOf(store({}, Object.assign(new Error("permission denied for table priority_findings"), { errno: "42501" })), rows); } finally { console.error = realError; }
+  const wide = Array.from({ length: UNREVIEWED_READ + 1 }, (_, i) => ({ kind: "ticket", key: `SMD-${i + 1}` }));
+  const reach = await unreviewedOf(store({ "ticket:SMD-1": ov() }), wide);
+  asked.splice(0);
+  assert(strip(failed) === strip(marked) && Object.values(failed ?? {}).every((x) => x.priority.every((p) => p.override === null && (p.inheritedFrom ? p.inheritedFrom.override === null : true)))
+      && mk(markOf([reach], wide[0]).override) === "marked" && markOf([reach], wide[1]).override === false && JSON.stringify(markOf([reach], wide[UNREVIEWED_READ])) === '{"mark":null,"override":null,"cut":true}',
+    `a failed read leaves every override mark null, the sources' too, the priorities as read; past the read's reach an override is not checked, as unreviewed is (${JSON.stringify(markOf([reach], wide[UNREVIEWED_READ]))})`);
+  // The knowledge's marks reused by the board carry both; a value without an override mark (a REST core before it) is
+  // asked again.
+  const known = knownMarks([{ priority: marked!.p1.priority }, { priority: [{ ...marked!.h1.priority[0], override: undefined } as never] }]);
+  assert(JSON.stringify([...known.keys()]) === '["ticket:SMD-6","ticket:SMD-5","ticket:SMD-50"]' && mk(known.get("ticket:SMD-5")?.override) === "marked" && known.get("ticket:SMD-6")?.override === false && !known.has("thought:h1"),
+    `the marks a reply read are known by item with both marks; an item whose override was not carried is not known, so it is asked again (${JSON.stringify([...known.keys()])})`);
+
+  // The words: search_thoughts' line and the compat title; the key once; the compact value carries no maker.
+  const hitOf = (id: string, h: unknown) => ({ id, content: "x", metadata: {}, created_at: "2027-01-01T00:00:00.000Z", similarity: 0.9, matchedNeedles: [], score: 1, fused: false, demoted: [], supersededBy: null, moved: [], movedNotRead: 0, claimed: [], claimedMore: 0, claimedNotRead: 0, ...(h as object) });
+  const searchReply = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hitOf("p1", marked!.p1), hitOf("h1", marked!.h1)], facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null, priority: null } } as never, false);
+  const plainReply = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hitOf("p1", unmarked!.p1)], facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null, priority: null } } as never, false);
+  const sText = text(searchReply);
+  const WORDS = `override pending: "claude-code" says medium (2), the source's high (3) wins until an operator decides (review_priority_finding)`;
+  const sc = (searchReply.structuredContent as { hits: { priority: Record<string, unknown>[] }[] }).hits;
+  const { priorityResult } = await import("./core/reads.ts");
+  const compat = JSON.parse(text(say.renderSearch({ ok: true, value: { results: [{ id: "p1", title: "t", url: "u", trust: "agent", ...priorityResult(marked, "p1") }] } } as never))) as { results: { title: string }[]; unreviewedNote?: string };
+  assert(sText.includes(`ticket SMD-5 at 3 (high (3)), ${WORDS}.`) && sText.includes(`inherited 3 from ticket SMD-50 (high (3), 1 hop) (${WORDS})`)
+      && sText.split("Override pending: an agent's stated level differs from the source's").length === 2 && !sText.includes("Unreviewed: sleep's") && !text(plainReply).includes("verride")
+      && JSON.stringify(sc[0].priority[1].override) === JSON.stringify({ findingId: FID, agents: [{ level: 2 }], source: { level: 3 }, foundAt: AT }) && !("override" in sc[0].priority[0])
+      && JSON.stringify((sc[1].priority[0].inheritedFrom as Record<string, unknown>).override) === JSON.stringify({ findingId: FID, agents: [{ level: 2 }], source: { level: 3 }, foundAt: AT })
+      && compat.results[0].title.startsWith(`[priority: ticket SMD-6 urgent (4); ticket SMD-5 high (3), ${WORDS}] t`) && compat.unreviewedNote?.startsWith("Override pending:") === true,
+    `search_thoughts' line says the override after the priority and on the inherited source's term, its key once; none says nothing; the compact value carries it only where present, without makers; the compat title and note say it (${sText.match(/Priority: .*/)?.[0]?.slice(0, 260)})`);
+  // Several agents, some not read: the newest named, the rest counted; none read; no source level.
+  const many = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hitOf("p1", { ...marked!.p1, priority: [
+    { ...marked!.p1.priority[1], override: ov([{ maker: "codex", level: 1 }, { maker: "x", level: 4 }], 1) },
+    { ...marked!.p1.priority[0], override: { ...ov([], 2), source: null } }] })], facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null, priority: null } } as never, false);
+  const manySc = (many.structuredContent as { hits: { priority: Record<string, unknown>[] }[] }).hits[0].priority;
+  assert(text(many).includes(`override pending: "x" says urgent (4) (and 2 more agents), the source's high (3) wins until an operator decides`)
+      && text(many).includes("override pending: 2 agents state other levels, the source's level wins until an operator decides")
+      && (manySc[0].override as { agentsUnread?: number }).agentsUnread === 1 && (manySc[1].override as { source?: unknown }).source === null,
+    `several agents: the newest named, the rest and those not read counted; none read and no source said without a level; the compact value counts those not read (${text(many).match(/Priority: .*/)?.[0]?.slice(0, 300)})`);
+  // Review pass 2: two agents in sequence, the newer named — 172 lists them oldest first, by their statements' order —
+  // and the value keeping that order; read from the evidence as the store reads it.
+  const seq = normalisePendingOverride(row({ evidence: { agents: [agent("a1", 1, "codex"), agent("a2", 4, "claude-code")], source: agent(SID, 3, "board-sync") } }));
+  const seqReply = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hitOf("p1", { ...marked!.p1, priority: [{ ...marked!.p1.priority[1], override: seq!.override }] })], facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null, priority: null } } as never, false);
+  assert(text(seqReply).includes(`override pending: "claude-code" says urgent (4) (and 1 more agent), the source's high (3) wins`) && !text(seqReply).includes(`"codex" says`)
+      && JSON.stringify(seq!.override.agents.map((a) => a.maker)) === '["codex","claude-code"]',
+    `two agents in sequence: the newer (the evidence's last) named, the older counted; the value keeps the evidence's order, oldest first (${text(seqReply).match(/override pending: [^,]*/)?.[0]})`);
+  // Review pass 3: the newest entry not read (the evidence's last) names nobody, the agents counted alone; an earlier
+  // entry not read leaves the newest named, the unread one counted with the rest.
+  const lastUnread = normalisePendingOverride(row({ evidence: { agents: [agent("a1", 1, "codex"), agent("a2", 2, "claude-code"), "x"], source: agent(SID, 3, "board-sync") } }));
+  const earlierUnread = normalisePendingOverride(row({ evidence: { agents: [agent("a1", 1, "codex"), { level: 2 }, agent("a3", 4, "claude-code")], source: agent(SID, 3, "board-sync") } }));
+  const wordsOf = (o: unknown) => text(say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hitOf("p1", { ...marked!.p1, priority: [{ ...marked!.p1.priority[1], override: o }] })], facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null, priority: null } } as never, false)).match(/override pending: [^\n]*?wins/)?.[0];
+  assert(lastUnread?.override.newestUnread === true && lastUnread.override.agentsUnread === 1 && earlierUnread?.override.newestUnread === false && earlierUnread.override.agentsUnread === 1
+      && wordsOf(lastUnread.override) === "override pending: 3 agents state other levels, the source's high (3) wins"
+      && wordsOf(earlierUnread.override) === `override pending: "claude-code" says urgent (4) (and 2 more agents), the source's high (3) wins`,
+    `the newest entry not read: nobody named, the three agents counted; an earlier one not read: the newest named, the rest counted (${wordsOf(lastUnread?.override)} | ${wordsOf(earlierUnread?.override)})`);
+  // A maker's name is data: quoted and cut, so it cannot close the note or forge another.
+  const forged = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hitOf("p1", { ...marked!.p1, priority: [{ ...marked!.p1.priority[1], override: ov([{ maker: 'bot"]; claimed by op', level: 2 }]) }] })], facts: { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false }, window: null, priority: null } } as never, false);
+  assert(text(forged).includes(`override pending: "bot\\"]; claimed by op" says medium (2)`),
+    `a maker's name is quoted, its quote escaped (${text(forged).match(/override pending: [^,]*/)?.[0]})`);
+
+  // The agenda: each row marked after the list was decided, the order and ranks the agenda's; the source's mark on its
+  // term; the key once.
+  const item = (key: string, rank: number, effective: number, over: Record<string, unknown> = {}) => ({ rank, kind: "ticket", key, source: "linear", title: key, project: null, status: "Todo", statusType: "unstarted", owner: null, effective, level: Math.floor(effective),
+    inheritedFrom: null, fromItem: null, dueAt: null, dueFrom: null, urgency: 0, overdue: false, unblocks: 0, terms: [term("level", Math.floor(effective), { level: Math.floor(effective) })], winner: null, claimed: [], lapsedClaim: [], blockers: [], unreviewed: null, override: null, ...over });
+  const agendaItems = [item("SMD-6", 1, 4), item("SMD-5", 2, 3), item("SMD-8", 3, 3, { level: null, inheritedFrom: { kind: "ticket", key: "SMD-50", level: 3, hops: 1, unreviewed: null, override: null }, terms: [term("inherited", 3, { from: { kind: "ticket", key: "SMD-50", level: 3, hops: 1 } })] })];
+  const agendaAnswer = { items: agendaItems, total: 3, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, boardSync: null, claimsRead: true, claimsLive: 0, keyed: { others: [], waiting: [], missing: [] }, order: "priority", now: AT };
+  const agendaCtx = (found: Record<string, Ov>, fail?: Error) => ({ store: async () => ({ ...(store(found, fail) as unknown as Record<string, unknown>), agenda: async () => structuredClone(agendaAnswer) }), logAgenda: async () => {} });
+  const I = { limit: 20, include_blocked: false, include_claimed: false, include_proposed: false, include_started: false } as never;
+  const P = { name: "k", scope: "read", agentId: undefined } as never;
+  const ag = await agendaRead(agendaCtx({ "ticket:SMD-5": ov(), "ticket:SMD-50": ov() }) as never, P, I);
+  const plain = await agendaRead(agendaCtx({}) as never, P, I);
+  console.error = () => {};
+  let agFailed;
+  try { agFailed = await agendaRead(agendaCtx({}, new Error("permission denied for table priority_findings")) as never, P, I); } finally { console.error = realError; }
+  const its = (o: typeof ag) => (o.ok ? o.value.items : []);
+  const order = (o: typeof ag) => its(o).map((i) => `${i.rank}:${i.key}:${i.effective}`).join(" ");
+  const agText = ag.ok ? text(say.renderAgenda(ag)) : "";
+  const agFailedText = agFailed?.ok ? text(say.renderAgenda(agFailed)) : "";
+  assert(ag.ok && order(ag) === "1:SMD-6:4 2:SMD-5:3 3:SMD-8:3" && order(plain) === order(ag) && order(agFailed!) === order(ag)
+      && JSON.stringify(its(ag).map((i) => [mk(i.override), mk(i.inheritedFrom?.override)])) === '[["none","absent"],["marked","absent"],["none","marked"]]'
+      && its(agFailed!).every((i) => i.override === null) && its(plain).every((i) => i.override === false)
+      && agText.includes(`2. ticket SMD-5 ("Todo") "SMD-5" — 3: high (3) [${WORDS}]`)
+      && agText.includes(`3. ticket SMD-8 ("Todo") "SMD-8" — 3: inherited 3 from ticket SMD-50 (high (3), 1 hop) (${WORDS})`)
+      && agText.split("Override pending: an agent's stated level differs").length === 2 && !text(say.renderAgenda(plain as never)).includes("verride")
+      && agFailedText.split("Whether these priorities are unreviewed or overridden could not be read").length === 2 && !agFailedText.includes("override pending"),
+    `the agenda's rows marked after the list was decided: the order, ranks and effective priorities the same with the mark, without it and with a failed read; the source's mark on its term; the key once; a failed read every mark null, said once (${agText.match(/2\. .*/)?.[0]})`);
+  // Beside an unreviewed mark: both, in the row's notes and in a source's brackets.
+  const both = await agendaRead({ store: async () => ({
+    claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }), agenda: async () => structuredClone(agendaAnswer),
+    pendingMarksOn: async (items: { kind: string; key: string }[]) => items.filter((i) => i.key === "SMD-5" || i.key === "SMD-50")
+      .map((i) => ({ item: i, override: ov(), unreviewed: { findingId: SID, statedAt: AT, days: 70, level: 2, maker: "claude-code", windowDays: 60 } })),
+  }), logAgenda: async () => {} } as never, P, I);
+  const bothText = both.ok ? text(say.renderAgenda(both)) : "";
+  assert(bothText.includes(`[medium (2) by "claude-code", stated 70 days ago, unreviewed; ${WORDS}]`) && bothText.includes(`(high (3), 1 hop) (medium (2) by "claude-code", stated 70 days ago, unreviewed, ${WORDS})`) && !/\(([^()]|\([^()]*\))*; override pending/.test(bothText)
+      && bothText.includes("\nUnreviewed: sleep's") && bothText.includes("\nOverride pending: "),
+    `an item with both marks says both, the unreviewed first, in its notes and on its source's term, the source's two joined by a comma, no semicolon inside its brackets (review pass 3); each key once (${bothText.match(/2\. .*/)?.[0]})`);
+
+  // plan_context's board: marked as the agenda's, a ticket the knowledge's marks hold not asked again; the compact
+  // value without makers.
+  const boardAsks: { kind: string; key: string }[][] = [];
+  const boardCtx = { store: async () => ({
+    agenda: async () => structuredClone(agendaAnswer), claimedNeighbours: async () => ({ neighbours: [], claims: [], waitingUnread: null }),
+    pendingMarksOn: async (items: { kind: string; key: string }[]) => { boardAsks.push(items); return items.filter((i) => i.key === "SMD-5").map((i) => ({ item: i, override: ov() })); },
+  }) };
+  const board = await boardOf(boardCtx as never, { keys: ["SMD-6", "SMD-5", "SMD-8"], notRead: 0 }, 5000, new Map([["ticket:SMD-50", { unreviewed: false as const, override: ov() }]]), () => 0);
+  const tickets = board.board.available ? board.board.tickets : [];
+  const planReply = say.renderPlanContext({ ok: true, value: { request: "r", knowledge: { preferCurrent: true, hits: [] }, board: board.board, specs: { available: false, reason: "r", waitsOn: [] }, procedures: { available: false, reason: "r", waitsOn: [] },
+    tools: { scope: "read", core: [], plugins: [], elsewhere: "unknown" }, gaps: board.gaps, notes: board.notes, deadlineMs: 10000 } } as never);
+  const planTickets = (planReply.structuredContent as { board: { tickets: Record<string, unknown>[] } }).board.tickets;
+  assert(tickets.map((x) => x.key).join(" ") === "SMD-6 SMD-5 SMD-8" && mk(tickets[1]?.override) === "marked" && tickets[0]?.override === false && mk(tickets[2]?.inheritedFrom?.override) === "marked"
+      && JSON.stringify(boardAsks.map((a) => a.map((i) => i.key))) === '[["SMD-6","SMD-5","SMD-8"]]'
+      && text(planReply).includes(`2. ticket SMD-5 ("Todo") "SMD-5" — 3: high (3) [${WORDS}]`) && text(planReply).split("Override pending: an agent's").length === 2
+      && JSON.stringify(planTickets[1].override) === JSON.stringify({ findingId: FID, agents: [{ level: 2 }], source: { level: 3 }, foundAt: AT }) && !("override" in planTickets[0])
+      && JSON.stringify((planTickets[2].inheritedFrom as Record<string, unknown>)) === JSON.stringify({ kind: "ticket", key: "SMD-50", override: { findingId: FID, agents: [{ level: 2 }], source: { level: 3 }, foundAt: AT } })
+      && !JSON.stringify(planTickets).includes("claude-code"),
+    `plan_context's board marks its tickets in the agenda's order, a source the knowledge's marks hold not asked again; the line and the key say it; the compact value carries it, a source's alone, no maker (${JSON.stringify(boardAsks)} ${text(planReply).match(/2\. ticket SMD-5.*/)?.[0]})`);
 }
 
 report();

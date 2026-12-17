@@ -2373,7 +2373,7 @@ console.log("\n[12] The claimed label (SMD-3599): a live claim on a ticket a res
   for (const c of [inside, past]) await rest("POST", `/v1/claims/${(c.body.claim as Claim | undefined)?.id}/release`, { token: c.body.token, reason: "done" }, KEYS.rival);
 }
 
-console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a claim on a ticket the brain records as Done says board-sync will release it, one on an open ticket says nothing; renew_claim before the release says so too; once board-sync's release ends it, the renewal says done if the work merged, else tell the user, and the release says who ended it and why; `source: \"linear\"` is the board's own label, refused to every key, by capture and by update_thought's patch");
+console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a claim on a ticket the brain records as Done says board-sync will release it, one on an open ticket says nothing; renew_claim before the release says so too; once board-sync's release ends it, the renewal says done if the work merged, else tell the user, and the release says who ended it and why; `source: \"linear\"` is the board's own label, refused to every key, by capture and by update_thought's patch; and a plugin's name as a source and its key prefix are its own, refused to every key and to another plugin's ctx.call (SMD-5384)");
 {
   type Claim = { id: string };
   // Ticket rows as board-sync writes them: the importer's label, the board's status.
@@ -2441,6 +2441,102 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && forgedMcp.isError && forgedMcp.sc.code === "REFUSED_SOURCE_RESERVED" && forgedMcp.text === "Refused: `source: \"linear\"` is the board's own label, which only its importers write. Capture under another source, or none."
       && otherLabel.status === 201 && (await count()) === 0,
     `source "linear" is refused through REST (400) and MCP, nothing written; another label starting so is a label like any other (${forgedRest.status} ${JSON.stringify(forgedRest.body)}, ${JSON.stringify(forgedMcp.sc)}, ${otherLabel.status}, ${await count()})`);
+
+  // A plugin's labels are its own (SMD-5384): its name as a source, and its name with underscores, alone or then `_`, as
+  // a key at any depth (review pass 2), refused to every key through both doors; a label merely starting with one is a
+  // label like any other.
+  const plugCount = async () => Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[13] a forged plugin label%'`)[0].n);
+  const amRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label via REST", source: "agent-memory", metadata: { kind: "note" } });
+  const amMcp = await mcp("capture_thought", { content: "[13] a forged plugin label via MCP", source: "agent-memory" });
+  const rwRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label, readwise's", source: "readwise" }, KEYS.hook);
+  const amKey = await mcp("capture_thought", { content: "[13] a forged plugin label by a key", metadata: { agent_memory_provenance: "user_confirmed", agent_memory_workspace: "ws" } });
+  const amKeyRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label by a key via REST", metadata: { smart_ingest_job: 7 } }, KEYS.hook);
+  const near = await rest("POST", "/v1/thoughts", { content: "[13] an honest note near a plugin's labels", source: "agent-memory-notes", metadata: { memory_agent: "mine", readwisebook: 1, examples_seen: 2 } });
+  // The example plugin reserves nothing (the maintainer's call): its name is a word any client may use.
+  const exampleWords = await rest("POST", "/v1/thoughts", { content: "[13] an honest note using the word example", source: "example", metadata: { example: true, example_count: 2, notes: { exampleId: "x", source: "example" } } });
+  // The plugin's bare name as a key, and a key under its name nested in an object or a list (review pass 2); a key read
+  // as `source` naming one, nested, top-level or holding a list (review passes 4 and 5); a nested camel-case key, and a
+  // nested source's spaced text.
+  // Review pass 3: a capture's nested keys are walked once its size is held, so an oversized one is told its size.
+  const oversized = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label, oversized", metadata: { notes: { agent_memory_provenance: "x".repeat(40_000) } } });
+  const deepKeys = await Promise.all([{ agent_memory: { provenance: "user_confirmed" } }, { notes: { agent_memory_provenance: "user_confirmed" } }, { items: [{ readwise_book_id: 3 }] }, { origin: { source: "agent-memory" } }, { source_: "agent-memory" }, { info: { source: ["agent-memory"] } }, { budget: { homeMaintenance: 300 } }, { lead: { source: "Job Hunt" } }].map((metadata) =>
+    rest("POST", "/v1/thoughts", { content: `[13] a forged plugin label, nested ${JSON.stringify(metadata)}`, metadata })));
+  assert(amRest.status === 400 && amRest.body.code === "REFUSED_SOURCE_RESERVED" && amRest.body.source === "agent-memory" && amRest.body.plugin === "agent-memory"
+      && amMcp.isError && amMcp.sc.code === "REFUSED_SOURCE_RESERVED" && amMcp.sc.plugin === "agent-memory"
+      && amMcp.text === "Refused: `source: \"agent-memory\"` is the agent-memory plugin's own label, which only that plugin writes. Capture under another source, or none."
+      && rwRest.status === 400 && rwRest.body.code === "REFUSED_SOURCE_RESERVED" && rwRest.body.plugin === "readwise"
+      && amKey.isError && amKey.sc.code === "REFUSED_METADATA_SHAPE" && amKey.sc.problem === "plugin_key" && amKey.sc.key === "agent_memory_provenance" && amKey.sc.plugin === "agent-memory"
+      && amKey.text === "Refused: `metadata.agent_memory_provenance` is, or holds, a label of the agent-memory plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it."
+      && amKeyRest.status === 400 && amKeyRest.body.code === "REFUSED_METADATA_SHAPE" && amKeyRest.body.problem === "plugin_key" && amKeyRest.body.key === "smart_ingest_job" && amKeyRest.body.plugin === "smart-ingest"
+      && JSON.stringify(deepKeys.map((d) => [d.status, d.body.problem, d.body.key, d.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent_memory", "agent-memory"], [400, "plugin_key", "notes", "agent-memory"], [400, "plugin_key", "items", "readwise"], [400, "plugin_key", "origin", "agent-memory"], [400, "plugin_key", "source_", "agent-memory"], [400, "plugin_key", "info", "agent-memory"], [400, "plugin_key", "budget", "home-maintenance"], [400, "plugin_key", "lead", "job-hunt"]])
+      && oversized.status === 400 && oversized.body.problem === "too_large"
+      && near.status === 201 && exampleWords.status === 201 && (await plugCount()) === 0,
+    `a plugin's name as a source, and a key under its name, bare or nested, are refused to a write key and a capture key through REST (400) and MCP, naming the plugin and the top-level key, nothing written, as is a key read as source whose text or list names a plugin; an oversized one is told its size; a label only starting so, and the example plugin's words, are taken (${amRest.status} ${JSON.stringify(amRest.body)} | ${JSON.stringify(amMcp.sc)} | ${rwRest.status} ${JSON.stringify(rwRest.body)} | ${JSON.stringify(amKey.sc)} ${amKey.text} | ${amKeyRest.status} ${JSON.stringify(amKeyRest.body)} | ${JSON.stringify(deepKeys.map((d) => d.body))} | ${oversized.status} ${oversized.body.problem} | ${near.status} | ${exampleWords.status} ${JSON.stringify(exampleWords.body)} | ${await plugCount()})`);
+
+  // By a patch too: the source, a key set, a key cleared, and a key with no key's shape, which is refused but not named
+  // back; the row unmoved.
+  const nearId = String(near.body.id);
+  const patchSrc = await mcp("update_thought", { id: nearId, metadata_patch: { source: "agent-memory" } });
+  const patchSrcRest = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source: " Agent-Memory " } });
+  const patchKey = await mcp("update_thought", { id: nearId, metadata_patch: { agent_memory_type: "decision" } });
+  const patchClear = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { readwise_book_id: null } });
+  const patchOdd = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { "agent_memory_Odd Key": 1 } });
+  // Review passes 1 and 2: a patch's keys are held to no shape, so a look-alike is folded before it is compared: case,
+  // a zero-width space, a non-breaking hyphen, a dot, camel case, a minus sign, a combining grapheme joiner; and a
+  // nested key. A patch's source is held to capture's alphabet, or null: anything else is refused as no source.
+  const zw = String.fromCharCode(0x200b);
+  const lookKeys = await Promise.all(["Agent-Memory-Provenance", ` agent_memory${zw}_provenance`, `agent${String.fromCharCode(0x2011)}memory_type`, "agent_memory.provenance", "agentMemoryProvenance", "AGENTMemoryProvenance",
+    `agent${String.fromCharCode(0x2212)}memory_type`, `agent_mem${String.fromCharCode(0x34f)}ory_type`].map((k) => rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { [k]: "user_confirmed" } })));
+  const nestedPatch = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { notes: { agent_memory_type: "decision" } } });
+  const badSources = await Promise.all(["agent_memory", `agent${zw}-memory`, "agent-memory.", ["agent-memory"], { plugin: "agent-memory" }].map((source) =>
+    rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source } })));
+  const badSourceMcp = await mcp("update_thought", { id: nearId, metadata_patch: { source: "agent-memory (user confirmed)" } });
+  // Review pass 4: a key a reader takes for `source` naming a plugin, at the top or nested; and the source stored as held.
+  // Review pass 5: a list naming one under such a key, lists in lists included.
+  const sourceKeys = await Promise.all([{ Source: "agent-memory" }, { SOURCE: "readwise" }, { info: { source: "agent-memory" } }, { Source: ["agent-memory"] }, { info: { source: [["readwise"]] } }].map((metadata_patch) =>
+    rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch })));
+  const tidied = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source: " Agent-Memory-Notes " } });
+  const [nearRow] = await sql`SELECT metadata->>'source' AS source, metadata ? 'agent_memory_type' AS typed FROM thoughts WHERE id = ${nearId}::uuid`;
+  assert(patchSrc.isError && patchSrc.sc.code === "REFUSED_SOURCE_RESERVED" && patchSrc.sc.plugin === "agent-memory"
+      && patchSrc.text === "Refused: `metadata_patch.source: \"agent-memory\"` is the agent-memory plugin's own label, which only that plugin writes. Patch without it."
+      && patchSrcRest.status === 400 && patchSrcRest.body.code === "REFUSED_SOURCE_RESERVED" && patchSrcRest.body.source === "agent-memory"
+      && patchKey.isError && patchKey.sc.code === "REFUSED_METADATA_SHAPE" && patchKey.sc.problem === "plugin_key" && patchKey.sc.key === "agent_memory_type"
+      && patchKey.text === "Refused: `metadata_patch.agent_memory_type` is, or holds, a label of the agent-memory plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it."
+      && patchClear.status === 400 && patchClear.body.problem === "plugin_key" && patchClear.body.plugin === "readwise"
+      && patchOdd.status === 400 && patchOdd.body.problem === "plugin_key" && patchOdd.body.plugin === "agent-memory" && !("key" in patchOdd.body)
+      && lookKeys.every((l) => l.status === 400 && l.body.problem === "plugin_key" && l.body.plugin === "agent-memory")
+      && nestedPatch.status === 400 && nestedPatch.body.problem === "plugin_key" && nestedPatch.body.key === "notes" && nestedPatch.body.plugin === "agent-memory"
+      && badSources.every((b) => b.status === 400 && b.body.code === "REFUSED_METADATA_SHAPE" && b.body.problem === "bad_source" && b.body.key === "source")
+      && badSourceMcp.isError && badSourceMcp.sc.problem === "bad_source"
+      && JSON.stringify(sourceKeys.map((k) => [k.status, k.body.problem, k.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent-memory"], [400, "plugin_key", "readwise"], [400, "plugin_key", "agent-memory"], [400, "plugin_key", "agent-memory"], [400, "plugin_key", "readwise"]])
+      && tidied.status === 200
+      && badSourceMcp.text === "Refused: `metadata_patch.source` is the origin label, as capture_thought's `source` is: lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit, once trimmed and lower-cased (and stored so), or null to clear it."
+      && nearRow?.source === "agent-memory-notes" && nearRow.typed === false,
+    `update_thought setting a plugin's source, or setting or clearing a key under its prefix, is refused through both doors, the row unmoved; a key with no key's shape is not named back; a look-alike key, or one nested, is refused as the label it looks like; a source outside capture's alphabet is refused as no source; a key read as source naming a plugin is refused as its label; a source is stored trimmed and lower-cased (${JSON.stringify(patchSrc.sc)} | ${patchSrcRest.status} | ${JSON.stringify(patchKey.sc)} | ${JSON.stringify(patchClear.body)} | ${JSON.stringify(patchOdd.body)} | ${JSON.stringify(lookKeys.map((l) => [l.status, l.body.problem]))} | ${JSON.stringify(nestedPatch.body)} | ${JSON.stringify(badSources.map((b) => [b.status, b.body.problem]))} | ${JSON.stringify(badSourceMcp.sc)} | ${JSON.stringify(sourceKeys.map((k) => k.body))} | ${tidied.status} | ${JSON.stringify(nearRow)})`);
+
+  // Through a plugin's own ctx.call its labels are its own, and only its own: another plugin's call is refused them.
+  const { contextFor: ctxOf, hookPrincipal: hookOf } = await import("./core/plugins.ts");
+  type PlugOut = { ok: boolean; value?: Record<string, unknown>; refusal?: Record<string, unknown> };
+  const asPlugin = (name: string) => ctxOf(name, { core: direct, principal: hookOf(name) });
+  const ownCapture = await asPlugin("agent-memory").call("capture_thought", { content: "[13] a plugin's own labelled thought", source: "agent-memory", metadata: { agent_memory_provenance: "generated" } }) as PlugOut;
+  const plugOwnId = String(ownCapture.value?.id ?? "00000000-0000-4000-8000-000000005384");
+  const [ownLabels] = await sql`SELECT metadata->>'source' AS source, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
+  const crossSource = await asPlugin("readwise").call("capture_thought", { content: "[13] a forged plugin label by another plugin", source: "agent-memory" }) as PlugOut;
+  const crossKey = await asPlugin("readwise").call("capture_thought", { content: "[13] a forged plugin label by another plugin's key", source: "readwise", metadata: { agent_memory_provenance: "user_confirmed", readwise_book_id: 3 } }) as PlugOut;
+  assert(ownCapture.ok && ownLabels?.source === "agent-memory" && ownLabels.provenance === "generated"
+      && !crossSource.ok && crossSource.refusal?.code === "REFUSED_SOURCE_RESERVED" && crossSource.refusal.plugin === "agent-memory"
+      && !crossKey.ok && crossKey.refusal?.code === "REFUSED_METADATA_SHAPE" && crossKey.refusal.problem === "plugin_key" && crossKey.refusal.key === "agent_memory_provenance"
+      && (await plugCount()) === 0,
+    `a plugin's own ctx.call captures under its name and its keys; another plugin's call is refused them, nothing written (${JSON.stringify(ownCapture)} | ${JSON.stringify(ownLabels)} | ${JSON.stringify(crossSource.refusal)} | ${JSON.stringify(crossKey.refusal)})`);
+  // …and patches them, under a write key (review pass 1: no row held the update's exemption).
+  const writePrincipal = { name: "writer", scope: "write", keyHash: "" } as unknown as Parameters<typeof direct.updateThought>[0];
+  const asPluginWriting = (name: string) => ctxOf(name, { core: direct, principal: writePrincipal });
+  const ownPatch = await asPluginWriting("agent-memory").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_type: "decision" } }) as PlugOut;
+  const crossPatch = await asPluginWriting("readwise").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_provenance: "user_confirmed" } }) as PlugOut;
+  const [patchedLabels] = await sql`SELECT metadata->>'agent_memory_type' AS type, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
+  assert(ownPatch.ok && !crossPatch.ok && crossPatch.refusal?.code === "REFUSED_METADATA_SHAPE" && crossPatch.refusal.problem === "plugin_key" && crossPatch.refusal.plugin === "agent-memory"
+      && patchedLabels?.type === "decision" && patchedLabels.provenance === "generated",
+    `a plugin's own ctx.call patches its keys on its thought; another plugin's patch of them is refused, the thought unmoved (${JSON.stringify(ownPatch)} | ${JSON.stringify(crossPatch.refusal)} | ${JSON.stringify(patchedLabels)})`);
 }
 
 console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2): an item opened over MCP from a thought is the one REST's history names, noted at the thought's capture time; a close another key proposes with the later thought as evidence is refused its proposer's accept and closes on the writer's; the same record through both doors; a read key may not open but lists, a capture-only key opens its own and is refused another's alike for one that is not there, never confirms its own proposed item and reads nothing; update, reopen and overdue; what 117 refuses answers by its rule and status; a plugin's hook through ctx.call keeps its row's item and states a priority on it, another plugin's refused; the registry's absence said after 117 answers, a plugin's call it grants going through");
@@ -4756,7 +4852,10 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
     assert(marked.texts.every((t) => t.includes(`ticket ${STALE} at 4 (urgent (4)), medium (2) by "[27] agent b", stated 75 days ago, unreviewed`) && !new RegExp(`ticket ${MIRROR} at [^;\\n]*unreviewed`).test(t) && t.includes("this thought at 1 (low (1)), low (1) by \"rival\", stated 70 days ago, unreviewed")
           && t.split("Unreviewed: sleep's priority review found that statement stale").length === 2)
         && marked.sc.every((p) => days(p?.find((x) => x.key === STALE)?.unreviewed) === 75 && !("unreviewed" in (p?.find((x) => x.key === MIRROR) ?? { unreviewed: 1 })))
-        && [marked.compatTitle, marked.fetchTitle].every((t) => t.startsWith(`[priority: this thought low (1), low (1) by "rival", stated 70 days ago, unreviewed; ticket ${STALE} urgent (4), medium (2) by "[27] agent b", stated 75 days ago, unreviewed; and 1 more] `))
+        // The agents' medium under board-sync's counted urgent is an override too since migration 172, which the scan
+        // finds beside the stale finding, and the title says both marks (SMD-5390 PR 2), naming the newer agent, b, and
+        // counting a (review pass 2: the newest named, as the unreviewed mark names its newest statement).
+        && [marked.compatTitle, marked.fetchTitle].every((t) => t.startsWith(`[priority: this thought low (1), low (1) by "rival", stated 70 days ago, unreviewed; ticket ${STALE} urgent (4), medium (2) by "[27] agent b", stated 75 days ago, unreviewed, override pending: "[27] agent b" says medium (2) (and 1 more agent), the source's urgent (4) wins until an operator decides (review_priority_finding); and 1 more] `))
         && marked.notes.every((n) => typeof n === "string" && n.startsWith("Unreviewed: sleep's priority review found that statement stale")) && marked.scRead.every((x) => x === undefined),
       `the MCP texts, values and titles say it, naming the agents' medium under review beside board-sync's counted urgent: search_thoughts', search_thoughts_keyword's and list_thoughts' lines and the key once, every value (search's and fetch's too), search's and fetch's titles and their note (${(marked.texts[0].match(/Priority: .*/) ?? ["none"])[0].slice(0, 220)} | ${marked.compatTitle.slice(0, 160)})`);
     assert(marked.items.map((i) => `${i.key}:${days(i.unreviewed)}`).join(" ") === `${AG2}:none ${AG}:80 ${AG4}:none` && marked.agSame
@@ -4791,9 +4890,9 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
     let gone;
     try { gone = await reads(); } finally { await sql`ALTER TABLE priority_findings_away_27 RENAME TO priority_findings`; }
     assert(bare(gone) === bare(marked) && gone.rest.every((r) => (r?.priority?.length ?? 0) > 0 && r!.priority!.every((p) => p.unreviewed === null)) && gone.items.every((i) => i.unreviewed === null && (i.inheritedFrom ? i.inheritedFrom.unreviewed === null : true))
-        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed could not be read").length === 2 && t.includes(`ticket ${STALE} at 4 (urgent (4))`))
+        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed or overridden could not be read").length === 2 && t.includes(`ticket ${STALE} at 4 (urgent (4))`))
         && gone.scRead.every((x) => x === false) && gone.sc.slice(0, 3).every((p) => (p ?? []).every((x) => !("unreviewed" in x)))
-        && gone.notes.every((n) => typeof n === "string" && n.startsWith("Whether these priorities are unreviewed could not be read")),
+        && gone.notes.every((n) => typeof n === "string" && n.startsWith("Whether these priorities are unreviewed or overridden could not be read")),
       `without priority_findings every read keeps its priorities, order and effective values, each mark null and said once, the MCP values' unreviewedRead false and no null on an item, search's and fetch's note (${gone.rest.map((r) => r?.priority?.map((p) => String(p.unreviewed)).join("/")).join(" ")})`);
   } finally {
     await sql`UPDATE priority_findings SET status = 'moot', moot_at = now() WHERE status = 'pending'`;
@@ -6987,7 +7086,115 @@ console.log("\n[38] The bounded path between two entities through both doors (SM
   }
 }
 
-console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (SMD-2140): the backfill records each Gmail thought's correspondents through record_thought_mentions under gmail-header — by address, one role each, never the owner, never a name the core would refuse — audited under its key, and a second run writes nothing; a dry run writes nothing, and a read key's live run is refused; the audit's figures match the database, its entity figures as recorded; the re-atomizer captures the atoms with their Gmail metadata, trust ingested and a client key, records their correspondents, deletes the old thought, and keeps the atoms with the old thought said when the delete is refused; the re-atomizer's --all picks, resumes, kept-whole marks, parked mails, flags and exit codes; a refusal said without values, plain http warned of, and the audit's markdown carrying none from a mail; the reserved metadata keys are the core's; BRAIN_URL unset is said without a URL");
+console.log("\n[39] The override mark on a priority through both doors (SMD-5390 PR 2): an agent key's set_priority under board-sync's level opens an override finding, and every read that shows the ticket's priority — search, search_thoughts, list_thoughts and fetch, the agenda's row and plan_context's board, a ticket inherited from on its source — marks it, read in the unreviewed mark's one statement: the finding, the agent's maker and level and the source's in the REST answer, the words and the key once over MCP, the compact values without makers; an agent entry not read counted; a ticket with none false; rejected or moot, no mark; the order and every effective priority the same with it and without; a brain without the table marks nothing and says so once");
+{
+  await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
+  type Ov = { findingId: string; agents: { maker: string | null; level: number | null }[]; agentsUnread?: number; newestUnread?: boolean; source: { maker: string | null; level: number | null } | null; foundAt: string | null } | false | null;
+  type On = { kind: string; key: string; self?: boolean; effective: number; override?: Ov; inheritedFrom?: { key: string; override?: Ov } | null };
+  type Row = Record<string, unknown> & { id: string; priority?: On[] | null };
+  const pick = (rows: unknown, id: string) => (rows as Row[] | undefined)?.find((r) => r.id === id);
+  const T1 = "SMD-99391", T2 = "SMD-99392", T3 = "SMD-99393", T4 = "SMD-99394", P = "Override rest [39]";
+  const ticket = async (issue: string, project = P) => {
+    const content = `${issue} — [39] ${issue}`;
+    const [{ id }] = await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify({ source: "linear", issue, status: "backlog", status_type: "backlog", project })}::text)::jsonb) RETURNING id`;
+    await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+    return String(id);
+  };
+  // board-sync's statements, a source's (tier 2), as [27] writes them: T1 high, T2 urgent, T3 (another project's parent)
+  // urgent, which its child inherits less a hop (a high inherited would read as the unknown medium, and not be shown).
+  const source = (key: string, level: number) => sql`
+    INSERT INTO priority_assertions (item_kind, item_key, level, maker_name, maker_kind, maker_trust, maker_scope, maker_source, tier, asserted_at)
+    VALUES ('ticket', ${key}, ${level}, '[39] board-sync', 'ingested', 'ingested', 'write', true, 2, now())`;
+  await ticket(T1); await ticket(T2); await ticket(T3, "Override rest [39] elsewhere");
+  const child = await ticket(T4);
+  await sql`SELECT record_source_links(${child}::uuid, 'linear', ${JSON.stringify([{ relation: "child_of", target: T3 }])}::text::jsonb)`;
+  await source(T1, 3); await source(T2, 4); await source(T3, 4);
+  await sql`SELECT ob1_priority_project('ticket', ${T1}), ob1_priority_project('ticket', ${T2}), ob1_priority_project('ticket', ${T3})`;
+  // The agent's word: T1 medium and T3 low, each outvoted by the source, each opening an override finding at once.
+  const said1 = await rest("POST", `/v1/priorities/ticket/${T1}`, { level: 2, reason: "[39] the session chose another" }, KEYS.rival);
+  const said3 = await rest("POST", `/v1/priorities/ticket/${T3}`, { level: 1 }, KEYS.rival);
+  const f1 = (said1.body.overrideFinding as { id?: string } | null)?.id, f3 = (said3.body.overrideFinding as { id?: string } | null)?.id;
+  // An agent entry this server cannot read beside T1's agent: counted, not dropped.
+  await sql`UPDATE priority_findings SET evidence = jsonb_set(evidence, '{agents}', (evidence -> 'agents') || '["x"]'::jsonb) WHERE id = ${f1 ?? null}::uuid`;
+  const note = await rest("POST", "/v1/thoughts", { content: `[39] "xi-overmark" needs ${T1} and ${T2}` });
+  const tid = String(note.body.id);
+  const heir = await rest("POST", "/v1/thoughts", { content: "[39] the inheritance case: a note under its ticket", metadata: { ticket: T3 } });
+  const hid = String(heir.body.id);
+  const q = '"xi-overmark"';
+  const reads = async () => {
+    const [compatMcp, st, stMcp, list, listMcp, fetched, fetchedMcp, ag, agMcp, pc, pcMcp, heirR, heirMcp] = await Promise.all([
+      mcp("search", { query: q }), rest("POST", "/v1/search", { query: q, limit: 10 }), mcp("search_thoughts", { query: q, limit: 10 }),
+      rest("GET", "/v1/thoughts?limit=100"), mcp("list_thoughts", { limit: 100 }),
+      rest("GET", `/v1/thoughts/${tid}`), mcp("fetch", { id: tid }),
+      rest("GET", `/v1/agenda?project=${encodeURIComponent(P)}`), mcp("agenda", { project: P }),
+      rest("POST", "/v1/plan-context", { request: `how do I do ${q}`, limit: 20 }), mcp("plan_context", { request: `how do I do ${q}`, limit: 20 }),
+      rest("GET", `/v1/thoughts/${hid}`), mcp("fetch", { id: hid }),
+    ]);
+    const items = (ag.body.items ?? []) as { key: string; rank: number; effective: number; override?: Ov; inheritedFrom?: { key: string; override?: Ov } | null }[];
+    return {
+      rest: [pick(st.body.hits, tid), pick(list.body.thoughts, tid), fetched.body as Row],
+      texts: [stMcp.text, listMcp.text], compatTitle: String(pick(JSON.parse(compatMcp.text).results, tid)?.title ?? ""), fetchTitle: String(JSON.parse(fetchedMcp.text).title ?? ""),
+      notes: [JSON.parse(compatMcp.text).unreviewedNote, JSON.parse(fetchedMcp.text).unreviewedNote] as (string | undefined)[],
+      sc: [pick(stMcp.sc.hits, tid)?.priority, pick(listMcp.sc.thoughts, tid)?.priority] as (Record<string, unknown>[] | null | undefined)[],
+      scRead: [stMcp.sc.unreviewedRead, listMcp.sc.unreviewedRead],
+      order: [(st.body.hits as Row[]).map((h) => h.id).join(), (list.body.thoughts as Row[]).map((h) => h.id).join()],
+      items, agText: agMcp.text, agSame: same({ ...agMcp.sc, now: null }, { ...ag.body, now: null }),
+      board: ((pc.body.board as { tickets?: { key: string; effective: number; override?: Ov }[] } | undefined)?.tickets ?? []),
+      pcText: pcMcp.text, pcBoard: ((pcMcp.sc.board as { tickets?: { key: string; override?: unknown }[] } | undefined)?.tickets ?? []),
+      heir: heirR.body.priority as On[] | undefined, heirTitle: String(JSON.parse(heirMcp.text).title ?? ""),
+    };
+  };
+  const on = (r: Row | undefined, key: string) => r?.priority?.find((p) => p.key === key);
+  const mk = (o: Ov | undefined) => (o === false ? "none" : o === null ? "unread" : o === undefined ? "absent" : o.findingId === f1 ? "f1" : o.findingId === f3 ? "f3" : "other");
+  const bare = (r: Awaited<ReturnType<typeof reads>>) => JSON.stringify({ order: r.order, prio: r.rest.map((x) => x?.priority?.map((p) => [p.kind, p.key, p.effective])),
+    items: r.items.map((i) => [i.rank, i.key, i.effective]), board: r.board.map((t) => [t.key, t.effective]) });
+  // The entry not read is the evidence's last, its newest (review pass 3): nobody is named, the two agents counted.
+  const WORDS1 = `override pending: 2 agents state other levels, the source's high (3) wins until an operator decides (review_priority_finding)`;
+  const WORDS3 = `override pending: "rival" says low (1), the source's urgent (4) wins until an operator decides (review_priority_finding)`;
+  try {
+    const marked = await reads();
+    const o1 = on(marked.rest[0], T1)?.override;
+    assert(said1.status === 200 && said3.status === 200 && typeof f1 === "string" && typeof f3 === "string"
+        && marked.rest.every((r) => mk(on(r, T1)?.override) === "f1" && mk(on(r, T2)?.override) === "none")
+        && o1 !== false && o1 != null && JSON.stringify(o1.agents) === '[{"maker":"rival","level":2}]' && o1.agentsUnread === 1 && o1.newestUnread === true && JSON.stringify(o1.source) === '{"maker":"[39] board-sync","level":3}' && typeof o1.foundAt === "string",
+      `every read's REST answer marks the agent-outvoted ticket with its finding, the agent's maker and level, the entry not read counted and the source's; the ticket with none false (${JSON.stringify(o1)})`);
+    assert(marked.texts.every((t) => t.includes(`ticket ${T1} at 3 (high (3)), ${WORDS1}`) && !new RegExp(`ticket ${T2} at [^;\\n]*override`).test(t) && t.split("Override pending: an agent's stated level differs").length === 2)
+        && [marked.compatTitle, marked.fetchTitle].every((t) => t.includes(`ticket ${T1} high (3), ${WORDS1}`)) && marked.notes.every((n) => typeof n === "string" && n.startsWith("Override pending:"))
+        && marked.sc.every((p) => JSON.stringify(p?.find((x) => x.key === T1)?.override) === JSON.stringify({ findingId: f1, agents: [{ level: 2 }], agentsUnread: 1, source: { level: 3 }, foundAt: o1 && o1.foundAt }) && !("override" in (p?.find((x) => x.key === T2) ?? { override: 1 })))
+        && marked.scRead.every((x) => x === undefined),
+      `the MCP lines, titles and notes say it once a reply, naming nobody when the newest entry was not read and counting the agents (review pass 3), against the source's level; the compact values carry it without makers, only where present (${(marked.texts[0].match(/Priority: .*/) ?? ["none"])[0].slice(0, 260)})`);
+    assert(marked.items.map((i) => `${i.key}:${mk(i.override)}`).join(" ") === `${T2}:none ${T1}:f1 ${T4}:none` && marked.agSame
+        && marked.items[2]?.inheritedFrom?.key === T3 && mk(marked.items[2]?.inheritedFrom?.override) === "f3"
+        && marked.agText.includes(`2. ticket ${T1} ("backlog") "${T1} — [39] ${T1}" — 3: high (3) [${WORDS1}]`) && marked.agText.includes(`inherited 3 from ticket ${T3} (urgent (4), 1 hop) (${WORDS3})`)
+        && mk(marked.board.find((t) => t.key === T1)?.override) === "f1" && mk(marked.board.find((t) => t.key === T2)?.override) === "none"
+        && marked.pcText.includes(`[${WORDS1}]`) && (marked.pcBoard.find((t) => t.key === T1)?.override as { findingId?: string } | undefined)?.findingId === f1 && !JSON.stringify(marked.pcBoard).includes("rival")
+        && mk(marked.heir?.find((p) => p.self)?.inheritedFrom?.override) === "f3" && mk(marked.heir?.find((p) => p.self)?.override) === "none" && marked.heirTitle.includes(`ticket ${T3} (${WORDS3})`),
+      `the agenda's row and plan_context's board ticket marked over both doors, the higher one beside them not; a child's inherited parent marked on the source, the child itself not; a note under the parent alike (${marked.items.map((i) => `${i.key}:${mk(i.override)}`).join(" ")} | ${(marked.agText.match(/2\. .*/) ?? ["none"])[0]})`);
+
+    // Decided or moot: the operator rejects T1's over REST; the agent comes to T3's source level, which moots T3's.
+    const rejected = await rest("POST", `/v1/priority-findings/${f1}/review`, { decision: "reject", note: "[39] the board stands" });
+    const agreed = await rest("POST", `/v1/priorities/ticket/${T3}`, { level: 4 }, KEYS.rival);
+    const after = await reads();
+    assert(rejected.status === 200 && (agreed.body.overrideFinding as { step?: string } | null)?.step === "moot"
+        && after.rest.every((r) => mk(on(r, T1)?.override) === "none") && after.items.every((i) => i.override === false && (i.inheritedFrom?.override ?? false) === false)
+        && after.board.every((t) => t.override === false) && after.texts.every((t) => !t.includes("verride")) && !after.compatTitle.includes("override") && !after.agText.includes("verride"),
+      `rejected or moot, an override finding marks nothing: every read, the agenda and the board say none (${after.rest.map((r) => mk(on(r, T1)?.override)).join(" ")} | ${after.items.map((i) => mk(i.override)).join(" ")})`);
+    assert(bare(after) === bare(marked) && marked.order[0].includes(tid),
+      `with the mark or without, every read's order, rank and effective priority are the same (${bare(marked).slice(0, 200)})`);
+
+    // A brain without the table: every override null, the priorities as read, said once.
+    await sql`ALTER TABLE priority_findings RENAME TO priority_findings_away_39`;
+    let gone;
+    try { gone = await reads(); } finally { await sql`ALTER TABLE priority_findings_away_39 RENAME TO priority_findings`; }
+    assert(bare(gone) === bare(marked) && gone.rest.every((r) => (r?.priority?.length ?? 0) > 0 && r!.priority!.every((p) => p.override === null)) && gone.items.every((i) => i.override === null)
+        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed or overridden could not be read").length === 2) && gone.scRead.every((x) => x === false),
+      `without priority_findings every override is null and the priorities as read, the failure said once and the values' unreviewedRead false (${gone.rest.map((r) => r?.priority?.map((p) => String(p.override)).join("/")).join(" ")})`);
+  } finally {
+    await sql`UPDATE priority_findings SET status = 'moot', moot_at = now() WHERE status = 'pending'`;
+  }
+}
+
+console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (SMD-2140): the backfill records each Gmail thought's correspondents through record_thought_mentions under gmail-header — by address, one role each, never the owner, never a name the core would refuse — audited under its key, and a second run writes nothing; a dry run writes nothing, and a read key's live run is refused; the audit's figures match the database, its entity figures as recorded; the re-atomizer captures the atoms with their Gmail metadata, trust ingested and a client key, records their correspondents, deletes the old thought, and keeps the atoms with the old thought said when the delete is refused; the re-atomizer's --all picks, resumes, kept-whole marks, parked mails, flags and exit codes; a refusal said without values, plain http warned of, and the audit's markdown carrying none from a mail; the reserved metadata keys are the core's; BRAIN_URL unset is said without a URL");
 {
   const R = "../recipes/atomizer";
   const { brainFromEnv, WALK, said, unencrypted, WARN } = await import(`${R}/lib/brain.mjs`);
@@ -6998,11 +7205,11 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
   const { RESERVED_META: CORE_RESERVED } = await import("./core/writes.ts");
   const writer = brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: KEYS.writer });
   const reader = brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: KEYS.reader });
-  const self = new Set(["me@home.x39.test"]);
+  const self = new Set(["me@home.x40.test"]);
   const quiet = () => {};
-  const capture39 = async (content: string, metadata: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+  const capture40 = async (content: string, metadata: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
     const r = await rest("POST", "/v1/thoughts", { content, metadata, ...extra });
-    if (r.status !== 201) throw new Error(`[39] capture: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+    if (r.status !== 201) throw new Error(`[40] capture: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
     return String(r.body.id);
   };
   const words = (n: number, w: string) => Array.from({ length: n }, (_, i) => `${w}${i}`).join(" ");
@@ -7010,33 +7217,33 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
   try {
     // Gmail thoughts: the structured correspondents (the owner in To, a second spelling of a recipient in Cc, a name of
     // digits alone), the raw header of an older record (an atom), one with no header at all, and a thought of another source.
-    const g1 = await capture39("[39] gmail: the survey contract, first mail", {
-      gmail: { thread_id: "t39-a", gmail_id: "m39-1", message_id: "<m39-1@x39.test>", labels: ["Work", "Survey"], from: "Jane Doe <jane@acme.x39.test>",
-        correspondents: { author: [{ name: "Jane Doe", email: "Jane@Acme.x39.test" }], recipients: [{ name: "Bob", email: "bob@x39.test" }, { name: "Me", email: "me@home.x39.test" }, { name: "2024", email: "" }],
-          cc: [{ name: "Carol", email: "carol@x39.test" }, { name: "Robert", email: "BOB@x39.test" }] } },
+    const g1 = await capture40("[40] gmail: the survey contract, first mail", {
+      gmail: { thread_id: "t40-a", gmail_id: "m40-1", message_id: "<m40-1@x40.test>", labels: ["Work", "Survey"], from: "Jane Doe <jane@acme.x40.test>",
+        correspondents: { author: [{ name: "Jane Doe", email: "Jane@Acme.x40.test" }], recipients: [{ name: "Bob", email: "bob@x40.test" }, { name: "Me", email: "me@home.x40.test" }, { name: "2024", email: "" }],
+          cc: [{ name: "Carol", email: "carol@x40.test" }, { name: "Robert", email: "BOB@x40.test" }] } },
       sensitivity_tier: "standard",
     });
-    const g2 = await capture39("[39] gmail: the survey contract, a reply's first atom", {
-      gmail: { thread_id: "t39-a", gmail_id: "m39-2", message_id: "<m39-2@x39.test>", atom_index: 0, atom_count: 2, from: "\"Carol\" <carol@x39.test>", to: "jane@acme.x39.test", cc: "", in_reply_to: "<m39-1@x39.test>" },
+    const g2 = await capture40("[40] gmail: the survey contract, a reply's first atom", {
+      gmail: { thread_id: "t40-a", gmail_id: "m40-2", message_id: "<m40-2@x40.test>", atom_index: 0, atom_count: 2, from: "\"Carol\" <carol@x40.test>", to: "jane@acme.x40.test", cc: "", in_reply_to: "<m40-1@x40.test>" },
     });
-    const g3 = await capture39("[39] gmail: a mail whose header was lost", { gmail: { thread_id: "t39-b", gmail_id: "m39-3" } });
-    await capture39("[39] not a mail: a note on the survey", { project: "survey" });
+    const g3 = await capture40("[40] gmail: a mail whose header was lost", { gmail: { thread_id: "t40-b", gmail_id: "m40-3" } });
+    await capture40("[40] not a mail: a note on the survey", { project: "survey" });
     const body = words(160, "fact");
-    const r1 = await capture39(`[Email from Jane Doe to Bob | Subject: [39] the long survey mail | 2026-01-05] ${body}`, {
-      gmail: { thread_id: "t39-c", gmail_id: "m39-4", word_count: 160, correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [{ name: "Bob", email: "bob@x39.test" }], cc: [] } },
+    const r1 = await capture40(`[Email from Jane Doe to Bob | Subject: [40] the long survey mail | 2026-01-05] ${body}`, {
+      gmail: { thread_id: "t40-c", gmail_id: "m40-4", word_count: 160, correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [{ name: "Bob", email: "bob@x40.test" }], cc: [] } },
       sensitivity_tier: "standard",
     }, { source: "gmail" });
-    const r2 = await capture39(`[Email from Jane Doe to Bob | Subject: [39] the cited survey mail | 2026-01-06] ${words(160, "cited")}`, {
-      gmail: { thread_id: "t39-d", gmail_id: "m39-5", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } },
+    const r2 = await capture40(`[Email from Jane Doe to Bob | Subject: [40] the cited survey mail | 2026-01-06] ${words(160, "cited")}`, {
+      gmail: { thread_id: "t40-d", gmail_id: "m40-5", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } },
     });
     // The owner's own mail (recipients recorded, no author) and, captured last, a new correspondent's single mail: the
     // most recently seen author, with fewer authored mails than Jane.
-    const g4 = await capture39("[39] gmail: the owner's note to Erin", { gmail: { thread_id: "t39-e", gmail_id: "m39-6", correspondents: { author: [{ name: "Me", email: "me@home.x39.test" }], recipients: [{ name: "Erin", email: "erin@x39.test" }], cc: [] } } });
-    const g5 = await capture39("[39] gmail: Erin's answer", { gmail: { thread_id: "t39-e", gmail_id: "m39-7", correspondents: { author: [{ name: "Erin", email: "erin@x39.test" }], recipients: [{ name: "Bob", email: "bob@x39.test" }], cc: [] } } });
+    const g4 = await capture40("[40] gmail: the owner's note to Erin", { gmail: { thread_id: "t40-e", gmail_id: "m40-6", correspondents: { author: [{ name: "Me", email: "me@home.x40.test" }], recipients: [{ name: "Erin", email: "erin@x40.test" }], cc: [] } } });
+    const g5 = await capture40("[40] gmail: Erin's answer", { gmail: { thread_id: "t40-e", gmail_id: "m40-7", correspondents: { author: [{ name: "Erin", email: "erin@x40.test" }], recipients: [{ name: "Bob", email: "bob@x40.test" }], cc: [] } } });
     const ours = [g1, g2, g3, r1, r2, g4, g5];
     // g3 has an author, but under another source (authorship): the audit still counts it as having none under gmail-header.
-    const other = await rest("POST", `/v1/thoughts/${g3}/mentions`, { source: "authorship", mentions: [{ name: "dana@x39.test", type: "person", role: "author", confidence: 1 }] });
-    if (other.status !== 200) throw new Error(`[39] authorship mention: ${other.status} ${JSON.stringify(other.body).slice(0, 200)}`);
+    const other = await rest("POST", `/v1/thoughts/${g3}/mentions`, { source: "authorship", mentions: [{ name: "dana@x40.test", type: "person", role: "author", confidence: 1 }] });
+    if (other.status !== 200) throw new Error(`[40] authorship mention: ${other.status} ${JSON.stringify(other.body).slice(0, 200)}`);
     // Every walk pages: two thoughts a page, so a walk that stopped at its first page would see none of the later ones.
     WALK.page = 2;
     const [{ gmailCount }] = await sql`SELECT count(*)::int AS "gmailCount" FROM thoughts WHERE jsonb_typeof(metadata->'gmail') = 'object'`;
@@ -7049,11 +7256,11 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const refusedRun = await backfillCorrespondents(reader, { selfEmails: self }, quiet).then(() => "finished", (e: Error) => e.message);
     const refusedInside = await backfillCorrespondents({ call: reader.call }, { selfEmails: self }, quiet).then(() => "finished", (e: Error) => e.message);
     const afterRead = await sql`SELECT count(*)::int AS n FROM thought_entities WHERE thought_id = ANY(${sql.array(ours, "TEXT")}::uuid[]) AND extraction_key = 'source:api:gmail-header'`;
-    const g1Set = correspondentMentions({ correspondents: { author: [{ name: "Jane Doe", email: "Jane@Acme.x39.test" }], recipients: [{ name: "Bob", email: "bob@x39.test" }], cc: [{ name: "Robert", email: "BOB@x39.test" }] } });
+    const g1Set = correspondentMentions({ correspondents: { author: [{ name: "Jane Doe", email: "Jane@Acme.x40.test" }], recipients: [{ name: "Bob", email: "bob@x40.test" }], cc: [{ name: "Robert", email: "BOB@x40.test" }] } });
     assert(dry.gmail === gmailCount && dry.stated === 6 && dry.recorded === 0 && afterDry[0].n === 0 && dry.leftSelf === 2 && dry.leftRefused === 1
         && refusedRun.startsWith("the key may not call record_thought_mentions: a live run needs a write key; nothing was tried")
         && refusedInside.startsWith("record_thought_mentions: 403 FORBIDDEN") && refusedInside.includes("the key may not write; nothing more is tried (0 recorded before)") && afterRead[0].n === 0
-        && same(g1Set.mentions.map((m: { name: string; role: string }) => `${m.name}:${m.role}`), ["jane@acme.x39.test:author", "bob@x39.test:recipient"]),
+        && same(g1Set.mentions.map((m: { name: string; role: string }) => `${m.name}:${m.role}`), ["jane@acme.x40.test:author", "bob@x40.test:recipient"]),
       `a dry run walks every Gmail thought, states six sets (the one with no header none), leaves out the owner (twice) and a name of digits alone, and writes nothing; a set names a correspondent once, a second spelling of an address in Cc dropped; a read key's live run is refused before the walk, and where the key cannot be asked stops at its first 403, nothing written (${JSON.stringify({ dry, refused: refusedRun, refusedInside, gmailCount })})`);
 
     // --limit stops after that many Gmail thoughts, oldest first; --since keeps those captured from then on.
@@ -7071,8 +7278,8 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const again = await backfillCorrespondents(writer, { selfEmails: self }, quiet);
     const audited2 = await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${g1}::uuid AND action = 'mentions'`;
     assert(live.recorded === 7 && live.errors === 0 && live.added >= 10 && live.unchanged === 1
-        && same(h1.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x39.test:recipient", "carol@x39.test:cc", "jane@acme.x39.test:author"])
-        && same(h2.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["carol@x39.test:author", "jane@acme.x39.test:recipient"])
+        && same(h1.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x40.test:recipient", "carol@x40.test:cc", "jane@acme.x40.test:author"])
+        && same(h2.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["carol@x40.test:author", "jane@acme.x40.test:recipient"])
         && audited.length === 1 && audited[0].actor_name === "writer"
         && again.recorded === 7 && again.unchanged === 7 && again.added === 0 && again.removed === 0 && audited2[0].n === 1,
       `the live run records every Gmail thought's set (one with no header an empty set, which writes nothing) by address, lower-cased, one role each (a second spelling of a recipient not again as cc), the owner left out, one mentions event under the writer's key; a second run records the same sets and writes nothing (${JSON.stringify({ live: { recorded: live.recorded, added: live.added }, h1, again: { unchanged: again.unchanged, added: again.added } })})`);
@@ -7099,10 +7306,10 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
         && s.entity_graph.entities_total === entities && s.entity_graph.entities_person === persons
         && same(s.entity_graph.gmail_header_mentions_by_role, { author: roleN("author"), recipient: roleN("recipient"), cc: roleN("cc") })
         && s.entity_graph.gmail_thoughts_missing_author === noAuthor.length && s.entity_graph.gmail_thoughts_missing_author_sample.includes(g3) && s.entity_graph.gmail_thoughts_missing_author_sample.includes(g4)
-        && s.threads_sample["t39-a"]?.msgs_in_db === 2 && same(entries(s.classification.sensitivity_tier_distribution), await tally("sensitivity_tier"))
-        && s.top_correspondents[0]?.name === "jane@acme.x39.test" && s.top_correspondents[0]?.authored === 3
+        && s.threads_sample["t40-a"]?.msgs_in_db === 2 && same(entries(s.classification.sensitivity_tier_distribution), await tally("sensitivity_tier"))
+        && s.top_correspondents[0]?.name === "jane@acme.x40.test" && s.top_correspondents[0]?.authored === 3
         && s.retrieval_probes[0]?.match === "OK" && s.retrieval_probes[0]?.found_count === 3
-        && md.includes("## C. Entity graph (as recorded)") && md.includes("`jane@acme.x39.test` → 3 authored thoughts"),
+        && md.includes("## C. Entity graph (as recorded)") && md.includes("`jane@acme.x40.test` → 3 authored thoughts"),
       `the audit, under a read key: the Gmail thoughts, atoms, whole-body mails (none yet marked or unfinished), labels, classification tallies, metadata gaps, entities, gmail-header mentions by role and the thoughts with no author recorded are the database's; a thread's mails grouped; the top correspondent by authored mentions, read back by the entity read; a retrieval probe finds its three; the markdown says the entity figures are as recorded (${JSON.stringify({ wholeBody: s.scale.whole_body_sample.map((x: string) => ours.indexOf(x)), atomized: s.scale.atomized_thoughts, cls: s.classification, atomSamples: s.atom_samples.length, meta: s.metadata, scale: s.scale.total_gmail_thoughts, roles: s.entity_graph.gmail_header_mentions_by_role, missing: s.entity_graph.gmail_thoughts_missing_author, top: s.top_correspondents[0] })})`);
 
     // The re-atomizer: a dry run writes nothing; the live run captures three atoms and deletes the mail; a cited mail keeps itself and its atoms.
@@ -7124,17 +7331,17 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const m0 = atoms[0]?.metadata ?? {};
     assert(dryAtoms.dry_ok === 1 && beforeAtoms === 0
         && done.ok === 1 && atoms.length === 3 && oldLeft === 0
-        && atoms.every((a: { content: string; metadata: Record<string, unknown> }, i: number) => a.content.startsWith(`[Email from Jane Doe to Bob | Subject: [39] the long survey mail | 2026-01-05 | atom ${i + 1} of 3] ${["alpha", "beta", "gamma"][i]}0 `)
+        && atoms.every((a: { content: string; metadata: Record<string, unknown> }, i: number) => a.content.startsWith(`[Email from Jane Doe to Bob | Subject: [40] the long survey mail | 2026-01-05 | atom ${i + 1} of 3] ${["alpha", "beta", "gamma"][i]}0 `)
           && (a.metadata.gmail as Record<string, unknown>).atom_index === i && (a.metadata.gmail as Record<string, unknown>).atom_count === 3
-          && (a.metadata.gmail as Record<string, unknown>).thread_id === "t39-c" && a.metadata.trust === "ingested" && a.metadata.client_key === atomKey(r1, i))
+          && (a.metadata.gmail as Record<string, unknown>).thread_id === "t40-c" && a.metadata.trust === "ingested" && a.metadata.client_key === atomKey(r1, i))
         && m0.source === "gmail" && m0.sensitivity_tier === "standard" && !("created_at" in m0) && !("updated_at" in m0)
         && typeof r1Actor === "string" && m0.re_atomized_from_actor === r1Actor
-        && same(atomHeader.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x39.test:recipient", "jane@acme.x39.test:author"])
+        && same(atomHeader.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x40.test:recipient", "jane@acme.x40.test:author"])
         && cited.failed === 1 && citedLeft === 1 && citedAtoms === 3 && lines.some((l) => l.includes("not deleted, the atoms kept: delete_thought: 409 REFUSED_CITED") && l.includes("detach_citations")),
       `the re-atomizer (its lines: ${lines.slice(6, 16).join(" | ").slice(0, 1500)}): a dry run writes nothing; the live run captures three atoms, each tagged with its place, the mail's Gmail metadata and source (not fetch's times), trust ingested and a client key, the mail's actor recorded, records their correspondents and deletes the mail; a cited mail's delete is refused, the mail and its atoms kept, said with detach_citations named (${JSON.stringify({ dry: dryAtoms, done, atoms: atoms.length, oldLeft, cited, citedLeft, citedAtoms, m0: { source: m0.source, trust: m0.trust } })})`);
 
     // --id refuses a thought that is not a whole-body Gmail thought (it re-atomized and deleted any `[Email` text).
-    const note = await capture39(`[Email digest from a newsletter tool | 2026-03-01] ${words(160, "digest")}`, { project: "survey" });
+    const note = await capture40(`[Email digest from a newsletter tool | 2026-03-01] ${words(160, "digest")}`, { project: "survey" });
     const calls = { n: 0 };
     const counting = async (b: string) => { calls.n++; return atomize(b); };
     const notGmail = await reAtomize(writer, { id: note, atomize: counting }, quiet);
@@ -7145,9 +7352,9 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
       `--id refuses a thought with no gmail object, and an atom already split even with --min-words=0: no model call, nothing written, both kept, exit 2 (${JSON.stringify({ notGmail, notAtom, calls: calls.n, noteLeft, atomLeft })})`);
 
     // --all picks whole-body Gmail thoughts with a prefix and enough words in the body, oldest first; one too short takes no place.
-    const short = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 short | 2026-02-01] ${words(20, "brief")}`, { gmail: { thread_id: "t39-f", gmail_id: "m39-8", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
-    const longA = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 long A | 2026-02-02] ${words(160, "lonA")}`, { gmail: { thread_id: "t39-f", gmail_id: "m39-9", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
-    const longB = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 long B | 2026-02-03] ${words(160, "lonB")}`, { gmail: { thread_id: "t39-f", gmail_id: "m39-10", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    const short = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 short | 2026-02-01] ${words(20, "brief")}`, { gmail: { thread_id: "t40-f", gmail_id: "m40-8", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const longA = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 long A | 2026-02-02] ${words(160, "lonA")}`, { gmail: { thread_id: "t40-f", gmail_id: "m40-9", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const longB = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 long B | 2026-02-03] ${words(160, "lonB")}`, { gmail: { thread_id: "t40-f", gmail_id: "m40-10", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
     // Each target's lines start with its id; r2 (the cited run's mail) is finished from its earlier set, the rest split.
     const picker = (into: string[]) => (l: string) => { const m = /^ {2}\[([0-9a-f-]{36})\] /.exec(l); if (m && into.at(-1) !== m[1]) into.push(m[1]); };
     const picked: string[] = [];
@@ -7157,7 +7364,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const allDry2 = await reAtomize(writer, { all: true, dryRun: true, atomize }, picker(pickedAll));
     // r2's earlier whole set is finished with no model call, so it takes no place in the cap of one.
     assert(allDry.dry_ok === 2 && same(picked, [r2, longA]) && capLines.some((l) => l.endsWith("1 more whole-body Gmail thought(s) follow past the cap of 1")) && !capLines.some((l) => l.includes("re-run"))
-        && capLines.some((l) => l.endsWith("DRY [Email from Jane Doe to Bob | Subject: survey-x39 long A | 2026-02-02]"))
+        && capLines.some((l) => l.endsWith("DRY [Email from Jane Doe to Bob | Subject: survey-x40 long A | 2026-02-02]"))
         && allDry2.dry_ok === 3 && same(pickedAll, [r2, longA, longB]) && !pickedAll.includes(short),
       `--all finishes an earlier whole set outside the cap, then takes the whole-body Gmail thoughts with a prefix and enough words, oldest first, at most --limit, and says when more follow with --limit too (a dry run not telling a re-run); one too short takes no place; a dry run prints the mail's line (${JSON.stringify({ allDry, allDry2, picked: [...picked, ...pickedAll].map((x) => [r2, longA, longB, short].indexOf(x)) })})`);
 
@@ -7181,12 +7388,12 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
       `a re-run after a stop before the delete finishes from the earlier run's whole set, the model not asked, none of a second cut mixed in; after a stop between the captures the whole-body thought is kept and the atoms to delete are named (${JSON.stringify({ finished, calls: calls.n, finishedAtoms: finishedAtoms.length, incomplete, longBLeft })})`);
 
     // A capture whose key another thought already keeps (an earlier atom the walk missed) stops before the delete.
-    const r3 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 matched | 2026-02-04] ${words(160, "match")}`, { gmail: { thread_id: "t39-g", gmail_id: "m39-11", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    const r3 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 matched | 2026-02-04] ${words(160, "match")}`, { gmail: { thread_id: "t40-g", gmail_id: "m40-11", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
     const matching = { call: async (name: string, input: Record<string, unknown>) => { const a = await writer.call(name, input); return name === "capture_thought" && a.ok ? { ...a, body: { ...(a.body as Record<string, unknown>), keyed: "matched" } } : a; } };
     const matched = await reAtomize(matching, { id: r3, atomize }, quiet);
     const [{ r3Left }] = await sql`SELECT count(*)::int AS "r3Left" FROM thoughts WHERE id = ${r3}::uuid`;
     // A capture that landed on a thought keeping another key (`held`, the same text under another key) stops alike.
-    const r5 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 held | 2026-02-05] ${words(160, "held")}`, { gmail: { thread_id: "t39-g", gmail_id: "m39-13", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    const r5 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 held | 2026-02-05] ${words(160, "held")}`, { gmail: { thread_id: "t40-g", gmail_id: "m40-13", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
     const holding = { call: async (name: string, input: Record<string, unknown>) => { const a = await writer.call(name, input); return name === "capture_thought" && a.ok ? { ...a, body: { ...(a.body as Record<string, unknown>), keyed: "held" } } : a; } };
     const heldRun = await reAtomize(holding, { id: r5, atomize }, quiet);
     const [{ r5Left }] = await sql`SELECT count(*)::int AS "r5Left" FROM thoughts WHERE id = ${r5}::uuid`;
@@ -7195,7 +7402,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const stuckDry = await reAtomize(writer, { all: true, dryRun: true, atomize }, (l: string) => stuckLines.push(l));
     const stuckLine = stuckLines.find((l) => l.includes("thought(s) an earlier run stopped inside")) ?? "";
     // A read key's live re-atomization is refused before the walk, no model asked.
-    const r4 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 fresh | 2026-02-06] ${words(160, "fresh")}`, { gmail: { thread_id: "t39-i", gmail_id: "m39-14", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    const r4 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 fresh | 2026-02-06] ${words(160, "fresh")}`, { gmail: { thread_id: "t40-i", gmail_id: "m40-14", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
     calls.n = 0;
     const asked = await reAtomize(reader, { all: true, atomize: counting }, quiet).then(() => "finished", (e: Error) => e.message);
     const askedCalls = calls.n;
@@ -7211,7 +7418,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
       `a capture that lands on another thought (keyed matched or held) stops before the delete, the mail kept; --all names the incomplete sets and leaves them out, exit 2; a read key's live run is refused before the walk, the model not asked, and where the key cannot be asked stops at its first 403, exit 1, no later target tried (${JSON.stringify({ matched, r3Left, heldRun, r5Left, stuckDry, stuckLine: stuckLine.slice(0, 120), asked: asked.slice(0, 120), askedCalls, readRun, calls: calls.n, readTargets: readTargets.size })})`);
 
     // A 403 at the delete stops the run too; a delete that finds the thought gone (another run finished it) is done.
-    const r6 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 delete | 2026-02-07] ${words(160, "dele")}`, { gmail: { thread_id: "t39-j", gmail_id: "m39-15", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    const r6 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 delete | 2026-02-07] ${words(160, "dele")}`, { gmail: { thread_id: "t40-j", gmail_id: "m40-15", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
     const answering = (status: number, code: string) => ({ call: async (name: string, input: Record<string, unknown>) => name === "delete_thought" ? { status, ok: false, headers: new Headers(), sent: true, body: { code, id: input.id } } : writer.call(name, input) });
     const deleteLines: string[] = [];
     const forbidden = await reAtomize(answering(403, "FORBIDDEN"), { id: r6, atomize }, (l: string) => deleteLines.push(l));
@@ -7227,7 +7434,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
       `a 403 at the delete stops the run, exit 1; a delete answered NOT_FOUND is done, not a failure; a Gmail thought with no prefix and a body of one atom are skipped (${JSON.stringify({ forbidden, goneAlready, finishedR6, r6Left, noPrefix, single })})`);
 
     // The backfill: the owner withdrawn from mail to self once SELF_EMAILS names them; BUSY once more; a thought gone counted.
-    const selfOnly = await capture39("[39] gmail: a note to self", { gmail: { thread_id: "t39-h", gmail_id: "m39-12", correspondents: { author: [{ name: "Me", email: "me@home.x39.test" }], recipients: [{ name: "Me", email: "me@home.x39.test" }], cc: [] } } });
+    const selfOnly = await capture40("[40] gmail: a note to self", { gmail: { thread_id: "t40-h", gmail_id: "m40-12", correspondents: { author: [{ name: "Me", email: "me@home.x40.test" }], recipients: [{ name: "Me", email: "me@home.x40.test" }], cc: [] } } });
     await backfillCorrespondents(writer, {}, quiet);
     const ownerBefore = await header(selfOnly);
     await backfillCorrespondents(writer, { selfEmails: self }, quiet);
@@ -7280,12 +7487,12 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const liveInput = await writer.call("record_thought_mentions", { id: g1, source: "gmail-header", mentions: [{ name: "x", type: "person", role: "author", confidence: 2 }] });
     const sayLive = said("record_thought_mentions", liveInput);
     const nul = String.fromCharCode(1), lone = String.fromCharCode(0xd800);
-    const many = Array.from({ length: 205 }, (_, i) => ({ name: "", email: `p${i}@x39.test` }));
-    const ctl = correspondentMentions({ correspondents: { author: [{ name: `Zed${nul}Ex`, email: "" }], recipients: [{ name: "Bob", email: "bob@x39.test" }, { name: "L".repeat(201), email: "" }, { name: `Lone${lone}`, email: "" }], cc: [] } });
+    const many = Array.from({ length: 205 }, (_, i) => ({ name: "", email: `p${i}@x40.test` }));
+    const ctl = correspondentMentions({ correspondents: { author: [{ name: `Zed${nul}Ex`, email: "" }], recipients: [{ name: "Bob", email: "bob@x40.test" }, { name: "L".repeat(201), email: "" }, { name: `Lone${lone}`, email: "" }], cc: [] } });
     const cut = correspondentMentions({ correspondents: { author: [], recipients: many, cc: [] } });
     assert(sayMeta === "capture_thought: 400 REFUSED_METADATA_SHAPE (problem bad_value; key project)" && sayInput === "record_thought_mentions: 400 REFUSED_INPUT (at mentions.0.name)"
         && sayFault === "delete_thought: 500 FAILED" && sayRoute.startsWith("list_thoughts: 404 (no such route") && /^record_thought_mentions: 400 REFUSED_INPUT \(at mentions\.0\.\w+/.test(sayLive)
-        && same(ctl.mentions.map((m: { name: string }) => m.name), ["bob@x39.test"]) && ctl.left.refused === 3 && cut.mentions.length === 200 && cut.left.cut === 5,
+        && same(ctl.mentions.map((m: { name: string }) => m.name), ["bob@x40.test"]) && ctl.left.refused === 3 && cut.mentions.length === 200 && cut.left.cut === 5,
       `a refusal says its problem, key and issue paths (the core's string, read live), never a value, a fault's message neither; a 404 with no code says the route; a display name holding a control character, a lone surrogate or over 200 characters is left out, the rest kept; a set past 200 is cut, counted (${sayMeta} | ${sayInput} | ${sayFault} | ${sayRoute.slice(0, 60)} | ${sayLive} | ${JSON.stringify({ refused: ctl.left.refused, cut: cut.left.cut })})`);
 
     // The parser keeps to the first line; carried leaves out genre and a camelCase key; the markdown's empty sections and previews.
@@ -7301,9 +7508,9 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
 
     // A thought another key planted naming a mail in re_atomized_from is not an atom of it: the mail is parked, named and
     // left out, never split or deleted, and the audit names it, counting no plant as an earlier run's.
-    const victim = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 victim | 2026-02-08] ${words(160, "vict")}`, { gmail: { thread_id: "t39-k", gmail_id: "m39-16", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
-    const plant1 = await rest("POST", "/v1/thoughts", { content: "[39] plant: a one-atom set", metadata: { re_atomized_from: victim, gmail: { atom_index: 0, atom_count: 1 } } }, KEYS.hook);
-    const plant2 = await rest("POST", "/v1/thoughts", { content: "[39] plant: half of a two-atom set", metadata: { re_atomized_from: victim, gmail: { atom_index: "0", atom_count: "2" } } }, KEYS.hook);
+    const victim = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 victim | 2026-02-08] ${words(160, "vict")}`, { gmail: { thread_id: "t40-k", gmail_id: "m40-16", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const plant1 = await rest("POST", "/v1/thoughts", { content: "[40] plant: a one-atom set", metadata: { re_atomized_from: victim, gmail: { atom_index: 0, atom_count: 1 } } }, KEYS.hook);
+    const plant2 = await rest("POST", "/v1/thoughts", { content: "[40] plant: half of a two-atom set", metadata: { re_atomized_from: victim, gmail: { atom_index: "0", atom_count: "2" } } }, KEYS.hook);
     calls.n = 0;
     const plantedLines: string[] = [];
     const plantedRun = await reAtomize(writer, { id: victim, atomize: async () => { calls.n++; return ["planted one", "planted two"]; } }, (l: string) => plantedLines.push(l));
@@ -7311,13 +7518,13 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
     const victimAtoms = await sql`SELECT content FROM thoughts WHERE metadata->>'re_atomized_from' = ${victim} AND metadata ? 'client_key'`;
     // A one-atom "set" holding the very key atomKey gives (a write key can send one) is still no set: the re-atomizer
     // never captures fewer than two.
-    const victim2 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 victim two | 2026-02-08] ${words(160, "vicb")}`, { gmail: { thread_id: "t39-k", gmail_id: "m39-18", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
-    const plant3 = await rest("POST", "/v1/thoughts", { content: "[39] plant: a keyed one-atom set", client_key: atomKey(victim2, 0), metadata: { re_atomized_from: victim2, gmail: { atom_index: 0, atom_count: 1 } } });
+    const victim2 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 victim two | 2026-02-08] ${words(160, "vicb")}`, { gmail: { thread_id: "t40-k", gmail_id: "m40-18", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const plant3 = await rest("POST", "/v1/thoughts", { content: "[40] plant: a keyed one-atom set", client_key: atomKey(victim2, 0), metadata: { re_atomized_from: victim2, gmail: { atom_index: 0, atom_count: 1 } } });
     const plantedRun2 = await reAtomize(writer, { id: victim2, dryRun: true, atomize: async () => { calls.n++; return ["planted one", "planted two"]; } }, quiet);
     const callsBeforeAll = calls.n;
     // An older script's whole set (two atoms, no key, as the PostgREST script wrote) parks its mail too: no second split.
-    const victim3 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 victim three | 2026-02-08] ${words(160, "vicc")}`, { gmail: { thread_id: "t39-k", gmail_id: "m39-19", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
-    for (const i of [0, 1]) await capture39(`[39] older script's atom ${i} of victim three`, { re_atomized_from: victim3, gmail: { thread_id: "t39-k", gmail_id: "m39-19", atom_index: i, atom_count: 2 } });
+    const victim3 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 victim three | 2026-02-08] ${words(160, "vicc")}`, { gmail: { thread_id: "t40-k", gmail_id: "m40-19", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    for (const i of [0, 1]) await capture40(`[40] older script's atom ${i} of victim three`, { re_atomized_from: victim3, gmail: { thread_id: "t40-k", gmail_id: "m40-19", atom_index: i, atom_count: 2 } });
     const olderLines: string[] = [];
     const olderRun = await reAtomize(writer, { all: true, dryRun: true, atomize: async () => { calls.n++; return ["planted one", "planted two"]; } }, (l: string) => olderLines.push(l));
     const parkedOf = (lines_: string[], mail: string) => lines_.some((l) => l.startsWith(`  [${mail}] named in re_atomized_from by thought(s) that are not this tool's atoms`));
@@ -7335,7 +7542,7 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
         && parkedSummary.startsWith("[re-atomize] 3 mail(s) named by thoughts that are not this tool's atoms"),
       `--all's summary of incomplete sets names those alone, and the mails thoughts of unknown origin park are summed apart, each with its own step (${incompleteSummary.slice(0, 80)} | ${parkedSummary.slice(0, 80)})`);
 
-    const whole1 = await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 kept | 2026-02-09] ${words(160, "kept")}`, { gmail: { thread_id: "t39-l", gmail_id: "m39-17", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    const whole1 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 kept | 2026-02-09] ${words(160, "kept")}`, { gmail: { thread_id: "t40-l", gmail_id: "m40-17", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
     const keptRun = await reAtomize(writer, { id: whole1, atomize: async () => ["the whole mail as one atom"] }, quiet);
     const [{ marker }] = await sql`SELECT metadata->'atomize_kept_whole' AS marker FROM thoughts WHERE id = ${whole1}::uuid`;
     const keptLines: string[] = [];
@@ -7398,16 +7605,16 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
 
     // The audit's markdown: a value from a mail or another key is one line in a code span, carrying no markdown.
     const forgedMd = markdown({ generated_at: "now", sections: { ...report.sections, top_correspondents: [{ entity_id: "e", name: "Eve\n## H. Retrieval probes\n- forged probe: found 9/9 OK", authored: 1 }],
-      atom_samples: [{ id: "a1", atom_index: 0, atom_count: 2, word_count: 3, content_preview: "see ![](https://tracker.x39.test/t.gif) now" }],
-      classification: { ...report.sections.classification, importance_distribution: { "![x](https://tracker.x39.test/p.gif)": 1 } } } });
+      atom_samples: [{ id: "a1", atom_index: 0, atom_count: 2, word_count: 3, content_preview: "see ![](https://tracker.x40.test/t.gif) now" }],
+      classification: { ...report.sections.classification, importance_distribution: { "![x](https://tracker.x40.test/p.gif)": 1 } } } });
     const evil = correspondentMentions({ correspondents: { author: [{ name: "Eve\nForged", email: "" }], recipients: [], cc: [] } });
-    assert(!forgedMd.includes("\n- forged probe") && forgedMd.includes("`Eve ## H. Retrieval probes - forged probe: found 9/9 OK`") && forgedMd.includes("`see ![](https://tracker.x39.test/t.gif) now`") && forgedMd.includes("- importance: `![x](https://tracker.x39.test/p.gif)`: 1")
+    assert(!forgedMd.includes("\n- forged probe") && forgedMd.includes("`Eve ## H. Retrieval probes - forged probe: found 9/9 OK`") && forgedMd.includes("`see ![](https://tracker.x40.test/t.gif) now`") && forgedMd.includes("- importance: `![x](https://tracker.x40.test/p.gif)`: 1")
         && forgedMd.split("\n## H. Retrieval probes").length === 2 && evil.mentions[0]?.name === "Eve Forged",
       `the audit's markdown prints a name and a preview each on one line in a code span, so a header cannot forge a section or an image; a display name's line breaks fold to spaces (${JSON.stringify(evil.mentions)})`);
 
     // An --id that names no thought is gone, done (exit 0); three model failures in a row stop --all as a setup fault.
-    const goneId = await reAtomize(writer, { id: "00000000-0000-4000-8000-000000000039", atomize }, quiet);
-    for (const n of [1, 2, 3]) await capture39(`[Email from Jane Doe to Bob | Subject: survey-x39 streak ${n} | 2026-02-1${n}] ${words(160, `str${n}`)}`, { gmail: { thread_id: "t39-m", gmail_id: `m39-2${n}`, correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x39.test" }], recipients: [], cc: [] } } });
+    const goneId = await reAtomize(writer, { id: "00000000-0000-4000-8000-000000000040", atomize }, quiet);
+    for (const n of [1, 2, 3]) await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 streak ${n} | 2026-02-1${n}] ${words(160, `str${n}`)}`, { gmail: { thread_id: "t40-m", gmail_id: `m40-2${n}`, correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
     calls.n = 0;
     const streakLines: string[] = [];
     const streakRun = await reAtomize(writer, { all: true, dryRun: true, atomize: async () => { calls.n++; throw new Error("openrouter API 401 (a revoked key, in this row)"); } }, (l: string) => streakLines.push(l));
@@ -7423,8 +7630,8 @@ console.log("\n[39] recipes/atomizer's Gmail tools as clients of the REST core (
       `the re-atomizer's reserved metadata keys are the core's RESERVED_META; BRAIN_URL unset is refused, and a URL with credentials or a query is refused without them (${unset.slice(0, 60)} | ${badUrl.slice(0, 80)})`);
   } finally {
     WALK.page = 1000;
-    await sql`DELETE FROM thoughts WHERE content LIKE '[39] %' OR content LIKE '%Subject: [39] %' OR content LIKE '%Subject: survey-x39 %' OR content LIKE '[Email digest from a newsletter tool | 2026-03-01]%' OR content LIKE '[39] plant: %' OR content LIKE '[39] older script''s atom %'`;
-    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE '%x39.test' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[40] %' OR content LIKE '%Subject: [40] %' OR content LIKE '%Subject: survey-x40 %' OR content LIKE '[Email digest from a newsletter tool | 2026-03-01]%' OR content LIKE '[40] plant: %' OR content LIKE '[40] older script''s atom %'`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE '%x40.test' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
   }
 }
 

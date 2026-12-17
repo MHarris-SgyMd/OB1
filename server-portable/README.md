@@ -635,6 +635,29 @@ sleep off nothing is marked. An operator's accept or reject
 (`review_priority_finding`), or the scan mooting the finding, takes the mark
 away.
 
+**Override, a mark beside it (SMD-5390 PR 2).** The same read, in the same
+statement, reads each item's pending `override` finding (migration 172: an
+agent-tier key's newest statement at another level than the source's, which
+wins, that no operator has decided), and every place that carries `unreviewed`
+carries `override` beside it, the level's sources included: `{findingId, agents,
+agentsUnread, newestUnread, source, foundAt}`, `agents` each differing agent's
+`{maker, level}` in the evidence's order (oldest first), `agentsUnread` the
+evidence's agent entries this server could not read (counted, never dropped),
+`newestUnread` whether the last of them, the newest, was among those, `source`
+the source's `{maker, level}` (null when not read). `false` is none; `null` is
+not checked, for the same reasons and at the same time as `unreviewed`, so
+`unreviewedUnchecked`, `unreviewedRead: false`, `unreviewed_not_read` and the
+failed read's note speak for both. Over MCP a marked item reads `…, override
+pending: "claude-code" says medium (2), the source's high (3) wins until an
+operator decides (review_priority_finding)` (the newest agent, the last `agents`
+lists, named and quoted, as the unreviewed mark names its newest statement; the
+rest counted; nobody named, the agents counted alone, when the newest was not
+read), after an unreviewed mark when both stand and joined to it by a comma, in
+a source's brackets too (in an agenda or board line, one more of its bracketed
+notes), and the reply says once what it means; the compact value carries
+`override` without makers, only where present. A mark, never a weight: it moves
+no place. It goes when the finding is accepted, rejected or mooted.
+
 ### Tickets that moved since a hit was written (migration 095)
 
 Both searches label, and never rank lower, a hit naming a ticket whose status
@@ -2710,7 +2733,13 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   most 200 UTF-16 units (`bad_value`, `value_too_long` with its `length`), and
   `kind`, read too, only a word as a key is, 2–40 lower-case letters, digits and
   underscores starting with a letter (`bad_kind`); a key's own value is the
-  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`)), SMD-1978's pointer
+  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`); a key that is a plugin's
+  name with hyphens made underscores, or starts with it and `_`, at any depth (compared as a reader takes it: case,
+  camel case and punctuation aside), and another key read as `source` (`source_`, a nested `source`) whose text, or
+  a list's, names a plugin, are that plugin's own (the example plugin owns none), refused to any other caller by a
+  capture and by an edit's patch alike (`plugin_key` with the `plugin`, SMD-5384); an edit's patch's `source` is
+  capture's alphabet once trimmed and lower-cased, and stored so, or null (`bad_source`)), `REFUSED_SOURCE_RESERVED`
+  (with the `source`: `linear`, the board's, SMD-3600, or a plugin's name, with the `plugin`, SMD-5384), SMD-1978's pointer
   codes (`DERIVED_FROM_MISSING` with a reader's `positions`, a reader's `REFUSED_SUPERSEDES_UNKNOWN`,
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync
