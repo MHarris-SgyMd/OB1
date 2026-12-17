@@ -32,7 +32,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { brainFromEnv, gmailOf, thoughts, value } from "./lib/brain.mjs";
+import { brainFromEnv, gmailOf, thoughts, value, wholeSet } from "./lib/brain.mjs";
 import { KEY, loadEnv } from "./lib/entity-resolver.mjs";
 
 const present = (v) => v !== undefined && v !== null && v !== "";
@@ -73,11 +73,12 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   // oldest first, so the last fifteen seen).
   const gmail = [];
   const samples = [];
-  const cutFrom = new Set();
+  const cutFrom = new Map();
   let walked = 0;
   for await (const t of thoughts(brain)) {
     walked++;
-    if (typeof t.metadata?.re_atomized_from === "string") cutFrom.add(t.metadata.re_atomized_from);
+    const from = t.metadata?.re_atomized_from;
+    if (typeof from === "string") cutFrom.set(from, [...(cutFrom.get(from) ?? []), { metadata: { gmail: t.metadata?.gmail } }]);
     const g = gmailOf(t);
     if (!g) continue;
     const atom = atomOf(g);
@@ -85,8 +86,13 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
     if (atom && atom.count > 1) { samples.push({ id: t.id, atom, content: t.content ?? "" }); if (samples.length > 15) samples.shift(); }
     if (walked % 10_000 === 0) log(`  walked ${walked} thoughts, ${gmail.length} gmail`);
   }
-  // A whole-body thought atoms were cut from: a re-atomization stopped before its delete (re-run it to finish).
+  // A whole-body thought atoms were cut from: a re-atomization that stopped. Its whole set captured, a re-run finishes
+  // it (unless the thought is cited); an incomplete set needs its atoms deleted first (review pass 2: one figure said
+  // "re-run to finish" of both).
   const halfDone = gmail.filter((t) => !t.atom && cutFrom.has(t.id)).map((t) => t.id);
+  const wholeCut = halfDone.filter((id) => wholeSet(cutFrom.get(id)));
+  const partCut = halfDone.filter((id) => !wholeSet(cutFrom.get(id)));
+  const wholeBodyIds = gmail.filter((t) => !t.atom && !cutFrom.has(t.id)).map((t) => t.id);
 
   // ── A. Scale & coverage ──
   const atomized = gmail.filter((t) => t.atom).length;
@@ -99,8 +105,12 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
     total_gmail_thoughts: gmail.length,
     atomized_thoughts: atomized,
     whole_body_thoughts: gmail.length - atomized,
+    whole_body_sample: wholeBodyIds.slice(0, 10),
     re_atomizations_not_finished: halfDone.length,
-    re_atomizations_not_finished_sample: halfDone.slice(0, 10),
+    re_atomizations_whole_set: wholeCut.length,
+    re_atomizations_whole_set_sample: wholeCut.slice(0, 10),
+    re_atomizations_incomplete: partCut.length,
+    re_atomizations_incomplete_sample: partCut.slice(0, 10),
     unique_thread_ids_seen: threads.size,
     label_counts: labels,
   };
@@ -193,7 +203,10 @@ export function markdown(report) {
   lines.push(`- Gmail thoughts: **${s.scale.total_gmail_thoughts}**`);
   lines.push(`- Atomized: **${s.scale.atomized_thoughts}**`);
   lines.push(`- Whole-body: **${s.scale.whole_body_thoughts}**`);
-  lines.push(`- Re-atomizations not finished (atoms captured, the whole-body thought still there; re-run to finish): **${s.scale.re_atomizations_not_finished}**${s.scale.re_atomizations_not_finished ? ` — ${s.scale.re_atomizations_not_finished_sample.join(", ")}` : ""}`);
+  if (s.scale.whole_body_sample.length) lines.push(`  - Whole-body, the oldest (for --id): ${s.scale.whole_body_sample.join(", ")}`);
+  lines.push(`- Re-atomizations not finished (atoms captured, the whole-body thought still there): **${s.scale.re_atomizations_not_finished}**`);
+  if (s.scale.re_atomizations_whole_set) lines.push(`  - Every atom captured — re-run to finish (a cited thought needs detach_citations; README, Partial-failure recovery): **${s.scale.re_atomizations_whole_set}** — ${s.scale.re_atomizations_whole_set_sample.join(", ")}`);
+  if (s.scale.re_atomizations_incomplete) lines.push(`  - An incomplete set — delete its atoms, then re-run (README, Partial-failure recovery): **${s.scale.re_atomizations_incomplete}** — ${s.scale.re_atomizations_incomplete_sample.join(", ")}`);
   lines.push(`- Unique thread_ids: **${s.scale.unique_thread_ids_seen}**`);
   lines.push(`- Labels (top 8):`);
   for (const [k, v] of Object.entries(s.scale.label_counts).sort((a, b) => b[1] - a[1]).slice(0, 8)) lines.push(`  - ${k}: ${v}`);

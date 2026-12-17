@@ -39,7 +39,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomizeText } from "../_shared/atomize-text.mjs";
-import { brainFromEnv, gmailOf, thoughts, value } from "./lib/brain.mjs";
+import { brainFromEnv, gmailOf, notCallable, thoughts, value, wholeSet } from "./lib/brain.mjs";
 import { correspondentMentions, loadEnv, recordCorrespondents, selfEmailsOf } from "./lib/entity-resolver.mjs";
 
 /**
@@ -60,7 +60,12 @@ export function atomKey(oldId, index) {
  */
 export function parsePrefixAndBody(content) {
   const text = content ?? "";
-  const m = /^(\[Email[\s\S]*?\|\s*\d{4}-\d{2}-\d{2}[^\]|]*(?:\|[^\]|]*)?\])\s*([\s\S]*)$/.exec(text) ?? /^(\[Email[^\]]*\])\s*([\s\S]*)$/.exec(text);
+  // The first line, in this order (review pass 2: the date's search ran into the body): the whole line when it ends at
+  // a date segment (gmail-smart-pull's form, the body below it; the line's last date, so a subject holding one stays
+  // whole); else up to the line's first date segment (the body on the same line); else up to the line's first `]`.
+  const m = /^(\[Email[^\n]*\|\s*\d{4}-\d{2}-\d{2}[^\]|\n]*(?:\|[^\]|\n]*)?\])[ \t]*\n\s*([\s\S]*)$/.exec(text)
+    ?? /^(\[Email[^\n]*?\|\s*\d{4}-\d{2}-\d{2}[^\]|\n]*(?:\|[^\]|\n]*)?\])\s*([\s\S]*)$/.exec(text)
+    ?? /^(\[Email[^\]\n]*\])\s*([\s\S]*)$/.exec(text);
   return m ? { prefix: m[1], body: m[2] } : { prefix: "", body: text };
 }
 
@@ -75,6 +80,11 @@ const wholeBody = (g) => g.atom_count === undefined || g.atom_count === null;
  * this list to the core's.
  */
 export const RESERVED_META = ["people", "action_items", "dates_mentioned", "topics", "type", "type_raw", "source", "actor_kind", "actor_name", "trust", "embedding_model", "metadata_extraction_failed", "client_key", "evidence"];
+/**
+ * Keys capture classifies for itself, honouring a caller's valid value over its own (core/writes.ts: `genre`): left out,
+ * so each atom is classified on its own text, not the whole mail's (review pass 2).
+ */
+const CLASSIFIED = ["genre"];
 /** A metadata key capture takes: 2–40 lower-case letters, digits and underscores, a letter first. */
 const META_KEY = /^[a-z][a-z0-9_]{1,39}$/;
 /** capture_thought's `source`: lower-case letters, digits and hyphens, 2–40, a letter or digit first. */
@@ -90,7 +100,7 @@ export function carried(metadata) {
   const source = typeof metadata?.source === "string" && SOURCE.test(metadata.source) ? metadata.source : undefined;
   for (const [k, v] of Object.entries(metadata ?? {})) {
     if (k === "source" && source) continue;
-    if (k === "source" || RESERVED_META.includes(k) || !META_KEY.test(k)) dropped.push(k);
+    if (k === "source" || RESERVED_META.includes(k) || CLASSIFIED.includes(k) || !META_KEY.test(k)) dropped.push(k);
     else kept[k] = v;
   }
   return { kept, source, dropped };
@@ -108,15 +118,19 @@ const splittable = (t, minWords) => {
 /**
  * The targets and the atoms earlier runs captured. One walk of every thought, whichever the mode: it gathers each
  * atom by the thought it was cut from (`metadata.re_atomized_from`), so a thought whose earlier run stopped before its
- * delete is finished from those atoms, not asked of the model again (review pass 1: a re-run mixed two answers), and
- * with --all it picks every whole-body Gmail thought with a prefix and at least `minWords` words in its body, oldest
- * first, at most `limit` (DEFAULT_CAP when unset). A thought skipped for its words takes no place in the cap (review
- * pass 1: a thousand short ones held it). With --id the one thought, read by fetch, must be a whole-body Gmail thought.
+ * delete is finished from those atoms, not asked of the model again (review pass 1: a re-run mixed two answers). With
+ * --id the one thought, read by fetch, must be a whole-body Gmail thought. With --all the choice is made after the
+ * walk, when every earlier atom is known (an atom comes after the thought it was cut from), over the whole-body Gmail
+ * thoughts, oldest first: one with an earlier whole set is finished, with no model call, so it takes no place in the
+ * cap; one with an incomplete set is named and left out, so it does not hold a place on every run (review pass 2); of
+ * the rest, those with a prefix and at least `minWords` words in the body, at most `limit` (DEFAULT_CAP when unset).
+ * A thought skipped for its words takes no place in the cap (review pass 1: a thousand short ones held it).
  */
 async function targets(brain, { id, all, limit, minWords }, log) {
   const atomsOf = new Map();
   const list = [];
   if (!id && !all) return { list, atomsOf };
+  const wholeBodied = [];
   let named = null;
   if (id) {
     const t = await value(brain, "fetch", { id });
@@ -127,35 +141,33 @@ async function targets(brain, { id, all, limit, minWords }, log) {
     if (!g) { log(`  [${t.id}] not a Gmail thought (no gmail object in its metadata): skipped`); return { list, atomsOf }; }
     if (!wholeBody(g)) { log(`  [${t.id}] an atom already (atom ${Number(g.atom_index) + 1} of ${g.atom_count}): skipped`); return { list, atomsOf }; }
   }
-  const cap = limit > 0 ? limit : DEFAULT_CAP;
-  let more = false;
   for await (const t of thoughts(brain)) {
     const from = t.metadata?.re_atomized_from;
     if (typeof from === "string") atomsOf.set(from, [...(atomsOf.get(from) ?? []), t]);
     if (named) continue;
     const g = gmailOf(t);
-    if (!g || !wholeBody(g) || !splittable(t, minWords)) continue;
-    if (list.length >= cap) { more = true; continue; }
-    list.push(t);
+    if (g && wholeBody(g)) wholeBodied.push(t);
   }
-  if (named) list.push(named);
-  if (more && !(limit > 0)) log(`[re-atomize] took the default cap of ${DEFAULT_CAP} targets: more whole-body Gmail thoughts follow; re-run, or pass --limit=N`);
+  if (named) { list.push(named); return { list, atomsOf }; }
+  const cap = limit > 0 ? limit : DEFAULT_CAP;
+  const stuck = [];
+  let fresh = 0, more = 0;
+  for (const t of wholeBodied) {
+    const earlier = atomsOf.get(t.id);
+    if (earlier?.length) { if (wholeSet(earlier)) list.push(t); else stuck.push(t.id); continue; }
+    if (!splittable(t, minWords)) continue;
+    if (fresh < cap) { fresh++; list.push(t); } else more++;
+  }
+  if (stuck.length) log(`[re-atomize] ${stuck.length} thought(s) an earlier run stopped inside, an incomplete set of atoms standing, left out: ${stuck.slice(0, 20).join(", ")}${stuck.length > 20 ? ", ..." : ""}; run --id=<id> on one to see its atoms, delete them (README, Partial-failure recovery), then re-run`);
+  if (more) log(`[re-atomize] ${more} more whole-body Gmail thought(s) follow past the cap of ${cap}: re-run${limit > 0 ? "" : ", or pass --limit=N"}`);
   return { list, atomsOf };
 }
 
+/** The operations a live run calls: the key is asked for them before the walk. */
+const WRITES = ["capture_thought", "record_thought_mentions", "delete_thought"];
+
 /** A refusal that ends the run rather than one target: the key may not write (every target would be refused alike). */
 const fatal = (err) => err?.status === 403;
-
-/**
- * An earlier run's atoms of one thought, in their order, when they are its whole set: one atom of each index, all of
- * one count. Null when they are not (a run stopped between its captures).
- */
-function wholeSet(atoms) {
-  const place = (a) => ({ index: Number(a.metadata?.gmail?.atom_index), count: Number(a.metadata?.gmail?.atom_count) });
-  const count = place(atoms[0]).count;
-  const sorted = [...atoms].sort((a, b) => place(a).index - place(b).index);
-  return sorted.length === count && sorted.every((a, i) => place(a).index === i && place(a).count === count) ? sorted : null;
-}
 
 /** Record each atom's correspondents; the atoms whose set could not be recorded. */
 async function recordAll(brain, ids, gmail, selfEmails, say) {
@@ -181,8 +193,12 @@ async function finish(brain, old, ids, missed, say) {
     say("deleted the whole-body thought");
   } catch (err) {
     if (fatal(err)) throw err;
-    say(`not deleted, the atoms kept: ${err.message}`);
-    return { status: "partial_delete_failed", ids };
+    // Gone already: another run finished it meanwhile, its atoms the set (review pass 2: said a failure).
+    if (err.code === "NOT_FOUND") say("the whole-body thought was deleted already (another run finished it)");
+    else {
+      say(`not deleted, the atoms kept: ${err.message}`);
+      return { status: "partial_delete_failed", ids };
+    }
   }
   if (missed.length) {
     say(`  ${missed.length} atom(s) without their correspondents: run backfill-gmail-correspondents.mjs to record them`);
@@ -223,6 +239,8 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, self
   if (atoms.length < 2) { say("one atom: skipped (already atomic)"); return { status: "skip_single_atom" }; }
   say(`${atoms.length} atoms`);
   if (dryRun) {
+    // The mail's own line, so a dry run shows whose mail it is (review pass 2: ids and atom text alone).
+    say(`  DRY ${prefix.length > 240 ? `${prefix.slice(0, 240)}...` : prefix}`);
     for (const [i, a] of atoms.slice(0, 4).entries()) say(`  DRY atom ${i + 1}/${atoms.length}: ${a.slice(0, 140)}${a.length > 140 ? "..." : ""}`);
     if (atoms.length > 4) say(`  ...+${atoms.length - 4} more`);
     return { status: "dry_ok", atomCount: atoms.length };
@@ -246,10 +264,12 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, self
         re_atomized_at: at,
       },
     });
-    // A key another thought already keeps answers with that thought (`keyed: "matched"`), not this atom: an earlier
-    // run's atom the walk did not see (captured meanwhile). Stop before the delete, so no text is lost.
-    if (captured.keyed === "matched") {
-      say(`atom ${i + 1}'s key is an earlier thought's (${captured.id}): stopped before the delete, the whole-body thought kept; re-run to finish from the earlier atoms`);
+    // A capture that landed on another thought: its key matched one (`keyed: "matched"`, an atom another run captured
+    // meanwhile), or its text is one a thought keeping another key holds (`"held"`). That thought is not this atom:
+    // stop before the delete, so no text is lost; what stands then is another run's to say (review pass 2: it promised
+    // a finish, and a kept thought another run may have deleted).
+    if (captured.keyed === "matched" || captured.keyed === "held") {
+      say(`atom ${i + 1} landed on another thought (${captured.id}, keyed ${captured.keyed}): stopped before this run's delete; re-run, which says what is left`);
       return { status: "partial_key_matched", ids: [...ids, captured.id] };
     }
     ids.push(captured.id);
@@ -263,6 +283,10 @@ async function processOne(brain, old, earlier, { dryRun, minWords, atomize, self
  * returns the run's counts. A 403 (a key that may not write) ends the run at once, the counts as they stood.
  */
 export async function reAtomize(brain, { id = null, all = false, dryRun = false, limit = 0, minWords = 150, atomize, selfEmails = new Set() }, log = console.log) {
+  if (!dryRun && (id || all)) {
+    const missing = await notCallable(brain, WRITES);
+    if (missing?.length) throw new Error(`the key may not call ${missing.join(", ")}: a live run needs a write key; nothing was tried (use --dry-run with a read key)`);
+  }
   const { list, atomsOf } = await targets(brain, { id, all, limit, minWords }, log);
   log(`[re-atomize] ${dryRun ? "DRY-RUN " : ""}targets: ${list.length}`);
   const stats = { ok: 0, dry_ok: 0, skipped: 0, failed: 0 };

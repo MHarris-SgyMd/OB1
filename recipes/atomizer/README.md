@@ -17,7 +17,7 @@ The LLM call is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs
 
 ## Prerequisites
 
-- Working Daemonic Brain setup ([guide](../../docs/01-getting-started.md)), its REST core reachable at `/api`: that route is off by default (the proxy answers it 404) and on once the stack runs with `deploy/compose.api-public.yaml` beside `compose.yaml`, the operator's opt-in (that file's header says how); then `http://127.0.0.1:8000/api` on its own machine
+- Working Daemonic Brain setup ([guide](../../docs/01-getting-started.md)), its REST core reachable at `/api`: that route is off by default (the proxy answers it 404) and on once the stack runs with `deploy/compose.api-public.yaml` beside `compose.yaml`, the operator's opt-in: add `-f deploy/compose.api-public.yaml` after `-f deploy/compose.yaml` in the stack's `podman compose` command (`SETUP.md`). Then `http://127.0.0.1:8000/api` on its own machine. While it is on, `/api` is reachable wherever `/mcp` is, through a tunnel too; bring the stack up without the file again when the repair is done
 - [Bun](https://bun.sh) for the Gmail tools (they import `rest-client/`, which is TypeScript); Node.js 18+ or Bun for `atomize-packs.mjs`
 - For the Gmail workflow only: Gmail thoughts in the brain — a thought whose metadata holds a `gmail` object (`thread_id`, `gmail_id`, `from`, `to`, `cc` or `correspondents`, and an atom's `atom_index` / `atom_count`), with the `[Email from X to Y | Subject: ... | <ISO date>]` content prefix. [`recipes/gmail-smart-pull`](../gmail-smart-pull/) writes a pack of such records and captures none; to bring one in, call `capture_thought` with the record's `text` as `content` and its `context.gmail` as `metadata.gmail`. Pass that object, not the record's whole `context`: capture takes only lower-case snake_case metadata keys and refuses one like `sourceType`
 - A key for the brain: read scope for the audit and any `--dry-run`, write scope for a live backfill or re-atomization
@@ -71,7 +71,7 @@ SELF_EMAILS=you@example.com
 If you prefer the direct Anthropic API, set `ANTHROPIC_API_KEY` and pass `--provider=anthropic` to the scripts. A `.env.example` template ships alongside this recipe; copy it to `.env.local` and fill in real values.
 
 > [!IMPORTANT]
-> `.env.local` is loaded script-relative (via `import.meta.url` → `fileURLToPath`), so you can run the scripts from any working directory — `node recipes/atomizer/test-atomize.mjs`, `node test-atomize.mjs` from the recipe folder, etc. Keys are UPPER_SNAKE_CASE and single-line values only; `process.env` takes precedence over file values.
+> `.env.local` is loaded script-relative (via `import.meta.url` → `fileURLToPath`), so you can run the scripts from any working directory — `node recipes/atomizer/test-atomize.mjs`, `node test-atomize.mjs` from the recipe folder, etc. Keys are UPPER_SNAKE_CASE and single-line values only; `process.env` takes precedence over file values. Bun itself loads `.env` and `.env.local` from the directory you run it in into `process.env`, so those beat this folder's file for the Gmail tools: run them from this folder, or as `bun --no-env-file <script>`.
 
 ### 4. Run the sanity test
 
@@ -153,7 +153,7 @@ The report gives the Gmail thoughts and how many are atomized or whole-body, the
 bun re-atomize-gmail-thought.mjs --id=<thought_id> --dry-run --provider=openrouter
 ```
 
-Prints what the atomizer would produce without writing. `--id` takes a whole-body Gmail thought only: a thought with no `gmail` object, or an atom already split, is refused before the model is asked.
+Prints the mail's `[Email …]` line and what the atomizer would produce, without writing. The audit's "Whole-body, the oldest" line lists ids to try. `--id` takes a whole-body Gmail thought only: a thought with no `gmail` object, or an atom already split, is refused before the model is asked.
 
 ### 3. Live re-atomize one thought
 
@@ -169,7 +169,7 @@ The script:
 4. Records each atom's correspondents.
 5. Deletes the old whole-body thought through `delete_thought`, audited under your key; its mentions go with it.
 
-An atom carries the time it was captured; the email's date stays in its metadata, and `fetch`'s own `created_at` / `updated_at` are not copied into it. Metadata keys the server writes itself (`type`, `topics`, `trust`, ...) and keys capture refuses are left out of the atoms and named in the log.
+An atom carries the time it was captured; the email's date stays in its metadata, and `fetch`'s own `created_at` / `updated_at` are not copied into it. Metadata keys the server writes itself (`type`, `topics`, `trust`, ...), `genre` (the server classifies each atom's own text), and keys capture refuses are left out of the atoms and named in the log.
 
 ### 4. Bulk re-atomize
 
@@ -185,22 +185,30 @@ bun re-atomize-gmail-thought.mjs --all --min-words=300 --provider=openrouter
 ```
 
 > [!NOTE]
-> `--all` walks the brain once, keeps the whole-body Gmail thoughts with a prefix and enough body words, oldest first, and takes up to `--limit` of them (1000 when unset); a thought too short to split takes no place. If more follow, the script says so after the walk — re-run until it stops saying it. A `403` (a read key on a live run) stops the whole run at the first target.
+> `--all` walks the brain once and then chooses, oldest first. A whole-body thought an earlier run captured every atom of is finished (no model call, so outside the cap). One an earlier run stopped inside is left out, and named in one line. Of the rest it takes those with a prefix and enough body words, up to `--limit` (1000 when unset); a thought too short to split takes no place. If more follow, the script says so after the walk, with `--limit` or without — re-run until it stops saying it. A live run asks the brain first whether the key may write, and stops before anything is tried if not.
 
 **Partial-failure recovery.**
 
 > [!CAUTION]
-> A re-atomization is several calls, not one transaction, and the whole-body thought is deleted only after every atom is captured. A stop mid-run leaves the old thought and some atoms (each names it in `re_atomized_from`); the audit counts these under `re_atomizations_not_finished`. Re-run the same command:
+> A re-atomization is several calls, not one transaction, and the whole-body thought is deleted only after every atom is captured. A stop mid-run leaves the old thought and some atoms (each names it in `re_atomized_from`); the audit counts these under `re_atomizations_not_finished`, split into a whole set (re-run) and an incomplete one (delete its atoms first). Re-run the same command:
 >
 > - If the earlier run captured its whole set, the re-run finishes it — records the atoms' correspondents, then deletes the old thought — without asking the model again, so no second cut is mixed in.
-> - If it stopped between captures, the re-run keeps the old thought and names the atoms it found. Delete those atoms (`delete_thought` takes their ids), then re-run. Never delete the old thought by hand: it may be the only whole copy of the text.
-> - If a capture answers with an earlier thought's key, the run stops before the delete and says so.
+> - If it stopped between captures, `--id` keeps the old thought and names the atoms it found, and `--all` names the thought and leaves it out. Delete those atoms, then re-run. Never delete the old thought by hand: it may be the only whole copy of the text.
+> - If a capture lands on another thought (another run's atom, or the same text under another key), the run stops before its delete and says so; a re-run says what is left. A delete that finds the thought gone (another run finished it) is done.
 >
-> A thought other thoughts cite is not deleted (the brain's citation rule): the run says so and keeps the atoms, and `delete_thought`'s `detach_citations` is yours to pass once you have looked.
+> A thought other thoughts cite is not deleted (the brain's citation rule): the run says so and keeps the atoms; `detach_citations` is yours to pass once you have looked.
+>
+> To delete an atom by its id, through the REST core with your write key (or `delete_thought` from an MCP client):
+>
+> ```bash
+> curl -X DELETE -H "x-brain-key: $BRAIN_KEY" "$BRAIN_URL/v1/thoughts/<atom id>"
+> # a cited whole-body thought, once you have looked at what cites it:
+> curl -X DELETE -H "x-brain-key: $BRAIN_KEY" "$BRAIN_URL/v1/thoughts/<thought id>?detach_citations=true"
+> ```
 
 ### 5. Backfill correspondents
 
-Useful after an import that recorded no correspondents, or when you add new `SELF_EMAILS` entries.
+Useful after an import that recorded no correspondents, or when you add new `SELF_EMAILS` entries. A run after adding your own address withdraws you from every mail you are on, and each thought extraction had already run on goes back to extraction: one model call each, so on a mailbox nearly every Gmail thought.
 
 ```bash
 # Preview
@@ -209,13 +217,13 @@ bun backfill-gmail-correspondents.mjs --dry-run
 # Live
 bun backfill-gmail-correspondents.mjs
 
-# Only thoughts created after a date
+# Only thoughts captured on or after a date (the brain's created_at, not the mail's date)
 bun backfill-gmail-correspondents.mjs --since=2026-04-20
 ```
 
 For each Gmail thought the script states its From / To / Cc set through `record_thought_mentions` under the source `gmail-header`: each correspondent named by their address, lower-cased (by display name only when the header gives no address: the maintainer's decision of 2026-12-13, so one person stays whole and two namesakes with addresses stay apart; two display names with no address that differ only in `-`, `_` or `#` are one entity, as the brain folds those), in the first role stated, never an address in `SELF_EMAILS`, never a name the brain refuses (one with no letter, a control character, or over 200 characters), at most 200 a thought. The same set again writes nothing, so a re-run is safe and needs no pre-check; a smaller set withdraws the rest, and an empty one — mail to yourself once `SELF_EMAILS` names you — withdraws them all.
 
-A thought another write holds (`BUSY`) is asked once more after a second; one deleted while the run walks is counted as gone, not an error; a `403` stops the run. The report counts the sets recorded and unchanged, the mentions added and removed, the names the brain's entity gate refused, and the thoughts sent back for re-extraction (a withdrawal requeues one). On 5,000 Gmail thoughts a live run took about 150 seconds, and a re-run 77–166.
+A thought another write holds (`THOUGHT_MENTIONS_BUSY`) is asked once more after a second; one deleted while the run walks is counted as gone, not an error; a live run asks first whether the key may write, and a `403` stops it. The report counts the sets recorded and unchanged, the mentions added and removed, the names the brain's entity gate refused, and the thoughts sent back for re-extraction (one a withdrawal touched, once extraction had run on it). On 5,000 Gmail thoughts a live run took about 150 seconds, and a re-run 77–166.
 
 ### 6. Re-audit
 
@@ -271,7 +279,7 @@ The model returned prose, markdown fences, or a refusal instead of a JSON array.
 
 ### A REST refusal (`401`, `403`, `REFUSED_…`)
 
-The Gmail tools say each refusal by its operation, status and code, never the key or `BRAIN_URL`. A `403` on a live run is a read key where a write key is needed, and stops the run at once; `401` is a key the brain does not hold. A refusal names its fixed words — the problem, the metadata key, an input's path — never a value. A capture refused for its metadata names the key it refused; the re-atomizer leaves out the server's own keys before it captures.
+The Gmail tools say each refusal by its operation, status and code, never the key or `BRAIN_URL`. A live run with a read key stops before it tries anything, naming the operations the key may not call; a `403` later stops the run at once; `401` is a key the brain does not hold. A `404` with no code is a route the proxy does not serve: `/api` is off (Prerequisites), or `BRAIN_URL` does not end in `/api`. A refusal names its fixed words — the problem, the metadata key, an input's path — never a value. A capture refused for its metadata names the key it refused; the re-atomizer leaves out the server's own keys before it captures.
 
 ### Failure rate halted the run
 
@@ -283,6 +291,6 @@ Error-path logging now redacts sensitive payloads by default:
 
 - `atomize-text.mjs` gives raw model output and a provider's error body in thrown errors only as a length (its first 120 characters via `ATOMIZE_DEBUG=1`; a Claude CLI exit then shows up to 500 characters of stderr and 200 of stdout). That includes a reply that looks like an array but does not parse, and a provider's success reply that is not JSON: the parser's own message quotes the text, so it is left out.
 - `atomization-errors.json` persists only a 60-char preview + fingerprint per failure (full memory text via `ATOMIZE_DEBUG_ERRORS=1`).
-- The Gmail tools log a thought by its id, and a refusal by its operation, status, code and fixed words, never the key, `BRAIN_URL` or a value. Some output is the mail's own: the audit prints the top correspondents' addresses and the first 240 characters of sample atoms, and a re-atomizer `--dry-run` previews the first atoms' text. Keep those reports where you keep the mail.
+- The Gmail tools log a thought by its id, and a refusal by its operation, status, code and fixed words, never the key, `BRAIN_URL` or a value. Some output is the mail's own: the audit prints the top correspondents' addresses, the first 240 characters of sample atoms, and the label names; a re-atomizer `--dry-run` prints each target's `[Email from … to … | Subject: …]` line and previews its first atoms' text. Keep those reports where you keep the mail.
 
 Flip each flag on only when actively debugging, then clear it.
