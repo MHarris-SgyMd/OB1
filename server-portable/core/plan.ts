@@ -26,7 +26,7 @@ import { knownMarks, labelHitsRead, markItems, runSearch, ticketsNamedBy, type M
 import { snipText } from "../consolidate.ts";
 import { faultCode, faultMessage, readFailedLine } from "../sqlstate.ts";
 import { itemKey, marksOn, showsFailure } from "./marks.ts";
-import type { Unreviewed, WaitingUnread } from "../store.ts";
+import type { ItemMarks, WaitingUnread } from "../store.ts";
 import { claimsUnread, holdsLapsed, namesLiveClaim, neighboursOf, ticketKeys, withNeighbours } from "./neighbours.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
@@ -437,7 +437,7 @@ export function embeddingIdOf(ctx: Partial<Pick<Ctx, "embedConfig">>): string | 
  * keys scope by name), or any other failure, which the server's log names. A failure never fails the read.
  */
 export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; notRead: number }, leftMs: number,
-  known: ReadonlyMap<string, Unreviewed | false> = new Map(), clock: () => number = () => performance.now()): Promise<{ board: PlanBoard; gaps: PlanGap[]; notes: PlanNote[] }> {
+  known: ReadonlyMap<string, ItemMarks> = new Map(), clock: () => number = () => performance.now()): Promise<{ board: PlanBoard; gaps: PlanGap[]; notes: PlanNote[] }> {
   const started = clock();
   const gaps: PlanGap[] = [];
   const notes: PlanNote[] = [];
