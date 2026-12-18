@@ -667,6 +667,8 @@ export type ListFilters = {
    * list. Absent: every row.
    */
   trustIn?: string[];
+  /** SMD-5432: a key the metadata holds at its top level, whatever its value (`metadata ? key`). Absent: every row. */
+  hasMetadata?: string;
   /** SMD-2995: newest (the default) or oldest first. */
   sort?: ListSort;
   /** SMD-2995: the place the previous page ended — the rows after it, in `sort`'s order. */

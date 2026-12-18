@@ -174,15 +174,39 @@ export function wholeSet(atoms) {
 export const WALK = { page: 1000 };
 
 /**
- * Every thought in the brain, oldest first, a page at a time, paged on its cursor until the core gives none: a walk
- * sees each thought that stood when it began once (list_thoughts' keyset), and one captured meanwhile at the end.
- * No REST read selects thoughts by metadata, so the Gmail tools walk them all and keep the Gmail ones (the maintainer's
- * choice, 2026-12-17): one call a thousand thoughts.
+ * The thoughts whose metadata holds one of `holding`'s keys at its top level, each walked through list_thoughts'
+ * `has_metadata` (SMD-5432), a key at a time, oldest first, each thought yielded once; every thought when `holding` is
+ * empty. A walk sees each thought that stood when it began once (list_thoughts' keyset), and one captured meanwhile at
+ * the end. A brain whose list_thoughts predates `has_metadata` refuses it: the walk then reads every thought, said once
+ * through `log`, and the callers' own tests keep the ones they want, as they did before the filter.
  */
-export async function* thoughts(brain) {
+export async function* thoughts(brain, { holding = [] } = {}, log = () => {}) {
+  if (!holding.length) {
+    yield* pages(brain, {});
+    return;
+  }
+  const seen = new Set();
+  for (const key of holding) {
+    try {
+      for await (const t of pages(brain, { has_metadata: key })) {
+        if (seen.has(t.id)) continue;
+        seen.add(t.id);
+        yield t;
+      }
+    } catch (err) {
+      if (seen.size || err.code !== "REFUSED_INPUT" || !/\bat has_metadata\b/.test(err.message)) throw err;
+      log("this brain's list_thoughts takes no has_metadata (it predates SMD-5432): reading every thought instead");
+      yield* pages(brain, {});
+      return;
+    }
+  }
+}
+
+/** list_thoughts' pages under `filter`, oldest first, paged on its cursor until the core gives none: one call a page. */
+async function* pages(brain, filter) {
   let after;
   for (;;) {
-    const page = await value(brain, "list_thoughts", { limit: WALK.page, sort: "oldest", ...(after ? { after } : {}) });
+    const page = await value(brain, "list_thoughts", { limit: WALK.page, sort: "oldest", ...filter, ...(after ? { after } : {}) });
     for (const t of page.thoughts ?? []) yield t;
     if (!page.cursor) return;
     after = page.cursor;

@@ -5,8 +5,8 @@
  * `gmail-header`, and the same set again writes nothing (the core answers it with no event), so a re-run is safe and
  * needs no pre-check.
  *
- * A Gmail thought is one whose metadata holds a `gmail` object, as gmail-smart-pull's records carry it. No REST read
- * selects thoughts by metadata, so this walks every thought (list_thoughts, a thousand a call) and keeps those.
+ * A Gmail thought is one whose metadata holds a `gmail` object, as gmail-smart-pull's records carry it: this reads them
+ * through list_thoughts' `has_metadata` (SMD-5432), a thousand a call, or every thought on a brain that predates it.
  *
  * Usage (Bun):
  *   bun backfill-gmail-correspondents.mjs              # live run
@@ -57,7 +57,7 @@ export async function backfillCorrespondents(brain, { dryRun = false, since = nu
   }
   const run = { seen: 0, gmail: 0, stated: 0, recorded: 0, unchanged: 0, leftSelf: 0, leftRefused: 0, cut: 0, gone: 0, errors: 0 };
   for (const k of SUMMED) run[k] = 0;
-  for await (const t of thoughts(brain)) {
+  for await (const t of thoughts(brain, { holding: ["gmail"] }, log)) {
     run.seen++;
     const gmail = gmailOf(t);
     if (!gmail) continue;
@@ -115,10 +115,10 @@ const USAGE = `bun backfill-gmail-correspondents.mjs [--dry-run] [--since=<ISO d
 /** 0 every set recorded; 2 some were not (re-run); a setup fault or a 403 exits 1 (review pass 3: one code for all). */
 export const backfillExitCode = (run) => (run.errors ? 2 : 0);
 
-/** The run said: what was walked and stated, and, live, what the core did with it. */
+/** The run said: what was read and stated, and, live, what the core did with it. */
 export function report(run, dryRun) {
   const lines = [
-    `  thoughts walked:      ${run.seen}`,
+    `  thoughts read:        ${run.seen}`,
     `  gmail thoughts:       ${run.gmail}`,
     `  with correspondents:  ${run.stated}`,
     `  left out (self):      ${run.leftSelf}`,

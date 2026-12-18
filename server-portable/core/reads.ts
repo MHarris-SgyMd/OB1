@@ -1058,7 +1058,7 @@ export type ListedThought = ThoughtListItem & { supersededBy: string | null } & 
 /** A page (SMD-2995): the thoughts, the sort they are in, and the cursor for the next page — null when no more follow. */
 export type ListThoughtsResult = { thoughts: ListedThought[]; sort: ListSort; cursor: string | null };
 
-export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type, topic, person, days, said_by, actor, min_trust, sort, after }: Input<"list_thoughts">): Promise<Outcome<ListThoughtsResult>> {
+export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type, topic, person, days, said_by, actor, min_trust, has_metadata, sort, after }: Input<"list_thoughts">): Promise<Outcome<ListThoughtsResult>> {
   // SMD-2995: the cursor is decided here, before any call: a string that is no
   // cursor of this tool's, or one made under the other sort, is refused, the
   // sort it was made under named so the caller can pass it.
@@ -1075,7 +1075,7 @@ export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type
   // clause's sibling (no ob1_trust_rank call).
   let page;
   try {
-    page = await (await ctx.store()).listThoughts({ limit, type, topic, person, days, saidBy: said_by, actor, trustIn: min_trust === undefined ? undefined : trustAtOrAbove(min_trust), sort, after: from });
+    page = await (await ctx.store()).listThoughts({ limit, type, topic, person, days, saidBy: said_by, actor, trustIn: min_trust === undefined ? undefined : trustAtOrAbove(min_trust), hasMetadata: has_metadata, sort, after: from });
   } catch (e) {
     // A cursor of the right shape whose time Postgres cannot read (review pass 1): the same refusal, not a fault quoting it.
     if (e instanceof ListCursorRefused && after !== undefined) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: after, reason: "shape" });

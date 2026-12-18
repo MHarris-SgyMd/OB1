@@ -2,9 +2,9 @@
 /**
  * audit-gmail-pipeline.mjs — the Gmail import's quality, read through the brain's REST core (SMD-2140).
  *
- * A Gmail thought is one whose metadata holds a `gmail` object, as gmail-smart-pull's records carry it. No REST read
- * selects thoughts by metadata, so the audit walks every thought once (list_thoughts, a thousand a call) and computes
- * from the Gmail ones:
+ * A Gmail thought is one whose metadata holds a `gmail` object, as gmail-smart-pull's records carry it. The audit reads
+ * them, and any thought naming one in `re_atomized_from`, through list_thoughts' `has_metadata` (SMD-5432), a thousand
+ * a call (every thought, on a brain that predates it), and computes from the Gmail ones:
  *   A. Scale: Gmail thoughts, atomized against whole-body (the oldest --id would split, those marked kept whole, those
  *      parked), re-atomizations not finished, threads seen, labels.
  *   B. Metadata completeness: thread_id, gmail_id, message_id, from, correspondents, in_reply_to.
@@ -71,15 +71,17 @@ async function hasAuthor(brain, id) {
 export async function auditGmail(brain, log = (line) => console.error(line)) {
   const report = { generated_at: new Date().toISOString(), sections: {} };
 
-  // One walk: each Gmail thought kept with what the sections read, and the newest atoms' text alone (the walk is
-  // oldest first, so the last fifteen seen).
+  // One read of them: each Gmail thought kept with what the sections read, and the newest atoms' text alone (the Gmail
+  // thoughts come first, oldest first, so the last fifteen atoms seen).
   const gmail = [];
   const samples = [];
   const cutFrom = new Map();
   const unknownNamed = new Set();
-  let walked = 0;
-  for await (const t of thoughts(brain)) {
-    walked++;
+  let read = 0;
+  // The Gmail thoughts, and any thought naming one in re_atomized_from without a gmail object of its own (a plant parks
+  // its mail: README, Partial-failure recovery), each read once.
+  for await (const t of thoughts(brain, { holding: ["gmail", "re_atomized_from"] }, log)) {
+    read++;
     const from = t.metadata?.re_atomized_from;
     // Only the re-atomizer's own atoms (ownAtom), as its walk counts them (review pass 3: another key's plant counted);
     // a thought naming a mail without this tool's key parks the mail, as the re-atomizer does (review pass 4).
@@ -92,7 +94,7 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
     const atom = atomOf(g);
     gmail.push({ id: t.id, created_at: t.created_at, g, meta: t.metadata ?? {}, atom, splits: !atom && splittable(t, MIN_WORDS) });
     if (atom && atom.count > 1) { samples.push({ id: t.id, atom, content: t.content ?? "" }); if (samples.length > 15) samples.shift(); }
-    if (walked % 10_000 === 0) log(`  walked ${walked} thoughts, ${gmail.length} gmail`);
+    if (read % 10_000 === 0) log(`  read ${read} thoughts, ${gmail.length} gmail`);
   }
   // A whole-body thought atoms were cut from: a re-atomization that stopped. Its whole set captured, a re-run finishes
   // it (unless the thought is cited); an incomplete set needs its atoms deleted first (review pass 2: one figure said
@@ -114,7 +116,7 @@ export async function auditGmail(brain, log = (line) => console.error(line)) {
   const labels = {};
   for (const t of gmail) if (Array.isArray(t.g.labels)) for (const l of t.g.labels) tally(labels, String(l));
   report.sections.scale = {
-    thoughts_walked: walked,
+    thoughts_read: read,
     total_gmail_thoughts: gmail.length,
     atomized_thoughts: atomized,
     whole_body_thoughts: gmail.length - atomized,
@@ -221,7 +223,7 @@ const code = (v) => `\`${String(v).replace(/\s+/g, " ").replace(/`/g, "'")}\``;
 export function markdown(report) {
   const s = report.sections;
   const lines = [`# Gmail ingestion quality audit`, `\nGenerated ${report.generated_at}\n`, `## A. Scale\n`];
-  lines.push(`- Thoughts walked: **${s.scale.thoughts_walked}**`);
+  lines.push(`- Thoughts read (the Gmail ones, and any naming one in re_atomized_from): **${s.scale.thoughts_read}**`);
   lines.push(`- Gmail thoughts: **${s.scale.total_gmail_thoughts}**`);
   lines.push(`- Atomized: **${s.scale.atomized_thoughts}**`);
   lines.push(`- Whole-body: **${s.scale.whole_body_thoughts}**`);
