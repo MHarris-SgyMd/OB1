@@ -15,9 +15,9 @@
 --   creation can't be read at all. SMD-5000 makes an approval a record in the
 --   brain: the ticket, a hash of its title and one of its description as
 --   approved, the key that approved, the policy it was approved under and the
---   reasons. The runner (SMD-5000's PR 2) takes a ticket only
---   with a live approval whose hashes match the ticket's text now; the label
---   becomes a mirror for a person reading the board.
+--   reasons. The runner (SMD-5000's PR 2) takes a ticket only with a live
+--   approval whose hashes match the ticket's text now; the label becomes a
+--   mirror for a person reading the board.
 --
 -- WHAT
 --   1. AN APPROVAL is one row of ticket_approvals:
@@ -100,14 +100,13 @@
 --      agent, not the key that approved, so a leaked key's approvals cannot be
 --      told from the agent's others: after a leak, withdraw the agent's
 --      approvals (withdraw_ticket_approval). Revoked means revoked_at, the
---      database's veto (010,
---      server-portable/agents.ts): a key taken out of MCP_ACCESS_KEYS alone
---      stops authenticating and leaves its row unrevoked, so its agent's
---      approvals stay live until they are withdrawn or the key is revoked in
---      the database. A key of any scope counts. A live approval is not yet one
---      the runner takes: its hashes
---      must match the ticket's text, which the runner reads from Linear.
---      `matches_copy` says whether they match the brain's copy now.
+--      database's veto (010, server-portable/agents.ts): a key taken out of
+--      MCP_ACCESS_KEYS alone stops authenticating and leaves its row
+--      unrevoked, so its agent's approvals stay live until they are withdrawn
+--      or the key is revoked in the database. A key of any scope counts. A
+--      live approval is not yet one the runner takes: its hashes must match
+--      the ticket's text, which the runner reads from Linear. `matches_copy`
+--      says whether they match the brain's copy now.
 --
 --   6. THE FUNCTIONS (SECURITY INVOKER, PUBLIC's EXECUTE as every core
 --      function; declare_approval_decider too, as 116's declare_priority_source:
@@ -119,7 +118,11 @@
 --        | refused, code, message, approval, replaced, copy}. The same
 --        decider approving the same text under the same policy and reasons
 --        again is `unchanged` and writes nothing; anything else closes its
---        open approval as `replaced` and writes a new one.
+--        open approval as `replaced` and writes a new one. NOT_A_DECIDER
+--        carries the key's kind and agent_id, NO_BOARD_COPY the copy's
+--        problem_code as `problem` (so a caller tells "not copied yet" from a
+--        malformed copy without reading the message), and TEXT_DIFFERS
+--        `differs` and the copy.
 --      * withdraw_ticket_approval(p_issue, p_actor): jsonb
 --        {outcome: withdrawn | nothing_to_withdraw | refused, code, message,
 --        withdrawn}. An operator closes every open approval on the ticket; any
@@ -132,26 +135,30 @@
 --        left out (a decider's re-approvals grow a ticket's history without
 --        bound, and one read of all of it would pass jsonb's size limit),
 --        `history_truncated` says there are any (every open one is there).
---        With p_issue NULL, {approvals, truncated, next_before_seq}: the open
---        approvals on every ticket, the newest first, a page of 1000; an
---        approval stays open until replaced or withdrawn, a Done ticket's too,
---        so the open ones only grow, and a reader that must see them all (the
---        runner finding approved tickets to mirror its label onto) pages on
---        with p_before_seq set to next_before_seq. Each row carries its seq.
---        The copy's problem carries a problem_code (no_copy, media_type,
---        not_json, shape), and NO_BOARD_COPY its `problem`, so a caller tells
---        "not copied yet" from a malformed copy without reading the message;
---        NOT_A_DECIDER carries the key's kind and agent_id. STABLE.
---      * declare_approval_decider(p_label, p_declared): the operator's.
+--        With p_issue NULL, {issue and copy null, approvals, truncated,
+--        next_before_seq}: the open approvals on every ticket, the newest
+--        first, a page of 1000; an approval stays open until replaced or
+--        withdrawn, a Done ticket's too, so the open ones only grow, and a
+--        reader that must see them all (the runner finding approved tickets to
+--        mirror its label onto) pages on with p_before_seq set to
+--        next_before_seq. Each row carries its seq. A copy that cannot be read
+--        is {problem, problem_code} (no_copy, media_type, not_json, shape).
+--        STABLE.
+--      * declare_approval_decider(p_label, p_declared): the operator's. jsonb
+--        {ok, label, agent_id, declared, was_declared}, or {ok: false, error:
+--        BAD_LABEL}.
 --      The refusals are outcomes; a malformed argument (22023), an envelope
 --      naming nobody (42501) and a transaction above READ COMMITTED (0A000)
 --      raise.
 --
---   7. CONCURRENCY. Each writer raises above READ COMMITTED, then takes a
---      transaction advisory lock on its ticket
---      (hashtextextended('ob1:approval:' || ticket, 0)) before it reads, so
+--   7. CONCURRENCY. approve_ticket and withdraw_ticket_approval raise above
+--      READ COMMITTED, then take a transaction advisory lock on their ticket
+--      (hashtextextended('ob1:approval:' || ticket, 0)) before they read, so
 --      one decider never holds two open approvals of one ticket (the partial
 --      unique index holds that for a write made without the lock).
+--      declare_approval_decider locks the agent it names, or the label when
+--      the registry has none ('ob1:approval-decider:'), as 116's
+--      declare_priority_source does.
 --
 --   ob1:approval-decider-from-the-envelope and ob1:approval-one-open — CONTRACT
 --   SENTINELS, not prose (the 014 convention).
@@ -164,29 +171,31 @@
 --   and a key's revocation from ob1_agent_keys (the server group's SELECT),
 --   the decider's kind from ob1_agents (the capture group's). The group's
 --   grants on the two tables are carried to every role holding INSERT on
---   work_claims already, the claims group's mark (140's and 158's carry), so
---   a brain granted before 174 needs no --grant again. Soft: a role without
---   the group is refused the approval calls, naming the table, and nothing
---   else. The rules hold for callers of the functions, as 116's do: a
---   role holding the claims group can write ticket_approvals directly (an
---   INSERT the trigger does not see), stamping any decider, and a role that
---   may set ob1.actor can name any key to the functions. The server's role is
---   trusted to stamp the decider from the key it authenticated. The server first calls them in SMD-5000's next pull
---   request, whose preflight checks the group (115's and 116's order).
+--   work_claims already, the claims group's mark (140's and 158's carry;
+--   PUBLIC passed over), so a brain granted before 174 needs no --grant
+--   again. Soft: a role without the group is refused the approval calls,
+--   naming the table, and nothing else. The rules hold for callers of the
+--   functions, as 116's do: a role holding the claims group can write
+--   ticket_approvals directly (an INSERT the trigger does not see), stamping
+--   any decider, and a role that may set ob1.actor can name any key to the
+--   functions. The server's role is trusted to stamp the decider from the key
+--   it authenticated. The server first calls them in SMD-5000's PR 1b, whose
+--   preflight checks the group (115's and 116's order).
 --
 -- SAFETY
 --   Two new tables, their indexes, two refusing triggers on each; eleven
---   functions (four calls, the triggers' function and six helpers); nothing existing
---   is changed. MINOR under FORK.md's version rules. A reason or a policy is
---   text on a ticket, never on a thought: forget_thought does not reach it.
---   test-schema [158], test-upgrade [20de].
+--   functions (four calls, the triggers' function and six helpers); nothing
+--   existing is changed. MINOR under MAINTAINING.md's versioning. A reason or
+--   a policy is text on a ticket, never on a thought: forget_thought does not
+--   reach it. test-schema [158], test-upgrade [20de].
 --
 -- Prerequisites
---   008 (ob1_current_actor), 010 (ob1_agent_keys), 046 (ob1_registry_kind),
---   053 (thought_sources), 061 (ob1_actor_agent_id), 115
---   (ob1_work_claim_text, ob1_work_claim_issue). Applied by
---   `bun db/migrate.ts`. Re-applied: the tables, their rows and the grants are
---   kept, and the functions and the four triggers are replaced as they were.
+--   008 (ob1_current_actor), 010 (ob1_agents, ob1_agent_keys), 046
+--   (ob1_registry_kind), 053 (thought_sources), 061 (ob1_actor_agent_id), 115
+--   (work_claims, ob1_work_claim_text, ob1_work_claim_issue). Applied by
+--   `bun db/migrate.ts`. Re-applied: the tables and their rows are kept, the
+--   claims group's grants are carried again (one revoked since included), and
+--   the functions and the four triggers are replaced as they were.
 -- =============================================================================
 
 -- Refused up front, by name, on a schema the ledger records but does not
@@ -431,8 +440,8 @@ COMMENT ON FUNCTION ob1_approval_not_live(uuid) IS
   'Why the agent''s approvals are not live now, or NULL when they are: not_a_decider (neither of operator kind in the registry nor named by a standing declaration), no_active_key (it holds no key whose revoked_at is null). Migration 174 / SMD-5000.';
 
 -- The brain's copy of a ticket's text: board-sync's canonical of the issue.
--- present false with a problem when there is none, or it can't be read as the
--- issue's JSON with a string title.
+-- present false with a problem and its problem_code when there is none, or it
+-- can't be read as the issue's JSON with a string title.
 CREATE OR REPLACE FUNCTION ob1_approval_copy(p_issue text,
   OUT present boolean, OUT problem text, OUT problem_code text, OUT title_sha256 text, OUT description_sha256 text,
   OUT copied_at timestamptz, OUT linear_updated_at text)
@@ -494,7 +503,8 @@ $$;
 COMMENT ON FUNCTION ob1_approval_json(ticket_approvals) IS
   'One approval as jsonb: id, seq (the order written, the listing''s cursor), issue, title_sha256, description_sha256, text_copied_at, linear_updated_at, policy, reasons, decider {name, agent_id, kind, declared}, approved_at, closed_at, close_reason, closed_by, withdrawn_by {name, agent_id}. Migration 174 / SMD-5000.';
 
--- READ COMMITTED alone, checked before a writer reads anything (068's rule).
+-- READ COMMITTED alone, checked before a writer reads anything (068's rule),
+-- then the ticket's advisory lock.
 CREATE OR REPLACE FUNCTION ob1_approval_begin(p_issue text, p_what text)
 RETURNS void
 LANGUAGE plpgsql
@@ -605,7 +615,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION approve_ticket(text, text, text, text, text, jsonb) IS
-  'A decider approves a ticket for the agent runner: the ticket''s title and description as board-sync copied them, hashed, with the policy and reasons given, stamped with the key from the envelope. Returns {outcome: approved | unchanged | refused, code, message, approval, replaced, copy}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), one neither of operator kind nor a declared decider (NOT_A_DECIDER), one whose agent holds no key not revoked (NO_ACTIVE_KEY), a ticket with no readable copy (NO_BOARD_COPY), a pinned hash the copy does not match (TEXT_DIFFERS, with differs). The same approval again is unchanged and writes nothing; another closes the decider''s open one as replaced. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 174 / SMD-5000.';
+  'A decider approves a ticket for the agent runner: the ticket''s title and description as board-sync copied them, hashed, with the policy and reasons given, stamped with the key from the envelope. Returns {outcome: approved | unchanged | refused, code, message, approval, replaced, copy}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), one neither of operator kind nor a declared decider (NOT_A_DECIDER, with kind and agent_id), one whose agent holds no key not revoked (NO_ACTIVE_KEY), a ticket with no readable copy (NO_BOARD_COPY, with problem: the copy''s problem_code), a pinned hash the copy does not match (TEXT_DIFFERS, with differs). The same approval again is unchanged and writes nothing; another closes the decider''s open one as replaced. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 174 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION withdraw_ticket_approval(p_issue text, p_actor jsonb DEFAULT NULL)
 RETURNS jsonb
@@ -643,7 +653,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION withdraw_ticket_approval(text, jsonb) IS
-  'Withdraws approvals of a ticket: an operator key every open one, any other key its own. Each closes as withdrawn, naming the key that withdrew it, and stays in the history. Returns {outcome: withdrawn | nothing_to_withdraw | refused, code, message, withdrawn: [approvals]}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY). Raises on a malformed ticket key (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 174 / SMD-5000.';
+  'Withdraws approvals of a ticket: an operator key every open one, any other key its own. Each closes as withdrawn, naming the key that withdrew it, and stays in the history. Returns {outcome: withdrawn | nothing_to_withdraw | refused, code, message, withdrawn: [approvals]}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY). Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 174 / SMD-5000.';
 
 -- One approval as the read shows it: the row, whether it is live and why not,
 -- and whether its hashes match the brain's copy now.

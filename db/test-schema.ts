@@ -9932,10 +9932,10 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
   }
 }
 
-console.log("\n[158] Migration 174: ticket approvals — an operator key approves a ticket's text as board-sync copied it, hashed, the decider stamped from the envelope; the same approval again unchanged, another replacing it, closed_by naming the new row; a pinned hash in any case taken, one the copy does not match refused naming the title or the description; an agent key refused until the operator names it a decider, a capture-only key and a key with no agent id refused whatever their kind; no copy, another media type, a copy that is not JSON or holds no string title refused; a declared decider's approval not live once the declaration is withdrawn, and an agent's once it holds no key not revoked, one of two keys revoked leaving it live; matches_copy false once the copy changes; a withdrawal of the caller's own, an operator's of every open one, nothing to withdraw; the listing across tickets; append-only but for a window's close; the raises; the hashes equal sha256 of the text as UTF-8, a null description as the empty string; a re-apply keeping every row (SMD-5000)");
+console.log("\n[158] Migration 174: ticket approvals — the two tables and eleven functions commented naming 174, and four refusing triggers; an operator key approves a ticket's text as board-sync copied it, the hashes sha256 of the text as UTF-8 (a null description as the empty string), the decider stamped from the envelope; the same approval again unchanged, another replacing it, closed_by naming the new row; a pinned hash in any case taken, one the copy does not match refused naming the title or the description; an agent key refused until the operator names it a decider; a capture-only key, an envelope stating no write scope and a key with no agent id refused whatever their kind, and an operator holding no key not revoked; no copy, another media type, a copy that is not JSON or holds no string title refused; a declared decider's approval not live once the declaration is withdrawn and live again once it is declared again, and an agent's once it holds no key not revoked, one of two keys revoked leaving it live; matches_copy false once the copy changes; the text, the policy, or the decider's declaration, kind or name, each changed alone, a new approval; a withdrawal of the caller's own, an operator's of every open one, nothing to withdraw; the listing across tickets; append-only but for a window's close; the raises; one ticket's read holding its open approvals and its newest 100 closed; the listing's page of 1000 and its cursor; a re-apply keeping every row (SMD-5000)");
 {
   type J = Record<string, unknown>;
-  type Approval = { id: string; seq: number; issue: string; title_sha256: string; description_sha256: string; text_copied_at: string; linear_updated_at: string | null; approved_at: string; policy: string | null; reasons: string | null; decider: { name: string; agent_id: string; kind: string | null; declared: boolean }; closed_at: string | null; close_reason: string | null; closed_by: string | null; withdrawn_by: { name: string } | null; live?: boolean; not_live?: string[] | null; matches_copy?: boolean | null };
+  type Approval = { id: string; seq: number; issue: string; title_sha256: string; description_sha256: string; text_copied_at: string; linear_updated_at: string | null; policy: string | null; reasons: string | null; decider: { name: string; agent_id: string; kind: string | null; declared: boolean }; closed_at: string | null; close_reason: string | null; closed_by: string | null; withdrawn_by: { name: string } | null; live?: boolean; not_live?: string[] | null; matches_copy?: boolean | null };
   type Ans = { outcome: string; code?: string; message?: string; problem?: string; kind?: string | null; agent_id?: string; differs?: string[]; approval?: Approval; replaced?: string | null; copy?: J; withdrawn?: Approval[] };
   type Read = { issue: string | null; copy: J | null; approvals: Approval[]; truncated?: boolean; next_before_seq?: number | null; history_truncated?: boolean; closed_more?: number };
   const file = files.find((f) => f.endsWith("_ticket_approvals.sql")) ?? "no _ticket_approvals.sql";
@@ -9993,9 +9993,9 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
     const ap = first.approval!;
     assert(first.outcome === "approved" && ap.issue === "SMD-9101" && ap.title_sha256 === hex(A.title) && ap.description_sha256 === hex(A.description)
         && ap.reasons === "small, and clear" && ap.decider.name === OP.name && ap.decider.agent_id === OP.agent_id && ap.decider.kind === "operator" && ap.decider.declared === false
-        && first.replaced === null && (first.copy as J).linear_updated_at === A.updatedAt
-        && ap.text_copied_at === (first.copy as J).copied_at && ap.linear_updated_at === A.updatedAt,
-      `an operator key's approval: the title and description hashed as sha256 of their UTF-8 (a non-ASCII title too), the key upper-cased, the reasons cleaned, the decider stamped (${JSON.stringify(first).slice(0, 300)})`);
+        && first.replaced === null && first.copy!.linear_updated_at === A.updatedAt
+        && ap.text_copied_at === first.copy!.copied_at && ap.linear_updated_at === A.updatedAt,
+      `an operator key's approval: the title and description hashed as sha256 of their UTF-8 (a non-ASCII title too), a pin in upper case taken, the key upper-cased, the reasons cleaned, the decider stamped, nothing replaced, the copy's time and the issue's updatedAt stored (${JSON.stringify(first).slice(0, 300)})`);
     const nullDesc = await approve(OP, { issue: "SMD-9102" });
     assert(nullDesc.outcome === "approved" && nullDesc.approval!.description_sha256 === hex(""),
       `a description Linear holds as null hashes as the empty string (${nullDesc.approval?.description_sha256})`);
@@ -10007,7 +10007,7 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
     assert(again.outcome === "unchanged" && again.approval!.id === ap.id
         && other.outcome === "approved" && other.replaced === ap.id && other.approval!.policy === "docs only"
         && closed.close_reason === "replaced" && closed.closed_by === other.approval!.id && closed.live === false && JSON.stringify(closed.not_live) === JSON.stringify(["replaced"]),
-      `the same approval again is unchanged; another replaces it, the old row closed naming the new (${again.outcome}, ${other.outcome}, ${closed.close_reason})`);
+      `the same approval again is unchanged; another replaces it, its policy cleaned, the old row closed naming the new and not live (replaced) (${again.outcome}, ${other.outcome}, ${closed.close_reason})`);
 
     // A pin the copy does not match is refused, naming which text; nothing is written.
     const before = (await read("SMD-9101")).approvals.length;
@@ -10019,14 +10019,15 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
       `a pinned title the copy does not match is refused naming the title, both naming both; nothing written (${pinT.message} | ${pinBoth.message})`);
 
     // Who may approve: an agent key not declared; a capture-only key, an operator key's envelope stating no scope (a read
-    // key's, as the server sends one) or the read scope; a key the registry does not know; an unclassified agent whose
-    // key is named as an operator's label (its kind read by its agent id alone, as the live rule reads it).
+    // key's, as the server sends one) or the read scope, and a withdrawal stating none; a key the registry does not know;
+    // an unclassified agent whose key is named as an operator's label (its kind read by its agent id alone, as the live
+    // rule reads it); an operator whose agent holds no key.
     const bot = await approve(BOT);
     const cap = await approve(CAP);
     const noScope = await approve({ name: OP.name, agent_id: OP.agent_id });
     const readScope = await approve({ ...OP, scope: "read" });
     const nobody = await approve(NOBODY);
-    const byName = await approve({ name: "[158] op", agent_id: await idOf("[158] unclassified"), scope: "write" });
+    const byName = await approve({ name: OP.name, agent_id: await idOf("[158] unclassified"), scope: "write" });
     const noScopeOut = await withdraw({ name: OP.name, agent_id: OP.agent_id });
     const keyless = await approve({ name: "[158] keyless", agent_id: await idOf("[158] keyless"), scope: "write" });
     // A decider whose every key is revoked: refused as one with none, then its key restored for what follows.
@@ -10037,14 +10038,14 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
         && nobody.code === "APPROVAL_UNATTRIBUTED" && byName.code === "NOT_A_DECIDER" && noScopeOut.code === "READ_ONLY_KEY"
         && keyless.code === "NO_ACTIVE_KEY" && /holds no key that is not revoked/.test(keyless.message ?? "") && revokedOut.code === "NO_ACTIVE_KEY"
         && /\(agent [0-9a-f-]{36}, of kind none\) is not a decider/.test(byName.message ?? "") && (await read("SMD-9101")).approvals.length === before,
-      `an undeclared agent key is not a decider; a capture-only key and an envelope stating no write scope are refused READ_ONLY_KEY, a withdrawal too; a key with no agent id is unattributed; an unclassified agent under an operator's name is not a decider; an operator whose agent holds no key, or only revoked ones, is refused NO_ACTIVE_KEY; the by-name refusal names the agent and its kind; nothing written (${bot.code}, ${cap.code}, ${noScope.code}, ${readScope.code}, ${nobody.code}, ${byName.code}, ${noScopeOut.code}, ${keyless.code}, ${revokedOut.code})`);
+      `an undeclared agent key is not a decider, the refusal carrying its kind and agent id; a capture-only key and an envelope stating no write scope are refused READ_ONLY_KEY, a withdrawal too; a key with no agent id is unattributed; an unclassified agent under an operator's name is not a decider, of kind null; an operator whose agent holds no key, or only revoked ones, is refused NO_ACTIVE_KEY; the by-name refusal names the agent and its kind; nothing written (${bot.code}, ${cap.code}, ${noScope.code}, ${readScope.code}, ${nobody.code}, ${byName.code}, ${noScopeOut.code}, ${keyless.code}, ${revokedOut.code})`);
 
     // No copy, another media type, a copy that is not JSON, one with no string title.
     const copies = await Promise.all(["SMD-9100", "SMD-9103", "SMD-9104", "SMD-9105"].map((issue) => approve(OP, { issue })));
     assert(copies.every((c) => c.outcome === "refused" && c.code === "NO_BOARD_COPY") && JSON.stringify(copies.map((c) => c.problem)) === JSON.stringify(["no_copy", "media_type", "not_json", "shape"])
         && (await read("SMD-9103")).copy?.problem_code === "media_type"
         && /holds no copy/.test(copies[0].message ?? "") && /is text\/markdown, not the issue's JSON/.test(copies[1].message ?? "") && /is not JSON/.test(copies[2].message ?? "") && /no string title/.test(copies[3].message ?? ""),
-      `no copy, a markdown copy, one that is not JSON and one with no string title are each refused NO_BOARD_COPY, saying which (${copies.map((c) => c.message).join(" | ")})`);
+      `no copy, a markdown copy, one that is not JSON and one with no string title are each refused NO_BOARD_COPY, saying which in its problem and message, and the read's copy names its problem_code (${copies.map((c) => c.message).join(" | ")})`);
 
     // The operator names the agent a decider: it approves, declared. Withdrawn, its approval is not live.
     const declared = (await db.query<{ r: J }>(`SELECT declare_approval_decider('[158] bot') AS r`)).rows[0].r;
@@ -10102,7 +10103,7 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
         && reName.replaced === reKind.approval!.id && reName.approval!.decider.name === "[158] op2 renamed",
       `the same decider, policy and reasons once the copy changed approve the new text, replacing the old; the policy alone, the decider's declaration, its kind and its name each write a new approval (${reCopy.outcome}, ${rePolicy.outcome}, ${reDeclared.outcome}, ${reKind.outcome}, ${reName.outcome})`);
 
-    // Withdrawals: an agent key closes its own alone, decider no longer or not; an operator key every open one on the
+    // Withdrawals: an agent key closes its own alone, though no longer a decider; an operator key every open one on the
     // ticket; then nothing is left; a key with no agent id is refused.
     const op2Ok = await approve(OP2);
     const own = await withdraw(BOT);
@@ -10120,7 +10121,7 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
     const listed = await read(null);
     const mine = listed.approvals.filter((a) => a.issue.startsWith("SMD-91"));
     assert(listed.issue === null && listed.copy === null && listed.truncated === false && listed.next_before_seq === null && mine.length === 1 && mine[0].issue === "SMD-9102" && mine[0].matches_copy === true && mine[0].live === true,
-      `with no ticket, the open approvals on every ticket, each matched against its own copy (${JSON.stringify(mine.map((a) => [a.issue, a.matches_copy]))})`);
+      `with no ticket, the open approvals on every ticket, each matched against its own copy and live, the page not truncated and naming no next (${JSON.stringify(mine.map((a) => [a.issue, a.matches_copy]))})`);
 
     // Append-only but for closing a window: a closed row is not reopened or edited, nothing is deleted, a declaration's label is held.
     const refusals = await Promise.all([
@@ -10156,11 +10157,11 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
     await db.query(`INSERT INTO ticket_approvals (issue, title_sha256, description_sha256, text_copied_at, decider_name, decider_agent_id, decider_kind, decider_declared, approved_at, closed_at, close_reason, withdrawn_by_name, withdrawn_by_agent_id)
        SELECT 'SMD-9102', repeat('1', 64), repeat('1', 64), now(), '[158] op2', $1::uuid, 'operator', false, now(), now(), 'withdrawn', '[158] op2', $1::uuid FROM generate_series(1, 105)`, [OP2.agent_id]);
     const history = await read("SMD-9102");
-    const closedSeqs = (await db.query<{ id: string }>(`SELECT id::text FROM ticket_approvals WHERE issue = 'SMD-9102' AND closed_at IS NOT NULL ORDER BY seq DESC LIMIT 100`)).rows.map((r) => r.id);
+    const newestClosed = (await db.query<{ id: string }>(`SELECT id::text FROM ticket_approvals WHERE issue = 'SMD-9102' AND closed_at IS NOT NULL ORDER BY seq DESC LIMIT 100`)).rows.map((r) => r.id);
     const openOnes = history.approvals.filter((a) => a.closed_at === null);
     assert(history.history_truncated === true && history.truncated === undefined && history.closed_more === 5 && openOnes.length === 1 && openOnes[0].id === nullDesc.approval!.id
-        && history.approvals.length === 101 && JSON.stringify(history.approvals.filter((a) => a.closed_at !== null).map((a) => a.id).sort()) === JSON.stringify([...closedSeqs].sort()),
-      `one ticket's read holds its open approval and its newest 100 closed ones, truncated, counting the 5 older left out (${history.approvals.length}, ${history.closed_more})`);
+        && history.approvals.length === 101 && JSON.stringify(history.approvals.filter((a) => a.closed_at !== null).map((a) => a.id).sort()) === JSON.stringify(newestClosed.sort()),
+      `one ticket's read holds its open approval and its newest 100 closed ones, saying history_truncated (not the listing's truncated) and counting the 5 older left out (${history.approvals.length}, ${history.closed_more})`);
 
     // The listing across tickets stops at 1000 open approvals and says more are open.
     await db.query(`INSERT INTO ticket_approvals (issue, title_sha256, description_sha256, text_copied_at, decider_name, decider_agent_id, decider_kind, decider_declared, approved_at)

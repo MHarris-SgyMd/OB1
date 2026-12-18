@@ -8940,7 +8940,7 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20de] Migration 174: onto a populated brain at the file before it — refused by name without 053's thought_sources or 115's ob1_work_claim_issue, nothing made; then applied: a ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description; two approvals by one decider at once, the second waits for the first's lock and replaces it, one open; a role granted the claims group before the file approves after it, and board-sync's kind of role, SELECT and UPDATE on work_claims alone, gets nothing; a role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges, one without the claims group refused naming the table, and neither names a decider; a re-apply keeps every row (SMD-5000)");
+console.log("\n[20de] Migration 174: onto a populated brain at the file before it — refused by name without 053's thought_sources or 115's ob1_work_claim_issue, nothing made; then applied: a ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description, the copy's time before the approval's and the issue's updatedAt kept; a role granted the claims group before the file approves after it, board-sync's kind of role, SELECT and UPDATE on work_claims alone, gets nothing, and a PUBLIC grant of INSERT on work_claims is not carried; two approvals by one decider at once, the second waits for the first's lock and replaces it, one open; a role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges and cannot name a decider, one without the claims group refused naming the table; a re-apply keeps every row (SMD-5000)");
 {
   const the174 = MIGRATIONS.find((f) => /^\d{3}_ticket_approvals\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the174.slice(0, 3);
@@ -8959,7 +8959,7 @@ console.log("\n[20de] Migration 174: onto a populated brain at the file before i
     const issue = { identifier: "SMD-9301", title: "Approve me — once", description: "## Problem\n\nThe café's line.\n", updatedAt: "2026-12-17T09:00:00.000Z" };
     const t = String((await sql`INSERT INTO thoughts (content) VALUES ('SMD-9301 — upgrade 174: a ticket') RETURNING id`)[0].id);
     await sql`SELECT record_thought_source(${t}::uuid, 'linear', 'SMD-9301', ${JSON.stringify(issue)}, 'application/vnd.linear.issue+json')`;
-    type Ans = { outcome: string; code?: string; replaced?: string | null; approval?: { id: string; title_sha256: string; description_sha256: string; closed_by: string | null; text_copied_at: string; approved_at: string; linear_updated_at: string | null } };
+    type Ans = { outcome: string; replaced?: string | null; approval?: { title_sha256: string; description_sha256: string; text_copied_at: string; approved_at: string; linear_updated_at: string | null } };
     const approve = async (db: SQL, reasons: string, actor = OP) => (await db`SELECT approve_ticket('SMD-9301', NULL, ${reasons}, NULL, NULL, (${actor}::text)::jsonb) AS r`)[0].r as Ans;
     const apply174 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the174 }).then(() => "applied", (e: Error) => e.message);
     // Before 174: a role granted the capture, server and claims groups as a brain at the file before holds them (an
@@ -8994,7 +8994,7 @@ console.log("\n[20de] Migration 174: onto a populated brain at the file before i
       `applied: the ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description, the copy's time before the approval's and the issue's updatedAt kept (${first.outcome}, ${first.approval?.text_copied_at} < ${first.approval?.approved_at})`);
 
     // The grant carried: the role granted the claims group before 174 holds the new tables' grants and approves; the
-    // role holding SELECT and UPDATE on work_claims alone holds nothing on them.
+    // role holding SELECT and UPDATE on work_claims alone holds nothing on them, and PUBLIC's INSERT is not carried.
     const held = async (role: string) => (await sql`SELECT has_table_privilege(${role}, 'ticket_approvals', 'SELECT') AS s, has_table_privilege(${role}, 'ticket_approvals', 'INSERT') AS i,
         has_table_privilege(${role}, 'ticket_approvals', 'UPDATE') AS u, has_table_privilege(${role}, 'approval_deciders', 'SELECT') AS d, has_table_privilege(${role}, 'approval_deciders', 'INSERT') AS di`)[0] as Record<string, boolean>;
     const heldBefore = await held(ROLES[2]), heldClosed = await held(ROLES[3]);
@@ -9030,8 +9030,8 @@ console.log("\n[20de] Migration 174: onto a populated brain at the file before i
         && rows[2].reasons === "from A" && rows[2].close_reason === "replaced" && rows[2].closed_by === rows[3].id && ans.replaced === rows[2].id,
       `two approvals by one decider at once: the second waits for the first (${waitedMs} ms), then replaces it; one open (${JSON.stringify(rows.map((r) => [r.reasons, r.open, r.close_reason]))})`);
 
-    // A role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges; one
-    // without the claims group is refused naming the table; neither can name a decider.
+    // A role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges, but
+    // cannot name a decider; one without the claims group is refused naming the table.
     for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"] })) await sql.unsafe(st);
     for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"] })) await sql.unsafe(st);
     const asRole = async (role: string, call: string) => {

@@ -3082,34 +3082,35 @@ with an agent id, whose envelope states the `write` scope, that is of operator
 kind by its agent id or named by a standing declaration in `approval_deciders`
 (`declare_approval_decider`, the operator's by psql, as `declare_priority_source`):
 refused `APPROVAL_UNATTRIBUTED`, `READ_ONLY_KEY` (no scope stated, as for a read
-key, or another; fail closed, as 116's writers), `NOT_A_DECIDER` and
-`NO_ACTIVE_KEY` (its agent holds no key not revoked); a ticket
-with no readable copy is `NO_BOARD_COPY`, and a hash
-the caller pinned that the copy does not match is `TEXT_DIFFERS`, naming the title
-or the description. The same approval again is `unchanged`; another closes the
-decider's open one as replaced. `withdraw_ticket_approval` closes an operator's
-choice of every open approval on the ticket, any other key's its own.
-`ticket_approvals(issue)` reads a ticket's open approvals and its newest 100 closed
-ones with the copy's hashes, each `live` (open, its agent a decider now and holding
-a key not revoked) or saying why not, and `matches_copy`, `closed_more` counting
-the older closed ones left out (`history_truncated`); with no issue, the open
-approvals on every ticket, the newest first, a page of 1000, `truncated` and
-`next_before_seq` when more are open, which `ticket_approvals(NULL, before_seq)`
-reads. A copy problem carries a `problem_code` (`no_copy`, `media_type`,
-`not_json`, `shape`), and `NOT_A_DECIDER` the key's kind and agent id. Append-only but for closing a window, both tables, by
-trigger. Revoked means `ob1_agent_keys.revoked_at`: a key only taken out of
-`MCP_ACCESS_KEYS` leaves its agent's approvals live until they are withdrawn. A
-withdrawn declaration, or the agent's last key revoked, suspends its open
-approvals, and a later declaration, or a key not revoked again, revives them; a
-row records the agent, not the key, so after a leaked key withdraw the agent's
-approvals. The rules bind callers of the functions: a role holding the claims group
-can write the table directly, as 116's group can its own. The claims group's
+key, or another; fail closed, as 116's writers), `NOT_A_DECIDER` (with the key's
+kind and agent id) and `NO_ACTIVE_KEY` (its agent holds no key not revoked); a
+ticket with no readable copy is `NO_BOARD_COPY` (with the copy's problem code),
+and a hash the caller pinned that the copy does not match is `TEXT_DIFFERS`,
+naming the title or the description. The same approval again is `unchanged`;
+another closes the decider's open one as replaced. `withdraw_ticket_approval`
+closes every open approval on the ticket when an operator key calls it, and the
+key's own when any other key does. `ticket_approvals(issue)` reads a ticket's
+open approvals and its newest 100 closed ones with the copy's hashes, each
+`live` (open, its agent a decider now and holding a key not revoked) or saying
+why not, and `matches_copy`, `closed_more` counting the older closed ones left
+out (`history_truncated`); with no issue, the open approvals on every ticket,
+the newest first, a page of 1000, `truncated` and `next_before_seq` when more
+are open, which `ticket_approvals(NULL, before_seq)` reads. A copy problem
+carries a `problem_code` (`no_copy`, `media_type`, `not_json`, `shape`).
+Append-only but for closing a window, both tables, by trigger. Revoked means
+`ob1_agent_keys.revoked_at`: a key only taken out of `MCP_ACCESS_KEYS` leaves
+its agent's approvals live until they are withdrawn. A withdrawn declaration, or
+the agent's last key revoked, suspends its open approvals, and a later
+declaration, or a key not revoked again, revives them; a row records the agent,
+not the key, so after a leaked key withdraw the agent's approvals. The rules
+bind callers of the functions: a role holding the claims group can write
+`ticket_approvals` directly, as 116's group can its own. The claims group's
 grants on both tables are carried to every role holding INSERT on `work_claims`
-(140's and 158's carry), so a role granted before 174 needs no `--grant` again;
-board-sync's role, which holds SELECT and UPDATE there, gets nothing. The runner
-reads them in SMD-5000's PR 2, hashing Linear's text at each tick. Needs 008, 010,
-046, 053, 061 and 115; a re-apply keeps every row and grant. test-schema [158],
-test-upgrade [20de].
+(140's and 158's carry; PUBLIC passed over), so a role granted before 174 needs
+no `--grant` again; board-sync's role, which holds SELECT and UPDATE there, gets
+nothing. The runner reads them in SMD-5000's PR 2, hashing Linear's text at each
+tick. Needs 008, 010, 046, 053, 061 and 115; a re-apply keeps every row and
+grant. test-schema [158], test-upgrade [20de].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
