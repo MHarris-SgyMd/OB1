@@ -687,7 +687,8 @@ export async function candidateRuleHas079(sql: SQL): Promise<boolean> {
  * What the leftover rule reads of a stale proposal's pair, as a SELECT list over the proposal `p`, its older thought
  * `o` and its newer one `me`: each side's vector, and the candidate rule's other terms. One text for the pass's
  * read of a thought's stale rows and for a --rejudge request's read of its pair (SMD-4446 PR 4, review pass 2).
- * `lineage_pair` is 066's own predicate (SMD-2292: a derivation and its input are never paired), NULL-safe.
+ * `lineage_pair` is 066's own predicate (SMD-2292: a derivation and its input are never paired), NULL-safe;
+ * `a_day_apart`, 029's day rule: the older thought captured at least a calendar day (UTC) before the newer.
  */
 export const STALE_PAIR_TERMS_SQL = `(o.embedding IS NULL) AS older_vectorless, (me.embedding IS NULL) AS newer_vectorless,
              CASE WHEN o.embedding IS NOT NULL AND me.embedding IS NOT NULL THEN 1 - (o.embedding <=> me.embedding) END AS similarity,
@@ -695,8 +696,9 @@ export const STALE_PAIR_TERMS_SQL = `(o.embedding IS NULL) AS older_vectorless, 
                WHERE a.thought_id = p.older_id AND b.thought_id = p.newer_id) AS shared,
              (o.supersedes = p.newer_id OR me.supersedes = p.older_id
               OR EXISTS (SELECT 1 FROM thoughts s WHERE s.supersedes IN (p.older_id, p.newer_id))) AS superseded,
-             (COALESCE(me.derived_from @> jsonb_build_array(o.id::text), false) OR COALESCE(o.derived_from @> jsonb_build_array(me.id::text), false)) AS lineage_pair`;
-export type StalePairTerms = { older_vectorless: boolean; newer_vectorless: boolean; similarity: number | null; shared: number; superseded: boolean; lineage_pair: boolean };
+             (COALESCE(me.derived_from @> jsonb_build_array(o.id::text), false) OR COALESCE(o.derived_from @> jsonb_build_array(me.id::text), false)) AS lineage_pair,
+             ((o.created_at AT TIME ZONE 'UTC')::date < (me.created_at AT TIME ZONE 'UTC')::date) AS a_day_apart`;
+export type StalePairTerms = { older_vectorless: boolean; newer_vectorless: boolean; similarity: number | null; shared: number; superseded: boolean; lineage_pair: boolean; a_day_apart: boolean };
 /**
  * Why a pair is no candidate, from the rule's own terms: a side superseded, a lineage pair, two tickets Linear
  * links, no shared entity, or under this run's similarity floor (a stricter --min-sim than the one the pair was
@@ -713,7 +715,21 @@ export async function notCandidateWhy(ctx: ReviewContext, olderId: string, newer
  * …by the terms that need no vector, or null where none of them holds: what is so of a pair whether or not each
  * side has a vector yet. A --rejudge request reads these for a pair a side of which has none (review pass 3 of
  * SMD-4446 PR 4): such a pair waits for its vector, and the pass then settles it unjudged where one of these holds.
+ * (The day rule needs no vector either, and is pairLeftTheRule's: the pass's own note names it in its remainder.)
  */
+/**
+ * Whether a pair has left the candidate rule, by the rule's terms read for that one pair, and why; null where every
+ * term admits it, or where only a vector is missing (the similarity floor then waits for it). A --rejudge request's
+ * read (review pass 5 of SMD-4446 PR 4): it asks before the proposal is stale, when the rule's own function
+ * leaves the pair out for its pending proposal, and that function ranks every neighbour of the newer thought.
+ * The terms are consolidation_candidates' (079's body): a term that function gains is to be added here.
+ */
+export async function pairLeftTheRule(ctx: ReviewContext, olderId: string, newerId: string, t: StalePairTerms, has079: boolean): Promise<string | null> {
+  return (await notCandidateWhateverTheVectors(ctx, olderId, newerId, t, has079))
+    ?? (!t.a_day_apart ? "its two thoughts captured on one day, or the older one after the newer (the day rule)"
+      : t.similarity !== null && t.similarity < ctx.minSim ? `under the similarity floor ${ctx.minSim} (cosine ${t.similarity.toFixed(3)})`
+      : null);
+}
 export async function notCandidateWhateverTheVectors(ctx: ReviewContext, olderId: string, newerId: string, t: StalePairTerms, has079: boolean): Promise<string | null> {
   return t.superseded ? "a side superseded"
     : t.lineage_pair ? "a lineage pair — one side derived from the other (066's rule)"
@@ -786,7 +802,7 @@ const REJUDGE_MISSING = /rejudge_supersession_proposal\(uuid\) does not exist/;
  * missing, 2 for that --after, 130 for a caller's signal before a decision.
  */
 export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number> {
-  const { sql, out, err, after: AFTER, partsAfter: PARTS_AFTER, minSim: MIN_SIM } = ctx;
+  const { sql, out, err, after: AFTER, partsAfter: PARTS_AFTER } = ctx;
   const { list: LIST, parts: PARTS, accept: ACCEPT, reject: REJECT, rejudge: REJUDGE, acceptPart: ACCEPT_PART, rejectPart: REJECT_PART, was: WAS, wasAt: WAS_AT, direction: DIRECTION, force: FORCE, note: NOTE, staleDays: STALE_DAYS, passActor, actorName, stoppedEarly } = run;
   let code = 0;
   // A --after time Postgres cannot read — a year 0, past its range, which the cursor's shape admits — is the caller's,
@@ -855,48 +871,29 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
     // Before it, a read of the pair (review pass 2). A pair the candidate rule no longer admits is not judged again:
     // the pass settles its stale proposal with no judgement of its texts (the leftover rule), a rejection no second
     // request reopens, and records no part. So such a request is refused with the rule's reason, in the pass's own
-    // words (notCandidateWhy), and nothing is written. A pair a side of which has no vector is no candidate yet and
-    // waits, as the pass leaves it: asked for, with its standing said; but not where a term that needs no vector
-    // already rules it out (review pass 3): the vector's arrival changes none of those. Only the similarity floor
-    // waits for the vector.
+    // words, and nothing is written. A pair a side of which has no vector is no candidate yet and waits, as the pass
+    // leaves it: asked for, with its standing said; but not where a term that needs no vector already rules it out
+    // (review pass 3): the vector's arrival changes none of those. Only the similarity floor waits for the vector.
     //
-    // The rule is asked itself, and a pending row holds its pair out of consolidation_candidates. So the read is made
-    // in a transaction of its own that sets the row stale under the row's lock alone and is always rolled back: what
-    // the rule would say of the pair were its proposal stale. Review pass 4: pass 2 made the read inside the
-    // request's transaction, under the supersession advisory lock, and the rule ranks every thought that shares an
-    // entity with the newer one before one pair can be picked out: for that long every review, settle and rebuild
-    // on the brain waited. Here only this proposal's row is held meanwhile, and the request is a statement of its
-    // own, as 173 asks. A row that moves between the two is answered by the function as it stands then.
-    type Pair = StalePairTerms & { older_id: string; newer_id: string; candidate: boolean };
-    class Probed extends Error {
-      constructor(readonly found: { pending: boolean; why: string | null }) { super("the pair was read; nothing is kept"); }
-    }
-    let probed: { pending: boolean; why: string | null } = { pending: false, why: null };
-    try {
-      await sql.begin(async (tx) => {
-        const pending = ((await tx`UPDATE supersession_proposals SET status = 'stale' WHERE id = ${REJUDGE}::uuid AND status = 'pending' RETURNING 1 AS x`) as unknown[]).length === 1;
-        const [pair] = (await tx`
-          SELECT p.older_id::text AS older_id, p.newer_id::text AS newer_id, ${tx.unsafe(STALE_PAIR_TERMS_SQL)},
-                 EXISTS (SELECT 1 FROM consolidation_candidates(p.newer_id, 2147483647, ${MIN_SIM}::float) c WHERE c.older_id = p.older_id) AS candidate
-            FROM supersession_proposals p JOIN thoughts o ON o.id = p.older_id JOIN thoughts me ON me.id = p.newer_id
-           WHERE p.id = ${REJUDGE}::uuid AND p.status = 'stale'`) as Pair[];
-        let why: string | null = null;
-        if (pair && !pair.candidate) {
-          // Whether 079's exclusion is the rule's, read as the run reads it (candidateRuleHas079; review pass 4: read
-          // as "its predicate exists", a brain with 063 re-applied over 079 was refused a pair its rule admits).
-          const inTx = { ...ctx, sql: tx as unknown as SQL };
-          const has079 = await candidateRuleHas079(inTx.sql);
-          // Short of a vector, the terms that need none alone; null there is "it waits for the vector".
-          why = pair.older_vectorless || pair.newer_vectorless
-            ? await notCandidateWhateverTheVectors(inTx, pair.older_id, pair.newer_id, pair, has079)
-            : await notCandidateWhy(inTx, pair.older_id, pair.newer_id, pair, has079);
-        }
-        throw new Probed({ pending, why });
-      });
-    } catch (e) {
-      if (!(e instanceof Probed)) throw e;
-      probed = e.found;
-    }
+    // The pair is read by the rule's own terms (pairLeftTheRule), one pair's worth, with no write and no lock. The
+    // rule's function cannot be asked of a pending row, whose pair it leaves out, and it ranks every thought that
+    // shares an entity with the newer one before a pair can be picked from it. Pass 2 asked it inside the request's
+    // transaction, under the supersession advisory lock (every review, settle and rebuild waited for the read);
+    // pass 4 asked it in a transaction that set the row stale under its own lock and rolled back (a decision on
+    // that proposal then waited on the row holding the advisory lock, and the brain behind it: review pass 5). A
+    // term the rule gains is to be added to the terms here, as the pass's settle note needs it too. A row that
+    // moves between this read and the request is answered by the function as it stands then.
+    type Pair = StalePairTerms & { status: string; older_id: string; newer_id: string };
+    const [pair] = (await sql`
+      SELECT p.status, p.older_id::text AS older_id, p.newer_id::text AS newer_id, ${sql.unsafe(STALE_PAIR_TERMS_SQL)}
+        FROM supersession_proposals p JOIN thoughts o ON o.id = p.older_id JOIN thoughts me ON me.id = p.newer_id
+       WHERE p.id = ${REJUDGE}::uuid AND p.status IN ('pending', 'stale')`) as Pair[];
+    const probed = {
+      pending: pair?.status === "pending",
+      // Whether 079's exclusion is the rule's, read as the run reads it (candidateRuleHas079; review pass 4: read as
+      // "its predicate exists", a brain with 063 re-applied over 079 was refused a pair its rule admits).
+      why: pair ? await pairLeftTheRule(ctx, pair.older_id, pair.newer_id, pair, await candidateRuleHas079(sql)) : null,
+    };
     if (probed.pending && probed.why !== null) {
       code = 1;
       err(`  rejudge refused: its pair no longer meets the candidate rule — ${probed.why}. A run would settle the proposal with no judgement of its texts and record no part, and that rejection is the pass's to reopen, not a request's. Nothing is written: the proposal stays pending (--reject decides it; --min-sim beside --rejudge reads the rule under the floor the pass runs with)`);

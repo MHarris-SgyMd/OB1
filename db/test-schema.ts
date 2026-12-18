@@ -13866,9 +13866,9 @@ console.log("\n[157] Migration 173: a pending proposal set stale on request — 
     const lockAt = body.indexOf("pg_advisory_xact_lock(hashtext('ob1:supersession-review'))"), readAt = body.indexOf("FOR UPDATE");
     assert(forms.length === 1 && forms[0].a === "p_id uuid" && forms[0].d === false && new RegExp(`Migration ${NUM} / SMD-4446`).test(comment)
         && /ob1:a-rejudge-asks-and-decides-nothing/.test(body) && /ob1:a-rejudge-is-of-the-row-as-asked/.test(body) && lockAt > 0 && readAt > lockAt
-        && body.indexOf("SELECT status INTO v_seen") > 0 && body.indexOf("SELECT status INTO v_seen") < lockAt
+        && body.indexOf("SELECT status, judged_at INTO v_seen, v_seen_at") > 0 && body.indexOf("SELECT status, judged_at INTO v_seen, v_seen_at") < lockAt
         && (await statusComment()).split("rejudge_supersession_proposal").length === 2 && /067/.test(await statusComment()),
-      `one rejudge_supersession_proposal(uuid), not SECURITY DEFINER, its comment naming ${NUM}; the body holds its two sentinels, reads the status as the request finds it before either lock, and takes the supersession lock before it locks the row; the status column's comment keeps 067's words and names the function once (${forms.map((f) => f.a).join(" | ")}; lock at ${lockAt}, read at ${readAt})`);
+      `one rejudge_supersession_proposal(uuid), not SECURITY DEFINER, its comment naming ${NUM}; the body holds its two sentinels, reads the judgement as the request finds it, its status and its time, before either lock, and takes the supersession lock before it locks the row; the status column's comment keeps 067's words and names the function once (${forms.map((f) => f.a).join(" | ")}; lock at ${lockAt}, read at ${readAt})`);
 
     // The fixture: two pairs sharing an entity, each older thought three days older; a pending proposal on each,
     // written by an earlier pass at the texts as they stand.

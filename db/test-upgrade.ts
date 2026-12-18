@@ -8938,7 +8938,7 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20de] Migration 173: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row, is told the pair was judged and leaves the replaced row pending; a re-apply is a no-op (SMD-4446 PR 4)");
+console.log("\n[20de] Migration 173: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row, is told the pair was judged and leaves the replaced row pending, and so is one that found the row pending and waited on the advisory lock while it was set stale and replaced; a re-apply is a no-op (SMD-4446 PR 4)");
 {
   const the173 = MIGRATIONS.find((f) => /^\d{3}_rejudge_proposal\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the173.slice(0, 3);
@@ -9094,6 +9094,42 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
   const ofReplaced = await rejudge(asked.id);
   assert(canon(ofReplaced) === canon({ ok: true, action: "requested", id: asked.id, was: "pending", newer_id: asked.newer }) && (await statusOf(asked.id)) === "stale",
     `…and a request made once the replacement has committed finds the row pending and sets it stale (${JSON.stringify(ofReplaced)})`);
+
+  // Review pass 5: judged again while the request waited on the ADVISORY lock, which a replacement does not take.
+  // The request finds the row pending and waits behind another transaction's hold of the lock. Meanwhile the row
+  // is set stale (by hand here; a rebuild takes the lock) and the pass's replacement makes it pending again,
+  // another judgement by its time. Pending both times: read by the status alone, the request set the fresh
+  // proposal stale. It is told the pair was judged, and writes nothing.
+  const flipOlder = await thought("upgrade 173: the lamp is out"), flipNewer = await thought("upgrade 173: the lamp was relit");
+  const flip = String((await sql`SELECT record_supersession_proposal(${flipOlder}::uuid, ${flipNewer}::uuid, 'newer_supersedes_older', 0.9, 'made up for the upgrade', 0.8, ${V5}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb) AS id`)[0].id);
+  const flipJudged = String((await sql`SELECT judged_at::text AS t FROM supersession_proposals WHERE id = ${flip}::uuid`)[0].t);
+  const sixth = new SQL({ url: URL_, max: 1 }), seventh = new SQL({ url: URL_, max: 1 });
+  const seventhPid = Number((await seventh`SELECT pg_backend_pid() AS p`)[0].p);
+  let flipWait = "not asked", flipAsked: Promise<Ans> = Promise.resolve({ ok: true });
+  try {
+    await sixth.begin(async (held) => {
+      await held`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
+      flipAsked = rejudge(flip, seventh);
+      let done = false;
+      void flipAsked.then(() => { done = true; }, () => { done = true; });
+      flipWait = "never seen waiting";
+      for (let i = 0; i < 600 && !done; i++) {
+        const w = (await sql`SELECT wait_event_type AS t, wait_event AS e FROM pg_stat_activity WHERE pid = ${seventhPid}`)[0] as { t: string | null; e: string | null } | undefined;
+        if (w?.t === "Lock") { flipWait = String(w.e); break; }
+        await Bun.sleep(20);
+      }
+      if (done) flipWait = "answered without waiting";
+      await sql`UPDATE supersession_proposals SET status = 'stale' WHERE id = ${flip}::uuid`;
+      await sql`SELECT record_supersession_proposal(${flipOlder}::uuid, ${flipNewer}::uuid, 'newer_supersedes_older', 0.9, 'found again', 0.8, ${V6}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb)`;
+    });
+  } catch (e) { flipWait = `threw: ${(e as Error).message.slice(0, 100)}`; }
+  const flipSaid = await within(flipAsked);
+  const flipRow = (await sql`SELECT status, judge_key, judged_at::text AS t FROM supersession_proposals WHERE id = ${flip}::uuid`)[0] as { status: string; judge_key: string; t: string };
+  await sixth.close();
+  await seventh.close();
+  assert(flipWait === "advisory" && canon(flipSaid) === canon({ ok: true, action: "judged", id: flip, was: "pending", newer_id: flipNewer })
+      && flipRow.status === "pending" && flipRow.judge_key === V6 && flipRow.t !== flipJudged,
+    `a request that finds the row pending and waits on the advisory lock while the row is set stale and replaced is told the pair was judged, by the row's judged time, and leaves the fresh proposal pending (waited on ${flipWait}; ${JSON.stringify(flipSaid)}; ${JSON.stringify(flipRow)}; judged first at ${flipJudged})`);
 
   // A re-apply is a no-op: the rows, the one form, the comment's one sentence.
   const [rowsNow, commentNow] = [await proposals(), await statusComment()];

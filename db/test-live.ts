@@ -18151,6 +18151,19 @@ if (want("16")) {
           && (await proposalRow(gorse)).status === "stale",
              `a pair with a side that has no vector, ruled out by nothing else, is asked for, by its id in capitals too, and told it waits for one; a row already stale whose pair has left the rule since is told the run will settle it unjudged (${gorseVectorless.out.trim().slice(-200)} | ${gorseStands.out.trim().slice(-240)})`);
       await sql`DELETE FROM thoughts WHERE id IN (${gorseOld}::uuid, ${gorseNew}::uuid)`;
+      // Review pass 5: the request reads the rule's terms for the one pair, the day rule among them. The heath pair's
+      // two thoughts are given one capture time, as only a hand can: no rule's function would offer the pair, and
+      // the request is refused for the day rule, the row left pending.
+      const heathOld = await seed("Parking is assigned by the heath office.", 21, 12, ["heath"]);
+      const heathNew = await seed("The heath office moved to the third floor.", 21, 0, ["heath"]);
+      const [{ id: heath }] = (await sql`SELECT record_supersession_proposal(${heathOld}::uuid, ${heathNew}::uuid, 'newer_supersedes_older', 0.9, 'the office moved', 0.9, ${EARLIER}, NULL) AS id`) as { id: string }[];
+      await sql`UPDATE thoughts SET created_at = (SELECT created_at FROM thoughts WHERE id = ${heathNew}::uuid) WHERE id = ${heathOld}::uuid`;
+      const heathRefused = await consolidate("--rejudge", heath);
+      const heathLeft = await proposalRow(heath);
+      await sql`DELETE FROM thoughts WHERE id IN (${heathOld}::uuid, ${heathNew}::uuid)`;
+      assert(heathRefused.code === 1 && heathLeft.status === "pending"
+          && heathRefused.out.includes("  rejudge refused: its pair no longer meets the candidate rule — its two thoughts captured on one day, or the older one after the newer (the day rule). "),
+             `a pair whose two thoughts are not a calendar day apart is refused for the day rule, and stays pending (exit ${heathRefused.code}: ${heathRefused.out.trim().slice(-330, -200)}; ${JSON.stringify(heathLeft)})`);
       // Refused, each as its own cause, and nothing moved.
       const ofDecided = await consolidate("--rejudge", delta);
       const ofAccepted = await consolidate("--rejudge", undirected.id);

@@ -6571,9 +6571,10 @@ supersession lock, and writes nothing else.
 - **A decided row is refused as a value,** `NOT_PENDING` with its status: a
   person's decision, and the pass's own rejection too, which a text move
   reopens. `NOT_FOUND` for an id of no proposal. A row already stale answers
-  `stands`, and nothing is written. A row that was not pending when the
-  request was made and is pending under the locks answers `judged`: the
-  pass replaced it while the call waited, which is the judgement asked for.
+  `stands`, and nothing is written. A row that is pending under the locks
+  and is not the judgement the request found (its `judged_at` has moved)
+  answers `judged`: the pass replaced it while the call waited, which is the
+  judgement asked for.
 - **What follows is the pass's, unchanged:** the thought's pairs are judged
   again; a conflict found again at the floor replaces the row in place,
   pending under the pass's key; anything else settles it, rejected with the
@@ -6585,9 +6586,13 @@ supersession lock, and writes nothing else.
 - **Who asked is not recorded.** The request decides nothing, and the
   judgement that follows is recorded under the pass that makes it.
 - **The CLI refuses a pair the candidate rule no longer admits,** before
-  the request commits: the pass settles such a stale row with no judgement
-  of its texts, and its rejection is not reopened on request. The function
-  itself asks nothing of the pair: the rule's floor is a run's flag.
+  the request is made: the pass settles such a stale row with no judgement
+  of its texts, and its rejection is not reopened on request. It reads the
+  rule's terms for that one pair (a side superseded, a lineage pair, linked
+  tickets, no shared entity, the day rule, the similarity floor), not the
+  rule's function, which ranks every neighbour of the newer thought and
+  leaves out a pair whose proposal is pending. The function itself asks
+  nothing of the pair: the rule's floor is a run's flag.
 - **`consolidate.ts --rejudge <proposal id>` is its one caller.** No REST
   operation or MCP tool makes the request, and the operator GUI has no
   control for it.
@@ -6702,14 +6707,14 @@ as the caller, so the server's role needs the server group's `UPDATE` on
 **Stale rows (063, 067, 173).** A pending proposal whose text moved under the
 verdict is set `stale` by `rebuild_derived` (an edit, a supersession, a
 forget) and its newer thought requeued under the key that judged it.
-`--rejudge <id>` sets one pending proposal stale on request, its texts
-unmoved (173, above): the way a pass reaches a pair that an earlier pass's
-pending proposal holds. It queues nothing, calls no model and takes no
+`--rejudge <id>` sets one pending proposal stale on request, whether or not
+its texts have moved (173, above): the way a pass reaches a pair that an
+earlier pass's pending proposal holds. It queues nothing, calls no model and takes no
 `--note`; a decided proposal is refused, exit 1, and so is a pair the
 candidate rule no longer admits (the reason named, the row left pending):
 the pass would settle it with no judgement, below. The pair is read first,
-in a transaction of its own that holds the proposal's row alone and keeps
-nothing; the request is then one statement. The line says where the row
+by the rule's own terms, with no write and no lock; the request is then one
+statement. The line says where the row
 stands against the pass's pool, as `--list stale` does. A request that waits
 behind the pass's replacement of the row is told the pair was judged again,
 and writes nothing. It resolves no worker key:
