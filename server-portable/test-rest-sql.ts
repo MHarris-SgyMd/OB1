@@ -7209,7 +7209,7 @@ console.log("\n[39] The override mark on a priority through both doors (SMD-5390
   }
 }
 
-console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (SMD-2140): the backfill records each Gmail thought's correspondents through record_thought_mentions under gmail-header — by address, one role each, never the owner, never a name the core would refuse — audited under its key, and a second run writes nothing; a dry run writes nothing, and a read key's live run is refused; the audit's figures match the database, its entity figures as recorded; the re-atomizer captures the atoms with their Gmail metadata, trust ingested and a client key, records their correspondents, deletes the old thought, and keeps the atoms with the old thought said when the delete is refused; the re-atomizer's --all picks, resumes, kept-whole marks, parked mails, flags and exit codes; a refusal said without values, plain http warned of, and the audit's markdown carrying none from a mail; the reserved metadata keys are the core's; BRAIN_URL unset is said without a URL");
+console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (SMD-2140): the backfill records each Gmail thought's correspondents through record_thought_mentions under gmail-header — by address, one role each, never the owner, never a name the core would refuse — audited under its key, and a second run writes nothing; a dry run writes nothing, and a read key's live run is refused; the audit's figures match the database, its entity figures as recorded; the re-atomizer captures the atoms with their Gmail metadata, trust ingested and a client key, records their correspondents, deletes the old thought, and keeps the atoms with the old thought said when the delete is refused; the re-atomizer's --all picks, resumes, kept-whole marks, parked mails, flags and exit codes; the tools read their thoughts through has_metadata, a thought naming a mail in re_atomized_from parks it, and on a brain before the field they read every thought, said once (SMD-5432); a refusal said without values, plain http warned of, and the audit's markdown carrying none from a mail; the reserved metadata keys are the core's; BRAIN_URL unset is said without a URL");
 {
   const R = "../recipes/atomizer";
   const { brainFromEnv, WALK, said, unencrypted, WARN } = await import(`${R}/lib/brain.mjs`);
@@ -7646,54 +7646,57 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
     assert(plant4.status === 201 && parkedRun.left_out === 1 && parkedRun.dry_ok === 0 && parkedAudit.sections.scale.named_by_unknown_thoughts_sample.includes(victim4),
       `a thought with no gmail object naming a mail in re_atomized_from is read by the re_atomized_from walk and parks the mail, in the re-atomizer and the audit (${JSON.stringify({ plant4: plant4.status, parkedRun, parked: parkedAudit.sections.scale.named_by_unknown_thoughts })})`);
 
-    // A brain whose list_thoughts predates has_metadata refuses it (REFUSED_INPUT at has_metadata): the walk reads every
-    // thought instead, says so once, and the backfill states the same sets as on a brain that takes it.
-    let refusedFilter = 0;
-    const older = { call: async (name: string, input: Record<string, unknown>) => {
-      // An older brain's list_thoughts refuses the field it does not know as the REST app refuses any unknown field:
-      // list_thought_ids given it answers that very refusal (review pass 1: a hand-made shape, at the field, passed
-      // where a real older brain's refusal, unrecognized at no path, did not).
-      // Were list_thought_ids to take has_metadata one day, its answer is no refusal: the row fails by name, not loops
-      // over a page with no thoughts (review pass 2).
-      if (name === "list_thoughts" && "has_metadata" in input) {
-        refusedFilter++;
-        const a = await writer.call("list_thought_ids", { limit: 1, has_metadata: input.has_metadata });
-        if (a.ok) throw new Error("list_thought_ids took has_metadata: pick another operation that refuses it as unknown");
-        return a;
-      }
-      return writer.call(name, input);
-    } };
+    // A brain whose list_thoughts predates has_metadata refuses it as an unrecognized key at no path: the walk reads
+    // every thought instead, says so once, and the backfill states the same sets as on a brain that takes it. A
+    // refusal at has_metadata (a bad key on this brain) is thrown.
+    // An older brain's list_thoughts refuses the field it does not know as the REST app refuses any unknown field:
+    // list_thought_ids given it answers that very refusal (review pass 1: a hand-made shape, at the field, passed
+    // where a real older brain's refusal, unrecognized at no path, did not).
+    // Were list_thought_ids to take has_metadata one day, its answer is no refusal: the row fails by name, not loops
+    // over a page with no thoughts (review pass 2). `refused` counts the list_thoughts calls it refused.
+    const olderBrain = () => {
+      const brain = { refused: 0, call: async (name: string, input: Record<string, unknown>) => {
+        if (name === "list_thoughts" && "has_metadata" in input) {
+          brain.refused++;
+          const a = await writer.call("list_thought_ids", { limit: 1, has_metadata: input.has_metadata });
+          if (a.ok) throw new Error("list_thought_ids took has_metadata: pick another operation that refuses it as unknown");
+          return a;
+        }
+        return writer.call(name, input);
+      } };
+      return brain;
+    };
+    // How many of a tool's lines say it fell back to a walk of every thought.
+    const fallbacks = (said: string[]) => said.filter((l) => l.includes("takes no has_metadata")).length;
+    const older = olderBrain();
     const olderSaid: string[] = [];
     // A walk with no fallback throws the refusal: this row fails, not the suite.
     const onOlder = await backfillCorrespondents(older, { dryRun: true, selfEmails: self }, (l: string) => olderSaid.push(l)).catch((e: Error) => ({ gmail: -1, stated: -1, seen: -1, threw: e.message }));
     const onNewer = await backfillCorrespondents(writer, { dryRun: true, selfEmails: self }, quiet);
     const { thoughts: walk40 } = await import(`${R}/lib/brain.mjs`);
+    // A walk of the Gmail thoughts to its end, its lines kept: "finished", or it throws the refusal it met.
+    const walkGmail = async (brain: object, said: string[]) => {
+      for await (const _ of walk40(brain, { holding: ["gmail"] }, (l: string) => said.push(l))) { /* read */ }
+      return "finished";
+    };
     const refusingKey = { call: async (name: string, input: Record<string, unknown>) => name === "list_thoughts" ? writer.call(name, { ...input, has_metadata: "two words" }) : writer.call(name, input) };
     const badKeySaid: string[] = [];
-    const badKeyWalk = await (async () => { for await (const _ of walk40(refusingKey, { holding: ["gmail"] }, (l: string) => badKeySaid.push(l))) { /* read */ } return "finished"; })().catch((e: Error) => e.message);
-    // A root refusal naming the field for another reason (not "Unrecognized key") is no older brain either (review pass 2).
+    const badKeyWalk = await walkGmail(refusingKey, badKeySaid).catch((e: Error) => e.message);
+    // A root refusal naming the field for another reason (not "Unrecognized key") is no older brain either
+    // (review pass 2).
     const rootOther = { call: async (name: string, input: Record<string, unknown>) => name === "list_thoughts" ? { status: 400, ok: false, headers: new Headers(), sent: true, body: { code: "REFUSED_INPUT", issues: [{ path: "", message: '"has_metadata" cannot be combined with this request' }] } } : writer.call(name, input) };
     const rootOtherSaid: string[] = [];
-    const rootOtherWalk = await (async () => { for await (const _ of walk40(rootOther, { holding: ["gmail"] }, (l: string) => rootOtherSaid.push(l))) { /* read */ } return "finished"; })().catch((e: Error) => e.message);
-    assert(refusedFilter === 1 && olderSaid.filter((l) => l.includes("takes no has_metadata")).length === 1
+    const rootOtherWalk = await walkGmail(rootOther, rootOtherSaid).catch((e: Error) => e.message);
+    assert(older.refused === 1 && fallbacks(olderSaid) === 1
         && badKeyWalk.startsWith("list_thoughts: 400 REFUSED_INPUT (at has_metadata)") && badKeySaid.length === 0
         && rootOtherWalk.startsWith("list_thoughts: 400 REFUSED_INPUT") && rootOtherSaid.length === 0
         && onOlder.gmail === onNewer.gmail && onOlder.stated === onNewer.stated && onOlder.seen > onNewer.seen && onNewer.seen === onNewer.gmail,
-      `on a brain whose list_thoughts refuses has_metadata as a field it does not know (the REST app's own refusal), the walk reads every thought instead, said once, and the backfill finds the same Gmail thoughts and sets; on this brain it reads the Gmail ones alone; a refusal at has_metadata (a bad key on this brain), or at no path naming it for another reason, is thrown, not taken for an older brain (badKey: ${badKeyWalk.slice(0, 70)}; rootOther: ${rootOtherWalk.slice(0, 50)}; ${JSON.stringify({ refusedFilter, olderSaid: olderSaid.length, older: { gmail: onOlder.gmail, seen: onOlder.seen }, newer: { gmail: onNewer.gmail, seen: onNewer.seen } })})`);
+      `on a brain whose list_thoughts refuses has_metadata as a field it does not know (the REST app's own refusal), the walk reads every thought instead, said once, and the backfill finds the same Gmail thoughts and sets; on this brain it reads the Gmail ones alone; a refusal at has_metadata (a bad key on this brain), or at no path naming it for another reason, is thrown, not taken for an older brain (badKey: ${badKeyWalk.slice(0, 70)}; rootOther: ${rootOtherWalk.slice(0, 50)}; ${JSON.stringify({ refusedFilter: older.refused, olderSaid: olderSaid.length, older: { gmail: onOlder.gmail, seen: onOlder.seen }, newer: { gmail: onNewer.gmail, seen: onNewer.seen } })})`);
 
-    // The two-key tools (review pass 4): on an older brain the audit's second key never refuses a second time, so
-    // the fallback is said once and each thought read once; on this brain the audit reads the holders alone, and
-    // the re-atomizer's --all never lists unfiltered, and says the fallback on an older one.
-    let refusedTwice = 0;
-    const olderTwo = { call: async (name: string, input: Record<string, unknown>) => {
-      if (name === "list_thoughts" && "has_metadata" in input) {
-        refusedTwice++;
-        const a = await writer.call("list_thought_ids", { limit: 1, has_metadata: input.has_metadata });
-        if (a.ok) throw new Error("list_thought_ids took has_metadata: pick another operation that refuses it as unknown");
-        return a;
-      }
-      return writer.call(name, input);
-    } };
+    // The two-key tools (review pass 4): on an older brain the audit's second key draws no second refusal, so the
+    // fallback is said once and each thought read once; on this brain the audit reads the holders alone and the
+    // re-atomizer's --all lists nothing unfiltered; on an older one the re-atomizer says the fallback once.
+    const olderTwo = olderBrain();
     const auditSaid: string[] = [];
     const auditOld = await auditGmail(olderTwo, (l: string) => auditSaid.push(l)).catch((e: Error) => ({ sections: null, error: e.message }));
     const auditNew = await auditGmail(writer, quiet);
@@ -7708,10 +7711,10 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
     await reAtomize(older, { all: true, dryRun: true, atomize }, (l: string) => reSaid.push(l)).catch(() => undefined);
     const scaleOld = (auditOld.sections as { scale?: { total_gmail_thoughts: number; thoughts_read: number } } | null)?.scale;
     const scaleNew = auditNew.sections.scale as { total_gmail_thoughts: number; thoughts_read: number };
-    assert(refusedTwice === 1 && auditSaid.filter((l) => l.includes("takes no has_metadata")).length === 1
+    assert(olderTwo.refused === 1 && fallbacks(auditSaid) === 1
         && scaleOld?.total_gmail_thoughts === scaleNew.total_gmail_thoughts && scaleOld?.thoughts_read === everyThought
-        && scaleNew.thoughts_read === holders && unfiltered === 0 && reSaid.filter((l) => l.includes("takes no has_metadata")).length === 1,
-      `the audit's two keys on a brain that refuses has_metadata are refused once, the fallback said once, each thought read once and the same Gmail thoughts counted; on this brain the audit reads the thoughts holding gmail or re_atomized_from alone, and the re-atomizer's --all lists none unfiltered, and on the older brain says the fallback once (${JSON.stringify({ refusedTwice, auditSaid: auditSaid.length, old: scaleOld ?? null, newer: { gmail: scaleNew.total_gmail_thoughts, read: scaleNew.thoughts_read }, holders, everyThought, unfiltered, reSaid: reSaid.length })})`);
+        && scaleNew.thoughts_read === holders && unfiltered === 0 && fallbacks(reSaid) === 1,
+      `the audit's two keys on a brain that refuses has_metadata are refused once, the fallback said once, each thought read once and the same Gmail thoughts counted; on this brain the audit reads the thoughts holding gmail or re_atomized_from alone, and the re-atomizer's --all lists none unfiltered, and on the older brain says the fallback once (${JSON.stringify({ refusedTwice: olderTwo.refused, auditSaid: auditSaid.length, old: scaleOld ?? null, newer: { gmail: scaleNew.total_gmail_thoughts, read: scaleNew.thoughts_read }, holders, everyThought, unfiltered, reSaid: reSaid.length })})`);
 
     // The reserved keys are the core's; BRAIN_URL unset is refused, and one holding credentials or a query is refused
     // without them.
@@ -7736,9 +7739,9 @@ console.log("\n[41] list_thoughts' has_metadata through both doors (SMD-5432): t
     await sql`INSERT INTO thoughts (content, metadata, created_at)
       SELECT '[41] mail ' || n, jsonb_build_object('type', CASE WHEN n % 2 = 0 THEN 'reference' ELSE 'observation' END, 'gmail', jsonb_build_object('gmail_id', 'm41-' || n)), now() - interval '2 days' + n * interval '190 milliseconds'
         FROM generate_series(1, 10) n`;
-    // Metadata of other shapes, raw (no write takes them, but the column holds any jsonb): an array holding the key as
-    // an element and a bare string are no object holding it; a null value is held; a key nested under another is not
-    // at the top level.
+    // Metadata of other shapes, raw: an array holding the key as an element and a bare string (the column holds any
+    // jsonb; no write takes them) are no object holding it; a null value is held; a key nested under another is not
+    // at the top level. The last thought holds three keys no write takes, for the rule's other side below.
     await sql`INSERT INTO thoughts (content, metadata, created_at) VALUES
       ('[41] shape: array', '["gmail", "other"]'::jsonb, now() - interval '3 days'),
       ('[41] shape: string', '"gmail"'::jsonb, now() - interval '3 days'),
@@ -7770,9 +7773,9 @@ console.log("\n[41] list_thoughts' has_metadata through both doors (SMD-5432): t
         && references.pages.length === 1 && references.pages[0].length === 5 && references.pages[0].every((id) => mails.includes(id)),
       `a walk of the 10 Gmail thoughts among 10,000 others reads the 10 in one page of a thousand (and the object holding gmail as null, the oldest; no array holding it as an element, no bare string, no nested key), three of four (4, 4, 3), newest first the reverse, and beside type=reference the five of that type (${JSON.stringify({ mails: mails.length, whole: whole.pages.map((p) => p.length), byFours: byFours.pages.map((p) => p.length), newest: newest.pages.length, references: references.pages.map((p) => p.length) })})`);
 
-    // MCP: the same list; a key with a space, one of 65 characters, and an empty one refused at has_metadata. The
-    // rule's other side: a key of 1 character, of 64 (in capitals: the key is not case-folded) and of punctuation is
-    // taken, one not ASCII refused.
+    // MCP: the same list. A key with a space, one of 65 characters and an empty one are refused at has_metadata
+    // through both doors, and one not ASCII over REST. The rule's other side: a key of 1 character, of 64 (in
+    // capitals: the key is not case-folded) and of punctuation is taken.
     const overMcp = await mcp("list_thoughts", { has_metadata: "gmail", sort: "oldest", limit: 1000 });
     const mcpIds = [...overMcp.text.matchAll(/ID: ([0-9a-f-]{36})/g)].map((m) => m[1]);
     const refusals = await Promise.all(["two%20words", "k".repeat(65), "", encodeURIComponent("\u00e9")].map((k) => rest("GET", `/v1/thoughts?has_metadata=${k}`)));

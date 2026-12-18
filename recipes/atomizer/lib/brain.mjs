@@ -135,12 +135,12 @@ export async function value(brain, name, input) {
 
 /**
  * Whether a refusal is a brain's that does not know `field`: its strict input parse names an unrecognized key, with
- * no path (the issue `{path: "", message: 'Unrecognized key: "field"'}`). A refusal AT the field is this brain
- * refusing the value, not the field (review pass 1 of SMD-5432: the walk looked for that one, which no older brain
- * sends, and so never fell back).
+ * no path (the issue `{path: "", message: 'Unrecognized key: "field"'}`), in that wording. A refusal AT the field is
+ * this brain refusing the value, not the field (review pass 1 of SMD-5432: the walk looked for that one, which no
+ * older brain sends, and so never fell back); one at no path naming the field for another reason is no older brain
+ * either (review pass 2).
  */
 export function unknownField(err, field) {
-  // The unrecognized-key wording too (review pass 2): a root refusal naming the field for another reason is no older brain.
   return err?.code === "REFUSED_INPUT" && (err.issues ?? []).some((i) => i?.path === "" && typeof i?.message === "string"
     && /^Unrecognized keys?:/.test(i.message) && i.message.includes(`"${field}"`));
 }
@@ -187,8 +187,8 @@ export function wholeSet(atoms) {
 export const WALK = { page: 1000 };
 
 /**
- * The thoughts whose metadata holds one of `holding`'s keys at its top level, each walked through list_thoughts'
- * `has_metadata` (SMD-5432), a key at a time, oldest first, each thought yielded once; every thought when `holding` is
+ * The thoughts whose metadata holds one of `holding`'s keys at its top level: each key walked in turn through
+ * list_thoughts' `has_metadata` (SMD-5432), oldest first, each thought yielded once; every thought when `holding` is
  * empty. A walk sees each thought that stood when it began once (list_thoughts' keyset), and one captured meanwhile at
  * the end. A brain whose list_thoughts predates `has_metadata` refuses it: the walk then reads every thought, said once
  * through `log`, and the callers' own tests keep the ones they want, as they did before the filter.

@@ -71,15 +71,15 @@ async function hasAuthor(brain, id) {
 export async function auditGmail(brain, log = (line) => console.error(line)) {
   const report = { generated_at: new Date().toISOString(), sections: {} };
 
-  // One read of them: each Gmail thought kept with what the sections read, and the newest atoms' text alone (the Gmail
-  // thoughts come first, oldest first, so the last fifteen atoms seen).
+  // One read of the Gmail thoughts, and of any thought naming one in re_atomized_from without a gmail object of its own
+  // (a plant parks its mail: README, Partial-failure recovery), each thought once. Each Gmail thought is kept with what
+  // the sections read, and the newest atoms' text alone (the Gmail thoughts come first, oldest first, so the last
+  // fifteen atoms seen).
   const gmail = [];
   const samples = [];
   const cutFrom = new Map();
   const unknownNamed = new Set();
   let read = 0;
-  // The Gmail thoughts, and any thought naming one in re_atomized_from without a gmail object of its own (a plant parks
-  // its mail: README, Partial-failure recovery), each read once.
   for await (const t of thoughts(brain, { holding: ["gmail", "re_atomized_from"] }, log)) {
     read++;
     const from = t.metadata?.re_atomized_from;

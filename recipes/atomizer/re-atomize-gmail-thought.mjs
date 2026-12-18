@@ -16,12 +16,12 @@
  * moved (`thought_edges` is in neither brain; the reply structure stays in the Gmail metadata, decided 2026-10-26).
  *
  * A run is not one transaction. Every run reads the Gmail thoughts, and any naming one in re_atomized_from, through
- * list_thoughts' has_metadata (SMD-5432), and gathers the atoms earlier runs captured, by the
- * thought each was cut from: a thought whose earlier run captured its whole set and stopped before the delete is
- * finished from those atoms, the model not asked again; one whose run stopped between its captures keeps its
- * whole-body thought and names the atoms to delete before a re-run. A cited thought's delete is refused (the core's
- * citation rule) and said, the atoms kept: pass delete_thought's detach_citations yourself once you have looked. A
- * mail other thoughts name in `re_atomized_from` without this tool's key is left out and named, never split.
+ * list_thoughts' has_metadata (SMD-5432), and gathers the atoms earlier runs captured, by the thought each was cut
+ * from: a thought whose earlier run captured its whole set and stopped before the delete is finished from those
+ * atoms, the model not asked again; one whose run stopped between its captures keeps its whole-body thought and names
+ * the atoms to delete before a re-run. A cited thought's delete is refused (the core's citation rule) and said, the
+ * atoms kept: pass delete_thought's detach_citations yourself once you have looked. A mail other thoughts name in
+ * `re_atomized_from` without this tool's key is left out and named, never split.
  *
  * Usage (Bun):
  *   bun re-atomize-gmail-thought.mjs --id=<thought id> [--dry-run]

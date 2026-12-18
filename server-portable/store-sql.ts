@@ -615,8 +615,8 @@ export class SqlStore implements ThoughtStore {
   }
 
   async listThoughts(f: ListFilters): Promise<ThoughtListPage> {
-    // Each filter is jsonb containment, `@>`. Undefined filters are passed as NULL and short-circuited in SQL, which keeps
-    // this a single prepared statement instead of a concatenated query.
+    // Most filters are jsonb containment, `@>`; one left undefined is passed as NULL and short-circuited in SQL, which
+    // keeps this one statement text instead of a concatenated query: Bun prepares it once a pattern of filters set.
     const since = f.days ? new Date(Date.now() - f.days * 86_400_000).toISOString() : null;
     // The ladder's words (SMD-1724) as an array literal, toUuidArray's way: Bun
     // binds a JS array comma-joined, without braces. Enum words, no quoting.
