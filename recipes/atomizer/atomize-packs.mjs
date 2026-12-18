@@ -35,7 +35,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { atomizeText } from "../_shared/atomize-text.mjs";
-import { loadEnv } from "./lib/entity-resolver.mjs";
+import { loadEnv } from "./lib/env.mjs";
 
 // Load .env.local resolved relative to this script, not pwd. Lets users run
 // `node recipes/atomizer/atomize-packs.mjs ...` from any directory.

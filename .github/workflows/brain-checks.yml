@@ -205,7 +205,8 @@ jobs:
       # import ../db/config.mjs, ../db/plan-config.mjs, ../db/sql-rules.mjs and
       # ../db/version.mjs through their .d.mts files and ../server-portable/tools.ts;
       # none of that needs a package installed, so this job installs only the types,
-      # and oxlint and jscpd for the steps after the typecheck.
+      # oxlint and jscpd for the steps after the typecheck, and the agent runner's one
+      # run-time package, which scripts/package.json pins and no file imports yet (SMD-5376).
       - name: Install the scripts' pinned packages
         working-directory: scripts
         run: bun install --frozen-lockfile
@@ -325,6 +326,29 @@ jobs:
       # two older flags without the third.
       - name: The agent runner's start flags keep Bun from fetching a package it can't find
         run: bun scripts/agent-runner/start-flags-check.ts --self-check
+      # SMD-5376 PR 2a: the runner's install holds run-time packages, pinned in
+      # scripts/package.json's dependencies, which `setup.ts checkout` installs
+      # from the commit's frozen lockfile. setup.ts's own self-check holds the
+      # staging, the put and a run's check on a stand-in for `bun install`.
+      # This first copies the runner's files, with what they reach, to a
+      # directory with no node_modules and requires each that can be started
+      # to load under the runner's flags, so the tick and setup.ts load when a
+      # package is gone. Then it runs the real install, against a registry
+      # of the check's own on 127.0.0.1 that serves a made-up package and
+      # writes down what it is asked: the package staged is the tarball's
+      # files, a tarball with one bit changed is refused by Bun's check of the
+      # lockfile's integrity (on a state directory that fetched the true one a
+      # moment before too: each install's cache is its own, since Bun copies a
+      # cached package with no such check), no development tool is fetched and
+      # no preinstall or postinstall of the package.json runs (each with its
+      # control: the same install without the flag does it), a caller's
+      # environment and home reach no install, one that outlasts its limit is
+      # killed, and the package then loads in a child started with the runner's
+      # flags, the registry asked nothing. Needs a loopback socket and tar, so
+      # it is a check of its own. No key, and nothing reaches the real
+      # registry.
+      - name: The agent runner's packages install from the frozen lockfile alone
+        run: bun scripts/agent-runner/install-packages-check.ts --self-check
       # SMD-4088 (SMD-4087 cut 2a): the runner sessions' profile on fixtures —
       # the guard's decisions, the settings, environment and command line, the
       # launcher's checks on a stand-in for Claude Code, and the probes' mock.

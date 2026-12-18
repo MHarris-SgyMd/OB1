@@ -59,7 +59,7 @@ import { shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
 import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
-import { CLAUDE_DIR, hostNow, stampReport } from "./install.ts";
+import { CLAUDE_DIR, hostNow, packagesLine, runPackagesProblem, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
 import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
@@ -724,8 +724,19 @@ export function runInputFor(a: { state: string; ticket: BriefTicket; base: strin
   // `runner` is required here, though optional in RunInput: a live run always records what it ran on (SMD-5250).
   return { state: a.state, ticket: a.ticket, base: a.base, bareRepo: a.bareRepo, bot: { name: a.bot.name, email: a.bot.email }, sizeCapBytes: SIZE_CAP, limits: runLimitsOf(a.cfg.limits), deps: a.deps, runner: { commit: a.runner.commit, pinned: a.runner.pinned } };
 }
-/** The sessions' model and effort (decision 4: claude-opus-5-5 at xhigh); run.ts sets each session's budget, and the turns are bounded. */
-const SESSION_LIMITS: Omit<SessionLimits, "maxBudgetUsd"> = { model: "claude-opus-5-5", effort: "xhigh", maxTurns: 200 };
+/**
+ * The sessions' model and effort (decision 4: claude-opus-5-5 at xhigh). run.ts sets each session's budget and its turns
+ * (RUN_LIMITS `maxTurns`), so the turns a worker's brief names are the ones it is started with (SMD-5313).
+ */
+const SESSION_LIMITS: Omit<SessionLimits, "maxBudgetUsd" | "maxTurns"> = { model: "claude-opus-5-5", effort: "xhigh" };
+
+/**
+ * A session's limits as it is started: the model and effort, and the budget and the turns its request carries, which a
+ * worker's brief names (SMD-5313).
+ */
+export function sessionLimitsFor(req: Pick<SessionRequest, "maxBudgetUsd" | "maxTurns">): SessionLimits {
+  return { ...SESSION_LIMITS, maxBudgetUsd: req.maxBudgetUsd, maxTurns: req.maxTurns };
+}
 /** The gate's diff size cap, in bytes (run-check uses the same). */
 const SIZE_CAP = 1_000_000;
 
@@ -857,7 +868,7 @@ function makeRunSession(ctx: ExecCtx, role: "worker" | "review"): RunSession {
     const paths = sessionPaths(ctx, req.root, role);
     mkdirSync(paths.record, { recursive: true, mode: 0o700 });
     ensureConfigDir(ctx, paths.configDir);
-    const limits: SessionLimits = { ...SESSION_LIMITS, maxBudgetUsd: req.maxBudgetUsd };
+    const limits = sessionLimitsFor(req);
     return runSession({
       role, paths, limits, pinned: ctx.pinned, prompt: req.prompt,
       settings: settingsText(role, paths), timeLimitMs: req.timeLimitMs,
@@ -1060,6 +1071,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         runnerLine,
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
+        ((held) => `  packages: ${held.ok ? "" : "NO — "}${held.text}`)(packagesLine(io.git, state, installDir())),
         // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
         `  suites:   ${suitesLine}`,
         ...publishLines,
@@ -1227,6 +1239,8 @@ export type ExecEnv = {
    * and the push are one git.
    */
   gitRun: Runner | null;
+  /** The checkout the run starts from: installDir(), unless a self-check gives a fixture's. */
+  install?: string;
 };
 
 /**
@@ -1309,11 +1323,18 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   let keyMode: number;
   try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
   if ((keyMode & 0o077) !== 0) return refuse(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
+  // The install's run-time packages (SMD-5376): a run from the install starts only when git finds nothing under its
+  // scripts/ other than committed, and its packages are the record's of what `setup.ts checkout` put. From another
+  // checkout no record covers what it holds, and the stamp below says whether a run may start there at all
+  // (install.ts runPackagesProblem). Read through the runner's git and from files, before the checks below that are
+  // macOS's, so the self-check reaches it on Linux too.
+  const install = env.install ?? installDir();
+  const packagesProb = runPackagesProblem(io.git, state, install);
+  if (packagesProb) return refuse(`the install's packages don't hold: ${packagesProb}`);
   const devGit = developerGit();
   if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");
 
   // Any change to a profile file (probes.ts included) voids the stamp, so the maintainer re-runs the mock probes.
-  const install = installDir();
   const pinned: Pinned = { path: claudePath, sha256, version };
   let stamp: unknown;
   try { stamp = JSON.parse(readFileSync(join(state, STAMP_FILE), "utf8")); }
