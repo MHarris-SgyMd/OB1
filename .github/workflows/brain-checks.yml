@@ -781,6 +781,14 @@ jobs:
           python3 jev/h2o/test_serve.py
           python3 jev/test_contract.py
 
+      # lib.ts's batched embedding call (SMD-4311), which the harnesses share:
+      # fetch stubbed, each harness's call shape asked, and what reaches the
+      # provider (the batches, the cut before the prompt, `dimensions`) and
+      # what comes back (in the order given) held. No database, no model.
+      - name: Eval embedding call
+        working-directory: evals
+        run: bun eval-lib.ts --self-check
+
       # The thought-kind labels (SMD-1951): the fixture's shape rules, probed
       # with mutants, and the committed fixture held to them. Ids and closed
       # vocabulary only; no database, no model.
