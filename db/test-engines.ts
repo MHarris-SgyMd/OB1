@@ -1499,6 +1499,74 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
 }
 
 // ---------------------------------------------------------------------------
+// db/claim-run.ts's stop (SMD-5387 PR 3): the first stop, the hard stop and its
+// release, the engines' two differences (`once`, `hardFirst`), a stop after the
+// run returned, and the caller's signal as a first stop.
+// ---------------------------------------------------------------------------
+{
+  const { PassStops } = await import("./claim-run.ts");
+  /** A PassStops with a recording writer and release, and the order its signals were aborted in. */
+  const make = (o: { once: boolean; hardFirst: boolean; detach?: AbortSignal }) => {
+    const errs: string[] = [], asides: string[] = [], released: (boolean | undefined)[] = [], order: string[] = [];
+    const stops = new PassStops({
+      detach: o.detach ?? new AbortController().signal, ttl: 900,
+      err: (l) => errs.push(l), errAside: (l) => asides.push(l),
+      release: async (how) => { released.push(how?.cut); return "released"; },
+      once: o.once, hardFirst: o.hardFirst,
+    });
+    for (const [name, c] of [["stop", stops.onStop], ["hard", stops.onHardStop], ["halt", stops.halt]] as const) c.signal.addEventListener("abort", () => order.push(name));
+    return { stops, errs, asides, released, order };
+  };
+  const first = make({ once: true, hardFirst: true });
+  const firstStop = first.stops.stop();
+  ok(firstStop === null && first.stops.stopping && !first.stops.hardStopped && first.stops.onStop.signal.aborted && first.stops.halt.signal.aborted && !first.stops.onHardStop.signal.aborted
+     && first.errs.join("|") === "\n  stopping after the current thought; unfinished claims go back to the pool (again to exit now)" && first.released.length === 0,
+     `PassStops: a first stop sets stopping, aborts onStop and halt, not onHardStop, says it and releases nothing (${JSON.stringify(first.errs)})`);
+  const hard = first.stops.stop({ cut: true });
+  const hardAgain = first.stops.stop();
+  ok(hard instanceof Promise && (await hard) === "released" && hardAgain === hard && first.stops.hardStopped && first.stops.onHardStop.signal.aborted
+     && JSON.stringify(first.released) === JSON.stringify([true]) && first.errs.at(-1) === "\n  second signal — exiting now; leases not returned in time expire within 900 s" && first.errs.length === 2,
+     `…a second is the hard stop: hardStopped, onHardStop aborted, the leases released with the stop's cut, said once; with once, a third returns the same release (${JSON.stringify({ released: first.released, errs: first.errs.length })})`);
+  const again = make({ once: false, hardFirst: true });
+  again.stops.stop();
+  const one = again.stops.stop(), two = again.stops.stop();
+  ok(one instanceof Promise && two instanceof Promise && one !== two && again.released.length === 2 && again.errs.length === 3,
+     `…without once, a second hard call releases again and says so again (${again.released.length} releases)`);
+  // The order the hard stop aborts its signals in: onHardStop first where hardFirst, onStop first otherwise. A
+  // first stop already aborted onStop, so the order shows on a hard stop alone: halt never aborted before it.
+  const hardFirst = make({ once: true, hardFirst: true }), stopFirst = make({ once: true, hardFirst: false });
+  hardFirst.stops.stopping = true;
+  stopFirst.stops.stopping = true;
+  hardFirst.stops.stop();
+  stopFirst.stops.stop();
+  ok(JSON.stringify(hardFirst.order) === JSON.stringify(["hard", "stop", "halt"]) && JSON.stringify(stopFirst.order) === JSON.stringify(["stop", "hard", "halt"]),
+     `…the hard stop aborts onHardStop then onStop where hardFirst, onStop then onHardStop otherwise, then halt (${JSON.stringify(hardFirst.order)}, ${JSON.stringify(stopFirst.order)})`);
+  const returned = new AbortController();
+  returned.abort();
+  const late = make({ once: true, hardFirst: true, detach: returned.signal });
+  ok(late.stops.stop() === null && !late.stops.stopping && late.errs.length === 0, "…after the run has returned there is no pass to stop: null, nothing set or said");
+  // The caller's signal: a first stop in words that promise no second, said aside; none once stopping; and none after
+  // the run returned, the listener gone with `detach`.
+  const caller = new AbortController(), runEnds = new AbortController();
+  const heard = make({ once: true, hardFirst: true, detach: runEnds.signal });
+  heard.stops.hearCaller(caller.signal);
+  caller.abort();
+  const asideOnce = [...heard.asides];
+  heard.stops.abort();
+  const stoppedFirst = make({ once: true, hardFirst: true });
+  stoppedFirst.stops.stop();
+  stoppedFirst.stops.abort();
+  const gone = new AbortController(), goneEnds = new AbortController();
+  const afterRun = make({ once: true, hardFirst: true, detach: goneEnds.signal });
+  afterRun.stops.hearCaller(gone.signal);
+  goneEnds.abort();
+  gone.abort();
+  ok(JSON.stringify(asideOnce) === JSON.stringify(["\n  stopping after the current thought; unfinished claims go back to the pool"]) && heard.stops.stopping && heard.stops.halt.signal.aborted && heard.errs.length === 0
+     && heard.asides.length === 1 && stoppedFirst.asides.length === 0 && !afterRun.stops.stopping && afterRun.asides.length === 0,
+     `…the caller's signal is a first stop, said aside in words that promise no second; none once stopping, and none after the run returned (${JSON.stringify({ asideOnce, again: heard.asides.length, afterRun: afterRun.stops.stopping })})`);
+}
+
+// ---------------------------------------------------------------------------
 // db/lease.ts's sleepUnless: a stop wakes it, and a follower's thousands of
 // polls keep nothing (review pass 3: a `.then` per sleep kept ~430 bytes each).
 // ---------------------------------------------------------------------------

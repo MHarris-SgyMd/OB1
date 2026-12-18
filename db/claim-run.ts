@@ -6,7 +6,8 @@
  * code (db/worker-bootstrap.ts, SMD-2636). What was left moves out a piece at
  * a time, by SMD-5387's pull requests: the first moved the numbers here, and
  * the CLI's door to db/lease.ts's passDoor, beside the signal handlers it
- * installs; the second, the run's start (below the numbers).
+ * installs; the second, the run's start (below the numbers); the third, the
+ * run's stop (below the start).
  *
  * The numbers every claim pass reads: --workers, --batch, --ttl, --heartbeat
  * and --timeout, then the lease pair, --limit and --follow. run() reads them
@@ -33,7 +34,7 @@
  * always has. The start's refusals are said through the run's writer.
  */
 
-import { leaseRefusal, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS, type Admit } from "./lease.ts";
+import { leaseRefusal, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS, type Admit, type PassStop } from "./lease.ts";
 import { lookupOutage, MAX_CALL_TIMEOUT_S, probeAtStart, regateMessage, throughOutage, waitAtStart, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import type { CommandLine, optionReader, Writer } from "./cli.ts";
 
@@ -315,4 +316,100 @@ export async function startWait(start: PassStart, o: {
   if (waited === null) return start.stoppedWaiting();
   if (waited !== "up") return start.refused(waited.refused.kind, waited.refused.line);
   return null;
+}
+
+// ── The stop ─────────────────────────────────────────────────────────────────
+
+/**
+ * A run's stop (db/lease.ts's PassStop), and the state it sets, which the engine reads as its run goes. The run
+ * hands `stop` to its caller (onPass), where the CLI installs its signal handlers: before that a signal ends the
+ * CLI at once. A first stop lets each worker finish the thought in hand and claim no more. One while already
+ * stopping — a second, or the first after a refusal or a throw stopped the workers — is the hard stop: every
+ * worker's leases released at once (`release`, the engine's), the CLI exiting 130 when that settles. A caller's
+ * signal is a first stop in words that promise no second (`abort`, through `hearCaller`). After the run has returned
+ * (`detach`, run()'s), there is no pass to stop, and the caller's listener is gone.
+ *
+ * Where the engines differ, they pass the difference: `once`, whether a second hard call returns the first one's
+ * release rather than releasing again (extraction's and re-tag's do; consolidation's releases again); and
+ * `hardFirst`, whether the hard stop aborts `onHardStop` before `onStop` (consolidation's and re-tag's) or after
+ * (extraction's). Each is as the engine's copy had it.
+ */
+export class PassStops {
+  /** A stop was asked for: each worker finishes the thought in hand and claims no more. */
+  stopping = false;
+  /**
+   * Set by the hard stop, which has returned every worker's leases: a worker writes and releases nothing more —
+   * the thought in hand is the pool's again, and may already be another worker's.
+   */
+  hardStopped = false;
+  /**
+   * The pass's own wake, a new one for each pass (the engine makes it): a transient pause wakes on the first stop
+   * and on another worker's provider outage, which ends the pass after the thought in hand (SMD-2599).
+   */
+  halt = new AbortController();
+  /**
+   * Aborted by the first stop (the hard stop finds it aborted, or aborts it): a follower's sleep and a transient
+   * pause wake on it, so neither holds run() nor sends a thought again on a stopping pass (SMD-2401), through
+   * db/lease.ts's sleepUnless, which keeps nothing per sleep.
+   */
+  readonly onStop = new AbortController();
+  /** Aborted by the hard stop: the model call in hand, and any call after it. */
+  readonly onHardStop = new AbortController();
+  /** The hard stop's release, returned again to a second hard call where `once`. */
+  private hardRelease: Promise<unknown> | null = null;
+
+  constructor(private readonly o: {
+    /** Aborted when the run returns. */
+    detach: AbortSignal;
+    /** The lease, as the second signal's line names it. */
+    ttl: number;
+    err: (line: string) => void;
+    /** A line said beside the run, where a writer that throws does not end it (the engine's errAside). */
+    errAside: (line: string) => void;
+    /** Every worker's leases released, for the hard stop; `how` is the stop's (a scheduler's cut). */
+    release: (how?: { cut?: boolean }) => Promise<unknown>;
+    once: boolean;
+    hardFirst: boolean;
+  }) {}
+
+  /** The pass's stop, which the run hands its caller. */
+  readonly stop: PassStop = (how) => {
+    if (this.o.detach.aborted) return null;
+    if (this.stopping) {
+      if (this.o.once && this.hardRelease) return this.hardRelease;
+      this.hardStopped = true;
+      if (this.o.hardFirst) {
+        this.onHardStop.abort();
+        this.onStop.abort();
+      } else {
+        this.onStop.abort();
+        this.onHardStop.abort();
+      }
+      this.halt.abort();
+      // Started before the line is written: a writer that throws does not keep the leases.
+      const release = this.o.release(how);
+      if (this.o.once) this.hardRelease = release;
+      this.o.err(`\n  second signal — exiting now; leases not returned in time expire within ${this.o.ttl} s`);
+      return release;
+    }
+    this.stopping = true;
+    this.onStop.abort();
+    this.halt.abort();
+    this.o.err("\n  stopping after the current thought; unfinished claims go back to the pool (again to exit now)");
+    return null;
+  };
+
+  /** A caller's signal: a first stop, in words that promise no second. */
+  readonly abort = (): void => {
+    if (this.stopping) return;
+    this.stopping = true;
+    this.onStop.abort();
+    this.halt.abort();
+    this.o.errAside("\n  stopping after the current thought; unfinished claims go back to the pool");
+  };
+
+  /** The caller's signal heard as `abort` until the run returns. */
+  hearCaller(signal: AbortSignal | undefined): void {
+    signal?.addEventListener("abort", this.abort, { once: true, signal: this.o.detach });
+  }
 }

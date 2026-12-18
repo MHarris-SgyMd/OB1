@@ -238,7 +238,7 @@ import { decideEntities } from "../server-portable/hybrid-extract.ts";
 import { resolveJevConfig, type JevEnv } from "../server-portable/jev.ts";
 import { asPass, withCallWaits, type CallWaits } from "../server-portable/model-call.ts";
 import { passDoor, sleepUnless, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { chatStartRefusal, claimNumbers, cliNumbers, passStart, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
+import { chatStartRefusal, claimNumbers, cliNumbers, passStart, PassStops, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
 import { commandLine, flagList, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { databaseUrl, type SessionSettings } from "./connect.ts";
@@ -624,7 +624,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     } else if (back !== null) {
       configError = back.refused;
       if (outageModel !== cfg.metadataModel) refusedKnob = "OB1_EXTRACT_ESCALATE_MODEL";
-      stopping = true;
+      stops.stopping = true;
     }
   }
   /**
@@ -831,31 +831,11 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     out(`  ${what} returned to the pool${n ? ` (${partialKinds(n, leftOut, both)})` : ""}${prefix}${again}${fails}`);
   }
 
-  let stopping = false;
   /**
-   * Set by the hard stop, which has returned every worker's leases: a worker
-   * writes and releases nothing more — the thought in hand is the pool's
-   * again, and may already be another worker's (review pass 1).
+   * The run's stop and the state it sets (db/claim-run.ts's PassStops): whether a stop was asked for, the hard stop,
+   * the pass's halt and the stop's two signals, read here as the run goes. A second hard call, a wake and the operator's signal on one pass, returns the first one's release: it counted the stop again (review pass 2).
    */
-  let hardStopped = false;
-  /** The hard stop's release, returned again to a second hard call. */
-  let hardRelease: Promise<unknown> | null = null;
-  /**
-   * Aborted by the first stop (the hard stop finds it aborted, or aborts it):
-   * a follower's sleep and a transient pause wake on it, so neither holds
-   * run() — nor sends the thought again on a stopping pass (review pass 2,
-   * SMD-2401) — through db/lease.ts's sleepUnless, which keeps nothing per
-   * sleep (pass 3).
-   */
-  const onStop = new AbortController();
-  /** Aborted by the hard stop: the model call in hand, and any window or retry after it (SMD-1794). */
-  const onHardStop = new AbortController();
-  /**
-   * The pass's own wake, a new one for each pass: a transient pause wakes on
-   * the first stop and on another worker's provider outage, which ends the
-   * pass after the thought in hand (SMD-2599).
-   */
-  let halt = new AbortController();
+  const stops = new PassStops({ detach, ttl: TTL, err, errAside: (l) => errAside(l), release: (how) => releaseAll(how), once: true, hardFirst: false });
   /**
    * Aborted when the pass ends for a reason of its own — the provider's
    * refusal, a worker's throw — so a worker waiting at the admit gate wakes to
@@ -864,7 +844,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
    * pass (SMD-3379 PR 1b-1, review pass 1).
    */
   let passEnds = new AbortController();
-  let gate: AbortSignal = onStop.signal;
+  let gate: AbortSignal = stops.onStop.signal;
   let done = 0;
   /** Of `done`, the thoughts extracted over a prefix only (SMD-2240), and those with windows left out as malformed, a prefix of one included, with how many windows (SMD-2260). */
   let partial = 0;
@@ -983,10 +963,10 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
    */
   const inHand = new Map<string, { id: string; fingerprint: string; since: number; pausedAt?: number }>();
   /** Each worker's model call for the thought it holds, behind abortInHand (db/lease.ts's inHandCalls, SMD-3379 PR 1b-2). */
-  const inCall = inHandCalls(() => detach.aborted || stopping);
+  const inCall = inHandCalls(() => detach.aborted || stops.stopping);
   // The first stop gives back a thought whose call waits for a slot, rather than waiting out other processes' calls
   // (SMD-3379 PR 2b-1, review pass 5).
-  onStop.signal.addEventListener("abort", () => inCall.abortWaiting(), { once: true });
+  stops.onStop.signal.addEventListener("abort", () => inCall.abortWaiting(), { once: true });
   const STALL_FLOOR = opts.stallFloorMs ?? STALL_FLOOR_MS;
   /**
    * The hard stop's count for each worker, which the worker's own release
@@ -1013,7 +993,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     }
     return {
       // The first stop: a windowed thought ends at its next window, not its last (review pass 5).
-      between: onStop.signal,
+      between: stops.onStop.signal,
       kept(index, sent) {
         const p = kept.get(index);
         if (!p || p.h !== hashOf(sent)) return undefined;
@@ -1119,7 +1099,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   const subjects = { recorded: 0, kept: 0 };
   const saidSubject = { passing: false };
   async function recordRuleSubject(row: Row): Promise<void> {
-    if (!subjecting || hardStopped || row.fingerprint === null) return;
+    if (!subjecting || stops.hardStopped || row.fingerprint === null) return;
     const found = ruleSubject(row);
     if (!found) return;
     try {
@@ -1196,12 +1176,12 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
       // The row's own metadata is what the gate reads (SMD-1903); a refusal
       // throws out of here as a failed claim naming the rule. The timeout is per
       // call — per window of a long thought (SMD-1879).
-      extraction = await extractEntities(row.content, cfg, TIMEOUT_S * 1000, { kind: "extraction", actor: actorName, metadata: row.metadata ?? undefined }, undefined, call ? AbortSignal.any([onHardStop.signal, call.abort.signal]) : onHardStop.signal, progress, admitWindow);
+      extraction = await extractEntities(row.content, cfg, TIMEOUT_S * 1000, { kind: "extraction", actor: actorName, metadata: row.metadata ?? undefined }, undefined, call ? AbortSignal.any([stops.onHardStop.signal, call.abort.signal]) : stops.onHardStop.signal, progress, admitWindow);
     } catch (e) {
       // The pass's caller aborted the call in hand: marked so, the calls it
       // made carried on the mark, where a gate's own error or a stop between
       // windows is left as it is (SMD-3379 PR 1b-2, review pass 1).
-      if (call?.aborted && !hardStopped && !(e instanceof StoppedBetweenWindows || e instanceof ClaimGoneAtGate || e instanceof AdmitThrow)) {
+      if (call?.aborted && !stops.hardStopped && !(e instanceof StoppedBetweenWindows || e instanceof ClaimGoneAtGate || e instanceof AdmitThrow)) {
         throw Object.assign(call.abort.signal.reason instanceof StoppedWaiting ? new StoppedWaiting() : new AbortedInHand(), { callsMade: callsMadeBy(e) });
       }
       throw e;
@@ -1228,7 +1208,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     if (sent ? sent.some((p) => p.escalated) : extraction.escalated) escalated++;
     else if (sent ? sent.some((p) => p.retried) : extraction.retried) retried++;
     if (sent ? sent.some((p) => p.abortedMs !== undefined) : extraction.abortedMs !== undefined) aborted++;
-    if (hardStopped) return { outcome: "abandoned" };
+    if (stops.hardStopped) return { outcome: "abandoned" };
     if (extraction.malformed) {
       malformed++;
       const where = extraction.parts ? ` (window ${windowList(extraction.parts.filter((p) => p.malformed).map((p) => p.index))} of ${extraction.windows}${extraction.coverage ? ` sent, a prefix of ${extraction.coverage.of}` : ""})` : "";
@@ -1255,15 +1235,15 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
       // slot (review pass 6: it took no signal, its slot wait outliving both).
       let decided: Awaited<ReturnType<typeof decideEntities>>;
       try {
-        decided = await idleWhile(call, decideEntities(row.content, extraction.entities, jevCfg, { kind: "extraction", actor: actorName, metadata: row.metadata ?? undefined }, undefined, call ? AbortSignal.any([onHardStop.signal, call.abort.signal]) : onHardStop.signal));
+        decided = await idleWhile(call, decideEntities(row.content, extraction.entities, jevCfg, { kind: "extraction", actor: actorName, metadata: row.metadata ?? undefined }, undefined, call ? AbortSignal.any([stops.onHardStop.signal, call.abort.signal]) : stops.onHardStop.signal));
       } catch (e) {
-        if (hardStopped) return { outcome: "abandoned" };
+        if (stops.hardStopped) return { outcome: "abandoned" };
         if (call?.aborted) throw call.abort.signal.reason instanceof StoppedWaiting ? new StoppedWaiting() : new AbortedInHand();
         throw e;
       }
       extraction = { ...extraction, entities: decided.entities };
     }
-    if (hardStopped) return { outcome: "abandoned" };
+    if (stops.hardStopped) return { outcome: "abandoned" };
     // 061: the pass's recipe — the model, the prompt's version and hash, the
     // windows sent and what was cut — recorded in `derivations` with the rows,
     // beside the input's fingerprint the function checks and now stores
@@ -1303,7 +1283,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     if (res.stale) {
       // Past the hard stop the row may be another worker's: 016's requeue would
       // take it from its holder (review pass 2).
-      if (hardStopped) return { outcome: "abandoned" };
+      if (stops.hardStopped) return { outcome: "abandoned" };
       await sql`SELECT requeue_thought_work(${JOB}, ${row.id}::uuid)`;
       return { outcome: "superseded" };
     }
@@ -1361,8 +1341,8 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     const escalationCalled = (e: unknown): boolean => !!WINDOWING.escalateModel && (e as { model?: unknown }).model === WINDOWING.escalateModel;
     // What this engine gives claim-loop.ts's thoughtFault to read an error with (SMD-4308).
     const faults: FaultHost & ReleaseHost = {
-      sql, job: JOB, follow: !!FOLLOW, err, outage, inCall, halt: () => halt, limit: LIMIT, taken, progress,
-      stopping: () => stopping, hardStopped: () => hardStopped,
+      sql, job: JOB, follow: !!FOLLOW, err, outage, inCall, halt: () => stops.halt, limit: LIMIT, taken, progress,
+      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped,
       // Under --follow, what to do is worker-bootstrap.ts's `fault` (SMD-2636 PR 3a): the provider's state
       // — paused for, then an outage; the model missing (Ollama pulling it; the start probe saw it answer),
       // an outage at once, but the escalation model the start could not confirm the request's — or the
@@ -1372,14 +1352,14 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
         const kind = FOLLOW ? null : classifyError(e, { maxTokensFatal: true });
         return kind === null ? fault(e, { requestFault: extractRequestFault, missing: () => (escalationGone(e) && !escalationSeen ? "fatal" : "outage") }) : { act: kind === "transient" ? "pause" : kind, suspect: true };
       },
-      probe: (e) => probe(TIMEOUT_S * 1000, halt.signal, escalationCalled(e) ? WINDOWING.escalateModel : cfg.metadataModel),
+      probe: (e) => probe(TIMEOUT_S * 1000, stops.halt.signal, escalationCalled(e) ? WINDOWING.escalateModel : cfg.metadataModel),
       // The escalation model gone since the start: the outage probes it (review pass 2).
       onOutage: (e, begins) => { if (begins && escalationGone(e) && WINDOWING.escalateModel) outageModel = WINDOWING.escalateModel; },
       fatal: (e, why) => {
         // The escalation model's call refused, its remedy names it (review passes 1 and 2).
         if (escalationCalled(e)) refusedKnob = "OB1_EXTRACT_ESCALATE_MODEL";
         configError = why;
-        stopping = true;
+        stops.stopping = true;
         passEnds.abort();
       },
       // The pause was the provider's: the thought's clock starts again (review pass 3).
@@ -1394,7 +1374,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     await claimWorker<Row>({
       sql, job: JOB, prefix: "extract", n, ttlS: TTL, heartbeatS: HEARTBEAT, batch: BATCH, limit: LIMIT, follow: !!FOLLOW, admit: ADMIT,
       gate: () => gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
-      stopping: () => stopping, hardStopped: () => hardStopped, isolated: () => isolated, pollNow: () => { pollNow = true; },
+      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped, isolated: () => isolated, pollNow: () => { pollNow = true; },
       count: { lost: () => { lost++; }, vanished: () => { vanished++; }, beats: (k) => { beats += k; } },
       finallyFirst: (workerId) => { inHand.delete(workerId); },
       // The hard stop's count first, while the claim is still this worker's;
@@ -1430,7 +1410,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
               // The admit gate's own error, not the thought's: the pass ends with it.
               if (e instanceof AdmitThrow) throw e.error;
               // The hard stop aborted the call: the thought is abandoned, not failed.
-              if (hardStopped) return "stop";
+              if (stops.hardStopped) return "stop";
               // A first stop that found its call waiting for a slot (review pass 6): as a stop between windows,
               // those answered kept, no stop counted — not the caller's abort below.
               if (e instanceof StoppedWaiting) return "stop";
@@ -1448,7 +1428,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
                 const counting = noteStop(workerId, held);
                 stopNotes.set(workerId, counting);
                 await counting;
-                if (hardStopped) return "stop";
+                if (stops.hardStopped) return "stop";
                 const back = await setBackAborted(faults, { id: b.thought_id, workerId, hb }, "call");
                 if (back === "stop") return "stop";
                 outcome = { outcome: "setBack", ...back };
@@ -1489,7 +1469,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
           // Its extraction is over: a stop from here on took no window from it.
           inHand.delete(workerId);
           inCall.end(workerId);
-          if (hardStopped) return "stop";
+          if (stops.hardStopped) return "stop";
           if (stopAfter && outcome.outcome === "failed") {
             await recordFailedAndStop(faults, { id: b.thought_id, workerId, hb, error: outcome.error });
             return "stop";
@@ -1573,61 +1553,29 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     });
   }
 
-  // The pass's stop (db/lease.ts's PassStop), handed to the caller here, where
-  // the script installed its signal handlers — before this a signal ends the
-  // CLI at once. One while already stopping — a second, or the first after the
-  // provider's refusal stopped the workers — is the hard stop: the release of
-  // every worker's leases, the CLI exiting 130 when it settles.
-  const stop: PassStop = (how) => {
-    // After the run has returned there is no pass to stop (review pass 1).
-    if (detach.aborted) return null;
-    if (stopping) {
-      // Once: a second hard call — a wake and the operator's signal on one
-      // pass — counted the stop again (review pass 2).
-      if (hardRelease) return hardRelease;
-      hardStopped = true;
-      onStop.abort();
-      onHardStop.abort();
-      halt.abort();
-      // Started before the line is written: a Writer that throws does not keep
-      // the leases. Each thought in hand has its stop counted first, while its
-      // claim is still the worker's (093, SMD-2694) — the scheduler's own cut
-      // as a cut, apart from its stops (101, SMD-3060).
-      const note = how?.cut ? noteCut : noteStop;
-      const release = Promise.all([...activeWorkers].map((w) => {
-        // Bounded: a count waiting on a lock held the release past the CLI's
-        // exit, and the lease for its whole TTL (review pass 2).
-        // After an abort's count already in flight, whose thought left inHand
-        // before it: the release waits for both (SMD-3379 PR 1b-2, review pass 3).
-        const prior = stopNotes.get(w);
-        const noted = Promise.race([Promise.all([prior, note(w)]).then(() => undefined), unrefSleep(STOP_NOTE_WAIT_MS)]);
-        stopNotes.set(w, noted);
-        return noted.then(() => sql`SELECT release_claims_for_worker(${JOB}, ${w})`).catch(() => null);
-      }));
-      hardRelease = release;
-      err(`\n  second signal — exiting now; leases not returned in time expire within ${TTL} s`);
-      return release;
-    }
-    stopping = true;
-    onStop.abort();
-    halt.abort();
-    err("\n  stopping after the current thought; unfinished claims go back to the pool (again to exit now)");
-    return null;
-  };
-  // A caller's signal is a first stop, in words that promise no second; its
-  // listener goes when the run returns (`detach`, run()'s).
-  const abort = () => {
-    if (stopping) return;
-    stopping = true;
-    onStop.abort();
-    halt.abort();
-    errAside("\n  stopping after the current thought; unfinished claims go back to the pool");
-  };
+  /**
+   * The hard stop's release of every worker's leases (stops.stop's). Each thought in hand has its stop counted
+   * first, while its claim is still the worker's (093, SMD-2694) — the scheduler's own cut as a cut, apart from its
+   * stops (101, SMD-3060).
+   */
+  function releaseAll(how?: { cut?: boolean }): Promise<unknown> {
+    const note = how?.cut ? noteCut : noteStop;
+    return Promise.all([...activeWorkers].map((w) => {
+      // Bounded: a count waiting on a lock held the release past the CLI's
+      // exit, and the lease for its whole TTL (review pass 2).
+      // After an abort's count already in flight, whose thought left inHand
+      // before it: the release waits for both (SMD-3379 PR 1b-2, review pass 3).
+      const prior = stopNotes.get(w);
+      const noted = Promise.race([Promise.all([prior, note(w)]).then(() => undefined), unrefSleep(STOP_NOTE_WAIT_MS)]);
+      stopNotes.set(w, noted);
+      return noted.then(() => sql`SELECT release_claims_for_worker(${JOB}, ${w})`).catch(() => null);
+    }));
+  }
   if (stoppedEarly()) return 130;
-  opts.signal?.addEventListener("abort", abort, { once: true, signal: detach });
+  stops.hearCaller(opts.signal);
   // Through the start: the provider answered its probe, at once or after the wait (SMD-2752).
   opts.onStart?.({ ok: true, provider: "up" });
-  opts.onPass?.(stop, inCall.abortInHand);
+  opts.onPass?.(stops.stop, inCall.abortInHand);
 
   /**
    * The alarm's lines for the answers since the last judgement, when there are
@@ -1703,10 +1651,10 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
 
   let firstPass = true;
   async function pass(): Promise<Counts> {
-    halt = new AbortController();
+    stops.halt = new AbortController();
     if (ADMIT) {
       passEnds = new AbortController();
-      gate = AbortSignal.any([onStop.signal, halt.signal, passEnds.signal]);
+      gate = AbortSignal.any([stops.onStop.signal, stops.halt.signal, passEnds.signal]);
     }
     await unreturned.returnAll();
     // After the leases a worker could not return, a small write and no new
@@ -1758,7 +1706,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     // the pass rejects with its error once they have stopped, not while they
     // still hold rows and the client (review pass 1).
     const ends = await Promise.allSettled(Array.from({ length: isolated ? 1 : WORKERS }, (_, i) => worker(i).catch((e: unknown) => {
-      stopping = true;
+      stops.stopping = true;
       passEnds.abort();
       throw e;
     })));
@@ -1768,7 +1716,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     // A stopping pass's count is read only for the summary: without one, the
     // scan of every thought is not made at a wake (SMD-2752). A stopped run's
     // exit reads none of it.
-    return stopping && !SUMMARY ? before : counts(ctx);
+    return stops.stopping && !SUMMARY ? before : counts(ctx);
   }
 
   say(`\n  ${WORKERS} worker(s), ${BATCH} per claim, ${TTL} s leases renewed every ${HEARTBEAT} s, ${TIMEOUT_S} s per model call${LIMIT ? `, stopping after ${LIMIT}` : ""}${FOLLOW ? `, then polling every ${FOLLOW} s` : ""}\n`);
@@ -1779,13 +1727,13 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     // A worker found the provider not answering and ended the pass (SMD-2599): the heartbeat says so, and stays a
     // running follower's while it probes, so preflight reads it alive, not stale (SMD-2261).
     afterPass: async () => {
-      if (outage.reason === null || stopping) return;
+      if (outage.reason === null || stops.stopping) return;
       await stamper?.stamp("failed", lastBlock);
-      await (stamper ? stamper.during(waitForProvider(onStop.signal)) : waitForProvider(onStop.signal));
+      await (stamper ? stamper.during(waitForProvider(stops.onStop.signal)) : waitForProvider(stops.onStop.signal));
     },
     follow: !!FOLLOW,
     check: () => sql`SELECT 1`,
-    wake: onStop.signal,
+    wake: stops.onStop.signal,
     writer: { out, err },
   });
 
@@ -1797,17 +1745,17 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     // stopped — is the final judgement's, which says the exit the run takes
     // (review pass 2: a follower at its --limit said "exits 0" and exited 3).
     const say = () => {
-      if (stopping || limitReached()) return;
+      if (stops.stopping || limitReached()) return;
       const line = judge();
       if (line) err(`${line} The follower keeps polling; stopped by a signal, it exits 0${LIMIT ? ", and at its --limit, 3" : ""}.`);
     };
     say();
     await stamper?.stamp(passOutcome, lastBlock);
     // "This many thoughts, then stop" holds while following too.
-    while (!stopping && !limitReached()) {
-      if (!pollNow) await sleepUnless(FOLLOW * 1000, onStop.signal);
+    while (!stops.stopping && !limitReached()) {
+      if (!pollNow) await sleepUnless(FOLLOW * 1000, stops.onStop.signal);
       pollNow = false;
-      if (stopping) break;
+      if (stops.stopping) break;
       after = await followed();
       say();
       await stamper?.stamp(passOutcome, lastBlock);
@@ -1864,14 +1812,14 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     if (alarmLine) err(alarmLine);
     if (SUMMARY) err(`\n  stopped while the database was not answering: the pool's counts and the graph are not read — --status reads them once it answers`);
     if (configError) err(`\n  The provider refused the request itself: ${configError.slice(0, 300)}`);
-    return configError ? 2 : hardStopped ? 130 : 0;
+    return configError ? 2 : stops.hardStopped ? 130 : 0;
   }
   const incomplete = after.failed > 0 || after.claimed > 0 || (after.pending > 0 && !limitReached());
   // The alarm before the failures: a model at fault explains them, and
   // --retry-failed under it would fail them again. Leased and pending rows keep
   // their own lines below.
   // A follower stopped exits 0 — unless hard-stopped, which is a signal's 130 (review pass 2).
-  const exitCode = configError ? 2 : stopping ? (FOLLOW && !hardStopped ? 0 : 130) : alarms > 0 ? 3 : incomplete ? 1 : 0;
+  const exitCode = configError ? 2 : stops.stopping ? (FOLLOW && !stops.hardStopped ? 0 : 130) : alarms > 0 ? 3 : incomplete ? 1 : 0;
   if (alarmLine) err(`${alarmLine} ${exitCode === 3 ? "Exiting 3." : `Exiting ${exitCode}, not 3: ${exitCode === 2 ? "the provider refused the request itself (below)" : "stopped by a signal"}.`}`);
   // The summary's queries — the graph's counts over every entity and mention,
   // the partial and failed rows — are the run's report, not a pass the
@@ -1885,10 +1833,10 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
       await printFailures(sql, JOB, err);
     }
   }
-  if (after.claimed > 0 && !stopping) {
+  if (after.claimed > 0 && !stops.stopping) {
     err(`\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within ${TTL} s of the holder's last heartbeat; --status names each holder, and a dead one's rows return at once with SELECT release_claims_for_worker(job, worker_id).`);
   }
-  if (after.pending > 0 && !stopping && !limitReached()) {
+  if (after.pending > 0 && !stops.stopping && !limitReached()) {
     err(`\n  ${after.pending} row(s) are still pending: every worker stopped before the pool was empty. Re-run.`);
   }
   if (configError) {
