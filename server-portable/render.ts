@@ -49,6 +49,8 @@ import type { ItemProposal, OpenItem, OpenItemEvent } from "./open-items.ts";
 import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, DeliverableHistoryCode, DeliverableHistoryResult, VerifyDeliverableCode, VerifyDeliverableResult } from "./core/deliverables.ts";
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
+import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./core/revalidate.ts";
+import { reasonWords } from "./core/eligible.ts";
 import { MARK_READ_FAILED, type MarkUnread, type ValidityFound, type ValidityPart, type ValidityRecord, type ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
 import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
@@ -5015,6 +5017,26 @@ export const renderValidity = (o: Outcome<ValidityResult, ValidityCode>): Reply 
   const mine = validityRead(o.ok ? o.value : { cap: 0, thoughts: [] });
   return render(o.ok && mine.notes.length ? ok({ ...o.value, settledNotes: mine.notes }) : o, (v) => validityText(v, mine), unknownRefusal, AS_JSON);
 };
+
+/** One revalidated thought's line (SMD-3900 PR 1): fit to act on or why not, then where it stands against the version held. */
+function revalidatedLine(t: RevalidatedThought): string {
+  const verdict = t.eligible ? "fit to act on" : `NOT fit to act on (${t.reasons.map(reasonWords).join("; ")})`;
+  if (!t.found) return `- ${t.id}: ${verdict}.`;
+  const against = t.moved === null ? "no version held to compare"
+    : !t.moved ? "at the version held"
+    : t.textMoved === true ? "moved since the version held: its text was edited"
+    : "moved since the version held: a later event, its text as held";
+  return `- ${t.id}: ${verdict}; ${against} (now seq ${t.now?.seq ?? "none"}).`;
+}
+
+/**
+ * The revalidation read (SMD-3900 PR 1): the rule in a line, then a line a thought in the order asked. The value is the
+ * read's JSON (AS_JSON): ids, versions, booleans and the reasons' axis and state, no thought's words.
+ */
+export const renderRevalidate = (o: Outcome<RevalidateResult, RevalidateCode>): Reply => render(o, (v) => [
+  `${v.thoughts.length} thought(s) revalidated against the versions held (up to ${v.cap} a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown.`,
+  ...v.thoughts.map(revalidatedLine),
+].join("\n"), unknownRefusal, AS_JSON);
 
 export const renderDeliverableHistory = (o: Outcome<DeliverableHistoryResult, DeliverableHistoryCode>): Reply => render(o, (v) =>
   [

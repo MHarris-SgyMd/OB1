@@ -412,6 +412,8 @@ const WORDS: Record<ToolName, Words> = {
   deliverable_history: { render: (o) => say.renderDeliverableHistory(o), fault: readFault() },
   // The validity read (SMD-3887 PR 2b).
   validity: { render: (o) => say.renderValidity(o), fault: readFault() },
+  // The revalidation read (SMD-3900 PR 1).
+  revalidate: { render: (o) => say.renderRevalidate(o), fault: readFault() },
   // The agenda (SMD-3669).
   agenda: { render: (o) => say.renderAgenda(o), fault: readFault(() => say.weightSettingHint) },
   // plan_context (SMD-2684).

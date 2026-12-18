@@ -15421,4 +15421,90 @@ console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending o
     `plan_context's board marks its tickets in the agenda's order, a source the knowledge's marks hold not asked again; the line and the key say it; the compact value carries it, a source's alone, no maker (${JSON.stringify(boardAsks)} ${text(planReply).match(/2\. ticket SMD-5.*/)?.[0]})`);
 }
 
+console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 PR 1): the maintainer's rule over the validity read's three axes, every state of each against an independent statement of it; an id that is no thought; the version held against the version now, each part; the core's read in the order asked, a repeat answered again, the ids read once and lower-cased, a row missing or a refusal of the call a fault; the reply's words and its value");
+{
+  const { eligibilityOf, reasonWords, ELIGIBLE_VALIDITY, ELIGIBLE_FRESHNESS } = await import("./core/eligible.ts");
+  const { revalidated, revalidate } = await import("./core/revalidate.ts");
+  const { VALIDITY_STATES, REVIEW_STATES, FRESHNESS_STATES } = await import("./validity.ts");
+  const say = await import("./render.ts");
+  const ID = "39000000-0000-4000-8000-000000000001", FP = "a".repeat(64);
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const thought = (validity: string, review: string, freshness: string, version: { fingerprint: string; seq: number | null } = { fingerprint: FP, seq: 7 }) =>
+    ({ id: ID, found: true as const, version, validity: { state: validity, found: validity === "unknown" ? "unchallenged" : validity, records: [], settledMore: 0 },
+       review: { state: review, records: [] }, freshness: { state: freshness, kinds: [], records: [] }, unread: [] }) as never;
+  // The rule, stated again here apart from its code: eligible iff validity is unchallenged or supported, freshness is
+  // current, legacy or none, and review is not unknown; the reasons, validity's, then review's, then freshness's.
+  const wrong: string[] = [];
+  let combos = 0, eligibleCount = 0;
+  for (const v of VALIDITY_STATES) for (const r of REVIEW_STATES) for (const f of FRESHNESS_STATES) {
+    combos++;
+    const expect: string[] = [];
+    if (!["unchallenged", "supported"].includes(v)) expect.push(`validity:${v}`);
+    if (r === "unknown") expect.push("review:unknown");
+    if (!["current", "legacy", "none"].includes(f)) expect.push(`freshness:${f}`);
+    const got = eligibilityOf(thought(v, r, f));
+    if (got.eligible) eligibleCount++;
+    const said = got.reasons.map((x) => `${x.axis}:${x.state}`);
+    if (got.eligible !== (expect.length === 0) || said.join() !== expect.join()) wrong.push(`${v}/${r}/${f}: ${got.eligible} ${said.join()}`);
+  }
+  assert(combos === 6 * 6 * 6 && wrong.length === 0 && eligibleCount === 2 * 5 * 3 && same([...ELIGIBLE_VALIDITY], ["unchallenged", "supported"]) && same([...ELIGIBLE_FRESHNESS], ["current", "legacy", "none"]),
+    `every combination of the three axes' states (${combos}) judged as the rule says: eligible only for validity unchallenged or supported, freshness current, legacy or none, and review not unknown (${eligibleCount} eligible), every reason that holds in axis order (${wrong.slice(0, 3).join(" | ")})`);
+  // The decided cases by name: a pending review alone leaves nothing out (the side that would stand); legacy is fresh.
+  const standing = eligibilityOf(thought("unchallenged", "pending", "current")), legacy = eligibilityOf(thought("supported", "decided", "legacy"));
+  const gone = (forgotten: boolean | null) => eligibilityOf({ id: ID, found: false, forgotten, forgottenAt: null, unread: [] } as never);
+  assert(standing.eligible && legacy.eligible && !eligibilityOf(thought("contested", "pending", "current")).eligible
+      && JSON.stringify(gone(true).reasons) === '[{"axis":"thought","state":"forgotten"}]' && JSON.stringify(gone(false).reasons) === '[{"axis":"thought","state":"not_found"}]'
+      && JSON.stringify(gone(null).reasons) === '[{"axis":"thought","state":"not_found"}]' && !gone(true).eligible
+      && reasonWords({ axis: "validity", state: "superseded" }) === "superseded" && reasonWords({ axis: "freshness", state: "stale" }) === "freshness stale"
+      && reasonWords({ axis: "review", state: "unknown" }) === "review unknown" && reasonWords({ axis: "thought", state: "forgotten" }) === "forgotten" && reasonWords({ axis: "thought", state: "not_found" }) === "not found",
+    "the decided cases: the side a pending proposal would leave standing is eligible, its review pending; legacy freshness is fresh; the side that falls is not; an id that is no thought is forgotten where the ledger says so, else not found; each reason in words");
+
+  // The version held against the version now: each part compared where held, null where neither was.
+  const now = thought("unchallenged", "none", "none", { fingerprint: FP, seq: 7 });
+  const r = (held: { fingerprint?: string; seq?: number }) => revalidated({ id: ID, ...held }, now);
+  const none = r({}), same7 = r({ fingerprint: FP, seq: 7 }), edited = r({ fingerprint: "b".repeat(64), seq: 7 }), evented = r({ fingerprint: FP, seq: 6 }), seqOnly = r({ seq: 7 }), printOnly = r({ fingerprint: "b".repeat(64) });
+  const noLog = revalidated({ id: ID, seq: 3 }, thought("unchallenged", "none", "none", { fingerprint: FP, seq: null }));
+  const missing = revalidated({ id: ID, fingerprint: FP, seq: 2 }, { id: ID, found: false, forgotten: false, forgottenAt: null, unread: [] } as never);
+  assert(none.moved === null && none.textMoved === null && none.held.fingerprint === null && none.held.seq === null && none.eligible
+      && same7.moved === false && same7.textMoved === false && edited.moved === true && edited.textMoved === true && evented.moved === true && evented.textMoved === false
+      && seqOnly.moved === false && seqOnly.textMoved === null && printOnly.moved === true && printOnly.textMoved === true && noLog.moved === true
+      && missing.found === false && missing.now === null && missing.moved === null && missing.textMoved === null && missing.held.seq === 2 && !missing.eligible,
+    "the version held against now: nothing held compares nothing; the same version is unmoved; another fingerprint moved, its text too; another seq alone moved, its text as held; a seq held and none now moved; an id that is no thought compares nothing and is not eligible");
+
+  // The core's read: one validity read of the distinct ids, lower-cased; each thought answered in the order asked, a
+  // repeat against its own version; a row the read did not answer, and a refusal of the call, a fault.
+  const A = "39000000-0000-4000-8000-00000000000a", B = "39000000-0000-4000-8000-00000000000b";
+  const row = (id: string, fingerprint: string, seq: number, state = "unchallenged") => ({ ...(thought(state, "none", "none", { fingerprint, seq }) as object), id });
+  let asked: string[] = [];
+  const ctxOf = (answer: (ids: string[]) => unknown) => ({ store: async () => ({ thoughtValidity: async (ids: string[]) => { asked = ids; return answer(ids); } }) }) as never;
+  const good = await revalidate(ctxOf(() => ({ ok: true, cap: 100, thoughts: [row(A, FP, 4), row(B, FP, 9, "superseded")] })), { name: "k", scope: "read" } as never,
+    { thoughts: [{ id: A.toUpperCase(), seq: 4 }, { id: B, fingerprint: FP }, { id: A, seq: 3 }] } as never);
+  const gv = good.ok ? good.value : null;
+  const faultOf = async (answer: unknown) => { try { await revalidate(ctxOf(() => answer), { name: "k", scope: "read" } as never, { thoughts: [{ id: A }] } as never); return "none"; } catch (e) { return (e as Error).message; } };
+  const short = await faultOf({ ok: true, cap: 100, thoughts: [] });
+  const tooMany = await faultOf({ ok: false, error: "TOO_MANY", cap: 100, given: 101 }), unreadable = await faultOf({ ok: false, error: "NOT_READABLE", cap: 100, unread: ["thoughts"] }), noIds = await faultOf({ ok: false, error: "NO_IDS", cap: 100 });
+  assert(gv !== null && gv.cap === 100 && gv.thoughts.map((t) => t.id).join() === [A, B, A].join() && gv.thoughts[0].moved === false && gv.thoughts[2].moved === true
+      && !gv.thoughts[1].eligible && gv.thoughts[1].moved === false && JSON.stringify(gv.thoughts[1].reasons) === '[{"axis":"validity","state":"superseded"}]'
+      && /answered no row for/.test(short) && /TOO_MANY/.test(tooMany) && /cannot read thoughts/.test(unreadable) && /NO_IDS/.test(noIds),
+    `the core reads each thought once, answers in the order asked with a repeat against its own version, judges each by the rule, and takes a row missing or a refusal of the call for a fault (${gv?.thoughts.map((t) => `${t.moved}/${t.eligible}`).join(" ")} | ${short.slice(0, 40)})`);
+  // The ids asked of the store: distinct and lower-cased, in the order first asked.
+  await revalidate(ctxOf(() => ({ ok: true, cap: 100, thoughts: [row(A, FP, 4), row(B, FP, 9)] })), { name: "k", scope: "read" } as never,
+    { thoughts: [{ id: B }, { id: A.toUpperCase() }, { id: B }] } as never);
+  assert(same(asked, [B, A]), `the store is asked each id once, lower-cased, in the order first asked (${asked.join()})`);
+
+  // The reply: the rule in a line, then a line a thought; the value is the read's JSON and quotes no thought.
+  const reply = say.renderRevalidate(good);
+  const t43 = (reply.content[0] as { text: string }).text;
+  assert(t43.startsWith("3 thought(s) revalidated against the versions held (up to 100 a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown.")
+      && t43.includes(`- ${A}: fit to act on; at the version held (now seq 4).`) && t43.includes(`- ${B}: NOT fit to act on (superseded); at the version held (now seq 9).`)
+      && t43.includes(`- ${A}: fit to act on; moved since the version held: a later event, its text as held (now seq 4).`)
+      && JSON.stringify(reply.structuredContent) === JSON.stringify(gv),
+    `the reply says the rule, then each thought's verdict and where it stands against the version held; its value is the read's (${t43.split("\n")[1]})`);
+  const ghostReply = say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [{ ...missing, id: B }, { ...edited, id: A }, { ...none, id: A }] } } as never);
+  const gt = (ghostReply.content[0] as { text: string }).text;
+  assert(gt.includes(`- ${B}: NOT fit to act on (not found).`) && gt.includes(`- ${A}: fit to act on; moved since the version held: its text was edited (now seq 7).`)
+      && gt.includes(`- ${A}: fit to act on; no version held to compare (now seq 7).`),
+    "an id that is no thought says why, alone; an edit says its text moved; nothing held says there was nothing to compare");
+}
+
 report();

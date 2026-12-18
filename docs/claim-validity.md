@@ -157,9 +157,23 @@ An id the caller gives twice is answered once, and the cap counts distinct ids. 
 | SMD-4446 | The settled-part store (151), and the partly settled mark on this read (165) | PR 2 for the mark |
 | SMD-2011 | The valid window on `thoughts`; the read gains it as one more input when it lands | — |
 
+## What is fit to act on (SMD-3900)
+
+Decided by the maintainer on 2026-12-18, over this read. A thought is **eligible**, fit to act on, when:
+
+- its validity reads **unchallenged** or **supported**;
+- its freshness reads **current**, **legacy** or **none**;
+- and no axis reads **unknown**.
+
+So superseded, contested and unresolved leave a thought out, and so do stale and requested freshness (a pending or failed re-derivation reads one of these). Unknown on any axis leaves it out: a record that could have counted was not read. Two choices were the maintainer's:
+
+- **The review axis alone leaves nothing out.** A pending proposal leaves out the side it would supersede, which validity reads contested or unresolved, and never the side that would stand, whose review alone reads pending. Chosen over leaving out both sides of an undecided proposal.
+- **Legacy is fresh.** A legacy row is 061's backfill whose input fingerprints still match. Chosen over counting only current and none.
+
+An id that is no thought, or a forgotten one, is not eligible. An open reassessment (SMD-3898) is no reason until something records one. The rule is one function, `server-portable/core/eligible.ts`. The revalidation read, `revalidate` (PR 1), applies it to thoughts a client holds at versions. The eligible mode on search, list and fetch (PR 3) applies it to the reads' hits. Neither changes a default read: labels stay the default.
+
 ## Not decided here
 
-- **What is fit to act on.** Whether an unchallenged thought, or a fresh one, is eligible is SMD-3900's decision, over this read.
 - **The valid window.** Assertion time and valid time are SMD-2011's: columns projected from 046's window, a valid-now flag and a `valid_at` read. This record names the window as one input to come, and repeats none of that work.
 - **"Moved since written."** It reads a subject's timeline against a thought's age (`docs/subject-anchored-claims.md`, row 1), not the thought's own validity, and SMD-2540's eval found that reading what a note states about a ticket is not reliable (precision 0.500 to 0.567). It stays a label where it is.
 - **Calibrating the judges.** Row 9 says the numbers are raw. Mapping them onto measured rates is a ticket of its own, from SMD-1809's ledger.
