@@ -384,8 +384,8 @@ over them, both places. Each such line is in a new copy (move its code to
 one place both import), in a copy edited in one place (does the change
 belong in its other places too?), in a copy edited alike in its places or
 reformatted, or at a copy's edge that moved. A file that only lost lines
-fails too, so freed slack cannot be spent on a later copy. A change that is
-meant runs `bun scripts/check-copies.ts --write`, which prints the same
+fails too, so freed slack cannot be spent on a later copy. For a meant
+change, run `bun scripts/check-copies.ts --write`. It prints the same
 comparison against the record it replaces: paste that into the pull
 request, since the record's own diff is hashes, and commit the record with
 it. So copied code grows only through a record change review reads. The
@@ -403,11 +403,11 @@ git leaves the record conflicted, the check refuses it rather than let
 what it names, then `--write`. jscpd reads copies of the files in which
 every `jscpd:ignore` marker is defused and a lone CR reads LF, with a size
 limit above the largest file (its default, 1 MB, skips
-`check-consistency.ts`). A file in which jscpd would lose every copy without
+`check-consistency.ts`). A file in which jscpd would lose copies without
 a word is a finding: one oxc does not parse (oxlint, pinned beside it,
 parses each), one jscpd does not read at all (not UTF-8), and one holding a
-raw U+2028 or U+2029 (write the `\u2028` escape). A probe, read by the same
-code as the tree, must find each copy it plants first. Not held: a copy
+raw U+2028 or U+2029 (write the `\u2028` escape). Before the tree is read, a
+probe, read by the same code, must find each copy it plants. Not held: a copy
 between a TS and a JS file, `.ts` and `.tsx`, or `.js` and `.jsx`, and a
 copy squeezed onto fewer than 5 lines. Dependabot does not move the jscpd
 or oxlint pin: bump it in `scripts/package.json`, run `bun install` there,

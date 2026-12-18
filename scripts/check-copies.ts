@@ -80,14 +80,14 @@
  *
  * Before the tree, a probe: files written to a temporary directory, each case
  * its own body so no two match by chance, read by the same function the tree
- * is read by. It must report exactly the copies it holds, at their lines, the
- * lines each file holds inside them, and the prints of two files' lines:
+ * is read by. It must report exactly the copies it holds, at their lines, how
+ * many lines each file holds inside them, and the prints of four files' lines:
  * across two files, within one, between ignore markers, in JS, in a file over
  * 1 MB, across lone CRs, in one block in three files, after a BOM, after a
  * `#!` line, and across comment and blank lines that differ between its
  * places (held as the same code lines); no copy under 70 tokens; and
  * exactly its five files not read as code (not UTF-8; cut short; cut short
- * where an appended block would complete it; a `#!` past the first line;
+ * where a block after it would complete it; a `#!` past the first line;
  * code Bun accepts and oxc refuses), with its tiny file read and its symlink
  * not. Judged, it must fail with those, its raw U+2028 and U+2029 files and
  * a caller's finding, and write no record, and pass the record the writer
@@ -147,7 +147,7 @@ const LONE_CR = /\r(?!\n)/g;
  */
 const SEPARATOR = /\xe2\x80[\xa8\xa9]/;
 /**
- * The block the second run appends to each file: code in any TS or JS file,
+ * The block the second run puts before each file: code in any TS or JS file,
  * module or script, and long enough to be a copy. Its numbers are its own, so
  * nothing in the tree matches it.
  */
@@ -235,7 +235,7 @@ class Scanner {
   }
 
   /**
-   * jscpd over `files`, from `cwd`, every count given, no config file, no
+   * jscpd over `files`, from `cwd`, every count given, an empty config, no
    * ignore file, its JSON report written to a file. Paths come back absolute
    * (without --absolute they are base names alone) and are named here from
    * `cwd` again.
@@ -492,7 +492,8 @@ const CAUSES = "Each line not in the record is in one of: a new copy (move its c
 /**
  * The judgement: findings first (with them nothing is compared or written),
  * then the record's reading, then each file's prints against it. With
- * `--write` the comparison is printed and the record written, whatever it shows.
+ * `--write` the comparison is printed and the record written, whatever it shows,
+ * unless git left the record conflicted.
  */
 function judge(m: { copies: Copy[]; held: Record<string, Held[]> }, findings: string[], recorded: { files: Prints } | { error: string; conflict?: boolean }, write: boolean, said: string): Outcome {
   if (findings.length) return { lines: [...findings, "", `check-copies: ${findings.length} finding(s); the copies were not compared with ${RECORD_NAME}${write ? ", and it was not written" : ""}.`], code: 1 };
@@ -529,9 +530,9 @@ function ranges(lines: number[]): string {
 
 /**
  * The whole read of `files` (paths under `from`), as the tree and the probe
- * are read alike: prepared under `to`, measured, every file that is not a file
- * or not read as code a finding (with `extra`, the caller's own), then judged
- * against `recorded`, the record's text.
+ * are read alike: prepared under `to`, measured, every path that is not a file,
+ * holds a raw line separator or is not read as code a finding (with `extra`,
+ * the caller's own), then judged against `recorded`, the record's text.
  */
 function assess(scanner: Scanner, oxlint: string, from: string, to: string, files: string[], recorded: string, write: boolean, extra: string[], label: (m: Measure, read: number, symlinks: number) => string): { outcome: Outcome; m: Measure; read: number } {
   const prepared = prepare(from, to, files);
@@ -643,7 +644,7 @@ function check(dir: string, write: boolean): Outcome {
   // The markers are built from parts, so this file holds none.
   const ignore = "jscpd:" + "ignore";
   const filler = Array.from({ length: 40000 }, (_, i) => `export const f${i} = ${i};`);
-  // Read (each file is long enough), and sharing only a copy under 70 tokens.
+  // Two files share only this, a copy under 70 tokens.
   const short = ["export function short(a: number): number {", "  const b = a * 2 + 1;", "  const c = b * 3 - a;", "  const d = c + b + a;", "  return d - a;", "}"];
   const probes: Record<string, string[] | Buffer> = {
     "a.ts": body(1, true),
@@ -669,7 +670,7 @@ function check(dir: string, write: boolean): Outcome {
     "tri-a.ts": body(12, true),
     "tri-b.ts": body(12, true),
     "tri-c.ts": body(12, true),
-    // Cut short where an appended block would complete it (export default function …).
+    // Cut short where a block after it would complete it (export default function …).
     "tail-a.ts": [...body(13, true), "export default"],
     "tail-b.ts": body(13, true),
     "bom.ts": Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(`${body(14, true).join("\n")}\n`)]),
@@ -720,7 +721,7 @@ function check(dir: string, write: boolean): Outcome {
   const whole = assess(scanner, OXLINT, probeFrom, probeTo, names, "", false, [], label);
   const probed = whole.m;
   const gotCopies = probed.copies.map((c) => c.at).sort();
-  // …and a file oxc refused gives oxc's reason alone, not also the unnamed one.
+  // The five files not read as code, each with its reasons; one oxc refused gives oxc's alone, not also the unnamed one.
   const unreadRight = probed.unread.length === WANT_UNREAD.length && WANT_UNREAD.every(([f, has]) => probed.unread.some((u) => u.startsWith(`${f}: `) && has.every((h) => u.includes(h))))
     && !probed.unread.some((u) => u.includes("does not parse") && u.includes(UNNAMED));
   const gotLines = Object.fromEntries(Object.entries(probed.held).map(([f, h]) => [f, h.length]));
@@ -732,8 +733,9 @@ function check(dir: string, write: boolean): Outcome {
   if (JSON.stringify(gotCopies) !== JSON.stringify([...WANT_COPIES].sort()) || JSON.stringify(gotLines) !== JSON.stringify(WANT_LINES) || !unreadRight || !printsRight) {
     stop(`its probe did not read as it must, with jscpd ${pinned}:\n  wanted copies ${WANT_COPIES.join(", ")}\n  got           ${gotCopies.join(", ") || "none"}\n  wanted lines ${JSON.stringify(WANT_LINES)}\n  got          ${JSON.stringify(gotLines)}\n  a.ts's and b.ts's prints body 1's lines, and comment-a.ts's and comment-b.ts's body 19's: ${printsRight}\n  wanted not read as code: ${WANT_UNREAD.map(([f, has]) => `${f} (${has.join(" + ")})`).join("; ")}\n  got                      ${probed.unread.join("; ") || "none"}`);
   }
-  // The same read, judged: with the three files not read as code it fails,
-  // naming each, and writes no record; without them, it passes its own record.
+  // The same read, judged: with its files not read as code, its separator files
+  // and a caller's finding it fails, naming each, and writes no record; without
+  // them, it passes its own record.
   const failed = assess(scanner, OXLINT, probeFrom, `${probeTo}-w`, names, "", true, ["extra.ts: the caller's own finding"], label).outcome;
   const unreadNames = [...WANT_UNREAD.map(([f]) => f), "sep.ts", "sep2.ts", "extra.ts"];
   const readable = names.filter((f) => !unreadNames.includes(f));

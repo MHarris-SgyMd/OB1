@@ -221,11 +221,12 @@ jobs:
         run: bun scripts/check-unused.ts
 
       # Copied code (SMD-5386): jscpd, pinned in scripts/package.json, finds the
-      # copies of 70 tokens and 5 lines or more in our own code without tests,
-      # and each file's code lines inside them must match the prints
-      # scripts/copied-code.json records, after a probe that proves the copies,
-      # the size limit, the ignore markers, lone CRs, comment lines and the read
-      # of every file as code (oxlint's parse, pinned too) hold as the script says.
+      # copies of 70 tokens and 5 lines or more in our own code without tests.
+      # Each file's code lines inside them must match the prints
+      # scripts/copied-code.json records. A probe runs first: it proves that the
+      # copies, the size limit, the ignore markers, lone CRs, comment lines and
+      # the read of every file as code (oxlint's parse, pinned too) hold as the
+      # script says.
       - name: Copied code — jscpd's copies in our own code match scripts/copied-code.json
         run: bun scripts/check-copies.ts
 
