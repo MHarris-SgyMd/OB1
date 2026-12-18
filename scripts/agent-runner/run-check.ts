@@ -2504,15 +2504,30 @@ export async function selfCheck(): Promise<number> {
       const said: string[] = [];
       const probe = async (): Promise<number> => { ran++; return 7; };
       const say = (line: string): void => { said.push(line); };
+      const USAGE = `usage: bun ${START_FLAGS.join(" ")} scripts/agent-runner/suites.ts --probe`;
       for (const flag of START_FLAGS) {
         const lacking = START_FLAGS.filter((f) => f !== flag);
         const before = ran;
-        ok((await suitesMain(["--probe"], lacking, probe, say)) === 2 && ran === before && said.at(-1) === startFlagsProblem(lacking) && (said.at(-1) ?? "").includes(`(this start had no ${flag})`), `started with every flag but ${flag}, --probe exits 2 on the one check's words and the probe is not run`);
+        const lines = said.length;
+        ok((await suitesMain(["--probe"], lacking, probe, say)) === 2 && ran === before && said.length === lines + 1 && said.at(-1) === `${startFlagsProblem(lacking)}\n${USAGE}` && (said.at(-1) ?? "").includes(`(this start had no ${flag})`), `started with every flag but ${flag}, --probe exits 2 on the one check's words and then the usage, said once, and the probe is not run`);
       }
       ok((await suitesMain(["--probe"], [...START_FLAGS], probe, say)) === 7 && ran === 1, "started with the three, the probe is run once and its exit is the command's");
-      const usageOf = async (argv: string[], flags: readonly string[]): Promise<string> => ((await suitesMain(argv, flags, probe, say)) === 2 ? (said.at(-1) ?? "") : "NOT REFUSED");
-      const usages = [await usageOf([], START_FLAGS), await usageOf(["--probe", "more"], START_FLAGS), await usageOf(["--self-check"], []), await usageOf([], [])];
-      ok(usages.every((u) => u === `usage: bun ${START_FLAGS.join(" ")} scripts/agent-runner/suites.ts --probe`) && ran === 1, "any other arguments are told the usage, which gives the command with the three flags, and the probe is not run");
+      const saidOf = async (argv: string[], flags: readonly string[]): Promise<string> => ((await suitesMain(argv, flags, probe, say)) === 2 ? (said.at(-1) ?? "") : "NOT REFUSED");
+      const usages = [await saidOf([], START_FLAGS), await saidOf(["--probe", "more"], START_FLAGS), await saidOf(["more", "--probe"], START_FLAGS), await saidOf(["--probe=1"], START_FLAGS), await saidOf(["--self-check"], START_FLAGS)];
+      ok(usages.every((u) => u === USAGE) && ran === 1, "with the three, no argument, --probe with more before or after it, --probe=1 and --self-check are each told the usage alone, which gives the command with the three flags, and the probe is not run");
+      const bare = [await saidOf([], []), await saidOf(["--self-check"], []), await saidOf(["--probe", "more"], [])];
+      ok(bare.every((u) => u === `${startFlagsProblem([])}\n${USAGE}`) && ran === 1, "with no flag, whatever the arguments, the flags are told first: they are asked before the arguments are read");
+      // The file itself, started for real with an argument that is no --probe, so that no probe starts whatever its
+      // command does: that the command asks the flags of the start it was given is what this shows.
+      const startHome = join(fixture, "suites-start-home");
+      mkdirSync(startHome, { mode: 0o700 });
+      const startedSuites = (flags: readonly string[]): { code: number | null; out: string; err: string } => {
+        const r = Bun.spawnSync([process.execPath, ...flags, join(import.meta.dir, "suites.ts"), "no-such-argument"], { cwd: startHome, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: startHome, TMPDIR: fixture, NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000, killSignal: "SIGKILL" });
+        return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString().trim() };
+      };
+      const realBare = [startedSuites([]), ...START_FLAGS.map((flag) => startedSuites(START_FLAGS.filter((f) => f !== flag)))];
+      const realWhole = startedSuites(START_FLAGS);
+      ok(realBare.every((r, k) => r.code === 2 && r.out === "" && r.err === `${startFlagsProblem(k === 0 ? [] : START_FLAGS.filter((f) => f !== START_FLAGS[k - 1]))}\n${USAGE}`) && realWhole.code === 2 && realWhole.err === USAGE, `suites.ts started for real, with no flag and with each one gone, says the flags and the usage on its error stream and exits 2; with the three it says the usage alone (${realBare.map((r) => r.code).join(", ")}, ${realWhole.code})`);
     });
 
     await section("podmanRunner on a stand-in podman: its arguments and environment, a rolling tail, and the kill at its limit (SMD-4998)", async () => {

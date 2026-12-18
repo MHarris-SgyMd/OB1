@@ -486,18 +486,21 @@ async function probe(): Promise<number> {
 }
 
 /**
- * The command: `--probe` alone, started with the runner's three flags or refused before a container starts (SMD-5376
- * PR 2b; guard.ts startFlagsProblem). The probe starts podman and a server on the host's loopback, by hand, from
- * wherever the operator stands. `run` is the probe, a self-check's stand-in for it.
+ * The command: `--probe` alone, started with the runner's three flags (SMD-5376 PR 2b; guard.ts startFlagsProblem).
+ * The probe starts podman and a server on the host's loopback, by hand, from wherever the operator stands. The flags
+ * are asked first, whatever the arguments, as setup.ts asks them: so a start without them is refused with the usage
+ * after it, and a row can start this file for real with a flag gone and an argument that is no `--probe`, which runs
+ * no probe whatever this function does. `run` is the probe, a self-check's stand-in for it.
  */
 export async function main(argv: readonly string[], execArgv: readonly string[], run: () => Promise<number> = probe, err: (line: string) => void = console.error): Promise<number> {
-  if (argv.length !== 1 || argv[0] !== "--probe") {
-    err(`usage: bun ${START_FLAGS.join(" ")} scripts/agent-runner/suites.ts --probe`);
-    return 2;
-  }
+  const usage = `usage: bun ${START_FLAGS.join(" ")} scripts/agent-runner/suites.ts --probe`;
   const flags = startFlagsProblem(execArgv);
   if (flags !== null) {
-    err(flags);
+    err(`${flags}\n${usage}`);
+    return 2;
+  }
+  if (argv.length !== 1 || argv[0] !== "--probe") {
+    err(usage);
     return 2;
   }
   return run();
