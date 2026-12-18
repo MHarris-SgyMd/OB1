@@ -1045,6 +1045,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     const text = Promise.race([r.text().then((t) => { endedAt = performance.now(); return t; }, (e: Error) => { endedAt = performance.now(); return `(dropped: ${e.message})`; }), Bun.sleep(deadlineMs).then(() => "(still open)")]);
     return { text, endedAt: () => endedAt };
   };
+  const plainOf = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
   /**
    * What an entry that did not start, or a run of the preload, said of itself: Bun's own line for the error, where
    * it begins `error:` or with a class whose name ends in Error, with a terminal's colour codes off, and not the
@@ -1053,7 +1054,6 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
    * (`ENOENT: …`), a class named otherwise, or a thrown value that is no Error is not, and the caller then shows
    * what else it has (review pass 7).
    */
-  const plainOf = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
   const errorLineOf = (text: string) => plainOf(text).split("\n").find((l) => /^\w*[Ee]rror: /.test(l));
   // What an entry says of tools.listChanged. An answer that is no JSON, or one cut off under the read, is none: the
   // row then fails with what was read, where the suite ended with no tally and left the entry running (review pass 8).

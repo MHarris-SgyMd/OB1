@@ -476,9 +476,9 @@ const listenTargetOf = (body: string | null): RefusalTarget => refusalTarget(bod
  * server holds a `subscriptions/listen` stream open (SMD-4347), which is what a
  * 2026-07-28 server's `tools.listChanged` says here. The entry holds them, so
  * its clients are told `true` (SMD-4347's last pull request); an app given no
- * streams to hold says `false`. It sends no notification either way: told
- * `false`, a client opens no stream (Claude Code, measured); told `true`, it
- * opens one, and lists again when a restart ends it. The
+ * streams to hold says `false`. This server sends no notification either way:
+ * told `false`, a client opens no stream (Claude Code, measured); told `true`,
+ * it opens one, and lists again when a restart ends it. The
  * 2025-era server declares what the SDK declares for it, as it always has.
  */
 function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller" }>, endpoint: string, ops: readonly LoadedOp[], raw: RawArguments, record: CallRecord, track: <T>(run: () => Promise<T>) => Promise<T>, tell: (err: unknown) => void, era: Era, holdsListen: boolean): McpServer {

@@ -1218,11 +1218,12 @@ container for a changed inline config alone (docker/compose#11900, measured on
 MCP server holds the listen stream of each connected client that asks for
 one, as Claude Code does, and a stream's end is what has a client list its
 tools again. Claude Code asks for its stream again 6, 8 and 12 seconds after
-the end and then stops asking (measured): an MCP server that is back, with the REST core serving behind it, inside
-those seconds is listed again with no reconnect, and one that is not leaves
-the session with the list it had, its calls still served, for as long as one
-was watched (160 seconds at the most); a new session lists afresh. So the
-schema is migrated first, and the servers are replaced once it is ready.
+the end and then stops asking (measured): an MCP server that is back, with
+the REST core serving behind it, inside those seconds is listed again with
+no reconnect, and one that is not leaves the session with the list it had,
+its calls still served, for as long as one was watched (160 seconds at the
+most); a new session lists afresh. So the schema is migrated first, and the
+servers are replaced once it is ready.
 
 What follows is for an upgrade between two releases that each have `api`,
 `mcp` and `coordinator`. The paragraphs after it are each for one past
@@ -1252,18 +1253,18 @@ Before the commands:
 
 - **A backup, where a way back is wanted.** This page gives no way back from
   a migration that fails part of the way (step 3), and describes no restore.
-  The `postgres` row of "What is reachable from where" has a dump's command; write
-  it outside the checkout, to a new name, under `umask 077`, with the
-  stack's `-p` and env file, and check its exit status.
-  A backup taken before the second command lacks what is written until the
-  REST core stops; one taken after it lengthens the outage by its own time.
+  The `postgres` row of "What is reachable from where" has a dump's command;
+  write it outside the checkout, to a new name, under `umask 077`, with the
+  stack's `-p` and env file, and check its exit status. A backup taken
+  before the second command lacks what is written until the REST core stops;
+  one taken after it lengthens the outage by its own time.
 - **What else writes to the database.** The second command stops the two
   services that do, on a stack with no profile on. Any other writer is
   stopped before the third command:
   - with `--profile orchestration`, `orchestration-runner`, the import
     runner, which has a login of its own: name it on the second command.
-    `deploy/canary.sh` refuses to migrate the canary while it runs, and no upgrade
-    was run with that profile on;
+    `deploy/canary.sh` refuses to migrate the canary while it runs, and no
+    upgrade was run with that profile on;
   - a one-off of the coordinator (`compose run … coordinator …`, as this page
     starts a backlog's extraction), which `stop` does not reach: stop it by
     its container's name. The last command does not bring it back;
@@ -1287,8 +1288,8 @@ From the new checkout, in `deploy/`, each command with the `-f` files, the
 profiles, the env file and the `-p` the stack was started with. (A release
 install has no checkout: the new tag's `compose.yaml` and
 `compose.release.yaml` are downloaded over the old ones first, "Pinning a
-release", above, and `pull` stands where `build` does; that was not run.) Run them one at a
-time, and stop at the first that fails:
+release", above, and `pull` stands where `build` does; that was not run.)
+Run them one at a time, and stop at the first that fails:
 
 ```bash
 OB1_GIT_SHA=$(git describe --always --dirty --abbrev=8) docker compose build
@@ -1302,13 +1303,14 @@ docker compose up -d --wait
    to the database, and the coordinator, which runs the passes, so that no
    server of the old release meets the new schema. The MCP server stays up
    and keeps its streams. A request at `/mcp` from here until the last
-   command has the REST core back is answered 500: it cannot reach the REST
-   core, and its log says so, at most once a minute (`POST a route failed`,
-   with the REST core's address). A keyed `/health` is answered 200 with no
-   record, its line `error`, `FAILED`, and the log's line for it is `the
-   caller could not be found`. Claude Code gave such a call as failed, "Error
-   POSTing to endpoint: Internal Server Error", and its calls after the
-   upgrade were served (measured). Where the MCP server's once-a-minute pass
+   command has the REST core back is answered 500: the MCP server
+   cannot reach the REST core, and its log says so, at most once
+   a minute (`POST a route failed`, with the REST core's address).
+   Claude Code gave such a call as failed, "Error POSTing to endpoint:
+   Internal Server Error", and its calls after the upgrade were served
+   (measured). A keyed `/health` is answered 200 with no record, its
+   line `error`, `FAILED`, and the log's line for it is `the caller
+   could not be found`. Where the MCP server's once-a-minute pass
    falls in that time, it writes its line that the REST core was not
    reached, and ends no stream for it. With the observability profile on, the
    MCP server is up to report what an upgrade in one command hides: a
@@ -1361,18 +1363,19 @@ docker compose up -d --wait
 
 Measured once, with a migration that only sleeps 20 seconds and changes no
 table, on a scratch stack under podman, whose brain was empty and whose
-model endpoint was a stub (SMD-4347, `docs/mcp-client-refresh.md`): the session's stream was
-held through the build and the migrator's 21 seconds, and ended with its
-closing frame as the `up` began; the new MCP process started 1.1 seconds
-after that end; and Claude Code opened its stream again 6.05 seconds after
-it, and listed. The REST core's start, its preflight included, is inside
-those 12 seconds. On the two brains this project runs for itself, each with
-more than five thousand thoughts and a local model server, the REST core was 1.3 and 2.9 seconds from
-its container's start to its serving line, read once each from their logs. Replacing the REST
-core by itself before the last command (`up -d --wait --no-deps api`) takes
-it out of them, and was measured once too: it is not among the steps, because
-from then to the last command an old MCP server stands in front of a new
-REST core, and this stack otherwise keeps its servers on one build
+model endpoint was a stub (SMD-4347, `docs/mcp-client-refresh.md`): the
+session's stream was held through the build and the migrator's 21 seconds,
+and ended with its closing frame as the `up` began; the new MCP process
+started 1.1 seconds after that end; and Claude Code opened its stream again
+6.05 seconds after it, and listed. The REST core's start, its preflight
+included, is inside those 12 seconds. On the two brains this project runs
+for itself, each with more than five thousand thoughts and a local model
+server, the REST core was 1.3 and 2.9 seconds from its container's start to
+its serving line, read once each from their logs. Replacing the REST core by
+itself before the last command (`up -d --wait --no-deps api`) takes it out
+of them, and was measured once too: it is not among the steps, because from
+then to the last command an old MCP server stands in front of a new REST
+core, and this stack otherwise keeps its servers on one build
 (`docs/mcp-listen-streams.md`, "As built in PR 2b-2"). Each upgrade is one
 of a client's reopens in the hour ("A listen refused at a bound", under
 "What the servers log", has what five of them cost).
@@ -2548,10 +2551,11 @@ reads a key's scope from the REST core at each request, by the code.
 Recreating `mcp` after such an edit (`up -d --force-recreate --no-deps mcp`,
 with the `-f` files, the profiles, the env file and the `-p` the stack was
 started with) ends every stream with its closing frame, and a connected
-Claude Code session listed again 6 seconds on (one session, once), one of
-its reopens in the hour (below). An operator's order on that one name (`end_listen_streams`, below)
-ends that caller's streams alone, and Claude Code opened its stream again
-and listed after one; an order was not run for a scope edit. A caller whose streams were ended and that asks again is refused,
+Claude Code session listed again 6 seconds on (one session, once), one of its
+reopens in the hour (below). An operator's order on that one name
+(`end_listen_streams`, below) ends that caller's streams alone, and Claude
+Code opened its stream again and listed after one; an order was not run for a
+scope edit. A caller whose streams were ended and that asks again is refused,
 but for two cases in which it is admitted once more and ended at the pass
 after: a lookup of its key already in flight, and a registry that cannot be
 reached at that request. A key's line dropped by mistake and put back ends
@@ -3019,7 +3023,7 @@ goes on reading that for its lookback, five minutes unless set otherwise, and a
 sum over servers is too high for as long (measured on the image: three streams
 open at a kill were still counted beside the next server's one 286 s on, and no
 longer at 302 s; and at an upgrade that changed the dashboard, where compose
-replaced the collector with the MCP server, two streams the old server had
+replaced the collector along with the MCP server, two streams the old server had
 closed were still counted beside the new server's one 296 s on, and no longer
 at 317 s, SMD-4347). The observability profile's dashboard shows that sum, as
 **Listen streams open** in its Requests row (below), and the panel's
@@ -3283,17 +3287,17 @@ A stop writes a `stop` line for each stream that was open, in the log of the
 container that stopped; its own two lines count them too, as it began ("N
 streams held open, not waited on") and as it ended ("N held streams closed").
 That is a stop of `mcp` itself: `stop mcp`, a recreating (`up -d
---force-recreate --no-deps mcp`), an upgrade's `up`. A `restart` of the container is another
-thing: under podman it was seen to end the held streams with no closing
-frame, and with no line of the stop in the log (SMD-5034). A stop of the
-whole stack reads otherwise too (measured, SMD-4347; a `down` stops in the
-same order, and was not run):
-compose stops the forwarder and the proxy before the MCP server, each
-stream is dropped with no closing frame within a second, and the server
-records each as `client`, with no stream left to count at its own stop. The
-proxy recreated by itself, as an overlay's route added or dropped has it,
-drops the streams the same way, about 10 seconds after the command, and
-Claude Code asked again a second after (measured once).
+--force-recreate --no-deps mcp`), an upgrade's `up`. A `restart` of the
+container is another thing: under podman it was seen to end the held
+streams with no closing frame, and with no line of the stop in the log
+(SMD-5034). A stop of the whole stack reads otherwise too (measured,
+SMD-4347; a `down` stops in the same order, and was not run): compose
+stops the forwarder and the proxy before the MCP server, each stream is
+dropped with no closing frame within a second, and the server records
+each as `client`, with no stream left to count at its own stop. The
+proxy recreated by itself, as an overlay's route added or dropped has
+it, drops the streams the same way, about 10 seconds after the command,
+and Claude Code asked again a second after (measured once).
 `docker logs` reads the container that is there: an upgrade's `up -d`
 recreates the container, and the old one's log goes with it, so after an
 upgrade those lines are a collector's or no one's.
