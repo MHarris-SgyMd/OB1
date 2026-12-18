@@ -470,7 +470,7 @@ export async function selfCheck(): Promise<number> {
         const seen = { claimId: undefined as string | null | undefined } as { claimId: string | null | undefined; neighbours?: RunInput["neighbours"] };
         const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released", near: "settled" }, {}, "work-failure", seen);
         const r = await liveRun(m.input);
-        ok(r.stage === "ran" && seen.claimId === "claim-1" && seen.neighbours?.lapsed.length === 0 && seen.neighbours?.passed?.length === 1 && (seen.neighbours?.passed?.[0] ?? "").startsWith("SMD-11 (related to SMD-10, which is settled and related to it): a live claim by codex on one of its pieces, two links away through finished work"),
+        ok(r.stage === "ran" && seen.claimId === "claim-1" && seen.neighbours?.lapsed.length === 0 && seen.neighbours?.passed?.length === 1 && (seen.neighbours?.passed?.[0] ?? "").startsWith("SMD-11 (related to SMD-10, which is settled and related to it): a live claim by codex on one of its pieces, two links away through settled work"),
           `a live claim through a settled ticket, found after the claim, holds nothing: the run goes on, the claim named in the brief (${JSON.stringify(seen.neighbours)})`);
         ok(!JSON.stringify(seen.neighbours).includes("IGNORE") && !JSON.stringify(seen.neighbours).includes("codex@laptop"), "never the claim's piece or label, there either");
       }

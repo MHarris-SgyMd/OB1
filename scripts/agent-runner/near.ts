@@ -4,7 +4,7 @@
  * The brain's neighbour read (facts.ts `readNeighbours`, the `claimed_neighbours` route) answers every ticket one link
  * away and every one two links away through a settled ticket, with their claims. The maintainer decided on 2026-12-18
  * that two kinds of live claim there hold nothing for a fresh run:
- *   - one reached through a settled ticket: two links through finished work is weak evidence that code next door is
+ *   - one reached through a settled ticket: two links through settled work is weak evidence that code next door is
  *     changing, and a settled ticket that many relate to made each a neighbour of all the others;
  *   - the runner's own, on a published run whose claim it still keeps: its draft PR waits for review, so its code isn't
  *     changing, and the runner was held behind itself.
@@ -14,7 +14,8 @@
  * so select.ts, a probed file, is unchanged. The selection (dry-run.ts `dryRun`, which the tick runs) and the run's
  * second read after its claim (live.ts) apply it alike.
  *
- * The runner's own claim is told as the rework reads tell it: the neighbour has exactly one published run whose
+ * The runner's own claim is told from its records, by the run's claim id (the rework rule matches the holder and asks
+ * GitHub instead): the neighbour, one link away, has exactly one published run whose
  * claim's token the runner keeps, and that ticket's claims include the run's claim, live, on the whole ticket, by the
  * holder the neighbour read names. Its PR is not asked of GitHub, unlike the rework rule's: a fresh run beside a PR
  * merged or closed and not yet settled meets code that no longer changes either, and the tick's step 0 settles those
@@ -67,7 +68,7 @@ export async function ownClaims(
   const keys = new Set<string>();
   for (const read of reads) {
     if ("notRun" in read) continue;
-    for (const n of read.neighbours) if (n.claims.some((c) => c.state === "live" && c.piece === null) && runOf(n.key) !== null) keys.add(n.key);
+    for (const n of read.neighbours) if (n.via === null && n.claims.some((c) => c.state === "live" && c.piece === null) && runOf(n.key) !== null) keys.add(n.key);
   }
   if (keys.size === 0) return () => false;
   const claims = await readClaims([...keys]);

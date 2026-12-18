@@ -60,7 +60,7 @@ export function briefNeighbours(read: NeighboursRead, isOwn: IsOwn = () => false
         const why = passedOver(n.via !== null, isOwn(n.key, c));
         const until = Number.isFinite(Date.parse(c.expiresAt)) ? `, until ${new Date(Date.parse(c.expiresAt)).toISOString()}` : "";
         if (why === "own") passed.push(`${neighbourWords(n, true)}: the runner's own claim, on a PR it published${until}`);
-        else if (why === "settled") passed.push(`${neighbourWords(n, true)}: a live claim by ${holder}${c.piece ? " on one of its pieces" : ""}, two links away through finished work${until}`);
+        else if (why === "settled") passed.push(`${neighbourWords(n, true)}: a live claim by ${holder}${c.piece ? " on one of its pieces" : ""}, two links away through settled work${until}`);
         continue;
       }
       if (c.state !== "lapsed") continue;
@@ -86,7 +86,7 @@ function neighboursSection(n: BriefNeighbours | undefined): string[] {
   return [
     "# Work next door",
     ...(n.lapsed.length > 0 ? ["- These tickets linked to this one hold a lapsed claim, never released: work that may be paused on another machine, or finished and never released. You can't see that work from here. If the ticket's own text says its change reaches into one of these tickets, stop and say why (the way out) rather than change it.", ...list(n.lapsed)] : []),
-    ...(passed.length > 0 ? ["- These tickets near this one hold a live claim the runner doesn't wait for (SMD-5415): one two links away through finished work, or the runner's own claim on a PR it published. Their code may still change, and you can't see it from here. If the ticket's own text says its change reaches into one of these tickets, stop and say why (the way out) rather than change it.", ...list(passed)] : []),
+    ...(passed.length > 0 ? ["- These tickets near this one hold a live claim the runner doesn't wait for (SMD-5415): one two links away through settled work, or the runner's own claim on a PR it published. Their code may still change, and you can't see it from here. If the ticket's own text says its change reaches into one of these tickets, stop and say why (the way out) rather than change it.", ...list(passed)] : []),
     "",
   ];
 }

@@ -64,6 +64,7 @@ import { DEFAULT_STATE, recordFile, runDir, startRecord, updateRecord, type RunR
 import { claimsDir, writeToken } from "./claims.ts";
 import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, readPublished, readRework, reworkRulesOf, runnerHolderOf, type ReworkRead } from "./rework-reads.ts";
 import { narrowNeighbours, ownClaims, type IsOwn } from "./near.ts";
+import { briefNeighbours } from "./brief.ts";
 import { ownClaimsFrom } from "./near-records.ts";
 import {
   HIDDEN_TEXT,
@@ -394,6 +395,14 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   const isOwn = deps.own ? await ownClaimsFrom(deps.own, [...near.values()], (keys) => readClaims(deps.fetch, cfg, deps.keys.brain, keys)) : () => false;
   const facts: Facts = { ...work, neighbours: (id) => narrowNeighbours(near.get(id) ?? { notRun: "the neighbours were not read" }, isOwn) };
   const verdicts = select(board.tickets, facts, rules);
+  // The live claims next door that hold nothing, as notes, so the dry run's text and the tick's log show them, not the
+  // worker's brief alone (SMD-5415 review pass 2): five at most, the rest counted.
+  for (const v of verdicts) {
+    const read = near.get(v.identifier);
+    const passed = read ? (briefNeighbours(read, isOwn).passed ?? []) : [];
+    if (passed.length === 0) continue;
+    v.notes = [...(v.notes ?? []), ...passed.slice(0, 5).map((p) => `a live claim next door holds nothing (SMD-5415): ${p}`), ...(passed.length > 5 ? [`and ${passed.length - 5} more live claims next door that hold nothing`] : [])];
+  }
   const out: DryRun = { tickets: board.tickets.length, claimsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts, board };
   if (!deps.rework) return out;
   // After the selection, on its own reads, and apart from its answer. A rework read that fails says so in one note:
@@ -999,6 +1008,9 @@ async function selfCheck(): Promise<number> {
     const quiet: string[][] = [];
     await ownClaims([{ known: true, neighbours: [n("SMD-3716", null, [lapsedBy("agent-runner")])] }, { notRun: "x" }], ownRuns, async (ks) => { quiet.push(ks); return new Map(); });
     await ok(() => quiet.length === 0, "with no live whole-ticket claim on a ticket of a published run, no claims are asked");
+    const viaAsked: string[][] = [];
+    const viaOwn = await ownClaims([{ known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")])] }], ownRuns, async (ks) => { viaAsked.push(ks); return new Map(); });
+    await ok(() => viaAsked.length === 0 && !viaOwn("SMD-3716", live("agent-runner")), "a neighbour through a settled ticket is never asked whose claim it is: its live claim holds nothing whoever holds it (review pass 2)");
     await ok(() => { const r = narrowNeighbours(direct, isOwn); return keys(r) === "SMD-4446"; }, "narrowed by the runner's own: its claim goes, a session's a link away stays");
   });
 
@@ -1391,6 +1403,8 @@ async function selfCheck(): Promise<number> {
     const liveOn90 = (via: unknown) => [{ key: "SMD-90", relation: "relates_to", via, claims: [{ holder: "agent-runner", piece: null, label: "x", state: "live", expiresAt: "2026-12-23T00:00:00.000Z", waiting: null }] }];
     const throughSettled = await dryRun(cfg, { own: null, gql, run, fetch: nearOf10(liveOn90({ key: "SMD-5137", relation: "relates_to" })), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => throughSettled.taken === "SMD-10", `the dry run takes a ticket whose only live claim next door is two links away through a settled ticket (SMD-5415; took ${throughSettled.taken})`);
+    const note10 = (r: DryRun) => (r.verdicts.find((x) => x.identifier === "SMD-10")?.notes ?? []).join(" | ");
+    await ok(() => note10(throughSettled).includes("a live claim next door holds nothing (SMD-5415): SMD-90 (related to SMD-5137, which is settled and related to it): a live claim by agent-runner, two links away through settled work"), `and its verdict notes the claim it passed over, so the dry run and the tick's log show it (review pass 2; ${note10(throughSettled)})`);
     const linkAway = await dryRun(cfg, { own: null, gql, run, fetch: nearOf10(liveOn90(null)), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => linkAway.taken !== "SMD-10" && (linkAway.verdicts.find((x) => x.identifier === "SMD-10")?.reasons.join() ?? "").startsWith("a live claim on its neighbour SMD-90 (related to it) by agent-runner"), "and skips it for the same claim a link away, naming it, given no records");
     const ownRoot = mkdtempSync(join(tmpdir(), "agent-runner-own-"));
@@ -1404,6 +1418,7 @@ async function selfCheck(): Promise<number> {
       writeToken(claimsDir(ownRunner), { id: "c-SMD-90", token: "wc_x", ticket: "SMD-90", piece: null, lease_seconds: 604800 });
       const askedBefore = asked90.length;
       const own = await dryRun(cfg, { gql, run, fetch: nearOf10(liveOn90(null)), keys: { brain: SENTINEL, github: GH_TOKEN }, own: { state: ownState, runnerDir: ownRunner } });
+      await ok(() => note10(own).includes("SMD-90 (related to it): the runner's own claim, on a PR it published"), `the runner's own claim passed over is noted as its own (${note10(own)})`);
       await ok(() => own.taken === "SMD-10" && asked90.length > askedBefore, "with its token kept, the runner's own claim a link away on a published run holds nothing: the dry run takes the ticket, having read that ticket's claims");
       // Review pass 1: a claims read that throws (the brain timed out) is unreadable: the claim holds, and the dry run
       // doesn't throw.
