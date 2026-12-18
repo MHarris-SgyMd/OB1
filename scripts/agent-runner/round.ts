@@ -132,13 +132,18 @@ const HEADER_KEYS = ["tree", "parent", "parent", "author", "committer"];
  * Its header is exactly `tree`, `parent <head>`, `parent <main>`, `author` and `committer`, the last two the bot (any
  * other line, a signature's `gpgsig` or `gpgsig-sha256`, a `mergetag`, an `encoding`, is a problem); its tree is the one
  * `merge-tree` makes from the two again; its message is `message`, byte for byte; and `main` was not already in `head`,
- * so a merge was due. Read from the object as it is held (`git cat-file commit`), never through `git log`.
+ * so a merge was due. `commit` is a commit's own id, never a tag's that points at one. Read from the object as it is
+ * held (`git cat-file commit`), never through `git log`.
  */
 export async function checkRunnerMerge(git: GitSpawn, repo: string, home: string, commit: string, o: { head: string; main: string; bot: Bot; message: string }): Promise<string[]> {
   const bad = inputProblem(o);
   if (bad) return [bad];
   if (!OBJECT_ID.test(commit)) return [`${JSON.stringify(oneLine(commit, 80))} is not a full commit id`];
   const g = runner(git, repo, home);
+  // `cat-file commit` follows an annotated tag to the commit it points at: the id must be the commit's own (SMD-5327
+  // PR 2a, from PR 1's boyscout read).
+  const own = await commitProblem(g, commit, "the merge");
+  if (own) return [own];
   const raw = await g(["cat-file", "commit", commit]);
   if (raw.code !== 0) return [`reading the commit ${commit.slice(0, 12)} failed: ${oneLine(raw.stderr, 160) || `exit ${raw.code}`}`];
   const at = raw.stdout.indexOf("\n\n");

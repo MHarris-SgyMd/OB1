@@ -51,7 +51,7 @@
 //   be wrong.
 //   `reset` makes Bun print an error for each stream it ends, and the probe serves on.
 //
-//   LISTEN=off bun probe.ts   declare tools.listChanged false, as the brain's server does today: a client told so
+//   LISTEN=off bun probe.ts   declare tools.listChanged false, as the brain's server did until SMD-4347: a client told so
 //                             is offered no stream
 //   /control/expire        forget every 2025-era session, so its next request is answered 404
 //   /control/ttl?ms=N      the ttlMs answered on tools/list (2026-07-28 only)
@@ -84,7 +84,7 @@ const REFUSALS = {
   unknown: "Unauthorized: missing or invalid authentication.",
   nolisten: "Subscription limit reached: this caller holds as many listen streams as one caller may",
 };
-/** Whether the 2026-07-28 server says it sends list-changed notifications; `LISTEN=off` says it does not, as the brain's does today. */
+/** Whether the 2026-07-28 server says it sends list-changed notifications; `LISTEN=off` says it does not, as the brain's did until it held listen streams (SMD-4347). */
 const LISTEN = process.env.LISTEN !== "off";
 /** What a client is answered while the probe is away, by the control that sent it away. */
 const away = (id: unknown): Response =>
