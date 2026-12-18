@@ -4292,8 +4292,11 @@ else {
       let noForgotten: Awaited<ReturnType<typeof run>>;
       try { noForgotten = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_forgotten TO ob1_pf_capture"); }
       const noForgottenLine = noForgotten.out.split("\n").find((l) => /!  support\s/.test(l))?.trim() ?? "(no support warning)";
-      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support, thought_dependents and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); nothing else fails$/.test(noForgottenLine),
-             `…and short of thought_forgotten's SELECT too, the warning says the reads fail as well (${noForgottenLine.slice(0, 260)})`);
+      // Review pass 2: thought_dependents reads neither the ledger nor the pointers, so it is not named; and the ledger's
+      // SELECT is the capture group's too, so "nothing else fails" is not said: every capture and change of text fails first.
+      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller \(a grant of the capture group's: the write privileges row\)$/.test(noForgottenLine)
+             && /write privileges\s+this connection's role \(ob1_pf_capture\) is missing privileges[^\n]*SELECT on thought_forgotten/.test(noForgotten.out),
+             `…and short of thought_forgotten's SELECT too, the warning names thought_support, not thought_dependents, which reads neither, and says every capture and change of text fails first, as the write privileges row does (${noForgottenLine.slice(0, 400)})`);
       // 149's validity read (SMD-3887 PR 2b): a table it reads that the role may not SELECT is named, the axes resting on
       // it read unknown — not a failure; with every table readable, ok.
       const validityLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+validity\s/.test(l))?.trim() ?? "(no validity row)";

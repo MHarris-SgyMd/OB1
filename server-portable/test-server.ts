@@ -15680,14 +15680,15 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
   const aloneDeniedOut = await aloneDenied.core.updateThought(writer43, { id: T, support: record } as never).then((o: { ok: boolean }) => `answered ${o.ok}`, (e: Error) => `raised: ${e.message}`);
   const editDeniedText = editDeniedOut.ok ? text43(say.renderUpdate(editDeniedOut)) : "";
   assert(editDeniedOut.ok && editDeniedOut.value.updatedAt === AT && editDeniedOut.value.contentChange === "no_vector" && editDenied.updates.length === 1
-      && JSON.stringify(editDeniedOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: true, reason: "no_support_grant" })
+      && JSON.stringify(editDeniedOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_support_grant" })
       && JSON.stringify((editDenied.logged as { tool: string; targetId: string }[]).map((r) => `${r.tool} ${r.targetId}`)) === JSON.stringify([`update_thought ${T}`])
       && editDeniedText.includes("\nupdated_at: 2026-12-18T09:00:00.000Z\n") && !editDeniedText.includes("permission denied")
-      && editDeniedText.endsWith("\n\nSupport record not written — the brain did not take it: the server's role may not write support records (the support grant group) (UNAVAILABLE). The edit stands. Send the record again with update_thought's `support` alone, on this thought's id.")
-      && JSON.stringify((say.renderUpdate(editDeniedOut).structuredContent as Record<string, unknown>).support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: true, reason: "no_support_grant" })
-      && editMalformed.ok && JSON.stringify(editMalformed.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: true, reason: "answer_unread" })
+      && editDeniedText.endsWith("\n\nSupport record not written — the brain did not take it: the server's role lacks the support grant group (UNAVAILABLE). The edit stands. An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.")
+      && JSON.stringify((say.renderUpdate(editDeniedOut).structuredContent as Record<string, unknown>).support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_support_grant" })
+      && editMalformed.ok && JSON.stringify(editMalformed.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "answer_unread" })
+      && text43(say.renderUpdate(editMalformed)).endsWith("\n\nSupport record unconfirmed — the brain's answer was not one this server reads: the server and the brain are of different versions (UNAVAILABLE). The edit stands. An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: thought_support reads it.")
       && aloneDeniedOut === "raised: permission denied for table thought_facets" && aloneDenied.updates.length === 0,
-    `a support write that raises after an edit landed is a value, UNAVAILABLE, the edit answered and logged and its updated_at said, the words saying the edit stands and how to send the record again, nothing of the database's text; an answer the server does not read the same; alone, the raise is the call's (${editDeniedOut.ok ? JSON.stringify(editDeniedOut.value.support) : editDeniedOut.refusal.code} | ${aloneDeniedOut})`);
+    `a support write that raises after an edit landed is a value, UNAVAILABLE, the edit answered and logged and its updated_at said, the words saying the edit stands and, a role without the group waiting on an operator (review pass 2), what the operator must do, nothing of the database's text; an answer the server does not read the same, not retryable, the record perhaps standing; alone, the raise is the call's (${editDeniedOut.ok ? JSON.stringify(editDeniedOut.value.support) : editDeniedOut.refusal.code} | ${aloneDeniedOut})`);
 
   // The capture's side, over a store as capture meets it: the egress gate refuses both model calls (no local
   // endpoint), so the thought is written without a vector, as a capture with its provider away is.
@@ -15711,8 +15712,9 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
   const capDeniedText = capDeniedOut.ok ? text43(say.renderCapture(capDeniedOut)) : "";
   assert(capDeniedOut.ok && capDeniedOut.value.id === T && capDenied.written.length === 1 && capDeniedOut.value.support?.ok === false && capDeniedOut.value.support.error === "UNAVAILABLE"
       && JSON.stringify(capDenied.logged.map((r) => `${r.tool} ${r.targetId}`)) === JSON.stringify([`capture_thought/derived_from ${B}`])
-      && capDeniedText.endsWith("(UNAVAILABLE). The thought stands, captured. Send the record again with update_thought's `support` alone, on this thought's id.") && !capDeniedText.includes("permission denied"),
-    `a support write that raises after a capture landed is a value, UNAVAILABLE: the capture answers its id, its cites logged, the words saying the thought stands and how to send the record again (${capDeniedOut.ok ? JSON.stringify(capDeniedOut.value.support) : capDeniedOut.refusal.code})`);
+      && capDeniedOut.value.support.retryable === false
+      && capDeniedText.endsWith("(UNAVAILABLE). The thought stands, captured. An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.") && !capDeniedText.includes("permission denied"),
+    `a support write that raises after a capture landed is a value, UNAVAILABLE: the capture answers its id, its cites logged, the words saying the thought stands and what an operator must do first (${capDeniedOut.ok ? JSON.stringify(capDeniedOut.value.support) : capDeniedOut.refusal.code})`);
 
   // The record's fingerprint where it names none: the version the call wrote or read, so an edit landing between the
   // two writes refuses it THOUGHT_MOVED (review pass 1). A capture's text and a change of text's, hashed by the store;
@@ -15746,6 +15748,65 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
       && JSON.stringify(editNamed.asked[0]?.record.entries.map((e: { source_id: string }) => e.source_id)) === JSON.stringify([KEPT, ELSEWHERE])
       && JSON.stringify(capNamed.cited()) === JSON.stringify([KEPT, ELSEWHERE]),
     `a source named by its client_key is the thought keeping it, on a capture and an edit; a name that is neither goes on as given (${JSON.stringify(capNamed.asked[0]?.record.entries)})`);
+
+  // ── Review pass 2 ──
+  // UNAVAILABLE is retryable for a store's fault alone (A04, A05): a plain connection error beside an edit is
+  // store_fault, retryable, the record to be sent again; a brain without record_support (42883 naming it, A02) waits on
+  // an operator, not retryable, the words naming migration 173.
+  const dropped = () => { throw Object.assign(new Error("Connection closed"), { code: "ERR_POSTGRES_CONNECTION_CLOSED" }); };
+  const noFunction = () => { throw Object.assign(new Error("function record_support(uuid, jsonb) does not exist"), { errno: "42883" }); };
+  const editDropped = updateOver(dropped);
+  const editDroppedOut = await editDropped.core.updateThought(writer43, { id: T, metadata_patch: { k: "v" }, support: record } as never)
+    .catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
+  const editNoFn = updateOver(noFunction);
+  const editNoFnOut = await editNoFn.core.updateThought(writer43, { id: T, metadata_patch: { k: "v" }, support: record } as never)
+    .catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
+  const droppedText = editDroppedOut.ok ? text43(say.renderUpdate(editDroppedOut)) : "";
+  const noFnText = editNoFnOut.ok ? text43(say.renderUpdate(editNoFnOut)) : "";
+  assert(editDroppedOut.ok && editDropped.updates.length === 1
+      && JSON.stringify(editDroppedOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: true, reason: "store_fault" })
+      && JSON.stringify((say.renderUpdate(editDroppedOut).structuredContent as Record<string, unknown>).support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: true, reason: "store_fault" })
+      && droppedText.endsWith("\n\nSupport record not written — the brain did not take it: the write failed; the server's log says why (UNAVAILABLE). The edit stands. Send the record again with update_thought's `support` alone, on this thought's id.")
+      && !droppedText.includes("Connection closed")
+      && editNoFnOut.ok && JSON.stringify(editNoFnOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_record_support" })
+      && noFnText.endsWith("\n\nSupport record not written — the brain did not take it: this brain has no record_support: migration 173 is not applied (UNAVAILABLE). The edit stands. An operator must apply migration 173 (db/migrations/173_support_records.sql); until then update_thought's `support` alone fails too."),
+    `a store's fault beside an edit is UNAVAILABLE store_fault, retryable, the record to be sent again; a brain without record_support is no_record_support, not retryable, an operator to apply 173 (${JSON.stringify([editDroppedOut.ok ? editDroppedOut.value.support : editDroppedOut.refusal.code, editNoFnOut.ok ? editNoFnOut.value.support : editNoFnOut.refusal.code])})`);
+
+  // An edit with content or a metadata patch names a source by its client_key too, as support alone does (K05).
+  const editTextNamed = updateOver(written, undefined, { [KEY]: KEPT });
+  await editTextNamed.core.updateThought(writer43, { id: T, content: "[43] an edit resting on a keyed source", support: keyedRecord } as never);
+  const editPatchNamed = updateOver(written, undefined, { [KEY]: KEPT });
+  await editPatchNamed.core.updateThought(writer43, { id: T, metadata_patch: { k: "v" }, support: keyedRecord } as never);
+  assert(editTextNamed.updates.length === 1 && JSON.stringify(editTextNamed.asked[0]?.record.entries.map((e: { source_id: string }) => e.source_id)) === JSON.stringify([KEPT, ELSEWHERE])
+      && editPatchNamed.updates.length === 1 && JSON.stringify(editPatchNamed.asked[0]?.record.entries.map((e: { source_id: string }) => e.source_id)) === JSON.stringify([KEPT, ELSEWHERE]),
+    `an edit with content, and one with a metadata patch, name a source by its client_key as support alone does (${JSON.stringify([editTextNamed.asked[0]?.record.entries, editPatchNamed.asked[0]?.record.entries])})`);
+
+  // One thought named in one set by its id and by its client_key passes the schema, which reads the names as sent; once
+  // they are named it is refused as the schema refuses a source twice (REFUSED_INPUT, 400), before anything is written:
+  // on a capture, an edit with content, and support alone.
+  const twiceByKey = { entries: [{ source_id: KEPT, relation: "supports", set: 1 }, { source_id: KEY.toUpperCase(), relation: "assumes", set: 1 }, { source_id: B, relation: "contradicts" }], coverage: "unknown" };
+  const twiceIssue = [{ path: "support.entries.1.source_id", message: "a source is named once in a set: entry 1 names it again in set 1, by its id or the client_key it keeps" }];
+  const capTwice = captureOver(written, { named: { [KEY]: KEPT } });
+  const capTwiceOut = await capTwice.core.capture(writer43, { content: "[43] resting twice on one source", support: twiceByKey } as never);
+  const editTwice = updateOver(written, undefined, { [KEY]: KEPT });
+  const editTwiceOut = await editTwice.core.updateThought(writer43, { id: T, content: "[43] an edit resting twice", support: twiceByKey } as never);
+  const aloneTwice = updateOver(written, undefined, { [KEY]: KEPT });
+  const aloneTwiceOut = await aloneTwice.core.updateThought(writer43, { id: T, support: twiceByKey } as never);
+  const apartByKey = captureOver(written, { named: { [KEY]: KEPT } });
+  await apartByKey.core.capture(writer43, { content: "[43] one source in two sets", support: { ...twiceByKey, entries: [twiceByKey.entries[0], { ...twiceByKey.entries[1], set: 2 }] } } as never);
+  // …whatever the spelling: an id given in capitals against the same id a client_key names (F2e).
+  const capTwiceCase = captureOver(written, { named: { [KEY]: HX } });
+  const capTwiceCaseOut = await capTwiceCase.core.capture(writer43, { content: "[43] resting twice, in capitals", support: { entries: [{ source_id: HX.toUpperCase(), relation: "supports", set: 1 }, { source_id: KEY, relation: "assumes", set: 1 }], coverage: "unknown" } } as never);
+  const twiceText = !capTwiceOut.ok ? text43(say.renderCapture(capTwiceOut)) : "";
+  assert(captureInput.safeParse({ content: "c", support: twiceByKey }).success
+      && !capTwiceOut.ok && JSON.stringify(capTwiceOut.refusal) === JSON.stringify({ code: "REFUSED_INPUT", retryable: false, issues: twiceIssue }) && capTwice.written.length === 0 && capTwice.asked.length === 0
+      && !editTwiceOut.ok && editTwiceOut.refusal.code === "REFUSED_INPUT" && editTwice.updates.length === 0 && editTwice.asked.length === 0
+      && !aloneTwiceOut.ok && aloneTwiceOut.refusal.code === "REFUSED_INPUT" && aloneTwice.asked.length === 0 && aloneTwice.order.length === 0
+      && REFUSAL_STATUS.REFUSED_INPUT === 400 && say.renderCapture(capTwiceOut).isError === true
+      && twiceText === `Refused: ${twiceIssue[0].path}: ${twiceIssue[0].message}. Nothing was written.`
+      && apartByKey.written.length === 1 && apartByKey.asked.length === 1
+      && !capTwiceCaseOut.ok && capTwiceCaseOut.refusal.code === "REFUSED_INPUT" && capTwiceCase.written.length === 0,
+    `one thought named by its id and its client_key in one set is refused REFUSED_INPUT (400) once the names are read, before the thought or the record is written, on a capture, an edit and support alone; in two sets it is written (${JSON.stringify([capTwiceOut.ok ? "ok" : capTwiceOut.refusal, capTwice.written.length, editTwice.updates.length, aloneTwice.order])})`);
 
   // A capture whose client_key matches a thought holding other text writes nothing: no thought and no record.
   const keyedElsewhere = captureOver(written, { named: { [KEY]: KEPT }, keyAt: { id: ELSEWHERE, clientKey: null } });

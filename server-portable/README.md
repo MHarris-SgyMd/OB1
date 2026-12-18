@@ -2619,7 +2619,10 @@ argument writes it and two tools read it, over REST and MCP alike:
   once in a set, coverage `complete` or `unknown`, a recipe exactly `{model,
   prompt_version}`, no other key. A source is named by its thought id or by the
   `client_key` it keeps, as `derived_from` is; a name that is neither goes on as given,
-  and `record_support` refuses it `SOURCE_NOT_FOUND`.
+  and `record_support` refuses it `SOURCE_NOT_FOUND`. The once-in-a-set rule is asked
+  again on the names, before anything is written (review pass 2): one thought named by
+  its id and by its `client_key` in one set is refused `REFUSED_INPUT` too, the entry's
+  path in `issues`.
 - **It is written after the thought, in a write of its own** (the maintainer,
   2026-12-18): the capture stays one statement, and `record_support`'s locks are never
   taken inside it. The store sets `ob1.actor` to the key's envelope with its scope, so the
@@ -2637,12 +2640,18 @@ argument writes it and two tools read it, over REST and MCP alike:
   `THOUGHT_NOT_FOUND` and `FORGOTTEN` beside a capture or an edit mean the thought was
   deleted or forgotten between the two writes. A write that does not answer — the store
   down, a brain before 173, a role without the `support` group, an answer the server does
-  not read — is the server's own `{ok: false, error: "UNAVAILABLE", retryable: true,
-  reason}`, `reason` one of the server's words (`store_fault`, `no_record_support`,
-  `no_support_grant`, `answer_unread`; the error itself goes to its log): the record
-  was not written. The thought stands either way, the tool answers, and a record not
-  written can be sent again with `update_thought`'s `support` alone. MCP's value leaves
-  out the fingerprints and 173's reason, which its text says.
+  not read — is the server's own `{ok: false, error: "UNAVAILABLE", retryable, reason}`,
+  `reason` one of the server's words (the error itself goes to its log). `store_fault` is
+  retryable: the record was not written, and can be sent again with `update_thought`'s
+  `support` alone. The other three wait on an operator, `retryable` false, and the record
+  sent again meanwhile fails the same way: `no_record_support` (migration 173 is not
+  applied), `no_support_grant` (the server's role lacks the `support` grant group: `bun
+  migrate.ts --grant <role> --groups support`, preflight's `support` row) and
+  `answer_unread` (the server does not read the brain's answer, so the two are of
+  different versions; the brain answered, so the record may stand, and `thought_support`
+  reads it). The thought stands either way and the tool answers; a record refused can be
+  sent again, mended, with `update_thought`'s `support` alone. MCP's value leaves out the
+  fingerprints and 173's reason, which its text says.
 - **A capture-only key** is refused the argument, `REFUSED_SUPPORT_SCOPE` (403), before
   any model call, nothing written: its answers would say whether a thought exists (the
   maintainer, 2026-12-18). Its `derived_from` stays open to it, trimmed as before.
@@ -2672,8 +2681,10 @@ argument writes it and two tools read it, over REST and MCP alike:
   `support_dependents`, asked for one row past `limit` (1 to 1999, default 500) so
   `truncated` says whether more stand: the cap is one under 173's own clamp of 2000, so
   that row is always one the brain gives. Neither is a refusal: an id that is no thought answers found false.
-- A role without the `support` grant group has these calls fail, naming the table, and
-  nothing else. Preflight's `support` row checks the functions and the view, and the
+- A role without the `support` grant group, holding the capture group, has
+  `thought_support`, `thought_dependents` and `update_thought` with `support` alone fail,
+  naming the table; a capture or an edit with `support` answers, the thought written and
+  its `support` `UNAVAILABLE` (`no_support_grant`). Nothing else fails. Preflight's `support` row checks the functions and the view, and the
   grant: before 173 a skip, a function or the view missing where 173 stands a failure.
 
 ## Where a tool's logic lives (SMD-2283)

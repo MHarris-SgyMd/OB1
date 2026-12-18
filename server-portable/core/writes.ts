@@ -400,6 +400,13 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     if (reader && (clientKey !== undefined || supersedes !== undefined || derived_from?.length || support !== undefined)) {
       const store = await ctx.store();
       const named = await store.thoughtsNamed([...(clientKey ? [clientKey] : []), ...(supersedes !== undefined ? [supersedes] : []), ...(derived_from ?? []), ...(support?.entries.map((e) => e.source_id) ?? [])]);
+      // The record's sources named first, and its once-in-a-set rule asked again on the names (review pass 2): an id and
+      // a client_key can name one thought, which the schema could not see. Refused before anything is written.
+      if (support) {
+        support = sourcesNamed(support, named);
+        const twice = supportTwice(support, "support");
+        if (twice) return refuse(twice);
+      }
       const matched = clientKey !== undefined ? named.get(clientKey) : undefined;
       if (matched) {
         if ((await store.keyAtText(content))?.id !== matched) return ok(keyMatched(matched, ctx.embedConfig().chat.base));
@@ -407,7 +414,6 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       }
       if (supersedes !== undefined) supersedes = named.get(supersedes.toLowerCase()) ?? supersedes;
       if (derived_from) derived_from = derived_from.map((d) => named.get(d.toLowerCase()) ?? d);
-      if (support) support = sourcesNamed(support, named);
     }
     // A capture-only key's provenance is trimmed to the ids that exist
     // BEFORE the write, and the reply says nothing of it — not which
@@ -857,6 +863,25 @@ function sourcesNamed(record: SupportRecordInput, named: Map<string, string>): S
 }
 
 /**
+ * The schema's once-in-a-set rule (schemas.ts SUPPORT_INPUT) asked again once the sources are named (review pass 2): an
+ * entry naming a thought by its id and another by the client_key it keeps passed the schema, which reads the names as
+ * sent, and record_support refused the record BAD_RECORD after the thought was written. Refused as the schema refuses:
+ * REFUSED_INPUT, the entry's path and the schema's words, before anything is written. A contradicting source is in no
+ * set, so it is named once among those.
+ */
+function supportTwice(record: SupportRecordInput, arg: string): Extract<Refusal, { code: "REFUSED_INPUT" }> | null {
+  const seen = new Set<string>();
+  for (const [i, e] of record.entries.entries()) {
+    const key = `${e.source_id.toLowerCase()}/${e.set ?? "none"}`;
+    if (seen.has(key)) {
+      return { code: "REFUSED_INPUT", retryable: false, issues: [{ path: `${arg}.entries.${i}.source_id`, message: `a source is named once in a set: entry ${i} names it again in ${e.set == null ? "no set" : `set ${e.set}`}, by its id or the client_key it keeps` }] };
+    }
+    seen.add(key);
+  }
+  return null;
+}
+
+/**
  * A thought's support record (SMD-3896 PR 2, migration 173), written after the thought's own write in a short write of
  * its own (the maintainer, 2026-12-18): a capture stays one statement, and record_support's locks (the supersession
  * advisory lock, then the rows) are never taken inside it. The store sets the key's envelope, its scope stated, so the
@@ -879,14 +904,17 @@ async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, 
  * server does not read — is the value UNAVAILABLE, not the call's fault. Unturned, it answered a committed capture
  * STORE_UNAVAILABLE and a committed edit FAILED, skipping the edit's log rows, and a client retrying the edit with the
  * same if_unchanged_since was refused a stale read of its own write. The reason is one of the server's words
- * (SupportFault); the error itself goes to the server's log, as other faults beside a write do.
+ * (SupportFault); the error itself goes to the server's log, as other faults beside a write do. Retryable for a fault
+ * of the store's alone (review pass 2): a brain without 173, a role without the group and an answer this server does
+ * not read each stay until an operator acts, and the record sent again meanwhile fails the same way.
  */
 async function writeSupport(ctx: Ctx, principal: Principal, thought: string, record: SupportRecordInput, writer: "capture_thought" | "update_thought", textWritten?: string): Promise<{ support: SupportWrite; cites: ReturnType<typeof citeRows> }> {
   try {
     return await recordSupportOf(ctx, principal, thought, record, writer, textWritten);
   } catch (e) {
     console.error(readFailedLine(`${writer}: the support record of thought ${thought} was not written, the thought's own write standing`, e));
-    return { support: { ok: false, error: "UNAVAILABLE", retryable: true, reason: supportFault(e) }, cites: [] };
+    const reason = supportFault(e);
+    return { support: { ok: false, error: "UNAVAILABLE", retryable: reason === "store_fault", reason }, cites: [] };
   }
 }
 
@@ -1060,6 +1088,9 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   if (typeof supersedes === "string") supersedes = (await targetNamed(ctx, principal, supersedes)).id;
   // The record's sources so too, in one read (review pass 1), as capture's are.
   if (support !== undefined && canRead(principal)) support = sourcesNamed(support, await (await ctx.store()).thoughtsNamed(support.entries.map((e) => e.source_id)));
+  // …and its once-in-a-set rule asked again on the names (review pass 2), before the thought or the record is written.
+  const twice = support !== undefined ? supportTwice(support, "support") : null;
+  if (twice) return refuse(twice);
   if (support !== undefined && content === undefined && metadata_patch === undefined && supersedes === undefined) {
     return supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
   }

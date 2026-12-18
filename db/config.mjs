@@ -1775,8 +1775,10 @@ export const ROLE_GRANTS = Object.freeze({
   // SELECT. A thought's existence and its KEY SHARE locks are the capture
   // group's. The server calls these since SMD-3896 PR 2 (the `support`
   // argument, thought_support and thought_dependents), and preflight's
-  // `support` row checks the group. Soft: a role without it is refused those
-  // calls, naming the table, and nothing else.
+  // `support` row checks the group. Soft: a role without it fails the two reads
+  // and update_thought's support alone, naming the table; a capture's or an
+  // edit's record is not written, the thought standing (its reply's support
+  // UNAVAILABLE); nothing else fails.
   support: Object.freeze([
     Object.freeze({ table: "thought_facets",    privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "042" }),
     // 153 (SMD-3887) carries SELECT on the subject-key repository to every role reading or writing thought_facets.

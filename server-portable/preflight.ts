@@ -3914,16 +3914,28 @@ if (configFailed) {
             add("support", "fail", `migration 173's ${missing.join(", ")} missing under 173's signature; capture_thought's and update_thought's support, thought_support and thought_dependents call them`,
                 ledgerRemedy("173", "Apply db/migrations/173_support_records.sql."));
           } else if (sp.ungranted?.length) {
-            // The reads (support_of, support_dependents) read thought_facets, and support_of the supersession pointers
-            // and the forgotten ledger; record_support reads all three and writes thought_facets. No call of the
-            // server's reads the view or the repository: a role short of those alone fails nothing, and is told so.
-            // Beside a capture or an edit the record's write is a value (review pass 1): the thought stands, the reply
-            // saying UNAVAILABLE; update_thought with support alone writes nothing else, and fails.
-            const reads = sp.ungranted.some((g) => g === "thought_facets SELECT" || g === "ob1_superseded_by SELECT" || g === "thought_forgotten SELECT");
-            const writes = sp.ungranted.some((g) => g === "thought_facets INSERT" || g === "thought_facets UPDATE");
+            // support_dependents reads thought_facets and thoughts alone; support_of reads thought_facets, the
+            // supersession pointers and the forgotten ledger; record_support reads all three (support_of among them)
+            // and writes thought_facets. So each call is named by the grants it reads (review pass 2): a role short of
+            // the pointers or the ledger alone keeps thought_dependents. No call of the server's reads the view or the
+            // repository: a role short of those alone fails nothing, and is told so. Beside a capture or an edit the
+            // record's write is a value (review pass 1): the thought stands, the reply saying UNAVAILABLE; update_thought
+            // with support alone writes nothing else, and fails. The pointers' and the ledger's SELECT are the capture
+            // group's too, so "nothing else" is not said for them (review pass 2): without the ledger's, every capture
+            // and change of text fails first (144's ob1_text_forgotten_at reads it as the caller), and the write
+            // privileges row says so.
+            const short = (g: string) => (sp.ungranted ?? []).includes(g);
+            const facetsRead = short("thought_facets SELECT");
+            const ledgerRead = short("ob1_superseded_by SELECT") || short("thought_forgotten SELECT");
+            const writes = short("thought_facets INSERT") || short("thought_facets UPDATE");
+            const failing = [...(facetsRead || ledgerRead ? ["thought_support"] : []), ...(facetsRead ? ["thought_dependents"] : []),
+              ...(facetsRead || ledgerRead || writes ? ["update_thought with support alone"] : [])];
             const unwritten = "a capture's or an edit's support record is not written (its reply says UNAVAILABLE, the thought standing)";
-            add("support", "warn", `the server's role holds no ${sp.ungranted.join(", ")}: ${reads ? `thought_support, thought_dependents and update_thought with support alone fail naming the table, and ${unwritten}; nothing else fails`
-              : writes ? `update_thought with support alone fails naming the table, and ${unwritten}; nothing else fails` : "no call of the server's fails, but the role is short of the support group"}`,
+            const fail = failing.length === 1 ? `${failing[0]} fails` : `${failing.slice(0, -1).join(", ")} and ${failing[failing.length - 1]} fail`;
+            const rest = short("thought_forgotten SELECT")
+              ? "before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller (a grant of the capture group's: the write privileges row)"
+              : short("ob1_superseded_by SELECT") ? "what else fails is the write privileges row's (ob1_superseded_by's SELECT is a grant of the capture group's)" : "nothing else fails";
+            add("support", "warn", `the server's role holds no ${sp.ungranted.join(", ")}: ${failing.length ? `${fail} naming the table, and ${unwritten}; ${rest}` : "no call of the server's fails, but the role is short of the support group"}`,
                 "Grant the support group (SMD-3896): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
           } else {
             add("support", "ok", "record_support, support_of, support_dependents and thought_support_entries present; the server's role holds the support group");

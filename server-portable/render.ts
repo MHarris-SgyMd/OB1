@@ -2410,6 +2410,11 @@ function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>, 
   }
 }
 
+/** The input outside its schema by a rule asked once its names are read (review pass 2): each issue, then that nothing was written. */
+function inputRefusal(r: Extract<Refusal, { code: "REFUSED_INPUT" }>): string {
+  return `Refused: ${r.issues.map((i) => `${i.path || "input"}: ${i.message}`).join("; ")}. Nothing was written.`;
+}
+
 /** capture_thought's refusals, in the words the session hook has always read (SMD-1978). */
 function captureRefusal(r: Refusal): string {
   switch (r.code) {
@@ -2418,6 +2423,7 @@ function captureRefusal(r: Refusal): string {
     case "REFUSED_METADATA_SHAPE": return metadataShape(r);
     case "REFUSED_CLIENT_KEY_SHAPE": return `Refused: \`client_key\` must be a UUID — by convention the thought's id on the brain the write was first made on — not "${r.value.slice(0, 40)}".`;
     case "REFUSED_CLIENT_KEY_SCOPE": return "Refused: `client_key` needs a key that can read — a capture-only key cannot send one. Capture without it.";
+    case "REFUSED_INPUT": return inputRefusal(r);
     case "REFUSED_SUPPORT_SCOPE": return "Refused: `support` needs a key that can read — a capture-only key cannot send a support record. Nothing was written. Capture without it; `derived_from` stays open to this key.";
     case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
       ? `Refused: \`source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Capture under another source, or none.`
@@ -2464,18 +2470,29 @@ function safeSupport(s: SupportWrite | null | undefined): object | null {
     ok: false, error: s.error,
     ...(s.error === "SOURCE_NOT_FOUND" ? { sources: s.sources } : s.error === "SOURCE_MOVED" ? { sources: s.sources.map((x) => ({ sourceId: x.sourceId })) } : {}),
     ...(s.error === "FORGOTTEN" && s.forgottenAt ? { forgottenAt: s.forgottenAt } : {}),
-    // The server's own (review pass 1): a word of the server's, never the database's text.
-    ...(s.error === "UNAVAILABLE" ? { retryable: true, reason: s.reason } : {}),
+    // The server's own (review pass 1): a word of the server's, never the database's text; retryable for store_fault alone (review pass 2).
+    ...(s.error === "UNAVAILABLE" ? { retryable: s.retryable, reason: s.reason } : {}),
   };
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** Each of the server's words for a support write that raised (review pass 1), said. */
 const SUPPORT_FAULT_WORDS: Record<SupportFault, string> = {
-  answer_unread: "its answer was not one this server reads",
-  no_record_support: "this brain has no record_support (migration 173)",
-  no_support_grant: "the server's role may not write support records (the support grant group)",
+  answer_unread: "the brain's answer was not one this server reads: the server and the brain are of different versions",
+  no_record_support: "this brain has no record_support: migration 173 is not applied",
+  no_support_grant: "the server's role lacks the support grant group",
   store_fault: "the write failed; the server's log says why",
+};
+/**
+ * What comes next after each (review pass 2): a store's fault is sent again; the other three stay until an operator
+ * acts, named here, and the record sent again meanwhile fails the same way. An answer this server does not read came
+ * after the brain's write, so that record may stand.
+ */
+const SUPPORT_FAULT_NEXT: Record<SupportFault, string> = {
+  store_fault: "Send the record again with update_thought's `support` alone, on this thought's id.",
+  no_record_support: "An operator must apply migration 173 (db/migrations/173_support_records.sql); until then update_thought's `support` alone fails too.",
+  no_support_grant: "An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.",
+  answer_unread: "An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: thought_support reads it.",
 };
 /** Why a support record was not written, by record_support's code: the record's own words quoted, bounded. */
 function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
@@ -2491,7 +2508,7 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
     }
     case "SOURCE_MOVED": return `${s.sources.map((x) => `${x.sourceId} (read at ${quoted(x.fingerprint, 80)}, now ${quoted(x.now, 80)})`).join(", ")} moved since the fingerprint given (SOURCE_MOVED): read ${s.sources.length === 1 ? "it" : "them"} again`;
     case "CONCURRENT_RECORD": return "another record of this thought was written beside it at the same moment (CONCURRENT_RECORD): send it again";
-    case "UNAVAILABLE": return `the brain did not take it: ${SUPPORT_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
+    case "UNAVAILABLE": return `${s.reason === "answer_unread" ? "" : "the brain did not take it: "}${SUPPORT_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
   }
 }
 
@@ -2499,14 +2516,16 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
  * What the `support` argument did, as one line after a capture's or an edit's words: written, replaced or unchanged,
  * the record's state now, each source already fallen and whether the thought's text moved meanwhile; or why it was
  * not written, and that what else the call wrote stands — for a write that did not answer (UNAVAILABLE), how to send
- * the record again without the thought. Empty when the call sent no record.
+ * the record again without the thought, or what an operator must do first. Empty when the call sent no record.
  */
 function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone"): string {
   if (!s) return "";
   if (!s.ok) {
     const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : "Nothing was written.";
-    const again = s.error === "UNAVAILABLE" ? " Send the record again with update_thought's `support` alone, on this thought's id." : "";
-    return `Support record not written — ${supportRefusedWhy(s)}. ${stands}${again}`;
+    const again = s.error === "UNAVAILABLE" ? ` ${SUPPORT_FAULT_NEXT[s.reason]}` : "";
+    // An answer this server does not read came after the brain's write (review pass 2): the record may stand.
+    const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" ? "Support record unconfirmed" : "Support record not written";
+    return `${head} — ${supportRefusedWhy(s)}. ${stands}${again}`;
   }
   const what = s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
     : `Support record ${s.replacedFacetId ? `written as ${s.facetId}, replacing ${s.replacedFacetId}` : `written as ${s.facetId}`}: ${plural(s.entries, "entry", "entries")} in ${plural(s.sets, "set")}`;
@@ -2699,6 +2718,7 @@ export function renderCapture(o: Outcome<Captured>): Reply {
  */
 function mutationRefusalText(r: Refusal): string {
   switch (r.code) {
+    case "REFUSED_INPUT": return inputRefusal(r);
     case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, or any of them — an update with none would do nothing.";
     // The patch's text and plugin-key refusals name its own argument (SMD-2534, SMD-5384); the others keep the words their rows hold.
     case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" || r.problem === "plugin_key" ? "metadata_patch" : "metadata");

@@ -115,7 +115,8 @@ const AGENDA_SCOPE = z.string().min(1).max(200).refine(NO_NUL, "may not hold a N
 
 // A support record (SMD-3896 PR 2, migration 173): the shape 173's validator holds, held here first, so a malformed
 // record is refused before the thought is written (REFUSED_INPUT over REST, an error over MCP) and never meets the
-// write as BAD_RECORD. Every rule is the validator's: 1 to 200 entries; a source by a thought id; a relation of the
+// write as BAD_RECORD. The once-in-a-set rule is asked again once the sources are named (writes.ts supportTwice, review
+// pass 2): an id and a client_key can name one thought. Every rule is the validator's: 1 to 200 entries; a source by a thought id; a relation of the
 // five; a set a whole number 1 to 200, null or absent for contradicts alone, which is in no set; a source at most
 // once in a set (the id in any case); coverage complete or unknown; a recipe exactly {model, prompt_version}; no other
 // key. A text is non-blank, holds no NUL and no lone surrogate (jsonb refuses both, a fault), and is at most 200
@@ -152,8 +153,8 @@ const SUPPORT_TEXT_WHAT =
   "The thought's support record (SMD-3896): the thoughts it rests on, each at the version you read, how each bears on it, and which sets of them suffice. " +
   "It replaces the record that stands, if any; the same record again writes nothing. It is written after the thought, in a write of its own: " +
   "the reply's `support` says what it did — written, replaced or unchanged, the record's state now (supported: a set stands; unsupported: none does; none: no set), each source in a set that has already fallen (a superseded one with its successor), and whether the thought's text moved meanwhile — " +
-  "or why it was not written: BAD_RECORD, SELF_REFERENCE, THOUGHT_NOT_FOUND and FORGOTTEN (the thought deleted or forgotten between the two writes), THOUGHT_MOVED, SOURCE_NOT_FOUND, SOURCE_MOVED, CONCURRENT_RECORD, and UNAVAILABLE (the write did not answer; retryable). The thought stands either way, and a record not written can be sent again with update_thought's `support` alone. " +
-  "A source already superseded is accepted, and said. A source names a thought by its id, or by the client_key it keeps, as derived_from does; a name that is neither is refused SOURCE_NOT_FOUND. The writer is your key, stamped by the brain. " +
+  "or why it was not written: BAD_RECORD, SELF_REFERENCE, THOUGHT_NOT_FOUND and FORGOTTEN (the thought deleted or forgotten between the two writes), THOUGHT_MOVED, SOURCE_NOT_FOUND, SOURCE_MOVED, CONCURRENT_RECORD, and UNAVAILABLE (the write did not answer), whose `reason` says what next: store_fault is retryable, the record sent again with update_thought's `support` alone; the other three wait on an operator, retryable false — no_record_support (migration 173 is not applied), no_support_grant (the server's role lacks the support grant group) and answer_unread (the server does not read the brain's answer: the two are of different versions; the record may stand). The thought stands either way, and a record refused can be sent again, mended, with update_thought's `support` alone. " +
+  "A source already superseded is accepted, and said. A source names a thought by its id, or by the client_key it keeps, as derived_from does; a name that is neither is refused SOURCE_NOT_FOUND; one thought named twice in a set, by either, is refused before anything is written. The writer is your key, stamped by the brain. " +
   "Refused for a capture-only key (REFUSED_SUPPORT_SCOPE): its answers would say whether a thought exists. thought_support reads the record back.";
 
 // A read's own priority weights (SMD-4193): 122's names and ranges, each refused here by name before the database, which

@@ -7743,6 +7743,18 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
             && !movedOn.ok && movedOn.error === "THOUGHT_MOVED" && movedOn.fingerprint === await fingerprintOf("[41] support: a text the thought does not hold")
             && version !== null && version.fingerprint === await fingerprintOf(nowText) && noVersion === null,
           `the record's transaction sets ob1.actor for itself alone (the same connection reads none after it); a record naming the text the call wrote is written where the thought holds it and refused THOUGHT_MOVED where it does not; the version read is the thought's fingerprint (${JSON.stringify({ stamped: stamped.ok, actorAfter: after.a, moved: movedOn.ok ? "ok" : movedOn.error, version })})`);
+
+        // Review pass 2 (V01, V02): the version's time is the row's updated_at where it has one, created_at otherwise
+        // (update_thought's if_unchanged_since compares that), and on a row whose stored fingerprint is NULL its
+        // fingerprint is the text's, content_fingerprint_of — as record_support reads it. A raw write sets both apart.
+        const aged = String((await sql`INSERT INTO thoughts (content, metadata, created_at) VALUES ('[41] support: an old row, edited by hand', '{}'::jsonb, '2026-01-02T03:04:05.678Z') RETURNING id`)[0].id);
+        await sql`UPDATE thoughts SET content_fingerprint = NULL WHERE id = ${aged}::uuid`;
+        const [agedRow] = (await sql`SELECT created_at, updated_at, content_fingerprint, content_fingerprint_of(content) AS text_fp FROM thoughts WHERE id = ${aged}::uuid`) as { created_at: Date; updated_at: Date | null; content_fingerprint: string | null; text_fp: string }[];
+        const agedVersion = await lone.thoughtVersion(aged);
+        const rowAt = new Date(agedRow.updated_at ?? agedRow.created_at).getTime();
+        assert(agedRow.content_fingerprint === null && agedRow.updated_at !== null && new Date(agedRow.updated_at).getTime() !== new Date(agedRow.created_at).getTime()
+            && agedVersion !== null && agedVersion.at !== null && new Date(agedVersion.at).getTime() === rowAt && agedVersion.fingerprint === agedRow.text_fp,
+          `the version read is the row's updated_at (not its created_at) and, with no fingerprint stored, the text's content_fingerprint_of (${JSON.stringify({ version: agedVersion, row: { created: agedRow.created_at, updated: agedRow.updated_at, stored: agedRow.content_fingerprint } })})`);
       } finally {
         await lone.close();
       }
@@ -7754,6 +7766,24 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
     const byKeyRead = await rest("GET", `/v1/thoughts/${String(byKey.body.id)}/support`, undefined, KEYS.reader);
     assert(byKey.status === 201 && (byKey.body.support as SW)?.ok === true && same((byKeyRead.body.entries as { sourceId: string }[]).map((e) => e.sourceId), [keyed]),
       `a source named by the client_key a thought keeps is that thought (${JSON.stringify(byKey.body.support)} ${JSON.stringify(byKeyRead.body.entries)})`);
+
+    // Review pass 2: that thought named twice in one set, by its id and by its client_key, passes the schema and is
+    // refused REFUSED_INPUT (400; an error over MCP) once the names are read, before anything is written: a capture and
+    // an edit with content, through both doors.
+    const twiceByKey = { entries: [{ source_id: keyed, relation: "supports", set: 1 }, { source_id: "3896F041-0000-4000-8000-0000000000CC", relation: "assumes", set: 1 }], coverage: "unknown" };
+    const twiceRest = await rest("POST", "/v1/thoughts", { content: "[41] support: resting twice on one source", support: twiceByKey });
+    const twiceMcp = await mcp("capture_thought", { content: "[41] support: resting twice on one source over MCP", support: twiceByKey });
+    const twiceTarget = await ins("[41] support: a note whose edit rests twice");
+    const twiceEditRest = await rest("PATCH", `/v1/thoughts/${twiceTarget}`, { content: "[41] support: an edit resting twice", support: twiceByKey });
+    const twiceEditMcp = await mcp("update_thought", { id: twiceTarget, content: "[41] support: an edit resting twice over MCP", support: twiceByKey });
+    const twiceWrote = (await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[41] support: resting twice on one source%' OR content LIKE '[41] support: an edit resting twice%'`)[0].n;
+    const twiceRecords = (await sql`SELECT count(*)::int AS n FROM thought_facets WHERE thought_id = ${twiceTarget}::uuid AND kind = 'support'`)[0].n;
+    const twiceIssues = (twiceRest.body.issues ?? []) as { path: string; message: string }[];
+    assert(twiceRest.status === 400 && twiceRest.body.code === "REFUSED_INPUT" && twiceIssues[0]?.path === "support.entries.1.source_id" && /a source is named once in a set/.test(twiceIssues[0]?.message ?? "")
+        && twiceMcp.isError && twiceMcp.text.includes("support.entries.1.source_id: a source is named once in a set")
+        && twiceEditRest.status === 400 && twiceEditRest.body.code === "REFUSED_INPUT" && twiceEditMcp.isError
+        && twiceWrote === 0 && twiceRecords === 0 && (await sql`SELECT content FROM thoughts WHERE id = ${twiceTarget}::uuid`)[0].content === "[41] support: a note whose edit rests twice",
+      `one thought named by its id and its client_key in one set is refused 400 REFUSED_INPUT through both doors, on a capture and an edit, nothing written (${twiceRest.status} ${String(twiceRest.body.code)} ${JSON.stringify(twiceIssues)}; ${twiceEditRest.status}; ${twiceWrote} thoughts, ${twiceRecords} records)`);
 
     // thought_support: a record, a derived_from-only thought, none, no thought, a forgotten one; both doors, a read key.
     const derivedOnly = await ins("[41] support: derived from the first report", [a]);

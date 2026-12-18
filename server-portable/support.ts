@@ -62,9 +62,10 @@ export type SupportWrite =
   | { ok: false; error: "SOURCE_MOVED"; sources: { sourceId: string; fingerprint: string; now: string }[] }
   /**
    * The server's, not 173's (review pass 1): the write did not answer. The thought's own write stands; `reason` says
-   * why as one of the server's words (SupportFault), never the database's text.
+   * why as one of the server's words (SupportFault), never the database's text. Retryable for store_fault alone (review
+   * pass 2): the other three stay until an operator acts, and the record sent again meanwhile fails the same way.
    */
-  | { ok: false; error: "UNAVAILABLE"; retryable: true; reason: SupportFault };
+  | { ok: false; error: "UNAVAILABLE"; retryable: boolean; reason: SupportFault };
 
 /**
  * Why a support write raised, as a word a value carries (render.ts's guard keeps a token and nulls a sentence; the

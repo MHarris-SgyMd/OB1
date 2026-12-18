@@ -49,6 +49,10 @@ export type Refusal =
   // capture_thought's `support` (SMD-3896 PR 2, migration 173): a key that can read only, as client_key — a record's
   // answers (SOURCE_NOT_FOUND, SOURCE_MOVED…) would say whether a thought exists (the maintainer, 2026-12-18).
   | { code: "REFUSED_SUPPORT_SCOPE"; retryable: false }
+  // The input outside its schema by a rule asked once its names are read (SMD-3896 PR 2, review pass 2): a support
+  // record naming one thought twice in a set, by its id and its client_key. The code, status and `issues` a schema's
+  // refusal has (rest/app.ts), so a client reads the two alike; each path and message the server's own words.
+  | { code: "REFUSED_INPUT"; retryable: false; issues: { path: string; message: string }[] }
   // capture_thought's `source` and update_thought's metadata_patch (SMD-3600): a label the board's importers write directly, which a ticket row's closing release reads (migration 118);
   // or a plugin's name, which only that plugin's own ctx.call writes (`plugin`, SMD-5384).
   | { code: "REFUSED_SOURCE_RESERVED"; retryable: false; source: string; plugin?: string }
@@ -287,6 +291,8 @@ const FACTS: Facts = {
   REFUSED_CLIENT_KEY_SHAPE: none,
   REFUSED_CLIENT_KEY_SCOPE: none,
   REFUSED_SUPPORT_SCOPE: none,
+  // The paths and messages are the server's words, never the caller's text: the schema's issues are told so too.
+  REFUSED_INPUT: (r) => ({ issues: r.issues }),
   REFUSED_SOURCE_RESERVED: (r) => ({ source: r.source, ...(r.plugin !== undefined ? { plugin: r.plugin } : {}) }),
   SUPERSEDES_UNJUDGED: none,
   REFUSED_SUPERSEDES_UNKNOWN: none,
