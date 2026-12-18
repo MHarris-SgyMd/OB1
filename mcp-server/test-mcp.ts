@@ -1055,8 +1055,16 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
    */
   const plainOf = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
   const errorLineOf = (text: string) => plainOf(text).split("\n").find((l) => /^\w*[Ee]rror: /.test(l));
-  const capabilityOf = async (e: Awaited<ReturnType<typeof start>>) =>
-    ((firstMessage(await (await e.send("server/discover", {}, "read-raw")).text())?.result ?? {}) as { capabilities?: { tools?: { listChanged?: unknown } } }).capabilities?.tools?.listChanged;
+  // What an entry says of tools.listChanged. An answer that is no JSON, or one cut off under the read, is none: the
+  // row then fails with what was read, where the suite ended with no tally and left the entry running (review pass 8).
+  const capabilityOf = async (e: Awaited<ReturnType<typeof start>>): Promise<unknown> => {
+    const text = await e.send("server/discover", {}, "read-raw").then((r) => r.text()).catch((x: Error) => `(dropped: ${x.message})`);
+    try {
+      return ((firstMessage(text)?.result ?? {}) as { capabilities?: { tools?: { listChanged?: unknown } } }).capabilities?.tools?.listChanged;
+    } catch {
+      return `(no JSON: ${JSON.stringify(text.slice(0, 80))})`;
+    }
+  };
 
   // A collector that never answers: a stop's flush then holds the process for its whole bound (shortGrace's note says
   // how long).
@@ -1481,7 +1489,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
       `…and the entry exports at the interval it is given, ${EXPORT_MS} ms: the median gap between its exports over half an interval and under 1.8 (${Math.round(passMedianGap)} ms, of ${passGaps.length} gap(s))`);
 
     /** Why an entry read nothing, where it never started: the preload's own word, if it refused a line it does not know. */
-    const whyDown = (up: boolean, err: string) => (up ? "" : `; the entry did not start: ${(errorLineOf(err) ?? err.split("\n").find((l) => l.trim() !== "") ?? "nothing on its stderr").trim().slice(0, 300)}`);
+    const whyDown = (up: boolean, err: string) => (up ? "" : `; the entry did not start: ${(errorLineOf(err) ?? plainOf(err).split("\n").find((l) => l.trim() !== "") ?? "nothing on its stderr").trim().slice(0, 300)}`);
     // The entry as a server that trades OAuth tokens (SMD-5037): started with the three settings that make it one, so
     // that its pass is given the second question. Only a key caller's stream is held, which names no grant: the pass
     // asks the authorization server nothing, so none stands in here, and its own reading would be 0 throughout. The

@@ -1244,8 +1244,9 @@ start, and recreates the GUI, which signs its visitors out. One command, `up
 -d --build`, upgrades the stack too, with calls failing as long, and takes
 the MCP server away for the whole of the migration: with a migration of 20
 seconds it was away 23, Claude Code's three attempts were each answered 502,
-and the session kept the list it had (measured, SMD-4347:
-`docs/mcp-client-refresh.md`).
+and the session kept the list it had (measured once, in SMD-4347's PR 2b-1,
+on a server the suite's switch had hold streams, and not run again since
+the server holds them by itself: `docs/mcp-client-refresh.md`).
 
 Before the commands:
 
@@ -1327,7 +1328,8 @@ docker compose up -d --wait
    which nothing here has run: the old servers are for a database restored
    from a backup.
 4. `up -d --wait` recreates what the new images and the env file change: the
-   migrator, the REST core, the MCP server, the GUI and the coordinator. It
+   migrator, the REST core, the MCP server, the GUI and the coordinator (and,
+   with the observability profile on, its one-shot `pg-monitor-role`). It
    stops every one of them before it starts any, on each run here; compose's
    documentation promises the replacing and not the order. The MCP server's
    stop sends each stream its closing frame, and the client's 12 seconds run
@@ -1341,10 +1343,15 @@ docker compose up -d --wait
    image the `build` made carries it. Where the release changes a route,
    this command recreates the proxy too; what a connected client meets
    then was not measured ("What the servers log" has the proxy recreated by
-   itself). Where the command does not come healthy, compose names the
-   container that is not: for `api`, `logs api` has its preflight, which
-   says why. The runs measured gave the command `--wait-timeout 300`, which
-   bounds its wait.
+   itself). Where the REST core's preflight refuses a setting, the command
+   ends with exit 1 about 10 seconds after it began and names the container
+   (`container …-api-1 exited (1)`), with a `--wait-timeout` and with none
+   (measured once each, under podman, on a stack whose MCP server the
+   command did not replace): `logs api` has the preflight's row, which says
+   why, and compose restarts the REST core over and over until the setting
+   is put right and the command run again. A container that starts and
+   never comes healthy was not run. Every upgrade measured gave the command
+   `--wait-timeout 300`, which bounds its wait and may be given here.
    Where the upgrade also replaces the observability profile's collector, as
    one that changes the dashboard or a rule does, compose stops it at the
    same time as the MCP server: that server's stop then waits out its flush,
@@ -1353,8 +1360,8 @@ docker compose up -d --wait
    "What the servers log").
 
 Measured once, with a migration that only sleeps 20 seconds and changes no
-table, on a scratch stack whose brain was empty and whose model endpoint was
-a stub (SMD-4347, `docs/mcp-client-refresh.md`): the session's stream was
+table, on a scratch stack under podman, whose brain was empty and whose
+model endpoint was a stub (SMD-4347, `docs/mcp-client-refresh.md`): the session's stream was
 held through the build and the migrator's 21 seconds, and ended with its
 closing frame as the `up` began; the new MCP process started 1.1 seconds
 after that end; and Claude Code opened its stream again 6.05 seconds after
