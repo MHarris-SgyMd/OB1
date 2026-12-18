@@ -11,7 +11,8 @@
  * the finally that returns what is still held; and, for the thought in hand,
  * what an error its call threw means (thoughtFault), the record of a
  * failure the worker stops after (recordFailedAndStop), the set-back of a
- * call its caller aborted (setBackAborted) and the release of a finished
+ * call its caller aborted (setBackAborted), the two read together at the end
+ * of a thought's call loop (callFault) and the release of a finished
  * claim with what it finds (releaseFinished). The release statement itself,
  * and each engine's own exceptions, are still the engine's. Re-embed takes
  * the loop and the set-back alone: its reading of an embedding call's error
@@ -38,7 +39,7 @@ import type { SQL } from "bun";
 import { PROVIDER_ERROR_CHARS } from "../server-portable/embed.ts";
 import { blankProblem, consoleWriter, flagList, type FlagSpec, type Writer } from "./cli.ts";
 import { databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
-import { admitted, idleWhile, reportLost, setBack, setFront, sleepUnless, startHeartbeat, type Admit, type Heartbeat, type InHandCall } from "./lease.ts";
+import { AbortedInHand, admitted, idleWhile, reportLost, setBack, setFront, sleepUnless, startHeartbeat, type Admit, type Heartbeat, type InHandCall } from "./lease.ts";
 import { endOnRefusal, stampKey, type PassStamper, type StampingWorker } from "./pass-stamp.ts";
 import { ALONE_OUTAGES, databaseUnavailable, followClassify, isOut, probedFault, TRANSIENT_PAUSES_MS, type FollowerFault, type Probe, type ProviderOutage, type StartRefusal, type StartResult, type Unreturned } from "./worker-bootstrap.ts";
 
@@ -515,6 +516,25 @@ export async function setBackAborted(o: ReleaseHost, t: { id: string; workerId: 
   }
   if (back && o.limit > 0) o.taken.delete(id);
   return back ? {} : { gone: await reportLost(o.sql, o.job, workerId, id, o.err) };
+}
+
+/** callFault's word on the thought: set back in the queue, or failed, the worker stopping after it or not. */
+export type CallOutcome = { outcome: { outcome: "setBack"; gone?: "deleted" | "lost" } | { outcome: "failed"; error: string }; stopAfter: boolean };
+
+/**
+ * The end of a thought's call loop, after the engine's own exceptions (SMD-5387; consolidate.ts and retag.ts each held
+ * a copy, extract-entities.ts the second half): the pass's caller aborted the call in hand, and the thought is set
+ * back (setBackAborted); any other error is thoughtFault's. "stop" ends the worker; null calls again; otherwise the
+ * thought's outcome. `call` names the call in setBackAborted's line.
+ */
+export async function callFault(o: FaultHost & ReleaseHost, t: FaultThought & { hb: Heartbeat }, e: unknown, call: string): Promise<"stop" | CallOutcome | null> {
+  if (e instanceof AbortedInHand) {
+    const back = await setBackAborted(o, t, call);
+    return back === "stop" ? "stop" : { outcome: { outcome: "setBack", ...back }, stopAfter: false };
+  }
+  const turn = await thoughtFault(o, t, e);
+  if (turn.then === "stop") return "stop";
+  return turn.then === "failed" ? { outcome: { outcome: "failed", error: turn.error }, stopAfter: turn.stopAfter } : null;
 }
 
 /**

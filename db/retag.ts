@@ -161,12 +161,12 @@ import { metadataRecipe } from "../server-portable/lineage.ts";
 import { actorPayload } from "../server-portable/store.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { heartbeatKeyCarried } from "../server-portable/brain-info.ts";
-import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, probeChat, probeRefusal, ProviderOutage, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
-import { passDoor, AbortedInHand, admitted, callWaitsFor, describeHolder, inHandCalls, leaseHolders, sleepUnless, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { chatStartRefusal, claimNumbers, cliNumbers, passStart, PassStops, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
-import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
+import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, probeChat, probeRefusal, ProviderOutage, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
+import { passDoor, AbortedInHand, callWaitsFor, describeHolder, inHandCalls, leaseHolders, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { chatStartRefusal, claimNumbers, cliNumbers, failedRows, FollowedPasses, followerStamper, leftInPool, passStart, PassStops, passWorkers, startIdentity, startProbe, startWait, stoppedForDatabase, workersBanner, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
+import { stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, consoleWriter, flagList, optionReader, type Writer } from "./cli.ts";
-import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
+import { callFault, claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { databaseUrl, type SessionSettings } from "./connect.ts";
 import { parseRetagKey, RETAG_BACKLOG_AS_KEY_SQL, RETAG_BACKLOG_SQL, RETAG_DUE_SQL, RETAG_TAGS_ROW_SQL, retagKey } from "./pass-keys.mjs";
 
@@ -548,18 +548,12 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
 
   /** The run's stop and the state it sets, read here as the run goes (db/claim-run.ts's PassStops). */
   const stops = new PassStops({ detach, ttl: TTL, err, errAside: (l) => errAside(l), release: () => releaseAll(), once: true, hardFirst: true });
-  /** A pass's end of its own — a worker's fatal refusal or its throw — beside the run's stop and halt, for the gate. */
-  let passEnds = new AbortController();
-  /** The admit gate's signal for the pass (made with halt). */
-  let gate: AbortSignal = AbortSignal.any([stops.onStop.signal, stops.halt.signal, passEnds.signal]);
   /** Thoughts pooled across the passes, for the progress line. */
   let total = 0;
   /** Workers that stopped on the provider still failing after its pauses: a pass with one is "failed" on the heartbeat. */
   let providerStops = 0;
   /** The last outage's suspects are retried one at a time, one worker (SMD-2641), as the other followers'. */
   let isolated = false;
-  /** The provider answered after a wait: the next pass runs at once, not after an interval (re-embed's rule, SMD-2636 PR 2). */
-  let pollNow = false;
   /** The first pass's counts, which the closing remedy reads. */
   let before0: Counts = { pending: 0, claimed: 0, succeeded: 0, failed: 0 };
   let retagged = 0, changedTags = 0, current = 0, failed = 0, refused = 0, changedMeanwhile = 0, vanished = 0, lost = 0, beats = 0, calls = 0;
@@ -785,7 +779,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
         if (!configError) configError = why;
         stops.stopping = true;
         stops.halt.abort();
-        passEnds.abort();
+        passes.ends.abort();
       },
       count: { providerStop: () => { providerStops++; }, failed: () => { failed++; }, lost: () => { lost++; }, vanished: () => { vanished++; } },
     };
@@ -794,8 +788,8 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
       // The pass's gate (onStop, halt, passEnds): a worker waiting at the admit gate is woken by the run stopping for a
       // reason of its own — another worker's fatal refusal, the shape streak, a throw — not only a stop from outside
       // (PR 4a-1 review pass 1: it waited for the gate to open, and the run with it).
-      gate: () => gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
-      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped, isolated: () => isolated, pollNow: () => { pollNow = true; },
+      gate: () => passes.gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
+      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped, isolated: () => isolated, pollNow: () => { passes.pollNow = true; },
       count: { lost: () => { lost++; }, vanished: () => { vanished++; }, beats: (k) => { beats += k; } },
       readRows: async (ids) => (await sql`
         SELECT t.id, t.content, t.metadata, COALESCE(t.updated_at, t.created_at) AS stamp, ${due()} AS due
@@ -816,19 +810,11 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
               if (stops.hardStopped) return "stop";
               // The pass's caller aborted the call in hand (or the first stop its wait for a slot): the thought to the
               // back of the queue, nothing written, and the worker goes on with its next claim; a set-back the database
-              // refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2's rule; SMD-2298 PR 4a-1).
-              if (e instanceof AbortedInHand) {
-                const back = await setBackAborted(faults, { id: b.thought_id, workerId, hb }, "tags call");
-                if (back === "stop") return "stop";
-                outcome = { outcome: "setBack", ...back };
-                continue;
-              }
-              const turn = await thoughtFault(faults, { id: b.thought_id, workerId, attempt, streak, backFirst }, e);
-              if (turn.then === "stop") return "stop";
-              if (turn.then === "failed") {
-                outcome = { outcome: "failed", error: turn.error };
-                stopAfter = turn.stopAfter;
-              }
+              // refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2's rule; SMD-2298 PR 4a-1). Else
+              // thoughtFault's reading: claim-loop.ts's callFault reads both.
+              const turn = await callFault(faults, { id: b.thought_id, workerId, hb, attempt, streak, backFirst }, e, "tags call");
+              if (turn === "stop") return "stop";
+              if (turn !== null) ({ outcome, stopAfter } = turn);
             }
           }
           if (stops.hardStopped) return "stop";
@@ -899,15 +885,12 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   opts.onPass?.(stops.stop, inCall.abortInHand);
   opts.onStart?.({ ok: true, provider: "up" });
 
-  // A follower's heartbeat (db/pass-stamp.ts, SMD-2261): stamped after every pass and re-stamped while one runs. A
-  // one-shot run stamps nothing. A caller's stamper stands in for the row (the sleep scheduler's).
-  const stamper = opts.stamper !== undefined ? (FOLLOW ? opts.stamper : null) : FOLLOW
-    ? passStamper({
-        sql, worker: "retag", job: JOB, intervalS: FOLLOW,
-        // The database gone is said as such, as reembed.ts says it (review pass 2, walkthrough: a grant was blamed).
-        onError: (e) => err(`  heartbeat ${stampKey("retag", JOB)} not written: ${e.message.split("\n")[0]} — ${databaseUnavailable(e) ? "the database is not answering" : "a role needs the worker grant group (INSERT, UPDATE on ob1_config)"}${stops.stopping || limitReached() ? "" : "; the follower goes on"}`),
-      })
-    : null;
+  // A follower's heartbeat (db/claim-run.ts's followerStamper).
+  const stamper = followerStamper({
+    sql, worker: "retag", job: JOB, follow: FOLLOW, stamper: opts.stamper, err,
+    // The database gone is said as such, as reembed.ts says it (review pass 2, walkthrough: a grant was blamed).
+    onError: (e) => err(`  heartbeat ${stampKey("retag", JOB)} not written: ${e.message.split("\n")[0]} — ${databaseUnavailable(e) ? "the database is not answering" : "a role needs the worker grant group (INSERT, UPDATE on ob1_config)"}${stops.stopping || limitReached() ? "" : "; the follower goes on"}`),
+  });
   /**
    * Probe until the provider answers (waitOutProvider, SMD-2636 PR 2), said on the row it stamps. The schedule carries
    * on waitOutProvider's rules, counting thoughts settled — re-tagged, already current (no call), failed; an answer
@@ -926,7 +909,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
       writer: { out, err },
       stamper,
     });
-    if (back === "answered") pollNow = true;
+    if (back === "answered") passes.pollNow = true;
     else if (back !== null) {
       if (!configError) configError = back.refused;
       stops.stopping = true;
@@ -936,29 +919,13 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   let firstPass = true;
   /** A poll that found nothing to do keeps the last pass's word on the heartbeat. */
   let lastPassIdle = false;
-  const workersLine = `\n  ${WORKERS} worker(s), ${BATCH} per claim, ${TTL} s leases renewed every ${HEARTBEAT} s${LIMIT ? `, stopping after ${LIMIT}` : ""}${FOLLOW ? `, then polling every ${FOLLOW} s` : ""}\n`;
+  const workersLine = workersBanner({ workers: WORKERS, batch: BATCH, ttl: TTL, heartbeat: HEARTBEAT, limit: LIMIT, follow: FOLLOW });
   /**
    * One pass: the leases a worker could not return, the admit gate, the pool — every pass, the backlog having no
    * capture trigger (the header) — and the workers until the pool is empty, a stop or --limit.
    */
+  /** A pass, after its own halt, the leases' return and the admit gate (FollowedPasses). */
   async function pass(): Promise<Counts> {
-    // Made again at each pass, as consolidate's is (PR 4a-1 review pass 2): an outage's abort would otherwise end every
-    // later pass's gate.
-    stops.halt = new AbortController();
-    passEnds = new AbortController();
-    gate = AbortSignal.any([stops.onStop.signal, stops.halt.signal, passEnds.signal]);
-    await unreturned.returnAll();
-    // The admit gate before the pool's writes, as the other claim workers' passes take it (SMD-3379 PR 1b).
-    if (ADMIT && !(await admitted(ADMIT, gate))) {
-      // A stop while it waits (SMD-2298 PR 4a-1): a one-shot run's ends it with nothing pooled, as before the gate
-      // joined the pass — the stop's line, 130, no summary (review pass 1); a follower's ends its loop, and its summary
-      // is read as at any stop.
-      if (!FOLLOW) {
-        gateStopped = true;
-        return before0;
-      }
-      return SUMMARY ? counts() : before0;
-    }
     // The pool, every pass, beside rebuild_derived's requeue (150): the backlog not pooled, and a re-tagged one due again.
     const [{ added }] = (await sql`SELECT enqueue_thoughts(${JOB}, ARRAY(${backlogIds()})) AS added`) as { added: number }[];
     // requeue_thought_work's reset, guarded: the UPDATE checks `succeeded` again on the row it locks (READ COMMITTED's
@@ -984,72 +951,45 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     }
     if (firstPass && !FOLLOW) say(workersLine);
     firstPass = false;
-    if (isolated) err(`  retrying the last outage's ${outage.suspected} suspect thought(s) one at a time${WORKERS > 1 ? `, one worker, before the pass goes back to ${WORKERS}` : ""}; one that errs again alone is blamed only on a one-token call made at once`);
-    // A worker that throws stops the rest after the thought in hand, and the pass rejects with its error once they have
-    // stopped, not while they still hold rows and the client.
-    const ends = await Promise.allSettled(Array.from({ length: isolated ? 1 : WORKERS }, (_, i) => worker(i).catch((e: unknown) => {
+    // The workers (db/claim-run.ts's passWorkers): one that throws stops the rest after the thought in hand.
+    await passWorkers({ workers: WORKERS, isolated, suspected: outage.suspected, err }, worker, () => {
       stops.stopping = true;
       stops.halt.abort();
-      passEnds.abort();
-      throw e;
-    })));
-    const thrown = ends.find((r): r is PromiseRejectedResult => r.status === "rejected");
-    if (thrown) throw thrown.reason;
+      passes.ends.abort();
+    });
     progress(true);
     return stops.stopping && !SUMMARY ? before : counts();
   }
-  // A pass that throws ends the run; its heartbeat says so first, as the worker's end. A pass is "failed" when a worker
-  // stopped on the provider still failing after its pauses; one with work "ok" otherwise; an idle poll keeps the word.
-  let passOutcome: "ok" | "failed" = "ok";
-  const stampedPass = async (): Promise<Counts> => {
-    const at = providerStops;
-    try {
-      const counted = await (stamper ? stamper.during(pass()) : pass());
-      if (providerStops > at) passOutcome = "failed";
-      else if (!lastPassIdle) passOutcome = "ok";
-      return counted;
-    } catch (e) {
-      // A database outage is no end under --follow: followedPass waits it out (SMD-2599).
-      if (!(FOLLOW && databaseUnavailable(e))) await stamper?.end("failed");
-      throw e;
-    }
-  };
-  /** A pass a database outage does not end (followedPass, SMD-2599): the counts, or null when a stop ended its wait. */
-  const followed = () => followedPass({
-    pass: stampedPass,
-    // A worker found the provider not answering and ended the pass: the heartbeat says so, and stays a running
-    // follower's while it probes (SMD-2261).
-    afterPass: async () => {
-      if (outage.reason === null || stops.stopping) return;
-      await stamper?.stamp("failed");
-      await (stamper ? stamper.during(waitForProvider(stops.onStop.signal)) : waitForProvider(stops.onStop.signal));
+  // The passes, stamped and polled (db/claim-run.ts's FollowedPasses).
+  const passes = new FollowedPasses<Counts>({
+    stamper, own: opts.stamper === undefined, follow: FOLLOW, stops, sql, writer: { out, err }, pass, unreturned, outage, waitForProvider,
+    providerStops: () => providerStops, idle: () => lastPassIdle,
+    // Each pass's own `ends` and `gate`, the admit gate or not (PR 4a-1 review pass 2: an outage's abort would
+    // otherwise end every later pass's gate), and the admit gate before the pool's writes (SMD-3379 PR 1b). A stop
+    // while it waits (SMD-2298 PR 4a-1): a one-shot run's ends it with nothing pooled, as before the gate joined the
+    // pass — the stop's line, 130, no summary (review pass 1); a follower's ends its loop, and its summary is read as
+    // at any stop.
+    admit: ADMIT, gated: true,
+    atGate: async () => {
+      if (!FOLLOW) {
+        gateStopped = true;
+        return before0;
+      }
+      return SUMMARY ? counts() : before0;
     },
-    follow: !!FOLLOW,
-    check: () => sql`SELECT 1`,
-    wake: stops.onStop.signal,
-    writer: { out, err },
   });
 
   // A follower says its workers and its polling once, before a first pass that may find nothing (review pass 2,
   // walkthrough: on a brain caught up it never said it was polling); a one-shot run, before the workers start.
   if (FOLLOW) say(workersLine);
-  let passed = await followed();
+  let passed = await passes.followed();
   if (gateStopped) {
     err(STOPPED_EARLY);
     return 130;
   }
   if (FOLLOW) {
-    await stamper?.stamp(passOutcome);
-    while (!stops.stopping && !limitReached()) {
-      if (!pollNow) await sleepUnless(FOLLOW * 1000, stops.onStop.signal);
-      pollNow = false;
-      if (stops.stopping) break;
-      passed = await followed();
-      await stamper?.stamp(passOutcome);
-    }
-    // The follower ends — a signal, its --limit, or the provider refusing the request itself — and the row says so.
-    if (configError && opts.stamper === undefined) stamper?.refused?.("provider");
-    await stamper?.end(configError ? "failed" : "stopped");
+    passed = await passes.poll(passed, { limitReached });
+    await passes.end(configError);
   }
   // Leases a worker could not return as it ended, returned before the run ends where the database answers.
   if (passed !== null) await unreturned.returnAtEnd(TTL, { err });
@@ -1068,22 +1008,10 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     if (FOLLOW && databaseUnavailable(e)) return null;
     throw e;
   });
-  if (after === null) {
-    if (SUMMARY) err(`\n  stopped while the database was not answering: the pool's counts are not read — --status reads them once it answers`);
-    if (configError) err(`\n  The provider refused the request itself: ${configError.slice(0, 300)}`);
-    return configError ? 2 : stops.hardStopped ? 130 : 0;
-  }
+  if (after === null) return stoppedForDatabase({ err, summary: SUMMARY, configError, hardStopped: stops.hardStopped });
   if (SUMMARY) printCounts(after, "after");
-  if (after.failed > 0 && SUMMARY) {
-    err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}) — fix the cause and re-run with --retry-failed:`);
-    await printFailures(sql, JOB, err);
-  }
-  if (after.claimed > 0 && !stops.stopping) {
-    tellErr(`\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within ${TTL} s of the holder's last heartbeat.`);
-  }
-  if (after.pending > 0 && !stops.stopping && !limitReached()) {
-    tellErr(`\n  ${after.pending} row(s) are still pending: every worker stopped before the pool was empty. Re-run.`);
-  }
+  if (after.failed > 0 && SUMMARY) await failedRows({ sql, job: JOB, err }, after.failed);
+  leftInPool(after, { err: tellErr, ttl: TTL, stopping: stops.stopping, limitReached, holders: false });
   if (configError) {
     if (!SUMMARY && after.failed > before0.failed) {
       err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}):`);
