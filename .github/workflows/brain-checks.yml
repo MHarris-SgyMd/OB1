@@ -205,8 +205,8 @@ jobs:
       # import ../db/config.mjs, ../db/plan-config.mjs, ../db/sql-rules.mjs and
       # ../db/version.mjs through their .d.mts files and ../server-portable/tools.ts;
       # none of that needs a package installed, so this job installs only the types,
-      # oxlint for the step after the typecheck, and the agent runner's one run-time
-      # package, which scripts/package.json pins and no file imports yet (SMD-5376).
+      # oxlint and jscpd for the steps after the typecheck, and the agent runner's one
+      # run-time package, which scripts/package.json pins and no file imports yet (SMD-5376).
       - name: Install the scripts' pinned packages
         working-directory: scripts
         run: bun install --frozen-lockfile
@@ -220,6 +220,16 @@ jobs:
       # that proves the rule and its options still read as the script's config says.
       - name: Unused code — oxlint's no-unused-vars over every tracked TS and JS file
         run: bun scripts/check-unused.ts
+
+      # Copied code (SMD-5386): jscpd, pinned in scripts/package.json, finds the
+      # copies of 70 tokens and 5 lines or more in our own code without tests.
+      # Each file's code lines inside them must match the prints
+      # scripts/copied-code.json records. A probe runs first: it proves that the
+      # copies, the size limit, the ignore markers, lone CRs, comment lines and
+      # the read of every file as code (oxlint's parse, pinned too) hold as the
+      # script says.
+      - name: Copied code — jscpd's copies in our own code match scripts/copied-code.json
+        run: bun scripts/check-copies.ts
 
       # The session capture hook (SMD-1298, SMD-2012, SMD-2035, SMD-2013, SMD-2014, SMD-1978): both transcript parsers, the segmenter, the
       # summary's shape, every secret pattern's probe, the refusal, the opt-in

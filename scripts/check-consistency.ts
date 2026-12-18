@@ -12331,6 +12331,8 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "scripts/agent-runner/probes-check.ts": names("a refusedPart test case lists it among the paths the guard allows; it opens no file"),
     "scripts/agent-runner/publish-check.ts": names("the facts self-check lists it as a sample CI-check file in a buildPrBody fixture; it opens no file"),
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names the checker; it opens no file"),
+    "scripts/check-copies.ts": names("the copy check's scope probe lists it as in scope (SMD-5386); the check reads it only as one of the files git ls-files lists, in repo-consistency, a job no path skips"),
+    "scripts/copied-code.json": names("a key of the copied-code record, a file whose lines inside copies check-copies.ts counts (SMD-5386); data, which check-copies.ts reads in repo-consistency, a job no path skips"),
     "scripts/gen-tools.ts": names("a sentence in the note it writes into tools.json"),
     "scripts/gen-version.ts": names("a sentence in the comment it writes into db/version.mjs"),
     "scripts/mechanism-yield.ts": names("a sample commit body in its own cases"),
@@ -12343,6 +12345,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
   ".github/ci/legs.sh": {},
   ".github/ci/changes.sh": {},
   ".github/ci/test-counts-page.ts": {
+    "scripts/check-copies.ts": names("NOT_A_TEST keeps it in the copy check's scope, and the scope's probe lists it (SMD-5386); the check reads it only as one of the files git ls-files lists, in repo-consistency, a job no path skips"),
     "db/ci-parity.sh": reads("the local mirror of CI runs it; replay-gate runs ci-parity.sh only to its lock's wait (test-parity-lock.ts, SMD-4712), before any row"),
   },
   ".github/workflows/release.yml": {
@@ -14143,7 +14146,7 @@ function edgeProblems(t: EdgeTree): { rule: EdgeRule; message: string }[] {
 /** [what the probe changes, the file under deploy/edge/, the text it replaces there (once), its replacement] — each must turn check 36 false. */
 const EDGE_PROBES: [string, "compose.yaml" | "edge.ts" | "files", string, string][] = [
   ["a compose.override.yaml beside the edge's file", "files", "", "compose.override.yaml"],
-  ["a line led by U+2028 in the edge's file", "compose.yaml", "\nservices:\n", "\n# a note x-shadow: 1\nservices:\n"],
+  ["a line led by U+2028 in the edge's file", "compose.yaml", "\nservices:\n", "\n# a note\u2028x-shadow: 1\nservices:\n"],
   ["an !override on the edge's networks, the same list to Bun.YAML", "compose.yaml", "    networks: [web]\n", "    networks: !override [web]\n"],
   ["the edge's file not YAML", "compose.yaml", "services:\n", "services: [\n"],
   ["the bridge shape published on every interface", "compose.yaml", "\"127.0.0.1:${EDGE_PORT:-8090}:8000\"", "\"${EDGE_PORT:-8090}:8000\""],
