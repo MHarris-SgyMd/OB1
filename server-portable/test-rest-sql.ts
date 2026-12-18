@@ -7678,7 +7678,7 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
     assert(refusedFilter === 1 && olderSaid.filter((l) => l.includes("takes no has_metadata")).length === 1
         && badKeyWalk.startsWith("list_thoughts: 400 REFUSED_INPUT (at has_metadata)") && badKeySaid.length === 0
         && rootOtherWalk.startsWith("list_thoughts: 400 REFUSED_INPUT") && rootOtherSaid.length === 0
-        && onOlder.gmail === onNewer.gmail && onOlder.stated === onNewer.stated && onOlder.seen > onNewer.seen,
+        && onOlder.gmail === onNewer.gmail && onOlder.stated === onNewer.stated && onOlder.seen > onNewer.seen && onNewer.seen === onNewer.gmail,
       `on a brain whose list_thoughts refuses has_metadata as a field it does not know (the REST app's own refusal), the walk reads every thought instead, said once, and the backfill finds the same Gmail thoughts and sets; on this brain it reads the Gmail ones alone; a refusal at has_metadata (a bad key on this brain), or at no path naming it for another reason, is thrown, not taken for an older brain (badKey: ${badKeyWalk.slice(0, 70)}; rootOther: ${rootOtherWalk.slice(0, 50)}; ${JSON.stringify({ refusedFilter, olderSaid: olderSaid.length, older: { gmail: onOlder.gmail, seen: onOlder.seen }, newer: { gmail: onNewer.gmail, seen: onNewer.seen } })})`);
 
     // The reserved keys are the core's; BRAIN_URL unset is refused, and one holding credentials or a query is refused
@@ -7741,11 +7741,11 @@ console.log("\n[41] list_thoughts' has_metadata through both doors (SMD-5432): t
     const overMcp = await mcp("list_thoughts", { has_metadata: "gmail", sort: "oldest", limit: 1000 });
     const mcpIds = [...overMcp.text.matchAll(/ID: ([0-9a-f-]{36})/g)].map((m) => m[1]);
     const refusals = await Promise.all(["two%20words", "k".repeat(65), ""].map((k) => rest("GET", `/v1/thoughts?has_metadata=${k}`)));
-    const refusedMcp = await mcp("list_thoughts", { has_metadata: "two words" });
+    const refusedMcp = await Promise.all(["two words", "k".repeat(65), ""].map((k) => mcp("list_thoughts", { has_metadata: k })));
     const at = (a: Answer) => (a.body.issues as { path: string }[] | undefined)?.map((i) => i.path).join(",");
     assert(!overMcp.isError && same(mcpIds, [nullHolder, ...mails])
-        && refusals.every((a) => a.status === 400 && a.body.code === "REFUSED_INPUT" && at(a) === "has_metadata") && refusedMcp.isError && refusedMcp.text.includes("has_metadata"),
-      `MCP's list_thoughts lists the same eleven, by their ID lines; a key with a space, one of 65 characters and an empty one are refused at has_metadata over REST, and over MCP (${JSON.stringify({ mcp: mcpIds.length, refusals: refusals.map((a) => `${a.status} ${a.body.code} ${at(a)}`), refusedMcp: refusedMcp.isError })})`);
+        && refusals.every((a) => a.status === 400 && a.body.code === "REFUSED_INPUT" && at(a) === "has_metadata") && refusedMcp.every((r) => r.isError && r.text.includes("has_metadata")),
+      `MCP's list_thoughts lists the same eleven, by their ID lines; a key with a space, one of 65 characters and an empty one are refused at has_metadata over REST, and over MCP (${JSON.stringify({ mcp: mcpIds.length, refusals: refusals.map((a) => `${a.status} ${a.body.code} ${at(a)}`), refusedMcp: refusedMcp.map((r) => r.isError && r.text.includes("has_metadata")) })})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE '[41] %'`;
   }
