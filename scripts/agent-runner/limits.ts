@@ -22,6 +22,7 @@ import { SUITES_MS } from "./suites.ts";
 export const RUN_LIMITS: Readonly<RunLimits> = Object.freeze({
   workerBudgetUsd: DEFAULT_LIMITS.workerUsd, reviewBudgetUsd: DEFAULT_LIMITS.reviewUsd, resumeMinUsd: SESSION_MIN_USD, secondReviewMinUsd: SESSION_MIN_USD, prepareMs: 5 * 60_000, suitesMs: SUITES_MS,
   workerMs: 30 * 60_000, reviewMs: 15 * 60_000, resumeMs: 15 * 60_000, secondReviewMinMs: 5 * 60_000,
+  maxTurns: 200,
 });
 
 /** A run's limits under the config's: its two budgets from `l`, the rest RUN_LIMITS'. */
