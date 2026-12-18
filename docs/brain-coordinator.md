@@ -5,7 +5,7 @@ An architecture decision record. **Accepted by the maintainer on 2026-10-28.** T
 - **Two kinds of coordinator** (from SMD-3379's design). A dedicated coordinator for each brain runs that brain's own tasks. A coordinator for the federated case, shared by the brains on one host or in one federation, holds what no single brain can see, first of all SMD-3379's model-slot service.
 - **Every plugin and extension becomes an implementation the coordinator runs, interactive tools included.** n8n (the `orchestration` profile, `orchestration-tool.md`) is where each workflow is defined, and the integration point with services outside the brain.
 
-The decision table marks which rows are that direction, which the maintainer decided on their own (the open questions, answered on 2026-10-27 and 2026-10-28), and which were this record's proposals, accepted with it. Step 1 of "Order" is built (SMD-3476: the stack's `coordinator` service), and so are the per-plugin login roles (SMD-2756, see "Data"). Runs (step 2, SMD-3477) and every step after them are not built yet; "Order" lists the steps. A measurement made before step 2 (2026-12-18, SMD-5496) found that row 14 does not hold as the run path is drawn: "Measured" has it, and the decision that follows is open.
+The decision table marks which rows are that direction, which the maintainer decided on their own (the open questions, answered on 2026-10-27 and 2026-10-28), and which were this record's proposals, accepted with it. Step 1 of "Order" is built (SMD-3476: the stack's `coordinator` service), and so are the per-plugin login roles (SMD-2756, see "Data"). Runs (step 2, SMD-3477) and every step after them are not built yet; "Order" lists the steps. A measurement made before step 2 (2026-12-18, SMD-5496) found that row 14 did not hold as the run path was drawn, and the maintainer amended it the same day: a run's input goes by reference (row 14, and "Measured").
 
 ## Terms
 
@@ -51,7 +51,7 @@ The direction joins the two. One runtime runs every task a brain has, whether a 
 | 11 | **n8n is part of every brain**, as the coordinator is: both are default services of the compose stack, not a profile. | Decided (maintainer, 2026-10-28) | n8n only in a brain that enables a plugin with a workflow; n8n as the opt-in `orchestration` profile |
 | 12 | **The brain keeps the inbound endpoint for webhooks.** The plugin's hook handler verifies the sender at `/hooks/<plugin>/<name>` as today, then opens a run. n8n gets no public route. | Accepted (2026-10-28) | n8n's own Webhook triggers published through the proxy |
 | 13 | **One status surface for the brain's tasks:** the coordinator's view, built from the core passes' heartbeat rows and the runs' rows, read by preflight, `brain_info` and a GUI page. n8n's own templates keep their history in n8n. | Accepted (2026-10-28) | n8n's run history; a separate surface per task |
-| 14 | **No brain content is saved in n8n.** A plugin workflow saves neither its successful nor its failed runs. Content passes through n8n's memory for a run's life. | Decided (maintainer, 2026-10-28) | n8n's 24-hour window for plugin runs |
+| 14 | **No brain content is saved in n8n.** A plugin workflow saves neither its successful nor its failed runs. Its trigger is sent the run's id and nothing of the run's input, whatever opened the run (a tool call, a hook, a task): the workflow fetches its input from the REST core as the run, because n8n writes down whatever its trigger receives (measured 2026-12-18). Content passes through n8n's memory for a run's life. | Decided (maintainer, 2026-10-28); the input by reference decided by the maintainer on 2026-12-18, after the measurement | n8n's 24-hour window for plugin runs; the input in the trigger's request, as this record first drew it; letting content sit in n8n's store until its deletion pass |
 
 ## The shape
 
@@ -61,9 +61,10 @@ Take `add_contact`, professional-crm's operation (a plugin since SMD-2311), once
 
 1. The client calls the tool on the brain's MCP server. The MCP server forwards it to the REST core as it forwards any plugin operation (`POST /v1/plugins/professional-crm/contacts`), with the client's key or exchanged token (`operator-surface-tiers.md`, "Identity").
 2. The REST core checks the caller, the scope and the input against the manifest, as it does today. The operation's implementation is a workflow, so it opens a run: a row with the caller's principal, the operation, its bounded scope, the class `live` and a deadline.
-3. The REST core asks the coordinator to start the run, authenticated with the dispatch key (see "Credentials"), passing the run id and the input.
-4. The coordinator admits the run against the plugin's limit, the brain's and n8n's (see "Failure and limits"). It POSTs to the workflow's Webhook trigger with the trigger key, the run id and the input, then waits up to the deadline.
+3. The REST core asks the coordinator to start the run, authenticated with the dispatch key (see "Credentials"), passing the run id. It keeps the input itself, for the run to fetch (row 14 as amended on 2026-12-18): for the run's life and not in the run's row, which holds no content. Where it keeps it is step 2's to settle.
+4. The coordinator admits the run against the plugin's limit, the brain's and n8n's (see "Failure and limits"). It POSTs to the workflow's Webhook trigger with the trigger key and the run id, and nothing of the input, then waits up to the deadline.
 5. The workflow runs its steps:
+   - it first fetches its input from the REST core, with the `run` key credential and the run id: a call any run may make, of its own input alone;
    - its brain calls go to the REST core (`http://api:8000`) with the `run` key credential and the run id, each one its declaration lists: its plugin's data operations, core operations (for example `capture_thought`), another plugin's operations, and a model call through the egress gate;
    - its outside calls go through n8n credentials pinned to their hosts.
 6. The last node's answer goes back to the coordinator, which returns it to the REST core. The REST core holds it to the output schema, closes the run and answers the client. A workflow refuses as a handler does: its last node answers `{ "refusal": { "status", "code", … } }`, which the REST core answers as a `PluginRefusal`.
@@ -130,6 +131,8 @@ Core passes are not plugins. The coordinator runs them as `db/supervise.ts` runs
 | `run` key (new scope) | n8n, as a credential pinned to `api` | Nothing alone. With an open run's id, that run's bounded caller |
 | Board-sync's Linear keys, `OB1_WORKER_KEY`, the database credentials | The coordinator's container, as today's followers' | Each passed to its own child alone |
 
+**The trigger key is also in n8n's store in the clear.** n8n writes each trigger's request, headers included, with the run's row (measured 2026-12-18). The key starts a workflow and nothing more: a workflow's brain calls, its fetch of its input first among them, are refused without an open run's id.
+
 `run` and `coordinate` are scopes like `forward` (`server-portable/auth.ts:91`): no caller holds them. The agent registry records each such key with no scope, as it records a forwarder (`recordedScope`, `server-portable/agents.ts:181`), so each has an agent id for `act` and a revocation reaches it.
 
 **The cost of option a.** Today each follower's container holds only its own secrets. One coordinator container holds the union. Each child runs as its own user with only its own settings (the import runner already runs each step as a user of its own), so no child reads another's environment. But a compromise of the coordinator's own process reaches every secret its container holds. Option b avoids that only by holding the container runtime's socket, which is worse.
@@ -139,7 +142,7 @@ Core passes are not plugins. The coordinator runs them as `db/supervise.ts` runs
 ## Identity
 
 - **The REST core opens every run**, the only place that already checks callers. Neither the coordinator nor n8n mints anything.
-- **What n8n presents** is the `run` key, held as an n8n credential pinned to `api`, plus the run id in `x-brain-run`. The run id is random (128 bits), held in the brain only as a digest, never saved in n8n (row 14; measured 2026-12-18, n8n writes whatever its trigger is sent, so a run id sent there would be saved, see "What n8n keeps of a run"), and useless without the key. The key opens nothing without an open run. n8n sends a credential only to its pinned host, and the lint refuses a brain call made without it (check 31).
+- **What n8n presents** is the `run` key, held as an n8n credential pinned to `api`, plus the run id in `x-brain-run`. The run id is random (128 bits) and held in the brain only as a digest. n8n does save it: it writes down whatever its trigger is sent (measured 2026-12-18, "What n8n keeps of a run"), so the id sits in n8n's store until its deletion pass and in freed pages after. It is useless without the key, and useless once its run is closed or past its deadline. As first accepted, this record said the id was never saved in n8n (amended 2026-12-18). The key opens nothing without an open run. n8n sends a credential only to its pinned host, and the lint refuses a brain call made without it (check 31).
 - **The bound** is the caller's scope intersected with the operation's: a write-key caller of a read operation gets a read-scope run. Within it, the run may call only what its declaration lists in the manifest: data operations of its own plugin, core operations, and other plugins' operations (job-hunt writing a contact through professional-crm's operation, not its table). The run's row records its declaration, and each call is checked against that declaration's list and the bound.
 - **One bound for both implementations.** A handler has no run, but the same bound: the caller's scope intersected with the operation's, and the calls its operation lists. Today a handler's `ctx.call` acts with the caller's whole scope and reaches core operations alone (`server-portable/plugin-sdk.ts:50`, `:59`). Step 2 narrows it to that bound and lets it reach the other plugins' operations its operation lists, so swapping a handler for a workflow changes nothing a caller can do.
 - **Each use checks** that the run is open, inside its deadline, and that its caller is still valid. Revoking a key or banning a subject stops its runs at their next call.
@@ -259,7 +262,9 @@ What it says:
 - **The trigger key was in every row, in the clear**, as a header of the stored request: in all 3,169 rows of a copy taken before the pass. The brain key the workflow's nodes send was in none: it is a credential, and n8n keeps those encrypted. A run id sent to the trigger, as a header or in the body, would be stored the same way.
 - **What a node fetches or sends was not written**, in a run that succeeded, one that failed, or one cut off by a kill. With saving off, what n8n persists of a run is its trigger's request, not its nodes' data.
 
-So **row 14 does not hold as the run path is drawn.** "An interactive tool call" has the coordinator POST the run id and the input to the trigger (step 4), and that request is what n8n writes down. "Identity" says the run id is never saved in n8n; sent that way, it would be. Row 14 held, in what was measured, only where the trigger's request carried no content. What follows is the maintainer's to decide, and nothing more of step 2 starts until it is (SMD-5496).
+So **row 14 did not hold as the run path was drawn when this was measured.** "An interactive tool call" had the coordinator POST the run id and the input to the trigger (step 4), and that request is what n8n writes down. "Identity" said the run id is never saved in n8n; sent to the trigger, it is. Row 14 held, in what was measured, only where the trigger's request carried no content.
+
+**Decided by the maintainer on 2026-12-18: a run's input goes by reference.** The trigger is sent the run id alone, and the workflow fetches its input from the REST core as the run. Row 14, "An interactive tool call" and "Identity" above are amended to say so. The run id itself is then what n8n's store holds of a run, with the trigger key: no content.
 
 Not measured: n8n's global `EXECUTIONS_DATA_SAVE_ON_SUCCESS=none` (the 2026-10-28 run's setting) in place of the per-workflow one; n8n on Postgres; a version after 2.40.6; whether any n8n setting stops the row being written at the start; a node that fails with its error passed on, for what it writes; swap or a memory dump.
 
@@ -294,29 +299,43 @@ n8n's own answer for a failed run names no node and carries no code of the brain
 
 Timed from a container of its own on the stack's `egress` network, so no call crossed from the machine to the host: 30 warm-up calls, then 300 one after another, then 300 eight at a time, as on 2026-10-28. The brain call is `list_thoughts` with a limit of one, a read that goes to Postgres. Every figure is in milliseconds, p50 / p95.
 
-The Mac was never calm. A gate waited 90 minutes for its one-minute load average to stay under 6 and it did not, so there are three runs at the loads that were had: the first under other work's heavy load, the other two back to back once it had eased.
+A gate waited 90 minutes for the Mac's one-minute load average to stay under 6, and it did not. So there are five runs at the loads that were had: the first under other work's heavy load, two once it had eased, and two later at the lowest it reached. None was under the gate's 6. Run 5 timed four shapes, two of them twice.
 
-| Shape | Run 1, load 28 to 46: one at a time | eight at a time | Run 2, load 11 to 13: one at a time | eight at a time | Run 3, load 11 to 12: one at a time | eight at a time |
-| --- | --- | --- | --- | --- | --- | --- |
-| Caller → hop → REST core (the floor) | 10.0 / 18.0 | 30.2 / 55.1 | 4.2 / 7.3 | 9.9 / 15.6 | 3.1 / 4.8 | 6.9 / 14.0 |
-| Caller → hop → n8n: trigger → answer | 113.3 / 170.7 | 626 / 3,436 | 58.5 / 89.5 | 258 / 379 | 55.7 / 76.5 | 198 / 313 |
-| Caller → hop → n8n: trigger → one brain call → answer | 140.3 / 317.8 | 568 / 880 | 63.2 / 95.6 | 277 / 397 | 55.5 / 78.8 | 229 / 333 |
-| The same, three brain calls | 194.3 / 331.7 | 689 / 1,063 | 80.9 / 112.3 | 352 / 511 | 70.3 / 102.7 | 292 / 425 |
-| One brain call, every run saved (n8n's default) | 129.5 / 216.3 | 973 / 1,841 | 65.0 / 95.2 | 272 / 385 | 53.7 / 75.7 | 253 / 368 |
-| One brain call, the caller straight to n8n (no hop) | 177.5 / 277.1 | 817 / 1,075 | 54.2 / 78.2 | 225 / 297 | 55.7 / 79.7 | 226 / 307 |
+One at a time:
+
+| Shape | Run 1, load 28 to 46 | Run 2, load 11 to 13 | Run 3, load 11 to 12 | Run 4, load about 7 | Run 5, load about 7 |
+| --- | --- | --- | --- | --- | --- |
+| Caller → hop → REST core (the floor) | 10.0 / 18.0 | 4.2 / 7.3 | 3.1 / 4.8 | 2.4 / 5.0 | 2.6 / 4.0 |
+| Caller → hop → n8n: trigger → answer | 113.3 / 170.7 | 58.5 / 89.5 | 55.7 / 76.5 | 45.7 / 64.8 | not run |
+| Caller → hop → n8n: trigger → one brain call → answer | 140.3 / 317.8 | 63.2 / 95.6 | 55.5 / 78.8 | 47.5 / 66.4 | 42.1 / 54.5, and 44.0 / 63.3 |
+| The same, two brain calls | not run | not run | not run | 65.9 / 89.0 | 49.1 / 74.6, and 49.1 / 68.5 |
+| The same, three brain calls | 194.3 / 331.7 | 80.9 / 112.3 | 70.3 / 102.7 | 57.8 / 82.0 | 59.2 / 86.2 |
+| One brain call, every run saved (n8n's default) | 129.5 / 216.3 | 65.0 / 95.2 | 53.7 / 75.7 | 45.9 / 60.8 | not run |
+| One brain call, the caller straight to n8n (no hop) | 177.5 / 277.1 | 54.2 / 78.2 | 55.7 / 79.7 | 40.6 / 54.3 | not run |
+
+Eight at a time:
+
+| Shape | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 |
+| --- | --- | --- | --- | --- | --- |
+| The floor | 30.2 / 55.1 | 9.9 / 15.6 | 6.9 / 14.0 | 5.4 / 11.5 | 4.8 / 9.7 |
+| Trigger → answer | 626 / 3,436 | 258 / 379 | 198 / 313 | 159 / 201 | not run |
+| One brain call | 568 / 880 | 277 / 397 | 229 / 333 | 198 / 269 | 165 / 211, and 197 / 262 |
+| Two brain calls | not run | not run | not run | 237 / 334 | 199 / 277, and 217 / 296 |
+| Three brain calls | 689 / 1,063 | 352 / 511 | 292 / 425 | 250 / 340 | 244 / 305 |
 
 What it says:
-- **A one-step workflow took 79 and 96 ms at p95 in the two eased runs, and 318 ms in the loaded one.** The 100 ms bar was met twice, by 21 and by 4 ms, and missed once by three times over. The figure follows the machine's load: n8n's own work is most of the call (55 to 63 ms at p50 over a floor of 3 to 4), and it stretches when cores are short.
-- **It is about twice the 2026-10-28 figure** (36 ms at p50 and 46 at p95, against a stub and with saving off globally). How much of that is the real REST core, the per-workflow setting or the load cannot be told from these runs: no run was on a calm machine.
-- **Saving off in the workflow's settings cost the same as saving every run** (63 / 96 against 65 / 95, and 56 / 79 against 54 / 76), which fits the store's finding: n8n writes a row either way.
+- **A workflow with one brain call took 55 to 66 ms at p95 at a load of about 7, 79 and 96 ms at 11 to 13, and 318 ms at 28 to 46.** The 100 ms bar was met in every run but the loaded one, by between 4 and 45 ms. The figure follows the machine's load: n8n's own work is most of the call (40 to 60 ms at p50 over a floor of 2 to 4), and it stretches when cores are short.
+- **With two brain calls it took 69 to 89 ms at p95 at a load of about 7**, and was not run at the higher loads. That is the shape of a one-step workflow once a run fetches its own input (row 14 as amended on 2026-12-18). In run 4 the two-call shape came out slower than the three-call one, so one more brain call costs less than one run differs from the next.
+- **At the lowest load it is near the 2026-10-28 figure** (36 ms at p50 and 46 at p95, against a stub, with saving off globally): 42 to 48 ms at p50 and 55 to 66 at p95 here, on the real REST core.
+- **Saving off in the workflow's settings cost the same as saving every run** in the three runs after the loaded one that timed both (63 / 96 against 65 / 95, 56 / 79 against 54 / 76, 48 / 66 against 46 / 61), which fits the store's finding: n8n writes a row either way.
 - **The hop added nothing that shows.** Straight to n8n and through the stand-in differed by less than the runs differed from each other.
-- **Eight at a time, n8n served 13, 28 and 34 one-step calls a second**, with p50 at 229 to 568 ms. Calls queue inside its one process, as on 2026-10-28.
-- **No call failed and none stalled** in 13,230, 9,450 of them through n8n. The longest took 7.9 s, in the loaded run; in the eased runs, 0.65 s.
+- **Eight at a time, n8n served 13 to 48 one-brain-call runs a second**, the most at the lowest load, with p50 at 165 to 568 ms. Calls queue inside its one process, as on 2026-10-28.
+- **No call failed and none stalled** in 22,050, of which 16,380 went through n8n. The longest took 7.9 s, in the loaded run; in the other four, 0.65 s.
 - **Memory:** n8n held 462 MB after the first run and 344 MB at a quiet read later.
 
-So **the 100 ms bar is not shown to hold.** It was met on this Mac only when load had eased, and then narrowly. It was not measured on a calm machine, nor on the CI runner it is set for, which has fewer cores than this Mac. The step that will enforce it (step 2's last) needs that run first.
+So **the 100 ms bar holds on this Mac while its load is low, and not when it is heavy.** It is not shown for the CI runner it is set for, which has fewer cores than this Mac and was not measured. The step that will enforce the bar (step 2's last) needs that run first, and needs to say whether a one-step workflow's fetch of its input is inside the bar.
 
-Not measured: a calm machine; a GitHub-hosted runner; the coordinator's real dispatch, which is not built (the stand-in forwards one request and holds no caps); the MCP server's hop; a workflow that fetches its input by a call of its own, which adds a brain call to every run.
+Not measured: a machine under the gate's load of 6; a GitHub-hosted runner; the coordinator's real dispatch, which is not built (the stand-in forwards one request and holds no caps); the MCP server's hop; the fetch of a run's input as the REST core will serve it, which is not built (the two-call shape stands in for it with a second `list_thoughts`).
 
 ## Failure and limits
 
@@ -330,7 +349,7 @@ Not measured: a calm machine; a GitHub-hosted runner; the coordinator's real dis
 - **An n8n restart** drops the webhook connections in flight at once. The coordinator retries the idempotent ones inside their deadlines; the others answer `RUN_OUTCOME_UNKNOWN`.
 - **The coordinator down** fails every workflow operation and every webhook, and stops the core passes (sleep, the followers, board-sync) until it comes back. It is `unless-stopped` and restarts its children; the brain's servers and every core operation keep serving.
 - **The run rows** have one writer, the REST core: it opens and closes each run, records an end the coordinator reports with the `coordinate` key, and deletes rows past retention (7 days by default; the setting names the days). A row holds no brain content: the caller, the operation, timings, its state, and on failure a code, plus the failing node's name where n8n's answer gives it (measured 2026-12-18: n8n's own answer for a failed run gives none, see "What the trigger's caller gets when a run fails"), never a body. `brain_info` shows counts and states alone.
-- **Row 14 was measured on 2026-12-18 (SMD-5496), and does not hold as the run path is drawn.** A marker string in a run's input was searched for in n8n's store after the run, its SQLite file and write-ahead log included, and again after runs cut off by a restart. With saving off, n8n 2.40.6 still writes the trigger's request, body and headers, to its database as the run starts, removes the row at its next hard-delete pass, and leaves the bytes in freed pages. Content that a node fetched, with the trigger given an id alone, was nowhere in the store. "What n8n keeps of a run" under "Measured" has the scenes. What the run path does about it is not decided here.
+- **Row 14 was measured on 2026-12-18 (SMD-5496), and did not hold as the run path was then drawn.** A marker string in a run's input was searched for in n8n's store after the run, its SQLite file and write-ahead log included, and again after runs cut off by a restart. With saving off, n8n 2.40.6 still writes the trigger's request, body and headers, to its database as the run starts, removes the row at its next hard-delete pass, and leaves the bytes in freed pages. Content that a node fetched, with the trigger given an id alone, was nowhere in the store. "What n8n keeps of a run" under "Measured" has the scenes. The maintainer decided the same day that a run's input goes by reference (row 14 as amended), so the trigger's request carries the run id and no content.
 
 ## What this reverses or amends
 
@@ -365,6 +384,7 @@ Each step is its own PR. The ports run in parallel with handlers (decided 2026-1
    - `x-brain-run` deleted wherever `x-brain-forwarder` is, with the checker's pins for that stripping extended to it;
    - declarations' call lists, chained runs (the parent column, the depth, admission against the root);
    - an implementation kind `workflow` in `plugin-sdk.ts`;
+   - the run's input kept by the REST core and fetched by the run, the trigger sent the run id alone (row 14 as amended on 2026-12-18);
    - the coordinator's dispatch;
    - check 31's workflow rules, and `provision.ts` loading plugin workflows under them;
    - a handler's `ctx.call` narrowed to the same bound, and reaching the other plugins' operations its operation lists;
@@ -385,7 +405,7 @@ The federated coordinator comes with SMD-3379's third PR, its slot service, and 
 3. **SMD-2756: answered 2026-10-28, one login per plugin**, its password derived from one master secret, before the first port that carries SQL (see "Data").
 4. **n8n: answered 2026-10-28, in every brain** (row 11), a default service rather than a profile.
 5. **The licence: answered 2026-10-27, accepted.** Extension features may depend on n8n's Sustainable Use License.
-6. **No run data in n8n: answered 2026-10-28, as recommended** (row 14). Neither successful nor failed plugin runs are saved. A failure is diagnosed from the run's row in the brain, which records the error's code, and the failing node's name where n8n's answer gives it. The declined alternative kept failed runs for n8n's 24-hour window, with brain content in them.
+6. **No run data in n8n: answered 2026-10-28, as recommended** (row 14). Neither successful nor failed plugin runs are saved. A failure is diagnosed from the run's row in the brain, which records the error's code, and the failing node's name where n8n's answer gives it. The declined alternative kept failed runs for n8n's 24-hour window, with brain content in them. **Amended 2026-12-18:** a measurement found n8n writes its trigger's request to its store whatever the saving settings, so a run's input no longer goes to the trigger; the workflow fetches it (row 14).
 7. **The latency budget: answered 2026-10-28, as recommended.** Measured: about 36–46 ms per call at p50 and 46–64 ms at p95, plus 4–8 ms a step, one at a time. It is accepted for interactive tools, since an AI client's turn takes seconds, and CI holds the stack's own path (step 2) to a ceiling of 100 ms at p95 for a one-step workflow.
 8. **The import template's schedule: answered 2026-10-28, as recommended.** It moves from n8n's Schedule trigger to a coordinator trigger after step 4, so the brain has one clock.
 
