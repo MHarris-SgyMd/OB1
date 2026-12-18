@@ -121,12 +121,11 @@ async function freshBrain(): Promise<PGlite> {
  * opened and did not end. A file outside db/test-schema/ that calls it fails a row: db/test-schema.ts holds no section.
  */
 export async function partBrain(url: string, { migrated = true } = {}): Promise<PGlite> {
-  const path = fileURLToPath(url), name = basename(path);
-  if (dirname(path) !== join(HERE, "test-schema")) {
-    assert(false, `${path} opened a database with partBrain(), which only a part in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
-  }
-  started.add(name);
-  console.log(`\n── db/test-schema/${name}, on a database of its own ──`);
+  const path = fileURLToPath(url), name = basename(path), inParts = dirname(path) === join(HERE, "test-schema");
+  // A file outside the parts is no part: one failed row, and suiteEnds() does not hold it to partEnds() as well.
+  if (inParts) started.add(name);
+  else assert(false, `${path} opened a database with partBrain(), which only a part in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
+  console.log(`\n── ${inParts ? `db/test-schema/${name}` : path}, on a database of its own ──`);
   return migrated ? await freshBrain() : newBrain();
 }
 /**
