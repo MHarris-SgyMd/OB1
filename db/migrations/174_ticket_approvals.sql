@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 173: ticket approvals — a decider's approval of a ticket for the
+-- Migration 174: ticket approvals — a decider's approval of a ticket for the
 --                agent runner, bound to the ticket's text as board-sync copied
 --                it and to the key that gave it (SMD-5000)
 -- =============================================================================
@@ -158,7 +158,7 @@
 --   the decider's kind from ob1_agents (the capture group's). The group's
 --   grants on the two tables are carried to every role holding INSERT on
 --   work_claims already, the claims group's mark (140's and 158's carry), so
---   a brain granted before 173 needs no --grant again. Soft: a role without
+--   a brain granted before 174 needs no --grant again. Soft: a role without
 --   the group is refused the approval calls, naming the table, and nothing
 --   else. The rules hold for callers of the functions, as 116's do: a
 --   role holding the claims group can write ticket_approvals directly (an
@@ -172,7 +172,7 @@
 --   functions (four calls, the triggers' function and six helpers); nothing existing
 --   is changed. MINOR under FORK.md's version rules. A reason or a policy is
 --   text on a ticket, never on a thought: forget_thought does not reach it.
---   test-schema [157], test-upgrade [20de].
+--   test-schema [158], test-upgrade [20de].
 --
 -- Prerequisites
 --   008 (ob1_current_actor), 010 (ob1_agent_keys), 046 (ob1_registry_kind),
@@ -197,7 +197,7 @@ BEGIN
   FOR i IN 1 .. array_length(v_need, 1) LOOP
     IF to_regprocedure(v_need[i][1]) IS NULL THEN
       RAISE EXCEPTION USING
-        MESSAGE = format('migration 173 needs %s; this schema lacks it', v_need[i][2]),
+        MESSAGE = format('migration 174 needs %s; this schema lacks it', v_need[i][2]),
         -- ASCII only: Bun's client hands a HINT holding a non-ASCII character back mis-decoded (030's fourth review pass).
         HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
         ERRCODE = 'invalid_schema_definition';
@@ -206,7 +206,7 @@ BEGIN
   FOR i IN 1 .. 2 LOOP
     IF to_regclass((ARRAY['thought_sources', 'ob1_agent_keys'])[i]) IS NULL THEN
       RAISE EXCEPTION USING
-        MESSAGE = format('migration 173 needs %s; this schema lacks it', (ARRAY['053 (thought_sources)', '010 (ob1_agent_keys)'])[i]),
+        MESSAGE = format('migration 174 needs %s; this schema lacks it', (ARRAY['053 (thought_sources)', '010 (ob1_agent_keys)'])[i]),
         HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
         ERRCODE = 'invalid_schema_definition';
     END IF;
@@ -252,26 +252,26 @@ CREATE TABLE IF NOT EXISTS ticket_approvals (
                                               AND (close_reason IS DISTINCT FROM 'withdrawn' OR withdrawn_by_name IS NOT NULL))
 );
 COMMENT ON TABLE ticket_approvals IS
-  'A decider''s approval of a ticket for the agent runner: the ticket, sha256 of its title and of its description as board-sync copied them (thought_sources), when that copy was written, the policy and reasons given, and the decider stamped from the key that approved (name, agent id, registry kind, whether a standing declaration named it a decider). Append-only: a row changes only to close its window, replaced by the same decider''s later approval or withdrawn. Written through approve_ticket and withdraw_ticket_approval; read through ticket_approvals. Migration 173 / SMD-5000.';
+  'A decider''s approval of a ticket for the agent runner: the ticket, sha256 of its title and of its description as board-sync copied them (thought_sources), when that copy was written, the policy and reasons given, and the decider stamped from the key that approved (name, agent id, registry kind, whether a standing declaration named it a decider). Append-only: a row changes only to close its window, replaced by the same decider''s later approval or withdrawn. Written through approve_ticket and withdraw_ticket_approval; read through ticket_approvals. Migration 174 / SMD-5000.';
 COMMENT ON COLUMN ticket_approvals.title_sha256 IS
-  'sha256, lower-case hex, of the ticket''s title as UTF-8, as board-sync copied it from Linear''s API. The runner hashes the title it reads from Linear alike and takes the ticket only when the two match. Migration 173 / SMD-5000.';
+  'sha256, lower-case hex, of the ticket''s title as UTF-8, as board-sync copied it from Linear''s API. The runner hashes the title it reads from Linear alike and takes the ticket only when the two match. Migration 174 / SMD-5000.';
 COMMENT ON COLUMN ticket_approvals.description_sha256 IS
-  'sha256, lower-case hex, of the ticket''s description as UTF-8, as board-sync copied it from Linear''s API; a null description hashes as the empty string. Migration 173 / SMD-5000.';
+  'sha256, lower-case hex, of the ticket''s description as UTF-8, as board-sync copied it from Linear''s API; a null description hashes as the empty string. Migration 174 / SMD-5000.';
 COMMENT ON COLUMN ticket_approvals.decider_agent_id IS
-  'The approving key''s agent id: the envelope''s (061), else the registry''s for its name. Never an argument. An approval is live only while this agent is a decider and holds a key not revoked. Migration 173 / SMD-5000.';
+  'The approving key''s agent id: the envelope''s (061), else the registry''s for its name. Never an argument. An approval is live only while this agent is a decider and holds a key not revoked. Migration 174 / SMD-5000.';
 COMMENT ON COLUMN ticket_approvals.reasons IS
-  'The decider''s reasons, free text, control characters made spaces, at most 1000 characters. Shown as data, trusted for nothing. Migration 173 / SMD-5000.';
+  'The decider''s reasons, free text, control characters made spaces, at most 1000 characters. Shown as data, trusted for nothing. Migration 174 / SMD-5000.';
 
 -- ob1:approval-one-open
 CREATE UNIQUE INDEX IF NOT EXISTS ticket_approvals_one_open ON ticket_approvals (issue, decider_agent_id) WHERE closed_at IS NULL;
 COMMENT ON INDEX ticket_approvals_one_open IS
-  'One open approval per ticket and decider: what approve_ticket''s replace keeps, held for a write made without its lock. Migration 173 / SMD-5000.';
+  'One open approval per ticket and decider: what approve_ticket''s replace keeps, held for a write made without its lock. Migration 174 / SMD-5000.';
 CREATE INDEX IF NOT EXISTS ticket_approvals_issue_seq ON ticket_approvals (issue, seq);
 COMMENT ON INDEX ticket_approvals_issue_seq IS
-  'A ticket''s approvals in the order written: ticket_approvals'' history of one ticket. Migration 173 / SMD-5000.';
+  'A ticket''s approvals in the order written: ticket_approvals'' history of one ticket. Migration 174 / SMD-5000.';
 CREATE INDEX IF NOT EXISTS ticket_approvals_open_seq ON ticket_approvals (seq) WHERE closed_at IS NULL;
 COMMENT ON INDEX ticket_approvals_open_seq IS
-  'The open approvals, the newest first: ticket_approvals'' listing across tickets. Migration 173 / SMD-5000.';
+  'The open approvals, the newest first: ticket_approvals'' listing across tickets. Migration 174 / SMD-5000.';
 
 CREATE TABLE IF NOT EXISTS approval_deciders (
   id               uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -283,10 +283,10 @@ CREATE TABLE IF NOT EXISTS approval_deciders (
   CONSTRAINT approval_deciders_window CHECK (withdrawn_at IS NULL OR withdrawn_at >= declared_at)
 );
 COMMENT ON TABLE approval_deciders IS
-  'The keys the operator named approval deciders beyond its own operator keys (SMD-5000): one row per declaration, closed by its withdrawal and never otherwise rewritten, so the history says when each key could approve. A declaration names the key''s agent id (the registry''s row for the label, made by the declaration when there is none), and that id alone is what a decider is matched by. Written only through declare_approval_decider, which server roles cannot (they hold SELECT alone). A withdrawal suspends the key''s open approvals (not live) and a later declaration revives them; they stay in the history. Migration 173 / SMD-5000.';
+  'The keys the operator named approval deciders beyond its own operator keys (SMD-5000): one row per declaration, closed by its withdrawal and never otherwise rewritten, so the history says when each key could approve. A declaration names the key''s agent id (the registry''s row for the label, made by the declaration when there is none), and that id alone is what a decider is matched by. Written only through declare_approval_decider, which server roles cannot (they hold SELECT alone). A withdrawal suspends the key''s open approvals (not live) and a later declaration revives them; they stay in the history. Migration 174 / SMD-5000.';
 CREATE UNIQUE INDEX IF NOT EXISTS approval_deciders_one_standing ON approval_deciders (decider_agent_id) WHERE withdrawn_at IS NULL;
 COMMENT ON INDEX approval_deciders_one_standing IS
-  'One standing declaration per key, by its agent id. Migration 173 / SMD-5000.';
+  'One standing declaration per key, by its agent id. Migration 174 / SMD-5000.';
 
 -- ---------------------------------------------------------------------------
 -- Append-only, but for closing a window
@@ -319,7 +319,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_approvals_guard() IS
-  'Refuses, on ticket_approvals and approval_deciders, an UPDATE other than an open row closing its window once, every DELETE and TRUNCATE — for the owner too. Migration 173 / SMD-5000.';
+  'Refuses, on ticket_approvals and approval_deciders, an UPDATE other than an open row closing its window once, every DELETE and TRUNCATE — for the owner too. Migration 174 / SMD-5000.';
 
 CREATE OR REPLACE TRIGGER ticket_approvals_append_only
   BEFORE UPDATE OR DELETE ON ticket_approvals
@@ -403,7 +403,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_approval_actor(jsonb, text) IS
-  'Sets ob1.actor from p_actor when given, then returns the key the envelope names: name, agent id (061''s from the envelope, else the registry''s for the name), 046''s registry kind by that id alone (null with no id), the envelope''s scope, and whether a standing declaration names its agent a decider. Raises naming p_what when the envelope names nobody or a name past 200 characters. Migration 173 / SMD-5000.';
+  'Sets ob1.actor from p_actor when given, then returns the key the envelope names: name, agent id (061''s from the envelope, else the registry''s for the name), 046''s registry kind by that id alone (null with no id), the envelope''s scope, and whether a standing declaration names its agent a decider. Raises naming p_what when the envelope names nobody or a name past 200 characters. Migration 174 / SMD-5000.';
 
 -- Why an agent could not approve now, or NULL when it could: of operator kind
 -- in the registry, or named by a standing declaration; and holding a key not
@@ -421,7 +421,7 @@ AS $$
          THEN 'no_active_key' END], NULL), '{}')
 $$;
 COMMENT ON FUNCTION ob1_approval_not_live(uuid) IS
-  'Why the agent''s approvals are not live now, or NULL when they are: not_a_decider (neither of operator kind in the registry nor named by a standing declaration), no_active_key (it holds no key whose revoked_at is null). Migration 173 / SMD-5000.';
+  'Why the agent''s approvals are not live now, or NULL when they are: not_a_decider (neither of operator kind in the registry nor named by a standing declaration), no_active_key (it holds no key whose revoked_at is null). Migration 174 / SMD-5000.';
 
 -- The brain's copy of a ticket's text: board-sync's canonical of the issue.
 -- present false with a problem when there is none, or it can't be read as the
@@ -466,7 +466,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_approval_copy(text) IS
-  'The brain''s copy of a ticket''s text, board-sync''s canonical of the issue (thought_sources, system linear, identity the ticket key): sha256 hex of its title and of its description (null as the empty string), when the copy was written and the issue''s updatedAt in it; present false with a problem when there is no copy, or it is not the issue''s JSON with a string title. Migration 173 / SMD-5000.';
+  'The brain''s copy of a ticket''s text, board-sync''s canonical of the issue (thought_sources, system linear, identity the ticket key): sha256 hex of its title and of its description (null as the empty string), when the copy was written and the issue''s updatedAt in it; present false with a problem when there is no copy, or it is not the issue''s JSON with a string title. Migration 174 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION ob1_approval_json(a ticket_approvals)
 RETURNS jsonb
@@ -481,7 +481,7 @@ AS $$
     'withdrawn_by', CASE WHEN a.withdrawn_by_name IS NOT NULL THEN jsonb_build_object('name', a.withdrawn_by_name, 'agent_id', a.withdrawn_by_agent_id) END)
 $$;
 COMMENT ON FUNCTION ob1_approval_json(ticket_approvals) IS
-  'One approval as jsonb: id, issue, title_sha256, description_sha256, text_copied_at, linear_updated_at, policy, reasons, decider {name, agent_id, kind, declared}, approved_at, closed_at, close_reason, closed_by, withdrawn_by {name, agent_id}. Migration 173 / SMD-5000.';
+  'One approval as jsonb: id, issue, title_sha256, description_sha256, text_copied_at, linear_updated_at, policy, reasons, decider {name, agent_id, kind, declared}, approved_at, closed_at, close_reason, closed_by, withdrawn_by {name, agent_id}. Migration 174 / SMD-5000.';
 
 -- READ COMMITTED alone, checked before a writer reads anything (068's rule).
 CREATE OR REPLACE FUNCTION ob1_approval_begin(p_issue text, p_what text)
@@ -499,7 +499,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_approval_begin(text, text) IS
-  'Raises, naming p_what, in a transaction above READ COMMITTED, then takes the transaction advisory lock on one ticket''s approvals: an approval write''s reads must postdate its lock. Migration 173 / SMD-5000.';
+  'Raises, naming p_what, in a transaction above READ COMMITTED, then takes the transaction advisory lock on one ticket''s approvals: an approval write''s reads must postdate its lock. Migration 174 / SMD-5000.';
 
 -- ---------------------------------------------------------------------------
 -- The calls
@@ -594,7 +594,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION approve_ticket(text, text, text, text, text, jsonb) IS
-  'A decider approves a ticket for the agent runner: the ticket''s title and description as board-sync copied them, hashed, with the policy and reasons given, stamped with the key from the envelope. Returns {outcome: approved | unchanged | refused, code, message, approval, replaced, copy}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), one neither of operator kind nor a declared decider (NOT_A_DECIDER), one whose agent holds no key not revoked (NO_ACTIVE_KEY), a ticket with no readable copy (NO_BOARD_COPY), a pinned hash the copy does not match (TEXT_DIFFERS, with differs). The same approval again is unchanged and writes nothing; another closes the decider''s open one as replaced. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 173 / SMD-5000.';
+  'A decider approves a ticket for the agent runner: the ticket''s title and description as board-sync copied them, hashed, with the policy and reasons given, stamped with the key from the envelope. Returns {outcome: approved | unchanged | refused, code, message, approval, replaced, copy}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), one neither of operator kind nor a declared decider (NOT_A_DECIDER), one whose agent holds no key not revoked (NO_ACTIVE_KEY), a ticket with no readable copy (NO_BOARD_COPY), a pinned hash the copy does not match (TEXT_DIFFERS, with differs). The same approval again is unchanged and writes nothing; another closes the decider''s open one as replaced. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 174 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION withdraw_ticket_approval(p_issue text, p_actor jsonb DEFAULT NULL)
 RETURNS jsonb
@@ -632,7 +632,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION withdraw_ticket_approval(text, jsonb) IS
-  'Withdraws approvals of a ticket: an operator key every open one, any other key its own. Each closes as withdrawn, naming the key that withdrew it, and stays in the history. Returns {outcome: withdrawn | nothing_to_withdraw | refused, code, message, withdrawn: [approvals]}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY). Raises on a malformed ticket key (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 173 / SMD-5000.';
+  'Withdraws approvals of a ticket: an operator key every open one, any other key its own. Each closes as withdrawn, naming the key that withdrew it, and stays in the history. Returns {outcome: withdrawn | nothing_to_withdraw | refused, code, message, withdrawn: [approvals]}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY). Raises on a malformed ticket key (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 174 / SMD-5000.';
 
 -- One approval as the read shows it: the row, whether it is live and why not,
 -- and whether its hashes match the brain's copy now.
@@ -648,7 +648,7 @@ AS $$
     FROM (SELECT CASE WHEN a.closed_at IS NOT NULL THEN ARRAY[a.close_reason] ELSE ob1_approval_not_live(a.decider_agent_id) END AS why) n
 $$;
 COMMENT ON FUNCTION ob1_approval_read(ticket_approvals, text, text) IS
-  'One approval as ticket_approvals shows it: ob1_approval_json''s fields, live (open, its agent a decider now and holding a key not revoked), not_live (replaced or withdrawn when closed, else ob1_approval_not_live''s reasons; null when live), and matches_copy (both hashes equal the copy''s given; null with no copy). Migration 173 / SMD-5000.';
+  'One approval as ticket_approvals shows it: ob1_approval_json''s fields, live (open, its agent a decider now and holding a key not revoked), not_live (replaced or withdrawn when closed, else ob1_approval_not_live''s reasons; null when live), and matches_copy (both hashes equal the copy''s given; null with no copy). Migration 174 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION ticket_approvals(p_issue text DEFAULT NULL)
 RETURNS jsonb
@@ -693,7 +693,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ticket_approvals(text) IS
-  'A ticket''s open approvals and its newest 100 closed ones, in the order written, each read with live, not_live and matches_copy, closed_more counting the older closed ones left out and truncated saying there are any, and the brain''s copy of its text ({title_sha256, description_sha256, copied_at, linear_updated_at}, or {problem}); with p_issue NULL, the open approvals on every ticket, the newest first, at most 1000, truncated saying more are open (closed_more null). Takes no actor: a role holding the claims group, and the server and capture groups'' SELECTs on thought_sources, ob1_agent_keys and ob1_agents, reads every approval, reasons included. Raises on a malformed ticket key (22023). Migration 173 / SMD-5000.';
+  'A ticket''s open approvals and its newest 100 closed ones, in the order written, each read with live, not_live and matches_copy, closed_more counting the older closed ones left out and truncated saying there are any, and the brain''s copy of its text ({title_sha256, description_sha256, copied_at, linear_updated_at}, or {problem}); with p_issue NULL, the open approvals on every ticket, the newest first, at most 1000, truncated saying more are open (closed_more null). Takes no actor: a role holding the claims group, and the server and capture groups'' SELECTs on thought_sources, ob1_agent_keys and ob1_agents, reads every approval, reasons included. Raises on a malformed ticket key (22023). Migration 174 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION declare_approval_decider(p_label text, p_declared boolean DEFAULT true)
 RETURNS jsonb
@@ -731,4 +731,4 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION declare_approval_decider(text, boolean) IS
-  'The operator names the key called label an approval decider (p_declared true, the default) — a new row naming the key''s agent id, the registry''s row for the label, made by the declaration when there is none — or withdraws the standing declaration of the key the label names now (false), which keeps its row with when and suspends the key''s open approvals (not live) until a later declaration revives them; withdraw_ticket_approval closes one for good. Returns {ok, label, agent_id, declared, was_declared}, or {ok: false, error: BAD_LABEL}. The claims group grants SELECT alone on approval_deciders, so the server''s operations cannot call it: it is the operator''s, by psql, as set_agent_kind. Migration 173 / SMD-5000.';
+  'The operator names the key called label an approval decider (p_declared true, the default) — a new row naming the key''s agent id, the registry''s row for the label, made by the declaration when there is none — or withdraws the standing declaration of the key the label names now (false), which keeps its row with when and suspends the key''s open approvals (not live) until a later declaration revives them; withdraw_ticket_approval closes one for good. Returns {ok, label, agent_id, declared, was_declared}, or {ok: false, error: BAD_LABEL}. The claims group grants SELECT alone on approval_deciders, so the server''s operations cannot call it: it is the operator''s, by psql, as set_agent_kind. Migration 174 / SMD-5000.';

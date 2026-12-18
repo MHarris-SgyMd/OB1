@@ -97,7 +97,7 @@ const TABLES = [
   "priority_assertions",
   "priority_current",
   "priority_sources",
-  // 173's ticket approvals and deciders (SMD-5000): no foreign key either way —
+  // 174's ticket approvals and deciders (SMD-5000): no foreign key either way —
   // an approval names its ticket by key and its decider by agent id. The
   // first's CASCADE takes the helpers taking its row type, and its triggers.
   "ticket_approvals",
@@ -491,7 +491,7 @@ const FUNCTIONS = [
   "priority_of(jsonb)",
   "priority_history(text, text)",
   "declare_priority_source(text, boolean)",
-  // 173 (SMD-5000): ticket approvals — the four calls, the triggers' function
+  // 174 (SMD-5000): ticket approvals — the four calls, the triggers' function
   // and the helpers (those taking ticket_approvals' row type go with its
   // CASCADE, and are named anyway).
   "approve_ticket(text, text, text, text, text, jsonb)",

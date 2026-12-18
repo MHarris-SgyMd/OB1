@@ -1675,7 +1675,7 @@ export const ROLE_GRANTS = Object.freeze({
   // to work_claim_waits (INSERT) and ob1_work_claim_waiting reads the newest
   // (SELECT). No UPDATE or DELETE: a stamp is history, and the trigger refuses
   // both for the owner too.
-  // Ticket approvals (173, SMD-5000): approve_ticket adds an approval and closes
+  // Ticket approvals (174, SMD-5000): approve_ticket adds an approval and closes
   // the decider's open one (INSERT, UPDATE: the trigger refuses any change but
   // a window's close), withdraw_ticket_approval closes them (UPDATE), and
   // ticket_approvals reads them (SELECT). approval_deciders is SELECT alone, so
@@ -1686,8 +1686,8 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ table: "work_claims", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "115" }),
     Object.freeze({ table: "work_claim_cap_settings", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "140" }),
     Object.freeze({ table: "work_claim_waits", privileges: Object.freeze(["SELECT", "INSERT"]), since: "158" }),
-    Object.freeze({ table: "ticket_approvals", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "173" }),
-    Object.freeze({ table: "approval_deciders", privileges: Object.freeze(["SELECT"]), since: "173" }),
+    Object.freeze({ table: "ticket_approvals", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "174" }),
+    Object.freeze({ table: "approval_deciders", privileges: Object.freeze(["SELECT"]), since: "174" }),
   ]),
   // A closed ticket's claims (118, SMD-3600): board-sync's role ends every
   // unreleased claim on a ticket the brain records as settled, through
