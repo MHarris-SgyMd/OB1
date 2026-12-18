@@ -4,19 +4,24 @@
  *
  * No check found code copied from one place to another: every past cleanup of
  * one began because someone noticed it (SMD-4308, SMD-4727, SMD-2636). This
- * one runs jscpd, pinned in scripts/package.json, for exact copies of 70
- * tokens and 5 lines or more, and holds what it finds to
- * scripts/copied-code.json: for each file, a print of each of its lines that
- * a copy touches (the line's text, white space folded, hashed), each line
- * once however many copies hold it, both places of a copy counted. The tree
- * must match the record. A file with a print the record does not hold (as
- * often) fails, naming those lines and the copies that hold them, both
- * places: a new copy, a copy edited in both places alike, or a copy's edge
- * moved. A file that only lost prints fails too, so freed slack cannot be
- * spent on a later copy. A change that is meant (a removal, an edit, a
- * rename, a copy kept) runs `--write` and commits the record with it, where
- * review sees it: so copied code can grow only through a record change
- * review reads.
+ * one runs jscpd, pinned in scripts/package.json, for copies of 70 tokens
+ * and 5 lines or more, exact but for white space and comments (jscpd's mild
+ * mode), and holds what it finds to scripts/copied-code.json: for each file,
+ * how many of its code lines a copy touches (blank and comment-only lines
+ * are not held: jscpd skips comments, so a copy spans comment lines that
+ * differ between its places), then a print of each (the line's text, white
+ * space folded, hashed), each line once however many copies hold it, both
+ * places of a copy counted. The tree must match the record. A file with a
+ * print the record does not hold (as often) fails, naming those lines and
+ * every copy over them, both places: a new copy, a copy edited in one place
+ * or alike in its places, or a copy's edge moved. A file that only lost
+ * prints fails too, so freed slack cannot be spent on a later copy. A change
+ * that is meant runs `--write`, which prints the same comparison against the
+ * record it replaces (for the pull request: the record's own diff is
+ * hashes), and commits the record with it, where review sees it: so copied
+ * code can grow only through a record change review reads. A record git left
+ * conflicted by a merge is refused, not written over: written over, it would
+ * record whatever copies the merge made, unread.
  *
  * Why prints per file (review passes 1 and 2): jscpd reports each copy
  * against one earlier place it saw, so when three or more files share a
@@ -26,9 +31,11 @@
  * alone. A count of those lines missed a swap, a copy added where as many
  * copied lines went in one file; a print of each line does not. A rename
  * that moves a file ahead of its partners in path order can still move
- * copies' edges, its own and other files' (3 of 8 renames measured did, by
- * up to 17 lines in a file holding no copy of the renamed one); the rename
- * rewrites the record anyway.
+ * copies' edges, its own and other files' (3 of 8 renames measured at
+ * review pass 2 did, by up to 17 lines in another file); the rename
+ * rewrites the record anyway. jscpd can also stop reporting a copy when an
+ * edit moves its place (a function moved within its file), which then reads
+ * as gone.
  *
  * The scope is our own code without tests (the maintainer's choice,
  * 2026-12-17): every file git tracks with a TS or JS extension, but not a
@@ -63,32 +70,40 @@
  *    before it, beside a reference file per extension holding that block
  *    alone; a file not linked to its reference through the copies jscpd
  *    reports was not read, and is a finding.
- * jscpd 5.4.3 compares a TS file with a TS file and a JS file with a JS file,
- * never a TS file with a JS one, `--cross-formats` or not, and never `.ts`
- * with `.tsx` or `.js` with `.jsx` (none of either is in scope today).
+ * Not held: jscpd 5.4.3 compares a TS file with a TS file and a JS file with
+ * a JS file, never a TS file with a JS one, `--cross-formats` or not, and
+ * never `.ts` with `.tsx` or `.js` with `.jsx` (none of either is in scope
+ * today); and it counts a copy only when each place spans 5 lines, so a copy
+ * squeezed onto fewer lines is not found. oxlint 1.98.0 refuses one form
+ * Bun runs and jscpd reads (a `v`-flag class subtraction, `/[\p{L}--[a-z]]/v`),
+ * so such a file is a finding it need not be.
  *
  * Before the tree, a probe: files written to a temporary directory, each case
  * its own body so no two match by chance, read by the same function the tree
  * is read by. It must report exactly the copies it holds, at their lines, the
  * lines each file holds inside them, and the prints of two files' lines:
  * across two files, within one, between ignore markers, in JS, in a file over
- * 1 MB, across lone CRs, in one block in three files, after a BOM and after a
- * `#!` line; no copy under 70 tokens; and exactly its five files not read as
- * code (not UTF-8; cut short; cut short where an appended block would
- * complete it; a `#!` past the first line; code Bun accepts and oxc refuses),
- * with its tiny file read and its symlink not. Judged, it must fail with
- * those, its raw U+2028 file and a caller's finding, and write no record,
- * and pass its own record without them. The scope's rule is read over fixed
- * paths, and printOf, the record's reading and the judgement over fixed
+ * 1 MB, across lone CRs, in one block in three files, after a BOM, after a
+ * `#!` line, and across comment and blank lines that differ between its
+ * places (held as the same code lines); no copy under 70 tokens; and
+ * exactly its five files not read as code (not UTF-8; cut short; cut short
+ * where an appended block would complete it; a `#!` past the first line;
+ * code Bun accepts and oxc refuses), with its tiny file read and its symlink
+ * not. Judged, it must fail with those, its raw U+2028 and U+2029 files and
+ * a caller's finding, and write no record, and pass the record the writer
+ * makes of it without them. The scope's rule is read over fixed paths, and
+ * printOf, the record's writing and reading and the judgement over fixed
  * cases. An upgrade that reads otherwise, or a step that stops working,
  * fails here rather than passing the tree.
  *
  * Run: bun scripts/check-copies.ts [--write]   (after `bun install --frozen-lockfile` in scripts/)
  * Exit: 0 the tree matches the record (or, with --write, the record was
  * written); 1 findings: files whose prints differ from the record, a file
- * not read as code, a raw line separator, a record this check did not write;
- * 2 the tool, its pins or its probe did not hold, which is never the tree's
- * fault.
+ * not read as code, a raw line separator, a record this check did not write
+ * or one git left conflicted;
+ * 2 the tool, its pins or its probe did not hold, or the run could not go
+ * on (git failed, a tracked path under check-copies-reference/), which no
+ * change to the record answers.
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -260,7 +275,18 @@ function printOf(text: string): string {
   return createHash("sha256").update(text.trim().replace(/\s+/g, " ")).digest("hex").slice(0, 10);
 }
 
-/** Each file's lines inside some copy (under `dir`), each line once, with its print, in the order of the file names. */
+/**
+ * Whether a line is code: not blank, and not a comment alone (`//`, `/*`, or
+ * a `*` that goes on a block comment). jscpd's mild mode skips comments, so
+ * a copy spans comment lines that differ between its places; held, they
+ * would make a comment reworded in one place read as a new copy.
+ */
+function isCode(text: string): boolean {
+  const t = text.trim();
+  return t !== "" && !/^(?:\/\/|\/\*|\*)/.test(t);
+}
+
+/** Each file's code lines inside some copy (under `dir`), each line once, with its print, in the order of the file names. */
 function heldOf(dir: string, copies: Copy[]): Record<string, Held[]> {
   const lines = new Map<string, Set<number>>();
   for (const c of copies) {
@@ -273,7 +299,8 @@ function heldOf(dir: string, copies: Copy[]): Record<string, Held[]> {
   const out: Record<string, Held[]> = {};
   for (const name of [...lines.keys()].sort()) {
     const text = readFileSync(join(dir, name), "utf8").split("\n");
-    out[name] = [...lines.get(name)!].sort((x, y) => x - y).map((line) => ({ line, print: printOf(text[line - 1] ?? "") }));
+    const held = [...lines.get(name)!].sort((x, y) => x - y).filter((line) => isCode(text[line - 1] ?? "")).map((line) => ({ line, print: printOf(text[line - 1]!) }));
+    if (held.length) out[name] = held;
   }
   return out;
 }
@@ -326,15 +353,12 @@ function unparsed(oxlint: string, dir: string, files: string[], work: string): s
     stop(`oxlint exited ${r.status} without a JSON report:\n${readFileSync(reportAt, "utf8").slice(0, 4000)}${r.stderr ?? ""}`);
   }
   const root = `${realpathSync(dir)}/`;
-  const out = report.diagnostics.map((d) => {
+  return report.diagnostics.map((d) => {
     // A file oxlint cannot open (not UTF-8) has no name of its own; its message names its real path.
     const opened = /^Failed to open file (.+?) with error "?(.*?)"?$/.exec(d.message.split("\n")[0]);
     if (opened) return `${opened[1].startsWith(root) ? opened[1].slice(root.length) : opened[1]}: oxc cannot read it (${opened[2]})`;
     return `${d.filename ?? "?"}: it does not parse (line ${d.labels?.[0]?.span.line ?? "?"}: ${d.message.split("\n")[0]}), and jscpd reads such a file another way, in which its copies are not found`;
-  });
-  // oxlint skips a name it takes for minified (x.min.js) without a word; check-unused.ts names each.
-  if (report.number_of_files !== files.length) out.push(`(oxlint): it parsed ${report.number_of_files} of the ${files.length} files given, so some file's parse is unchecked; check-unused.ts names a file oxlint skips`);
-  return out;
+  }).concat(report.number_of_files === files.length ? [] : [`(oxlint): it parsed ${report.number_of_files} of the ${files.length} files given, so some file's parse is unchecked; check-unused.ts names a file oxlint skips`]);
 }
 
 /**
@@ -390,8 +414,19 @@ function measure(scanner: Scanner, oxlint: string, dir: string, files: string[],
   return { copies, held: heldOf(dir, copies), unread: [...why.keys()].sort().map((f) => `${f}: ${why.get(f)!.join("; ")}`) };
 }
 
-/** The record's files, or why the text is not a record this check wrote. */
-function readRecord(text: string): { files: Prints } | { error: string } {
+/** The record's text for `prints`: each file on one line, its count of lines first, so a diff shows how it moved. */
+function recordText(prints: Prints): string {
+  const files = Object.fromEntries(Object.entries(prints).map(([f, ps]) => [f, `${ps.length} | ${ps.join(" ")}`]));
+  const record = {
+    comment: "For each file of our own code that holds a copy: how many of its code lines a copy touches, then a print of each (its text, white space folded, hashed), sorted (SMD-5386). Written by `bun scripts/check-copies.ts --write`; that check fails while the tree differs from it.",
+    files,
+  };
+  return `${JSON.stringify(record, null, 2)}\n`;
+}
+
+/** The record's files, or why the text is not a record this check wrote (`conflict` when git left a merge's markers in it). */
+function readRecord(text: string): { files: Prints } | { error: string; conflict?: boolean } {
+  if (/^(?:<{7}|={7}|>{7})(?: |$)/m.test(text)) return { error: "it holds a merge's conflict markers", conflict: true };
   let r: unknown;
   try {
     r = JSON.parse(text);
@@ -400,9 +435,16 @@ function readRecord(text: string): { files: Prints } | { error: string } {
   }
   const files = (r as { files?: unknown } | null)?.files;
   if (!files || typeof files !== "object" || Array.isArray(files)) return { error: "no `files` object" };
-  const bad = Object.entries(files).filter(([, v]) => typeof v !== "string" || !/^[0-9a-f]{10}(?: [0-9a-f]{10})*$/.test(v)).map(([k]) => k);
-  if (bad.length) return { error: `not a list of 10-digit prints for ${bad.slice(0, 3).join(", ")}${bad.length > 3 ? " …" : ""}` };
-  return { files: Object.fromEntries(Object.entries(files as Record<string, string>).map(([k, v]) => [k, v.split(" ")])) };
+  const out: Prints = {};
+  const bad: string[] = [];
+  for (const [f, v] of Object.entries(files)) {
+    const m = typeof v === "string" ? /^(\d+) \| ([0-9a-f]{10}(?: [0-9a-f]{10})*)$/.exec(v) : null;
+    const prints = m?.[2].split(" ") ?? [];
+    if (!m || Number(m[1]) !== prints.length) bad.push(f);
+    else out[f] = prints;
+  }
+  if (bad.length) return { error: `not a count and that many 10-digit prints for ${bad.slice(0, 3).join(", ")}${bad.length > 3 ? " …" : ""}` };
+  return { files: out };
 }
 
 /** How many times each print occurs. */
@@ -413,21 +455,15 @@ function counts(prints: string[]): Map<string, number> {
 }
 
 /**
- * The judgement: findings first (with them nothing is compared or written),
- * then `--write`, then each file's prints against the record's. A file with a
- * print more often than the record has it grew: its lines with such a print
- * are named, with the copies that hold them. A file that only lost prints fell.
+ * Each file's prints against the record's. A file with a print more often
+ * than the record has it grew: its lines with a print the record lacks are
+ * named (or, when there are none, its lines with a print the record holds
+ * fewer times, such as a repeated call), with every copy over any line whose
+ * print rose. A file that only lost prints is gone or fell.
  */
-function judge(m: { copies: Copy[]; held: Record<string, Held[]> }, findings: string[], recorded: { files: Prints } | { error: string }, write: boolean, said: string): Outcome {
-  if (findings.length) return { lines: [...findings, "", `check-copies: ${findings.length} finding(s); the copies were not compared with ${RECORD_NAME}${write ? ", and it was not written" : ""}.`], code: 1 };
-  if (write) return { lines: [`check-copies: wrote ${RECORD_NAME} — ${said}.`], code: 0, record: printsOf(m.held) };
-  if ("error" in recorded) return { lines: [`check-copies: ${RECORD_NAME} is missing or not a record this check wrote (${recorded.error}): run \`bun scripts/check-copies.ts --write\` and commit it.`], code: 1 };
-  const was = recorded.files;
+function compare(m: { copies: Copy[]; held: Record<string, Held[]> }, was: Prints): { grew: string[]; fell: string[] } {
   const grew: string[] = [];
   const fell: string[] = [];
-  const copiesIn = (f: string, lines?: Set<number>) => m.copies
-    .filter((c) => [c.a, c.b].some((p) => p.name === f && (!lines || [...lines].some((l) => l >= p.start && l <= p.end))))
-    .map((c) => `      ${c.at}`);
   for (const f of [...new Set([...Object.keys(was), ...Object.keys(m.held)])].sort()) {
     const held = m.held[f] ?? [];
     const before = counts(was[f] ?? []);
@@ -436,29 +472,46 @@ function judge(m: { copies: Copy[]; held: Record<string, Held[]> }, findings: st
     const fewer = [...before].some(([p, k]) => k > (now.get(p) ?? 0));
     const head = `  ${f}: ${(was[f] ?? []).length} → ${held.length} lines`;
     if (more.size) {
-      // A print the record lacks names its lines; one it holds fewer times
-      // (`}`, a repeated call) cannot say which of its lines is new, so its
-      // lines are named only when there is nothing surer to name.
       const absent = new Set([...more].filter((p) => !before.has(p)));
       const sure = held.filter((h) => absent.has(h.print)).map((h) => h.line);
       const repeated = held.filter((h) => more.has(h.print) && !absent.has(h.print)).map((h) => h.line);
       const lines = new Set(sure.length ? sure : repeated);
       const also = sure.length && repeated.length ? ` (and text the record holds fewer times, on ${repeated.length} other line${repeated.length > 1 ? "s" : ""})` : "";
-      grew.push(`${head}; inside a copy and not in the record: line${lines.size > 1 ? "s" : ""} ${ranges([...lines])}${also}`, ...copiesIn(f, lines));
+      const rose = new Set([...sure, ...repeated]);
+      grew.push(`${head}; code inside a copy and not in the record: line${lines.size > 1 ? "s" : ""} ${ranges([...lines])}${also}`,
+        ...m.copies.filter((c) => [c.a, c.b].some((p) => p.name === f && [...rose].some((l) => l >= p.start && l <= p.end))).map((c) => `      ${c.at}`));
     } else if (fewer) {
-      fell.push(head, ...copiesIn(f));
+      fell.push(head);
     }
   }
-  if (!grew.length && !fell.length) return { lines: [`check-copies: PASS — ${said}, as ${RECORD_NAME} records.`], code: 0 };
-  return {
-    lines: [
-      ...(grew.length ? ["Lines inside copies that the record does not hold, by file (the copies that hold them, both places):", ...grew] : []),
-      ...(fell.length ? ["Lines inside copies that are gone, by file (each copy still in the file, both places):", ...fell] : []),
-      "",
-      `check-copies: the tree has ${n(total(m.held))} lines inside copies in our own code, and ${RECORD_NAME} records ${n(total(was))}. ${grew.length ? "A line the record does not hold is in a new copy, in a copy edited (both places alike), or at a copy's edge that moved (a rename can move one): move a new copy's code to one place both import. " : ""}A change that is meant (a removal, an edit, a rename, a copy kept) is recorded: run \`bun scripts/check-copies.ts --write\` and commit ${RECORD_NAME} with it.`,
-    ],
-    code: 1,
-  };
+  return { grew, fell };
+}
+
+const CAUSES = "Each line not in the record is in one of: a new copy (move its code to one place both import); a copy edited in one place (does the change belong in its other places too?); a copy edited alike in its places, or reformatted; a copy's edge moved (an edit or a rename can move one). A change that is meant is recorded: run `bun scripts/check-copies.ts --write` (it prints this comparison again; paste it into the pull request) and commit " + RECORD_NAME + " with it.";
+
+/**
+ * The judgement: findings first (with them nothing is compared or written),
+ * then the record's reading, then each file's prints against it. With
+ * `--write` the comparison is printed and the record written, whatever it shows.
+ */
+function judge(m: { copies: Copy[]; held: Record<string, Held[]> }, findings: string[], recorded: { files: Prints } | { error: string; conflict?: boolean }, write: boolean, said: string): Outcome {
+  if (findings.length) return { lines: [...findings, "", `check-copies: ${findings.length} finding(s); the copies were not compared with ${RECORD_NAME}${write ? ", and it was not written" : ""}.`], code: 1 };
+  if ("error" in recorded && recorded.conflict) {
+    return { lines: [`check-copies: ${RECORD_NAME} ${recorded.error}. Don't write it over: that would record whatever copies the merge made, unread. Take main's record (\`git checkout <main> -- ${RECORD_NAME}\`), run the check, read each line it names as any new copy, then run --write.`], code: 1 };
+  }
+  if ("error" in recorded) {
+    if (write) return { lines: [`check-copies: wrote ${RECORD_NAME} (there was no record to compare it with: ${recorded.error}) — ${said}.`], code: 0, record: printsOf(m.held) };
+    return { lines: [`check-copies: ${RECORD_NAME} is missing or not a record this check wrote (${recorded.error}): run \`bun scripts/check-copies.ts --write\` and commit it.`], code: 1 };
+  }
+  const { grew, fell } = compare(m, recorded.files);
+  const shown = [
+    ...(grew.length ? ["Code lines inside copies that the record does not hold, by file (the copies over them, both places):", ...grew] : []),
+    ...(fell.length ? ["Code lines inside copies that are gone, by file:", ...fell] : []),
+  ];
+  const tally = `${n(total(m.held))} code lines inside copies in our own code, and ${RECORD_NAME} records ${n(total(recorded.files))}`;
+  if (write) return { lines: [...shown, ...(shown.length ? [""] : []), `check-copies: wrote ${RECORD_NAME} — ${said}; the tree has ${tally} before this write.`], code: 0, record: printsOf(m.held) };
+  if (!shown.length) return { lines: [`check-copies: PASS — ${said}, as ${RECORD_NAME} records.`], code: 0 };
+  return { lines: [...shown, "", `check-copies: the tree has ${tally}. ${grew.length ? CAUSES : `A change that is meant is recorded: run \`bun scripts/check-copies.ts --write\` and commit ${RECORD_NAME} with it.`}`], code: 1 };
 }
 
 /** Line numbers as runs: 3-5, 9. */
@@ -478,9 +531,9 @@ function ranges(lines: number[]): string {
  * The whole read of `files` (paths under `from`), as the tree and the probe
  * are read alike: prepared under `to`, measured, every file that is not a file
  * or not read as code a finding (with `extra`, the caller's own), then judged
- * against `recordText`.
+ * against `recorded`, the record's text.
  */
-function assess(scanner: Scanner, oxlint: string, from: string, to: string, files: string[], recordText: string, write: boolean, extra: string[], label: (m: Measure, read: number, symlinks: number) => string): { outcome: Outcome; m: Measure; read: number } {
+function assess(scanner: Scanner, oxlint: string, from: string, to: string, files: string[], recorded: string, write: boolean, extra: string[], label: (m: Measure, read: number, symlinks: number) => string): { outcome: Outcome; m: Measure; read: number } {
   const prepared = prepare(from, to, files);
   if (!prepared.copied.length) stop(`no file to read under ${from}`);
   const m = measure(scanner, oxlint, to, prepared.copied, prepared.largest);
@@ -490,7 +543,7 @@ function assess(scanner: Scanner, oxlint: string, from: string, to: string, file
     ...prepared.separators.map((f) => `${f}: it holds a raw U+2028 or U+2029, a line end to JS and not to jscpd, so a copy written across such lines is not found; write it as the \\u2028 or \\u2029 escape`),
     ...m.unread.map((u) => `${u}; so nothing in it is checked`),
   ];
-  const outcome = judge(m, findings, recordText ? readRecord(recordText) : { error: "no file" }, write, label(m, prepared.copied.length, prepared.symlinks.length));
+  const outcome = judge(m, findings, recorded ? readRecord(recorded) : { error: "no file" }, write, label(m, prepared.copied.length, prepared.symlinks.length));
   return { outcome, m, read: prepared.copied.length };
 }
 
@@ -517,24 +570,35 @@ function judgeCases(): string[] {
   };
   const same = { "a.ts": ps(1, 10), "b.ts": ps(1, 10) };
   want("equal", judge(m, [], rec(same), false, "S"), 0, ["PASS — S"], false);
-  want("grew", judge(m, [], rec({ "a.ts": ps(1, 10), "b.ts": ps(1, 4) }), false, "S"), 1, ["b.ts: 4 → 10 lines; inside a copy and not in the record: lines 9-14", "a.ts:1-10 ~ b.ts:5-14", "records 14"], false);
-  want("new file", judge(m, [], rec({ "a.ts": ps(1, 10) }), false, "S"), 1, ["b.ts: 0 → 10 lines; inside a copy and not in the record: lines 5-14", "a.ts:1-10 ~ b.ts:5-14"], false);
-  want("swap: one line's print new, the count the same", judge(m, [], rec({ "a.ts": [...ps(1, 9), P(99)], "b.ts": ps(1, 10) }), false, "S"), 1, ["a.ts: 10 → 10 lines; inside a copy and not in the record: line 10", "a.ts:1-10 ~ b.ts:5-14"], false);
-  want("a repeated print once more", judge(m, [], rec({ "a.ts": [...ps(1, 9), P(1)], "b.ts": ps(1, 10) }), false, "S"), 1, ["a.ts: 10 → 10 lines; inside a copy and not in the record: line 10"], false);
+  want("grew", judge(m, [], rec({ "a.ts": ps(1, 10), "b.ts": ps(1, 4) }), false, "S"), 1, ["b.ts: 4 → 10 lines; code inside a copy and not in the record: lines 9-14", "a.ts:1-10 ~ b.ts:5-14", "records 14"], false);
+  want("new file", judge(m, [], rec({ "a.ts": ps(1, 10) }), false, "S"), 1, ["b.ts: 0 → 10 lines; code inside a copy and not in the record: lines 5-14", "a.ts:1-10 ~ b.ts:5-14"], false);
+  want("swap: one line's print new, the count the same", judge(m, [], rec({ "a.ts": [...ps(1, 9), P(99)], "b.ts": ps(1, 10) }), false, "S"), 1, ["a.ts: 10 → 10 lines; code inside a copy and not in the record: line 10", "a.ts:1-10 ~ b.ts:5-14"], false);
+  want("a repeated print once more", judge(m, [], rec({ "a.ts": [...ps(1, 9), P(1)], "b.ts": ps(1, 10) }), false, "S"), 1, ["a.ts: 10 → 10 lines; code inside a copy and not in the record: line 10"], false);
   // a.ts holds prints 1, 2, 3, 1: print 3 is new, print 1 is held once more than recorded.
   const m2 = { copies: [copy("a.ts", 1, 4, "b.ts", 1, 4)], held: { "a.ts": [{ line: 1, print: P(1) }, { line: 2, print: P(2) }, { line: 3, print: P(3) }, { line: 4, print: P(1) }] } };
-  want("a new print and a repeated one", judge(m2, [], rec({ "a.ts": [P(1), P(2)] }), false, "S"), 1, ["a.ts: 2 → 4 lines; inside a copy and not in the record: line 3 (and text the record holds fewer times, on 2 other lines)"], false);
-  want("only a repeated print", judge(m2, [], rec({ "a.ts": [P(1), P(2), P(3)] }), false, "S"), 1, ["a.ts: 3 → 4 lines; inside a copy and not in the record: lines 1, 4"], false);
+  want("a new print and a repeated one", judge(m2, [], rec({ "a.ts": [P(1), P(2)] }), false, "S"), 1, ["a.ts: 2 → 4 lines; code inside a copy and not in the record: line 3 (and text the record holds fewer times, on 2 other lines)"], false);
+  want("only a repeated print", judge(m2, [], rec({ "a.ts": [P(1), P(2), P(3)] }), false, "S"), 1, ["a.ts: 3 → 4 lines; code inside a copy and not in the record: lines 1, 4"], false);
   want("fell", judge(m, [], rec({ ...same, "c.ts": ps(50, 7) }), false, "S"), 1, ["gone", "c.ts: 7 → 0 lines", "--write"], false);
-  want("fell by one", judge(m, [], rec({ "a.ts": [...ps(1, 10), P(1)], "b.ts": ps(1, 10) }), false, "S"), 1, ["a.ts: 11 → 10 lines", "a.ts:1-10 ~ b.ts:5-14"], false);
+  want("fell by one", judge(m, [], rec({ "a.ts": [...ps(1, 10), P(1)], "b.ts": ps(1, 10) }), false, "S"), 1, ["a.ts: 11 → 10 lines"], false);
+  want("one grew, another fell", judge(m, [], rec({ "a.ts": [...ps(1, 10), P(1)], "b.ts": ps(1, 9) }), false, "S"), 1, ["a.ts: 11 → 10 lines", "b.ts: 9 → 10 lines; code inside a copy and not in the record: line 14", "a copy edited in one place"], false);
+  // A new copy over repeated text alone: every copy over a line whose print rose is listed, not only those over the lines named.
+  // a.ts 9-10 repeat 3-4 (the new copy), and line 20 is new text in another copy.
+  const m3 = { copies: [copy("a.ts", 1, 4, "b.ts", 1, 4), copy("a.ts", 3, 4, "a.ts", 9, 10), copy("a.ts", 20, 20, "c.ts", 1, 1)], held: { "a.ts": [{ line: 1, print: P(1) }, { line: 2, print: P(2) }, { line: 3, print: P(3) }, { line: 4, print: P(4) }, { line: 9, print: P(3) }, { line: 10, print: P(4) }, { line: 20, print: P(9) }] } };
+  want("a new copy of repeated text", judge(m3, [], rec({ "a.ts": [P(1), P(2), P(3), P(4)] }), false, "S"), 1, ["a.ts: 4 → 7 lines; code inside a copy and not in the record: line 20 (and text the record holds fewer times, on 4 other lines)", "a.ts:3-4 ~ a.ts:9-10", "a.ts:20-20 ~ c.ts:1-1"], false);
   want("findings", judge(m, ["x.ts: unread"], rec(same), false, "S"), 1, ["x.ts: unread", "1 finding(s)"], false);
   want("findings with --write", judge(m, ["x.ts: unread"], { error: "e" }, true, "S"), 1, ["it was not written"], false);
-  want("--write", judge(m, [], { error: "e" }, true, "S"), 0, ["wrote"], true);
+  want("--write over no record", judge(m, [], { error: "e" }, true, "S"), 0, ["wrote", "no record to compare it with"], true);
+  want("--write prints the comparison", judge(m, [], rec({ "a.ts": ps(1, 10), "b.ts": ps(1, 4) }), true, "S"), 0, ["b.ts: 4 → 10 lines", "a.ts:1-10 ~ b.ts:5-14", "wrote", "records 14 before this write"], true);
+  want("a conflicted record", judge(m, [], readRecord(`{\n<<<<<<< HEAD\n  "files": {}\n=======\n  "files": {}\n>>>>>>> topic\n}\n`), false, "S"), 1, ["conflict markers", "Don't write it over", "git checkout <main>"], false);
+  want("a conflicted record and --write", judge(m, [], readRecord("<<<<<<< HEAD\n"), true, "S"), 1, ["Don't write it over"], false);
   want("no record", judge(m, [], { error: "e" }, false, "S"), 1, ["missing or not a record", "(e)"], false);
-  const ok = `${P(1)} ${P(2)}`;
-  for (const [text, good] of [[`{"files":{"a.ts":"${ok}"}}`, true], [`{"files":{}}`, true], [`{"files":{"a.ts":3}}`, false], [`{"files":{"a.ts":""}}`, false], [`{"files":{"a.ts":"${ok} "}}`, false], [`{"files":{"a.ts":"${P(1)}x"}}`, false], [`{"files":{"a.ts":["${P(1)}"]}}`, false], [`{"files":[3]}`, false], ["null", false], ["<<<<<<< HEAD", false]] as [string, boolean][]) {
+  const ok = `2 | ${P(1)} ${P(2)}`;
+  for (const [text, good] of [[`{"files":{"a.ts":"${ok}"}}`, true], [`{"files":{}}`, true], [`{"files":{"a.ts":"3 | ${P(1)} ${P(2)}"}}`, false], [`{"files":{"a.ts":"${P(1)} ${P(2)}"}}`, false], [`{"files":{"a.ts":3}}`, false], [`{"files":{"a.ts":""}}`, false], [`{"files":{"a.ts":"${ok} "}}`, false], [`{"files":{"a.ts":"1 | ${P(1)}x"}}`, false], [`{"files":{"a.ts":["${P(1)}"]}}`, false], [`{"files":[3]}`, false], ["null", false], ["<<<<<<< HEAD", false]] as [string, boolean][]) {
     if (("files" in readRecord(text)) !== good) wrong.push(`readRecord(${text}) should ${good ? "read" : "refuse"} it`);
   }
+  // The writer's text reads back as what it wrote.
+  const back = readRecord(recordText({ "a.ts": [P(1), P(1), P(2)], "b c.ts": [P(3)] }));
+  if (!("files" in back) || JSON.stringify(back.files) !== JSON.stringify({ "a.ts": [P(1), P(1), P(2)], "b c.ts": [P(3)] })) wrong.push(`recordText does not read back as what it wrote: ${JSON.stringify(back)}`);
   return wrong;
 }
 
@@ -616,6 +680,10 @@ function check(dir: string, write: boolean): Outcome {
     "bang.ts": [...body(17, true), "#!/usr/bin/env bun", ...body(18, true)],
     "bang-b.ts": body(18, true),
     "sep.ts": [body(16, true).join("\u2028")],
+    "sep2.ts": [body(20, true).join("\u2029")],
+    // One copy whose places differ in a comment line and a blank line, which jscpd skips: they are not held.
+    "comment-a.ts": [...body(19, true).slice(0, 10), "  // the first place's words", ...body(19, true).slice(10)],
+    "comment-b.ts": [...body(19, true).slice(0, 10), "  /* the second place's words */", "", ...body(19, true).slice(10)],
     "sep-b.ts": body(16, true),
   };
   const WANT_COPIES = [
@@ -629,9 +697,10 @@ function check(dir: string, write: boolean): Outcome {
     "tri-a.ts:1-23 ~ tri-c.ts:1-23",
     "bom-b.ts:1-23 ~ bom.ts:1-23",
     "shebang-b.ts:1-23 ~ shebang.ts:2-24",
+    "comment-a.ts:1-24 ~ comment-b.ts:1-25",
   ];
-  const WANT_LINES = { "a.ts": 23, "b.ts": 23, "big-b.ts": 23, "big.ts": 23, "bom-b.ts": 23, "bom.ts": 23, "c.mjs": 23, "cr-a.ts": 23, "cr-b.ts": 23, "d.js": 23, "hidden-a.ts": 23, "hidden-b.ts": 23, "shebang-b.ts": 23, "shebang.ts": 23, "tri-a.ts": 23, "tri-b.ts": 23, "tri-c.ts": 23, "within.ts": 46 };
-  // Each file not read as code, with what its line must hold: oxc's reason, and for latin1.ts jscpd's too.
+  const WANT_LINES = { "a.ts": 23, "b.ts": 23, "big-b.ts": 23, "big.ts": 23, "bom-b.ts": 23, "bom.ts": 23, "c.mjs": 23, "comment-a.ts": 23, "comment-b.ts": 23, "cr-a.ts": 23, "cr-b.ts": 23, "d.js": 23, "hidden-a.ts": 23, "hidden-b.ts": 23, "shebang-b.ts": 23, "shebang.ts": 23, "tri-a.ts": 23, "tri-b.ts": 23, "tri-c.ts": 23, "within.ts": 46 };
+  // Each of the five files not read as code, with what its line must hold: oxc's reason, and for latin1.ts jscpd's too.
   const WANT_UNREAD: [string, string[]][] = [
     ["bang.ts", ["it does not parse (line 24: Invalid Character"]],
     ["cut-a.ts", ["it does not parse (line 25:"]],
@@ -657,16 +726,18 @@ function check(dir: string, write: boolean): Outcome {
   const gotLines = Object.fromEntries(Object.entries(probed.held).map(([f, h]) => [f, h.length]));
   // The prints are each line's own: a.ts's and b.ts's are body 1's, line for line.
   const bodyPrints = JSON.stringify(body(1, true).map(printOf).sort());
-  const printsRight = JSON.stringify(printsOf(probed.held)["a.ts"]) === bodyPrints && JSON.stringify(printsOf(probed.held)["b.ts"]) === bodyPrints;
+  const printsRight = JSON.stringify(printsOf(probed.held)["a.ts"]) === bodyPrints && JSON.stringify(printsOf(probed.held)["b.ts"]) === bodyPrints
+    && JSON.stringify(printsOf(probed.held)["comment-a.ts"]) === JSON.stringify(body(19, true).map(printOf).sort())
+    && JSON.stringify(printsOf(probed.held)["comment-b.ts"]) === JSON.stringify(body(19, true).map(printOf).sort());
   if (JSON.stringify(gotCopies) !== JSON.stringify([...WANT_COPIES].sort()) || JSON.stringify(gotLines) !== JSON.stringify(WANT_LINES) || !unreadRight || !printsRight) {
-    stop(`its probe did not read as it must, with jscpd ${pinned}:\n  wanted copies ${WANT_COPIES.join(", ")}\n  got           ${gotCopies.join(", ") || "none"}\n  wanted lines ${JSON.stringify(WANT_LINES)}\n  got          ${JSON.stringify(gotLines)}\n  a.ts's and b.ts's prints body 1's lines: ${printsRight}\n  wanted not read as code: ${WANT_UNREAD.map(([f, has]) => `${f} (${has.join(" + ")})`).join("; ")}\n  got                      ${probed.unread.join("; ") || "none"}`);
+    stop(`its probe did not read as it must, with jscpd ${pinned}:\n  wanted copies ${WANT_COPIES.join(", ")}\n  got           ${gotCopies.join(", ") || "none"}\n  wanted lines ${JSON.stringify(WANT_LINES)}\n  got          ${JSON.stringify(gotLines)}\n  a.ts's and b.ts's prints body 1's lines, and comment-a.ts's and comment-b.ts's body 19's: ${printsRight}\n  wanted not read as code: ${WANT_UNREAD.map(([f, has]) => `${f} (${has.join(" + ")})`).join("; ")}\n  got                      ${probed.unread.join("; ") || "none"}`);
   }
   // The same read, judged: with the three files not read as code it fails,
   // naming each, and writes no record; without them, it passes its own record.
   const failed = assess(scanner, OXLINT, probeFrom, `${probeTo}-w`, names, "", true, ["extra.ts: the caller's own finding"], label).outcome;
-  const unreadNames = [...WANT_UNREAD.map(([f]) => f), "sep.ts", "extra.ts"];
+  const unreadNames = [...WANT_UNREAD.map(([f]) => f), "sep.ts", "sep2.ts", "extra.ts"];
   const readable = names.filter((f) => !unreadNames.includes(f));
-  const passed = assess(scanner, OXLINT, probeFrom, `${probeTo}-ok`, readable, JSON.stringify({ files: Object.fromEntries(Object.entries(printsOf(whole.m.held)).map(([f, ps]) => [f, ps.join(" ")])) }), false, [], label).outcome;
+  const passed = assess(scanner, OXLINT, probeFrom, `${probeTo}-ok`, readable, recordText(printsOf(whole.m.held)), false, [], label).outcome;
   if (failed.code !== 1 || failed.record || unreadNames.some((u) => !failed.lines.some((l) => l.startsWith(`${u}: `))) || passed.code !== 0) {
     stop(`its probe was not judged as it must, with jscpd ${pinned}: with its files not read as code, wanted exit 1 naming ${unreadNames.join(", ")} and no record, got exit ${failed.code}${failed.record ? " with a record" : ""}: ${failed.lines.join(" | ").slice(0, 600)}; without them, wanted a PASS, got exit ${passed.code}: ${passed.lines.join(" | ").slice(0, 600)}`);
   }
@@ -682,9 +753,9 @@ function check(dir: string, write: boolean): Outcome {
   const untracked = git(["ls-files", "-z", "--others", "--exclude-standard"]).filter(inScope);
   const trackedSet = new Set(tracked);
   for (const p of NOT_A_TEST) if (!trackedSet.has(p)) findings.push(`${p}: NOT_A_TEST in scripts/check-copies.ts names it, and git does not track it; take it out of the list`);
-  const recordText = existsSync(RECORD) ? readFileSync(RECORD, "utf8") : "";
-  const { outcome } = assess(scanner, OXLINT, ROOT, join(dir, "tree"), tracked.filter(inScope), recordText, write, findings, (m, read, symlinks) =>
-    `jscpd ${pinned}: ${n(total(m.held))} lines inside ${n(m.copies.length)} copies, in ${Object.keys(m.held).length} of the ${n(read)} files of our own code (its probe read first; every file read as code${symlinks ? `; ${symlinks} symlink(s) not read` : ""})`);
+  const onDisk = existsSync(RECORD) ? readFileSync(RECORD, "utf8") : "";
+  const { outcome } = assess(scanner, OXLINT, ROOT, join(dir, "tree"), tracked.filter(inScope), onDisk, write, findings, (m, read, symlinks) =>
+    `jscpd ${pinned}: ${n(total(m.held))} code lines inside ${n(m.copies.length)} copies, in ${Object.keys(m.held).length} of the ${n(read)} files of our own code (its probe read first; every file read as code${symlinks ? `; ${symlinks} symlink(s) not read` : ""})`);
   if (untracked.length) outcome.lines.push(`check-copies: not read, as git does not track them (git add them to have them checked): ${untracked.join(", ")}`);
   return outcome;
 }
@@ -698,13 +769,7 @@ if (args.some((a) => a !== "--write")) {
   try {
     dir = mkdtempSync(join(tmpdir(), "check-copies-"));
     result = check(dir, args.includes("--write"));
-    if (result.record) {
-      const record = {
-        comment: "For each file of our own code that holds a copy, a print of each of its lines inside one (its text, white space folded, hashed), sorted; their number is the file's lines inside copies (SMD-5386). Written by `bun scripts/check-copies.ts --write`; that check fails while the tree differs from it.",
-        files: Object.fromEntries(Object.entries(result.record).map(([f, ps]) => [f, ps.join(" ")])),
-      };
-      writeFileSync(RECORD, `${JSON.stringify(record, null, 2)}\n`);
-    }
+    if (result.record) writeFileSync(RECORD, recordText(result.record));
   } catch (e) {
     result = { lines: [`check-copies: ${e instanceof Stop ? e.message : `threw: ${(e as Error)?.stack ?? e}`}`], code: 2 };
   } finally {
