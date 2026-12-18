@@ -5177,12 +5177,13 @@ jobs:
       # prompt=login is asked the password all the same, on a grant of its
       # own that the first one's revocation leaves, and prompt=none is
       # login_required; just before each of those two, the AS's session is
-      # shown live in that browser: a client it registers, which holds no
-      # grant, is answered consent_required at prompt=none (SMD-5511). That
-      # client, --hold-grant's and --end-grants' make nine of the cap's 10,
-      # with the six the steps above registered. Then the GUI itself,
-      # recreated on the configured
-      # .env (its OB1_AUTH_SECRET_GUI, the origin) beside a REST core that
+      # shown live in that browser: a client the mode registers, which holds
+      # no grant, is answered consent_required at prompt=none (SMD-5511).
+      # That client, --hold-grant's and --end-grants' make nine of the cap's
+      # 10, with the six the steps above registered: one more registration
+      # in this step needs the cap raised. Then the GUI itself, recreated on
+      # the configured .env (its OB1_AUTH_SECRET_GUI, the origin) beside a
+      # REST core that
       # takes the AS's tokens, driven through the proxy as a browser would
       # (dashboard/smoke-oauth.ts): the start, the password and consent at
       # the AS, the callback opening a session, the views under the token, no

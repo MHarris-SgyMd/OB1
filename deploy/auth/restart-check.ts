@@ -47,13 +47,14 @@
  * is asked the password all the same, and is on a grant of its own, which the
  * first one's revocation — sent while its consent page is up — leaves; and
  * prompt=none in that browser is answered login_required (review passes 4 and
- * 5). The AS asks gui the password, and answers its prompt=none, so whether or
- * not a session is live, so those two checks have a positive control (SMD-5511):
- * just before each, a client that isn't GUI-kind and holds no grant, asked with
- * prompt=none in that browser, must be answered consent_required, which only a
- * live session of the AS's gives (with none it is login_required). The mode
- * registers that client, so it leaves one client in the store; and before the
- * control, the first sign-in must have left the session cookie in the browser.
+ * 5). The AS gives gui both answers whether or not a session is live, so
+ * those two checks have a positive control (SMD-5511): just before each, a
+ * client that isn't GUI-kind and holds no grant, asked with prompt=none in that
+ * browser, must be answered consent_required, which only a live session of the
+ * AS's gives (with none it is login_required). The mode registers that client,
+ * so it leaves one client in the store, and fails on a store at its cap; and
+ * before the control, the first sign-in must have left the session cookie in
+ * the browser.
  * The first sign-in's two access tokens, which are for the REST core, name no
  * grant (SMD-4493). It prints one line saying so, or why not, and no token.
  *
@@ -198,16 +199,16 @@ function pkce(): { verifier: string; challenge: string } {
   return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
 }
 
-/** A public client (no secret) registered by DCR as `name`, with `grantTypes` and CALLBACK its redirect: its id, or the mode fails. */
+/** A public client (no secret) registered by DCR as `name`, with `grantTypes` and CALLBACK its redirect: its id, or the mode fails, naming the client and the server's error (a store at its cap is a 503). */
 async function registerPublic(name: string, grantTypes: string[]): Promise<string> {
   const reg = await fetch(`${BASE}/reg`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ client_name: name, redirect_uris: [CALLBACK], grant_types: grantTypes, response_types: ["code"], token_endpoint_auth_method: "none" }),
   });
-  const { client_id } = (await reg.json()) as { client_id?: string };
-  if (reg.status !== 201 || !client_id) fail(`registration answered ${reg.status}`);
-  return client_id;
+  const body = (await reg.json().catch(() => ({}))) as { client_id?: string; error?: string; error_description?: string };
+  if (reg.status !== 201 || !body.client_id) fail(`registration of ${name} answered ${reg.status}${body.error ? ` ${body.error}: ${body.error_description ?? ""}` : ""}`);
+  return body.client_id;
 }
 
 /** A browser's cookies, as its next request's Cookie header. */
@@ -395,7 +396,10 @@ if (process.argv.includes("--register")) {
   const sessionLive = async (before: string) => {
     const s = await askSilently(jar, { client_id: control, redirect_uri: CALLBACK, scope: "openid", state: "session-check", resource: `${origin}/mcp` });
     const error = s.back?.searchParams.get("error") ?? null;
-    if (error !== "consent_required") fail(`just before ${before}, the AS held no live session in this browser: a client with no grant, asked with prompt=none, was answered ${s.back ? `error=${error}` : `${s.status} elsewhere`}, not consent_required, so that check would test no session`);
+    if (error === "consent_required") return;
+    if (error === "login_required") fail(`just before ${before}, the AS held no live session in this browser: a client with no grant, asked with prompt=none, was answered error=login_required, not consent_required, so that check would test no session`);
+    // Any other answer is the control's own request gone wrong (a 400 for its redirect, say), not a reading of the session.
+    fail(`just before ${before}, the session control's own request went wrong: a client with no grant, asked with prompt=none, was answered ${s.back ? `error=${error}` : `${s.status} elsewhere`}, where consent_required (a session live) or login_required (none) is the AS's answer`);
   };
   const first = await exchange(await signIn({ prompt: "login consent" }));
   // The first sign-in must have left the AS's session cookie in the jar, with a value (a deleted cookie keeps its name with none): a sign-in made in a fresh browser fails here, before the control below says why at greater length.
