@@ -546,11 +546,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   }
   if (stoppedEarly()) return 130;
 
-  /**
-   * The run's stop and the state it sets (db/claim-run.ts's PassStops): whether a stop was asked for, the hard stop,
-   * the pass's halt and the stop's two signals, read here as the run goes. A second hard call returns the first
-   * one's release.
-   */
+  /** The run's stop and the state it sets, read here as the run goes (db/claim-run.ts's PassStops). */
   const stops = new PassStops({ detach, ttl: TTL, err, errAside: (l) => errAside(l), release: () => releaseAll(), once: true, hardFirst: true });
   /** A pass's end of its own — a worker's fatal refusal or its throw — beside the run's stop and halt, for the gate. */
   let passEnds = new AbortController();

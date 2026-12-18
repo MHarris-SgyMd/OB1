@@ -1057,11 +1057,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     out(`  --retry-failed: ${n} failed row(s) returned to the pool`);
   }
 
-  /**
-   * The run's stop and the state it sets (db/claim-run.ts's PassStops): whether a stop was asked for, the hard stop,
-   * the pass's halt and the stop's two signals, read here as the run goes. A second hard call releases again, as
-   * this engine's copy did.
-   */
+  /** The run's stop and the state it sets, read here as the run goes (db/claim-run.ts's PassStops). */
   const stops = new PassStops({ detach, ttl: TTL, err, errAside: (l) => errAside(l), release: () => releaseAll(), once: false, hardFirst: true });
   /**
    * Aborted when the pass ends for a reason of its own — the provider's

@@ -336,13 +336,13 @@ export async function startWait(start: PassStart, o: {
  */
 export class PassStops {
   /**
-   * A stop was asked for, or the run ends on its own (a refusal, a throw, the engine's own reasons): each worker
-   * finishes the thought in hand and claims no more. The engine sets it for its own reasons too.
+   * A stop was asked for, or the engine ends the run on its own (a refusal, a throw, a reason of its own): each
+   * worker finishes the thought in hand and claims no more.
    */
   stopping = false;
   /**
-   * Set by the hard stop, which has returned every worker's leases: a worker writes and releases nothing more —
-   * the thought in hand is the pool's again, and may already be another worker's. Only the stop sets it.
+   * Set by the hard stop alone, which has returned every worker's leases: a worker writes and releases nothing
+   * more — the thought in hand is the pool's again, and may already be another worker's.
    */
   get hardStopped(): boolean {
     return this.hard;
@@ -350,11 +350,11 @@ export class PassStops {
   private hard = false;
   /**
    * The pass's own wake, a new one for each pass (the engine makes it, so an abort ends one pass's waits and not
-   * every later pass's): a worker pausing on the provider, or waiting at the admit gate, wakes on the first stop and
-   * under --follow on another worker's provider outage, which ends the pass after the thought in hand (SMD-2599).
-   * re-tag's refusals and throws abort it too. The other engines end the pass for those on a signal of their own
-   * (passEnds), which wakes a worker at the admit gate alone: one pausing on the provider sleeps its pause out. The
-   * stop aborts the pass's current one.
+   * every later pass's): a worker pausing on the provider, or waiting at the admit gate, wakes on it. The stop, first
+   * or hard, aborts the pass's current one; so does, under --follow, another worker's provider outage, which ends the
+   * pass after the thought in hand (SMD-2599); and so do re-tag's refusals and throws. The other engines end the pass
+   * for those on a signal of their own (passEnds), which wakes a worker at the admit gate alone: one pausing on the
+   * provider sleeps its pause out.
    */
   halt = new AbortController();
   /**
