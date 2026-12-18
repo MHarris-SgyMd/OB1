@@ -56,7 +56,7 @@ It reads:
 
   Until stable runs v2.0.0 with its proxy's `/api` route, every ticket's claims can't be read, and the dry run takes nothing. The route comes from `compose.api-public.yaml` (deploy/README.md, "The REST core and its opt-in `/api`"); stable's server must also set `OB1_TIER=stable`.
 * **The probe stamp,** `~/.local/share/open-brain/agent-runner/probe-stamp.json`, opened as the config is, for the install and the Claude Code version it names (SMD-5250).
-* **The runner's own records,** `~/.local/share/open-brain/agent-runner/runs/` and its claims' tokens, only when a neighbour holds a live claim on its whole ticket, and then that neighbour's claims from the brain: to tell the runner's own claims next door, which hold nothing (SMD-5415).
+* **The runner's own records,** `~/.local/share/open-brain/agent-runner/runs/` and its claims' tokens, only when a neighbour one link away holds a live claim on its whole ticket, and then that neighbour's claims from the brain: to tell the runner's own claims next door, which hold nothing (SMD-5415).
 
 No request it makes follows a redirect, logs its headers or relaxes TLS. A redirect would carry the key to wherever it points. Each request has a time limit: 20 seconds for GitHub and the brain, 30 for Linear. It exits 0 once it has printed, 1 when a read fails, and 2 for a refused option, start, environment, runner directory, config, key or access list. A rework read that fails is one note in the output: the `agent-ready` verdicts still print, and the exit stays 0.
 

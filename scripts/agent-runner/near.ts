@@ -77,7 +77,9 @@ export async function ownClaims(
     const run = runOf(key);
     const read = claims.get(key);
     if (run === null || read === undefined || "unreadable" in read) return false;
-    return read.claims.some((x) => x.id === run.claimId && x.state === "live" && x.piece === null && x.holder === c.holder);
+    // An element that isn't an object (the brain's answer is JSON: facts.ts checks the list, not each claim) is no
+    // claim of the runner's, so nothing here throws after a run's claim (review pass 3).
+    return read.claims.some((x) => x !== null && typeof x === "object" && x.id === run.claimId && x.state === "live" && x.piece === null && x.holder === c.holder);
   };
 }
 

@@ -1010,6 +1010,8 @@ async function selfCheck(): Promise<number> {
     await ok(() => quiet.length === 0, "with no live whole-ticket claim on a ticket of a published run, no claims are asked");
     const viaAsked: string[][] = [];
     const viaOwn = await ownClaims([{ known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")])] }], ownRuns, async (ks) => { viaAsked.push(ks); return new Map(); });
+    const odd = await ownClaims([direct], ownRuns, async (ks) => new Map<string, ClaimsRead>(ks.map((k) => [k, { claims: [null, 7, "x"] as unknown as Claim[], truncated: false }])));
+    await ok(() => { try { return !odd("SMD-3716", live("agent-runner")); } catch { return false; } }, "a claims answer whose elements aren't objects is no claim of the runner's, and nothing throws (review pass 3)");
     await ok(() => viaAsked.length === 0 && !viaOwn("SMD-3716", live("agent-runner")), "a neighbour through a settled ticket is never asked whose claim it is: its live claim holds nothing whoever holds it (review pass 2)");
     await ok(() => { const r = narrowNeighbours(direct, isOwn); return keys(r) === "SMD-4446"; }, "narrowed by the runner's own: its claim goes, a session's a link away stays");
   });
@@ -1405,6 +1407,10 @@ async function selfCheck(): Promise<number> {
     await ok(() => throughSettled.taken === "SMD-10", `the dry run takes a ticket whose only live claim next door is two links away through a settled ticket (SMD-5415; took ${throughSettled.taken})`);
     const note10 = (r: DryRun) => (r.verdicts.find((x) => x.identifier === "SMD-10")?.notes ?? []).join(" | ");
     await ok(() => note10(throughSettled).includes("a live claim next door holds nothing (SMD-5415): SMD-90 (related to SMD-5137, which is settled and related to it): a live claim by agent-runner, two links away through settled work"), `and its verdict notes the claim it passed over, so the dry run and the tick's log show it (review pass 2; ${note10(throughSettled)})`);
+    const seven = Array.from({ length: 7 }, (_, i) => ({ key: `SMD-${91 + i}`, relation: "relates_to", via: { key: "SMD-5137", relation: "relates_to" }, claims: [{ holder: "codex", piece: null, label: "x", state: "live", expiresAt: "2026-12-23T00:00:00.000Z", waiting: null }] }));
+    const many = await dryRun(cfg, { own: null, gql, run, fetch: nearOf10(seven), keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const manyNotes = many.verdicts.find((x) => x.identifier === "SMD-10")?.notes ?? [];
+    await ok(() => many.taken === "SMD-10" && manyNotes.filter((x) => x.startsWith("a live claim next door holds nothing (SMD-5415): ")).length === 5 && manyNotes.includes("and 2 more live claims next door that hold nothing"), `seven passed-over claims: five noted, the rest counted (review pass 3; ${manyNotes.length} notes)`);
     const linkAway = await dryRun(cfg, { own: null, gql, run, fetch: nearOf10(liveOn90(null)), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => linkAway.taken !== "SMD-10" && (linkAway.verdicts.find((x) => x.identifier === "SMD-10")?.reasons.join() ?? "").startsWith("a live claim on its neighbour SMD-90 (related to it) by agent-runner"), "and skips it for the same claim a link away, naming it, given no records");
     const ownRoot = mkdtempSync(join(tmpdir(), "agent-runner-own-"));

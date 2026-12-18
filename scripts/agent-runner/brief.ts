@@ -39,7 +39,7 @@ export type BriefTicket = { identifier: string; title: string; description: stri
  */
 export type BriefNeighbours = { lapsed: string[]; passed?: string[]; notRun: boolean };
 
-/** The most lapsed claims next door the brief lists; the rest are counted (SMD-5137 PR 3b review pass 2). */
+/** The most claims next door the brief lists of each kind, the lapsed and the passed over (SMD-5415); the rest are counted (SMD-5137 PR 3b review pass 2). */
 export const NEIGHBOURS_IN_BRIEF = 10;
 
 /** A key's name as the brief shows it: letters, digits, `.`, `_`, `@` and `-`, as key names are; else it isn't shown. */
