@@ -177,28 +177,42 @@ const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/;
  * left wanting a value would take the next one, a shut-in flag, as it.
  */
 function checkArgs(args) {
+  const refuse = (what) => {
+    const e = new Error(`spawnClaudeCli takes -p and --model <id> only, not ${what}: another flag could undo the shut-in (SMD-5449)`);
+    e.safeToLog = true;
+    throw e;
+  };
+  if (!Array.isArray(args) || args.some((a) => typeof a !== "string")) refuse("anything but an array of strings");
+  let prints = 0;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === "-p" || a === "--print") continue;
+    if (a === "-p" || a === "--print") {
+      prints++;
+      continue;
+    }
     if (a === "--model" && MODEL_ID.test(args[i + 1] ?? "")) {
       i++;
       continue;
     }
-    const what = a === "--model" ? "--model without an id" : JSON.stringify(String(a).slice(0, 40));
-    const e = new Error(`spawnClaudeCli takes -p and --model <id> only, not ${what}: another flag could undo the shut-in (SMD-5449)`);
-    e.safeToLog = true;
-    throw e;
+    refuse(a === "--model" ? "--model without an id" : JSON.stringify(a.slice(0, 40)));
   }
+  if (prints !== 1) refuse(prints === 0 ? "a list without -p" : "-p given more than once");
 }
 
+/** A terminal colour sequence, which commander may put around its line. */
+const ANSI_COLOUR = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*m`, "g");
+
 /**
- * The shut-in flag a CLI that exited refusing it named, or null: its stderr is
- * commander's one line about it and nothing else, and it wrote nothing to
- * stdout. A line of the prompt echoed into stderr is not that.
+ * The shut-in flag a CLI that exited refusing it named, or null: its stderr,
+ * colour taken out, is commander's line about it, then at most its
+ * "(Did you mean …?)" line, and nothing else, and it wrote nothing to stdout.
+ * A line of the prompt echoed into stderr is not that.
  */
 function tooOldFlag(stdout, stderr) {
   if (stdout.trim() !== "") return null;
-  const flag = /^error: unknown option '([^']+)'$/.exec(stderr.trim())?.[1];
+  const lines = stderr.replace(ANSI_COLOUR, "").trim().split(/\r?\n/);
+  if (lines.length > 2 || (lines.length === 2 && !/^\(Did you mean .*\?\)$/.test(lines[1].trim()))) return null;
+  const flag = /^error: unknown option '([^']+)'$/.exec(lines[0])?.[1];
   return flag && SHUT_IN_ARGS.includes(flag) ? flag : null;
 }
 
@@ -207,24 +221,47 @@ export const KILL_GRACE_MS = 5_000;
 
 /**
  * Each live spawn's child, with the function that removes its folder. When
- * this process exits while a CLI still runs (a recipe's process.exit after a
- * timeout), each child is killed outright and each folder removed.
+ * this process ends while a CLI still runs — a recipe's process.exit after a
+ * timeout, or a Ctrl-C, SIGTERM or SIGHUP — each child is killed outright and
+ * each folder removed.
  */
 const live = new Map();
+
+/** How many spawns are running: their children, and their folders not yet removed. */
+export function liveSpawns() {
+  return live.size;
+}
+
+/** Kill each live child outright and remove each folder. */
+function endLive() {
+  for (const [child, removeCwd] of live) {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // already gone
+    }
+    removeCwd();
+  }
+  live.clear();
+}
+
+/** The signals that end a recipe without its 'exit' event. */
+const END_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 let exitHooked = false;
 function hookExit() {
   if (exitHooked) return;
   exitHooked = true;
-  process.on("exit", () => {
-    for (const [child, removeCwd] of live) {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // already gone
-      }
-      removeCwd();
-    }
-  });
+  process.on("exit", endLive);
+  // A process ended by a signal runs no 'exit' listener, so each signal ends
+  // the live spawns too, then is raised again with this listener gone, for
+  // the process to end as it would have; a recipe's own listener, if it has
+  // one, decides instead.
+  const onSignal = (signal) => {
+    endLive();
+    for (const s of END_SIGNALS) process.off(s, onSignal);
+    if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+  };
+  for (const s of END_SIGNALS) process.on(s, onSignal);
 }
 
 /**
@@ -234,7 +271,7 @@ function hookExit() {
  * working folder. The folder is removed when the child closes or fails to
  * start. At the timeout the child is killed, and killed outright
  * KILL_GRACE_MS later if it still runs; its folder goes when it closes, or
- * when this process exits.
+ * when this process ends (an exit, or a Ctrl-C, SIGTERM or SIGHUP).
  *
  * @param {string[]} args - the CLI's arguments, without the executable
  * @param {number} timeoutMs - timeout in ms (default 180s)
@@ -252,8 +289,9 @@ export function spawnClaudeCli(args, timeoutMs = 180_000, stdinData = null) {
       return;
     }
     // An empty folder of its own, so the agent's working folder holds nothing
-    // (the recipe's holds .env.local). Project settings and CLAUDE.md files
-    // above it are not read: `--setting-sources ""` keeps them out.
+    // (the recipe's holds .env.local). `--setting-sources ""` leaves out the
+    // project's settings files with the user's and the local ones; a user's
+    // CLAUDE.md was measured kept out, a project's was not planted.
     let cwd;
     try {
       cwd = mkdtempSync(join(tmpdir(), "claude-cli-"));
@@ -270,8 +308,8 @@ export function spawnClaudeCli(args, timeoutMs = 180_000, stdinData = null) {
       try {
         rmSync(cwd, { recursive: true, force: true });
       } catch {
-        // Windows will not remove a folder a process still runs in; the OS's
-        // temporary-file cleanup takes it.
+        // Windows will not remove a folder a process still runs in; it stays
+        // in the temporary directory.
       }
     };
     // No shell (SMD-1251): args is an argv array and the prompt travels on
