@@ -5639,7 +5639,7 @@ console.log("\n[99] Migration 111: a thought's own subject — a `subject` facet
   }
   const tableComment = (await one<{ c: string | null }>(TABLE_COMMENT_SQL, ["thought_facets"])).c ?? "";
   assert(/six kinds registered/.test(tableComment) && /subject \(111\)/.test(tableComment) && /111/.test((await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["thought_facets_validate()"])).c ?? ""),
-    "thought_facets' comment registers the subject kind (five since 134), and the validator's names 111");
+    "thought_facets' comment registers the subject kind (five since 134, six since 173), and the validator's names 111");
 
   // The key's shape: one rule, four namespaces.
   const valid = async (k: string | null) => (await one<{ v: boolean | null }>(`SELECT subject_key_valid($1) AS v`, [k])).v === true;
@@ -18979,7 +18979,7 @@ console.log("\n[156] Migration 172: priority override findings — on an unsettl
   }
 }
 
-console.log("\n[157] Migration 173: support records for derived thoughts (SMD-3896) — applied over a brain holding derived_from, no stored row changes and every derived_from element listed through thought_support_entries in no set, coverage unknown, and support_of reading it unknown, listed, not judged (a superseded source among them listed, not fallen); record_support writes a support facet naming each source at its version, its relation and its set, and support_of reads it one level deep: a summary of A and B as two sets stays supported with A deleted or superseded, and as one set does not; a moved source still counts, and so does one on the thought's own supersedes chain, while one superseded by another falls, moved or not; a thought with no record reads none and coverage unknown, a complete record whose every set fell unsupported; a self-reference refused by name, through the writer and on a raw insert; a cycle stored and read each way; SOURCE_NOT_FOUND (forgotten said), SOURCE_MOVED, THOUGHT_MOVED, FORGOTTEN, BAD_RECORD as values; a source already superseded accepted, the reply saying the state, what fell (never a contradicting source) and whether the thought moved; a second record replaces the first, an identical one is unchanged, a raw rewrite refused, one standing per thought; the writer the key's; support_dependents both origins, the support side through its GIN index; the view reads a thought with a record through it alone; the support group's grants; each comment; 169 by hand refuses the kind and the restore brings it back; a re-apply a no-op");
+console.log("\n[157] Migration 173: support records for derived thoughts (SMD-3896) — applied over a brain holding derived_from, no stored row changes and every derived_from element listed through thought_support_entries in no set, coverage unknown, and support_of reading it unknown, listed, not judged (a superseded source among them listed, not fallen); record_support writes a support facet naming each source at its version, its relation and its set, and support_of reads it one level deep: a summary of A and B as two sets stays supported with A deleted or superseded, and as one set does not; a moved source still counts, and so does one on the thought's own supersedes chain, while one superseded by another falls, moved or not; a thought with no record reads none and coverage unknown, a complete record whose every set fell unsupported; a self-reference refused by name, through the writer and on a raw insert; a cycle stored and read each way; SOURCE_NOT_FOUND (forgotten said), SOURCE_MOVED, THOUGHT_MOVED, THOUGHT_NOT_FOUND, FORGOTTEN, BAD_RECORD as values; a source already superseded accepted, the reply saying the state, what fell (never a contradicting source) and whether the thought moved; a second record replaces the first, an identical one is unchanged, a raw rewrite refused, one standing per thought; the writer the key's; support_dependents both origins, the support side through its GIN index; the view reads a thought with a record through it alone; the support group's grants; each comment; 169 by hand refuses the kind and the restore brings it back; a re-apply a no-op");
 {
   // By name, not number: main may take the number.
   const file = files.find((f) => f.endsWith("_support_records.sql")) ?? "no NNN_support_records.sql";
@@ -19105,9 +19105,9 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
       `a superseded source that contradicts the thought is in no set and is not listed as fallen (state none); each reply, fresh and unchanged, carries thought_moved false (${JSON.stringify({ wAgainst, moved: [wOld.thought_moved, wOldAgain.thought_moved] })})`);
     // Review pass 3, the main session's call: a source superseded by the thought itself (a merge: v2 supersedes v1 and
     // rests on it) is superseded_here and counts — its content lives on in v2 — so v2 reads supported and nothing fell;
-    // the same v1 under another thought falls, as superseded by v2. It is the thought's own supersedes that says it, not
-    // the projection's newest successor: a v3 superseding v1 later leaves v2's reading as it was. A derived_from on v1
-    // lists it superseded_here too.
+    // the same v1 under another thought falls, named superseded by the projection's newest successor (v2b, written
+    // after v2). It is the thought's own supersedes that says it, not that newest successor: a v3 superseding v1 later
+    // leaves v2's reading as it was. A derived_from on v1 lists it superseded_here too.
     const v1 = await thought("v1, a text merged into v2");
     const v2 = await thought("v2, which supersedes v1 and rests on it", { supersedes: v1 });
     const onV1 = await thought("a note resting on v1, by another hand");
@@ -19347,7 +19347,7 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
 
     // Review pass 1: the unchanged comparison reads every field. From a standing record, each change alone replaces
     // it: coverage, the thought's fingerprint (the thought edited), the recipe changed, removed and added, an entry
-    // dropped and one added. A key more, or a source named twice in a set, is BAD_RECORD, with a record standing or none.
+    // dropped and one added. A key more is BAD_RECORD; so is a source named twice in a set, with a record standing or none.
     const u1 = await thought("U, a first source"), u2 = await thought("U, a second source"), uu = await thought("U, recorded field by field");
     const uBase = { entries: [e(u1, "supports", 1), e(u2, "supports", 2)], recipe: { model: "m-1", prompt_version: "p-1" } };
     let uLast = await rec(uu, { ...uBase, coverage: "complete" });
@@ -19505,7 +19505,7 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     const setBad = [null, 1.5, 0, 201].map((set) => ({ entries: [e(setSrc, "supports", set)], coverage: "unknown" }));
     const setRefused: Rec[] = [];
     for (const r of setBad) setRefused.push(await rec(setNote, r));
-    const setOne = (await db.query<{ r: Rec }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [setNote, `{"entries": [{"source_id": "${setSrc}", "relation": "supports", "set": 1.0}], "coverage": "unknown"}`])).rows[0].r;
+    const setOne = await recText(setNote, `{"entries": [{"source_id": "${setSrc}", "relation": "supports", "set": 1.0}], "coverage": "unknown"}`);
     const setStored = (await db.query<{ s: string }>(`SELECT payload #>> '{entries,0,set}' AS s FROM thought_facets WHERE id = $1::uuid`, [setOne.id])).rows[0]?.s;
     const setRead = await read(setNote);
     assert(setRefused.every((r) => r.error === "BAD_RECORD" && /belongs to a set: a whole number from 1 to 200/.test(r.reason ?? ""))
@@ -19564,7 +19564,7 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     // reads them. And an empty fingerprint or source_fingerprint is read as omitted and stamped from the thought now,
     // not refused as moved or malformed.
     const scOneSet = await thought("a note whose two sources share set 1 and 1.0");
-    const scText = (await db.query<{ r: Rec }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [scOneSet, `{"entries": [{"source_id": "${sc1}", "relation": "supports", "set": 1}, {"source_id": "${sc2}", "relation": "supports", "set": 1.0}], "coverage": "unknown"}`])).rows[0].r;
+    const scText = await recText(scOneSet, `{"entries": [{"source_id": "${sc1}", "relation": "supports", "set": 1}, {"source_id": "${sc2}", "relation": "supports", "set": 1.0}], "coverage": "unknown"}`);
     const scTextOf = await read(scOneSet);
     const scEmptyNote = await thought("a note sent an empty fingerprint"), scEmptySrcNote = await thought("a note sent an empty source_fingerprint");
     const scEmptyFp = await rec(scEmptyNote, { entries: [e(sc1, "supports", 1)], coverage: "unknown", fingerprint: "" });
@@ -19679,13 +19679,13 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
 
     // The comments: each function and the view name 173; the validator's names the kind and every file that wrote it.
     const validatorComment = await comment("thought_facets_validate()");
-    const hint = await raw(`INSERT INTO thought_facets (thought_id, kind, payload) VALUES ($1::uuid, 'procedure', '{}')`, [s]);
+    const unregistered = await raw(`INSERT INTO thought_facets (thought_id, kind, payload) VALUES ($1::uuid, 'procedure', '{}')`, [s]);
     const viewComment = (await db.query<{ c: string | null }>(`SELECT obj_description('thought_support_entries'::regclass, 'pg_class') AS c`)).rows[0].c ?? "";
     const tableComment = (await db.query<{ c: string | null }>(TABLE_COMMENT_SQL, ["thought_facets"])).rows[0].c ?? "";
     assert(/For a support record \(173, SMD-3896\)/.test(validatorComment) && /Migrations 042, 053, 084, 102, 111, 120, 134, 169, 173\./.test(validatorComment)
         && [await comment("record_support(uuid, jsonb)"), await comment("support_of(uuid)"), await comment("support_dependents(uuid, integer)"), viewComment].every((c) => /Migration 173 \/ SMD-3896/.test(c))
-        && /six kinds registered/.test(tableComment) && /support \(173\)/.test(tableComment) && /^refused: thought_facets\.kind 'procedure' is not a registered facet kind/.test(hint),
-      `the validator's comment names the support kind and 173 after 169, each new function and the view name 173, the table's names six kinds (${validatorComment.slice(-80)})`);
+        && /six kinds registered/.test(tableComment) && /support \(173\)/.test(tableComment) && /^refused: thought_facets\.kind 'procedure' is not a registered facet kind/.test(unregistered),
+      `the validator's comment names the support kind and 173 after 169, each new function and the view name 173, the table's names six kinds, and a kind outside them is still refused (${validatorComment.slice(-80)})`);
 
     // 169 by hand puts back a validator that refuses the kind; the restore brings it back.
     await reapply("169");

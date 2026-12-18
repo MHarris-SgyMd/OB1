@@ -2780,12 +2780,12 @@ read throw), and one with nothing left reads none; no stored row changes. A
 forgotten source falls in a record but vanishes from a `derived_from` reading,
 which 139 strips (SMD-5472). `support_dependents(source, limit)` is the reverse
 lookup, through a GIN index on the entries and 025's index on `derived_from`
-(an id as stored: an upper-case one a raw write left is not found there). The new **support** grant group holds the writes and
-the view. Needs 016, 025, 042, 053, 068, 111, 116, 117, 134 and 139, refusing by
-name without them; a re-apply is a no-op. test-schema [157], test-live [6l]
-(a second writer in flight: CONCURRENT_RECORD, the advisory lock's queue, the
-row locks, a raw close committed or rolled back, a content edit in flight said in
-`thought_moved`).
+(an id as stored: an upper-case one a raw write left is not found there). The new
+**support** grant group holds the writes and the view. Needs 016, 025, 042, 053,
+068, 111, 116, 117, 134 and 139, refusing by name without them; a re-apply is a
+no-op. test-schema [157], test-live [6l] (a second writer in flight:
+CONCURRENT_RECORD, the advisory lock's queue, the row locks, a raw close committed
+or rolled back, a content edit in flight said in `thought_moved`).
 
 Migration 172 adds a fifth priority finding, **override** (SMD-5390 PR 1). An agent
 key's `set_priority` lands at the agent tier and loses to board-sync's copy of Linear at

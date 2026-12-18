@@ -2581,19 +2581,20 @@ if (want("6l")) {
   const mk = async (label: string) => ((await sql`SELECT upsert_thought(${`[6l] ${label}`}, '{"metadata":{"source":"test"}}'::jsonb, ${unit(7)}::vector) AS r`)[0].r as { id: string }).id;
   const record = (sources: string[]) => ({ entries: sources.map((source_id, i) => ({ source_id, relation: "supports", set: i + 1 })), coverage: "unknown" });
   const connW = racer();
-  const connD = racer();
+  const connR = racer();
   // A wait that never ends would hang the suite: cap both sides.
   await connW.unsafe("SET statement_timeout = '8s'");
-  await connD.unsafe("SET statement_timeout = '8s'");
+  await connR.unsafe("SET statement_timeout = '8s'");
   const startWrite = (t: string, rec: unknown) => {
     const t0 = Date.now();
     return (async () => {
-      try { return { r: ((await connD`SELECT record_support(${t}::uuid, ${rec}::jsonb) AS r`) as { r: Rec }[])[0].r, ms: Date.now() - t0 }; }
+      try { return { r: ((await connR`SELECT record_support(${t}::uuid, ${rec}::jsonb) AS r`) as { r: Rec }[])[0].r, ms: Date.now() - t0 }; }
       catch (e) { return { r: { ok: false, error: (e as Error).message } as Rec, ms: Date.now() - t0 }; }
     })();
   };
   const stillWaiting = async (p: Promise<unknown>) => (await Promise.race([p.then(() => "settled"), Bun.sleep(400).then(() => "waiting")])) === "waiting";
   const standing = async (t: string) => Number((await sql`SELECT count(*)::int AS c FROM thought_facets WHERE thought_id = ${t}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0].c);
+  const closedBy = async (id: string | undefined) => ((await sql`SELECT superseded_by::text AS p, valid_until IS NOT NULL AS closed FROM thought_facets WHERE id = ${id}::uuid`) as { p: string | null; closed: boolean }[])[0];
   try {
     // Arm 1 — a raw INSERT of a standing record, uncommitted: record_support reads no standing row, and its insert waits
     // on the unique index until the raw writer commits, then answers CONCURRENT_RECORD as a value, not retried.
@@ -2618,7 +2619,7 @@ if (want("6l")) {
       const waited = await stillWaiting(w);
       await connW.unsafe("COMMIT");
       const second = await w;
-      const [old] = (await sql`SELECT superseded_by::text AS p, valid_until IS NOT NULL AS closed FROM thought_facets WHERE id = ${first.id}::uuid`) as { p: string | null; closed: boolean }[];
+      const old = await closedBy(first.id);
       assert(first.ok && waited && second.r.ok === true && second.r.replaced === first.id && old?.closed === true && old?.p === second.r.id && (await standing(t)) === 1,
         `two record_support calls on one thought queue on the advisory lock: the second waits, then replaces the first, which is closed and names it (waited ${waited}, ${JSON.stringify(second.r)})`);
     }
@@ -2648,7 +2649,7 @@ if (want("6l")) {
       const waited = await stillWaiting(w);
       await connW.unsafe("ROLLBACK");
       const r = await w;
-      const [old] = (await sql`SELECT superseded_by::text AS p, valid_until IS NOT NULL AS closed FROM thought_facets WHERE id = ${before.id}::uuid`) as { p: string | null; closed: boolean }[];
+      const old = await closedBy(before.id);
       assert(before.ok && waited && r.r.ok === true && r.r.replaced === before.id && old?.closed === true && old?.p === r.r.id && (await standing(t)) === 1,
         `with a raw close of the standing record rolled back, record_support waits on its row, then replaces it, the old row closed and naming the new (waited ${waited}, ${JSON.stringify(r.r)})`);
     }
@@ -2709,7 +2710,7 @@ if (want("6l")) {
   } finally {
     try { await connW.unsafe("ROLLBACK"); } catch { /* no transaction in progress */ }
     await connW.close();
-    await connD.close();
+    await connR.close();
     await sql`DELETE FROM thoughts WHERE content LIKE '[6l]%'`;
   }
 }
