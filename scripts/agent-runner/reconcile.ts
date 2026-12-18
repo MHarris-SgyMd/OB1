@@ -689,14 +689,12 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
   let entry = "";
   const named = typeof round.published === "string" && RUN_NAME.test(round.published) && round.published !== r.run ? runDir(state, round.published) : null;
   // A directory, never a link out of `runs/`, as listRuns reads one (review pass 6).
-  const isDir = (p: string): boolean | "gone" => {
-    try {
-      return lstatSync(p).isDirectory();
-    } catch (e) {
-      return (e as NodeJS.ErrnoException)?.code === "ENOENT" ? "gone" : false;
-    }
-  };
-  const kind = named === null ? null : isDir(named);
+  const kind = named === null ? null : dirKind(named);
+  // A look that failed for a reason a later tick may mend leaves the round for that tick, as a failed write does below.
+  if (kind !== null && typeof kind === "object") {
+    did.push(`rework round ${round.n}: its published run's record ${round.published} couldn't be looked at (${kind.mends}): left for the next tick`);
+    return;
+  }
   const published = named !== null && kind !== false ? named : null;
   if (named !== null && kind === false) entry = `its published run's record ${round.published} is no directory under the runs (a link, or another file), so no round entry was ended`;
   else if (published === null) entry = "its published run's record isn't named as a run, so no round entry was ended";
@@ -742,6 +740,21 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
 
 /** The failures of a record's read or write that may mend by a later tick: permissions, a read-only or full disk, the system's limits, I/O, a network mount's. */
 const MENDS = new Set(["EACCES", "EPERM", "EROFS", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "EAGAIN", "EBUSY", "ESTALE", "ETIMEDOUT"]);
+
+/**
+ * What is at a published run's directory, looked at without following a link, as listRuns looks (review pass 6): a
+ * directory (`true`); nothing (`gone`); something else, a link or a file (`false`); or a look that failed for a reason a
+ * later tick may mend (`MENDS`), which says nothing of what is there (`{ mends }`, the boyscout read).
+ */
+export function dirKind(p: string, look: (p: string) => { isDirectory(): boolean } = lstatSync): boolean | "gone" | { mends: string } {
+  try {
+    return look(p).isDirectory();
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return "gone";
+    return code !== undefined && MENDS.has(code) ? { mends: code } : false;
+  }
+}
 
 /** A ticket id from a record read from disk, shown as text. */
 const shownTicket = (t: unknown): string => (typeof t === "string" ? t.slice(0, 20) : "another ticket");

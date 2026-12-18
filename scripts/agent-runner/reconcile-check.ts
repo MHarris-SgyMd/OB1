@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { claimsDir, hasToken, readToken, tokenState, writeToken } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { classify, commentFor, diedComment, endStrays, parsePs, PUBLISH_STALL_GAP_HOURS, PUBLISH_STALL_HOURS, PUBLISH_TRIES, REPORT_READ_HOURS, reconcile, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
+import { classify, commentFor, dirKind, diedComment, endStrays, parsePs, PUBLISH_STALL_GAP_HOURS, PUBLISH_STALL_HOURS, PUBLISH_TRIES, REPORT_READ_HOURS, reconcile, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
 import type { LivePublish } from "./live.ts";
 import type { PublishInput, PublishResult } from "./publish.ts";
 import { ticketNow } from "./board.ts";
@@ -1018,6 +1018,10 @@ export async function selfCheck(): Promise<number> {
       symlinkSync(linked.dir, runDir(linked.state, "linked-run"));
       await reconcile(pubDeps(linked, {}, {}, { pr: "open", head: X }).d);
       ok(readRecord(linked.rdir).notes.some((t) => t.includes("no directory under the runs")) && readRecord(linked.dir).rounds?.[0]?.endedAt === undefined, "a published name that is a link: the round settles, nothing written through the link");
+      // A look at the published directory that fails for a reason a later tick may mend says nothing of what is there:
+      // the round waits for that tick, never settled as if no directory were there (the boyscout read).
+      const failing = (code: string) => (): never => { throw Object.assign(new Error(code), { code }); };
+      ok(typeof dirKind("x", failing("EACCES")) === "object" && dirKind("x", failing("ENOENT")) === "gone" && dirKind("x", failing("ELOOP")) === false && dirKind("x", () => ({ isDirectory: () => true })) === true, "the published directory's look: a failure that may mend is its own answer, apart from nothing there or no directory");
       const gone = roundWorld({}, { published: "run-none" });
       await reconcile(pubDeps(gone, {}, {}, { pr: "open", head: X }).d);
       ok(readRecord(gone.rdir).outcome === "work-failure" && readRecord(gone.rdir).notes.some((t) => t.includes("isn't there")), "no record by its published run's name: the round settles, nothing to end");
