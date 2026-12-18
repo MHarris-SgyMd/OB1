@@ -19,15 +19,18 @@
  * file holds no section: it runs the parts in order and reports one total.
  *
  * A new migration's section goes at the end of the last part, the open tail:
- * today db/test-schema/part-6.ts. A section reads a path from its part's place,
- * db/test-schema/: a migration as `join(MIGRATIONS, file)`, db/ as `HERE`, and a
- * module of db/ as `import("../x")`.
+ * today db/test-schema/part-6.ts, above its `partEnds`. What the section uses
+ * goes in that part's imports and its `brainHelpers(db)` line; the db typecheck
+ * names a name missing from either. A section reads a path from its part's
+ * place, db/test-schema/: a migration as `join(MIGRATIONS, file)`, db/ as
+ * `HERE`, a module of db/ as `../x`, and one beside db/ (server-portable/,
+ * evals/) as `../../x`, in an import or an `import()` alike.
  *
  * Every `.ts` file in db/test-schema/ but support.ts is a part: a helper the
  * sections share goes in support.ts.
  *
  * Before the last part reaches 1 MB, the agent runner's file gate (SMD-4967),
- * start part N after it (parts 1 to 6 were cut at about 500 KB each):
+ * start part N after it (parts 1 to 5 were cut at about 500 KB each):
  * - Its file, db/test-schema/part-N.ts, holds in order: a docblock naming its
  *   range; the imports its sections use, as the part before it writes them
  *   (`./support.ts`, partBrain and partEnds among its names);
@@ -39,6 +42,9 @@
  *   the comment above part N-1's then names its last section, as the ones
  *   before it do. suiteEnds() fails a row for a part that did not open, and for
  *   one that opened and did not end.
+ * - The open tail moves to part N: its docblock says so, as part N-1's did, and
+ *   part N-1's names its range in its place; the comment above part N-1's
+ *   import here drops "the open tail", and this header's "today" names part N.
  * - Run the new part alone (`bun test-schema/part-N.ts`) and the whole suite.
  * - Citations of a section elsewhere (`test-schema [N]`, `db/test-schema.ts [N]`)
  *   name the suite and stay: this file runs every part, and the log names

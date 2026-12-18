@@ -99,9 +99,10 @@ function newBrain(): PGlite {
  * one, so no part reads what another part's sections left in theirs. A file that fails to apply is a failed row, named,
  * and the rest still apply, as in [1]: a part run alone, with no [1], fails on that row rather than throwing here
  * (whether its sections then reach the tally depends on what they call). A file that applies adds no row, so a run's
- * total is the one-file suite's.
+ * total is the one-file suite's. Not exported: a part takes its database from partBrain(), and db/test-schema.ts holds
+ * no section, so a section put there again, on a freshBrain() of its own, fails the db typecheck.
  */
-export async function freshBrain(): Promise<PGlite> {
+async function freshBrain(): Promise<PGlite> {
   const db = newBrain();
   for (const f of files) {
     try {

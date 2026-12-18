@@ -1,8 +1,9 @@
 /**
  * part-6.ts — db/test-schema.ts's sections [143] on, the open tail (SMD-4732).
  *
- * A new migration's section goes at this file's end, above `partEnds`; db/test-schema.ts's header says when a
- * part 7 starts after it.
+ * A new migration's section goes at this file's end, above `partEnds`, and what it uses goes in the imports and the
+ * `brainHelpers(db)` line below (the db typecheck names a name missing from either); db/test-schema.ts's header says
+ * how it reads a path from here, and when a part 7 starts after this one.
  *
  * db/test-schema.ts runs the parts in order, each on a database of its own, and reports one total;
  * `bun test-schema/part-6.ts` from db/ runs this part alone and reports it as its own variant.
