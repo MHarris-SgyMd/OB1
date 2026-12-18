@@ -4,8 +4,9 @@
 //
 // The rule, decided 2026-12-18:
 // - validity reads unchallenged or supported (superseded, contested and unresolved are left out; a pending proposal
-//   leaves out the side that would fall, which validity reads contested or unresolved, and never the side that would
-//   stand, whose review axis alone reads pending);
+//   leaves out the side that would fall, which validity reads contested or unresolved, and its review alone leaves out
+//   neither side; but its lineage row names both texts, so once either is edited both sides read freshness stale, and
+//   are left out on that axis: review pass 1);
 // - freshness reads current, legacy or none (legacy is 061's backfill whose fingerprints still match: as fresh as
 //   current; stale and requested are left out, which is where a pending or failed re-derivation lands);
 // - no axis reads unknown (unknown is never eligible: a record that could have left the thought out was not read);

@@ -3962,13 +3962,13 @@ if (configFailed) {
             // Recorded and not there (a --baseline adoption, a dropped function): the tool faults on every call (review pass 1).
             // The ledger records 149 here, so the remedy is the re-run, whatever the schema holds (review pass 3 of PR 3c-3:
             // the by-hand text was built here and never shown).
-            add("validity", "fail", "migration 149's thought_validity(uuid[]) missing though the ledger records 149; the validity tool faults on every call", REAPPLY);
+            add("validity", "fail", "migration 149's thought_validity(uuid[]) missing though the ledger records 149; the validity and revalidate tools fault on every call", REAPPLY);
           } else if (!vl.has_fn && ledgerPresent && !ledgerRead) {
             // Missing, and this role cannot read whether the ledger records 149: a warning, the remedy naming both.
-            add("validity", "warn", `thought_validity(uuid[]) missing, and ${whyUnread}, so whether migration 149 is recorded is unknown; the validity tool faults until it is there`,
+            add("validity", "warn", `thought_validity(uuid[]) missing, and ${whyUnread}, so whether migration 149 is recorded is unknown; the validity and revalidate tools fault until it is there`,
                 ledgerRemedy("149", apply149(vl.has_parts, vl.has_parts_on)));
           } else if (!vl.has_fn) {
-            add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity tool faults until it is");
+            add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity and revalidate tools fault until it is");
           } else if (vl.unreadable.includes("thoughts")) {
             add("validity", "warn", "the server's role cannot SELECT thoughts: the validity tool faults", "Grant the server its read group (db/README.md, Grants).");
           } else {

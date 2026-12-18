@@ -4424,7 +4424,7 @@ else {
       assert(/!  validity\s+the server's role cannot SELECT thought_audit: the validity read answers the axes resting on them unknown, naming them in unread/.test(noAudit.out)
              && heldParts && /!  validity\s+the server's role cannot SELECT settled_parts: the validity read answers the axes resting on them unknown, naming them in unread/.test(noParts.out)
              && /✓  validity\s+thought_validity present; the server's role reads every table it reads/.test(missingBoth.out)
-             && /✗  validity\s+migration 149's thought_validity\(uuid\[\]\) missing though the ledger records 149; the validity tool faults on every call/.test(noPartsUnrecorded.out)
+             && /✗  validity\s+migration 149's thought_validity\(uuid\[\]\) missing though the ledger records 149; the validity and revalidate tools fault on every call/.test(noPartsUnrecorded.out)
              // Review pass 3: the ledger records 149 there, so the remedy is the re-run, with no file to apply by hand.
              && /^\s*→ The ledger records that migration but the schema installed is older/.test(fix(noPartsUnrecorded.out, "validity")) && !fix(noPartsUnrecorded.out, "validity").includes("Apply db/migrations/")
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and .*so whether migration 149 is recorded is unknown/.test(noFnUnread.out)

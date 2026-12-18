@@ -167,7 +167,7 @@ Decided by the maintainer on 2026-12-18, over this read. A thought is **eligible
 
 So superseded, contested and unresolved leave a thought out, and so do stale and requested freshness (a pending or failed re-derivation reads one of these). Unknown on any axis leaves it out: a record that could have counted was not read. Two choices were the maintainer's:
 
-- **The review axis alone leaves nothing out.** A pending proposal leaves out the side it would supersede, which validity reads contested or unresolved, and never the side that would stand, whose review alone reads pending. Chosen over leaving out both sides of an undecided proposal.
+- **The review axis alone leaves nothing out.** A pending proposal leaves out the side it would supersede, which validity reads contested or unresolved, and not the side that would stand, whose review alone reads pending. Chosen over leaving out both sides of an undecided proposal. The freshness rule still applies to both: a proposal's lineage row names both texts, so once either is edited both sides read stale and are left out on that axis, until the pass judges the pair again.
 - **Legacy is fresh.** A legacy row is 061's backfill whose input fingerprints still match. Chosen over counting only current and none.
 
 An id that is no thought, or a forgotten one, is not eligible. An open reassessment (SMD-3898) is no reason until something records one. The rule is one function, `server-portable/core/eligible.ts`. The revalidation read, `revalidate` (PR 1), applies it to thoughts a client holds at versions. The eligible mode on search, list and fetch (PR 3) applies it to the reads' hits. Neither changes a default read: labels stay the default.

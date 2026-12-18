@@ -15470,6 +15470,28 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
       && seqOnly.moved === false && seqOnly.textMoved === null && printOnly.moved === true && printOnly.textMoved === true && noLog.moved === true
       && missing.found === false && missing.now === null && missing.moved === null && missing.textMoved === null && missing.held.seq === 2 && !missing.eligible,
     "the version held against now: nothing held compares nothing; the same version is unmoved; another fingerprint moved, its text too; another seq alone moved, its text as held; a seq held and none now moved; an id that is no thought compares nothing and is not eligible");
+  // Review pass 1: a seq held as null is a thought read at no event, as validity gives one whose log holds none, and is
+  // compared; where the audit log could not be read now, every seq reads null, and the seq is not compared.
+  const atNoEvent = thought("unchallenged", "none", "none", { fingerprint: FP, seq: null });
+  const auditUnread = { ...(thought("unchallenged", "none", "none", { fingerprint: FP, seq: null }) as object), unread: ["audit"] } as never;
+  const nullNull = revalidated({ id: ID, seq: null }, atNoEvent), nullThen7 = revalidated({ id: ID, seq: null }, now);
+  const blindSeq = revalidated({ id: ID, seq: 7 }, auditUnread), blindBoth = revalidated({ id: ID, fingerprint: "b".repeat(64), seq: 7 }, auditUnread);
+  assert(nullNull.moved === false && nullNull.held.seq === null && nullThen7.moved === true && nullThen7.textMoved === null
+      && blindSeq.moved === null && blindBoth.moved === true && blindBoth.textMoved === true,
+    "a seq held as null is compared: at no event still unmoved, an event since moved; with the audit log unread the seq is not compared, the fingerprint still is");
+  // The input's own rules (review pass 1: held only by test-rest-sql, which no mutant run reached): a null seq taken,
+  // a fingerprint trimmed and lower-cased and of 64 hex digits, an unknown key refused, the list 1 to 100.
+  const { SPECS } = await import("./core/schemas.ts");
+  const { z } = await import("zod");
+  const input = z.object(SPECS.revalidate.inputSchema);
+  const parsed = input.safeParse({ thoughts: [{ id: ` ${ID.toUpperCase()} `, fingerprint: ` ${"A".repeat(64)} `, seq: null }] });
+  const refusedOf = (v: unknown) => !input.safeParse(v).success;
+  assert(parsed.success && parsed.data.thoughts[0].fingerprint === "a".repeat(64) && parsed.data.thoughts[0].seq === null && parsed.data.thoughts[0].id === ID.toUpperCase()
+      && refusedOf({ thoughts: [{ id: ID, fingerprint: "a".repeat(63) }] }) && refusedOf({ thoughts: [{ id: ID, fingerprint: "g".repeat(64) }] })
+      && refusedOf({ thoughts: [{ id: ID, seq: -1 }] }) && refusedOf({ thoughts: [{ id: ID, seq: 1.5 }] }) && refusedOf({ thoughts: [{ id: ID, version: 3 }] })
+      && refusedOf({ thoughts: [] }) && refusedOf({ thoughts: Array.from({ length: 101 }, () => ({ id: ID })) }) && !refusedOf({ thoughts: Array.from({ length: 100 }, () => ({ id: ID })) })
+      && refusedOf({ thoughts: [{ id: "not-a-uuid" }] }),
+    `the input takes a null seq and a fingerprint in capitals or padded, as its lower case; it refuses a fingerprint of 63 digits or not hex, a negative or fractional seq, an unknown key, an empty list, 101 thoughts and an id that is no uuid; 100 pass (${JSON.stringify(parsed.success ? parsed.data.thoughts[0] : parsed.error.issues[0])})`);
 
   // The core's read: one validity read of the distinct ids, lower-cased; each thought answered in the order asked, a
   // repeat against its own version; a row the read did not answer, and a refusal of the call, a fault.
@@ -15497,12 +15519,12 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
   const t43 = (reply.content[0] as { text: string }).text;
   assert(t43.startsWith("3 thought(s) revalidated against the versions held (up to 100 a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown.")
       && t43.includes(`- ${A}: fit to act on; at the version held (now seq 4).`) && t43.includes(`- ${B}: NOT fit to act on (superseded); at the version held (now seq 9).`)
-      && t43.includes(`- ${A}: fit to act on; moved since the version held: a later event, its text as held (now seq 4).`)
+      && t43.includes(`- ${A}: fit to act on; moved since the version held: a later event, its fingerprint as held (now seq 4).`)
       && JSON.stringify(reply.structuredContent) === JSON.stringify(gv),
     `the reply says the rule, then each thought's verdict and where it stands against the version held; its value is the read's (${t43.split("\n")[1]})`);
   const ghostReply = say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [{ ...missing, id: B }, { ...edited, id: A }, { ...none, id: A }] } } as never);
   const gt = (ghostReply.content[0] as { text: string }).text;
-  assert(gt.includes(`- ${B}: NOT fit to act on (not found).`) && gt.includes(`- ${A}: fit to act on; moved since the version held: its text was edited (now seq 7).`)
+  assert(gt.includes(`- ${B}: NOT fit to act on (not found).`) && gt.includes(`- ${A}: fit to act on; moved since the version held: its fingerprint moved (an edit) (now seq 7).`)
       && gt.includes(`- ${A}: fit to act on; no version held to compare (now seq 7).`),
     "an id that is no thought says why, alone; an edit says its text moved; nothing held says there was nothing to compare");
 }

@@ -5,8 +5,12 @@
 // versions, from a validity read today and from each hit once search, list and fetch carry them (PR 2).
 //
 // A version is a thought's content fingerprint, and the seq of the newest event in its audit log (the record's row 7).
-// `textMoved` compares the fingerprint alone: an edit of the text. `moved` compares what the client held, either part:
-// an edit, or any later event on the thought (a metadata change, a trust change). Neither says whether the thought may
+// `textMoved` compares the fingerprint alone: an edit of the text as the fingerprint reads it, which folds case and
+// spacing, and is the stored key, which a write outside the brain's own functions can leave behind (review pass 1).
+// `moved` compares what the client held, either part: an edit, or any later event on the thought (a metadata change, a
+// trust change). A seq held as null is a thought read at no event, as validity gives one whose log holds none, and is
+// compared (review pass 1: the schema refused it); a seq not given is not. Where the audit log could not be read now
+// (`unread` names `audit`), the seq reads null for every thought, and the seq is not compared. Neither says whether the thought may
 // be acted on: a thought superseded since writes its event on the thought that supersedes it, and answers unmoved and
 // not eligible, superseded.
 
@@ -22,9 +26,9 @@ export type ThoughtVersion = { fingerprint: string; seq: number | null };
 
 /**
  * One thought as revalidated, in the order asked (a repeat answered again, against its own held version):
- * - `held`: the version the client gave, each part null where it gave none;
+ * - `held`: the version the client gave, each part null where it gave none (a seq given as null reads null too);
  * - `now`: the thought's version now, null for an id that is no thought;
- * - `moved`: a part held differs from now (null where the client held neither, or the thought is gone);
+ * - `moved`: a part held differs from now (null where neither was compared, or the thought is gone);
  * - `textMoved`: the fingerprint held differs from now (null where none was held, or the thought is gone);
  * - `eligible` and `reasons`: the rule's verdict, every reason that holds, none when eligible.
  */
@@ -43,13 +47,13 @@ export type RevalidateResult = { cap: number; thoughts: RevalidatedThought[] };
 export type RevalidateCode = never;
 
 /** One held version against the thought as read now. */
-export function revalidated(held: { id: string; fingerprint?: string; seq?: number }, t: ValidityThought): RevalidatedThought {
+export function revalidated(held: { id: string; fingerprint?: string; seq?: number | null }, t: ValidityThought): RevalidatedThought {
   const { eligible, reasons } = eligibilityOf(t);
   const fingerprint = held.fingerprint ?? null, seq = held.seq ?? null;
   if (!t.found) return { id: held.id, found: false, held: { fingerprint, seq }, now: null, moved: null, textMoved: null, eligible, reasons };
   const now = { fingerprint: t.version.fingerprint, seq: t.version.seq };
   const textMoved = fingerprint === null ? null : fingerprint !== now.fingerprint;
-  const seqMoved = seq === null ? null : seq !== now.seq;
+  const seqMoved = held.seq === undefined || t.unread.includes("audit") ? null : seq !== now.seq;
   const moved = textMoved === null && seqMoved === null ? null : textMoved === true || seqMoved === true;
   return { id: held.id, found: true, held: { fingerprint, seq }, now, moved, textMoved, eligible, reasons };
 }

@@ -5054,8 +5054,8 @@ console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): P
       && rt[7].moved === null && rt[7].textMoved === null && rt[7].held.fingerprint === null && rt[7].eligible,
     `a read key revalidates over REST: unchanged at its version and fit; edited moved, its text moved; a metadata change moved, its text as held; superseded since unmoved and not fit; the falling side contested and the standing side fit; an unknown id not found; nothing held compares nothing (${viaRest.status} ${rt.map((t) => `${t.moved}/${t.textMoved}/${t.eligible}:${why(t)}`).join(" ")})`);
   assert(!viaMcp.isError && same((viaMcp.sc.thoughts ?? []) as R[], rt)
-      && viaMcp.text.includes(`- ${steady}: fit to act on; at the version held (now seq `) && viaMcp.text.includes(`- ${edited}: fit to act on; moved since the version held: its text was edited`)
-      && viaMcp.text.includes(`- ${tagged}: fit to act on; moved since the version held: a later event, its text as held`)
+      && viaMcp.text.includes(`- ${steady}: fit to act on; at the version held (now seq `) && viaMcp.text.includes(`- ${edited}: fit to act on; moved since the version held: its fingerprint moved (an edit)`)
+      && viaMcp.text.includes(`- ${tagged}: fit to act on; moved since the version held: a later event, its fingerprint as held`)
       && viaMcp.text.includes(`- ${replaced}: NOT fit to act on (superseded); at the version held`) && viaMcp.text.includes(`- ${falls}: NOT fit to act on (contested)`)
       && viaMcp.text.includes(`- ${ghost}: NOT fit to act on (not found).`) && viaMcp.text.includes(`- ${steady}: fit to act on; no version held to compare`)
       && !viaMcp.text.includes("[28b] revalidate:"),
@@ -5068,6 +5068,19 @@ console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): P
   const upper = await rest("POST", "/v1/revalidate", { thoughts: [{ id: steady.toUpperCase(), fingerprint: String(held.get(steady)?.fingerprint).toUpperCase() }] }, KEYS.reader);
   assert(hook.status === 403 && badPrint.status === 400 && tooMany.status === 400 && upper.status === 200 && ((upper.body.thoughts ?? []) as R[])[0]?.textMoved === false,
     `a capture-only key is refused 403; a fingerprint that is not 64 hex digits and 101 thoughts are refused 400; an id and a fingerprint in capitals read as their lower case (${hook.status} ${badPrint.status} ${tooMany.status} ${upper.status})`);
+  // Review pass 1: a thought whose log holds no event (written with the audit trigger off, as a thought from before 008
+  // is) reads seq null from validity, and that version passes back as read: unmoved, then moved once an event lands.
+  const quiet = await sql.begin(async (tx) => {
+    await tx`SET LOCAL session_replication_role = replica`;
+    return String((await tx`INSERT INTO thoughts (content, metadata) VALUES ('[28b] revalidate: written before the log', '{}'::jsonb) RETURNING id`)[0].id);
+  });
+  const quietVersion = ((await rest("GET", `/v1/validity?ids=${quiet}`, undefined, KEYS.reader)).body.thoughts as V[])[0]?.version;
+  const quietBefore = await rest("POST", "/v1/revalidate", { thoughts: [{ id: quiet, ...quietVersion }] }, KEYS.reader);
+  await sql`UPDATE thoughts SET metadata = '{"topics": ["log"]}'::jsonb WHERE id = ${quiet}::uuid`;
+  const quietAfter = await rest("POST", "/v1/revalidate", { thoughts: [{ id: quiet, ...quietVersion }] }, KEYS.reader);
+  const qb = ((quietBefore.body.thoughts ?? []) as R[])[0], qa = ((quietAfter.body.thoughts ?? []) as R[])[0];
+  assert(quietVersion?.seq === null && quietBefore.status === 200 && qb?.moved === false && qb.held.seq === null && quietAfter.status === 200 && qa?.moved === true && qa.textMoved === false && typeof qa.now?.seq === "number",
+    `a thought whose log held no event: validity's version (seq null) passes back as read and answers unmoved; after an event, moved, its fingerprint as held (${JSON.stringify(quietVersion)} ${quietBefore.status} ${qb?.moved} ${quietAfter.status} ${qa?.moved})`);
 }
 
 console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migrations 153 and 155): on a brain with 153 and not 155 a fault naming 155, and a mapping past its cap refused 409 SUBJECT_REPO_TOO_MANY_KEYS, nothing set either way; the operator sets a repository over REST, the standing bare keys mapped — a pull request's to the repository its GitHub link names — and the thread read follows; the same again over MCP unchanged; an agent key refused 403 NOT_OPERATOR; a repository 153's rule refuses, and none given, refused 400 before the brain is asked, and a remap with none 400 on 155's answer; a remap over MCP moves the keys scoped to the previous repository and leaves a link's; a clear; a remap after a clear moves nothing and says so, and an agent key's remap with none is refused 403 first");

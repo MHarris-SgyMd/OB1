@@ -5024,8 +5024,8 @@ function revalidatedLine(t: RevalidatedThought): string {
   if (!t.found) return `- ${t.id}: ${verdict}.`;
   const against = t.moved === null ? "no version held to compare"
     : !t.moved ? "at the version held"
-    : t.textMoved === true ? "moved since the version held: its text was edited"
-    : "moved since the version held: a later event, its text as held";
+    : t.textMoved === true ? "moved since the version held: its fingerprint moved (an edit)"
+    : "moved since the version held: a later event, its fingerprint as held";
   return `- ${t.id}: ${verdict}; ${against} (now seq ${t.now?.seq ?? "none"}).`;
 }
 
