@@ -483,6 +483,7 @@ free_rows() {
   nodb .                 scripts/assemble-release.ts --self-check
   nodb .                 scripts/agent-runner/dry-run.ts --self-check
   nodb .                 scripts/agent-runner/start-flags-check.ts --self-check
+  nodb .                 scripts/agent-runner/install-packages-check.ts --self-check
   nodb .                 scripts/agent-runner/brief-check.ts --self-check
   nodb .                 scripts/agent-runner/claims-check.ts --self-check
   nodb .                 scripts/agent-runner/board-check.ts --self-check
