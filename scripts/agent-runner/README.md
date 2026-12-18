@@ -19,7 +19,7 @@ Bun otherwise reads two files from the working directory: a `.env`, which can se
 
 The third, `--no-install`, keeps Bun from fetching a package (SMD-5376). When a file imports a package Bun can't find, and no `node_modules` directory is above that file, Bun asks the registry for it at import time and runs what it is served. The runner is unattended and holds keys, and its install holds only the packages `setup.ts checkout` puts there, from the commit's frozen lockfile ("The install's run-time packages" below): a package Bun can't find is one that was never meant to load. Measured on Bun 1.4.3: with the first two flags alone the registry is asked; with the third it is asked nothing, and the import fails naming the package. Bun's exit and words are the same either way, so `start-flags-check.ts` measures it with a registry of its own, on 127.0.0.1, that records what it is asked.
 
-The dry run refuses to start without all three, and so do the tick, the live run, the report, the probes, the checks' probe and the guard. A refusal is made after Bun has resolved the file's static imports, so the flag is what stops a fetch, and the refusal makes a start without it fail aloud. `setup.ts` and `suites.ts --probe` check for none of them, and `setup.ts` is shown without them below, all but once, and where a refusal's own words give the command to run (a later PR of SMD-5376 takes that up).
+The dry run refuses to start without all three, and so do the tick, the live run, the report, the probes, the checks' probe, the guard, `setup.ts` (every command but its self-check) and `suites.ts --probe`. The last two joined in SMD-5376 PR 2b: each is started by hand, from wherever the operator stands. A refusal is made after Bun has resolved the file's static imports, so the flag is what stops a fetch, and the refusal makes a start without it fail aloud. Every command below is shown with the three.
 
 It also refuses to start when its environment sets anything in these families, which can reroute a request, change what TLS trusts, log a request's headers or load code:
 
@@ -139,12 +139,12 @@ An unknown key is refused, and so is a file that isn't JSON. A refusal names the
 The runner acts as itself, never as the maintainer: its own agent-kind brain key, Linear key, Anthropic key and GitHub App. **Creating the accounts and minting the keys is the maintainer's**, on the brain host — CLAUDE.md's "Keys" is clear that sessions do not change keys. `setup.ts` only places a minted secret into its file and checks it; it never creates a key, and it never prints one.
 
 ```bash
-bun scripts/agent-runner/setup.ts dirs                      # make the directory (0700), idempotent
-bun scripts/agent-runner/setup.ts install linear            # copy the key first; this reads it from the clipboard (pbpaste)
-bun scripts/agent-runner/setup.ts install brain --stdin     # or read the key from stdin
-bun scripts/agent-runner/setup.ts install github-app --stdin < <key>.pem  # the App's private key, from its file ("The GitHub App")
-bun scripts/agent-runner/setup.ts verify                    # each secret present, 0600, right shape; config.json and its limits; the probe stamp's binary and install; the automounter's map; the job
-bun scripts/agent-runner/setup.ts check-github-app          # the App and the rulesets its first publish waits on (network; gh for the rulesets)
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts dirs  # make the directory (0700), idempotent
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts install linear  # copy the key first; this reads it from the clipboard (pbpaste)
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts install brain --stdin  # or read the key from stdin
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts install github-app --stdin < <key>.pem  # the App's private key, from its file ("The GitHub App")
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts verify  # each secret present, 0600, right shape; config.json and its limits; the probe stamp's binary and install; the automounter's map; the job
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts check-github-app  # the App and the rulesets its first publish waits on (network; gh for the rulesets)
 ```
 
 `install` reads the secret from the clipboard (or `--stdin`), checks it against the runner's own shape (the same `KEY_SHAPES` the dry run reads with), writes it `0600` without following a link, and reads it back through the same owner-only read the runner uses — so a value it stores is one the runner will read. It prints only a masked line, never the value. `verify` reports each secret's presence, mode and shape without printing any value, whether `config.json` reads and the spending limits it sets (SMD-4963), the automounter, and the schedule's job when there is one ("The schedule", below); `github.token` alone may be missing. A `config.json` that is missing or refused fails `verify`, so write it before `verify` reads clean. The host must have no host map, such as macOS's default `/net -hosts` line, because a lookup of `/net/<data>.example/x` sends `<data>` out by DNS. The guard looks nothing up outside the session's root and temp directory: a path outside them, as written or through a link, is refused before any lookup, whatever its name (a list of names had four ways past it: a letter APFS folds to ASCII, a firmlink's `..`, `/.vol` and `/.nofollow`). But the guard can't close this alone, for two reasons. Claude Code checks a file tool's path before any hook runs, outside the sandbox. And any sandboxed command the guard allows, such as a `bun` script that stats `/net/<data>.example`, makes automountd act, and automountd runs outside the sandbox, so the sandbox's network deny doesn't apply to it. `verify` prints two rows: the live mounts (`/sbin/mount`), where no `-hosts` map may be mounted, and `/etc/auto_master`, where no line may map `-hosts` or mount `/net`. The live row also sees a map the directory service brings in (`+auto_master`) and a change not yet applied. The remedy: comment the line out in `/etc/auto_master`, then run `sudo automount -vc` (SMD-5021). A limit: the mount check flags `-hosts` maps alone, and on a Mac bound to LDAP or Active Directory a lookup under `/home` (`auto_home`, through the directory service) queries the directory server, which the guard's refusal doesn't stop for Claude Code's own check or a sandboxed command. `verify` also checks that the runner's directory, its state directory and its install are plain paths (letters, digits and `_ . @ + -`): the guard refuses any path past printable ASCII, so a session whose root or temp directory held one could do nothing, and `profile.ts` refuses to start it.
@@ -242,8 +242,8 @@ Each runner session, the worker's and the review's, runs inside the five layers 
   * Outside the stamp: **`text.ts`** has the one-line cut and `maskTokens`, the one mask for a claim token (`wc_…` and the markdown-escaped `wc\_…`); **`facts.ts`** has `jsonOf` and `NOT_JSON`; **`fixture-git.ts`** has the git the self-checks build fixtures with; **`prune.ts`** has `pruneUnreached`, `unreachedObjects` and `pruneDate`, the prune of what no ref reaches that the bare repository's sweep and the install's tidy share (SMD-4513).
 
 ```bash
-bun scripts/agent-runner/setup.ts claude ~/.local/share/claude/versions/2.1.329       # the runner's own copy; prints --claude --sha256 --version
-bun scripts/agent-runner/setup.ts checkout                                            # the runner's own checkout, at the main checkout's origin/main
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts claude ~/.local/share/claude/versions/2.1.329  # the runner's own copy; prints --claude --sha256 --version
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts checkout  # the runner's own checkout, at the main checkout's origin/main
 cd ~/.local/share/open-brain/agent-runner/install                                     # the probes and a run start from the install
 bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude <path> --sha256 <hex> --version 2.1.329 --main-checkout ~/Projects/OB1
 bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts … --state <dir> --only init,keychain --main-checkout ~/Projects/OB1
@@ -413,10 +413,10 @@ Every line it says starts with the time and `tick:`, for launchd's log; step 0 a
 The launch agent that starts the tick each quarter hour (cut 3c-3; docs, decision 1). `setup.ts` writes, loads and removes it (`schedule.ts`):
 
 ```bash
-bun scripts/agent-runner/setup.ts schedule              # write the job and load it, in place of any loaded before
-bun scripts/agent-runner/setup.ts schedule --publish    # the same, its runs published as the App
-bun scripts/agent-runner/setup.ts unschedule            # unload it and delete its plist (--now: even while a tick runs)
-bun scripts/agent-runner/setup.ts verify                # its line: as schedule writes it, loaded, publishing or not
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts schedule  # write the job and load it, in place of any loaded before
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts schedule --publish  # the same, its runs published as the App
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts unschedule  # unload it and delete its plist (--now: even while a tick runs)
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts verify  # its line: as schedule writes it, loaded, publishing or not
 bun scripts/agent-runner/schedule-check.ts --self-check # offline, launchctl stood in for; CI runs it
 ```
 

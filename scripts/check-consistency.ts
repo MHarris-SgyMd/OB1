@@ -16201,9 +16201,9 @@ checkDefinerPins();
 //
 // The scripts ran on Bun's and Node's own modules and this repository's
 // files alone, and so did the agent runner among them: its install was a
-// bare checkout, and seven of its commands refuse a start that could fetch
-// a package (`--no-install`, SMD-5376 PR 1). scripts/package.json pins
-// run-time packages in its `dependencies`, which `setup.ts checkout`
+// bare checkout, and nine of its commands refuse a start that could fetch a
+// package (`--no-install`, SMD-5376 PRs 1 and 2b). scripts/package.json
+// pins run-time packages in its `dependencies`, which `setup.ts checkout`
 // installs into the runner's install from the frozen lockfile, and a run
 // checks against the record of what was put
 // (scripts/agent-runner/install-packages.ts). A package there can be

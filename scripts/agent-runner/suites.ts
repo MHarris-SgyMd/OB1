@@ -26,6 +26,7 @@
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { GitRun } from "./gate.ts";
+import { START_FLAGS, startFlagsProblem } from "./guard.ts";
 import { PIPE_GRACE_MS, dirProblem, readTail, walkProblem } from "./packages.ts";
 import { maskTokens, oneLine, scrubNames, scrubPaths } from "./text.ts";
 
@@ -484,9 +485,22 @@ async function probe(): Promise<number> {
   }
 }
 
-if (import.meta.main) {
-  const args = process.argv.slice(2);
-  if (args.length === 1 && args[0] === "--probe") process.exit(await probe());
-  console.error("usage: bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/suites.ts --probe");
-  process.exit(2);
+/**
+ * The command: `--probe` alone, started with the runner's three flags or refused before a container starts (SMD-5376
+ * PR 2b; guard.ts startFlagsProblem). The probe starts podman and a server on the host's loopback, by hand, from
+ * wherever the operator stands. `run` is the probe, a self-check's stand-in for it.
+ */
+export async function main(argv: readonly string[], execArgv: readonly string[], run: () => Promise<number> = probe, err: (line: string) => void = console.error): Promise<number> {
+  if (argv.length !== 1 || argv[0] !== "--probe") {
+    err(`usage: bun ${START_FLAGS.join(" ")} scripts/agent-runner/suites.ts --probe`);
+    return 2;
+  }
+  const flags = startFlagsProblem(execArgv);
+  if (flags !== null) {
+    err(flags);
+    return 2;
+  }
+  return run();
 }
+
+if (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));

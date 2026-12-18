@@ -31,11 +31,12 @@ import { DEFAULT_LIMITS, runSpend } from "./gates.ts";
 import { runLimitsOf } from "./limits.ts";
 import { reportOf } from "./report.ts";
 import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, claudeCodeOf, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
+import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, main as suitesMain, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import { START_FLAGS, startFlagsProblem } from "./guard.ts";
 import { HOST_PATH_CHECK } from "./gate.ts";
 import { rebaseOnto, workflowsEntry } from "./rebase.ts";
 import { REBASE_MESSAGE } from "./run.ts";
@@ -2496,6 +2497,22 @@ export async function selfCheck(): Promise<number> {
       ok(threw.kind === "ran" && threw.results.every((r) => r.ok === null && r.note === "the container didn't start" && r.tail === "spawn failed"), "a container that can't start is no result, with why");
       const noSuites = await runSuites(base({ suites: [], installs: [] }));
       ok(noSuites.kind === "ran" && noSuites.results.length === 0, "no suites: none run");
+    });
+
+    await section("suites.ts --probe refuses a start without the runner's three flags, before a container starts (SMD-5376 PR 2b)", async () => {
+      let ran = 0;
+      const said: string[] = [];
+      const probe = async (): Promise<number> => { ran++; return 7; };
+      const say = (line: string): void => { said.push(line); };
+      for (const flag of START_FLAGS) {
+        const lacking = START_FLAGS.filter((f) => f !== flag);
+        const before = ran;
+        ok((await suitesMain(["--probe"], lacking, probe, say)) === 2 && ran === before && said.at(-1) === startFlagsProblem(lacking) && (said.at(-1) ?? "").includes(`(this start had no ${flag})`), `started with every flag but ${flag}, --probe exits 2 on the one check's words and the probe is not run`);
+      }
+      ok((await suitesMain(["--probe"], [...START_FLAGS], probe, say)) === 7 && ran === 1, "started with the three, the probe is run once and its exit is the command's");
+      const usageOf = async (argv: string[], flags: readonly string[]): Promise<string> => ((await suitesMain(argv, flags, probe, say)) === 2 ? (said.at(-1) ?? "") : "NOT REFUSED");
+      const usages = [await usageOf([], START_FLAGS), await usageOf(["--probe", "more"], START_FLAGS), await usageOf(["--self-check"], []), await usageOf([], [])];
+      ok(usages.every((u) => u === `usage: bun ${START_FLAGS.join(" ")} scripts/agent-runner/suites.ts --probe`) && ran === 1, "any other arguments are told the usage, which gives the command with the three flags, and the probe is not run");
     });
 
     await section("podmanRunner on a stand-in podman: its arguments and environment, a rolling tail, and the kill at its limit (SMD-4998)", async () => {
