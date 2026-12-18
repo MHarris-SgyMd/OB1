@@ -19,6 +19,7 @@
  */
 
 import { GitRun } from "./gate.ts";
+import { PUSH_BRANCH } from "./github.ts";
 import { OBJECT_ID } from "./rebase.ts";
 import { oneLine } from "./text.ts";
 
@@ -62,6 +63,9 @@ export function prepareClone(input: CloneInput): CloneResult {
   return asBot(dest, bot, git);
 }
 
+/** A round's branch outside the runner's own shape (github.ts PUSH_BRANCH), refused before any git runs; null for one in it. */
+const branchProblem = (branch: string): CloneResult | null => (PUSH_BRANCH.test(branch) ? null : { ok: false, problem: `the round's branch ${JSON.stringify(oneLine(branch, 80))} is not the runner's agent/smd-<n>-<slug>` });
+
 /** A step that failed, in git's words on one line. */
 const failed = (what: string, stderr: string): CloneResult => ({ ok: false, problem: `${what} failed: ${oneLine(stderr)}` });
 
@@ -82,10 +86,14 @@ function asBot(dest: string, bot: { name: string; email: string }, git: GitRun):
  * packages are then installed from `main`'s tree alone (packages.ts), so no file the first run's worker or a person put
  * on the branch (an `.npmrc`, a `bunfig.toml`) is read by an install outside the sandbox; `takeRoundBase` moves the
  * clone onto the round's base after. The round's base must be reachable from the bare repository's branch by then
- * (the caller sets the branch to it, the merge of `main` included).
+ * (the caller sets the branch to it, the merge of `main` included). A branch outside the runner's own shape
+ * (`agent/smd-<n>-<slug>`, github.ts PUSH_BRANCH) is refused before any git runs: a `*` in it would make the refspec a
+ * glob, fetching every branch it matches (review pass 1).
  */
 export function prepareRoundClone(input: Omit<CloneInput, "base" | "bot">): CloneResult {
   const { bareRepo, branch, dest, git } = input;
+  const shape = branchProblem(branch);
+  if (shape) return shape;
   // The clone's first step is prepareClone's: main alone, through git's transport.
   const steps: [string, string[]][] = [
     ["git clone", [...CLONE_MAIN, bareRepo, dest]],
@@ -102,10 +110,13 @@ export function prepareRoundClone(input: Omit<CloneInput, "base" | "bot">): Clon
 /**
  * The round's base taken in a clone `prepareRoundClone` made (SMD-5327 PR 2b): `switch -C <branch> <base>` through the
  * runner's git, the bot's identity set with signing off as `prepareClone` sets it, and HEAD read back: on the branch,
- * at the base. A base that isn't a full commit id, or that the clone doesn't hold, is refused.
+ * at the base. A branch outside the runner's shape, a base that isn't a full commit id, or one the clone doesn't hold,
+ * is refused.
  */
 export function takeRoundBase(input: { clone: string; branch: string; base: string; bot: { name: string; email: string }; git: GitRun }): CloneResult {
   const { clone, branch, base, bot, git } = input;
+  const shape = branchProblem(branch);
+  if (shape) return shape;
   if (!OBJECT_ID.test(base)) return { ok: false, problem: `the round's base ${JSON.stringify(oneLine(base, 80))} is not a full commit id` };
   const held = git(["-C", clone, "cat-file", "-e", `${base}^{commit}`]);
   if (held.code !== 0) return { ok: false, problem: `the round's base ${base.slice(0, 12)} is not a commit the clone holds` };

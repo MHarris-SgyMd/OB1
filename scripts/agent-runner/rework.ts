@@ -47,7 +47,7 @@ export function labelProof(t: Ticket, labelId: string, name: string, maintainerI
 }
 
 /** When `labelId` was last added (ms), or null: no add in the history, or a time that can't be read. */
-function lastAddOf(t: Ticket, labelId: string): number | null {
+export function lastAddOf(t: Ticket, labelId: string): number | null {
   const adds = t.history.filter((h) => h.addedLabelIds.includes(labelId)).map((h) => time(h.createdAt));
   return adds.length && adds.every(Number.isFinite) ? Math.max(...adds) : null;
 }
@@ -163,23 +163,31 @@ export function reworkLabelReasons(t: Ticket, rules: ReworkRules, run: Published
     // pass 1); without agent-rework, "not labelled agent-rework" is (review pass 3: its absent label has no add to
     // order).
     if (run !== null && labelled) {
-      const handedAt = lastAddOf(t, rules.handedBackLabelId);
       if (!run.ciFailed) out.push("handed back to a person (agent-handed-back) for something other than a CI failure the runner recorded: the maintainer removes that label and adds agent-ready again");
       // A proof that stopped early (its reasons say why) has nothing to order against (review pass 5).
-      else if (proof.lastAdd !== null) {
-        if (handedAt === null) out.push("when agent-handed-back was added can't be read, so it can't be placed before agent-rework");
-        else if (handedAt >= proof.lastAdd) out.push("agent-handed-back was added after agent-rework, so agent-rework asks for nothing since: the maintainer adds agent-rework again");
-      }
+      else if (proof.lastAdd !== null) out.push(...pairOrderReasons(t, "handed-back", rules, proof.lastAdd));
     }
   } else if (!ready) out.push("not labelled agent-ready, as its publish left it");
-  else if (proof.lastAdd !== null) {
-    // agent-ready added again after agent-rework (a hand-over, then its labels put back) leaves agent-rework from before
-    // it, vouching for nothing since: it is added again (review pass 5).
-    const readyAt = lastAddOf(t, rules.readyLabelId);
-    if (readyAt === null) out.push("when agent-ready was added can't be read, so it can't be placed before agent-rework");
-    else if (readyAt >= proof.lastAdd) out.push("agent-ready was added after agent-rework (the ticket handed back and put back since), so agent-rework asks for nothing since: the maintainer adds agent-rework again");
-  }
+  else if (proof.lastAdd !== null) out.push(...pairOrderReasons(t, "ready", rules, proof.lastAdd));
   return { reasons: [...out, ...proof.reasons], lastAdd: proof.lastAdd };
+}
+
+/**
+ * The pair label's order against agent-rework's last add (`reworkAt`, ms): agent-ready, or for step 0's relabel for a
+ * CI failure agent-handed-back, last added before agent-rework was. agent-ready added again after agent-rework (a
+ * hand-over, then its labels put back) leaves agent-rework from before it, vouching for nothing since: it is added
+ * again (review pass 5); agent-handed-back added after it the same. A rework round's step 8 reads this rule too
+ * (precheck.ts `roundTicketReasons`, SMD-5327 PR 2b review pass 1).
+ */
+export function pairOrderReasons(t: Ticket, pair: "ready" | "handed-back", ids: { readyLabelId: string; handedBackLabelId: string }, reworkAt: number): string[] {
+  if (pair === "handed-back") {
+    const handedAt = lastAddOf(t, ids.handedBackLabelId);
+    if (handedAt === null) return ["when agent-handed-back was added can't be read, so it can't be placed before agent-rework"];
+    return handedAt >= reworkAt ? ["agent-handed-back was added after agent-rework, so agent-rework asks for nothing since: the maintainer adds agent-rework again"] : [];
+  }
+  const readyAt = lastAddOf(t, ids.readyLabelId);
+  if (readyAt === null) return ["when agent-ready was added can't be read, so it can't be placed before agent-rework"];
+  return readyAt >= reworkAt ? ["agent-ready was added after agent-rework (the ticket handed back and put back since), so agent-rework asks for nothing since: the maintainer adds agent-rework again"] : [];
 }
 
 /** The board checks for a rework ticket: In Progress, assigned to no one and delegated to no agent, every blocker settled, a title with nothing hidden. */

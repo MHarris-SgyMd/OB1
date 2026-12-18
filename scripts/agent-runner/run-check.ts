@@ -2826,7 +2826,10 @@ export async function selfCheck(): Promise<number> {
       const C = "Rabc123def0";
       const r = parseSecondReview(`${C} R1: addressed\n${C} R2: open — the name is unchanged\n${C} F3: addressed\n${C} R4: addressed\n${C} R4: open — half of it\n**${C} R5:** addressed\n${C} new: a new bug at g.ts:9\n${C} R7: addressed`, 5, C, "R");
       ok(JSON.stringify(r.addressed) === JSON.stringify([true, false, false, false, true]) && JSON.stringify(r.answered) === JSON.stringify([true, true, false, true, true]), "with the label R, `<code> R<n>:` lines answer the items, a bare `addressed` alone counting; an `F3:` line answers nothing");
-      ok(r.answers[1] === "open — the name is unchanged" && r.answers[3] === "open — half of it" && JSON.stringify(r.added) === JSON.stringify(["a new bug at g.ts:9", "R7: addressed"]), "an open answer keeps its words; a new problem and an answer past the last item are listed, the latter by its R label");
+      ok(r.answers[1] === "open — the name is unchanged" && r.answers[3] === "open — half of it" && JSON.stringify(r.added) === JSON.stringify(["a new bug at g.ts:9"]), "an open answer keeps its words; a new problem is listed, and an answer past the last item (R7 of five) is dropped, not listed: it answers no feedback the maintainer gave (review pass 1)");
+      const past = parseSecondReview(`${C} R7: open — something\n${C} F7: open — other`, 5, C, "R");
+      const pastF = parseSecondReview(`${C} F7: open — something`, 5, C);
+      ok(past.added.length === 0 && !past.answered.some(Boolean) && JSON.stringify(pastF.added) === JSON.stringify(["F7: open — something"]), "with R, an answer past the last item is dropped whatever it says; with F, the first run's, it is still listed as a new problem");
       const byF = parseSecondReview(`${C} R1: addressed\n${C} R2: open — x`, 2, C);
       const byR = parseSecondReview(`${C} F1: addressed\n${C} F2: open — x`, 2, C, "R");
       ok(!byF.answered.some(Boolean) && byF.added.length === 0 && !byR.answered.some(Boolean) && byR.added.length === 0, "an R answer isn't read as an F answer by default, nor an F answer as an R one");
@@ -2843,8 +2846,7 @@ export async function selfCheck(): Promise<number> {
         "R3 (the maintainer's line comment on scripts/x.ts line 12): Off by one. — the review left it unanswered",
         "R4 (the maintainer's line comment on scripts/y.ts): And here. — the review's answer: open — half of it",
         "a new problem the review found: a new bug at g.ts:9",
-        "a new problem the review found: R7: addressed",
-      ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item doesn't (${JSON.stringify(found)})`);
+      ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item, and an answer to an item past the last, doesn't (${JSON.stringify(found)})`);
       const done = parseSecondReview(ITEMS.map((_, i) => `${C} R${i + 1}: addressed`).join("\n"), ITEMS.length, C, "R");
       ok(roundResumeFindings(done, ITEMS).length === 0 && roundResumeFindings(parseSecondReview("", 2, C, "R"), ITEMS.slice(0, 2)).length === 2, "every item addressed and nothing new resumes nothing; an empty report leaves every item unanswered");
     });

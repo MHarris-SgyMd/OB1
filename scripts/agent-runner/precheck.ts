@@ -26,7 +26,7 @@ import { BACKLOG, IN_PROGRESS, entityNotFound } from "./board.ts";
 import { botLogin, scrubToken } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { maskTokens } from "./text.ts";
-import { labelProof, reworkBoardReasons } from "./rework.ts";
+import { labelProof, lastAddOf, pairOrderReasons, reworkBoardReasons } from "./rework.ts";
 import { HIDDEN_TEXT, SETTLED_STATE_TYPES, branchOfLabel, labelReasons, mentionsTicket, workReasons, type BranchPrs, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
 
 /** What the "nobody's work" reads need: git, the hermetic fetch, the runner's brain key and its optional GitHub read token. */
@@ -168,15 +168,20 @@ function textReasons(briefed: Briefed, fresh: { title: string; description: stri
  */
 export function workReasonsFor(identifier: string, facts: Facts, own: OwnWork): string[] {
   const out: string[] = [];
-  const since = Date.parse(own.since);
-  const ended = facts.prsOfBranch(own.branch)?.ended ?? [];
-  // A PR from the run's branch opened since the run began, by the App or anyone, that merged or closed: a person acted on
-  // this run's work. An opening time that can't be read, or a run start that can't, counts it: it errs to a person. The
-  // decisive reason goes first, so the reasons' cap never hides it.
-  const acted = ended.filter((p) => !Number.isFinite(since) || !Number.isFinite(Date.parse(p.createdAt)) || Date.parse(p.createdAt) >= since);
-  if (acted.length) out.push(`a PR from the run's branch ${own.branch}, opened since the run began, was merged or closed`);
+  // The decisive reason goes first, so the reasons' cap never hides it.
+  if (endedSince(facts, own.branch, own.since)) out.push(`a PR from the run's branch ${own.branch}, opened since the run began, was merged or closed`);
   out.push(...workReasons(identifier, withoutOwnWork(facts, own)).map((r) => `not nobody's work: ${r}`));
   return out;
+}
+
+/**
+ * Whether a PR from `branch` opened since `since`, by the App or anyone, merged or closed: a person acted on the run's
+ * (or the round's) work. An opening time that can't be read, or a start that can't, counts it: it errs to a person.
+ */
+function endedSince(facts: Facts, branch: string, since: string): boolean {
+  const from = Date.parse(since);
+  const ended = facts.prsOfBranch(branch)?.ended ?? [];
+  return ended.some((p) => !Number.isFinite(from) || !Number.isFinite(Date.parse(p.createdAt)) || Date.parse(p.createdAt) >= from);
 }
 
 /** Every code point that doesn't show, globally: taken out before masking, so one inside a token can't keep it whole. */
@@ -301,33 +306,68 @@ function answerOf(ticket: string[], work: string[]): PrecheckAnswer {
  * A rework round's own work (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review", "Before the push"): the
  * published run's claim, its PR (open, the App's, from the run's branch, at the head the round started from), and its
  * branch while at that head. Exact, not timed: the PR predates the round, so the first run's "opened since the run
- * began" (`workReasonsFor`) would never find it.
+ * began" (`workReasonsFor`) would never find it. `since` is when the round began (its record's `startedAt`): a PR from
+ * the run's branch opened since then that merged or closed is a person's act on the round's work, as for a first run.
+ *
+ * Own work is accepted only at `startHead`, so step 8 must never run again once the round's push may have landed: its
+ * own push would move the branch and the PR off that head and read as someone's. Step 0's settling of a push not known
+ * to have landed covers that path (SMD-5327 PR 2a), never a second step 8.
  */
-export type RoundWork = { claimId: string; branch: string; pr: number; startHead: string; bot: string | null };
+export type RoundWork = { claimId: string; branch: string; pr: number; startHead: string; bot: string | null; since: string };
 
-/** The labels besides agent-rework a round was taken with: agent-ready as the publish left it, or step 0's relabel for a CI failure (agent-handed-back on, agent-ready off). */
-export type RoundLabels = "ready" | "handed-back";
+/** The label besides agent-rework a round was taken with: agent-ready as the publish left it, or step 0's relabel for a CI failure (agent-handed-back on, agent-ready off). */
+export type RoundPair = "ready" | "handed-back";
+
+/**
+ * The labels a round was taken with (`pair`), and when, as the round was taken, agent-rework was last added
+ * (`reworkAt`, rework.ts `labelProof`'s `lastAdd`) and the pair's label was (`pairAt`, rework.ts `lastAddOf`), in ms
+ * (`roundLabelsOf` reads them from the row the round was taken by). Either added again since (agent-rework re-added
+ * mid-round, the pair's label taken off and put back) is the maintainer's new act, which step 8 reads as a reason.
+ */
+export type RoundLabels = { pair: RoundPair; reworkAt: number; pairAt: number };
 
 /** The labels' ids and the maintainer's Linear id, which a round's ticket checks read by. */
 export type RoundLabelIds = { reworkLabelId: string; readyLabelId: string; handedBackLabelId: string; maintainerId: string };
 
-const labelWords = (l: RoundLabels): string => (l === "ready" ? "agent-ready, no agent-handed-back" : "agent-handed-back, no agent-ready");
+const labelWords = (l: RoundPair): string => (l === "ready" ? "agent-ready, no agent-handed-back" : "agent-handed-back, no agent-ready");
+const pairName = (l: RoundPair): string => (l === "ready" ? "agent-ready" : "agent-handed-back");
+
+/**
+ * The labels a round is taken with, read from the ticket's row as the round is taken (`RoundLabels`): null when
+ * agent-rework's proof stops before its last add, or the pair's label has no add the history shows, and then the rule
+ * that takes the round has given its reason already.
+ */
+export function roundLabelsOf(row: Ticket, pair: RoundPair, ids: RoundLabelIds): RoundLabels | null {
+  const reworkAt = labelProof(row, ids.reworkLabelId, "agent-rework", ids.maintainerId).lastAdd;
+  const pairAt = lastAddOf(row, pair === "ready" ? ids.readyLabelId : ids.handedBackLabelId);
+  return reworkAt === null || pairAt === null ? null : { pair, reworkAt, pairAt };
+}
 
 /**
  * The reasons a round's ticket gives before its push (SMD-5327 PR 2b; docs, "Before the push"): In Progress, assigned and
  * delegated to no one, unblocked (rework.ts `reworkBoardReasons`); labelled agent-rework by the maintainer, its text not
- * edited since (rework.ts `labelProof`); labelled besides as when the round was taken (`labels`); and its title and
- * description the brief's own text.
+ * edited since (rework.ts `labelProof`); labelled besides as when the round was taken (`labels.pair`), that label last
+ * added before agent-rework was (rework.ts `pairOrderReasons`, the rule that took the round); neither label added
+ * again since the round was taken (`labels.reworkAt`, `labels.pairAt`); and its title and description the brief's own
+ * text.
  */
 export function roundTicketReasons(input: { briefed: Briefed; labels: RoundLabels; row: Ticket; fresh: { title: string; description: string } | null; ids: RoundLabelIds }): string[] {
-  const { row, ids } = input;
+  const { row, ids, labels } = input;
   const out = [...reworkBoardReasons(row)];
   if (!row.labelIds.includes(ids.reworkLabelId)) out.push("not labelled agent-rework");
-  out.push(...labelProof(row, ids.reworkLabelId, "agent-rework", ids.maintainerId).reasons);
+  const proof = labelProof(row, ids.reworkLabelId, "agent-rework", ids.maintainerId);
+  out.push(...proof.reasons);
   const ready = row.labelIds.includes(ids.readyLabelId);
   const handed = row.labelIds.includes(ids.handedBackLabelId);
-  const now: RoundLabels | null = ready === handed ? null : ready ? "ready" : "handed-back";
-  if (now !== input.labels) out.push(`relabelled since the round was taken (${labelWords(input.labels)}): it carries ${now === null ? (ready ? "both agent-ready and agent-handed-back" : "neither agent-ready nor agent-handed-back") : labelWords(now)} now`);
+  const now: RoundPair | null = ready === handed ? null : ready ? "ready" : "handed-back";
+  if (now !== labels.pair) out.push(`relabelled since the round was taken (${labelWords(labels.pair)}): it carries ${now === null ? (ready ? "both agent-ready and agent-handed-back" : "neither agent-ready nor agent-handed-back") : labelWords(now)} now`);
+  else if (proof.lastAdd !== null) {
+    // A proof that stopped early (its reasons say why) has nothing to order against, as in rework.ts.
+    out.push(...pairOrderReasons(row, labels.pair, ids, proof.lastAdd));
+    const at = roundLabelsOf(row, labels.pair, ids);
+    if (at !== null && at.reworkAt !== labels.reworkAt) out.push("agent-rework was added again since the round was taken: the maintainer's new add asks for a round of its own");
+    if (at !== null && at.pairAt !== labels.pairAt) out.push(`${pairName(labels.pair)} was taken off and added again since the round was taken`);
+  }
   out.push(...textReasons(input.briefed, input.fresh));
   return out;
 }
@@ -344,12 +384,16 @@ export function withoutRoundWork(facts: Facts, own: RoundWork): Facts {
 }
 
 /**
- * The reasons a round's work gives before its push (SMD-5327 PR 2b): its PR, as GitHub answers it, still open and at
- * the head the round started from; its branch there and at that head; and "nobody's work" counting none of the round's
- * own (`withoutRoundWork`): any other claim, branch or PR on the work is a reason.
+ * The reasons a round's work gives before its push (SMD-5327 PR 2b): a PR from the run's branch opened since the round
+ * began that merged or closed (as `workReasonsFor` reads a first run's; the published PR, opened before the round, is
+ * never one, and its own state is the next reason); its PR, as GitHub answers it, still open and at the head the round
+ * started from; its branch there and at that head; and "nobody's work" counting none of the round's own
+ * (`withoutRoundWork`): any other claim, branch or PR on the work is a reason.
  */
 export function roundWorkReasons(identifier: string, facts: Facts, own: RoundWork, pr: { state: "open" | "merged" | "closed"; head: string }): string[] {
   const out: string[] = [];
+  // The decisive reason goes first, so the reasons' cap never hides it (review pass 1: the first run's rule, kept).
+  if (endedSince(facts, own.branch, own.since)) out.push(`a PR from the run's branch ${own.branch}, opened since the round began, was merged or closed`);
   if (pr.state !== "open") out.push(`its PR #${own.pr} was ${pr.state}`);
   if (pr.head !== own.startHead) out.push(`its PR #${own.pr}'s head is ${pr.head.slice(0, 12)}, not ${own.startHead.slice(0, 12)} where the round started: someone pushed to its branch since`);
   const branch = facts.branches.filter((b) => b.name === own.branch);
@@ -367,6 +411,10 @@ export type RoundPrecheckDeps = PrecheckDeps & { pr: (n: number, branch: string)
  * and the rework board (for the labels' ids and the ticket's row), the ticket's text (closed, deleted or archived is
  * `closed`), the ticket's reasons (`roundTicketReasons`; one that is someone's act answers at once), then its PR and its
  * work (`roundWorkReasons`). A read that fails throws, as there: the rework label not found among them.
+ *
+ * The maintainer's feedback on the PR is not read again here (an item edited or withdrawn while the round worked):
+ * whether step 8 reads it again is PR 2c's to decide (SMD-5327 PR 2b review pass 1). Own work is exact at the start
+ * head (`RoundWork`), so this runs once, before the push, never after it.
  */
 export async function preRoundPushCheck(input: { briefed: Briefed; labels: RoundLabels; own: RoundWork }, deps: RoundPrecheckDeps): Promise<PrecheckAnswer> {
   const id = input.briefed.identifier;

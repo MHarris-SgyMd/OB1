@@ -571,7 +571,9 @@ function openedWith(lead: string): string {
  * - `<code> new: ...` lists a new problem (`added`), but for an empty one or one saying there is none. An answer to a
  *   label past the last finding is listed as one too (`F<n>: ...`), so nothing the read says of the changes is lost.
  * `label` is the one answers are read by: `F` for a first run's findings, `R` for a rework round's feedback items
- * (SMD-5327 PR 2b, brief.ts buildRoundReviewBrief). A line answering by the other label is no answer.
+ * (SMD-5327 PR 2b, brief.ts buildRoundReviewBrief). A line answering by the other label is no answer. With `R`, an
+ * answer to an item past the last one is dropped, not listed as a new problem: it answers feedback the maintainer
+ * never gave, so it must not resume the worker (`roundResumeFindings`; review pass 1). New problems come by `new:`.
  */
 export function parseSecondReview(report: string, count: number, code: string, label: AnswerLabel = "F"): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[] } {
   const yes = new Set<number>();
@@ -591,7 +593,9 @@ export function parseSecondReview(report: string, count: number, code: string, l
       const answer = unwrapped(opened, t[2]!);
       const bare = bareOf(answer);
       if (bare === "") continue;
-      if (n > count) added.push(`${label}${n}: ${answer}`);
+      if (n > count) {
+        if (label === "F") added.push(`F${n}: ${answer}`);
+      }
       else if (BARE_ADDRESSED.test(bare)) yes.add(n);
       else {
         no.add(n);
@@ -621,6 +625,10 @@ export function parseSecondReview(report: string, count: number, code: string, l
  * review's, and each new problem it listed. `parsed` is `parseSecondReview` of the review's report, read with the label
  * `R` over `items`. One finding a line (the resume brief lists them so, and the second read labels them F1, F2 …), so an
  * item's text is folded onto one line. None when every item was addressed and nothing new was found.
+ *
+ * The caller first checks the review produced a report: its answer code on some line. A review that took its way out,
+ * or wrote no report, reads here as every item unanswered and would resume the worker on all of them, where a first
+ * run sends a review with no report to a person (review pass 1).
  */
 export function roundResumeFindings(parsed: ReturnType<typeof parseSecondReview>, items: FeedbackItem[]): string[] {
   const line = (t: string): string => t.replace(/\s+/g, " ").trim();

@@ -31,6 +31,7 @@
 import { FRAGMENT } from "../changes-index.ts";
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
+import { OBJECT_ID } from "./rebase.ts";
 import { fileCapProblem, parseTree, type Tree } from "./size.ts";
 import { hostNameIn, hostPathsIn, scrubHost, scrubHostName, type HostPath } from "./text.ts";
 
@@ -579,14 +580,24 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
 /**
  * A rework round's reads against `main` (`GateInput.ciBase`, SMD-5327 PR 2b): `main`'s tree, for the CI-check set, and
  * the branch's net change against it, for the change record and the PR body's line; and what couldn't be read, which
- * fails the gate's reads as any other read does.
+ * fails the gate's reads as any other read does. `ciBase` must be a full commit id and in the branch's history (the
+ * round merged it): one that isn't is a read that failed, never a diff against whatever it names, since a change
+ * against a commit off the branch's history would name files the branch never touched and could hold a record the
+ * branch doesn't (review pass 1).
  */
 function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net: DiffEntry[]; unread: string[] } {
+  if (!OBJECT_ID.test(ciBase)) return { tree: null, net: [], unread: [`main's commit ${JSON.stringify(shown(ciBase, 80))}: not a full commit id`] };
   const unread: string[] = [];
   const list = input.deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-l", "-z", "--full-tree", ciBase]);
   const parsed = list.code === 0 ? parseTree(list.stdout) : null;
   const tree = parsed instanceof Map ? parsed : null;
   if (tree === null) unread.push(`main's names in ${shown(ciBase, 12)}: ${parsed === "unparsed" ? "an entry the gate couldn't parse" : parsed === "twins" ? "two paths that read as one name" : shown(list.stderr)}`);
+  // exit 0: main is in the branch's history; 1: it isn't; anything else: git failing. Only 0 reads the change.
+  const anc = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, input.branch]);
+  if (anc.code !== 0) {
+    unread.push(anc.code === 1 ? `the branch's change against main ${shown(ciBase, 12)}: main is not in the branch's history, so the round didn't merge it` : `whether main ${shown(ciBase, 12)} is in the branch's history: ${shown(anc.stderr) || `exit ${anc.code}`}`);
+    return { tree, net: [], unread };
+  }
   const diff = input.deps.git(["-C", input.bareRepo, "diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", ciBase, input.branch]);
   if (diff.code !== 0) unread.push(`the branch's change against main ${shown(ciBase, 12)}: ${shown(diff.stderr)}`);
   return { tree, net: diff.code === 0 ? parseNameStatus(diff.stdout) : [], unread };

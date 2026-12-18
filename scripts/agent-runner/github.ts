@@ -398,6 +398,10 @@ export function fetchMainCommand(opts: { bareRepo: string; remote: string; token
  * fetchMainCommand fetches `main`: the token in the environment, GIT_SAFE, hooks off, no tags, no submodules, no
  * maintenance or commit-graph write, and no ref written (the id is the one refspec, with no destination). An id that
  * isn't a full commit id is refused here, before any argv is made: a name would fetch whatever the remote calls so.
+ *
+ * It guarantees only that the object is in the bare repository with FETCH_HEAD at it, NOT that GitHub holds it: where
+ * the bare repository already holds the commit, git exits 0 without asking GitHub for it. The caller (PR 2c) takes the
+ * PR's head from GitHub (`branchHead`, or the PR's read) and compares it with the head the runner last pushed.
  */
 export function fetchCommitCommand(opts: { bareRepo: string; remote: string; commit: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
   if (!COMMIT_ID.test(opts.commit)) throw new Error("refusing to fetch: the commit to fetch isn't a full commit id");
@@ -443,6 +447,10 @@ export const WORKFLOW_REFUSAL = /^\[remote rejected\] \(refusing to allow a GitH
 
 /**
  * Read `git push --porcelain`'s line for the ref: pushed (`*` a new branch, ` ` a fast-forward) or already there (`=`).
+ * A forced update (`+`) is final and marked `overwritten`, whatever git's exit: the branch on GitHub was overwritten
+ * with a commit that doesn't descend from where it was. The runner never asks for one (no `--force`, no `+` refspec,
+ * and a round's lease checked to descend first), so only a person can sort out what was overwritten (SMD-5327 PR 2b
+ * review pass 1; before it, a `+` fell through to a failure to retry).
  * A refusal (`!`) is final when git says `rejected` (the branch is on GitHub at a commit this push doesn't descend
  * from) or `remote rejected` (GitHub refused it: a ruleset, a workflow file the App may not write, a hook), which only a
  * person can sort out, unless GitHub's words say it was passing (an internal error, a timeout, "try again"). A `remote
@@ -451,12 +459,13 @@ export const WORKFLOW_REFUSAL = /^\[remote rejected\] \(refusing to allow a GitH
  * path (the gate refuses one), so `main` changed a workflow since the run's base, and GitHub reads a new branch against
  * `main` as it is now.
  */
-export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string; workflow?: true } {
+export function pushOutcome(out: GitOut, branch: string): { ok: true } | { ok: false; final: boolean; detail: string; workflow?: true; overwritten?: true } {
   const ref = `refs/heads/${branch}`;
   // The line's middle field is `<source>:<destination>`; the source is the commit pushed, so match on the destination.
   const line = out.stdout.split("\n").find((l) => (l.split("\t")[1] ?? "").endsWith(`:${ref}`));
   const flag = line?.[0];
   if (out.code === 0 && (flag === "*" || flag === " " || flag === "=")) return { ok: true };
+  if (flag === "+") return { ok: false, final: true, overwritten: true, detail: `the push of ${branch} was a forced update: the branch on GitHub was overwritten with a commit that doesn't descend from where it was (${said(line?.split("\t")[2] ?? "forced update", 160)})` };
   if (flag === "!") {
     const why = said(line?.split("\t")[2] ?? "rejected", 160);
     // Read first: GitHub's refusal of a workflow file is never a passing error, and the file it names is free text that
@@ -531,7 +540,10 @@ async function branchAt(fetchImpl: Fetch, repo: string, token: string, branch: s
  * What a rework round asks of the App (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review"), offline until
  * PR 2c calls them:
  *   - `fetchCommit`: the PR's head, by its id, fetched into the bare repository (fetchCommitCommand), and FETCH_HEAD
- *     checked to be that very commit. No ref is written: until the caller holds the commit under a ref the sweep keeps
+ *     checked to be that very commit. That guarantees only the object in the bare repository with FETCH_HEAD at it,
+ *     NOT that GitHub holds it: a commit the bare repository already holds is "fetched" with GitHub never asked. The
+ *     caller (PR 2c) takes the PR's head from GitHub (`branchHead`, or the PR's read) and compares it with the head
+ *     the runner last pushed. No ref is written: until the caller holds the commit under a ref the sweep keeps
  *     (live-run.ts BARE_REFS_KEPT), the next sweep may remove it;
  *   - `pushRound`: the round's head pushed under a lease on the head the round started from (pushRoundCommand), after
  *     a check in the bare repository that it descends from that head, made before any token is minted;
@@ -540,7 +552,7 @@ async function branchAt(fetchImpl: Fetch, repo: string, token: string, branch: s
  */
 export type RoundGitHub = {
   fetchCommit: (sha: string) => Promise<{ ok: true } | { ok: false; detail: string; final?: true }>;
-  pushRound: (opts: { branch: string; commit: string; expect: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true }>;
+  pushRound: (opts: { branch: string; commit: string; expect: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true; overwritten?: true }>;
   branchHead: (branch: string) => Promise<{ ok: true; sha: string | null } | { ok: false; detail: string }>;
 };
 
@@ -588,7 +600,7 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
     return risky.length ? { final: true, detail: `refusing to ${verb} from a bare repository whose config sets ${risky.slice(0, 5).join(", ")}: the runner writes no such key, so it was tampered with` } : null;
   };
   /** A push with a token of its own (pushCommand, pushRoundCommand), read by pushOutcome. No token, no push: nothing can have reached GitHub (`unsent`; live.ts says the branch wasn't pushed). */
-  const pushWith = async (branch: string, command: (token: string) => { argv: string[]; env: Record<string, string> }): Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true }> => {
+  const pushWith = async (branch: string, command: (token: string) => { argv: string[]; env: Record<string, string> }): Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true; overwritten?: true }> => {
     const t = await mintToken();
     if (!t.ok) return { ok: false, unsent: true, detail: t.detail };
     try {

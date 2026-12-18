@@ -282,7 +282,9 @@ export async function selfCheck(): Promise<number> {
     const rej = pushOutcome(out("!", 1), BRANCH);
     ok(!rej.ok && rej.final, "a rejection is final");
     const forced = pushOutcome(out("+"), BRANCH);
-    ok(!forced.ok && !forced.final, "a forced update is never read as a push the runner made");
+    const forcedLate = pushOutcome(out("+", 1), BRANCH);
+    ok(!forced.ok && forced.final && forced.overwritten === true && forced.detail.includes("overwritten") && !forcedLate.ok && forcedLate.final && forcedLate.overwritten === true, "a forced update is never read as a push the runner made: it is final and says the branch was overwritten, whatever git's exit (review pass 1; it was a failure to retry)");
+    ok(!("overwritten" in rej) && !("overwritten" in pushOutcome({ code: 128, stdout: "", stderr: "fatal" }, BRANCH)), "no other outcome says overwritten");
     const down = pushOutcome({ code: 128, stdout: "", stderr: "fatal: unable to access 'https://github.com/…': Could not resolve host" }, BRANCH);
     ok(!down.ok && !down.final && down.detail.includes("exited 128") && down.detail.includes("Could not resolve host"), "git failing before any ref is a retry, with git's words");
     const otherRef = pushOutcome({ code: 0, stdout: `*\trefs/heads/x:refs/heads/x\t[new branch]\n`, stderr: "" }, BRANCH);

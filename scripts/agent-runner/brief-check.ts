@@ -369,7 +369,10 @@ export async function selfCheck(): Promise<number> {
       git(["-C", seed, "add", "only-on-branch.txt"]);
       git(["-C", seed, "commit", "-q", "-m", "[core] the first run (SMD-9)"]);
       const roundBase = git(["-C", seed, "rev-parse", "HEAD"]).stdout.trim();
-      git(["-C", seed, "push", "-q", "origin", ROUND]);
+      // A tag on the branch's own commit, in the bare repository: a fetch of the branch without --no-tags follows it.
+      git(["-C", seed, "tag", "round-tag", roundBase]);
+      git(["-C", seed, "push", "-q", "origin", ROUND, "refs/tags/round-tag"]);
+      ok(git(["-C", bare, "rev-parse", "--verify", "-q", "refs/tags/round-tag"]).stdout.trim() === roundBase, "the fixture's bare repository holds a tag on the branch's commit, so a fetch that follows tags would bring it");
       const dest = join(fixture, "round-clone");
       const r = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest, git });
       ok(r.ok && r.problem === null, `prepareRoundClone succeeds${r.ok ? "" : `: ${r.problem}`}`);
@@ -391,6 +394,12 @@ export async function selfCheck(): Promise<number> {
       ok(!stuck.ok && stuck.problem?.includes("on no branch"), "a switch that says it worked but left HEAD elsewhere is refused: HEAD is read back");
       const missing = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-none", dest: join(fixture, "round-clone-3"), git });
       ok(!missing.ok && missing.problem?.includes("fetch of agent/smd-9-none"), "a branch the bare repository doesn't hold fails at the fetch");
+      const ran: string[][] = [];
+      const counting = (args: string[]) => { ran.push(args); return git(args); };
+      const glob = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-*", dest: join(fixture, "round-clone-4"), git: counting });
+      const odd = prepareRoundClone({ bareRepo: bare, branch: "main", dest: join(fixture, "round-clone-5"), git: counting });
+      const globBase = takeRoundBase({ clone: dest, branch: "agent/*", base: roundBase, bot: BOT, git: counting });
+      ok(!glob.ok && glob.problem?.includes("is not the runner's agent/smd-<n>-<slug>") && !odd.ok && !globBase.ok && globBase.problem?.includes("is not the runner's") && ran.length === 0 && !existsSync(join(fixture, "round-clone-4")), "a branch outside the runner's shape (a `*` that would make the refspec a glob, or another name) is refused by both before any git runs (review pass 1)");
     });
   } finally {
     rmSync(fixture, { recursive: true, force: true });
