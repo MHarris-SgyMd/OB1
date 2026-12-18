@@ -72,10 +72,9 @@ yet built):
   holds a write key" becomes the `run` key's rule.
   Measured on 2026-12-18 (`brain-coordinator.md`, "Measured"): the reason
   given does not hold. n8n 2.40.6 wrote its trigger's request to its store with
-  saving on and with saving off in a workflow's settings, so a run's input now
-  goes by reference (the maintainer's decision of that day). An
-  `application/octet-stream` response is written to disk unless the node says
-  how to read it, and with progress saving on a node's data is in the store.
+  saving on and with saving off in a workflow's settings. The maintainer
+  decided that day that a run's input goes by reference; neither record is
+  rewritten to that yet (SMD-5535).
 - Gate 1's reading holds. With decision 2 reversed, every brain runs
   software under the SUL, which the maintainer accepted.
 
