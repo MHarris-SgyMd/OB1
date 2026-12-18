@@ -128,8 +128,19 @@ export function said(name, answer) {
 /** An operation's value, or a thrown error that says the refusal (its `code` on the error, for a caller to branch on). */
 export async function value(brain, name, input) {
   const a = await brain.call(name, input);
-  if (!a.ok) throw Object.assign(new Error(said(name, a)), { code: a.body?.code ?? null, status: a.status });
+  // The refusal's issues ride the error for a caller to read (never printed: their messages can quote a value).
+  if (!a.ok) throw Object.assign(new Error(said(name, a)), { code: a.body?.code ?? null, status: a.status, issues: Array.isArray(a.body?.issues) ? a.body.issues : [] });
   return a.body;
+}
+
+/**
+ * Whether a refusal is a brain's that does not know `field`: its strict input parse names an unrecognized key, with
+ * no path (the issue `{path: "", message: 'Unrecognized key: "field"'}`). A refusal AT the field is this brain
+ * refusing the value, not the field (review pass 1 of SMD-5432: the walk looked for that one, which no older brain
+ * sends, and so never fell back).
+ */
+export function unknownField(err, field) {
+  return err?.code === "REFUSED_INPUT" && (err.issues ?? []).some((i) => i?.path === "" && typeof i?.message === "string" && i.message.includes(`"${field}"`));
 }
 
 /**
@@ -194,7 +205,7 @@ export async function* thoughts(brain, { holding = [] } = {}, log = () => {}) {
         yield t;
       }
     } catch (err) {
-      if (seen.size || err.code !== "REFUSED_INPUT" || !/\bat has_metadata\b/.test(err.message)) throw err;
+      if (seen.size || !unknownField(err, "has_metadata")) throw err;
       log("this brain's list_thoughts takes no has_metadata (it predates SMD-5432): reading every thought instead");
       yield* pages(brain, {});
       return;

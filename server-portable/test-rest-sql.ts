@@ -7650,16 +7650,24 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
     // thought instead, says so once, and the backfill states the same sets as on a brain that takes it.
     let refusedFilter = 0;
     const older = { call: async (name: string, input: Record<string, unknown>) => {
-      if (name === "list_thoughts" && "has_metadata" in input) { refusedFilter++; return { status: 400, ok: false, headers: new Headers(), sent: true, body: { code: "REFUSED_INPUT", issues: [{ path: "has_metadata", message: "Unrecognized key" }] } }; }
+      // An older brain's list_thoughts refuses the field it does not know as the REST app refuses any unknown field:
+      // list_thought_ids given it answers that very refusal (review pass 1: a hand-made shape, at the field, passed
+      // where a real older brain's refusal, unrecognized at no path, did not).
+      if (name === "list_thoughts" && "has_metadata" in input) { refusedFilter++; return writer.call("list_thought_ids", { limit: 1, has_metadata: input.has_metadata }); }
       return writer.call(name, input);
     } };
     const olderSaid: string[] = [];
     // A walk with no fallback throws the refusal: this row fails, not the suite.
     const onOlder = await backfillCorrespondents(older, { dryRun: true, selfEmails: self }, (l: string) => olderSaid.push(l)).catch((e: Error) => ({ gmail: -1, stated: -1, seen: -1, threw: e.message }));
     const onNewer = await backfillCorrespondents(writer, { dryRun: true, selfEmails: self }, quiet);
+    const { thoughts: walk40 } = await import(`${R}/lib/brain.mjs`);
+    const refusingKey = { call: async (name: string, input: Record<string, unknown>) => name === "list_thoughts" ? writer.call(name, { ...input, has_metadata: "two words" }) : writer.call(name, input) };
+    const badKeySaid: string[] = [];
+    const badKeyWalk = await (async () => { for await (const _ of walk40(refusingKey, { holding: ["gmail"] }, (l: string) => badKeySaid.push(l))) { /* read */ } return "finished"; })().catch((e: Error) => e.message);
     assert(refusedFilter === 1 && olderSaid.filter((l) => l.includes("takes no has_metadata")).length === 1
+        && badKeyWalk.startsWith("list_thoughts: 400 REFUSED_INPUT (at has_metadata)") && badKeySaid.length === 0
         && onOlder.gmail === onNewer.gmail && onOlder.stated === onNewer.stated && onOlder.seen > onNewer.seen,
-      `on a brain whose list_thoughts refuses has_metadata, the walk reads every thought instead, said once, and the backfill finds the same Gmail thoughts and sets; on this brain it reads the Gmail ones alone (${JSON.stringify({ refusedFilter, olderSaid: olderSaid.length, older: { gmail: onOlder.gmail, seen: onOlder.seen }, newer: { gmail: onNewer.gmail, seen: onNewer.seen } })})`);
+      `on a brain whose list_thoughts refuses has_metadata as a field it does not know (the REST app's own refusal), the walk reads every thought instead, said once, and the backfill finds the same Gmail thoughts and sets; on this brain it reads the Gmail ones alone; a refusal at has_metadata (a bad key on this brain) is thrown, not taken for an older brain (badKey: ${badKeyWalk.slice(0, 70)}; ${JSON.stringify({ refusedFilter, olderSaid: olderSaid.length, older: { gmail: onOlder.gmail, seen: onOlder.seen }, newer: { gmail: onNewer.gmail, seen: onNewer.seen } })})`);
 
     // The reserved keys are the core's; BRAIN_URL unset is refused, and one holding credentials or a query is refused
     // without them.
@@ -7684,7 +7692,16 @@ console.log("\n[41] list_thoughts' has_metadata through both doors (SMD-5432): t
     await sql`INSERT INTO thoughts (content, metadata, created_at)
       SELECT '[41] mail ' || n, jsonb_build_object('type', CASE WHEN n % 2 = 0 THEN 'reference' ELSE 'observation' END, 'gmail', jsonb_build_object('gmail_id', 'm41-' || n)), now() - interval '2 days' + n * interval '190 milliseconds'
         FROM generate_series(1, 10) n`;
-    const mails = (await sql`SELECT id::text AS id FROM thoughts WHERE metadata ? 'gmail' ORDER BY created_at, id`).map((r: { id: string }) => r.id);
+    // Metadata of other shapes, raw (no write takes them, but the column holds any jsonb): an array holding the key as
+    // an element and a bare string are no object holding it; a null value is held; a key nested under another is not
+    // at the top level.
+    await sql`INSERT INTO thoughts (content, metadata, created_at) VALUES
+      ('[41] shape: array', '["gmail", "other"]'::jsonb, now() - interval '3 days'),
+      ('[41] shape: string', '"gmail"'::jsonb, now() - interval '3 days'),
+      ('[41] shape: nested', '{"outer": {"gmail": {}}}'::jsonb, now() - interval '3 days'),
+      ('[41] shape: null value', '{"gmail": null}'::jsonb, now() - interval '3 days')`;
+    const [{ nullHolder }] = await sql`SELECT id::text AS "nullHolder" FROM thoughts WHERE content = '[41] shape: null value'`;
+    const mails = (await sql`SELECT id::text AS id FROM thoughts WHERE jsonb_typeof(metadata) = 'object' AND metadata ? 'gmail' AND content <> '[41] shape: null value' ORDER BY created_at, id`).map((r: { id: string }) => r.id);
     const walk = async (query: string) => {
       const pages: string[][] = [];
       let after = "";
@@ -7698,14 +7715,15 @@ console.log("\n[41] list_thoughts' has_metadata through both doors (SMD-5432): t
       return { pages, refused: 0 };
     };
     const whole = await walk("has_metadata=gmail&sort=oldest&limit=1000");
+    const shapes = (await walk("has_metadata=gmail&sort=oldest&limit=1000")).pages.flat().filter((id) => !mails.includes(id));
     const byFours = await walk("has_metadata=gmail&sort=oldest&limit=4");
     const newest = await walk("has_metadata=gmail&limit=4");
     const references = await walk("has_metadata=gmail&type=reference&sort=oldest&limit=1000");
-    assert(mails.length === 10 && whole.pages.length === 1 && same(whole.pages[0], mails)
-        && same(byFours.pages.map((p) => p.length), [4, 4, 2]) && same(byFours.pages.flat(), mails)
-        && same(newest.pages.flat(), [...mails].reverse()) && newest.pages.length === 3
+    assert(mails.length === 10 && whole.pages.length === 1 && same(whole.pages[0], [nullHolder, ...mails]) && same(shapes, [nullHolder])
+        && same(byFours.pages.map((p) => p.length), [4, 4, 3]) && same(byFours.pages.flat(), [nullHolder, ...mails])
+        && same(newest.pages.flat(), [nullHolder, ...mails].reverse()) && newest.pages.length === 3
         && references.pages.length === 1 && references.pages[0].length === 5 && references.pages[0].every((id) => mails.includes(id)),
-      `a walk of the 10 Gmail thoughts among 10,000 others reads the 10 in one page of a thousand, three of four (4, 4, 2), newest first the reverse, and beside type=reference the five of that type (${JSON.stringify({ mails: mails.length, whole: whole.pages.map((p) => p.length), byFours: byFours.pages.map((p) => p.length), newest: newest.pages.length, references: references.pages.map((p) => p.length) })})`);
+      `a walk of the 10 Gmail thoughts among 10,000 others reads the 10 in one page of a thousand (and the object holding gmail as null, the oldest; no array holding it as an element, no bare string, no nested key), three of four (4, 4, 3), newest first the reverse, and beside type=reference the five of that type (${JSON.stringify({ mails: mails.length, whole: whole.pages.map((p) => p.length), byFours: byFours.pages.map((p) => p.length), newest: newest.pages.length, references: references.pages.map((p) => p.length) })})`);
 
     // MCP: the same list; a key with a space, one of 65 characters, and an empty one refused at has_metadata.
     const overMcp = await mcp("list_thoughts", { has_metadata: "gmail", sort: "oldest", limit: 1000 });
@@ -7713,9 +7731,9 @@ console.log("\n[41] list_thoughts' has_metadata through both doors (SMD-5432): t
     const refusals = await Promise.all(["two%20words", "k".repeat(65), ""].map((k) => rest("GET", `/v1/thoughts?has_metadata=${k}`)));
     const refusedMcp = await mcp("list_thoughts", { has_metadata: "two words" });
     const at = (a: Answer) => (a.body.issues as { path: string }[] | undefined)?.map((i) => i.path).join(",");
-    assert(!overMcp.isError && same(mcpIds, mails)
-        && refusals.every((a) => a.status === 400 && a.body.code === "REFUSED_INPUT" && at(a) === "has_metadata") && refusedMcp.isError,
-      `MCP's list_thoughts lists the same ten, by their ID lines; a key with a space, one of 65 characters and an empty one are refused at has_metadata over REST, and over MCP (${JSON.stringify({ mcp: mcpIds.length, refusals: refusals.map((a) => `${a.status} ${a.body.code} ${at(a)}`), refusedMcp: refusedMcp.isError })})`);
+    assert(!overMcp.isError && same(mcpIds, [nullHolder, ...mails])
+        && refusals.every((a) => a.status === 400 && a.body.code === "REFUSED_INPUT" && at(a) === "has_metadata") && refusedMcp.isError && refusedMcp.text.includes("has_metadata"),
+      `MCP's list_thoughts lists the same eleven, by their ID lines; a key with a space, one of 65 characters and an empty one are refused at has_metadata over REST, and over MCP (${JSON.stringify({ mcp: mcpIds.length, refusals: refusals.map((a) => `${a.status} ${a.body.code} ${at(a)}`), refusedMcp: refusedMcp.isError })})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE '[41] %'`;
   }

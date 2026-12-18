@@ -667,7 +667,10 @@ export type ListFilters = {
    * list. Absent: every row.
    */
   trustIn?: string[];
-  /** SMD-5432: a key the metadata holds at its top level, whatever its value (`metadata ? key`). Absent: every row. */
+  /**
+   * SMD-5432: a key the metadata holds at its top level, whatever its value: an object's key (`metadata ? key` on an
+   * object alone, since `?` also matches an array's string element or a bare string, review pass 1). Absent: every row.
+   */
   hasMetadata?: string;
   /** SMD-2995: newest (the default) or oldest first. */
   sort?: ListSort;

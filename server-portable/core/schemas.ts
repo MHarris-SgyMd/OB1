@@ -321,7 +321,7 @@ export const SPECS = {
       actor: actorInput,
       // SMD-1724: the ladder's words at or above it, a clause beside them.
       min_trust: minTrustInput,
-      // SMD-5432: a key the metadata holds at its top level, whatever its value — `metadata ? key`, which 001's GIN index
+      // SMD-5432: a key the metadata object holds at its top level, whatever its value — `metadata ? key`, which 001's GIN index
       // on metadata serves — so a client lists one kind of thought (the atomizer's mail, `gmail`) without walking them all.
       // Printable ASCII with no space, as a metadata key is in practice; at most 64 characters.
       has_metadata: z.string().regex(/^[!-~]{1,64}$/, "a metadata key: 1-64 printable ASCII characters, no space").optional().describe("Only thoughts whose metadata holds this key at its top level, whatever its value (e.g. gmail)"),
