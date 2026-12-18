@@ -1675,10 +1675,19 @@ export const ROLE_GRANTS = Object.freeze({
   // to work_claim_waits (INSERT) and ob1_work_claim_waiting reads the newest
   // (SELECT). No UPDATE or DELETE: a stamp is history, and the trigger refuses
   // both for the owner too.
+  // Ticket approvals (174, SMD-5000): approve_ticket adds an approval and closes
+  // the decider's open one (INSERT, UPDATE: the trigger refuses any change but
+  // a window's close), withdraw_ticket_approval closes them (UPDATE), and
+  // ticket_approvals reads them (SELECT). approval_deciders is SELECT alone, so
+  // no server role can name a decider: declare_approval_decider is the
+  // operator's, by psql. The copy is read from thought_sources and a key's
+  // revocation from ob1_agent_keys, the server group's SELECTs.
   claims: Object.freeze([
     Object.freeze({ table: "work_claims", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "115" }),
     Object.freeze({ table: "work_claim_cap_settings", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "140" }),
     Object.freeze({ table: "work_claim_waits", privileges: Object.freeze(["SELECT", "INSERT"]), since: "158" }),
+    Object.freeze({ table: "ticket_approvals", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "174" }),
+    Object.freeze({ table: "approval_deciders", privileges: Object.freeze(["SELECT"]), since: "174" }),
   ]),
   // A closed ticket's claims (118, SMD-3600): board-sync's role ends every
   // unreleased claim on a ticket the brain records as settled, through
@@ -1760,6 +1769,29 @@ export const ROLE_GRANTS = Object.freeze({
     // group's among them, so a role provisioned from this list holds what one carried at the upgrade does (review pass 2).
     // Its INSERT and UPDATE are the structure group's alone: a deliverables writer never sets the repository.
     Object.freeze({ table: "subject_repo_settings", privileges: Object.freeze(["SELECT"]), since: "153" }),
+  ]),
+  // Support records (173, SMD-3896): what a derived thought rests on, how each
+  // source bears on it and which sets of them suffice. Written through
+  // record_support, read through support_of, support_dependents and the
+  // thought_support_entries view (SECURITY INVOKER, PUBLIC's EXECUTE). The
+  // record is a `support` facet, closed, written and named when a new one
+  // replaces it: SELECT, INSERT and UPDATE on thought_facets, the INSERT only
+  // the structure and deliverables groups grant otherwise (Postgres grants it
+  // per table, so a role holding this group writes any facet kind, as one
+  // holding either of those does). The read's states: SELECT on
+  // ob1_superseded_by and thought_forgotten, which the capture group holds too,
+  // listed so the group stands beside capture or not. A view needs its own
+  // SELECT. A thought's existence and its KEY SHARE locks are the capture
+  // group's. Soft: the server first calls these in SMD-3896 PR 2, whose
+  // preflight row checks the group; a role without it is refused the calls,
+  // naming the table or the view, and nothing else.
+  support: Object.freeze([
+    Object.freeze({ table: "thought_facets",    privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "042" }),
+    // 153 (SMD-3887) carries SELECT on the subject-key repository to every role reading or writing thought_facets.
+    Object.freeze({ table: "subject_repo_settings", privileges: Object.freeze(["SELECT"]), since: "153" }),
+    Object.freeze({ table: "ob1_superseded_by", privileges: Object.freeze(["SELECT"]), since: "068" }),
+    Object.freeze({ table: "thought_forgotten", privileges: Object.freeze(["SELECT"]), since: "139" }),
+    Object.freeze({ view: "thought_support_entries", privileges: Object.freeze(["SELECT"]), since: "173" }),
   ]),
   // The community schemas under schemas/ (SMD-1796), applied by hand beside the
   // migrations. Upstream's files granted these to Supabase's `service_role`
@@ -1899,7 +1931,7 @@ export const MIGRATE_LOCK_HOLDER_SQL = `
  */
 export const MIGRATION_EXIT = 75;
 /** The order groups are issued and documented in; a plain `migrate.ts --grant <role>` issues them all. */
-export const ROLE_GRANT_GROUPS = Object.freeze(["capture", "server", "worker", "extraction", "structure", "querylog", "jobs", "pages", "claims", "closedclaims", "priority", "items", "deliverables", "community", "recipes"]);
+export const ROLE_GRANT_GROUPS = Object.freeze(["capture", "server", "worker", "extraction", "structure", "querylog", "jobs", "pages", "claims", "closedclaims", "priority", "items", "deliverables", "support", "community", "recipes"]);
 /**
  * Groups a release removed, each with why: `migrate.ts --groups` refuses one by
  * name rather than as an unknown word. `sleep` was the sleep scheduler's read
