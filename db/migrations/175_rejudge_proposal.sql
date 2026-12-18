@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 174: a pending supersession proposal is set stale on request, so
+-- Migration 175: a pending supersession proposal is set stale on request, so
 --                the next consolidation pass judges its pair again —
 --                rejudge_supersession_proposal (SMD-4446 PR 4)
 -- =============================================================================
@@ -76,7 +76,7 @@
 --   One new function and one comment amended in place. No table, column,
 --   trigger or index; nothing runs at apply time but the DDL, and no row is
 --   written. MINOR under MAINTAINING.md's versioning.
---   test-schema [158], test-upgrade [20de].
+--   test-schema [159], test-upgrade [20df].
 --
 -- Prerequisites
 --   029 (supersession_proposals) and 063 (the stale status). Applied by
@@ -96,7 +96,7 @@ BEGIN
                     AND conname = 'supersession_proposals_status_check'
                     AND pg_get_constraintdef(oid) LIKE '%''stale''%') THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 174 needs 029 (supersession_proposals) and 063 (the stale proposal status); this schema lacks them',
+      MESSAGE = 'migration 175 needs 029 (supersession_proposals) and 063 (the stale proposal status); this schema lacks them',
       -- ASCII only: Bun's client hands a HINT holding a non-ASCII character back mis-decoded (030's fourth review pass).
       HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
@@ -184,7 +184,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION rejudge_supersession_proposal(uuid) IS
-  'Asks for a pending supersession proposal''s pair to be judged again (174, SMD-4446): sets the row stale, so the next consolidation pass, whatever key wrote the row, judges the pair at the texts as they stand and replaces the row (a conflict found again at the floor: 063) or settles it (rejected with the pass''s note: 067); a decide-mode pass of version 6 records the pair''s settled parts first (151). For a pending proposal a pass that judges otherwise should see: a pair that holds a proposal that is not stale is never a candidate. Two answers write nothing and are values, each {ok: false, error, id}: NOT_FOUND (no such proposal, or a thought of its pair is gone and took it); NOT_PENDING, with status (accepted or rejected: a decision stands, and is undone by a decision). Otherwise {ok: true, action, id, was, newer_id}: action requested (was pending, now stale), stands (already stale: nothing written) or judged (pending under the locks and not the judgement the request found, by its judged_at: the pass judged the pair again while the call waited, and nothing is written); newer_id is the thought the pass pools for it. Only the status moves: the verdict, reason, judge key and fingerprints stay as judged, the lineage row is left alone, and no work is queued (the pass pools a stale row''s newer thought itself). Who asked is not recorded. Raises (invalid_parameter_value) on a NULL id. Takes the supersession advisory lock, then the row, as review_supersession_proposal does; the lock is held to the end of the caller''s transaction, so call it as a statement of its own, as db/consolidate.ts does (its read of the pair''s candidacy comes first: reads that write nothing and take no lock; the function itself asks nothing of the pair). Above READ COMMITTED a row moved since the transaction''s snapshot raises a serialization failure at the row''s lock. Writes no thought. Migration 174 / SMD-4446.';
+  'Asks for a pending supersession proposal''s pair to be judged again (175, SMD-4446): sets the row stale, so the next consolidation pass, whatever key wrote the row, judges the pair at the texts as they stand and replaces the row (a conflict found again at the floor: 063) or settles it (rejected with the pass''s note: 067); a decide-mode pass of version 6 records the pair''s settled parts first (151). For a pending proposal a pass that judges otherwise should see: a pair that holds a proposal that is not stale is never a candidate. Two answers write nothing and are values, each {ok: false, error, id}: NOT_FOUND (no such proposal, or a thought of its pair is gone and took it); NOT_PENDING, with status (accepted or rejected: a decision stands, and is undone by a decision). Otherwise {ok: true, action, id, was, newer_id}: action requested (was pending, now stale), stands (already stale: nothing written) or judged (pending under the locks and not the judgement the request found, by its judged_at: the pass judged the pair again while the call waited, and nothing is written); newer_id is the thought the pass pools for it. Only the status moves: the verdict, reason, judge key and fingerprints stay as judged, the lineage row is left alone, and no work is queued (the pass pools a stale row''s newer thought itself). Who asked is not recorded. Raises (invalid_parameter_value) on a NULL id. Takes the supersession advisory lock, then the row, as review_supersession_proposal does; the lock is held to the end of the caller''s transaction, so call it as a statement of its own, as db/consolidate.ts does (its read of the pair''s candidacy comes first: reads that write nothing and take no lock; the function itself asks nothing of the pair). Above READ COMMITTED a row moved since the transaction''s snapshot raises a serialization failure at the row''s lock. Writes no thought. Migration 175 / SMD-4446.';
 
 -- ---------------------------------------------------------------------------
 -- 2. The status column's comment, which names one way to stale
@@ -201,6 +201,6 @@ DECLARE
 BEGIN
   IF v_status IS NOT NULL AND position('rejudge_supersession_proposal' IN v_status) = 0 THEN
     EXECUTE format('COMMENT ON COLUMN supersession_proposals.status IS %L', v_status
-      || ' A pending row is also set stale on request, whether or not its texts have moved, for the next pass to judge its pair again (rejudge_supersession_proposal, migration 174).');
+      || ' A pending row is also set stale on request, whether or not its texts have moved, for the next pass to judge its pair again (rejudge_supersession_proposal, migration 175).');
   END IF;
 END $$;

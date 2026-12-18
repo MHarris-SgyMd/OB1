@@ -4949,18 +4949,18 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
   }
 }
 
-console.log("\n[158] Migration 174: a pending proposal set stale on request — rejudge_supersession_proposal moves the status alone, under the supersession lock: the verdict, the judge key and both fingerprints as judged, a note left as it was, no lineage mark and no claim queued; the pair a candidate again, for the pass to replace the row or settle it; a second request writes nothing; a decided row, a person's or the pass's own, refused as a value and left as it was; a stale row at its texts accepted without force; a role without UPDATE on the table refused by it (SMD-4446 PR 4)");
+console.log("\n[159] Migration 175: a pending proposal set stale on request — rejudge_supersession_proposal moves the status alone, under the supersession lock: the verdict, the judge key and both fingerprints as judged, a note left as it was, no lineage mark and no claim queued; the pair a candidate again, for the pass to replace the row or settle it; a second request writes nothing; a decided row, a person's or the pass's own, refused as a value and left as it was; a stale row at its texts accepted without force; a role without UPDATE on the table refused by it (SMD-4446 PR 4)");
 {
   const file = files.find((f) => f.endsWith("_rejudge_proposal.sql")) ?? "no _rejudge_proposal.sql";  // by name: renumbered when main takes its number
   const NUM = file.slice(0, 3);
   const SIG = "rejudge_supersession_proposal(uuid)";
-  const ACTOR = { name: "[158] a reviewer", via: "test" };
+  const ACTOR = { name: "[159] a reviewer", via: "test" };
   const PASS_ACTOR = { name: "consolidator", via: "consolidate", session: "consolidate:stub+writer@p4d6" };
   const V5 = "consolidate:stub+writer@p4d5", V6 = "consolidate:stub+writer@p4d6", EXTRACT = "extract:stub@p1";
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
   await restoreShipped("rebuild_derived", "settle_supersession_proposal", "record_supersession_proposal", "review_supersession_proposal", "consolidation_candidates");
   await reapply(file);
-  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[158]%'`);
+  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[159]%'`);
 
   try {
     // The shape: one function of one argument, not SECURITY DEFINER, its comment naming this file; in the body its
@@ -5005,10 +5005,10 @@ console.log("\n[158] Migration 174: a pending proposal set stale on request — 
     // A value as JSON, an object's keys in order: jsonb hands an answer's back in its own.
     const J = (v: unknown) => JSON.stringify(v !== null && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v);
 
-    const a = await pair("[158] the plan: ship the quay importer by Friday, and the count stands at 40", "[158] the quay importer shipped on Thursday, and the count is 52 now", 70);
+    const a = await pair("[159] the plan: ship the quay importer by Friday, and the count stands at 40", "[159] the quay importer shipped on Thursday, and the count is 52 now", 70);
     const pid = (await propose(a.O, a.N))!;
     // A second pending proposal, on another pair, standing by: a request for one row moves no other.
-    const by = await pair("[158] the quay importer's log is kept for a week", "[158] the quay importer's log is kept for a month since June", 78);
+    const by = await pair("[159] the quay importer's log is kept for a week", "[159] the quay importer's log is kept for a month since June", 78);
     const pidBy = (await propose(by.O, by.N))!;
     const byBefore = await row(pidBy);
     // A note on the pending row, as only a hand puts one there: the request leaves it (review pass 1: it cleared it, where it says the status alone moves).
@@ -5044,7 +5044,7 @@ console.log("\n[158] Migration 174: a pending proposal set stale on request — 
       `asked again of a stale row, the request stands: the row is not written a second time (${J(again)})`);
 
     // A stale row at the texts it was judged at is accepted without force: the accept reads the fingerprints, not the status.
-    const b = await pair("[158] the review of the quay importer is open, and the door is red", "[158] the review of the quay importer closed on Monday, and the door is blue now", 72);
+    const b = await pair("[159] the review of the quay importer is open, and the door is red", "[159] the review of the quay importer closed on Monday, and the door is blue now", 72);
     const pidB = (await propose(b.O, b.N))!;
     await rejudge(pidB);
     const accepted = (await one<{ r: { ok: boolean; error?: string } }>(`SELECT review_supersession_proposal($1::uuid, 'accept', 'read both', NULL, $2::jsonb, false) AS r`, [pidB, J(ACTOR)])).r;
@@ -5069,7 +5069,7 @@ console.log("\n[158] Migration 174: a pending proposal set stale on request — 
     const ofSettled = await rejudge(pid);
     assert(settled.ok === true && settledRow.status === "rejected" && settledRow.note === note && J(ofSettled) === J({ ok: false, error: "NOT_PENDING", id: pid, status: "rejected" }) && J(await row(pid)) === J(settledRow) && !(await isCand(a)),
       `the pass settles the stale row with its own note, and its rejection is refused NOT_PENDING and left as it was, the pair held (${J(settled).slice(0, 60)}; ${J(ofSettled)})`);
-    const c = await pair("[158] the quay importer reads forty rows a second", "[158] the quay importer reads four hundred rows a second since the rewrite", 74);
+    const c = await pair("[159] the quay importer reads forty rows a second", "[159] the quay importer reads four hundred rows a second since the rewrite", 74);
     const pidC = (await propose(c.O, c.N))!;
     const personal = (await one<{ r: { ok: boolean } }>(`SELECT review_supersession_proposal($1::uuid, 'reject', 'both stand', NULL, $2::jsonb, false) AS r`, [pidC, J(ACTOR)])).r;
     const personalRow = await row(pidC);
@@ -5079,9 +5079,9 @@ console.log("\n[158] Migration 174: a pending proposal set stale on request — 
 
     // Who may ask: the function runs as its caller, and the table decides. A role that may read the proposals and
     // not write them is refused by the table; one that holds UPDATE too is answered.
-    const d = await pair("[158] the quay importer's owner is the platform team", "[158] the quay importer moved to the data team in March", 76);
+    const d = await pair("[159] the quay importer's owner is the platform team", "[159] the quay importer moved to the data team in March", 76);
     const pidD = (await propose(d.O, d.N))!;
-    const ROLE = "ob1_158_reader";
+    const ROLE = "ob1_159_reader";
     await db.exec(`DROP ROLE IF EXISTS ${ROLE}; CREATE ROLE ${ROLE}; GRANT SELECT ON supersession_proposals TO ${ROLE}`);
     const as = async (): Promise<string> => {
       try {
@@ -5111,7 +5111,7 @@ console.log("\n[158] Migration 174: a pending proposal set stale on request — 
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {
-    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[158]%'`).catch(() => undefined);
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[159]%'`).catch(() => undefined);
   }
 }
 

@@ -1071,7 +1071,7 @@ export function waitingPartsSql(pending?: string): string {
  * pool rule adds itself. `leaves`: the reader is a judge-mode pass that reads the parts, and leaves a pair that
  * holds an undecided one to a decide-mode pass (db/consolidate-review.ts's staleRepoolSql says why of each term).
  * Here since SMD-4446 PR 4's review pass 1, for the sleep scheduler too: it read consolidation's pool as drained
- * while a proposal waited stale with no claim, which a request (174's rejudge_supersession_proposal) leaves on an
+ * while a proposal waited stale with no claim, which a request (175's rejudge_supersession_proposal) leaves on an
  * idle brain, as a rebuild's requeue under another judge's key always did.
  */
 export function staleToPoolSql(leaves: boolean): string {

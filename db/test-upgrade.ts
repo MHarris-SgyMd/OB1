@@ -8938,7 +8938,7 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20de] Migration 174: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row, is told the pair was judged and leaves the replaced row pending, and so is one that found the row pending and waited on the advisory lock while it was set stale and replaced; a re-apply is a no-op (SMD-4446 PR 4)");
+console.log("\n[20df] Migration 175: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row, is told the pair was judged and leaves the replaced row pending, and so is one that found the row pending and waited on the advisory lock while it was set stale and replaced; a re-apply is a no-op (SMD-4446 PR 4)");
 {
   const theRejudge = MIGRATIONS.find((f) => /^\d{3}_rejudge_proposal\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = theRejudge.slice(0, 3);
@@ -8957,7 +8957,7 @@ console.log("\n[20de] Migration 174: onto a populated brain at the file before i
   // is rejected by a reviewer, and one is left for a reviewer to decide while a request waits.
   const pairs: { older: string; newer: string; id: string }[] = [];
   for (const [o, n] of [["the count stands at 40", "the count is 52 now"], ["the review is open", "the review closed"], ["the rota is Ana's", "the rota went to Cy"], ["the gate opens at nine", "the gate opens at ten now"]]) {
-    const older = await thought(`upgrade 174: ${o}`), newer = await thought(`upgrade 174: ${n}`);
+    const older = await thought(`upgrade 175: ${o}`), newer = await thought(`upgrade 175: ${n}`);
     const id = String((await sql`SELECT record_supersession_proposal(${older}::uuid, ${newer}::uuid, 'newer_supersedes_older', 0.9, 'made up for the upgrade', 0.8, ${V5}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb) AS id`)[0].id);
     pairs.push({ older, newer, id });
   }
@@ -9100,7 +9100,7 @@ console.log("\n[20de] Migration 174: onto a populated brain at the file before i
   // is set stale (by hand here; a rebuild takes the lock) and the pass's replacement makes it pending again,
   // another judgement by its time. Pending both times: read by the status alone, the request set the fresh
   // proposal stale. It is told the pair was judged, and writes nothing.
-  const flipOlder = await thought("upgrade 174: the lamp is out"), flipNewer = await thought("upgrade 174: the lamp was relit");
+  const flipOlder = await thought("upgrade 175: the lamp is out"), flipNewer = await thought("upgrade 175: the lamp was relit");
   const flip = String((await sql`SELECT record_supersession_proposal(${flipOlder}::uuid, ${flipNewer}::uuid, 'newer_supersedes_older', 0.9, 'made up for the upgrade', 0.8, ${V5}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb) AS id`)[0].id);
   const flipJudged = String((await sql`SELECT judged_at::text AS t FROM supersession_proposals WHERE id = ${flip}::uuid`)[0].t);
   const sixth = new SQL({ url: URL_, max: 1 }), seventh = new SQL({ url: URL_, max: 1 });

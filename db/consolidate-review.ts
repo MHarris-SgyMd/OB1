@@ -324,7 +324,7 @@ export async function printList(ctx: ReviewContext, status: string | undefined, 
     if (p.status === "pending" || p.status === "stale") {
       // Commands as they run: a placeholder the shell cannot parse rather
       // than `newer|older`, which it would read as a pipe (review pass 3).
-      // A stale row (063: a text moved under the verdict; 174: a rejudge was asked) is the next pass's
+      // A stale row (063: a text moved under the verdict; 175: a rejudge was asked) is the next pass's
       // to replace or settle (067), and a reviewer's to decide sooner. Its accept takes --force where a
       // text has moved, as a pending row's does, and not for being stale: the accept reads the texts.
       // (Review pass 1 of SMD-4446 PR 4: the line gave --force for every stale row, so one set stale on
@@ -465,7 +465,7 @@ export function printCounts({ out }: ReviewContext, c: Counts, label: string): v
 export async function printQueue(ctx: ReviewContext, { statusOnly: STATUS_ONLY, dryRun: DRY_RUN, has102: HAS_102 }: { statusOnly: boolean; dryRun: boolean; has102: boolean }): Promise<void> {
   const { sql, job: JOB, out } = ctx;
   // 063 (SMD-1732): a stale row is a pending verdict whose texts moved under
-  // it, or since 174 one an operator asked to have judged again; 067 (SMD-2297): the next pass judges the pair again and REPLACES the
+  // it, or since 175 one an operator asked to have judged again; 067 (SMD-2297): the next pass judges the pair again and REPLACES the
   // row when it proposes the pair again, and SETTLES it — a rejection with
   // the pass's note — when it does not. The rejected count says how many are
   // the pass's; each stale row is placed against the pools (see
@@ -791,9 +791,9 @@ export type ReviewRun = {
   stoppedEarly: () => boolean;
 };
 
-/** 174's answers (rejudge_supersession_proposal): the request made, already standing, or met by a judgement the pass made while it waited (`judged`); or a refusal as a value. */
+/** 175's answers (rejudge_supersession_proposal): the request made, already standing, or met by a judgement the pass made while it waited (`judged`); or a refusal as a value. */
 type Rejudged = { ok: boolean; error?: string; action?: "requested" | "stands" | "judged"; id?: string; was?: string; status?: string; newer_id?: string };
-/** Postgres's words for a brain short of 174: no such function. */
+/** Postgres's words for a brain short of 175: no such function. */
 const REJUDGE_MISSING = /rejudge_supersession_proposal\(uuid\) does not exist/;
 
 /**
@@ -869,8 +869,8 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
   if (REJUDGE) {
     // No key is resolved for a request, which records nobody; it is the next write.
     if (stoppedEarly()) return 130;
-    // 174's request (SMD-4446 PR 4): a pending proposal set stale, under 029's lock, and nothing else written. A
-    // brain short of 174 has no such function: the one error the request meets there, named with its file.
+    // 175's request (SMD-4446 PR 4): a pending proposal set stale, under 029's lock, and nothing else written. A
+    // brain short of 175 has no such function: the one error the request meets there, named with its file.
     //
     // Before it, a read of the pair (review pass 2). A pair the candidate rule no longer admits is not judged again:
     // the pass settles its stale proposal with no judgement of its texts (the leftover rule), a rejection no second
@@ -906,7 +906,7 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
       const res = await sql`SELECT rejudge_supersession_proposal(${REJUDGE}::uuid) AS r`
         .then((rows: { r: Rejudged }[]) => rows[0].r, (e: unknown) => (REJUDGE_MISSING.test((e as Error).message) ? null : Promise.reject(e)));
       if (res === null) {
-        err(`  --rejudge needs migration 174 (db/migrations/174_rejudge_proposal.sql): it is not applied on this brain (cd db && bun migrate.ts --url <url>), or it is recorded and the function was dropped since (cd db && bun migrate.ts --url <url> --reapply runs every file again, with the server and every worker stopped)`);
+        err(`  --rejudge needs migration 175 (db/migrations/175_rejudge_proposal.sql): it is not applied on this brain (cd db && bun migrate.ts --url <url>), or it is recorded and the function was dropped since (cd db && bun migrate.ts --url <url> --reapply runs every file again, with the server and every worker stopped)`);
         code = 1;
       } else if (res.ok && res.action === "judged") {
         // The pass replaced the row while the request waited on it: the judgement asked for has just been made.

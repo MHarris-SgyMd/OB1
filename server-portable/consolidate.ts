@@ -677,7 +677,7 @@ export const PASS_SETTLED_PREFIX = "settled by the pass:";
 /**
  * Why a proposal is stale, as the lines that count the stale ones say it (--status, db/rebuild.ts --status,
  * preflight's proposals row): 063's rebuild found a text moved, or an operator asked for the pair to be judged again
- * (174's rejudge_supersession_proposal, SMD-4446 PR 4). One spelling: until 174 each of the three typed the first
+ * (175's rejudge_supersession_proposal, SMD-4446 PR 4). One spelling: until 175 each of the three typed the first
  * cause alone, which a row set stale on request made untrue.
  */
 export const STALE_WHY = "a text moved under the verdict, or a rejudge was asked";
