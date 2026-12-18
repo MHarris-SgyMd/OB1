@@ -63,6 +63,9 @@ import { feedbackFor } from "./rework.ts";
 import { DEFAULT_STATE, recordFile, runDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
 import { claimsDir, writeToken } from "./claims.ts";
 import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, readPublished, readRework, reworkRulesOf, runnerHolderOf, type ReworkRead } from "./rework-reads.ts";
+import { narrowNeighbours, ownClaims, type IsOwn } from "./near.ts";
+import { briefNeighbours } from "./brief.ts";
+import { ownClaimsFrom } from "./near-records.ts";
 import {
   HIDDEN_TEXT,
   boardReasons,
@@ -358,6 +361,14 @@ export type Deps = {
    * round in).
    */
   rework?: { state: string; runnerDir: string };
+  /**
+   * Where the runner keeps its run records and its claims' tokens, to tell its own claims next door, which hold nothing
+   * (SMD-5415, near.ts): the tick (tick.ts `selectionDeps`) and the dry run's main give it. Null, no claim next door is
+   * the runner's; a claim reached through a settled ticket holds nothing all the same. Required, so a call that leaves
+   * it out doesn't compile (review pass 1); null compiles too, so tick-check holds the tick's value by driving a whole
+   * tick (review pass 4).
+   */
+  own: { state: string; runnerDir: string } | null;
 };
 /**
  * The dry run's answer: every verdict, why claims couldn't be read (when they couldn't), the ticket a run would take, and
@@ -381,8 +392,20 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   // read hold every ticket, so then none is asked, and readNeighbours sends nothing for none.
   const clear = candidates.filter((id) => workReasons(id, work).length === 0);
   const near = await readNeighbours(deps.fetch, cfg, deps.keys.brain, clear);
-  const facts: Facts = { ...work, neighbours: (id) => near.get(id) ?? { notRun: "the neighbours were not read" } };
+  // Two kinds of live claim next door hold nothing (SMD-5415, near.ts): one reached through a settled ticket, and the
+  // runner's own on a published run. The rule (select.ts) sees the read narrowed.
+  const isOwn = deps.own ? await ownClaimsFrom(deps.own, [...near.values()], (keys) => readClaims(deps.fetch, cfg, deps.keys.brain, keys)) : () => false;
+  const facts: Facts = { ...work, neighbours: (id) => narrowNeighbours(near.get(id) ?? { notRun: "the neighbours were not read" }, isOwn) };
   const verdicts = select(board.tickets, facts, rules);
+  // The live claims next door that hold nothing, as notes in the brief's words, so the dry run's text and the tick's
+  // log (for its candidates) show them, not the worker's brief alone (SMD-5415 review pass 2): five at most, the rest
+  // counted. They come from the read before its narrowing, which takes them out.
+  for (const v of verdicts) {
+    const read = near.get(v.identifier);
+    const passed = read ? (briefNeighbours(read, isOwn).passed ?? []) : [];
+    if (passed.length === 0) continue;
+    v.notes = [...(v.notes ?? []), ...passed.slice(0, 5).map((p) => `a live claim next door holds nothing (SMD-5415): ${p}`), ...(passed.length > 5 ? [`and ${passed.length - 5} more live claims next door that hold nothing`] : [])];
+  }
   const out: DryRun = { tickets: board.tickets.length, claimsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts, board };
   if (!deps.rework) return out;
   // After the selection, on its own reads, and apart from its answer. A rework read that fails says so in one note:
@@ -568,7 +591,7 @@ export async function main(io: Io): Promise<number> {
       if (hasAclEntry(ls.stdout)) return refuse("an access control list is on the runner's directory, config or a key, and one can grant what the mode doesn't: remove it (chmod -N)");
     }
     const safeFetch = noRedirect(io.fetch);
-    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir } });
+    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, own: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir } });
     // The board the verdicts were read from is for the tick (cut 3c-2b): neither --json nor the text prints it.
     const { board: _board, ...shown } = result;
     // What a run would run on (SMD-5250). The stamp's name is probes.ts's, imported here alone: the tick, which imports
@@ -939,6 +962,70 @@ async function selfCheck(): Promise<number> {
     await ok(() => seen.join() === "SMD-1", "the neighbours are asked only for a ticket past the label and board checks");
   });
 
+  await section("the neighbour rule's reach (SMD-5415): a live claim through a settled ticket, and the runner's own, hold nothing", async () => {
+    const UNTIL = "2026-12-23T00:00:00.000Z";
+    const live = (holder: string, piece: string | null = null) => ({ holder, piece, state: "live", expiresAt: UNTIL });
+    const lapsedBy = (holder: string) => ({ holder, piece: null, state: "lapsed", expiresAt: UNTIL });
+    const n = (key: string, via: Neighbour["via"], claims: Neighbour["claims"]): Neighbour => ({ key, relation: "relates_to", via, claims });
+    const through = (key: string) => ({ key, relation: "relates_to" });
+    const none: IsOwn = () => false;
+    const keys = (r: NeighboursRead) => ("notRun" in r ? "notRun" : r.neighbours.map((x) => x.key).join());
+
+    const mixed: NeighboursRead = { known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")]), n("SMD-4446", null, [live("claude-code", "PR 3d-2")]), n("SMD-4630", through("SMD-4600"), [lapsedBy("codex")])] };
+    const narrowed = narrowNeighbours(mixed, none);
+    await ok(() => keys(narrowed) === "SMD-4446,SMD-4630" && !("notRun" in narrowed) && narrowed.known === true, `a live claim through a settled ticket is taken out; one a link away, and a lapsed one through a settled ticket, stay (${keys(narrowed)})`);
+    await ok(() => keys(narrowNeighbours(mixed, (k) => k === "SMD-4446")) === "SMD-4630", "the runner's own live claim a link away is taken out too");
+    const both: NeighboursRead = { known: true, neighbours: [n("SMD-9", through("SMD-8"), [live("codex"), { holder: "codex", piece: null, state: "paused", expiresAt: UNTIL }])] };
+    await ok(() => { const r = narrowNeighbours(both, none); return !("notRun" in r) && r.neighbours.length === 1 && r.neighbours[0].claims.map((c) => c.state).join() === "paused"; }, "a claim in a state the rule doesn't know stays, even through a settled ticket: the rule holds the ticket for it");
+    await ok(() => { const r = narrowNeighbours({ notRun: "claimed_neighbours answered 500" }, none); return "notRun" in r && r.notRun === "claimed_neighbours answered 500"; }, "a read that did not run passes as it came");
+    // Review pass 4: the dry run's one isOwn answers for every candidate's read, so a ticket a link from one
+    // candidate can be two links, through a settled ticket, from another. There it is said as the run's read after its
+    // claim says it.
+    const twoAway: NeighboursRead = { known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")])] };
+    const said = (briefNeighbours(twoAway, () => true).passed ?? []).join(" | ");
+    await ok(() => said.includes("two links away through settled work") && !said.includes("the runner's own claim"), `a claim through a settled ticket is said as that, even when the same ticket's claim is the runner's own a link from another candidate (${said})`);
+
+    // The board of 2026-12-16 (the ticket's table): SMD-4655 held only through settled tickets, SMD-4779 by a
+    // session's claim a link away.
+    const day: Record<string, NeighboursRead> = {
+      "SMD-4655": { known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")]), n("SMD-4645", through("SMD-4630"), [live("agent-runner")]), n("SMD-4446", through("SMD-4630"), [live("claude-code", "PR 3d-2")])] },
+      "SMD-4779": { known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")]), n("SMD-4645", through("SMD-5137"), [live("agent-runner")]), n("SMD-4446", null, [live("claude-code", "PR 3d-2")])] },
+    };
+    const pick = (narrow: boolean) => {
+      const vs = select([ticket({ identifier: "SMD-4655" }), ticket({ identifier: "SMD-4779", createdAt: "2026-11-02T00:00:00.000Z" })], facts({ neighbours: (id) => (narrow ? narrowNeighbours(day[id], none) : day[id]) }), RULES);
+      return (id: string) => vs.find((x) => x.identifier === id) as Verdict;
+    };
+    const now = pick(true);
+    await ok(() => now("SMD-4655").take && now("SMD-4655").reasons.length === 0, "the day's shape: SMD-4655, held only by claims through settled tickets, is taken");
+    await ok(() => !now("SMD-4779").take && now("SMD-4779").reasons.join() === `a live claim on its neighbour SMD-4446 (related to it) on its piece "PR 3d-2" by claude-code, until ${UNTIL}`, "and SMD-4779 is still skipped for its one claim a link away, named, the two through a settled ticket not");
+    const before = pick(false);
+    await ok(() => !before("SMD-4655").take && before("SMD-4655").reasons.length === 3, "unnarrowed, the same board holds both, as on 2026-12-16 (the rule's reach is the narrowing's alone)");
+
+    // The runner's own claim: its published run keeps the token, and the ticket's claims hold that run's claim.
+    const ownRuns = (key: string) => (key === "SMD-3716" ? [{ claimId: "c-3716", tokenKept: true }] : []);
+    const asked: string[][] = [];
+    const claimsWith = (over: Partial<Claim> = {}) => async (ks: string[]) => { asked.push(ks); return new Map<string, ClaimsRead>(ks.map((k) => [k, { claims: [claim({ id: "c-3716", issue: k, holder: "agent-runner", state: "live", ...over })], truncated: false }])); };
+    const direct: NeighboursRead = { known: true, neighbours: [n("SMD-3716", null, [live("agent-runner")]), n("SMD-4446", null, [live("claude-code")])] };
+    const isOwn = await ownClaims([direct], ownRuns, claimsWith());
+    await ok(() => isOwn("SMD-3716", live("agent-runner")) && JSON.stringify(asked) === '[["SMD-3716"]]', "a live claim a link away is the runner's own when its one published run keeps the token and the ticket's claims hold that run's claim, live, by the same holder; only that ticket's claims are asked");
+    await ok(() => !isOwn("SMD-3716", live("claude-code")) && !isOwn("SMD-3716", live("agent-runner", "PR 2")) && !isOwn("SMD-4446", live("claude-code")), "another holder's claim, a piece's claim, and a ticket with no published run are not the runner's");
+    await ok(async () => !(await ownClaims([direct], ownRuns, claimsWith({ id: "c-other" })))("SMD-3716", live("agent-runner")), "a claim whose id isn't the run's is not");
+    await ok(async () => !(await ownClaims([direct], ownRuns, claimsWith({ state: "released" })))("SMD-3716", live("agent-runner")), "the run's claim no longer live is not");
+    await ok(async () => !(await ownClaims([direct], () => [{ claimId: "c-3716", tokenKept: false }], claimsWith()))("SMD-3716", live("agent-runner")), "a run whose token isn't kept is not");
+    await ok(async () => !(await ownClaims([direct], () => [{ claimId: "c-3716", tokenKept: true }, { claimId: "c-3716b", tokenKept: true }], claimsWith()))("SMD-3716", live("agent-runner")), "two published runs on the ticket, not told apart, are not");
+    await ok(async () => !(await ownClaims([direct], () => ({ unreadable: "x" }), claimsWith()))("SMD-3716", live("agent-runner")), "runs that can't be read are not");
+    await ok(async () => !(await ownClaims([direct], ownRuns, async () => new Map<string, ClaimsRead>([["SMD-3716", { unreadable: "x" }]])))("SMD-3716", live("agent-runner")), "claims that can't be read are not");
+    const quiet: string[][] = [];
+    await ownClaims([{ known: true, neighbours: [n("SMD-3716", null, [lapsedBy("agent-runner")])] }, { notRun: "x" }], ownRuns, async (ks) => { quiet.push(ks); return new Map(); });
+    await ok(() => quiet.length === 0, "with no live whole-ticket claim on a ticket of a published run, no claims are asked");
+    const viaAsked: string[][] = [];
+    const viaOwn = await ownClaims([{ known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")])] }], ownRuns, async (ks) => { viaAsked.push(ks); return new Map(); });
+    const odd = await ownClaims([direct], ownRuns, async (ks) => new Map<string, ClaimsRead>(ks.map((k) => [k, { claims: [null, 7, "x"] as unknown as Claim[], truncated: false }])));
+    await ok(() => { try { return !odd("SMD-3716", live("agent-runner")); } catch { return false; } }, "a claims answer whose elements aren't objects is no claim of the runner's, and nothing throws (review pass 3)");
+    await ok(() => viaAsked.length === 0 && !viaOwn("SMD-3716", live("agent-runner")), "a neighbour through a settled ticket is never asked whose claim it is: its live claim holds nothing whoever holds it (review pass 2)");
+    await ok(() => { const r = narrowNeighbours(direct, isOwn); return keys(r) === "SMD-4446"; }, "narrowed by the runner's own: its claim goes, a session's a link away stays");
+  });
+
   await section("Linear's issue as the rule reads it, and the queries", async () => {
     const t9 = toTicket(issue({
       title: "Nine", priority: 4, createdAt: "2026-10-09T00:00:00.000Z", state: { name: "Icebox", type: "backlog" }, assignee: { id: "u9" }, delegate: { id: "agent" },
@@ -1276,7 +1363,7 @@ async function selfCheck(): Promise<number> {
       if (u.startsWith("http://127.0.0.1:8010/api/v1/claims?ticket=")) return json({ claims: u.includes("ticket=SMD-14&") ? [claim({ issue: "SMD-14", state: "lapsed", label: "codex@laptop michaelharris/smd-14-x" })] : u.includes("ticket=SMD-13&") ? [claim({ issue: "SMD-13", piece: "PR 2", state: "lapsed", label: "codex@laptop michaelharris/smd-13-piece" })] : [], truncated: false });
       return json({ message: "the stub doesn't know this URL" }, 404);
     };
-    const result = await dryRun(cfg, { gql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const result = await dryRun(cfg, { own: null, gql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN } });
     const verdict = (id: string) => result.verdicts.find((v) => v.identifier === id) as Verdict;
     const hdr = (s: { init?: RequestInit }) => (s.init?.headers ?? {}) as Record<string, string>;
     await ok(() => result.taken === "SMD-10" && result.verdicts[0].identifier === "SMD-11" && verdict("SMD-11").reasons.join() === "worktree /r (on smd-11-wip: no PR)", "the dry run skips the urgent ticket a worktree holds, and takes the next");
@@ -1307,16 +1394,56 @@ async function selfCheck(): Promise<number> {
     await ok(() => text.includes("A run would take SMD-10.") && text.includes("  SMD-13     skip  t\n      - branch smd-13-local (no PR)") && text.includes("reads only"), "the text names the ticket a run would take, and lists each skip with its reasons");
     await ok(() => render({ tickets: 1, board: NO_BOARD, claimsNote: null, taken: null, verdicts: [{ identifier: "SMD-1", title: "t", take: false, reasons: ["x"] }] }, cfg).endsWith("A run would take nothing: every ticket has a reason above.") && render({ tickets: 0, board: NO_BOARD, claimsNote: null, taken: null, verdicts: [] }, cfg).endsWith("A run would take nothing."), "with nothing taken, the last line says why: every ticket has a reason, or there is none");
     const before = sent.length;
-    const blind = await dryRun(noUrl, { gql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: null } });
+    const blind = await dryRun(noUrl, { own: null, gql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: null } });
     await ok(() => blind.taken === null && blind.claimsNote !== null && render(blind, noUrl).includes("would take nothing, since claims can't be read") && !sent.slice(before).some((s) => s.url.includes("pulls?state=all")), "with claims unreadable it takes nothing, says why, and looks up no branch's PRs");
     await ok(() => !sent.slice(before).some((s) => s.url.includes("/v1/claims/neighbours")), "with claims unreadable, no neighbours are asked: a run takes nothing then");
     const noClaimOps = sent.length;
-    const claimless = await dryRun(cfg, { gql, run, fetch: (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?") ? Promise.resolve(json({}, 404)) : fetchStub(u, init)), keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const claimless = await dryRun(cfg, { own: null, gql, run, fetch: (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?") ? Promise.resolve(json({}, 404)) : fetchStub(u, init)), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => claimless.claimsNote !== null && claimless.taken === null && !sent.slice(noClaimOps).some((s) => s.url.includes("/v1/claims/neighbours")), "a brain with no claim operations, whose neighbours could be read, is not asked them: claims unreadable, a run takes nothing");
     await ok(() => blind.verdicts.find((v) => v.identifier === "SMD-13")?.reasons.includes("branch smd-13-local (its PRs not looked up)") === true, "with claims unreadable, a branch's reason says its PRs weren't looked up, not that it is unmerged");
     const quiet = sent.length;
-    const onlyAssigned = await dryRun(cfg, { gql: async <T>(query: string) => ({ data: linearData(query, boardNodes.filter((n) => n.identifier === "SMD-15")) as T, errors: [] }), run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const onlyAssigned = await dryRun(cfg, { own: null, gql: async <T>(query: string) => ({ data: linearData(query, boardNodes.filter((n) => n.identifier === "SMD-15")) as T, errors: [] }), run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => onlyAssigned.taken === null && onlyAssigned.verdicts.length === 1 && !sent.slice(quiet).some((s) => s.url.startsWith("https://api.github.com/")), "with no ticket past the label and board checks, nothing is asked of GitHub");
+    // SMD-5415: the same board, SMD-10's neighbour now holding a live claim. Through a settled ticket it holds nothing;
+    // a link away it holds SMD-10, unless it is the runner's own on a published run whose token it keeps (the records
+    // under `own`).
+    const asked90: string[] = [];
+    const nearOf10 = (neighbours: unknown): Fetch => async (u, init) => {
+      if (u === "http://127.0.0.1:8010/api/v1/claims/neighbours?ticket=SMD-10") return json({ ticket: "SMD-10", known: true, neighbours, waitingRead: true });
+      if (u.startsWith("http://127.0.0.1:8010/api/v1/claims?ticket=SMD-90&")) return (asked90.push(u), json({ claims: [claim({ id: "c-SMD-90", issue: "SMD-90", holder: "agent-runner", state: "live" })], truncated: false }));
+      return fetchStub(u, init);
+    };
+    const liveOn90 = (via: unknown) => [{ key: "SMD-90", relation: "relates_to", via, claims: [{ holder: "agent-runner", piece: null, label: "x", state: "live", expiresAt: "2026-12-23T00:00:00.000Z", waiting: null }] }];
+    const throughSettled = await dryRun(cfg, { own: null, gql, run, fetch: nearOf10(liveOn90({ key: "SMD-5137", relation: "relates_to" })), keys: { brain: SENTINEL, github: GH_TOKEN } });
+    await ok(() => throughSettled.taken === "SMD-10", `the dry run takes a ticket whose only live claim next door is two links away through a settled ticket (SMD-5415; took ${throughSettled.taken})`);
+    const note10 = (r: DryRun) => (r.verdicts.find((x) => x.identifier === "SMD-10")?.notes ?? []).join(" | ");
+    await ok(() => note10(throughSettled).includes("a live claim next door holds nothing (SMD-5415): SMD-90 (related to SMD-5137, which is settled and related to it): a live claim by agent-runner, two links away through settled work"), `and its verdict notes the claim it passed over, so the dry run and the tick's log show it (review pass 2; ${note10(throughSettled)})`);
+    const seven = Array.from({ length: 7 }, (_, i) => ({ key: `SMD-${91 + i}`, relation: "relates_to", via: { key: "SMD-5137", relation: "relates_to" }, claims: [{ holder: "codex", piece: null, label: "x", state: "live", expiresAt: "2026-12-23T00:00:00.000Z", waiting: null }] }));
+    const many = await dryRun(cfg, { own: null, gql, run, fetch: nearOf10(seven), keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const manyNotes = many.verdicts.find((x) => x.identifier === "SMD-10")?.notes ?? [];
+    await ok(() => many.taken === "SMD-10" && manyNotes.filter((x) => x.startsWith("a live claim next door holds nothing (SMD-5415): ")).length === 5 && manyNotes.includes("and 2 more live claims next door that hold nothing"), `seven passed-over claims: five noted, the rest counted (review pass 3; ${manyNotes.length} notes)`);
+    const linkAway = await dryRun(cfg, { own: null, gql, run, fetch: nearOf10(liveOn90(null)), keys: { brain: SENTINEL, github: GH_TOKEN } });
+    await ok(() => linkAway.taken !== "SMD-10" && (linkAway.verdicts.find((x) => x.identifier === "SMD-10")?.reasons.join() ?? "").startsWith("a live claim on its neighbour SMD-90 (related to it) by agent-runner"), "and skips it for the same claim a link away, naming it, given no records");
+    const ownRoot = mkdtempSync(join(tmpdir(), "agent-runner-own-"));
+    try {
+      const ownState = join(ownRoot, "state");
+      const ownRunner = join(ownRoot, "runner");
+      startRecord(ownState, { run: "R90", ticket: "SMD-90", base: "b".repeat(40), branch: "agent/smd-90-x" });
+      updateRecord(runDir(ownState, "R90"), (r) => Object.assign(r, { head: "a".repeat(40), claimId: "c-SMD-90", pr: 390, step: "publish" }));
+      const withoutToken = await dryRun(cfg, { gql, run, fetch: nearOf10(liveOn90(null)), keys: { brain: SENTINEL, github: GH_TOKEN }, own: { state: ownState, runnerDir: ownRunner } });
+      await ok(() => withoutToken.taken !== "SMD-10" && (withoutToken.verdicts.find((x) => x.identifier === "SMD-10")?.reasons.join() ?? "").startsWith("a live claim on its neighbour SMD-90 (related to it) by agent-runner"), "a link away, the runner's published run without its token kept is not its own: the claim holds, named (review pass 5)");
+      writeToken(claimsDir(ownRunner), { id: "c-SMD-90", token: "wc_x", ticket: "SMD-90", piece: null, lease_seconds: 604800 });
+      const askedBefore = asked90.length;
+      const own = await dryRun(cfg, { gql, run, fetch: nearOf10(liveOn90(null)), keys: { brain: SENTINEL, github: GH_TOKEN }, own: { state: ownState, runnerDir: ownRunner } });
+      await ok(() => note10(own).includes("SMD-90 (related to it): the runner's own claim, on a PR it published"), `the runner's own claim passed over is noted as its own (${note10(own)})`);
+      await ok(() => own.taken === "SMD-10" && asked90.length > askedBefore, "with its token kept, the runner's own claim a link away on a published run holds nothing: the dry run takes the ticket, having read that ticket's claims");
+      // Review pass 1: a claims read that throws (the brain timed out) is unreadable: the claim holds, and the dry run
+      // doesn't throw.
+      const throwing: Fetch = async (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?ticket=SMD-90&") ? Promise.reject(new DOMException("timed out", "TimeoutError")) : nearOf10(liveOn90(null))(u, init));
+      await ok(async () => { const r = await dryRun(cfg, { gql, run, fetch: throwing, keys: { brain: SENTINEL, github: GH_TOKEN }, own: { state: ownState, runnerDir: ownRunner } }); return r.taken !== "SMD-10" && (r.verdicts.find((x) => x.identifier === "SMD-10")?.reasons.join() ?? "").startsWith("a live claim on its neighbour SMD-90"); }, "a claims read that throws leaves the claim holding, and the dry run doesn't throw (review pass 1)");
+    } finally {
+      rmSync(ownRoot, { recursive: true, force: true });
+    }
   });
 
   await section("rework (SMD-5325 PR 2): the reads that feed the rule, and the dry run's lines", async () => {
@@ -1528,7 +1655,7 @@ async function selfCheck(): Promise<number> {
       const SENTINEL_KEY = "sentinel-brain-key";
       const reworkDeps = { state, runnerDir: runner };
       const initiativesBefore = queries.filter((q) => q === INITIATIVE_QUERY).length;
-      const withRework = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const withRework = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => queries.filter((q) => q === INITIATIVE_QUERY).length - initiativesBefore === 1 && withRework.board.initiativeId === "i", "the dry run asks for the initiative once: readBoard answers its id, and the rework board reads by it (review pass 1)");
       await ok(() => !sentW.some((s) => /\/pulls\/\d+$/.test(s.url)), "with no runner's claim next door, no PR is read for whether it is open: only rework.ts runnersOwn reads that (review pass 1)");
       const w = withRework.rework;
@@ -1547,36 +1674,36 @@ async function selfCheck(): Promise<number> {
       // SMD-31's neighbour SMD-32 holds a live claim of the runner's: its published run's PR is read, and only it.
       nearOf = (t) => (t === "SMD-31" ? [{ key: "SMD-32", relation: "blocks", via: null, claims: [{ holder: "agent-runner", piece: null, label: "x", state: "live", expiresAt: "2026-12-20T00:00:00.000Z", waiting: null }] }] : []);
       const nearFrom = sentW.length;
-      const runnerNear = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const runnerNear = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => runnerNear.rework?.taken === "SMD-31" && sentW.slice(nearFrom).filter((s) => /\/pulls\/\d+$/.test(s.url)).map((s) => s.url).join() === `${REPO}/pulls/320`, "a runner's live claim next door: that neighbour's PR alone is read, found open, and holds nothing (review pass 1)");
       // Only where rework.ts runnersOwn reads it: a neighbour whose token is gone, or with two published runs, is read for
       // nothing (review pass 5).
       rmSync(join(claimsDir(runner), "c-SMD-32.json"));
       const noToken32From = sentW.length;
-      const noToken32 = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const noToken32 = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       writeToken(claimsDir(runner), { id: "c-SMD-32", token: "wc_x", ticket: "SMD-32", piece: null, lease_seconds: 604800 });
       startRecord(state, { run: "R2b", ticket: "SMD-32", base: "b".repeat(40), branch: "agent/smd-32-y" });
       updateRecord(runDir(state, "R2b"), (r) => Object.assign(r, { head: H, claimId: "c-SMD-32b", pr: 321, step: "publish" }));
       const twoRunsFrom = sentW.length;
-      const twoRuns32 = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const twoRuns32 = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       rmSync(runDir(state, "R2b"), { recursive: true });
       const prReadsFrom = (n: number) => sentW.slice(n).filter((s) => /\/pulls\/\d+$/.test(s.url));
       await ok(() => prReadsFrom(noToken32From).length === 0 && prReadsFrom(twoRunsFrom).length === 0 && noToken32.rework?.taken === null && twoRuns32.rework?.taken === null, "a runner's claim next door whose published run lost its token, or whose ticket has two published runs, has no PR state read: the claim holds the ticket (review pass 5)");
       pr320 = "closed";
-      const closedNear = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const closedNear = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => closedNear.rework?.taken === null && closedNear.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.includes("SMD-32")) === true, "the same claim with that PR closed holds the ticket");
       nearOf = () => [];
       pr320 = "open";
       const before = sentW.length;
       const reworkBoards = reworkReads;
-      const without = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT } });
+      const without = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT } });
       const tickRead = (r: DryRun) => JSON.stringify({ tickets: r.tickets, claimsNote: r.claimsNote, taken: r.taken, verdicts: r.verdicts, board: r.board });
       await ok(() => without.rework === undefined && tickRead(without) === tickRead(withRework) && !sentW.slice(before).some((s) => s.url === GRAPHQL_URL || s.url.includes("/pulls/300")) && reworkReads === reworkBoards, "a rework take changes nothing the tick reads: with no rework deps (the tick's call) nothing of rework is read, and the selection's answer is the same with or without it");
-      const noToken = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: null }, rework: reworkDeps });
+      const noToken = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: null }, rework: reworkDeps });
       await ok(() => noToken.rework?.taken === null && noToken.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.join() === "its PR 300's feedback can't be read: no read token: rework needs github.token", "with no read token, the rework ticket is skipped, saying rework needs github.token");
-      const noLabel = await dryRun(rcfg, { gql: async <T>(q: string) => ({ data: (q.includes("issueLabels") ? { issueLabels: { pageInfo: { hasNextPage: false }, nodes: [{ id: "L-ready", name: "agent-ready", team: { key: "SMD" } }, { id: "L-back", name: "agent-handed-back", team: { key: "SMD" } }] } } : linearData(q, readyBoard)) as T, errors: [] }), run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const noLabel = await dryRun(rcfg, { own: null, gql: async <T>(q: string) => ({ data: (q.includes("issueLabels") ? { issueLabels: { pageInfo: { hasNextPage: false }, nodes: [{ id: "L-ready", name: "agent-ready", team: { key: "SMD" } }, { id: "L-back", name: "agent-handed-back", team: { key: "SMD" } }] } } : linearData(q, readyBoard)) as T, errors: [] }), run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => noLabel.taken === "SMD-30" && noLabel.rework?.note?.includes("has a label named agent-rework yet") === true && render(noLabel, rcfg).includes("  neither team SMD nor the workspace has a label named agent-rework yet (the maintainer makes it), so no rework ticket is read.\n") && !render(noLabel, rcfg).includes("A rework round would take"), "without the label the dry run says so in one note, reads no rework ticket, and still takes the agent-ready one");
-      const broken = await dryRun(rcfg, { gql: async <T>(q: string, v?: Record<string, unknown>) => { if (isRework(q, v)) throw new Error("Linear answered 503"); return gql<T>(q, v); }, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const broken = await dryRun(rcfg, { own: null, gql: async <T>(q: string, v?: Record<string, unknown>) => { if (isRework(q, v)) throw new Error("Linear answered 503"); return gql<T>(q, v); }, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => broken.taken === "SMD-30" && broken.rework?.note === "the rework reads failed: Linear answered 503" && broken.rework.verdicts.length === 0, "a rework read that fails says so in one note, and the selection's verdicts stand");
       // The extra claims read failing (the brain's /v1/brain answering 500) is the extra ids' alone: a candidate's claims
       // are the selection's own read (review pass 4).
@@ -1593,17 +1720,17 @@ async function selfCheck(): Promise<number> {
       const gqlWider: Gql = async <T>(q: string, v?: Record<string, unknown>) => (isRework(q, v) ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: wider } } as T, errors: [] } : gql<T>(q, v));
       mkdirSync(runDir(state, "R7"), { recursive: true });
       writeFileSync(recordFile(runDir(state, "R7")), JSON.stringify({ ticket: "SMD-35", owed: [null] }));
-      const widened = await dryRun(rcfg, { gql: gqlWider, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const widened = await dryRun(rcfg, { own: null, gql: gqlWider, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       rmSync(runDir(state, "R7"), { recursive: true });
       const wv = (id: string) => widened.rework?.verdicts.find((v) => v.identifier === id);
       await ok(() => wv("SMD-34")?.take === false && wv("SMD-34")?.reasons.includes("in Backlog, not In Progress") === true && render(widened, rcfg).includes("4 ticket(s) labelled agent-rework in an open state."), "a ticket labelled agent-rework in Backlog is read, every open state as the board's query reads them, and skipped for its state (review pass 5)");
       await ok(() => widened.rework?.taken === "SMD-31" && wv("SMD-35")?.reasons.join() === "the runner's records can't be read: the run record R7 can't be read", "a malformed record of SMD-35 holds SMD-35 alone, and SMD-31 is still taken (review pass 5)");
       rmSync(join(claimsDir(runner), "c-SMD-31.json"));
-      const lost = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const lost = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => lost.rework?.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.join() === "its published run (R1) no longer keeps its claim's token", "the token looked for in the runner's claims directory: gone, the ticket is held");
       writeToken(claimsDir(runner), { id: "c-SMD-31", token: "wc_x", ticket: "SMD-31", piece: null, lease_seconds: 604800 });
       reviewTree = true;
-      const wip = await dryRun(rcfg, { gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const wip = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       reviewTree = false;
       await ok(() => wip.rework?.taken === null && wip.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.startsWith("worktree /w/review ")) === true && !gitCmds.some((c) => c.includes("status")), "a worktree on the run's branch at the PR's head holds the ticket, its reason naming it, and no git status is run: no worktree is the run's own (review pass 4, the maintainer's rule)");
     } finally {
