@@ -8,11 +8,13 @@
 //   neither side);
 // - freshness reads current, legacy or none (legacy is 061's backfill whose fingerprints still match: as fresh as
 //   current; stale and requested are left out, which is where a pending or failed re-derivation lands);
-// - a lineage row stale only through another thought's edit is not counted (decided 2026-12-18, after review pass 1
-//   found it): a proposal's and a relation's row name both texts, so an edit of one thought read every thought paired
-//   with it stale, the standing side of a proposal among them, and nothing judges a pending pair again on an edit (only
-//   an operator's rebuild asks), so the standing side stayed out. A stale row counts where this thought's own text moved
-//   under it, or where what moved cannot be read; the other thoughts are listed (`othersMoved`);
+// - a lineage row stale only through another thought's edit, or its removal, is not counted (decided 2026-12-18, after
+//   review pass 1 found it): a proposal's and a relation's row name both texts, so an edit of one thought read every
+//   thought paired with it stale, the standing side of a proposal among them, and nothing judges a pending pair again on
+//   an edit (only an operator's rebuild asks), so the standing side stayed out. A stale row counts where this thought's
+//   own text moved under it, or where what moved cannot be read; the other thoughts are listed (`othersMoved`). A
+//   requested row counts whoever's text moved (review pass 4): once a rebuild or a forget marks a shared row, the other
+//   thought is out again until the row is derived again, and a generated section's row only an operator clears;
 // - no axis reads unknown (unknown is never eligible: a record that could have left the thought out was not read);
 // - the review axis alone never leaves a thought out;
 // - a thought not found, or forgotten, is not eligible.
@@ -36,9 +38,10 @@ export type IneligibleReason =
   | { axis: "freshness"; state: Exclude<FreshnessState, "current" | "legacy" | "none"> };
 
 /**
- * The verdict, every reason that holds, and `othersMoved`: the other thoughts whose edit alone made a lineage row of this
- * one stale, a row the rule does not count (sorted, lower-cased; empty where there is none, and for an id that is no
- * thought). Listed whatever the verdict, so a reader sees what moved around a thought left in or out.
+ * The verdict, every reason that holds, and `othersMoved`: the other thoughts whose edit or removal alone made a lineage
+ * row of this one stale, a row the rule does not count (sorted, lower-cased; empty where there is none, and for an id
+ * that is no thought). Read from stale rows only: a requested row names none, and counts. Listed whatever the verdict,
+ * so a reader sees what moved around a thought left in or out.
  */
 export type Eligibility = { eligible: boolean; reasons: IneligibleReason[]; othersMoved: string[] };
 

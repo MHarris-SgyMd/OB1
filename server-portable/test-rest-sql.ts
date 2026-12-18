@@ -5070,8 +5070,15 @@ console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): P
   assert(fallsEdit.status === 200 && rawAfter.length === 2 && rawAfter.every((t) => t.freshness.state === "stale") && after.status === 200
       && !ra[0].eligible && why(ra[0]) === "validity:unresolved,freshness:stale" && ra[0].textMoved === true && same(ra[0].othersMoved, [])
       && ra[1].eligible && why(ra[1]) === "" && ra[1].textMoved === false && same(ra[1].othersMoved, [falls])
-      && afterMcp.text.includes(`- ${stands}: fit to act on; stale only through an edit of 1 other thought(s), not counted; `),
+      && afterMcp.text.includes(`- ${stands}: fit to act on; views stale only through 1 other thought(s) edited or removed, not counted; `),
     `the falling side edited: validity reads both sides stale; the falling side out, unresolved and stale on its own text; the standing side fit, the falling side in its othersMoved, said in the text (${rawAfter.map((t) => t.freshness.state).join()} | ${ra.map((t) => `${t.eligible}:${why(t)}:${t.othersMoved?.join("+")}`).join(" ")})`);
+  // Review pass 4: an operator's rebuild of the falling side marks the shared proposal stale (requested), which counts
+  // whoever's text moved: the standing side is out again until the pass judges the pair again.
+  const rebuilt = (await sql`SELECT rebuild_derived(${falls}::uuid, '[28b] operator: rebuild', false, NULL, false, false) AS r`)[0].r as Record<string, unknown>;
+  const afterRebuild = await rest("POST", "/v1/revalidate", { thoughts: [at(stands)] }, KEYS.reader);
+  const rr = (afterRebuild.body.thoughts ?? []) as R[];
+  assert(Number(rebuilt.stale_proposals) === 1 && afterRebuild.status === 200 && !rr[0].eligible && why(rr[0]) === "freshness:requested" && same(rr[0].othersMoved, []),
+    `an operator's rebuild of the falling side marks the proposal: the standing side reads requested, out again, and names no other (${JSON.stringify(rebuilt)} | ${rr.map((t) => `${t.eligible}:${why(t)}`).join()})`);
   // A capture-only key reads nothing; a fingerprint that is not 64 hex digits, and more than 100 thoughts, are the
   // input's own refusals.
   const hook = await rest("POST", "/v1/revalidate", { thoughts: [{ id: steady }] }, KEYS.hook);

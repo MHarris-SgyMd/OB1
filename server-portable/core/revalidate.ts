@@ -35,7 +35,8 @@ export type ThoughtVersion = { fingerprint: string; seq: number | null };
  * - `auditUnread`: the audit log could not be read now, so the seq was not compared and an event since cannot be seen
  *   (review pass 2: `moved` read false over it, with nothing to say so);
  * - `eligible` and `reasons`: the rule's verdict, every reason that holds, none when eligible;
- * - `othersMoved`: the other thoughts whose edit alone made a lineage row of this one stale, which the rule does not count.
+ * - `othersMoved`: the other thoughts whose edit or removal alone made a lineage row of this one stale, a row the rule
+ *   does not count (from stale rows only: a requested row counts, and names none).
  */
 export type RevalidatedThought = {
   id: string;
