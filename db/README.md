@@ -6624,7 +6624,10 @@ supersession lock, and writes nothing else.
   claim queued under the row's key, as a rebuild queues one, would wait
   under a key no pass may hold any more. The sleep scheduler counts such a
   thought among consolidation's work, so a period begins for it on a brain
-  with nothing else to do.
+  with nothing else to do. An idle scheduler finds it at its next whole read
+  of the work, not at a poll: every `--rescan` seconds (an hour by default),
+  or sooner once a vector arrives. The request shows in no claim, which is
+  all a poll between reads (SMD-5534).
 - **A decided row is refused as a value,** `NOT_PENDING` with its status: a
   person's decision, and the pass's own rejection too, which a text move
   reopens. `NOT_FOUND` for an id of no proposal. A row already stale answers

@@ -712,25 +712,26 @@ export async function notCandidateWhy(ctx: ReviewContext, olderId: string, newer
       : "outside the candidate rule (the day rule, or a change no write function makes)");
 }
 /**
- * …by the terms that need no vector, or null where none of them holds: what is so of a pair whether or not each
- * side has a vector yet. A --rejudge request reads these for a pair a side of which has none (review pass 3 of
- * SMD-4446 PR 4): such a pair waits for its vector, and the pass then settles it unjudged where one of these holds.
- * (The day rule needs no vector either, and is pairLeftTheRule's: the pass's own note names it in its remainder.)
- */
-/**
  * Whether a pair has left the candidate rule, by the rule's terms read for that one pair, and why; null where every
  * term admits it, or where only a vector is missing (the similarity floor then waits for it). A --rejudge request's
  * read (review pass 5 of SMD-4446 PR 4): it asks before the proposal is stale, when the rule's own function
  * leaves the pair out for its pending proposal, and that function ranks every neighbour of the newer thought.
  * The terms are consolidation_candidates' (079's body): a term that function gains is to be added here.
  */
-export async function pairLeftTheRule(ctx: ReviewContext, olderId: string, newerId: string, t: StalePairTerms, has079: boolean): Promise<string | null> {
+async function pairLeftTheRule(ctx: ReviewContext, olderId: string, newerId: string, t: StalePairTerms, has079: boolean): Promise<string | null> {
   return (await notCandidateWhateverTheVectors(ctx, olderId, newerId, t, has079))
     ?? (!t.a_day_apart ? "its two thoughts captured on one day, or the older one after the newer (the day rule)"
       : t.similarity !== null && t.similarity < ctx.minSim ? `under the similarity floor ${ctx.minSim} (cosine ${t.similarity.toFixed(3)})`
       : null);
 }
-export async function notCandidateWhateverTheVectors(ctx: ReviewContext, olderId: string, newerId: string, t: StalePairTerms, has079: boolean): Promise<string | null> {
+/**
+ * Why a pair is no candidate by the terms that need no vector, or null where none of them holds: what is so of a
+ * pair whether or not each side has a vector yet. A --rejudge request reads these for a pair a side of which has
+ * none (review pass 3 of SMD-4446 PR 4): such a pair waits for its vector, and the pass then settles it unjudged
+ * where one of these holds. (The day rule needs no vector either, and is pairLeftTheRule's: the pass's own note
+ * names it in its remainder.)
+ */
+async function notCandidateWhateverTheVectors(ctx: ReviewContext, olderId: string, newerId: string, t: StalePairTerms, has079: boolean): Promise<string | null> {
   return t.superseded ? "a side superseded"
     : t.lineage_pair ? "a lineage pair — one side derived from the other (066's rule)"
     // 079 (SMD-2448): read through its own predicate, only where 079 stands — the function exists nowhere else.
@@ -921,7 +922,7 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
             ? `the run that takes it up judges its pair again, its newer thought ${res.newer_id} in hand, then replaces the proposal or settles it`
             : `its pair no longer meets the candidate rule (${probed.why}), so the run that takes it up settles it with no judgement of its texts`;
           out(res.action === "requested"
-            ? `  rejudge asked for ${REJUDGE}: the proposal is stale now (${standing}); ${after} (--status places it; --list stale shows it)`
+            ? `  rejudge asked for ${REJUDGE}: the proposal is stale now (${standing}); ${after} (--status places it; --list stale shows it). Where the sleep scheduler runs the pass and the brain is idle, that run begins at its next whole read of the work (its --rescan), or sooner once a vector arrives`
             : `  ${REJUDGE} is stale already (${standing}); ${after}; nothing written`);
         }
       } else {

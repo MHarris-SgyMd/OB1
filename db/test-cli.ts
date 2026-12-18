@@ -274,7 +274,7 @@ const entries = sources.filter((f) => {
      `consolidate.ts refuses --limit, --follow, --retry-failed and --dump beside a part's decision, each by its name (exit ${besidePart.map(({ r }) => r.code).join(", ")})`);
   // SMD-4446 PR 4: --rejudge at the terminal meets its rules before anything connects: an id that is none, a
   // decision beside it, and each of the pass's own flags, by the flag's name. The rules are test-engines'.
-  const RJ = "00000000-0000-4000-8000-000000000173";
+  const RJ = "00000000-0000-4000-8000-00000000abcd";
   const rejudgeNoId = run("consolidate.ts", "--url", DEAD, "--rejudge", "not-a-uuid"), rejudgeBare = run("consolidate.ts", "--url", DEAD, "--rejudge");
   const rejudgeDecides = run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, "--reject", RJ), rejudgeDry = run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, "--dry-run");
   ok(rejudgeNoId.code === 2 && /--rejudge needs a proposal id \(a UUID from --list or the list_supersession_proposals tool\)\./.test(rejudgeNoId.err) && rejudgeBare.code === 2 && /--rejudge/.test(rejudgeBare.err)

@@ -18175,7 +18175,7 @@ if (want("16")) {
              `a pair that holds a pending proposal is shown to no judge, whatever key wrote the row (exit ${unasked.code}; ${seen.length} pair(s) judged)`);
       const asked = await consolidate("--rejudge", delta);
       const deltaStale = await proposalRow(delta);
-      assert(asked.code === 0 && asked.out.includes(`  rejudge asked for ${delta}: the proposal is stale now (waiting for the next run to re-pool it); the run that takes it up judges its pair again, its newer thought ${deltaNew} in hand, then replaces the proposal or settles it (--status places it; --list stale shows it)`)
+      assert(asked.code === 0 && asked.out.includes(`  rejudge asked for ${delta}: the proposal is stale now (waiting for the next run to re-pool it); the run that takes it up judges its pair again, its newer thought ${deltaNew} in hand, then replaces the proposal or settles it (--status places it; --list stale shows it). Where the sleep scheduler runs the pass and the brain is idle, that run begins at its next whole read of the work (its --rescan), or sooner once a vector arrives`)
           && deltaStale.status === "stale" && deltaStale.judge_key === EARLIER && deltaStale.reviewed_at === null && deltaStale.review_note === null && (await lineageOf(delta)).length === 1 && (await lineageOf(delta))[0].by === EARLIER && (await lineageOf(delta))[0].why === null,
              `--rejudge sets the pending row stale and says what follows: its judge key and its lineage row as they were, no note, no reviewer (exit ${asked.code}: ${asked.out.trim().slice(0, 200)}; ${JSON.stringify(deltaStale)})`);
       const askedStatus = await consolidate("--status");
@@ -18307,7 +18307,7 @@ if (want("16")) {
       // Refused, each as its own cause, and nothing moved.
       const ofDecided = await consolidate("--rejudge", delta);
       const ofAccepted = await consolidate("--rejudge", undirected.id);
-      const ofNone = await consolidate("--rejudge", "00000000-0000-4000-8000-000000000173");
+      const ofNone = await consolidate("--rejudge", "00000000-0000-4000-8000-00000000abcd");
       assert(ofDecided.code === 1 && /rejudge refused: the proposal is rejected: a decision stands, and only a pending proposal is judged again on request\s*$/m.test(ofDecided.out) && (await proposalRow(delta)).status === "rejected"
           && ofNone.code === 1 && /rejudge refused: no such proposal \(or the thought it names is gone\)/.test(ofNone.out),
              `a decided proposal and an id of no proposal are refused, exit 1, the row as it was (${ofDecided.out.trim().slice(0, 140)} | ${ofNone.out.trim().slice(0, 100)})`);

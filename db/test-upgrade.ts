@@ -8940,14 +8940,14 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
 
 console.log("\n[20de] Migration 174: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row, is told the pair was judged and leaves the replaced row pending, and so is one that found the row pending and waited on the advisory lock while it was set stale and replaced; a re-apply is a no-op (SMD-4446 PR 4)");
 {
-  const the173 = MIGRATIONS.find((f) => /^\d{3}_rejudge_proposal\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  const NUM = the173.slice(0, 3);
+  const theRejudge = MIGRATIONS.find((f) => /^\d{3}_rejudge_proposal\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = theRejudge.slice(0, 3);
   await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the173 });
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < theRejudge });
   const sql = new SQL({ url: URL_, max: 1 });
   const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
   const V5 = "consolidate:stub+writer@p4d5";
-  const WHO = `{"name": "upgrade-173-op"}`;
+  const WHO = `{"name": "upgrade-rejudge-op"}`;
   const SIG = "rejudge_supersession_proposal(uuid)";
   type Ans = { ok: boolean; error?: string; action?: string; id?: string; was?: string; status?: string; newer_id?: string };
   // An answer by its keys in order: jsonb hands them back in its own.
@@ -8968,7 +8968,7 @@ console.log("\n[20de] Migration 174: onto a populated brain at the file before i
   const forms = async () => Number((await sql`SELECT count(*)::int AS n FROM pg_proc WHERE proname = 'rejudge_supersession_proposal'`)[0].n);
   const statusComment = async () => String((await sql`SELECT col_description('supersession_proposals'::regclass, (SELECT attnum::int FROM pg_attribute WHERE attrelid = 'supersession_proposals'::regclass AND attname = 'status')) AS c`)[0].c ?? "");
   const statusOf = async (id: string) => String((await sql`SELECT status FROM supersession_proposals WHERE id = ${id}::uuid`)[0].status);
-  const apply173 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the173 }).then(() => "applied", (e: Error) => e.message);
+  const applyRejudge = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === theRejudge }).then(() => "applied", (e: Error) => e.message);
   const rejudge = async (id: string, on: SQL = sql) => (await on`SELECT rejudge_supersession_proposal(${id}::uuid) AS r`)[0].r as Ans;
   const claims = async () => JSON.stringify(await sql`SELECT thought_id::text AS t, work_type, status FROM thought_work_claims ORDER BY 1, 2`);
   const [before, lineageBefore, commentBefore] = [await proposals(), await lineage(), await statusComment()];
@@ -8978,7 +8978,7 @@ console.log("\n[20de] Migration 174: onto a populated brain at the file before i
 
   // Refused by name without the table, in the file's own words: nothing made. (The table moved aside, not dropped.)
   await sql.unsafe(`ALTER TABLE supersession_proposals RENAME TO supersession_proposals_away`);
-  const tablelessSaid = await apply173();
+  const tablelessSaid = await applyRejudge();
   const formsTableless = await forms();
   await sql.unsafe(`ALTER TABLE supersession_proposals_away RENAME TO supersession_proposals`);
   assert(new RegExp(`migration ${NUM} needs 029 \\(supersession_proposals\\) and 063 \\(the stale proposal status\\); this schema lacks them`).test(tablelessSaid) && formsTableless === 0 && (await proposals()) === before,
@@ -8989,13 +8989,13 @@ console.log("\n[20de] Migration 174: onto a populated brain at the file before i
   await sql.unsafe(`ALTER TABLE supersession_proposals DROP CONSTRAINT supersession_proposals_status_check;
     ALTER TABLE supersession_proposals ADD CONSTRAINT supersession_proposals_status_check CHECK (status IN ('pending', 'accepted', 'rejected'))`);
   const otherNamesStale = Number((await sql`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'supersession_proposals'::regclass AND conname <> 'supersession_proposals_status_check' AND pg_get_constraintdef(oid) LIKE '%''stale''%'`)[0].n);
-  const refusedSaid = await apply173();
+  const refusedSaid = await applyRejudge();
   const formsRefused = await forms();
   await sql.unsafe(`ALTER TABLE supersession_proposals DROP CONSTRAINT supersession_proposals_status_check;
     ALTER TABLE supersession_proposals ADD CONSTRAINT supersession_proposals_status_check ${check}`);
   assert(new RegExp(`migration ${NUM} needs 029 \\(supersession_proposals\\) and 063 \\(the stale proposal status\\); this schema lacks them`).test(refusedSaid) && formsRefused === 0 && (await statusComment()) === commentBefore && otherNamesStale >= 1 && /stale/.test(check),
     `under a status CHECK that admits no stale the file is refused by name and makes nothing, though another CHECK of the table names stale (${refusedSaid.slice(0, 110)}; ${formsRefused} form(s); ${otherNamesStale} other CHECK(s) naming stale)`);
-  const applied = await apply173();
+  const applied = await applyRejudge();
   const commentAfter = await statusComment();
   assert(applied === "applied" && (await proposals()) === before && (await lineage()) === lineageBefore && (await forms()) === 1
       && commentAfter.startsWith(commentBefore) && commentAfter.split("rejudge_supersession_proposal").length === 2 && new RegExp(`migration ${NUM}\\)\\.$`).test(commentAfter)
@@ -9133,7 +9133,7 @@ console.log("\n[20de] Migration 174: onto a populated brain at the file before i
 
   // A re-apply is a no-op: the rows, the one form, the comment's one sentence.
   const [rowsNow, commentNow] = [await proposals(), await statusComment()];
-  const reapplied = await apply173();
+  const reapplied = await applyRejudge();
   assert(reapplied === "applied" && (await proposals()) === rowsNow && (await forms()) === 1 && (await statusComment()) === commentNow,
     `a re-apply is a no-op: every proposal as it was, one form, the comment unchanged (${reapplied})`);
   await sql.close();
