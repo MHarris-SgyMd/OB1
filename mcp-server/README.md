@@ -60,7 +60,7 @@ It is built to answer as `server-portable/index.ts` did, from the same pieces; s
     acknowledged and its stream held open (SMD-4347, `docs/mcp-listen-streams.md`:
     decided in that ticket's PR 1, built in its PR 2a, and turned on in its last,
     PR 2b-2). No notification is sent on it: a stream's end, when this server is
-    stopped or replaced, is what has its client list again. Under 256 streams in all
+    stopped or replaced, is what has its client list again. At most 256 streams in all
     and 32 for one caller's name; a listen past either is refused, as is one under a
     grant that has ended;
   - list results carry the revision's cache fields, `ttlMs: 0` and

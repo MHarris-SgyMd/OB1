@@ -1045,6 +1045,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; h
     const text = Promise.race([r.text().then((t) => { endedAt = performance.now(); return t; }, (e: Error) => { endedAt = performance.now(); return `(dropped: ${e.message})`; }), Bun.sleep(deadlineMs).then(() => "(still open)")]);
     return { text, endedAt: () => endedAt };
   };
+  /** A text with a terminal's colour codes taken off. */
   const plainOf = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
   /**
    * What an entry that did not start, or a run of the preload, said of itself: Bun's own line for the error, where

@@ -1373,9 +1373,9 @@ for itself, each with more than five thousand thoughts and a local model
 server, the REST core was 1.3 and 2.9 seconds from its container's start to
 its serving line, read once each from their logs. Replacing the REST core by
 itself before the last command (`up -d --wait --no-deps api`) takes it out
-of them, and was measured once too: it is not among the steps, because from
-then to the last command an old MCP server stands in front of a new REST
-core, and this stack otherwise keeps its servers on one build
+of those 12 seconds, and was measured once too: it is not among the steps,
+because from then to the last command an old MCP server stands in front of
+a new REST core, and this stack otherwise keeps its servers on one build
 (`docs/mcp-listen-streams.md`, "As built in PR 2b-2"). Each upgrade is one
 of a client's reopens in the hour ("A listen refused at a bound", under
 "What the servers log", has what five of them cost).
