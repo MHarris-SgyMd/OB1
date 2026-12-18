@@ -43,7 +43,7 @@ import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
 import { RUN_LIMITS, parseOptions } from "./limits.ts";
 import { USAGE_NOTE, findingsTextOf, readReading, sameSaid, shownReading, usageOf, type Reading, type ShownReading } from "./reading.ts";
-import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, listRuns, readRecord, reportFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, updateRecord, writeJsonWhole, type ReviewCounts, type RunRecord } from "./record.ts";
+import { DEFAULT_STATE, SESSION_UNENDED, STEPS, clonePath, isRound, lastPushedHead, listRuns, readRecord, readRounds, reportFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, updateRecord, writeJsonWhole, type ReviewCounts, type RunRecord } from "./record.ts";
 
 // ── What a report is read from ──────────────────────────────────────────────────────────────────────────────────────
 
@@ -113,6 +113,8 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
   const pr = await gh.pr(r.pr, r.branch);
   if (!pr.ok) return { pr, commits: null, ci: null };
   const commits = await gh.commits(r.pr);
+  // CI's first go at the first run's commit, the pilot's share, whatever rounds pushed after it: a round's CI is step
+  // 0's to say, never a first time (the maintainer's call, SMD-5327 PR 2a review pass 2).
   const ci = typeof r.head === "string" && COMMIT_ID.test(r.head) ? await gh.ciFirst(r.head) : null;
   return { pr, commits, ci };
 }
@@ -212,6 +214,8 @@ export type Report = {
   settling: boolean;
   /** What couldn't be read for this run, in the runner's words. */
   unread: string[];
+  /** A rework round's (SMD-5327 PR 2a): its number and the PR it worked, the published run's, which its record names (`RunRecord.round`); absent on any other run's. A round opens no PR, so it counts among the runs with none. */
+  round?: { n: number; pr: number };
 };
 
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
@@ -300,11 +304,12 @@ function prOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): PrReport 
   if (typeof r.pr !== "number") return null;
   const letGo = r.prEnd?.state === "handed" || r.prEnd?.state === "taken" ? r.prEnd.state : null;
   if (gh?.pr.ok) {
-    const head = typeof r.head === "string" ? r.head : null;
+    // What was made after the commit the runner last pushed (a round's, once its push landed: SMD-5327 PR 2a).
+    const head = lastPushedHead(r);
     let changes: ChangesAfter = { changes: "unread", commitsAfter: null, mergesAfter: null };
     if (gh.commits?.ok) {
       changes = changesAfter(head, gh.commits.commits, gh.commits.more);
-      if (changes.changes === "unread") unread.push(head === null ? `PR #${r.pr}: the record names no commit the runner pushed, so its changes can't be told` : `PR #${r.pr} has as many commits as GitHub lists, so its changes can't be told`);
+      if (changes.changes === "unread") unread.push(head === null ? (readRounds(r).unsettled !== null ? `PR #${r.pr}: whether a rework round's push landed isn't settled, so its changes can't be told` : `PR #${r.pr}: the record names no commit the runner pushed, so its changes can't be told`) : `PR #${r.pr} has as many commits as GitHub lists, so its changes can't be told`);
     } else if (gh.commits) {
       unread.push(shown(gh.commits.detail, DETAIL_MAX));
       // GitHub answers for the PR and not for its commits: what the record kept of them stands in, while the PR is
@@ -331,9 +336,12 @@ function prOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): PrReport 
 
 function ciOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): CiReport | null {
   if (typeof r.pr !== "number") return null;
-  // The record's own word, once step 0 said CI's result on the ticket for the commit the runner pushed: its first
-  // finished read of it, made while the PR's head was still that commit (reconcile.ts), a cancelled run counted failed.
-  const recorded = r.ci && typeof r.ci.head === "string" && r.ci.head === r.head ? { failed: strings(r.ci.failed) } : null;
+  // The record's own word, once step 0 said CI's result on the ticket for the first run's commit, as `githubFacts` asks
+  // (SMD-5327 PR 2a review pass 2): its first finished read of it, made while the PR's head was still that commit
+  // (reconcile.ts), a cancelled run counted failed. Step 0's word for a round's head is no first go, and the first
+  // run's word is kept apart once a round's is said over it (`firstCi`, review pass 3).
+  const first = r.firstCi ?? r.ci;
+  const recorded = first && typeof first.head === "string" && first.head === r.head ? { failed: strings(first.failed) } : null;
   if (gh?.ci?.ok) {
     const c = gh.ci;
     if (c.runs === 0) return { result: "none", failed: [], from: "github" };
@@ -507,6 +515,7 @@ export function reportOf(r: RunRecord, beside: Beside, gh: GitHubFacts | null, n
     rules: left.rules,
     settling: left.settling,
     unread,
+    ...(r.round && isRound(r) && isCount(r.round.n) && isCount(r.round.pr) ? { round: { n: r.round.n, pr: r.round.pr } } : {}),
   };
 }
 
@@ -575,7 +584,7 @@ export async function keepReading(a: { state: string; runnerDir: string; dir: st
 
 // ── The summary over the runs ───────────────────────────────────────────────────────────────────────────────────────
 
-/** One ticket over its runs: how many, their cost and time together, and how its latest run fared. */
+/** One ticket over its runs: how many, their cost and time together, and how its latest run fared: its latest that is no rework round's, since a round opens no PR and would hide how the PR it worked fared, else its latest round's (SMD-5327 PR 2a review pass 1). */
 export type TicketRow = { ticket: string; runs: number; costUsd: number; costWhole: boolean; minutes: number | null; fate: Fate };
 
 /** The pilot's measures over a set of reports (docs, "The pilot"). */
@@ -634,7 +643,7 @@ export function summaryOf(reports: Report[]): Summary {
   for (const r of reports) byTicket.set(r.ticket, [...(byTicket.get(r.ticket) ?? []), r]);
   const perTicket: TicketRow[] = [...byTicket].map(([ticket, rs]) => {
     const timed = rs.map((r) => r.minutes).filter((m): m is number => m !== null);
-    return { ticket, runs: rs.length, costUsd: rs.reduce((a, r) => a + r.costUsd, 0), costWhole: rs.every((r) => r.costWhole), minutes: timed.length === rs.length ? timed.reduce((a, m) => a + m, 0) : null, fate: rs[rs.length - 1].fate };
+    return { ticket, runs: rs.length, costUsd: rs.reduce((a, r) => a + r.costUsd, 0), costWhole: rs.every((r) => r.costWhole), minutes: timed.length === rs.length ? timed.reduce((a, m) => a + m, 0) : null, fate: (rs.filter((r) => r.round === undefined).at(-1) ?? rs[rs.length - 1]).fate };
   });
   const stopped: Summary["stopped"] = [];
   for (const fate of FATES) {
@@ -694,9 +703,9 @@ function reviewWords(r: Report): string {
   return `${v.findings} found, ${v.addressed} fixed, ${v.open} open`;
 }
 
-/** A PR's cell: its number; the commits made on it after the runner's own (`+N`), `rewritten` when the runner's commit is no longer among them, `+?` when GitHub was read and they couldn't be; and how the runner let it go, if it did. */
+/** A PR's cell: its number; the commits made on it after the runner's own (`+N`), `rewritten` when the runner's commit is no longer among them, `+?` when GitHub was read and they couldn't be; and how the runner let it go, if it did. A rework round opens no PR: its cell names the round and the PR it worked. */
 function prWords(r: Report): string {
-  if (r.pr === null) return "–";
+  if (r.pr === null) return r.round ? `round ${r.round.n} on #${r.round.pr}` : "–";
   const after = r.pr.commitsAfter !== null ? ` +${r.pr.commitsAfter}` : r.pr.changes === "some" ? " rewritten" : r.pr.from === "github" ? " +?" : "";
   return `#${r.pr.number}${after}${r.pr.letGo ? ` (${r.pr.letGo})` : ""}`;
 }
