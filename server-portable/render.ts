@@ -50,7 +50,7 @@ import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, 
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
-import type { SupportWrite } from "./support.ts";
+import { DEPENDENTS_MAX, type SupportFault, type SupportWrite } from "./support.ts";
 import { MARK_READ_FAILED, type MarkUnread, type ValidityFound, type ValidityPart, type ValidityRecord, type ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
 import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
@@ -2464,10 +2464,19 @@ function safeSupport(s: SupportWrite | null | undefined): object | null {
     ok: false, error: s.error,
     ...(s.error === "SOURCE_NOT_FOUND" ? { sources: s.sources } : s.error === "SOURCE_MOVED" ? { sources: s.sources.map((x) => ({ sourceId: x.sourceId })) } : {}),
     ...(s.error === "FORGOTTEN" && s.forgottenAt ? { forgottenAt: s.forgottenAt } : {}),
+    // The server's own (review pass 1): a word of the server's, never the database's text.
+    ...(s.error === "UNAVAILABLE" ? { retryable: true, reason: s.reason } : {}),
   };
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** Each of the server's words for a support write that raised (review pass 1), said. */
+const SUPPORT_FAULT_WORDS: Record<SupportFault, string> = {
+  answer_unread: "its answer was not one this server reads",
+  no_record_support: "this brain has no record_support (migration 173)",
+  no_support_grant: "the server's role may not write support records (the support grant group)",
+  store_fault: "the write failed; the server's log says why",
+};
 /** Why a support record was not written, by record_support's code: the record's own words quoted, bounded. */
 function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
   switch (s.error) {
@@ -2482,19 +2491,22 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
     }
     case "SOURCE_MOVED": return `${s.sources.map((x) => `${x.sourceId} (read at ${quoted(x.fingerprint, 80)}, now ${quoted(x.now, 80)})`).join(", ")} moved since the fingerprint given (SOURCE_MOVED): read ${s.sources.length === 1 ? "it" : "them"} again`;
     case "CONCURRENT_RECORD": return "another record of this thought was written beside it at the same moment (CONCURRENT_RECORD): send it again";
+    case "UNAVAILABLE": return `the brain did not take it: ${SUPPORT_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
   }
 }
 
 /**
  * What the `support` argument did, as one line after a capture's or an edit's words: written, replaced or unchanged,
  * the record's state now, each source already fallen and whether the thought's text moved meanwhile; or why it was
- * not written, and that what else the call wrote stands. Empty when the call sent no record.
+ * not written, and that what else the call wrote stands — for a write that did not answer (UNAVAILABLE), how to send
+ * the record again without the thought. Empty when the call sent no record.
  */
 function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone"): string {
   if (!s) return "";
   if (!s.ok) {
     const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : "Nothing was written.";
-    return `Support record not written — ${supportRefusedWhy(s)}. ${stands}`;
+    const again = s.error === "UNAVAILABLE" ? " Send the record again with update_thought's `support` alone, on this thought's id." : "";
+    return `Support record not written — ${supportRefusedWhy(s)}. ${stands}${again}`;
   }
   const what = s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
     : `Support record ${s.replacedFacetId ? `written as ${s.facetId}, replacing ${s.replacedFacetId}` : `written as ${s.facetId}`}: ${plural(s.entries, "entry", "entries")} in ${plural(s.sets, "set")}`;
@@ -5108,7 +5120,7 @@ export const renderThoughtSupport = (o: Outcome<ThoughtSupportResult, ThoughtSup
   const w = v.writer;
   const record = v.origin === "support"
     ? [`Record ${v.facetId}, written ${v.writtenAt ?? "at an unknown time"} by ${w?.name ? quoted(w.name, 80) : "no key it names"}${w?.kind ? ` (${quoted(w.kind, 40)})` : ""}${v.recipe ? `, by model ${quoted(v.recipe.model, 80)} at prompt ${quoted(v.recipe.promptVersion, 80)}` : ""}.`,
-       ...(v.sets.length ? [`Sets: ${v.sets.map((x) => `set ${x.set} ${x.standing ? "stands" : "fallen"} (${plural(x.entries, "entry", "entries")})`).join("; ")}.`] : [])]
+       ...(v.sets.length ? [`Sets: ${v.sets.map((x) => `set ${x.set} ${x.standing ? "stands" : "falls"} (${plural(x.entries, "entry", "entries")})`).join("; ")}.`] : [])]
     : [];
   const entries = v.entries.length ? [`Entries (${v.entries.length}):`, ...v.entries.map((e) => `- ${e.sourceId}: ${e.relation}${e.set === null ? ", in no set" : `, set ${e.set}`} — ${e.sourceState}`)] : [];
   return [head, ...record, ...entries].join("\n");
@@ -5118,6 +5130,6 @@ export const renderThoughtSupport = (o: Outcome<ThoughtSupportResult, ThoughtSup
 export const renderThoughtDependents = (o: Outcome<ThoughtDependentsResult, ThoughtDependentsCode>, id: string): Reply => render(o, (v) =>
   v.dependents.length === 0
     ? `Nothing rests on ${id}: no support record names it, and no thought's derived_from does.`
-    : [`Resting on ${id}, ${plural(v.dependents.length, "row")}${v.truncated ? "; more stand beyond these (raise `limit`, up to 2000)" : ""}:`,
+    : [`Resting on ${id}, ${plural(v.dependents.length, "row")}${!v.truncated ? "" : v.dependents.length < DEPENDENTS_MAX ? `; more stand beyond these (raise \`limit\`, up to ${DEPENDENTS_MAX})` : `; more stand beyond these, past the ${DEPENDENTS_MAX} one read gives`}:`,
        ...v.dependents.map((d) => (d.origin === "support" ? `- ${d.thoughtId}: its support record ${d.facetId}, ${d.relation}${d.set === null ? ", in no set" : `, set ${d.set}`}` : `- ${d.thoughtId}: its derived_from`))].join("\n"),
   unknownRefusal, AS_JSON);

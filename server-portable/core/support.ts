@@ -5,7 +5,7 @@
 // argument (writes.ts's writeSupport).
 
 import type { Principal } from "../auth.ts";
-import { DEPENDENTS_MAX, type SupportDependent, type SupportRead } from "../support.ts";
+import type { SupportDependent, SupportRead } from "../support.ts";
 import type { Ctx } from "./context.ts";
 import { ok, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
@@ -15,7 +15,7 @@ export type ThoughtSupportResult = SupportRead;
 export type ThoughtSupportCode = never;
 /** What rests on the thought, the first `limit` rows, and whether more stand beyond them. */
 export type ThoughtDependentsResult = { dependents: SupportDependent[]; truncated: boolean };
-/** None: the schema holds the limit to 1..2000, support_dependents' own clamp. At 2000 a full page reads truncated. */
+/** None: the schema holds the limit to 1..1999, one under support_dependents' own clamp (2000). */
 export type ThoughtDependentsCode = never;
 
 export async function thoughtSupport(ctx: Ctx, _principal: Principal, input: Input<"thought_support">): Promise<Outcome<ThoughtSupportResult, ThoughtSupportCode>> {
@@ -23,10 +23,10 @@ export async function thoughtSupport(ctx: Ctx, _principal: Principal, input: Inp
 }
 
 export async function thoughtDependents(ctx: Ctx, _principal: Principal, input: Input<"thought_dependents">): Promise<Outcome<ThoughtDependentsResult, ThoughtDependentsCode>> {
-  // One row past the limit, so a page that fills it says whether more stand. support_dependents clamps its own limit
-  // to 2000 (173), so at the schema's cap it gives no row past the page: there a full page reads truncated, which may
-  // be a page that holds every row.
+  // One row past the limit, so a page that fills it says whether more stand. The schema's cap is one under
+  // support_dependents' own clamp (2000, 173), so the row past the page is always one it gives and `truncated` is
+  // exact at every limit (review pass 1: at a cap of 2000 a full page holding every row read truncated).
   const rows = await (await ctx.store()).supportDependents(input.id.trim().toLowerCase(), input.limit + 1);
-  const truncated = rows.length > input.limit || (input.limit >= DEPENDENTS_MAX && rows.length >= input.limit);
+  const truncated = rows.length > input.limit;
   return ok({ dependents: rows.slice(0, input.limit), truncated });
 }

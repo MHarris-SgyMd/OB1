@@ -3917,10 +3917,13 @@ if (configFailed) {
             // The reads (support_of, support_dependents) read thought_facets, and support_of the supersession pointers
             // and the forgotten ledger; record_support reads all three and writes thought_facets. No call of the
             // server's reads the view or the repository: a role short of those alone fails nothing, and is told so.
+            // Beside a capture or an edit the record's write is a value (review pass 1): the thought stands, the reply
+            // saying UNAVAILABLE; update_thought with support alone writes nothing else, and fails.
             const reads = sp.ungranted.some((g) => g === "thought_facets SELECT" || g === "ob1_superseded_by SELECT" || g === "thought_forgotten SELECT");
             const writes = sp.ungranted.some((g) => g === "thought_facets INSERT" || g === "thought_facets UPDATE");
-            add("support", "warn", `the server's role holds no ${sp.ungranted.join(", ")}: ${reads ? "capture_thought's and update_thought's support, thought_support and thought_dependents fail naming the table, and nothing else does"
-              : writes ? "capture_thought's and update_thought's support fails naming the table, and nothing else does" : "no call of the server's fails, but the role is short of the support group"}`,
+            const unwritten = "a capture's or an edit's support record is not written (its reply says UNAVAILABLE, the thought standing)";
+            add("support", "warn", `the server's role holds no ${sp.ungranted.join(", ")}: ${reads ? `thought_support, thought_dependents and update_thought with support alone fail naming the table, and ${unwritten}; nothing else fails`
+              : writes ? `update_thought with support alone fails naming the table, and ${unwritten}; nothing else fails` : "no call of the server's fails, but the role is short of the support group"}`,
                 "Grant the support group (SMD-3896): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
           } else {
             add("support", "ok", "record_support, support_of, support_dependents and thought_support_entries present; the server's role holds the support group");

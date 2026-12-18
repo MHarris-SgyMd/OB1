@@ -17,9 +17,12 @@ type SupportRelation = (typeof SUPPORT_RELATIONS)[number];
 export const SUPPORT_COVERAGE = ["complete", "unknown"] as const;
 /** The most entries a record holds, and the highest set number (173's validator). */
 export const SUPPORT_ENTRIES_MAX = 200;
-/** How many dependents thought_dependents gives by default, and at most (support_dependents' own clamp is 1..2000). */
+/**
+ * How many dependents thought_dependents gives by default, and at most: one under support_dependents' own clamp (2000),
+ * so the row past the page that says whether more stand is always one the brain gives (review pass 1).
+ */
 export const DEPENDENTS_DEFAULT = 500;
-export const DEPENDENTS_MAX = 2000;
+export const DEPENDENTS_MAX = 1999;
 
 /** A record's state as support_of reads it: a record supported, unsupported or none; a derived_from reading unknown; nothing recorded none. */
 const SUPPORT_STATES = ["supported", "unsupported", "none", "unknown"] as const;
@@ -45,7 +48,8 @@ type FallenSource = { sourceId: string; sourceState: SourceState; supersededBy?:
  * record_support's answer. Written: the record's facet, the one it replaced (null for a first record), its entries and
  * sets as stored. Unchanged: the same record stands, nothing written. Either way the record's state as support_of reads
  * it at once, the sources in a set that fell, and whether the thought's text moved while the record was written.
- * Refused: 173's code and what it named, the thought standing as it was.
+ * Refused: 173's code and what it named, or the server's UNAVAILABLE where the write did not answer; the thought
+ * standing as it was.
  */
 export type SupportWrite =
   | { ok: true; unchanged: false; facetId: string; replacedFacetId: string | null; entries: number; sets: number; state: SupportState; fallen: FallenSource[]; thoughtMoved: boolean }
@@ -55,7 +59,19 @@ export type SupportWrite =
   | { ok: false; error: "FORGOTTEN"; forgottenAt: string | null }
   | { ok: false; error: "THOUGHT_MOVED"; fingerprint: string; now: string }
   | { ok: false; error: "SOURCE_NOT_FOUND"; sources: { sourceId: string; forgotten: boolean }[] }
-  | { ok: false; error: "SOURCE_MOVED"; sources: { sourceId: string; fingerprint: string; now: string }[] };
+  | { ok: false; error: "SOURCE_MOVED"; sources: { sourceId: string; fingerprint: string; now: string }[] }
+  /**
+   * The server's, not 173's (review pass 1): the write did not answer. The thought's own write stands; `reason` says
+   * why as one of the server's words (SupportFault), never the database's text.
+   */
+  | { ok: false; error: "UNAVAILABLE"; retryable: true; reason: SupportFault };
+
+/**
+ * Why a support write raised, as a word a value carries (render.ts's guard keeps a token and nulls a sentence; the
+ * reply's text says each in words): an answer of a shape this server does not read, a brain with no record_support
+ * (before 173), a role without the support grant group, or any other fault of the store's, its log saying which.
+ */
+export type SupportFault = "answer_unread" | "no_record_support" | "no_support_grant" | "store_fault";
 
 /** Who wrote a record, as record_support stamped it from the key (a raw writer's is what it said: each field held to its type). */
 type SupportWriter = { name?: string; agentId?: string; kind?: string; trust?: string; scope?: string };

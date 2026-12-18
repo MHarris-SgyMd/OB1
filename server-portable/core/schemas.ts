@@ -124,7 +124,7 @@ const SUPPORT_TEXT = z.string().max(200).refine((v) => v.trim() !== "", "may not
 const SUPPORT_ENTRY = z.object({
   source_id: UUID_ARG.describe("The source's thought id"),
   source_fingerprint: SUPPORT_TEXT.optional()
-    .describe("The source's fingerprint as you read it, the version the record rests on; omitted, the source's text now is recorded. Refused (SOURCE_MOVED, in the reply's `support`) when the source's text has moved since"),
+    .describe("The source's fingerprint as you read it, the version the record rests on: validity gives each thought's as `version.fingerprint` (fetch and thought_support show none). Omitted, the source's text now is recorded. Refused (SOURCE_MOVED, in the reply's `support`) when the source's text has moved since"),
   relation: z.enum(SUPPORT_RELATIONS).describe("How the source bears on the thought: supports, assumes, summarises, contradicts or derived_from"),
   set: z.number().int().min(1).max(SUPPORT_ENTRIES_MAX).nullable().optional()
     .describe("The set the source belongs to, 1 to 200: every source in a set is needed, and any one whole set suffices. Required for every relation but contradicts, which is in no set: null or omitted"),
@@ -143,7 +143,7 @@ const SUPPORT_INPUT = z.object({
   }).describe("The sources, 1 to 200 entries"),
   coverage: z.enum(SUPPORT_COVERAGE).describe("complete: these are all the thought's sources; unknown: there may be others"),
   fingerprint: SUPPORT_TEXT.optional()
-    .describe("The thought's fingerprint the record was written against; omitted, its text as it stands after this call's write. Refused (THOUGHT_MOVED, in the reply's `support`) when it is not the thought's text now: on an edit that changes the text, the new text's"),
+    .describe("The thought's fingerprint the record was written against (validity's `version.fingerprint`). Omitted, the version this call wrote or read: the text a capture or a change of text wrote, the text an edit that leaves it read just before, or, for `support` alone with if_unchanged_since, the version that check read; alone without it, the text as it stands. Refused (THOUGHT_MOVED, in the reply's `support`) when it is not the thought's text now: given on an edit that changes the text, it must be the new text's; omitted, an edit landing between this call's write and the record's is refused so, not recorded over"),
   recipe: z.object({ model: SUPPORT_TEXT, prompt_version: SUPPORT_TEXT }).strict().optional()
     .describe("Where a model wrote the record: the model and its prompt's version"),
 }).strict();
@@ -152,8 +152,8 @@ const SUPPORT_TEXT_WHAT =
   "The thought's support record (SMD-3896): the thoughts it rests on, each at the version you read, how each bears on it, and which sets of them suffice. " +
   "It replaces the record that stands, if any; the same record again writes nothing. It is written after the thought, in a write of its own: " +
   "the reply's `support` says what it did — written, replaced or unchanged, the record's state now (supported: a set stands; unsupported: none does; none: no set), each source in a set that has already fallen (a superseded one with its successor), and whether the thought's text moved meanwhile — " +
-  "or why it was not written (BAD_RECORD, SELF_REFERENCE, THOUGHT_MOVED, SOURCE_NOT_FOUND, SOURCE_MOVED, CONCURRENT_RECORD), the thought standing either way. " +
-  "A source already superseded is accepted, and said. A source names a thought by its id alone, not by a client_key. The writer is your key, stamped by the brain. " +
+  "or why it was not written: BAD_RECORD, SELF_REFERENCE, THOUGHT_NOT_FOUND and FORGOTTEN (the thought deleted or forgotten between the two writes), THOUGHT_MOVED, SOURCE_NOT_FOUND, SOURCE_MOVED, CONCURRENT_RECORD, and UNAVAILABLE (the write did not answer; retryable). The thought stands either way, and a record not written can be sent again with update_thought's `support` alone. " +
+  "A source already superseded is accepted, and said. A source names a thought by its id, or by the client_key it keeps, as derived_from does; a name that is neither is refused SOURCE_NOT_FOUND. The writer is your key, stamped by the brain. " +
   "Refused for a capture-only key (REFUSED_SUPPORT_SCOPE): its answers would say whether a thought exists. thought_support reads the record back.";
 
 // A read's own priority weights (SMD-4193): 122's names and ranges, each refused here by name before the database, which
@@ -735,7 +735,7 @@ export const SPECS = {
       // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by
       // the schema (the maintainer, 2026-12-18; SMD-5523).
       support: SUPPORT_INPUT.optional()
-        .describe(`${SUPPORT_TEXT_WHAT} Written after the edit, or alone: then the thought is not written, if_unchanged_since is checked against its updated_at, and an id that is no thought is refused NOT_FOUND. With a change of text, a \`fingerprint\` given must be the new text's. A record cannot be withdrawn here.`),
+        .describe(`${SUPPORT_TEXT_WHAT} Written after the edit, or alone: then the thought is not written, if_unchanged_since is checked against its updated_at, an id that is no thought is refused NOT_FOUND, and a write that does not answer fails the call, as nothing else was written. With a change of text, a \`fingerprint\` given must be the new text's. A record cannot be withdrawn here.`),
     },
   },
   delete_thought: {
@@ -1396,7 +1396,7 @@ export const SPECS = {
     title: "Thought Dependents",
     description:
       "Read what rests on one thought, one level deep: each thought whose support record names it as a source (`origin` support, with the entry's `relation`, its `set` — null for contradicts — and the record's `facetId`, one row per entry), and each thought whose derived_from names it and that has no record (`origin` derived_from, `relation` derived_from, `set` and `facetId` null). " +
-      `Ordered by thought id, then set; \`limit\` rows, 1 to ${DEPENDENTS_MAX} (default ${DEPENDENTS_DEFAULT}), and \`truncated\` true when more stand beyond them (at ${DEPENDENTS_MAX}, whenever the page is full: the brain reads no row past its ${DEPENDENTS_MAX}th). ` +
+      `Ordered by thought id, then set; \`limit\` rows, 1 to ${DEPENDENTS_MAX} (default ${DEPENDENTS_DEFAULT}), and \`truncated\` true when more stand beyond them. ` +
       "A derived_from id is found as stored: every writer of the brain's stores it lower-case, and one a raw write stored in upper case is not found here (thought_support reads it). " +
       `Refused: a limit over ${DEPENDENTS_MAX}, by the input's own rule (REFUSED_INPUT over REST, 400).`,
     annotations: { readOnlyHint: true },

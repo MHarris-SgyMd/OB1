@@ -4283,9 +4283,17 @@ else {
              `…and the deliverables group it lacks is a warning naming each write and the sequence, the two writers alone failing for it (${missingBoth.out.split("\n").find((l) => /!  deliverables\s/.test(l))?.trim().slice(0, 220)})`);
       // 173's support group (SMD-3896 PR 2): soft too — the role reads every table and the view (its setup's SELECT ON
       // ALL TABLES), so the writes it lacks are named and the support write alone fails; the reads hold.
-      assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: capture_thought's and update_thought's support fails naming the table, and nothing else does$/m.test(missingBoth.out)
+      assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: update_thought with support alone fails naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); nothing else fails$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3896\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "support")),
-             `…and the support group it lacks is a warning naming each write, the support write alone failing for it (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 220)})`);
+             `…and the support group it lacks is a warning naming each write, the support write alone failing for it and a capture's or an edit's record not written (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
+      // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
+      // warning says the two reads fail as well, then the grant is put back.
+      await claims.unsafe("REVOKE SELECT ON thought_forgotten FROM ob1_pf_capture");
+      let noForgotten: Awaited<ReturnType<typeof run>>;
+      try { noForgotten = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_forgotten TO ob1_pf_capture"); }
+      const noForgottenLine = noForgotten.out.split("\n").find((l) => /!  support\s/.test(l))?.trim() ?? "(no support warning)";
+      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support, thought_dependents and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); nothing else fails$/.test(noForgottenLine),
+             `…and short of thought_forgotten's SELECT too, the warning says the reads fail as well (${noForgottenLine.slice(0, 260)})`);
       // 149's validity read (SMD-3887 PR 2b): a table it reads that the role may not SELECT is named, the axes resting on
       // it read unknown — not a failure; with every table readable, ok.
       const validityLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+validity\s/.test(l))?.trim() ?? "(no validity row)";

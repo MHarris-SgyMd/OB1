@@ -7650,7 +7650,7 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
   }
 }
 
-console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration 173): a capture with a support record writes the thought, then the record, its writer the key's (name and agent id), and a re-capture of the text replaces it; a record naming a deleted source is refused SOURCE_NOT_FOUND beside a thought that stands, the tool answering; a capture-only key's record refused 403 REFUSED_SUPPORT_SCOPE and nothing written; update_thought with support alone, and with a change of text and the new text's fingerprint (the old one THOUGHT_MOVED); thought_support for a record, a derived_from-only thought (unknown), none, no thought and a forgotten one; thought_dependents truncated at its limit; both doors answer the same; a capture key cannot read either, and a limit past 2000 is refused 400");
+console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration 173): a capture with a support record writes the thought, then the record, its writer the key's (name and agent id), and a re-capture of the text replaces it; a record naming a deleted source is refused SOURCE_NOT_FOUND beside a thought that stands, the tool answering; a capture-only key's record refused 403 REFUSED_SUPPORT_SCOPE and nothing written; update_thought with support alone, and with a change of text and the new text's fingerprint (the old one THOUGHT_MOVED); thought_support for a record, a derived_from-only thought (unknown), none, no thought and a forgotten one; thought_dependents truncated at its limit; both doors answer the same; a capture key cannot read either, and a limit of 2000 or more is refused 400; a source named by its client_key; the store's envelope transaction-local, and a record naming the text the call wrote refused THOUGHT_MOVED where the thought's text moved (review pass 1)");
 {
   const ins = async (content: string, derived: string[] | null = null) =>
     String((await sql`INSERT INTO thoughts (content, metadata, derived_from) VALUES (${content}, '{}'::jsonb, ${derived}::jsonb) RETURNING id`)[0].id);
@@ -7722,6 +7722,39 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
         && movedEdit.status === 200 && (movedEdit.body.support as SW)?.error === "THOUGHT_MOVED" && (await sql`SELECT content FROM thoughts WHERE id = ${target}::uuid`)[0].content === "[41] support: a note edited twice",
       `support alone writes the record and not the thought (no updated_at, the row's unmoved), both doors; with a change of text the new text's fingerprint is taken, the old one's THOUGHT_MOVED beside an edit that stands (${aloneRest.status} ${JSON.stringify(aloneRest.body.support)} ${JSON.stringify(movedEdit.body.support)})`);
 
+    // The store under the two writes (review pass 1), on a connection of its own so a later statement meets the same
+    // session: the actor's envelope is set for the record's transaction alone, and a record naming the text the call
+    // wrote is refused THOUGHT_MOVED where the thought holds another, written where it holds that one; the version
+    // update_thought's check reads is the one record_support compares.
+    {
+      const { SqlStore: LoneStore } = await import("./store-sql.ts");
+      const lone = new LoneStore(URL_, { max: 1 });
+      const loneConn = (lone as unknown as { sql: SQL }).sql;
+      try {
+        const pidBefore = Number((await loneConn`SELECT pg_backend_pid() AS p`)[0].p);
+        const nowText = String((await sql`SELECT content FROM thoughts WHERE id = ${target}::uuid`)[0].content);
+        const one = { entries: [{ source_id: a, relation: "supports" as const, set: 1 }], coverage: "unknown" as const };
+        const stamped = await lone.recordSupport({ thought: target, record: one, actor: { name: "writer", ...(writerAgent ? { agentId: writerAgent.id } : {}) }, scope: "write", textWritten: nowText });
+        const after = (await loneConn`SELECT current_setting('ob1.actor', true) AS a, pg_backend_pid() AS p`)[0] as { a: string | null; p: number };
+        const movedOn = await lone.recordSupport({ thought: target, record: { ...one, coverage: "complete" }, actor: { name: "writer" }, scope: "write", textWritten: "[41] support: a text the thought does not hold" });
+        const version = await lone.thoughtVersion(target);
+        const noVersion = await lone.thoughtVersion("3896f041-0000-4000-8000-0000000000aa");
+        assert(stamped.ok && !stamped.unchanged && Number(after.p) === pidBefore && (after.a === null || after.a === "")
+            && !movedOn.ok && movedOn.error === "THOUGHT_MOVED" && movedOn.fingerprint === await fingerprintOf("[41] support: a text the thought does not hold")
+            && version !== null && version.fingerprint === await fingerprintOf(nowText) && noVersion === null,
+          `the record's transaction sets ob1.actor for itself alone (the same connection reads none after it); a record naming the text the call wrote is written where the thought holds it and refused THOUGHT_MOVED where it does not; the version read is the thought's fingerprint (${JSON.stringify({ stamped: stamped.ok, actorAfter: after.a, moved: movedOn.ok ? "ok" : movedOn.error, version })})`);
+      } finally {
+        await lone.close();
+      }
+    }
+
+    // A source named by the client_key a thought keeps is that thought, as derived_from's is (SMD-3314).
+    const keyed = String((await sql`INSERT INTO thoughts (content, metadata) VALUES ('[41] support: a source kept by its client key', ${{ client_key: "3896f041-0000-4000-8000-0000000000cc" }}::jsonb) RETURNING id`)[0].id);
+    const byKey = await rest("POST", "/v1/thoughts", { content: "[41] support: resting on a keyed source", support: { entries: [{ source_id: "3896F041-0000-4000-8000-0000000000CC", relation: "supports", set: 1 }], coverage: "unknown" } });
+    const byKeyRead = await rest("GET", `/v1/thoughts/${String(byKey.body.id)}/support`, undefined, KEYS.reader);
+    assert(byKey.status === 201 && (byKey.body.support as SW)?.ok === true && same((byKeyRead.body.entries as { sourceId: string }[]).map((e) => e.sourceId), [keyed]),
+      `a source named by the client_key a thought keeps is that thought (${JSON.stringify(byKey.body.support)} ${JSON.stringify(byKeyRead.body.entries)})`);
+
     // thought_support: a record, a derived_from-only thought, none, no thought, a forgotten one; both doors, a read key.
     const derivedOnly = await ins("[41] support: derived from the first report", [a]);
     const plain = await ins("[41] support: a first-hand note");
@@ -7752,13 +7785,15 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
         && two.mcp.text.includes("more stand beyond these"),
       `thought_dependents through both doors: the records and the derived_from thought resting on a source, truncated at a limit they pass and not past them (${JSON.stringify(allRows.map((r) => `${r.origin}/${r.relation}`))})`);
 
-    // A capture key reads neither; a limit past 2000 and an id that is no uuid are the input's to refuse.
+    // A capture key reads neither; a limit of 2000 or more (one under 173's clamp is the cap, review pass 1) and an id
+    // that is no uuid are the input's to refuse.
     const hookRead = await rest("GET", `/v1/thoughts/${restId}/support`, undefined, KEYS.hook);
     const hookDeps = await rest("GET", `/v1/thoughts/${a}/dependents`, undefined, KEYS.hook);
-    const tooMany = await rest("GET", `/v1/thoughts/${a}/dependents?limit=2001`, undefined, KEYS.reader);
+    const tooMany = await rest("GET", `/v1/thoughts/${a}/dependents?limit=2000`, undefined, KEYS.reader);
+    const atCap = await rest("GET", `/v1/thoughts/${a}/dependents?limit=1999`, undefined, KEYS.reader);
     const badId = await rest("GET", "/v1/thoughts/not-a-uuid/support", undefined, KEYS.reader);
-    assert(hookRead.status === 403 && hookDeps.status === 403 && tooMany.status === 400 && tooMany.body.code === "REFUSED_INPUT" && badId.status === 400,
-      `a capture key reads neither (403); a limit past 2000 is refused 400 REFUSED_INPUT, an id that is no uuid 400 (${hookRead.status} ${hookDeps.status} ${tooMany.status} ${badId.status})`);
+    assert(hookRead.status === 403 && hookDeps.status === 403 && tooMany.status === 400 && tooMany.body.code === "REFUSED_INPUT" && atCap.status === 200 && atCap.body.truncated === false && badId.status === 400,
+      `a capture key reads neither (403); a limit of 2000 is refused 400 REFUSED_INPUT, 1999 answered; an id that is no uuid 400 (${hookRead.status} ${hookDeps.status} ${tooMany.status} ${atCap.status} ${badId.status})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE '[41] support:%'`;
   }

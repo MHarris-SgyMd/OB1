@@ -2617,7 +2617,9 @@ argument writes it and two tools read it, over REST and MCP alike:
   (`REFUSED_INPUT`, 400; an error over MCP): 1 to 200 entries, a relation of the five, a
   set 1 to 200 for every relation but `contradicts`, which is in none, a source at most
   once in a set, coverage `complete` or `unknown`, a recipe exactly `{model,
-  prompt_version}`, no other key. A source is a thought id alone, not a `client_key`.
+  prompt_version}`, no other key. A source is named by its thought id or by the
+  `client_key` it keeps, as `derived_from` is; a name that is neither goes on as given,
+  and `record_support` refuses it `SOURCE_NOT_FOUND`.
 - **It is written after the thought, in a write of its own** (the maintainer,
   2026-12-18): the capture stays one statement, and `record_support`'s locks are never
   taken inside it. The store sets `ob1.actor` to the key's envelope with its scope, so the
@@ -2631,9 +2633,16 @@ argument writes it and two tools read it, over REST and MCP alike:
   row 11). Refused: `{ok: false, error}` with what 173 named — `BAD_RECORD` (`reason`),
   `SELF_REFERENCE`, `THOUGHT_NOT_FOUND`, `FORGOTTEN` (`forgottenAt`), `THOUGHT_MOVED`
   (`fingerprint`, `now`), `SOURCE_NOT_FOUND` (`sources`, each with `forgotten`),
-  `SOURCE_MOVED` (`sources`, each with `fingerprint` and `now`) or `CONCURRENT_RECORD`.
-  The thought stands either way, and the tool answers. MCP's value leaves out the
-  fingerprints and the reason, which its text says.
+  `SOURCE_MOVED` (`sources`, each with `fingerprint` and `now`) or `CONCURRENT_RECORD`;
+  `THOUGHT_NOT_FOUND` and `FORGOTTEN` beside a capture or an edit mean the thought was
+  deleted or forgotten between the two writes. A write that does not answer — the store
+  down, a brain before 173, a role without the `support` group, an answer the server does
+  not read — is the server's own `{ok: false, error: "UNAVAILABLE", retryable: true,
+  reason}`, `reason` one of the server's words (`store_fault`, `no_record_support`,
+  `no_support_grant`, `answer_unread`; the error itself goes to its log): the record
+  was not written. The thought stands either way, the tool answers, and a record not
+  written can be sent again with `update_thought`'s `support` alone. MCP's value leaves
+  out the fingerprints and 173's reason, which its text says.
 - **A capture-only key** is refused the argument, `REFUSED_SUPPORT_SCOPE` (403), before
   any model call, nothing written: its answers would say whether a thought exists (the
   maintainer, 2026-12-18). Its `derived_from` stays open to it, trimmed as before.
@@ -2645,15 +2654,24 @@ argument writes it and two tools read it, over REST and MCP alike:
   record and not of the thought: no embedding and no `update_thought` call,
   `if_unchanged_since` read against the thought as it stands, and a thought
   `record_support` does not find, never there or forgotten, `NOT_FOUND`, as an edit's.
+  Alone, a write that does not answer fails the call (nothing else was written).
   A record cannot be withdrawn here (SMD-5523); `support: null` is refused.
+- **The two writes are two transactions, so a record with no `fingerprint` names the
+  version the call wrote or read**, and an edit landing between them is refused
+  `THOUGHT_MOVED` rather than recorded over (review pass 1): a capture's or a change
+  of text's own text (hashed beside the record's write, `content_fingerprint_of`:
+  `update_thought`'s answer carries no fingerprint, and a read there would see the
+  other edit), the version read just before an edit that leaves the text, or for
+  `support` alone with `if_unchanged_since` the version that check read. Alone without
+  it, `record_support` reads the thought as it stands.
 - **A record written cites its sources** in the opt-in query log, `<writer>/support`
   (SMD-1719), as a fresh row's `derived_from` does; an unchanged one cites none.
 - **The reads are one level deep.** `thought_support` is `support_of`: a record judged
   (supported, unsupported or none), a thought known only through `derived_from` listed and
   not judged (state unknown), each entry's source state. `thought_dependents` is
-  `support_dependents`, asked for one row past `limit` (1 to 2000, default 500) so
-  `truncated` says whether more stand; 173 clamps at 2000, so at 2000 a full page reads
-  truncated. Neither is a refusal: an id that is no thought answers found false.
+  `support_dependents`, asked for one row past `limit` (1 to 1999, default 500) so
+  `truncated` says whether more stand: the cap is one under 173's own clamp of 2000, so
+  that row is always one the brain gives. Neither is a refusal: an id that is no thought answers found false.
 - A role without the `support` grant group has these calls fail, naming the table, and
   nothing else. Preflight's `support` row checks the functions and the view, and the
   grant: before 173 a skip, a function or the view missing where 173 stands a failure.

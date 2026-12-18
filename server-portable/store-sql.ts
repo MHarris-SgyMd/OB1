@@ -2023,13 +2023,29 @@ export class SqlStore implements ThoughtStore {
   // are never taken inside a thought's write, whose order is the other way. record_support stamps the writer from
   // ob1.actor alone, so the key's envelope, its scope stated, is set for the transaction first; without it the
   // record's writer would be {}.
-  async recordSupport(opts: { thought: string; record: SupportRecordInput; actor?: Actor; scope: "write" | "capture" | undefined }): Promise<SupportWrite> {
+  // A record that names no fingerprint, where the call's own write gave a text (`textWritten`), names that text's
+  // (content_fingerprint_of, the hash record_support compares), so an edit between the two writes is refused
+  // THOUGHT_MOVED rather than stamped (review pass 1). Hashed here, beside the call: the text is the write's, not read.
+  async recordSupport(opts: { thought: string; record: SupportRecordInput; actor?: Actor; scope: "write" | "capture" | undefined; textWritten?: string }): Promise<SupportWrite> {
     const envelope = itemEnvelope(opts.actor, opts.scope, undefined);
+    const text = opts.record.fingerprint === undefined && opts.textWritten !== undefined ? opts.textWritten : null;
     const rows = await this.sql.begin(async (tx) => {
       if (envelope) await tx`SELECT set_config('ob1.actor', ${JSON.stringify(envelope)}::text, true)`;
-      return await tx`SELECT record_support(${opts.thought}::uuid, ${opts.record}::jsonb) AS r`;
+      return await tx`
+        SELECT record_support(${opts.thought}::uuid, CASE WHEN ${text}::text IS NULL THEN ${opts.record}::jsonb
+                                                          ELSE ${opts.record}::jsonb || jsonb_build_object('fingerprint', content_fingerprint_of(${text}::text)) END) AS r`;
     });
     return normaliseSupportWrite(rows[0]?.r, "record_support");
+  }
+
+  async thoughtVersion(id: string): Promise<{ at: string | null; fingerprint: string } | null> {
+    if (!UUID_RE.test(id)) return null;
+    const rows = await this.sql`
+      SELECT COALESCE(updated_at, created_at) AS at, COALESCE(content_fingerprint, content_fingerprint_of(content)) AS fingerprint
+        FROM thoughts WHERE id = ${id}::uuid` as { at: unknown; fingerprint: unknown }[];
+    const r = rows[0];
+    if (!r) return null;
+    return { at: r.at == null ? null : isoTimestamp(r.at), fingerprint: String(r.fingerprint) };
   }
 
   async supportOf(thought: string): Promise<SupportRead> {
