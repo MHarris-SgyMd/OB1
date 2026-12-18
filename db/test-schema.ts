@@ -4963,8 +4963,9 @@ console.log("\n[158] Migration 174: a pending proposal set stale on request — 
   await db.exec(`DELETE FROM thoughts WHERE content LIKE '[158]%'`);
 
   try {
-    // The shape: one function of one argument, not SECURITY DEFINER, its comment naming this file; the sentinel and
-    // the lock before the row's read in the body; the status column's comment naming the function once.
+    // The shape: one function of one argument, not SECURITY DEFINER, its comment naming this file; in the body its
+    // two sentinels, the judgement read as the request finds it before either lock, and the supersession lock before
+    // the row's; the status column's comment naming the function once.
     const forms = await q<{ a: string; d: boolean }>(`SELECT pg_get_function_identity_arguments(oid) AS a, prosecdef AS d FROM pg_proc WHERE proname = 'rejudge_supersession_proposal'`);
     const body = await src(SIG);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";

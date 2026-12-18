@@ -6627,7 +6627,7 @@ supersession lock, and writes nothing else.
   with nothing else to do. An idle scheduler finds it at its next whole read
   of the work, not at a poll: every `--rescan` seconds (an hour by default),
   or sooner once a vector arrives. The request shows in no claim, which is
-  all a poll between reads (SMD-5534).
+  all a poll between reads looks at (SMD-5534).
 - **A decided row is refused as a value,** `NOT_PENDING` with its status: a
   person's decision, and the pass's own rejection too, which a text move
   reopens. `NOT_FOUND` for an id of no proposal. A row already stale answers
@@ -6651,8 +6651,8 @@ supersession lock, and writes nothing else.
   rule's terms for that one pair (a side superseded, a lineage pair, linked
   tickets, no shared entity, the day rule, the similarity floor), not the
   rule's function, which ranks every neighbour of the newer thought and
-  leaves out a pair whose proposal is pending. The function itself asks
-  nothing of the pair: the rule's floor is a run's flag.
+  leaves out a pair whose proposal is pending. The migration's own function
+  asks nothing of the pair: the rule's floor is a run's flag.
 - **`consolidate.ts --rejudge <proposal id>` is its one caller.** No REST
   operation or MCP tool makes the request, and the operator GUI has no
   control for it.
@@ -6774,11 +6774,11 @@ earlier pass's pending proposal holds. It queues nothing, calls no model and tak
 candidate rule no longer admits (the reason named, the row left pending):
 the pass would settle it with no judgement, below. The pair is read first,
 by the rule's own terms, with no write and no lock; the request is then one
-statement. The line says where the row
+statement. Its line says where the row
 stands against the pass's pool, as `--list stale` does. A request that waits
 behind the pass's replacement of the row is told the pair was judged again,
-and writes nothing. It resolves no worker key:
-the request records nobody. `--list stale` gives `--force` on a stale row's
+and writes nothing. The request resolves no worker key:
+it records nobody. `--list stale` gives `--force` on a stale row's
 accept only where a text has moved, as on a pending row's. A stale
 row is the next pass's work whatever key wrote it, but for one on a pair that
 holds an undecided settled part, which a judge-mode pass leaves to a

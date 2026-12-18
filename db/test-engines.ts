@@ -580,8 +580,9 @@ const FIRST_REFUSAL: Record<string, string> = {
   const wrong = refusals.filter(([o, said]) => reviewProblem(o as never) !== said).map(([o]) => `${JSON.stringify(o)} → ${reviewProblem(o as never)}`);
   ok(wrong.length === 0, `…and refuses, each in its own words: an id that is none, a second decision, no read or one that is no status, a decided read with no time, a time with an undecided read or that is no time, the read with no part's decision, the pass's report beside one, and force or a direction that is not its own (${refusals.length} cases${wrong.length ? `; ${wrong.join(" | ").slice(0, 400)}` : ""})`);
   // SMD-4446 PR 4: --rejudge, a request and no decision. Alone, or beside a listing or --stale, it is taken. An id
-  // that is none, a decision beside it, the pass's report, one of the pass's own flags, a note, force and a direction
-  // are refused, each in its own words: the first three kinds by its own rules, the rest by the rules they had.
+  // that is none, a decision beside it, the pass's report, one of the pass's own flags, a note, a part's read, force
+  // and a direction are refused, each in its own words: the first four kinds by its own rules, the rest by the rules
+  // they had.
   ok(reviewProblem({ rejudge: ID }) === null && reviewProblem({ rejudge: ID, list: "stale" }) === null && reviewProblem({ rejudge: ID, stale: 30 }) === null
       && reviewProblem({ rejudge: null, limit: 5, status: true } as never) === null && reviewProblem({ rejudge: ID, limit: undefined, follow: undefined, retryFailed: false, dump: undefined }) === null,
      "consolidate's reviewProblem admits --rejudge alone and beside a listing or --stale; null is none, and the pass's flags absent are no problem");

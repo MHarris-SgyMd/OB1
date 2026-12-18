@@ -49,7 +49,7 @@
 --     a period begins for it on a brain with nothing else to do: at the
 --     scheduler's next whole read of its work (its --rescan, an hour by
 --     default, or sooner once a vector arrives), since the request shows in
---     no claim, which is all an idle poll reads between. The lineage row
+--     no claim, and claims are all an idle poll reads. The lineage row
 --     is left alone, as a rebuild leaves it (063): the row's status is its
 --     mark. Who asked is not recorded: the request decides nothing, and the
 --     judgement that follows is recorded under the pass that makes it.

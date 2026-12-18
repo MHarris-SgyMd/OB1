@@ -1351,7 +1351,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    * not the texts as the thought's first read found them: an edit between that read and the judge's call was
    * settled at the new text as asked for. The row's last judgement is read from its lineage row, not from the
    * row's own two fingerprints, which a settle leaves as first proposed: a row settled at a moved text and reopened
-   * read against its first texts. A fingerprint that is not known counts as unmoved, as an accept reads one.
+   * read against its first texts. Where the row has no lineage row its own two are read: it was never settled
+   * (review pass 2). A fingerprint that is not known counts as unmoved, as an accept reads one.
    */
   const judgedAgain = (s: StaleRow, olderFp: string, newerFp: string): string =>
     ((s.judged_older !== null && s.judged_older !== olderFp) || (s.judged_newer !== null && s.judged_newer !== newerFp) ? "judged again after a text moved" : "judged again on request");

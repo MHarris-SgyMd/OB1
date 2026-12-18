@@ -272,8 +272,9 @@ const entries = sources.filter((f) => {
     .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--accept-part", "00000000-0000-4000-8000-000000000001", "--was", "pending", ...f) }));
   ok(besidePart.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --accept-part takes the pass's place, so ${flag} would be dropped without a word; pass one.`)),
      `consolidate.ts refuses --limit, --follow, --retry-failed and --dump beside a part's decision, each by its name (exit ${besidePart.map(({ r }) => r.code).join(", ")})`);
-  // SMD-4446 PR 4: --rejudge at the terminal meets its rules before anything connects: an id that is none, a
-  // decision beside it, and each of the pass's own flags, by the flag's name. The rules are test-engines'.
+  // SMD-4446 PR 4: --rejudge at the terminal meets its rules before anything connects: an id that is none or no
+  // value, a decision or --dry-run beside it, and each of the pass's own flags, by the flag's name. The rules are
+  // test-engines'.
   const RJ = "00000000-0000-4000-8000-00000000abcd";
   const rejudgeNoId = run("consolidate.ts", "--url", DEAD, "--rejudge", "not-a-uuid"), rejudgeBare = run("consolidate.ts", "--url", DEAD, "--rejudge");
   const rejudgeDecides = run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, "--reject", RJ), rejudgeDry = run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, "--dry-run");

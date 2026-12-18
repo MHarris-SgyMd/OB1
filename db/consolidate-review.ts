@@ -703,8 +703,9 @@ export type StalePairTerms = { older_vectorless: boolean; newer_vectorless: bool
  * Why a pair is no candidate, from the rule's own terms: a side superseded, a lineage pair, two tickets Linear
  * links, no shared entity, or under this run's similarity floor (a stricter --min-sim than the one the pair was
  * proposed under settles it, for good until a text moves: the flag is the rule); the day rule and a raw change no
- * write function makes are the remainder. The words of the pass's settle of such a stale pair, and of a --rejudge
- * request's refusal of one (review pass 2 of SMD-4446 PR 4).
+ * write function makes are the remainder. The words of the pass's settle of such a stale pair. They were a
+ * --rejudge request's refusal of one too (review pass 2 of SMD-4446 PR 4); since review pass 5 that refusal is
+ * pairLeftTheRule's, which names the day rule itself.
  */
 export async function notCandidateWhy(ctx: ReviewContext, olderId: string, newerId: string, t: StalePairTerms, has079: boolean): Promise<string> {
   return (await notCandidateWhateverTheVectors(ctx, olderId, newerId, t, has079))
@@ -726,10 +727,11 @@ async function pairLeftTheRule(ctx: ReviewContext, olderId: string, newerId: str
 }
 /**
  * Why a pair is no candidate by the terms that need no vector, or null where none of them holds: what is so of a
- * pair whether or not each side has a vector yet. A --rejudge request reads these for a pair a side of which has
- * none (review pass 3 of SMD-4446 PR 4): such a pair waits for its vector, and the pass then settles it unjudged
- * where one of these holds. (The day rule needs no vector either, and is pairLeftTheRule's: the pass's own note
- * names it in its remainder.)
+ * pair whether or not each side has a vector yet. The first terms of both readers: notCandidateWhy (the pass's
+ * settle) and pairLeftTheRule (a --rejudge request). Apart from the rest for a request on a pair a side of which
+ * has no vector (review pass 3 of SMD-4446 PR 4): such a pair waits for its vector, and the pass then settles it
+ * unjudged where one of these holds. (The day rule needs no vector either, and is pairLeftTheRule's: the pass's
+ * own note names it in its remainder.)
  */
 async function notCandidateWhateverTheVectors(ctx: ReviewContext, olderId: string, newerId: string, t: StalePairTerms, has079: boolean): Promise<string | null> {
   return t.superseded ? "a side superseded"
@@ -789,7 +791,7 @@ export type ReviewRun = {
   stoppedEarly: () => boolean;
 };
 
-/** 174's answers (rejudge_supersession_proposal): the request made or already standing, or a refusal as a value. */
+/** 174's answers (rejudge_supersession_proposal): the request made, already standing, or met by a judgement the pass made while it waited (`judged`); or a refusal as a value. */
 type Rejudged = { ok: boolean; error?: string; action?: "requested" | "stands" | "judged"; id?: string; was?: string; status?: string; newer_id?: string };
 /** Postgres's words for a brain short of 174: no such function. */
 const REJUDGE_MISSING = /rejudge_supersession_proposal\(uuid\) does not exist/;
@@ -872,9 +874,10 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
     // Before it, a read of the pair (review pass 2). A pair the candidate rule no longer admits is not judged again:
     // the pass settles its stale proposal with no judgement of its texts (the leftover rule), a rejection no second
     // request reopens, and records no part. So such a request is refused with the rule's reason, in the pass's own
-    // words, and nothing is written. A pair a side of which has no vector is no candidate yet and waits, as the pass
-    // leaves it: asked for, with its standing said; but not where a term that needs no vector already rules it out
-    // (review pass 3): the vector's arrival changes none of those. Only the similarity floor waits for the vector.
+    // words but for the day rule (pairLeftTheRule names it; the pass's note leaves it in its remainder), and nothing
+    // is written. A pair a side of which has no vector is no candidate yet and waits, as the pass leaves it: asked
+    // for, with its standing said; but not where a term that needs no vector already rules it out (review pass 3):
+    // the vector's arrival changes none of those. Only the similarity floor waits for the vector.
     //
     // The pair is read by the rule's own terms (pairLeftTheRule), one pair's worth, with no write and no lock. The
     // rule's function cannot be asked of a pending row, whose pair it leaves out, and it ranks every thought that
@@ -891,8 +894,8 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
        WHERE p.id = ${REJUDGE}::uuid AND p.status IN ('pending', 'stale')`) as Pair[];
     const probed = {
       pending: pair?.status === "pending",
-      // Whether 079's exclusion is the rule's, read as the run reads it (candidateRuleHas079; review pass 4: read as
-      // "its predicate exists", a brain with 063 re-applied over 079 was refused a pair its rule admits).
+      // Whether 079's exclusion is the rule's, read as the run reads it (candidateRuleHas079; review pass 4 of SMD-4446
+      // PR 4: read as "its predicate exists", a brain with 063 re-applied over 079 was refused a pair its rule admits).
       why: pair ? await pairLeftTheRule(ctx, pair.older_id, pair.newer_id, pair, await candidateRuleHas079(sql)) : null,
     };
     if (probed.pending && probed.why !== null) {
@@ -909,12 +912,13 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
         out(`  ${REJUDGE} was judged again while the request waited: the pass has replaced the proposal, which is pending anew; nothing written (--list shows it)`);
       } else if (res.ok) {
         // Where the row stands against this pass's pool, in --list stale's words: which run takes it up. By the id as
-        // the store spells it (review pass 3: an id typed in capitals found no standing, and was said to wait for the
-        // next run whatever held it).
+        // the store spells it (review pass 3 of SMD-4446 PR 4: an id typed in capitals found no standing, and was
+        // said to wait for the next run whatever held it).
         const stands = (await readStaleStandings(ctx)).byId.get(String(res.id ?? REJUDGE).toLowerCase());
         if (!stands) {
           // Stale no more by this read: a run or a reviewer reached it since the request. A line of its own (review
-          // pass 4: said inside "the proposal is stale now (…)", it was followed by the run that would take it up).
+          // pass 4 of SMD-4446 PR 4: said inside "the proposal is stale now (…)", it was followed by the run that
+          // would take it up).
           out(`  rejudge asked for ${REJUDGE}: ${res.action === "requested" ? "it was set stale" : "it was stale already"}, and a run or a reviewer has reached it since: it is stale no more (--list all shows where it stands)`);
         } else {
           const standing = staleStandingText(stands, ctx.job);
