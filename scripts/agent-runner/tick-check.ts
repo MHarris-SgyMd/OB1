@@ -259,7 +259,7 @@ export async function selfCheck(): Promise<number> {
       const v = (identifier: string, take: boolean, reasons: string[]) => ({ identifier, title: "", take, reasons });
       ok(JSON.stringify(candidatesOf({ taken: "SMD-1", verdicts: [v("SMD-1", true, []), v("SMD-2", false, ["a run takes one ticket, and SMD-1 comes first"]), v("SMD-3", false, ["blocked by SMD-4", "a run takes one ticket, and SMD-1 comes first"]), v("SMD-5", false, ["not labelled"]), v("SMD-6", false, ["a run takes one ticket, and SMD-1 comes first"])] })) === JSON.stringify(["SMD-1", "SMD-2", "SMD-6"]), "the taken one, then those whose one reason is that it comes first, in order; one with another reason too, or another alone, is no candidate");
       ok(candidatesOf({ taken: null, verdicts: [v("SMD-2", false, ["a run takes one ticket, and SMD-1 comes first"])] }).length === 0, "nothing taken: no candidate");
-      // SMD-5325: a rework verdict sits apart, in `rework`, which candidatesOf never reads (no tick takes one until SMD-5327).
+      // SMD-5325: a rework verdict sits apart, in `rework`, which candidatesOf never reads (no tick takes one until SMD-5328).
       const withRework = { taken: null, verdicts: [v("SMD-2", false, ["blocked by SMD-4"])], rework: { tickets: 1, note: null, taken: "SMD-7", verdicts: [{ identifier: "SMD-7", title: "", take: true, reasons: [], notes: [], pr: 70, feedback: { comments: 1, reviews: 0, lines: 0 } }] } };
       ok(candidatesOf(withRework).length === 0 && JSON.stringify(candidatesOf({ ...withRework, taken: "SMD-1", verdicts: [v("SMD-1", true, [])] })) === JSON.stringify(["SMD-1"]), "a rework take is no candidate, and adds none: candidatesOf reads the agent-ready verdicts alone (SMD-5325)");
       const sel = selectionDeps({ gql: async () => ({ data: null, errors: [] }), run: async () => ({ code: 0, stdout: "", stderr: "" }), fetch: async () => new Response("{}"), brainKey: "bk", githubToken: null, state: "/s", runnerDir: "/r" });
@@ -508,7 +508,7 @@ export async function selfCheck(): Promise<number> {
       ok(blind.code === 0 && blind.out.includes("no run: claims can't be read") && blind.ran.length === 0, "claims that can't be read: no run, said (the selection takes nothing)");
       const two = await drive();
       ok(two.out.includes("candidates: SMD-9, SMD-10"), "the candidates said, in the selection's order");
-      // SMD-5325: no tick takes a rework ticket until SMD-5327, so a tick reads nothing of rework.
+      // SMD-5325: no tick takes a rework ticket until SMD-5328, so a tick reads nothing of rework.
       const rework = await drive({ reworkLabel: true });
       ok(rework.out.includes("candidates: SMD-9, SMD-10") && JSON.stringify(rework.ran.map((r) => r.id)) === JSON.stringify(two.ran.map((r) => r.id)) && rework.code === two.code && !rework.out.includes("SMD-50") && !rework.queries.some((q) => q.startsWith("rework board: ")) && !rework.sent.includes("https://api.github.com/graphql") && !rework.sent.some((u) => u.includes("SMD-50")), "a rework ticket on the board changes nothing the tick reads or runs: it reads no rework board and no PR's feedback (SMD-5325)");
       ok(two.out.includes("note on SMD-9, the neighbour check did not run: the brain's answer carries no worker heartbeats") && two.out.includes("note on SMD-10, the neighbour check did not run:"), "a candidate's note is said in the log: a neighbour check that couldn't run is never silent in an unattended run (SMD-5137 review pass 1)");

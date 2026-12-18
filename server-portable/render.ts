@@ -3059,7 +3059,7 @@ export function renderEndListenStreams(o: Outcome<ListenEndOrdered, ListenEndCod
     // The name whole and as JSON writes it: in quotes, with a quote, a backslash and the C0 control characters
     // escaped. White space and case count in it, and a snip would hide a space typed by mistake (512 characters at
     // most, by the schema). A zero-width character is not escaped, and stays unseen here.
-    `Ordered (order ${v.order.id}): the listen streams held under ${JSON.stringify(v.order.name)} that were opened before this order. No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end. A server that holds them ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until ${v.againAt}.`,
+    `Ordered (order ${v.order.id}): the listen streams held under ${JSON.stringify(v.order.name)} that were opened before this order. The MCP server ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until ${v.againAt}.`,
   (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may order a caller's listen streams ended, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
     : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
@@ -4541,6 +4541,15 @@ export const reviewListHint = (msg: string): string =>
 /** A similarity to three places, rounded down, so a value under a bar never prints as the bar (0.7399 is 0.739, not 0.740). */
 const simDown = (x: number): string => (Math.floor(x * 1000) / 1000).toFixed(3);
 
+/**
+ * The agenda's first rows in plan_context's compact value (SMD-5392): each row's place, key, score and whether the
+ * board lists it, how many the agenda ranks and whether it read claims; or why they were not read. The text says each
+ * title. Absent from the value of a REST core older than this server, which sends none.
+ */
+const topField = (t: PlanContextResult["board"]["top"] | undefined) => t === undefined ? {} : { top: t.read
+  ? { read: true, total: t.total, claimsRead: t.claimsRead, rows: t.rows.map((r) => ({ rank: r.rank, key: r.key, effective: r.effective, onBoard: r.onBoard })) }
+  : { read: false, reason: t.reason } };
+
 /** A plan_context gap in words (SMD-2684): what the read could not find, a coverage signal, not a verdict. */
 const gapWords = (g: PlanGap): string => {
   switch (g.gap) {
@@ -4607,6 +4616,19 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
     out.push(...notes, "", blocks.join("\n\n"));
   }
   const b = v.board;
+  // The agenda's first rows (SMD-5392), whatever the request, marked as the agenda's and not the hits': each a pointer
+  // to the agenda's own line (its place, key, title and score), one the board lists too saying so.
+  // A REST core older than this server sends none: no section, as it read none.
+  const top = b.top as PlanContextResult["board"]["top"] | undefined;
+  if (top === undefined) { /* an older core's value: nothing to say */ }
+  else if (!top.read) out.push(`\n## Agenda: ranked first now, whatever the request`, top.reason === "deadline" ? "Not read: it ran out of time." : "Not read: the agenda's read failed (the server's log says why).");
+  else {
+    out.push(`\n## Agenda: ranked first now, whatever the request (${top.rows.length ? `${top.rows.length} of ${top.total}; the agenda tool says why` : "nothing startable, unclaimed and unstarted"})`,
+      ...top.rows.map((row) => `${row.rank}. ${row.kind === "ticket" ? "ticket" : "open item"} ${row.key} ${quoted(row.title)} — ${row.effective}${row.onBoard ? " [also on the board]" : ""}`),
+      // Review pass 1: a role that may not read claims leaves nothing out for one, so claimed work may be here; said only
+      // beside rows (review pass 2: with none it spoke of rows that were not there).
+      ...(top.claimsRead === false && top.rows.length ? ["Claims could not be read here: claimed work may be among these rows."] : []));
+  }
   out.push("\n## Board: the tickets the hits name");
   if (!b.available) out.push(b.reason === "deadline" ? "Not read: it ran out of time." : b.reason === "no_keys_scope" ? "Not available here: this brain's agenda predates migration 126." : "Not read: the agenda's read failed (the server's log says why).");
   else if (!b.tickets.length && !b.others.length && !b.waiting.length) out.push(b.claimsRead === null ? "The hits name no ticket." : "The hits name no ticket this brain holds.");
@@ -4661,7 +4683,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
                  settled: settledCount(h),
                })) },
   board: v.board.available
-    ? { available: true, claimsRead: v.board.claimsRead, claimsLive: v.board.claimsLive, boardSyncAt: v.board.boardSync?.at ?? null,
+    ? { available: true, ...topField(v.board.top), claimsRead: v.board.claimsRead, claimsLive: v.board.claimsLive, boardSyncAt: v.board.boardSync?.at ?? null,
         // Counts as the ticket has them, not as the budget listed them (review pass 3).
         tickets: v.board.tickets.map((i) => ({ rank: i.rank, key: i.key, statusType: i.statusType, effective: i.effective, blockers: i.blockers.length + ((v.board.available && v.board.ticketMore?.[i.key]?.blockers) || 0),
                                               claimed: i.claimed.length > 0, lapsedClaim: i.lapsedClaim.length > 0,
@@ -4679,7 +4701,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
         settled: v.board.others.filter((x) => x.settled).map((x) => x.key),
         unknownType: v.board.others.filter((x) => !x.settled).map((x) => ({ key: x.key, statusType: x.statusType })),
         waiting: v.board.waiting.map((x) => ({ key: x.key, notBefore: x.notBefore })) }
-    : { available: false, reason: v.board.reason },
+    : { available: false, reason: v.board.reason, ...topField(v.board.top) },
   specs: { available: false, waitsOn: v.specs.waitsOn },
   procedures: { available: false, waitsOn: v.procedures.waitsOn },
   tools: { scope: v.tools.scope, core: v.tools.core, plugins: v.tools.plugins },

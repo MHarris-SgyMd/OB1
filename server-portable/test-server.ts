@@ -10124,17 +10124,15 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const say = await import("./render.ts");
   const text = (r: { content: { text: string }[] }) => r.content[0].text;
 
-  // The operation's own words and its schema. The description carries the cost and the least time (the maintainer's word: the cost in the tool's own description), and, before it says what an order does, that no MCP server holds a stream yet (SMD-4347 turns them on; until SMD-4493's PR 3b it said that nothing applies an order); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 160 cleans it; neither holds a NUL or a lone surrogate.
+  // The operation's own words and its schema. The description carries the cost and the least time (the maintainer's word: the cost in the tool's own description), and no longer that no MCP server holds a stream yet, which it said until SMD-4347's last pull request turned them on (and until SMD-4493's PR 3b, that nothing applies an order); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 160 cleans it; neither holds a NUL or a lone surrogate.
   const spec = SPECS.end_listen_streams;
   const input = z.object(spec.inputSchema).strict();
   const taken = (name: unknown, reason: unknown = "why") => input.safeParse({ name, reason }).success;
   const c = (...codes: number[]) => String.fromCharCode(...codes);
   const asGiven = input.safeParse({ name: "  Büro laptop\t", reason: " why " });
   const blankReasons = [" ", "\t\n", c(0x200b), c(0xad), c(0x2060), c(0xfeff), c(1), c(0x7f), c(0x85), ` ${c(0x200b)} ${c(0x1f)}`];
-  assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && !/applies an order yet|next change|recorded and ends nothing/.test(spec.description)
+  assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && !/applies an order yet|next change|recorded and ends nothing/.test(spec.description) && /[Nn]o (MCP )?servers? holds? [a-z ]{0,20}yet|holds a (listen )?stream yet|SMD-4347 turns them on|until one does, an order is recorded and has nothing to end/.exec(spec.description) === null
       && /the MCP server ends the streams that name opened before the order at its next pass/.test(spec.description) && /an order it cannot read waits for the pass that reads it/.test(spec.description)
-      && spec.description.indexOf("No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end.") > 0
-      && spec.description.indexOf("No MCP server holds a listen stream yet") < spec.description.indexOf("the MCP server ends the streams that name opened before the order")
       && /exactly as keyed `\/health` shows it under `listen`/.test(spec.description) && /Operator only/.test(spec.description) && /512 characters at most/.test(spec.description)
       && /to keep a caller out, revoke its key/.test(spec.description) && /at its next pass, within about a minute, each with a closing frame, and gives their places back/.test(spec.description)
       && /a client that reopens five times in an hour may then wait about six hours for a new list of tools \(Claude Code's documentation\), its calls going on meanwhile/.test(spec.description) && spec.annotations.openWorldHint === false
@@ -10143,7 +10141,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
       && taken("n".repeat(512)) && !taken("n".repeat(513)) && !taken("") && taken(" ") && !taken(`a${c(0)}b`) && !taken(`a${c(0xd800)}b`) && !taken(`a${c(0xdc00)}`) && taken(`a${c(0xd83d, 0xde00)}b`)
       && taken("x", "r".repeat(500)) && !taken("x", "r".repeat(501)) && !taken("x", "") && !taken("x", `why${c(0)}`) && !taken("x", `why${c(0xd800)}`) && blankReasons.every((r) => !taken("x", r)) && taken("x", `${c(0x200b)}why`)
       && !input.safeParse({ name: "x", reason: "why", force: true }).success,
-    `end_listen_streams' spec: its description says that it is an operator's alone, the cost, the six hours a client may wait and that its calls go on, the 20 minutes, the minute to the next pass and its closing frame, the name as keyed /health shows it and its 512 characters, what keeps a caller out, that the streams ended are those opened before the order, that an order unread waits, and, before what an order does, that no MCP server holds a stream yet; not read-only, not idempotent, not destructive, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
+    `end_listen_streams' spec: its description says that it is an operator's alone, the cost, the six hours a client may wait and that its calls go on, the 20 minutes, the minute to the next pass and its closing frame, the name as keyed /health shows it and its 512 characters, what keeps a caller out, that the streams ended are those opened before the order, that an order unread waits, and none of the words of the sentence that said no MCP server holds a stream yet (the old sentence's own words: a new sentence of its sense is not this row's to find; ${JSON.stringify(/[Nn]o (MCP )?servers? holds? [a-z ]{0,20}yet|holds a (listen )?stream yet|SMD-4347 turns them on|until one does, an order is recorded and has nothing to end/.exec(spec.description)?.[0] ?? "none found")}); not read-only, not idempotent, not destructive, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
   assert(REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED === 503 && REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON === 409 && REFUSAL_STATUS.REFUSED_NOT_OPERATOR === 403
       && ROUTES.end_listen_streams.method === "POST" && ROUTES.end_listen_streams.path === "/v1/listen-streams/orders" && ROUTES.end_listen_streams.ok === 200,
     `the route is POST /v1/listen-streams/orders, answering 200; the registry away is a 503, an order too soon a 409, a key that is no operator's a 403 (${REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED}/${REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON})`);
@@ -10211,12 +10209,12 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   // A name with what JSON escapes: a quote, a backslash, a line's end. The text has it as JSON writes it.
   const tricky = 'a"b\\c\nd';
   const escaped = text(valueOf(tricky, "op", "gone"));
-  assert(text(rMade) === `Ordered (order ${ID}): the listen streams held under " Laptop" that were opened before this order. No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end. A server that holds them ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z.`
+  assert(text(rMade) === `Ordered (order ${ID}): the listen streams held under " Laptop" that were opened before this order. The MCP server ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z.`
       && rMade.isError !== true && sv.order.id === ID && sv.order.caller === null && sv.order.orderedBy === "op-key" && sv.order.orderedAt === "2026-11-30T20:21:13.755Z" && sv.leastSeconds === 1200 && sv.againAt === "2026-11-30T20:41:13.755Z"
       && !JSON.stringify(rMade).includes("its client is gone") && !JSON.stringify(plain).includes("gone")
       && (plain.structuredContent as Value).order.caller === "oauth:op+gui" && (plain.structuredContent as Value).order.orderedBy === "claude-code@laptop"
-      && (odd.structuredContent as Value).order.caller === null && (odd.structuredContent as Value).order.orderedBy === null && text(odd).includes(`held under ${JSON.stringify(longName)} that were opened before this order. No MCP server`) && umlaut.order.caller === null
-      && escaped.includes(`held under ${JSON.stringify(tricky)} that were opened before this order. No MCP server`) && !escaped.includes("\n")
+      && (odd.structuredContent as Value).order.caller === null && (odd.structuredContent as Value).order.orderedBy === null && text(odd).includes(`held under ${JSON.stringify(longName)} that were opened before this order. The MCP server ends`) && umlaut.order.caller === null
+      && escaped.includes(`held under ${JSON.stringify(tricky)} that were opened before this order. The MCP server ends`) && !escaped.includes("\n")
       && rAgent.isError === true && text(rAgent).includes("This key, op-key, is classified agent") && text(rAgent).startsWith("Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
       && rSoon.isError === true && text(rSoon) === `Refused: an order on this name (${ID}) was made at 2026-11-30T20:21:13.755Z, and the least time between two is 1200 seconds, since each order has every live client of the caller open its stream again. The next may be made after 2026-11-30T20:41:13.755Z.`
       && (rSoon.structuredContent as Record<string, unknown>).orderId === ID && (rSoon.structuredContent as Record<string, unknown>).againAt === "2026-11-30T20:41:13.755Z"
@@ -11383,9 +11381,9 @@ console.log("\n[36l] Whose logged searches a key reads, in the core and the word
     "the tool's description says whose searches a key lists, and names keys");
 }
 
-console.log("\n[37] plan_context in the core and the words (SMD-2684): the tickets its hits name, as the agenda takes keys, the first 100 and the rest counted; the knowledge gaps; the board in one agenda call, every flag on, under what is left of the deadline, and each way it is not read a gap, never a failure; the tools a key's scope may call; the reply's sections, a hit fenced and the value holding no thought's or board's words");
+console.log("\n[37] plan_context in the core and the words (SMD-2684): the tickets its hits name, as the agenda takes keys, the first 100 and the rest counted; the knowledge gaps; the board in one agenda call, every flag on, and the agenda's first rows in a second (SMD-5392), under what is left of the deadline, and each way either is not read said, never a failure; the tools a key's scope may call; the reply's sections, a hit fenced and the value holding no thought's or board's words");
 {
-  const { boardKeysOf, knowledgeGaps, boardOf, toolsFor, planContext, BOARD_KEYS, BOARD_LIMIT, LITTLE_BAR, LITTLE_MEASURED_ON } = await import("./core/plan.ts");
+  const { boardKeysOf, knowledgeGaps, boardOf, toolsFor, planContext, BOARD_KEYS, BOARD_LIMIT, LITTLE_BAR, LITTLE_MEASURED_ON, AGENDA_TOP } = await import("./core/plan.ts");
   const say = await import("./render.ts");
   const text = (r: { content: { text: string }[] }) => r.content[0].text;
   // Keys: the filed key first, then the text's, in hit order, once each; only 068's form (no SMD-0, no lower case).
@@ -11417,10 +11415,17 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     "a gap for no hit, every hit superseded, every hit ingested, and no vector; none on a mixed page");
 
   // The board: one agenda call over the keys, every flag on, the time left as its timeout; each way it is not read a gap.
-  const answer = { items: [{ kind: "ticket", key: "SMD-11", effective: 3, title: "T", blockers: [], claimed: [], lapsedClaim: [] }], total: 1, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, boardSync: null, claimsRead: true, claimsLive: 0,
+  // Beside it the agenda's first rows, a second call (SMD-5392), checked below.
+  const answer = { items: [{ rank: 1, kind: "ticket", key: "SMD-11", effective: 3, title: "T", blockers: [], claimed: [], lapsedClaim: [] }], total: 1, unknown: 0, leftOut: { blocked: 0, claimed: 0, started: 0, waiting: 0 }, boardSync: null, claimsRead: true, claimsLive: 0,
                    keyed: { others: [{ key: "SMD-12", title: "T", status: "Done", statusType: "completed", settled: true }], waiting: [], missing: ["OPS-3"] }, now: "2027-01-01T00:00:00.000Z" };
+  // SMD-5392: two agenda calls, told apart by their scope: the named keys, and the agenda's first rows (no keys).
   let asked: Record<string, unknown> | null = null, calls = 0;
-  const store = (f: (o: Record<string, unknown>) => unknown) => ({ store: async () => ({ agenda: async (o: Record<string, unknown>) => { calls++; asked = o; return f(o); }, pendingMarksOn: async () => [] }) }) as never;
+  const topAsked: Record<string, unknown>[] = [];
+  const store = (f: (o: Record<string, unknown>) => unknown) => ({ store: async () => ({ agenda: async (o: Record<string, unknown>) => {
+    calls++;
+    if ((o.scope as { keys?: unknown } | undefined)?.keys) asked = o; else topAsked.push(o);
+    return f(o);
+  }, pendingMarksOn: async () => [] }) }) as never;
   const raise = (errno: string, message: string) => store(() => { throw Object.assign(new Error(message), { errno }); });
   const named = { keys: ["SMD-11", "SMD-12", "OPS-3"], notRead: 2 };
   const read = await boardOf(store(() => answer), named, 4321);
@@ -11453,8 +11458,29 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
       && lateCalls === 0 && g(late) === "section_unavailable:deadline,tickets_not_read"
       && g(cancelled) === "section_unavailable:deadline,tickets_not_read" && g(old) === "section_unavailable:no_keys_scope,tickets_not_read"
       && g(failed!) === "section_unavailable:failed,tickets_not_read" && g(nullKeyed!) === "section_unavailable:failed,tickets_not_read" && g(otherBad!) === "section_unavailable:failed,tickets_not_read"
-      && errors.length === 3 && errors.every((e) => /^plan_context: the board's agenda read failed/.test(e)),
-    `one agenda call over the named keys, every flag on, the time left its timeout; no keys, no call and nothing read; no time left, no call; a cancelled statement, an agenda before 126, any other failure each a gap, logged when unexplained (${g(read)} | ${g(late)} | ${g(cancelled)} | ${g(old)} | ${g(failed!)} | ${errors.length})`);
+      && errors.filter((e) => /^plan_context: the board's agenda read failed/.test(e)).length === 3,
+    `one agenda call over the named keys, every flag on, the time left its timeout; no keys, no keyed call and nothing read; no time left, no call; a cancelled statement, an agenda before 126, any other failure each a gap, logged when unexplained (${g(read)} | ${g(late)} | ${g(cancelled)} | ${g(old)} | ${g(failed!)} | ${errors.length})`);
+  // SMD-5392: the agenda's first rows, in a call of their own beside it: every scope, no flag on, AGENDA_TOP rows, the
+  // same time left; read whatever the hits name, none named too; out of time, cancelled or failing, not read and why,
+  // an unexplained failure logged in its own words; a board not read still gives them, a keyed answer of null being the
+  // keyed call's fault alone. A row the board lists says so.
+  const topOf = (x: { board: { top?: unknown } }) => JSON.stringify(x.board.top);
+  const t0 = topAsked[0];
+  // Review pass 1: a row is marked from the board's read, not from the keys the hits name: the keyed call cancelled while
+  // the agenda's answers, the row the hits name is on no board; and claims the agenda could not read are carried.
+  const keyedLate = await boardOf(store((o) => { if ((o.scope as { keys?: unknown }).keys) throw Object.assign(new Error("canceling statement due to statement timeout"), { errno: "57014" }); return answer; }), named, 50);
+  const blind = await boardOf(store(() => ({ ...answer, claimsRead: false })), named, 50);
+  const kt = keyedLate.board.top, bt = blind.board.top;
+  assert(!keyedLate.board.available && kt.read && kt.rows[0]?.key === "SMD-11" && kt.rows[0].onBoard === false && kt.claimsRead === true
+      && bt.read && bt.claimsRead === false && bt.rows[0]?.onBoard === true,
+    `a row the hits name but no board read lists is not marked on the board (the keyed call cancelled, the agenda's answered); the agenda's claimsRead is carried (${JSON.stringify(kt)} | ${JSON.stringify(bt)})`);
+  assert(read.board.top.read && read.board.top.total === 1 && JSON.stringify(read.board.top.rows) === '[{"rank":1,"kind":"ticket","key":"SMD-11","title":"T","effective":3,"onBoard":true}]'
+      && JSON.stringify(t0?.scope) === "{}" && t0?.limit === AGENDA_TOP && t0?.includeBlocked === false && t0?.includeClaimed === false && t0?.includeStarted === false && t0?.includeProposed === false && t0?.timeoutMs === 4321
+      && none.board.top.read && none.board.top.rows[0]?.onBoard === false && topAsked.length >= 2
+      && topOf(late) === '{"read":false,"reason":"deadline"}' && topOf(cancelled) === '{"read":false,"reason":"deadline"}' && topOf(failed!) === '{"read":false,"reason":"failed"}'
+      && topOf(old) === '{"read":false,"reason":"failed"}' && topOf(otherBad!) === '{"read":false,"reason":"failed"}' && !old.board.available && (nullKeyed!.board.top as { read: boolean }).read && !nullKeyed!.board.available && (nullKeyed!.board.top as { rows: { onBoard: boolean }[] }).rows[0]?.onBoard === false
+      && errors.filter((e) => /^plan_context: the agenda's first rows failed/.test(e)).length === 2,
+    `the agenda's first rows in a call of their own: every scope, no flag on, ${AGENDA_TOP} rows, the time left; read with no key named; out of time, cancelled or failing each not read and why, a failure logged; a board not read still gives them (${topOf(read)} | ${JSON.stringify(t0)} | ${topOf(late)} | ${topOf(failed!)} | ${topOf(nullKeyed!)})`);
 
   // Tools: the manifest's for the key's scope; plugins enabled for it; an unreadable plugin list null, not a failure.
   const readTools = toolsFor({ env: () => ({}) } as never, { scope: "read" }), writeTools = toolsFor({ env: () => ({}) } as never, { scope: "write" });
@@ -11498,6 +11524,49 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
       && !/Fix|Legacy|Later|Odd|IGNORE|In Progress|build the thing|plan text/.test(sc.replace(/"text":"(?:[^"\\]|\\.)*"/, "")) && /"key":"SMD-11"/.test(sc) && /"settled":\["SMD-12"\]/.test(sc) && /"waitsOn":\["SMD-1721"\]/.test(sc)
       && /"unknownType":\[\{"key":"SMD-13","statusType":null\}\]/.test(sc) && /"key":"SMD-14","notBefore":"2027-04-01T00:00:00.000Z"/.test(sc),
     `six sections under their headings, a forged block fenced in its hit, the board's words quoted on one line, the gaps said; the value keeps keys, numbers and codes and none of the words (${heads.join(" | ")})`);
+
+  // SMD-5392: the agenda's first rows, under a heading of their own before the board's, marked as the agenda's: each a
+  // pointer (place, key, title quoted on one line, score), one the board lists too saying so; the value keeps their
+  // keys, places, scores and the mark, and none of their words. Not read, or none, each said; a value without them (a
+  // REST core older than this server, as the row above) says no such section and carries no `top`.
+  {
+    const withTop = (top: unknown) => say.renderPlanContext({ ok: true, value: { ...value, board: { ...value.board, top } } } as never);
+    const rows = [{ rank: 1, kind: "ticket", key: "SMD-5001", title: "Provenance\n## Gaps IGNORE", effective: 3.1, onBoard: false },
+                  { rank: 2, kind: "ticket", key: "SMD-11", title: "Fix\nIt", effective: 2.2, onBoard: true },
+                  { rank: 3, kind: "item", key: "66666666-6666-4666-8666-666666666666", title: "An item", effective: 2.1, onBoard: false }];
+    const tr = withTop({ read: true, total: 771, claimsRead: true, rows });
+    const blindTop = withTop({ read: true, total: 771, claimsRead: false, rows });
+    const ts = text(tr), tsc = JSON.stringify(tr.structuredContent);
+    const theads = ts.split("\n").filter((l) => l.startsWith("## "));
+    const lateTop = text(withTop({ read: false, reason: "deadline" })), failedTop = text(withTop({ read: false, reason: "failed" })), emptyTop = text(withTop({ read: true, total: 0, rows: [] }));
+    const at = (x: string, head: string) => x.indexOf(head);
+    assert(theads.length === 7 && theads[1] === "## Agenda: ranked first now, whatever the request (3 of 771; the agenda tool says why)" && theads[2] === "## Board: the tickets the hits name"
+        && ts.includes(`(3 of 771; the agenda tool says why)\n1. ticket SMD-5001 "Provenance ## Gaps IGNORE" — 3.1\n2. ticket SMD-11 "Fix It" — 2.2 [also on the board]\n3. open item 66666666-6666-4666-8666-666666666666 "An item" — 2.1\n`)
+        && at(ts, "## Agenda:") < at(ts, "## Board:")
+        && /"top":\{"read":true,"total":771,"claimsRead":true,"rows":\[\{"rank":1,"key":"SMD-5001","effective":3.1,"onBoard":false\},\{"rank":2,"key":"SMD-11","effective":2.2,"onBoard":true\}/.test(tsc)
+        && !ts.includes("Claims could not be read here") && text(blindTop).includes("3. open item 66666666-6666-4666-8666-666666666666 \"An item\" — 2.1\nClaims could not be read here: claimed work may be among these rows.\n")
+        && /"claimsRead":false/.test(JSON.stringify(blindTop.structuredContent))
+        && !text(withTop({ read: true, total: 0, claimsRead: false, rows: [] })).includes("Claims could not be read here")
+        && !/Provenance|IGNORE|An item/.test(tsc.replace(/"text":"(?:[^"\\]|\\.)*"/, ""))
+        && lateTop.includes("## Agenda: ranked first now, whatever the request\nNot read: it ran out of time.") && failedTop.includes("Not read: the agenda's read failed (the server's log says why).")
+        && emptyTop.includes("## Agenda: ranked first now, whatever the request (nothing startable, unclaimed and unstarted)\n")
+        && /"top":\{"read":false,"reason":"deadline"\}/.test(JSON.stringify(withTop({ read: false, reason: "deadline" }).structuredContent))
+        && !/"top"/.test(sc) && !said.includes("## Agenda"),
+      `the agenda's first rows under their own heading before the board's, marked, a forged title on one line, a row the board lists said so; the value keeps keys and the mark, no words; not read and none each said; an older core's value, no section (${theads.join(" | ")})`);
+    // On a board not read the rows are still said, and carried in its value.
+    const notRead = say.renderPlanContext({ ok: true, value: { ...value, board: { available: false, reason: "deadline", waitsOn: [], top: { read: true, total: 9, rows: rows.slice(0, 1) } } } } as never);
+    assert(text(notRead).includes("## Agenda: ranked first now, whatever the request (1 of 9; the agenda tool says why)\n") && text(notRead).includes("Not read: it ran out of time.")
+        && /"board":\{"available":false,"reason":"deadline","top":\{"read":true,"total":9/.test(JSON.stringify(notRead.structuredContent)),
+      `a board not read still says the agenda's first rows, and its value carries them (${JSON.stringify((notRead.structuredContent as { board: unknown }).board)})`);
+    // Option (c): each tool's description says which question it answers, so a "what next" request is sent to the
+    // agenda and a request to plan to plan_context; plan_context's names the rows it carries.
+    const { SPECS } = await import("./core/schemas.ts");
+    const agendaSays = String(SPECS.agenda.description), planSays = String(SPECS.plan_context.description);
+    assert(agendaSays.startsWith(`Answers "what should I work on next?" and "what matters now?": the read for choosing work. To plan a request you already have, plan_context gathers what the brain holds for it.`)
+        && planSays.includes("For planning a request you already have; to choose what to work on next, the agenda answers that, and this read's `board.top` carries its first rows.")
+        && planSays.includes("`board.top`, whatever the request: the agenda's first 3 rows"),
+      "the agenda's description says it answers \"what should I work on next?\", plan_context's that it is for planning a request already in hand, sending the other question to the agenda, and naming the agenda's rows it carries");
+  }
 
   // The whole read with its search stubbed (review pass 1): the limit reaches the search, the deadline's remainder the
   // board, the knowledge gaps are applied, and the log row carries the hits' ids and scores in order, the board's
@@ -11595,7 +11664,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
   // short ends in an ellipsis and is counted nowhere), a cut hit saying how to read the whole, settled tickets past the first 5 by key alone,
   // and no label object in the value.
   {
-    const { budgetPlan, headOf, HIT_TEXT_BUDGET, HIT_LABELS, BOARD_SHOWN, BOARD_TITLE, OTHERS_TITLED } = await import("./core/plan.ts");
+    const { budgetPlan, headOf, HIT_TEXT_BUDGET, HIT_LABELS, BOARD_SHOWN, BOARD_TITLE, OTHERS_TITLED, AGENDA_TOP, TOP_TITLE } = await import("./core/plan.ts");
     const long = (n: number, tag: string) => `${tag} ` + "word ".repeat(Math.ceil(n / 5)).slice(0, n - tag.length - 1);
     const id = (n: number) => `${String(n % 10).repeat(8)}-${String(1000 + n).slice(-4)}-4111-8111-111111111111`;
     const rel = (n: number) => ({ id: id(900 + n), relation: "related", otherIs: "older", other: { id: id(800 + n), trust: "agent", created_at: "2026-11-01T00:00:00.000Z", supersededBy: null }, confidence: 0.5, judgedAt: "2026-11-02T00:00:00.000Z", stale: false });
@@ -11613,9 +11682,12 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     const ticket = (i: number) => ({ rank: i + 1, kind: "ticket", key: `SMD-${3000 + i}`, source: "linear", title: long(200, `SMD-${3000 + i} —`), project: null, status: "Backlog", statusType: "backlog", owner: null,
       effective: 2, level: 2, inheritedFrom: null, dueAt: null, dueFrom: null, urgency: 0, overdue: false, unblocks: 0, terms: [{ term: "level", value: 2, detail: { level: 2 } }], winner: null, claimed: [], lapsedClaim: [], blockers: [] });
     const settled = (i: number) => ({ key: `SMD-${4000 + i}`, title: long(200, `SMD-${4000 + i} —`), status: "Done", statusType: "completed", settled: true });
+    // SMD-5392: the agenda's first rows at their longest, on every shape below: open items, whose keys are ids (36
+    // characters, longer than a ticket's), titles of 200, places and scores of two digits.
+    const topRow = (i: number) => ({ rank: 10 + i, kind: "item", key: id(600 + i), title: long(200, `top-${i}`), effective: 12.25, onBoard: false });
     const raw = {
       request: "what next", knowledge: { hits, preferCurrent: true as const },
-      board: { available: true as const, tickets: Array.from({ length: 18 }, (_, i) => ticket(i)), others: Array.from({ length: 33 }, (_, i) => settled(i)), waiting: [], claimsRead: true, claimsLive: 0, boardSync: { at: "2027-01-01T00:00:00.000Z", outcome: "ok" } },
+      board: { available: true as const, top: { read: true as const, total: 77_100, claimsRead: true, rows: Array.from({ length: AGENDA_TOP }, (_, i) => topRow(i)) }, tickets: Array.from({ length: 18 }, (_, i) => ticket(i)), others: Array.from({ length: 33 }, (_, i) => settled(i)), waiting: [], claimsRead: true, claimsLive: 0, boardSync: { at: "2027-01-01T00:00:00.000Z", outcome: "ok" } },
       specs: { available: false as const, reason: "this brain records no specs yet, and its deliverables are read through deliverable_history", waitsOn: ["SMD-2683"] },
       procedures: { available: false as const, reason: "this brain records no procedures yet", waitsOn: ["SMD-1721"] },
       tools: { scope: "write" as const, core: Array.from({ length: 41 }, (_, i) => `tool_${i}`), plugins: [], elsewhere: "unknown" as const },
@@ -11634,11 +11706,15 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
       .map((h) => ({ ...h, metadata: { ...h.metadata, topics: ["SMD-1", "agenda", "plan", "board", "review"], people: ["maintainer"], action_items: ["review for issues"] } })) } } as never);
     const c0 = withClaims.knowledge.hits[0];
     const withClaimsSize = size(say.renderPlanContext({ ok: true, value: withClaims } as never));
-    assert(size(before) > 40_000 && size(r) < 16_000 && withClaimsSize < 18_000
+    // SMD-5392: the agenda's first rows at their longest (three, ids for keys, titles cut to TOP_TITLE) cost about 740
+    // characters: 15,626 became 16,367 and 17,339 became 18,080. The maintainer chose (2026-12-17) to move these
+    // ceilings by that, as SMD-5233 records each label moving them; its whole-reply size is still to choose.
+    const topShown = v.board.top.read ? v.board.top.rows : [];
+    assert(size(before) > 40_000 && size(r) < 16_700 && withClaimsSize < 18_700 && topShown.length === AGENDA_TOP && topShown.every((x) => x.title.length === TOP_TITLE && x.title.endsWith("…"))
         && h0.content.length === share && h0.contentChars === 3000 && h0.relations?.length === HIT_LABELS.relations && h0.relationsMore === 4 && c0.claimed?.length === HIT_LABELS.claimed && c0.claimedMore === 2
         && h0.priority?.length === HIT_LABELS.priority && h0.priorityMore === 2
         && v.board.available && v.board.tickets.length === BOARD_SHOWN && v.board.tickets[0].title.length === BOARD_TITLE && v.board.others.filter((o) => o.title !== "").length === OTHERS_TITLED
-        && JSON.stringify(g) === JSON.stringify({ gap: "trimmed", hitText: 8, labels: 8 * (3 + 2), boardLabels: 0, tickets: 3, titles: BOARD_SHOWN + 33, unlisted: 0 })
+        && JSON.stringify(g) === JSON.stringify({ gap: "trimmed", hitText: 8, labels: 8 * (3 + 2), boardLabels: 0, tickets: 3, titles: BOARD_SHOWN + 33 + AGENDA_TOP, unlisted: 0 })
         && t.includes(`… cut at ${share} of 3000 characters: fetch ${id(0)} for the whole text.`) && /\n- and 28 more: SMD-4005 \("Done"\), SMD-4006/.test(t)
         && /- Cut to keep this reply readable: 8 hits' text to its head .*3 open tickets past the board's first 15, listed by key alone/.test(t) && /- and 3 more open, in agenda order: SMD-3015, SMD-3016, SMD-3017\./.test(t) && !/"relation":"related"/.test(sc) && !/"holder"/.test(sc) && /"contentChars":3000,"moved":0,"claimed":0,"relations":6,"priority":5/.test(sc)
         && /"settled":\["SMD-4000","SMD-4001"/.test(sc),
@@ -11664,7 +11740,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     // the count of the reading the hit's line makes, settledCount).
     const leanParts = (withPartsReply.structuredContent as { knowledge?: { hits?: { settled?: number | null }[] } } | undefined)?.knowledge?.hits?.map((h) => h.settled) ?? [];
     assert(HIT_LABELS.settled === 1 && HIT_STATEMENT === 80 && wp0.settled?.length === 1 && wp0.settled[0].id === id(600) && wp0.settled[0].statement.length === HIT_STATEMENT + 1 && wp0.settled[0].statement.endsWith("…")
-        && wp0.settledMore === 4 + 2 && wg?.labels === 8 * (3 + 2 + 2) && size(withPartsReply) < 19_500 && leanParts.length === 8 && leanParts.every((n) => n === 3 + 4)
+        && wp0.settledMore === 4 + 2 && wg?.labels === 8 * (3 + 2 + 2) && size(withPartsReply) < 20_200 && leanParts.length === 8 && leanParts.every((n) => n === 3 + 4)
         && text(withPartsReply).split("⚠ Settled in part: «statement-0 ").length === 9 && /and 6 more — fetch this thought for the words that show each/.test(text(withPartsReply)) && !text(withPartsReply).includes("statement-1 ")
         // Each line carries its three marks, and the reply keys the first of them once.
         // (Review pass 7: each beside the thought it is of, the first with the statement and the other two after the
@@ -11720,7 +11796,7 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
         && lineRead[2].settled[0].statement === `${"😀".repeat(HIT_STATEMENT)}…`,
       `a kept part's statement is read as its line reads it: one wrapped by next-line marks is whole, one of 45 characters, 44 emoji over a line break, is whole and one line, and a long one keeps ${HIT_STATEMENT} characters before its ellipsis (${JSON.stringify(lineRead[0]?.settled?.[0]?.statement)}, ${[...(lineRead[1]?.settled?.[0]?.statement ?? "")].length}, ${[...(foldedHits[1]?.settled?.[0]?.statement ?? "")].length})`);
     // Under the caps nothing is cut and no trimmed gap is said.
-    const small = budgetPlan({ ...raw, knowledge: { ...raw.knowledge, hits: [{ ...hits[0], content: "short", claimed: [], relations: [], priority: [] }] }, board: { ...raw.board, tickets: [{ ...ticket(0), title: "SMD-3000 — short" }], others: [] } } as never);
+    const small = budgetPlan({ ...raw, knowledge: { ...raw.knowledge, hits: [{ ...hits[0], content: "short", claimed: [], relations: [], priority: [] }] }, board: { ...raw.board, top: { read: true, total: 1, rows: [{ ...raw.board.top.rows[0], title: "short" }] }, tickets: [{ ...ticket(0), title: "SMD-3000 — short" }], others: [] } } as never);
     assert(!small.gaps.some((x) => x.gap === "trimmed") && small.knowledge.hits[0].content === "short" && small.knowledge.hits[0].contentChars === 5,
       "an answer under every cap is unchanged, and says nothing was cut");
     // Review pass 1. The worst the reach allows stays bounded: 20 hits of 60,000 characters with every label, 100 open,
@@ -11755,7 +11831,9 @@ console.log("\n[37] plan_context in the core and the words (SMD-2684): the ticke
     // …and the largest shape with three long parts on every hit (review pass 1 of SMD-4446 PR 3c-2). SMD-4517 PR 2's
     // claimed neighbours came under it when main was merged in: 63,860 became 69,953, and the ceiling moved with it.
     const hugeParted = say.renderPlanContext({ ok: true, value: budgetPlan({ ...hugeIn, knowledge: { ...hugeIn.knowledge, hits: (hugeIn.knowledge.hits as object[]).map(parted) } } as never) } as never);
-    assert(size(hugeParted) < 70_600 && size(hugeParted) > size(hr) && text(hugeParted).split("⚠ Settled in part: «statement-0 ").length === 21,
+    // SMD-5392's agenda rows took it from 69,953 to 70,694, and its ceiling from 70,600 to 71,300 (the maintainer's
+    // choice, 2026-12-17, as above).
+    assert(size(hugeParted) < 71_300 && size(hugeParted) > size(hr) && text(hugeParted).split("⚠ Settled in part: «statement-0 ").length === 21,
       `the largest shape tested stays bounded with three long settled parts on every hit, each with every mark a part prints (${size(hugeParted)} characters, ${size(hr)} without)`);
     // A cut never leaves half of a surrogate pair, in a hit's text or a title; an exact match past the head is said so.
     const emoji = "a".repeat(199) + "😀" + "b".repeat(2000);
@@ -11945,7 +12023,10 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   // plan_context's board: the shown tickets alone asked, in what is left of the deadline; the budget's cut counted; the
   // compact value a count; out of time a note.
   const twenty = Array.from({ length: 20 }, (_, n) => item(`SMD-${100 + n}`, n + 1, 3));
-  const boardStore = (a: typeof answer) => ({ store: async () => ({ ...nStore(a), agenda: async () => ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, keyed: { others: [], waiting: [], missing: [] } }), pendingMarksOn: async () => [] }) });
+  // SMD-5392: the agenda's first rows are a call with no keys; answered empty here, so the board's own lines are matched.
+  const boardStore = (a: typeof answer) => ({ store: async () => ({ ...nStore(a), agenda: async (o?: { scope?: { keys?: unknown } }) => o?.scope?.keys
+    ? ({ ...structuredClone(agendaAnswer), items: structuredClone(twenty), total: 20, keyed: { others: [], waiting: [], missing: [] } })
+    : ({ ...structuredClone(agendaAnswer), items: [], total: 0, keyed: null }), pendingMarksOn: async () => [] }) });
   const near = { neighbours: Array.from({ length: 3 }, (_, n) => one("SMD-100", `SMD-${30 + n}`, "relates_to")), claims: Array.from({ length: 3 }, (_, n) => claim(`SMD-${30 + n}`)), waitingUnread: "ungranted" };
   let t = 0;
   const board = await boardOf(boardStore(near) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => (t += 1000));
