@@ -17,7 +17,7 @@ The agent runner's install holds its first run-time package — xstate pinned ex
 
 PR 2a of SMD-5376. PR 1 (OB1 PR 1130) made seven of the runner's commands refuse a start that could fetch a package. PR 2b is the same refusal for `setup.ts` and `suites.ts --probe`.
 
-**For whoever merges.** Nothing imports the package yet: this PR is how one gets into the install and how a run knows it is the one that was put. What it changes for the machine is `setup.ts checkout`, which now runs `bun install` when a pin or the lockfile moves, at a first make, and when the packages are not as they were put, and a refusal each run makes when the packages don't hold, or when anything under the install's `scripts/` is other than committed, the put packages aside: don't work in the install. No probed file changed, so no sweep.
+**For whoever merges.** Nothing imports the package yet: this PR is how one gets into the install and how a run knows it is the one that was put. What it changes for the machine: `setup.ts checkout` now runs `bun install` when a pin or the lockfile moves, at a first make, and when the packages are not as they were put; and each run is refused when the packages don't hold, or when anything under the install's `scripts/` is other than committed, the put packages aside. So don't work in the install. No probed file changed, so no sweep.
 
 **What changed.**
 - **The pin.** `scripts/package.json` gains `dependencies: { "xstate": "5.33.5" }` and `scripts/bun.lock` its line. MIT, no dependency of its own, no install script, 132 files.
@@ -25,7 +25,7 @@ PR 2a of SMD-5376. PR 1 (OB1 PR 1130) made seven of the runner's commands refuse
 - **The real install** (`bunPackagesInstall`): the Bun that runs `setup.ts`, `install --frozen-lockfile --production --ignore-scripts --backend=copyfile --no-progress`, an environment built from nothing, killed at two minutes.
 - **`install.ts`.** `makeInstall` reads the commit's package.json and lockfile from git and stages before the checkout; a failure leaves the install where it was. It puts after. A move that changes neither a pin nor the lockfile, the packages as they were put, stages nothing; one to a commit that pins nothing removes the install's `node_modules` and the record. `scriptsProblem` asks git that nothing under the install's `scripts/` is other than committed, the put `node_modules` and Finder's files aside; `runPackagesProblem` and `packagesLine` make both readings, of the install alone; `loadPackaged` makes them and then loads a file of the runner's that imports a package, the one way such a file is loaded.
 - **`setup.ts`, `live-run.ts`.** `checkout` says what it did with the packages, then a `packages:` line; `verify` and `--plan` print the line. `runTaken` refuses "the install's packages don't hold: …" before the developer directory's check, so the self-check reaches it on Linux.
-- **Check 66** in `scripts/check-consistency.ts`: which file under `scripts/` may import a package (`RUNNER_PACKAGES`, `xstate: []` today), read with Bun's own parser, and that a listed file is a module which no file the list does not name imports, or names by its path; the rules are in its comment.
+- **Check 66** in `scripts/check-consistency.ts`: which file under `scripts/` may import a package (`RUNNER_PACKAGES`, `xstate: []` today), read with Bun's own parser, and that a listed file is a module that only a file the list names imports, or names by its path; the rules are in its comment.
 - **`install-packages-check.ts`** (new), a CI step and a `ci-parity.sh` line: each file of the runner that can be started loads, when it is imported, from a copy with no `node_modules`; then the real install against a registry of the check's own on 127.0.0.1.
 
 **Why.** SMD-5373's state machine is the runner's first package at run time. The runner is unattended and holds keys, so what it loads must be what a commit of main names, fetched by the maintainer's command, and seen to be unchanged at each run.
@@ -104,6 +104,8 @@ PR 2a of SMD-5376. PR 1 (OB1 PR 1130) made seven of the runner's commands refuse
 | 5 | Two of pass 4's `held:` tags passed with the old behaviour back (a message's words, a bound's), the line-ending row passed without the removal its words ask, and five paths "shown whole" were held under a long temp path alone | mutant | The words asserted; the row first makes git hold the file for unchanged, and shows the make then loops; four of the five paths in the long-path row |
 | 5 | Twenty-two more sentences false, wide or stale, four of them rows of this table whose fix a later pass had replaced with no word of it | cold-read | Reworded; each such row says which pass replaced it |
 
+**Tidied while the files were open.** After the fifth pass, three readers by slice, each in a copy of its own: 65 wordings in 11 files. Comments filled again to their files' wrap, and made true of the code as it stands (a digest said of a package, a reading said to be of files alone, a time said the wrong way round); in the README, the design page and here, sentences turned so the instruction or the verb comes first. No code changed: each file transpiles to the same text, and each mutant's anchor still matches.
+
 **Found while building.**
 - A registry in the check's own process never answered the real install: a synchronous spawn holds the event loop. The registry is a child process. (caught: run-it)
 - Without `--ignore-scripts` the install ran the package.json's own `preinstall` and `postinstall`. The control shows what the flag is for. (caught: run-it)
@@ -112,20 +114,19 @@ PR 2a of SMD-5376. PR 1 (OB1 PR 1130) made seven of the runner's commands refuse
 
 **What this does not hold.**
 - No file imports `xstate` yet, and `loadPackaged` has no caller: its rows load a made-up package's importer from a fixture install. That a caller asks once a tick, and does without the package when the answer is a problem, is SMD-5374's to hold, with what its self-checks give the loader for a state directory.
-- The load row imports each file that can be started and starts none: a main block and a function are not run by it, and a guarded load passes it. Check 66 reads what is written: a listed file loaded by a path computed at run time, as the loader's own load is, by an absolute path, by one from the working directory, or by starting it, is not seen, at a module's top even, where pass 3's second load pass saw a guarded one.
+- The load row imports each file that can be started and starts none: a main block and a function are not run by it, and a guarded load passes it. Check 66 reads what is written: it does not see a listed file loaded by a path computed at run time, as the loader's own load is, by an absolute path, by one from the working directory, or by starting it, at a module's top even, where pass 3's second load pass saw a guarded one.
 - git's answer is the install's own `.git`'s. An index entry marked to be skipped, or a filter in its config, changes it, and git, told which repository to read, does not ask whose it is; that needs a writer there, who could as well edit the runner's code. The maintainer's own `~/.config/git` ignore and attributes files are read, since the runner's git runs on the real home: an attribute there that rewrites the lockfile is caught at the put.
 - Between the loader's check and its load nothing reads the files again, and a writer in the install could change one. The install is the maintainer's alone; no session can write there.
 - A run started from a checkout that is not the install, under a stamp made there, loads that checkout's own `node_modules`. Nothing checks it, and the `packages:` line there says so. This is as it was: the author's choice in pass 1, to leave hand runs alone, for the maintainer to confirm.
 - The lockfile is trusted as a commit of main is. Nothing compares its checksum with the registry's.
 - A change to the install's tracked files outside `scripts/` is seen at the next `checkout`, not by a run.
-- Check 66 reads no name computed at run time. `setup.ts schedule` does not ask whether the packages hold. `setup.ts verify`'s line is in the command's own block, which no row runs; nor does one run `checkout`'s block, so that it passes on the installer `checkoutIo` builds, and that the installer is the real one, are held by review.
+- Check 66 reads no name computed at run time. `setup.ts schedule` does not ask whether the packages hold. `setup.ts verify`'s line is in the command's own block, which no row runs; nor does one run `checkout`'s block: that it passes on the installer `checkoutIo` builds, and that the installer is the real one, are held by review.
 - `packages.ts`, the clone's install before the worker, keeps a cache across runs and `--backend=clonefile`: the same two findings may hold there, and it is not this PR's.
 - A branch that moves a pin changes no check file, so the gate's note on a runner's draft PR names nothing.
 
 **Not taken.**
 - The packages in the probe stamp: the maintainer's choice above.
-- A vendored copy of the package: 2.3 MB in 132 files that no reviewer reads.
-- An install at each tick: the network every quarter hour.
+- A vendored copy of the package: 2.3 MB in 132 files that no reviewer reads. Nor an install at each tick: the network every quarter hour.
 - Asking Bun's resolver where a name leads: stale within a process, measured.
 - The check made once at the tick's start and carried to step 0 and to the run: SMD-5374's wiring, which the loader leaves open (each call makes the whole reading).
 - git's reading of the whole install, not `scripts/` alone: it would hold the runner's files outside `scripts/` too, at 39 ms against 23; a wider property than this ticket's.

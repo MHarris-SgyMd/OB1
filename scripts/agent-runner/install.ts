@@ -125,10 +125,10 @@ export const TIDY_PENDING = "ob1-tidy-pending";
  * The commit's run-time packages (its `scripts/package.json`'s `dependencies`; install-packages.ts) are installed
  * before the checkout, away from the install, from the commit's own package.json and bun.lock, by `packages.install`:
  * one that fails leaves the install where it was (on a first make, makes none). They are put in the install once it
- * is at the commit, the lockfile there the commit's own text. A move
- * that changes neither a pin nor the lockfile, the packages there as they were put, installs nothing and asks the
- * network nothing; one that needs an install is refused when no `packages` is given. At a commit that pins nothing,
- * the install's node_modules and the record of it are removed.
+ * is at the commit, the lockfile there the commit's own text. A move that changes neither a pin nor the lockfile, the
+ * packages there as they were put, installs nothing and asks the network nothing; one that needs an install is
+ * refused when no `packages` is given. At a commit that pins nothing, the install's node_modules and the record of it
+ * are removed.
  */
 export function makeInstall(git: GitRun, state: string, source: string, commit: string, packages?: { install: PackagesInstall; now: Date }): InstallResult {
   if (!/^[0-9a-f]{40}$/.test(commit)) return { ok: false, problem: `${shownText(commit, 60)} is not a full commit id` };
@@ -317,7 +317,7 @@ const PUT_BACK = (install: string): string => `Put a changed file back with \`gi
 export function scriptsProblem(git: GitRun, install: string): string | null {
   // Named, not found: with the install's .git gone, git would answer for a repository above it. And listed one
   // way whatever the install's own config says: untracked files shown, each ignored path by itself (a directory
-  // left holding Finder's file alone would otherwise be one line, and no one's to let be), submodules read, and each
+  // left holding Finder's file alone would otherwise be one entry, and no one's to let be), submodules read, and each
   // entry ended by a NUL with its path as it is (`-z`): git otherwise writes a name with a space or a letter outside
   // ASCII in quotes, or not, as the install's config says.
   const status = git(["--no-optional-locks", `--git-dir=${join(install, ".git")}`, `--work-tree=${install}`, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignored=matching", "--ignore-submodules=none", "--", PACKAGES_DIR]);
@@ -375,9 +375,10 @@ export async function loadPackaged<T>(git: GitRun, state: string, here: string, 
 }
 
 /**
- * The same reading as one line, for `setup.ts verify`, `checkout` and `live-run.ts --plan`. From a checkout that is
- * not the install it says so, names the command that reads them (or, where no install is made yet, says that), and says what a run from there would load. It is
- * no failure of its own there: nothing is known to be wrong, and nothing is checked.
+ * runPackagesProblem's reading as one line, for `setup.ts verify`, `checkout` and `live-run.ts --plan`. From a
+ * checkout that is not the install it says so, names the command that reads the packages (or, where no install is
+ * made yet, says that), and says what a run from there would load. It is no failure of its own there: nothing is
+ * known to be wrong, and nothing is checked.
  */
 export function packagesLine(git: GitRun, state: string, here: string): { ok: boolean; text: string } {
   if (isTheInstall(state, here)) {

@@ -1308,14 +1308,14 @@ export async function selfCheck(): Promise<number> {
           const statusUnread = await runTaken({ ...env, install: fixtureInstall }, taken.taken, noZero);
           await ok(() => dirtyScripts.kind === "refused" && dirtyScripts.message.startsWith("the install's packages don't hold: the install has changes of its own under scripts/ (1 path(s): ?? scripts/agent-runner/package.json)") && statusUnread.kind === "refused" && statusUnread.message.includes("under scripts/ couldn't be read (no git"), "runTaken: from the install, a path git finds added under scripts/ refuses the run before the packages are read, the put node_modules no such path; and so does a status git can't give (review pass 2)");
           // From this checkout the run goes on past the packages to the developer directory's check, which is macOS's:
-          // on Linux it throws for want of xcode-select (the reason no other case here goes past the key). Either
+          // on Linux it throws for want of xcode-select (the reason no other case here goes past the packages). Either
           // answer shows the packages did not refuse; a refusal that names them, and a throw from anything but that
           // step (the packages' own reading among them), is what this row forbids.
           const elsewhere = await runTaken(env, taken.taken, noZero).then((r) => (r.kind === "refused" ? r.message : `ran: ${r.kind}`), (e: unknown) => `threw past the packages: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
           await ok(() => !elsewhere.includes("packages don't hold") && !elsewhere.startsWith("ran: ") && (!elsewhere.startsWith("threw past the packages") || elsewhere.includes("xcode-select")), `runTaken: from a checkout that is not the state directory's install, the packages are not what refuses: no record covers that checkout, and the checks after decide (${elsewhere.slice(0, 100)})`);
           rmSync(fixtureInstall, { recursive: true, force: true });
           chmodSync(join(sharedRunner, "anthropic.key"), 0o644);
-          // No case goes past the packages: developerGit() runs /usr/bin/xcode-select, which Linux CI doesn't have.
+          // No other case goes past the packages: developerGit() runs /usr/bin/xcode-select, which Linux CI doesn't have.
         }
       }
     }

@@ -1313,9 +1313,10 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   try { keyMode = statSync(keyFile).mode; } catch { return refuse(`no Anthropic key at ${keyFile}`); }
   if ((keyMode & 0o077) !== 0) return refuse(`the Anthropic key must be owner-only (chmod 600): ${keyFile}`);
   // The install's run-time packages (SMD-5376): a run from the install starts only when git finds nothing under its
-  // scripts/ other than committed, and its packages are the record's of what `setup.ts checkout` put. From another checkout no record covers what it
-  // holds, and the stamp below says whether a run may start there at all (install.ts runPackagesProblem). Read from
-  // files alone, and before the checks below that are macOS's, so the self-check reaches it on Linux too.
+  // scripts/ other than committed, and its packages are the record's of what `setup.ts checkout` put. From another
+  // checkout no record covers what it holds, and the stamp below says whether a run may start there at all
+  // (install.ts runPackagesProblem). Read through the runner's git and from files, before the checks below that are
+  // macOS's, so the self-check reaches it on Linux too.
   const install = env.install ?? installDir();
   const packagesProb = runPackagesProblem(io.git, state, install);
   if (packagesProb) return refuse(`the install's packages don't hold: ${packagesProb}`);

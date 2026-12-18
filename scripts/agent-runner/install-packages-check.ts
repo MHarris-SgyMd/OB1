@@ -27,8 +27,9 @@
  * import, however far, or by a load at a module's top that is not guarded. That is what this shows, and all of it: a
  * file is imported here, not started, so its main block and its functions are not run, and a guarded load passes.
  * What holds that no package's code runs before a run's check is not this but the consistency checker's check 66: a
- * file that imports a package is imported by no file its list does not name, and is loaded through install.ts loadPackaged alone (review
- * passes 2 to 4; a second load with stand-in packages, pass 3's, saw guarded loads at a module's top and no more).
+ * file that imports a package is imported by no file its list does not name, and is loaded through install.ts
+ * loadPackaged alone (review passes 2 to 4; a second load with stand-in packages, pass 3's, saw guarded loads at a
+ * module's top and no more).
  *
  * The registry is a child process: the real install is a synchronous spawn, and a registry in this process could not
  * answer it. A check of its own because it needs a loopback socket, which a worker's sandbox denies; CI runs it.
@@ -97,8 +98,9 @@ export async function selfCheck(): Promise<number> {
   }
   let registry: ReturnType<typeof Bun.spawn> | null = null;
   try {
-    // Every file of the runner loads with no package beside it. The copy is of this checkout's files as they are, by
-    // their own imports: the runner's files, and each file one of them reaches by a relative import, however far.
+    // Each file of the runner that can be started loads with no package beside it. The copy is of this checkout's
+    // files as they are, by their own imports: the runner's files, and each file one of them reaches by a relative
+    // import, however far.
     const repo = resolve(import.meta.dir, "../..");
     const tree = join(root, "tree");
     const runnerFiles = readdirSync(import.meta.dir).filter((n) => n.endsWith(".ts")).sort().map((n) => join(import.meta.dir, n));
@@ -275,7 +277,8 @@ export async function selfCheck(): Promise<number> {
     const links = ["package.json", "dist/index.js"].map((f) => lstatSync(join(staged.staged.nodeModules, PACKAGE, f)).nlink);
     ok(links.every((n) => n === 1), `each file staged is a file of its own, with one name: no link into the cache, which a write to either would change in both (link counts ${links.join(", ")})`);
 
-    // The controls: the same install without one flag does what that flag is there to stop.
+    // The controls: the same install with the caller's variable, on the caller's home, or without one flag does what
+    // the rows above say the real one did not.
     const control = (name: string, without: string, more: Record<string, string> = {}): { code: number | null; asked: string[]; modules: string[]; hidden: string[] } => {
       const dir = join(root, `control-${name}`);
       mkdirSync(dir);

@@ -15,7 +15,8 @@
  *   bun scripts/agent-runner/setup.ts verify                    # each secret present, 0600, right shape, what the
  *                                                               # probe stamp says of its binary and install, and the job
  *   bun scripts/agent-runner/setup.ts claude <path>             # the runner's own copy of that Claude Code (SMD-4491)
- *   bun scripts/agent-runner/setup.ts checkout [--commit <sha>] # the runner's own checkout, made or moved (SMD-4491), its run-time packages installed (SMD-5376)
+ *   bun scripts/agent-runner/setup.ts checkout [--commit <sha>] # the runner's own checkout, made or moved (SMD-4491),
+ *                                                               # its run-time packages installed (SMD-5376)
  *   bun scripts/agent-runner/setup.ts check-github-app          # the App as decision 13 needs it, and the rulesets
  *                                                               # its first publish waits on (network; gh for rulesets)
  *   bun scripts/agent-runner/setup.ts schedule [--publish]      # the launchd job, a tick every 15 minutes (cut 3c-3)
@@ -563,7 +564,8 @@ export function checkout(io: { runnerDir: string; state: string; home: string; g
   if (made.tidyRan && made.tidyProblem === null) lines.push(`  Tidied: ${made.tidied} other ref(s) deleted, and the objects no ref reaches pruned: it holds main alone (SMD-4513).`);
   else if (made.tidied) lines.push(`  ${made.tidied} other ref(s) deleted before the tidy stopped (SMD-4513).`);
   if (made.changed.length) lines.push(`  The move changed ${made.changed.length} probed file(s): ${made.changed.join(", ")}.`);
-  // The commit's run-time packages (SMD-5376): installed now, held as they were, or removed at a commit that pins none. A put or a removal that failed leaves the move made.
+  // The commit's run-time packages (SMD-5376): installed now, held as they were, or removed at a commit that pins none.
+  // A put or a removal that failed leaves the move made.
   const pinned = Object.keys(made.packages.pins).sort().map((n) => `${n} ${made.packages.pins[n]}`).join(", ");
   if (made.packages.put === "installed" && made.packages.problem === null) lines.push(`  Packages: ${pinned} installed from the commit's lockfile.`);
   else if (made.packages.put === "as they were") lines.push(`  Packages: ${pinned}, as they were put (neither a pin nor the lockfile moved).`);
@@ -1010,7 +1012,7 @@ export function selfCheck(): number {
       ok(pinsOf(JSON.stringify({ dependencies: {}, scripts: { test: "x" } })).ok && !pinsOf('{"dependencies":null}').ok && !pinsOf(manifestOf({ "a-package": "1.0.0+build" })).ok && !pinsOf(manifestOf({ "@a/@b/c": "1.0.0" })).ok, "dependencies that are empty pin nothing, whatever key is beside them; null is no dependencies; a version with build words, and a name of two scopes, are refused");
       ok(PACKAGE_MAX_FILES === 5_000 && PACKAGE_MAX_BYTES === 64 * 1024 * 1024 && PACKAGES_INSTALL_MS === 120_000, "the bounds: 5,000 files and directories and 64 MB for the install's node_modules (the real package has 132 files of 2.3 MB), and two minutes for an install, during which the bare repository's lock is held");
 
-      // A package's digest: of its files' paths and bytes.
+      // A directory's digest: of its files' paths and bytes, and its directories' paths.
       const tree = (name: string, files: Record<string, string>): string => {
         const dir = join(base, name);
         for (const [rel, text] of Object.entries(files)) {
@@ -1363,7 +1365,8 @@ export function selfCheck(): number {
       ok(withFinder === "", `a plain .DS_Store in node_modules, in a package and in a directory of it changes nothing: they hold (${withFinder})`);
       const finderDir = after(() => mkdirSync(join(putModules, ".DS_Store")), () => rmSync(join(putModules, ".DS_Store"), { recursive: true }));
       ok(finderDir.includes("node_modules is not as it was put"), "a directory of that name is a change like any other");
-      // A node_modules that is there and can't be listed: an import finds a package in it all the same (review pass 2). Root lists any directory, so it is not tried as root.
+      // A node_modules that is there and can't be listed: an import finds a package in it all the same (review pass 2).
+      // Root lists any directory, so it is not tried as root.
       const closedModules = process.getuid?.() === 0 ? "can't be read whole (not tried as root)" : after(() => chmodSync(putModules, 0o311), () => chmodSync(putModules, 0o755));
       ok(closedModules.includes("can't be read whole") && !closedModules.includes("\0"), `a node_modules that can't be listed is not read as an empty one: what is beside the pins there can't be known, and they don't hold (${closedModules.slice(0, 200)})`);
       // A FIFO where a file is read: a read of one waits for a writer, so what is there is asked first. Read in a
@@ -1703,7 +1706,7 @@ export function selfCheck(): number {
       writeFileSync(join(path, ".git", "info", "attributes"), `${PACKAGES_DIR}/bun.lock text eol=crlf\n`);
       const pOwn = commitOf(manifestOf({ "a-package": "1.3.0" }), lockOf("1.3.0"), "a pin, moved to under a rule of the install's own");
       const ownRule = makeInstall(git, state, src, pOwn, using());
-      // git holds the file it wrote for unchanged once its index is older than the file's own time: made so here, as
+      // git holds the file it wrote for unchanged once its index is newer than the file's own time: made so here, as
       // a status a moment later makes it on a real machine. Then the rule off, and the same make again: still not put.
       const longAgo = new Date(Date.now() - 60_000);
       utimesSync(join(path, PACKAGES_DIR, "bun.lock"), longAgo, longAgo);
@@ -1717,8 +1720,8 @@ export function selfCheck(): number {
       makeInstall(git, state, src, p1, using());
 
       // The one way a file that imports a package is loaded (review pass 4): loadPackaged asks the run's check, then
-      // loads the file. Asked in a child started with the runner's flags, as a tick is: a load in this process
-      // would, were a package missing, have Bun ask the registry for it.
+      // loads the file. Asked in a child started with the runner's flags, as a tick is: the loader loads nothing for
+      // a start without them (review pass 5), as this check's own may be, and a module once loaded is the process's.
       const loaderScript = join(base, "load-packaged.ts");
       writeFileSync(loaderScript, [
         'import { spawnSync } from "node:child_process";',
@@ -1781,7 +1784,7 @@ export function selfCheck(): number {
       ok(!none5.ok && none5.lines[0].includes("was given no way to install them") && cmdHead() === p2, "and so does one given no way to install");
       const fourth = checkout({ ...io, commit: null, packagesInstall: installer() });
       ok(fourth.ok && said(fourth).includes("  Packages: a-package 1.1.0 installed from the commit's lockfile.") && said(fourth).includes("  ✓ packages: a-package 1.1.0 in the install") && cmdHead() === p3, "the next one, its install passing, moves it and says so");
-      // The packages put and recorded, and something nearer the runner's files: the command fails on its last line alone.
+      // The packages put and recorded, and something nearer the runner's files: the command is refused in one line.
       const cmdNearer = join(cmdState, INSTALL_DIR, PACKAGES_RUNNER_DIR, "node_modules");
       mkdirSync(join(cmdNearer, "a-package"), { recursive: true });
       writeFileSync(join(cmdNearer, "a-package", "package.json"), '{"name":"a-package","version":"1.1.0"}');
@@ -2147,7 +2150,8 @@ if (import.meta.main) {
     const report = stampReport(STATE_DIR, installDir(), await hostNow());
     for (const line of report.lines) console.log(`${line.ok ? "✓" : "✗"} stamp: ${line.text}`);
     failed += report.lines.filter((l) => !l.ok).length;
-    // The run-time packages of the checkout a run would start from, against the record of what was put (SMD-5376).
+    // The install's run-time packages against the record of what was put (SMD-5376); from a checkout that is not the
+    // install, a line that says they are not read here.
     const held = packagesLine(gitRunner(homedir()), STATE_DIR, installDir());
     console.log(`${held.ok ? "✓" : "✗"} packages: ${held.text}`);
     if (!held.ok) failed++;

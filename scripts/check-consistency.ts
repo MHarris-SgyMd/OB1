@@ -815,7 +815,7 @@
  *      ownedFunctionsIn, and `String(restored)` compared
  *  66. A file under scripts/ imports a package only where RUNNER_PACKAGES
  *      says (SMD-5376). The scripts ran on Bun's and Node's own modules
- *      and this repository's files; scripts/package.json now pins run-time
+ *      and this repository's files; scripts/package.json pins run-time
  *      packages for the agent runner, which `setup.ts checkout` installs
  *      into its install, and any script could import one. So each code
  *      file git tracks or would track under scripts/ is read by Bun's own
@@ -16239,7 +16239,7 @@ checkDefinerPins();
 // The scripts ran on Bun's and Node's own modules and this repository's
 // files alone, and so did the agent runner among them: its install was a
 // bare checkout, and seven of its commands refuse a start that could fetch
-// a package (`--no-install`, SMD-5376 PR 1). scripts/package.json now pins
+// a package (`--no-install`, SMD-5376 PR 1). scripts/package.json pins
 // run-time packages in its `dependencies`, which `setup.ts checkout`
 // installs into the runner's install from the frozen lockfile, and a run
 // checks against the record of what was put
@@ -16255,17 +16255,16 @@ checkDefinerPins();
 // Each one's imports are read by Bun's own parser (Bun.Transpiler's
 // scanImports and scan, which between them list an `import`, an
 // `export … from`, an `import()` and a `require()` of a written name, and
-// a `require.resolve` of one; an import written as a type's is none, as at run
-// time), under its hashbang line, and a file the parser refuses fails. A
-// name is a package's unless it is a relative or an absolute path or a
+// a `require.resolve` of one; an import written as a type's is none, as at
+// run time), under its hashbang line, and a file the parser refuses fails.
+// A name is a package's unless it is a relative or an absolute path or a
 // module Bun or Node serves itself (node:module's isBuiltin); a path that
 // goes through a `node_modules` is the package it reaches.
 //   - A file imports a package only when RUNNER_PACKAGES lists the file
 //     under it, and each file listed is read and imports its package.
-//   - No other file under scripts/ (this one aside, whose probes do)
-//     writes a listed package's name, or a path inside it, as a string in
-//     its code: the
-//     parser does not list `import.meta.require("x")`,
+//   - No other file under scripts/ (this one aside, whose probes do) writes
+//     a listed package's name, or a path inside it, as a string in its
+//     code: the parser does not list `import.meta.require("x")`,
 //     `import.meta.resolve`, `module.require`, a `createRequire`,
 //     `Bun.resolveSync` or a `new Worker`, and each takes the name written
 //     so. An `import type` from the package writes it too: another file
@@ -16280,11 +16279,11 @@ checkDefinerPins();
 //     and no pin's name is a devDependency too.
 //   - scripts/bun.lock, read as JSON once its trailing commas are cut (so
 //     a comment fails it), has no key at its top beside the four Bun
-//     writes; names each pin once, in one form: at its version, from the default
-//     registry (a lockfile's address for a tarball is fetched from as
-//     written), bringing no package of its own (the install refuses what a
-//     pin brings), with a sha512 checksum; and its workspace's dependencies
-//     are the pins.
+//     writes; names each pin once, in one form: at its version, from the
+//     default registry (a lockfile's address for a tarball is fetched from
+//     as written), bringing no package of its own (the install refuses what
+//     a pin brings), with a sha512 checksum; and its workspace's
+//     dependencies are the pins.
 //   - scripts/tsconfig.json is there, has no `paths`, `baseUrl`,
 //     `rootDirs` or `extends`, and is the one tsconfig or jsconfig under
 //     scripts/; and scripts/package.json is the one package.json there. Bun
@@ -16303,33 +16302,34 @@ checkDefinerPins();
 //     install's packages and then loads it. So no file but another the
 //     list names imports it, in any form the parser lists and by its name
 //     with an ending or without, in either case of its letters, from
-//     scripts/ or from a file the scripts reach; none writes its relative
-//     path as a string in its code, once Bun's transpiler has cut the types
-//     (a `new Worker(new URL("./x.ts", import.meta.url))`, an
+//     scripts/ or from a file the scripts reach; none under scripts/ writes
+//     its relative path as a string in its code, once Bun's transpiler has
+//     cut the types (a `new Worker(new URL("./x.ts", import.meta.url))`, an
 //     `import.meta.require` and a `createRequire` take a path written so,
 //     and the parser lists none of them); and a listed file is a `.ts` file
 //     of scripts/agent-runner/ itself, by a name loadPackaged takes, that
 //     names no `import.meta.main` and begins with no hashbang: a module,
 //     never a command. A name that is another file under scripts/, the
-//     listed file's with another ending, is that file. An import of it written anywhere else can
-//     run the package's code before the check (at a module's top, in a
-//     file's main block, under a condition, in step 0 of the tick, which
-//     runs before a run's own check), and with the package gone a file
-//     launchd starts would not load. A rule on the form of such an import
-//     held neither way, and loading the runner with no package beside it
-//     (install-packages-check.ts) shows what loads with a file and not what
-//     a started one does (review passes 1 to 4), so the import is refused
-//     whole and the one load is loadPackaged's, by a name computed there.
+//     listed file's with another ending, is that file. An import of it
+//     written anywhere else can run the package's code before the check (at
+//     a module's top, in a file's main block, under a condition, in step 0
+//     of the tick, which runs before a run's own check), and with the
+//     package gone a file launchd starts would not load. A rule on the form
+//     of such an import held neither way, and loading the runner with no
+//     package beside it (install-packages-check.ts) shows what loads with a
+//     file and not what a started one does (review passes 1 to 4), so the
+//     import is refused whole and the one load is loadPackaged's, by a name
+//     computed there.
 // Not held: a name computed at run time (`require("a" + "b")`), or
 // spelled with an escape where the string rule reads it; a listed file
 // loaded by a path computed at run time, as loadPackaged's own load is, by
-// an absolute path, by one from the working directory, or by starting it; a relative import
-// written without its file's ending, which the reach outside scripts/ does
-// not follow; a load by one of the forms the parser does not list of a
-// package that is not pinned, which fails at its start for want of the
-// package; and this file's own code, for the string rule alone. A
-// devDependency is a tool and is not read here: the install leaves them
-// out (`bun install --production`), and an import of one from a script
+// an absolute path, by one from the working directory, or by starting it; a
+// relative import written without its file's ending, which the reach
+// outside scripts/ does not follow; a load by one of the forms the parser
+// does not list of a package that is not pinned, which fails at its start
+// for want of the package; and this file's own code, for the string rule
+// alone. A devDependency is a tool and is not read here: the install leaves
+// them out (`bun install --production`), and an import of one from a script
 // fails this check as any package's does.
 const RUNNER_PACKAGES: Record<string, string[]> = {
   // SMD-5373's state machine. No file imports it yet: stage 2 (SMD-5374) adds its module here.
@@ -16687,9 +16687,10 @@ function checkRunnerPackages() {
       }
     }
   }
-  // The reach found what the runner is known to load from elsewhere: its Linear client.
   // Each file found is read in its turn: one found and not read would hide what it reaches.
   if (queue.length !== outside.size) fail(SELF, `check 66 found ${outside.size} file(s) outside scripts/ that the scripts reach and read ${queue.length} of them, so what the others import, and reach in turn, is unread; fix the reading (SMD-5376)`);
+  // The reach found what the runner is known to load from elsewhere: its Linear client, and a file reached only through
+  // another outside scripts/.
   const REACHED = ["db/linear-api.ts", "recipes/session-capture-hook/lib/secrets.mjs"];
   if (REACHED.some((f) => !outside.has(f))) fail(SELF, `check 66's reading of what the scripts reach outside scripts/ holds ${outside.size} file(s) and lacks one of ${REACHED.join(" and ")}: the agent runner imports the first, and reaches the second only through another file outside scripts/, so the reading reads too little or stops at its first step; fix it, or name here what the runner reaches now (SMD-5376)`);
 
@@ -16731,7 +16732,8 @@ function checkRunnerPackages() {
     fail(rel, `is a package.json under scripts/ beside ${SCRIPTS_MANIFEST}. Bun resolves a package's own name by the nearest package.json that bears it, so one here named for a pin turns an import of the pin to itself, past what the agent runner's install put: keep the one (check 66, SMD-5376)`);
   }
   // git writes the two files out as committed: a line-ending or an ident rule on either would make the install's
-  // file another than the commit's, and `setup.ts checkout` then stages the packages and refuses to put them.
+  // file another than the commit's, and, where it is the lockfile, `setup.ts checkout` then stages the packages and
+  // refuses to put them.
   try {
     const attrs = execFileSync("git", ["check-attr", "-a", "--", SCRIPTS_LOCK, SCRIPTS_MANIFEST], { cwd: ROOT, encoding: "utf8" }).trim();
     if (attrs !== "") fail(".gitattributes", `a git attribute applies to ${SCRIPTS_LOCK} or ${SCRIPTS_MANIFEST} (${attrs.split("\n").slice(0, 3).join("; ")}). One that rewrites a file as it is written out (text, eol, ident, a filter) makes the agent runner's install hold another lockfile than the commit's, and setup.ts checkout refuses to put packages under it: leave these two files out of the rule (check 66, SMD-5376)`);

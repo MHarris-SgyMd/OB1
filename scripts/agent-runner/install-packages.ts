@@ -2,7 +2,7 @@
  * install-packages.ts — the run-time packages the runner's install holds (SMD-5376 PR 2a).
  *
  * The runner ran on Node's and Bun's own modules and this repository's files alone, and its install was a bare
- * checkout. `scripts/package.json` now pins run-time packages in its `dependencies`, each at one exact version (one
+ * checkout. `scripts/package.json` pins run-time packages in its `dependencies`, each at one exact version (one
  * today, xstate, for SMD-5373's machine), and `setup.ts checkout` puts them in the install:
  *
  *   - pinsOf reads those pins from a package.json's text. It refuses anything but an exact version and, where the
@@ -20,21 +20,23 @@
  *     node_modules' digest;
  *   - packagesProblem is the reading a run makes, and `setup.ts verify` shows: the install's pins and lockfile are
  *     the record's, and its node_modules has the record's digest, so nothing in it changed, came or went. An install
- *     that pins nothing holds when its node_modules is empty or absent. Beside it, install.ts scriptsProblem asks git that nothing else under the install's scripts/ is other
- *     than committed: that is what would turn a package's name elsewhere.
+ *     that pins nothing holds when its node_modules is empty or absent. Beside it, install.ts scriptsProblem asks git
+ *     that nothing else under the install's scripts/ is other than committed: that is what would turn a package's
+ *     name elsewhere.
  *
  * The packages are staged before the install moves, so a failed install (no network, a lockfile that disagrees) moves
  * nothing. A move that changes neither a pin nor the lockfile, the packages there as they were put, stages nothing
- * and needs no network. The record is no
- * part of the probe stamp (the maintainer's choice, 2026-12-16): the stamp says which sandbox profile the probes ran
- * on, and a package is none of it, so a move of a pin needs `setup.ts checkout` and no sweep.
+ * and needs no network. The record is no part of the probe stamp (the maintainer's choice, 2026-12-16): the stamp
+ * says which sandbox profile the probes ran on, and a package is none of it, so a move of a pin needs
+ * `setup.ts checkout` and no sweep.
  *
  * What the check is not. It reads files, and a file that imports a package has loaded it by the time anything is
  * read unless the check is asked first. So a file that imports one is loaded through install.ts loadPackaged alone,
  * which asks this check and then loads it; the consistency checker's check 66 fails any other import of such a file
  * that Bun's parser lists, and its path written as a string, in a file its list does not name; and
- * install-packages-check.ts shows that each file of the runner that can be started loads with no package beside it. And the check is the install's: a run started from another checkout, under a stamp made there,
- * loads that checkout's own node_modules, which no record covers (install.ts runPackagesProblem).
+ * install-packages-check.ts shows that each file of the runner that can be started loads with no package beside it.
+ * And the check is the install's: a run started from another checkout, under a stamp made there, loads that
+ * checkout's own node_modules, which no record covers (install.ts runPackagesProblem).
  *
  * Nothing here imports a package: it reads their files. Nothing here is hashed into the probe stamp, and nothing
  * hashed imports it.
@@ -46,7 +48,7 @@ import { START_FLAGS, isObject, shownText } from "./guard.ts";
 import { sha256Hex } from "./profile.ts";
 import { writeJsonWhole } from "./record.ts";
 
-/** Where package.json and bun.lock are in a checkout, and where the install's node_modules is made. */
+/** Where package.json and bun.lock are in a checkout, and where the install's node_modules is put. */
 export const PACKAGES_DIR = "scripts";
 /** Where the files that may import a package are, and where install.ts loadPackaged loads one from. */
 export const PACKAGES_RUNNER_DIR = "scripts/agent-runner";
@@ -55,8 +57,9 @@ export const PACKAGES_RECORD = "install-packages.json";
 /**
  * Where the packages are staged, in the state directory: made new at each stage, and removed when a stage fails,
  * after a put, and by a make that succeeds with nothing to stage. A make that stages and does not put (the lockfile
- * git wrote out is not the commit's) leaves it, named, for the next stage to remove. It holds STAGE_WORK (the package.json, the bun.lock and the node_modules Bun makes),
- * STAGE_HOME and STAGE_CACHE (the home and the package cache that one install runs on).
+ * git wrote out is not the commit's) leaves it, named, for the next stage to remove. It holds STAGE_WORK (the
+ * package.json, the bun.lock and the node_modules Bun makes), STAGE_HOME and STAGE_CACHE (the home and the package
+ * cache that one install runs on).
  */
 export const PACKAGES_MAKING = "install-packages.making";
 export const STAGE_WORK = "work";
@@ -73,12 +76,18 @@ export const STAGE_CACHE = "cache";
 export const PACKAGES_INSTALL_ARGS = ["install", "--frozen-lockfile", "--production", "--ignore-scripts", "--backend=copyfile", "--no-progress"] as const;
 /** How long one install may take, in milliseconds. */
 export const PACKAGES_INSTALL_MS = 120_000;
-/** The most files and directories the install's node_modules may hold, together, and the most bytes, read for its digest: xstate 5.33.5 has 132 files of 2.3 MB. */
+/**
+ * The most files and directories the install's node_modules may hold, together, and the most bytes, read for its
+ * digest: xstate 5.33.5 has 132 files of 2.3 MB.
+ */
 export const PACKAGE_MAX_FILES = 5_000;
 export const PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
 /** The keys a package.json that pins a package may have. Any other can change what an install puts, or run at one. */
 export const MANIFEST_KEYS: readonly string[] = ["name", "private", "type", "comment", "dependencies", "devDependencies"];
-/** What a bound's refusal says beside the bound: it is of every pin's files together, and a pin that needs more is taken by raising it. */
+/**
+ * What a bound's refusal says beside the bound: it is of every pin's files together, and a pin that needs more is
+ * taken by raising it.
+ */
 const BOUND_WORDS = " (PACKAGE_MAX_FILES and PACKAGE_MAX_BYTES in install-packages.ts bound what each run reads, of all the pinned packages together: a pin that needs more is taken by raising them on purpose)";
 /** What Finder leaves in a folder it has shown. No import reads it, so it is no part of a digest and no stray. */
 const FINDER_FILE = ".DS_Store";
@@ -159,8 +168,8 @@ function there(path: string): boolean {
 /**
  * Removes `path`, whatever it is: null, or why it couldn't be. A tree with a directory its owner can't write (a
  * package unpacked so) is given its owner's bits and tried once more; a link in it is removed as a link, what it
- * leads to neither opened nor touched. Never a throw: a cleanup that threw left every
- * later `setup.ts checkout` throwing at the same place (review pass 1).
+ * leads to neither opened nor touched. Never a throw: a cleanup that threw left every later `setup.ts checkout`
+ * throwing at the same place (review pass 1).
  */
 function removeAll(path: string): string | null {
   const open = (at: string): void => {
@@ -185,11 +194,12 @@ function removeAll(path: string): string | null {
 
 /**
  * A digest of a directory (the install's node_modules, whole): every file's path from the directory with its bytes'
- * digest, and every directory's path, in path order whatever order the disk lists them in. A link, or anything but a file or a
- * directory, is refused, so the digest is of what an import would read and of nothing outside it. A file's mode is
- * no part of it, nor is a plain `.DS_Store`, which Finder leaves in a folder it has shown and no import reads. Bounded by PACKAGE_MAX_FILES, files and directories together, and PACKAGE_MAX_BYTES (a self-check
- * gives its own), the bytes counted by their sizes before any is read. A file or a directory that can't be read is a
- * problem, not a throw.
+ * digest, and every directory's path, in path order whatever order the disk lists them in. A link, or anything but a
+ * file or a directory, is refused, so the digest is of what an import would read and of nothing outside it. A file's
+ * mode is no part of it, nor is a plain `.DS_Store`, which Finder leaves in a folder it has shown and no import
+ * reads. Bounded by PACKAGE_MAX_FILES, files and directories together, and PACKAGE_MAX_BYTES (a self-check gives its
+ * own), the bytes counted by their sizes before any is read. A file or a directory that can't be read is a problem,
+ * not a throw.
  */
 export function treeDigest(dir: string, maxFiles = PACKAGE_MAX_FILES, maxBytes = PACKAGE_MAX_BYTES): { ok: true; digest: string; files: number } | { ok: false; problem: string } {
   const paths: string[] = [];
@@ -461,9 +471,9 @@ export type Staged = { nodeModules: string; record: PackagesRecord };
 /**
  * Installs `pins` away from the install, in PACKAGES_MAKING under `state`, from the package.json and bun.lock given
  * (a commit's own), and reads what came: each pin there under its name at its version, nothing beside them, and
- * one digest of the whole. The staging directory is made new, with a home and a cache of its own, so nothing an earlier stage
- * fetched or left answers this one. On any failure it is removed. Refused before anything is made when a package.json
- * above the state directory would take the install over (workspaceAbove).
+ * one digest of the whole. The staging directory is made new, with a home and a cache of its own, so nothing an
+ * earlier stage fetched or left answers this one. On any failure it is removed. Refused before anything is made when
+ * a package.json above the state directory would take the install over (workspaceAbove).
  */
 export function stagePackages(state: string, manifest: string, lock: string, pins: Pins, install: PackagesInstall, now: Date): { ok: true; staged: Staged } | { ok: false; problem: string } {
   const making = join(state, PACKAGES_MAKING);
