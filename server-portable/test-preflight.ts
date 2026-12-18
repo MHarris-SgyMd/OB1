@@ -4281,6 +4281,11 @@ else {
       assert(/!  deliverables\s+the server's role holds no deliverable_events INSERT, deliverable_events_seq_seq USAGE, thought_facets INSERT, thought_facets UPDATE: capture_deliverable and verify_deliverable fail naming the table, and nothing else does/.test(missingBoth.out)
              && /--grant <role> --groups deliverables/.test(missingBoth.out),
              `…and the deliverables group it lacks is a warning naming each write and the sequence, the two writers alone failing for it (${missingBoth.out.split("\n").find((l) => /!  deliverables\s/.test(l))?.trim().slice(0, 220)})`);
+      // 173's support group (SMD-3896 PR 2): soft too — the role reads every table and the view (its setup's SELECT ON
+      // ALL TABLES), so the writes it lacks are named and the support write alone fails; the reads hold.
+      assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: capture_thought's and update_thought's support fails naming the table, and nothing else does$/m.test(missingBoth.out)
+             && /Grant the support group \(SMD-3896\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "support")),
+             `…and the support group it lacks is a warning naming each write, the support write alone failing for it (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 220)})`);
       // 149's validity read (SMD-3887 PR 2b): a table it reads that the role may not SELECT is named, the axes resting on
       // it read unknown — not a failure; with every table readable, ok.
       const validityLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+validity\s/.test(l))?.trim() ?? "(no validity row)";
@@ -5133,6 +5138,34 @@ else {
       // off by default with OB1_QUERY_LOG unset — reported, never a refusal.
       assert(/query log\s+present; off by default/.test(okRun.out),
              `…and the query log is named present and off by default (${(okRun.out.split("\n").find((l) => /query log/.test(l)) ?? "no query log line").trim().slice(0, 70)})`);
+      // 173's support group (SMD-3896 PR 2), granted: ok. Then 173's functions and view as the owner holds them, each
+      // renamed away and put back: one function gone is a failure naming it and 173's file; all four gone with no
+      // ledger, a skip (173 not applied); all four gone where the ledger records 173, a failure whose remedy is the
+      // re-run.
+      const supportLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+support\s{2,}\S/.test(l))?.trim() ?? "(no support row)";
+      const SUPPORT_OBJECTS = [["FUNCTION", "record_support", "(uuid, jsonb)"], ["FUNCTION", "support_of", "(uuid)"], ["FUNCTION", "support_dependents", "(uuid, integer)"], ["VIEW", "thought_support_entries", ""]] as const;
+      const away173 = async (which: readonly (typeof SUPPORT_OBJECTS)[number][], recorded: boolean) => {
+        const s = new SQL({ url: LIVE, max: 1 });
+        for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}${args} RENAME TO ${name}_away173`);
+        if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('173_support_records.sql', 'test')`);
+        try { return await run(SQL_ENV); } finally {
+          if (recorded) await s.unsafe("DROP TABLE schema_migrations");
+          for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}_away173${args} RENAME TO ${name}`);
+          await s.close();
+        }
+      };
+      const oneAway = await away173([SUPPORT_OBJECTS[1]], false);
+      const allAway = await away173(SUPPORT_OBJECTS, false);
+      const allAwayRecorded = await away173(SUPPORT_OBJECTS, true);
+      const supportBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(/^✓\s+support\s+record_support, support_of, support_dependents and thought_support_entries present; the server's role holds the support group$/.test(supportLine(okRun.out))
+             && /^✗\s+support\s+migration 173's support_of\(uuid\) missing under 173's signature; capture_thought's and update_thought's support, thought_support and thought_dependents call them$/.test(supportLine(oneAway.out))
+             && /173_support_records\.sql/.test(fix(oneAway.out, "support"))
+             && /^·\s+support\s+not checked — record_support does not exist \(migration 173 not applied\)/.test(supportLine(allAway.out))
+             && /^✗\s+support\s+migration 173's record_support\(uuid,jsonb\), support_of\(uuid\), support_dependents\(uuid,integer\), the view thought_support_entries missing/.test(supportLine(allAwayRecorded.out))
+             && /The ledger records that migration but the schema installed is older/.test(fix(allAwayRecorded.out, "support"))
+             && /^✓\s+support\s/.test(supportLine(supportBack.out)),
+             `granted, the support row is ok; a function of 173's gone fails naming it and 173's file; all gone with no ledger is a skip; all gone where the ledger records 173 fails, the remedy the re-run; put back, ok again (${[okRun, oneAway, allAway, allAwayRecorded, supportBack].map((r) => supportLine(r.out).slice(0, 90)).join(" | ")})`);
 
       // The real proof: a windowed capture and an edit with content run through
       // the role. The 4-argument upsert_thought DELETEs then INSERTs

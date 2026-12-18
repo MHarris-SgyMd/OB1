@@ -49,6 +49,8 @@ import type { ItemProposal, OpenItem, OpenItemEvent } from "./open-items.ts";
 import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, DeliverableHistoryCode, DeliverableHistoryResult, VerifyDeliverableCode, VerifyDeliverableResult } from "./core/deliverables.ts";
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
+import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
+import type { SupportWrite } from "./support.ts";
 import { MARK_READ_FAILED, type MarkUnread, type ValidityFound, type ValidityPart, type ValidityRecord, type ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
 import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
@@ -2416,6 +2418,7 @@ function captureRefusal(r: Refusal): string {
     case "REFUSED_METADATA_SHAPE": return metadataShape(r);
     case "REFUSED_CLIENT_KEY_SHAPE": return `Refused: \`client_key\` must be a UUID — by convention the thought's id on the brain the write was first made on — not "${r.value.slice(0, 40)}".`;
     case "REFUSED_CLIENT_KEY_SCOPE": return "Refused: `client_key` needs a key that can read — a capture-only key cannot send one. Capture without it.";
+    case "REFUSED_SUPPORT_SCOPE": return "Refused: `support` needs a key that can read — a capture-only key cannot send a support record. Nothing was written. Capture without it; `derived_from` stays open to this key.";
     case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
       ? `Refused: \`source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Capture under another source, or none.`
       : `Refused: \`source: "${r.source}"\` is the board's own label, which only its importers write. Capture under another source, or none.`;
@@ -2447,6 +2450,61 @@ function forgottenTextRefusal(r: Extract<Refusal, { code: "FORGOTTEN" }>, what: 
   return `Refused: this text was forgotten${r.forgottenAt ? ` on ${r.forgottenAt}` : ""} (forget_thought), and the brain does not take it back. Nothing was written${what === "edit" ? " and the thought keeps its text" : ""}. Writing it again is an operator's decision, made in the database (ob1.reinstate_forgotten); do not retry.`;
 }
 
+// ── Support records (SMD-3896 PR 2, migration 173) ─────────────────────────────
+// The `support` argument's write, said in one line after the capture's or the edit's own words, and the support reads.
+// The write's value keeps ids, counts and words; the fingerprints and a refused shape's reason ride the text alone.
+
+/** A support write's value, as capture's and update's values carry it: what the guard lets through, the rest in the text. */
+function safeSupport(s: SupportWrite | null | undefined): object | null {
+  if (!s) return null;
+  if (s.ok) {
+    return { ok: true, unchanged: s.unchanged, facetId: s.facetId, ...(s.unchanged ? {} : { replacedFacetId: s.replacedFacetId, entries: s.entries, sets: s.sets }), state: s.state, fallen: s.fallen, thoughtMoved: s.thoughtMoved };
+  }
+  return {
+    ok: false, error: s.error,
+    ...(s.error === "SOURCE_NOT_FOUND" ? { sources: s.sources } : s.error === "SOURCE_MOVED" ? { sources: s.sources.map((x) => ({ sourceId: x.sourceId })) } : {}),
+    ...(s.error === "FORGOTTEN" && s.forgottenAt ? { forgottenAt: s.forgottenAt } : {}),
+  };
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** Why a support record was not written, by record_support's code: the record's own words quoted, bounded. */
+function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
+  switch (s.error) {
+    case "BAD_RECORD": return `the brain refused its shape (BAD_RECORD): ${quoted(s.reason)}`;
+    case "SELF_REFERENCE": return "a source is the thought itself (SELF_REFERENCE)";
+    case "THOUGHT_NOT_FOUND": return "the thought was not there when the record was written (THOUGHT_NOT_FOUND)";
+    case "FORGOTTEN": return `the thought was forgotten${s.forgottenAt ? ` on ${s.forgottenAt}` : ""} (FORGOTTEN)`;
+    case "THOUGHT_MOVED": return `its fingerprint ${quoted(s.fingerprint, 80)} is not the thought's text now, ${quoted(s.now, 80)} (THOUGHT_MOVED): send the record with the fingerprint now, or none`;
+    case "SOURCE_NOT_FOUND": {
+      const gone = s.sources.filter((x) => x.forgotten).map((x) => x.sourceId);
+      return `no thought has ${s.sources.map((x) => x.sourceId).join(", ")} (SOURCE_NOT_FOUND${gone.length ? `; forgotten: ${gone.join(", ")}` : ""}): drop ${s.sources.length === 1 ? "it" : "them"}, or name the thoughts that stand`;
+    }
+    case "SOURCE_MOVED": return `${s.sources.map((x) => `${x.sourceId} (read at ${quoted(x.fingerprint, 80)}, now ${quoted(x.now, 80)})`).join(", ")} moved since the fingerprint given (SOURCE_MOVED): read ${s.sources.length === 1 ? "it" : "them"} again`;
+    case "CONCURRENT_RECORD": return "another record of this thought was written beside it at the same moment (CONCURRENT_RECORD): send it again";
+  }
+}
+
+/**
+ * What the `support` argument did, as one line after a capture's or an edit's words: written, replaced or unchanged,
+ * the record's state now, each source already fallen and whether the thought's text moved meanwhile; or why it was
+ * not written, and that what else the call wrote stands. Empty when the call sent no record.
+ */
+function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone"): string {
+  if (!s) return "";
+  if (!s.ok) {
+    const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : "Nothing was written.";
+    return `Support record not written — ${supportRefusedWhy(s)}. ${stands}`;
+  }
+  const what = s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
+    : `Support record ${s.replacedFacetId ? `written as ${s.facetId}, replacing ${s.replacedFacetId}` : `written as ${s.facetId}`}: ${plural(s.entries, "entry", "entries")} in ${plural(s.sets, "set")}`;
+  const fallen = s.fallen.length
+    ? ` Already fallen: ${s.fallen.map((f) => (f.supersededBy ? `${f.sourceId} superseded by ${f.supersededBy}` : `${f.sourceId} ${f.sourceState}`)).join(", ")}; the record keeps ${s.fallen.length === 1 ? "it" : "them"}, as what its writer used.`
+    : "";
+  const moved = s.thoughtMoved ? " The thought's text moved while the record was written: it names the version read first." : "";
+  return `${what}; it reads ${s.state}.${fallen}${moved}`;
+}
+
 /** capture_thought's value: the id, what the text was (a reader's only), and whether the vector's call was made. */
 const safeCapture: Safe<Captured> = (v) => ({
   id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }),
@@ -2459,6 +2517,8 @@ const safeCapture: Safe<Captured> = (v) => ({
   ...(v.label ? { label: v.label.outcome, ...(v.label.outcome === "settled" && v.label.by === "restamp" ? { labelMine: v.label.mine } : {}) } : {}),
   // What became of a client_key (SMD-3314): a reader's alone, as only a reader may send one.
   ...(v.keyed ? { keyed: v.keyed, ...(v.heldKey ? { heldKey: v.heldKey } : {}) } : {}),
+  // The support record's write (SMD-3896 PR 2): a reader's alone, as only a reader may send one.
+  support: safeSupport(v.support),
 });
 
 export function renderCapture(o: Outcome<Captured>): Reply {
@@ -2615,7 +2675,8 @@ export function renderCapture(o: Outcome<Captured>): Reply {
         // the provider's address (rest/app.ts capturedFor; SMD-2888 review pass 1).
         (reader ? `Check the chat endpoint (${chat.base}), its credential, and the server logs.` : `The operator can check the chat endpoint, its credential, and the server logs.`);
     }
-    return confirmation;
+    const supported = supportLine(v.support, "capture");
+    return supported ? `${confirmation}\n\n${supported}` : confirmation;
   }, captureRefusal, safeCapture);
 }
 
@@ -2705,6 +2766,8 @@ const safeUpdate: Safe<Updated> = (v) => ({
   contextFailures: v.contextFailures,
   ...(v.duplicateOf ? { duplicateOf: v.duplicateOf } : {}),
   ...(v.fingerprintHeldBy ? { fingerprintHeldBy: v.fingerprintHeldBy } : {}),
+  support: safeSupport(v.support),
+  ...(v.supportOnly ? { supportOnly: true } : {}),
 });
 
 /**
@@ -2749,6 +2812,9 @@ function droppedText(v: Updated): string {
 
 export function renderUpdate(o: Outcome<Updated>): Reply {
   return render(o, (v) => {
+    // A support record alone (SMD-3896 PR 2): the thought was not written, so no updated_at is said.
+    if (v.supportOnly) return `Thought ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""}: its text and metadata untouched. ${supportLine(v.support, "alone")}`;
+    const supported = supportLine(v.support, "edit");
     const what = [
       v.contentChange === "reembedded" ? "content re-embedded" : v.contentChange === "no_vector" ? "content saved without a vector" : null,
       // Of the patch, not the row: a change of text restamps the row even
@@ -2769,7 +2835,7 @@ export function renderUpdate(o: Outcome<Updated>): Reply {
     return `Updated ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""} (${what}).\nupdated_at: ${v.updatedAt}\nPass that value as if_unchanged_since on your next edit.${explainPair(v)}${explainHeadWindow(v.headWindow)}${explainKept(v)}${
       v.noVectorReason !== undefined
         ? `\n\nNote: saved WITHOUT a vector — ${v.noVectorReason}. It is findable by exact text, and joins semantic search once the egress policy allows the call (a changed policy takes effect when the server restarts): the server then embeds it by itself (SMD-2889).`
-        : ""}`;
+        : ""}${supported ? `\n\n${supported}` : ""}`;
   }, mutationRefusalText, safeUpdate);
 }
 
@@ -5025,3 +5091,33 @@ export const renderDeliverableHistory = (o: Outcome<DeliverableHistoryResult, De
     ...v.events.map(deliverableEventLine),
   ].join("\n"),
   deliverableRefusal, AS_JSON);
+
+// ── The support reads (SMD-3896 PR 2, migration 173) ─────────────────────────
+// Each value is the read's JSON (AS_JSON), as validity's is: the entries and sets are data a client reads. The text
+// says where the support is read from, its state, each set and each entry with its source's state, and the record's
+// writer, a key's name quoted on one line.
+
+/** thought_support's reply. `id` is the one asked for: an id that is no thought answers found false and names none. */
+export const renderThoughtSupport = (o: Outcome<ThoughtSupportResult, ThoughtSupportCode>, id: string): Reply => render(o, (v) => {
+  if (!v.found) return v.forgotten ? `Thought ${id} was forgotten (forget_thought): its support is not read.` : `No thought has the id ${id}.`;
+  const head = v.origin === "support"
+    ? `Support of ${v.thoughtId}: its support record reads ${v.state} (${v.state === "supported" ? "a whole set of its sources stands" : v.state === "unsupported" ? "no set of its sources stands" : "it names no set"}), coverage ${v.coverage}${v.thoughtMoved ? "; the thought's text has moved since the record was written" : ""}.`
+    : v.origin === "derived_from"
+      ? `Support of ${v.thoughtId}: no support record; its derived_from is listed, not judged — state unknown, coverage unknown.`
+      : `Support of ${v.thoughtId}: none recorded — no support record and no derived_from.`;
+  const w = v.writer;
+  const record = v.origin === "support"
+    ? [`Record ${v.facetId}, written ${v.writtenAt ?? "at an unknown time"} by ${w?.name ? quoted(w.name, 80) : "no key it names"}${w?.kind ? ` (${quoted(w.kind, 40)})` : ""}${v.recipe ? `, by model ${quoted(v.recipe.model, 80)} at prompt ${quoted(v.recipe.promptVersion, 80)}` : ""}.`,
+       ...(v.sets.length ? [`Sets: ${v.sets.map((x) => `set ${x.set} ${x.standing ? "stands" : "fallen"} (${plural(x.entries, "entry", "entries")})`).join("; ")}.`] : [])]
+    : [];
+  const entries = v.entries.length ? [`Entries (${v.entries.length}):`, ...v.entries.map((e) => `- ${e.sourceId}: ${e.relation}${e.set === null ? ", in no set" : `, set ${e.set}`} — ${e.sourceState}`)] : [];
+  return [head, ...record, ...entries].join("\n");
+}, unknownRefusal, AS_JSON);
+
+/** thought_dependents' reply: each thought resting on the one asked for, by its record's entry or its derived_from. */
+export const renderThoughtDependents = (o: Outcome<ThoughtDependentsResult, ThoughtDependentsCode>, id: string): Reply => render(o, (v) =>
+  v.dependents.length === 0
+    ? `Nothing rests on ${id}: no support record names it, and no thought's derived_from does.`
+    : [`Resting on ${id}, ${plural(v.dependents.length, "row")}${v.truncated ? "; more stand beyond these (raise `limit`, up to 2000)" : ""}:`,
+       ...v.dependents.map((d) => (d.origin === "support" ? `- ${d.thoughtId}: its support record ${d.facetId}, ${d.relation}${d.set === null ? ", in no set" : `, set ${d.set}`}` : `- ${d.thoughtId}: its derived_from`))].join("\n"),
+  unknownRefusal, AS_JSON);

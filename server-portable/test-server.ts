@@ -15419,4 +15419,240 @@ console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending o
     `plan_context's board marks its tickets in the agenda's order, a source the knowledge's marks hold not asked again; the line and the key say it; the compact value carries it, a source's alone, no maker (${JSON.stringify(boardAsks)} ${text(planReply).match(/2\. ticket SMD-5.*/)?.[0]})`);
 }
 
+console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 173): the `support` argument's shape refused by the schema before anything is written, each of the validator's rules; a capture-only key refused REFUSED_SUPPORT_SCOPE before the store is asked; update_thought with support alone accepted, the thought not written, if_unchanged_since read against it, a thought that is not there NOT_FOUND; the store asked under the key's envelope and its scope, the sources cited; record_support's answers read whole, a shape it does not name a fault; the reply's support line and value for written, replaced, unchanged and refused; thought_support and thought_dependents as values and words (found, derived_from, none, not found, forgotten; truncated by the row past the limit, and at the cap); the tools' place in the manifest, the routes and the refusal's status");
+{
+  const { createCore } = await import("./core/index.ts");
+  const { SPECS } = await import("./core/schemas.ts");
+  const { z } = await import("zod");
+  const say = await import("./render.ts");
+  const { normaliseSupportWrite, normaliseSupportOf, normaliseSupportDependent } = await import("./support.ts");
+  const { ROUTES: R43, REFUSAL_STATUS } = await import("./rest/routes.ts");
+  const { scopeOf } = await import("./tools.ts");
+  const T = "00000000-0000-4000-8000-000000004301", A = "00000000-0000-4000-8000-000000004302", B = "00000000-0000-4000-8000-000000004303";
+  const F1 = "00000000-0000-4000-8000-000000004311", F0 = "00000000-0000-4000-8000-000000004310", SUCC = "00000000-0000-4000-8000-000000004320";
+  const AT = "2026-12-18T09:00:00.000Z";
+  const text43 = (r: { content: { text: string }[] }) => r.content[0]?.text ?? "";
+  const record = { entries: [{ source_id: A, relation: "supports", set: 1 }, { source_id: B, relation: "contradicts" }], coverage: "complete" };
+
+  // The shape, by the schema, through capture's and update's inputs alike: each of 173's rules refused before anything
+  // is written, with a path naming the entry where one is at fault.
+  const captureInput = z.object(SPECS.capture_thought.inputSchema).strict(), updateInput = z.object(SPECS.update_thought.inputSchema).strict();
+  const shaped = (support: unknown) => { const r = captureInput.safeParse({ content: "c", support }); return r.success ? "ok" : r.error.issues.map((i) => i.path.join(".")).join("|"); };
+  const entry = (e: Record<string, unknown>) => ({ entries: [e], coverage: "unknown" });
+  const shapes = {
+    whole: shaped(record),
+    contradictsNull: shaped(entry({ source_id: A, relation: "contradicts", set: null })),
+    twoSets: shaped({ entries: [{ source_id: A, relation: "supports", set: 1 }, { source_id: A, relation: "assumes", set: 2 }], coverage: "unknown" }),
+    recipe: shaped({ ...record, fingerprint: "abc", recipe: { model: "m", prompt_version: "v1" } }),
+    none: shaped({ entries: [], coverage: "unknown" }),
+    tooMany: shaped({ entries: Array.from({ length: 201 }, (_, i) => ({ source_id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, relation: "supports", set: 1 })), coverage: "unknown" }),
+    notId: shaped(entry({ source_id: "x", relation: "supports", set: 1 })),
+    relation: shaped(entry({ source_id: A, relation: "bogus", set: 1 })),
+    noSet: shaped(entry({ source_id: A, relation: "supports" })),
+    nullSet: shaped(entry({ source_id: A, relation: "summarises", set: null })),
+    halfSet: shaped(entry({ source_id: A, relation: "supports", set: 1.5 })),
+    zeroSet: shaped(entry({ source_id: A, relation: "supports", set: 0 })),
+    bigSet: shaped(entry({ source_id: A, relation: "supports", set: 201 })),
+    contradictsSet: shaped(entry({ source_id: A, relation: "contradicts", set: 1 })),
+    twice: shaped({ entries: [{ source_id: A, relation: "supports", set: 1 }, { source_id: A.toUpperCase(), relation: "assumes", set: 1 }], coverage: "unknown" }),
+    twiceNoSet: shaped({ entries: [{ source_id: A, relation: "contradicts" }, { source_id: A, relation: "contradicts", set: null }], coverage: "unknown" }),
+    coverage: shaped({ entries: record.entries, coverage: "partial" }),
+    entryKey: shaped(entry({ source_id: A, relation: "supports", set: 1, weight: 2 })),
+    writer: shaped({ ...record, writer: { name: "forged" } }),
+    recipeShort: shaped({ ...record, recipe: { model: "m" } }),
+    recipeMore: shaped({ ...record, recipe: { model: "m", prompt_version: "v", temperature: 0 } }),
+    blankPrint: shaped({ ...record, fingerprint: "  " }),
+    nulPrint: shaped(entry({ source_id: A, relation: "supports", set: 1, source_fingerprint: `a${String.fromCharCode(0)}b` })),
+  };
+  const nullOnUpdate = updateInput.safeParse({ id: T, support: null }).success;
+  const aloneOnUpdate = updateInput.safeParse({ id: T, support: record }).success;
+  assert(shapes.whole === "ok" && shapes.contradictsNull === "ok" && shapes.twoSets === "ok" && shapes.recipe === "ok"
+      && shapes.none === "support.entries" && shapes.tooMany === "support.entries" && shapes.notId === "support.entries.0.source_id" && shapes.relation === "support.entries.0.relation"
+      && shapes.noSet === "support.entries.0.set" && shapes.nullSet === "support.entries.0.set" && shapes.halfSet === "support.entries.0.set" && shapes.zeroSet === "support.entries.0.set" && shapes.bigSet === "support.entries.0.set"
+      && shapes.contradictsSet === "support.entries.0.set" && shapes.twice === "support.entries.1.source_id" && shapes.twiceNoSet === "support.entries.1.source_id"
+      && shapes.coverage === "support.coverage" && shapes.entryKey === "support.entries.0" && shapes.writer === "support" && shapes.recipeShort === "support.recipe.prompt_version"
+      && shapes.recipeMore === "support.recipe" && shapes.blankPrint === "support.fingerprint" && shapes.nulPrint === "support.entries.0.source_fingerprint"
+      && !nullOnUpdate && aloneOnUpdate,
+    `the schema holds 173's shape: a record with a contradicting source in no set, a source in two sets and a recipe pass; no entry or 201, a source that is no id, a relation of none of the five, a set missing, null, fractional, 0 or 201 where one is needed, a contradicting source in a set, a source twice in a set (in any case, or twice in none), a coverage of neither word, a key not of the shape (a writer among them), a recipe short or long, a blank fingerprint and a NUL are each refused at its path; update takes support alone, and refuses null (${JSON.stringify(shapes)} null:${nullOnUpdate})`);
+
+  // A capture-only key: refused by scope before the store is asked, so nothing is written and no model is called.
+  const touched: string[] = [];
+  const watched = new Proxy({}, { get: (_t, prop) => { touched.push(String(prop)); return async () => { throw new Error(`the store was asked ${String(prop)}`); }; } });
+  const capCore = createCore({ env: () => ({}) as never, door: "test", store: async () => watched as never });
+  const byHook = await capCore.capture({ name: "hook", scope: "capture", keyHash: "h" } as never, { content: "[43] a capture-only key's summary", support: record } as never);
+  assert(!byHook.ok && byHook.refusal.code === "REFUSED_SUPPORT_SCOPE" && byHook.refusal.retryable === false && touched.length === 0 && REFUSAL_STATUS.REFUSED_SUPPORT_SCOPE === 403
+      && /^Refused: `support` needs a key that can read — a capture-only key cannot send a support record\. Nothing was written\./.test(text43(say.renderCapture(byHook))),
+    `a capture-only key's support is refused REFUSED_SUPPORT_SCOPE (403 over REST), final, before the store is asked, and said so (${byHook.ok ? "ok" : byHook.refusal.code}; asked ${touched.join(",") || "nothing"})`);
+
+  // record_support's answers, read whole: each success and each refusal, in the API's names; an answer of a shape
+  // or a word this server does not name is a fault that carries nothing of the record.
+  const written = { ok: true, id: F1, replaced: null, thought_id: T, entries: 2, sets: 1, state: "supported", fallen: [], thought_moved: false };
+  const replaced = { ...written, replaced: F0, state: "unsupported", fallen: [{ source_id: A, source_state: "superseded", superseded_by: SUCC }] };
+  const unchanged = { ok: true, id: F1, thought_id: T, unchanged: true, state: "supported", fallen: [], thought_moved: true };
+  const refusalsDb = [
+    { ok: false, error: "BAD_RECORD", id: T, reason: "a support record's coverage is complete or unknown" },
+    { ok: false, error: "SELF_REFERENCE", id: T },
+    { ok: false, error: "THOUGHT_NOT_FOUND", id: T },
+    { ok: false, error: "FORGOTTEN", id: T, forgotten_at: "2026-12-18T09:00:00+00:00" },
+    { ok: false, error: "THOUGHT_MOVED", id: T, fingerprint: "f-old", now: "f-new" },
+    { ok: false, error: "SOURCE_NOT_FOUND", id: T, sources: [{ source_id: A, forgotten: true }, { source_id: B, forgotten: false }] },
+    { ok: false, error: "SOURCE_MOVED", id: T, sources: [{ source_id: A, fingerprint: "fa", now: "fb" }] },
+    { ok: false, error: "CONCURRENT_RECORD", id: T },
+  ];
+  const thrown43 = (r: unknown) => { try { normaliseSupportWrite(r, "record_support"); return "read"; } catch (e) { return (e as Error).message; } };
+  assert(JSON.stringify(normaliseSupportWrite(written, "w")) === JSON.stringify({ ok: true, unchanged: false, facetId: F1, replacedFacetId: null, entries: 2, sets: 1, state: "supported", fallen: [], thoughtMoved: false })
+      && JSON.stringify(normaliseSupportWrite(replaced, "w")) === JSON.stringify({ ok: true, unchanged: false, facetId: F1, replacedFacetId: F0, entries: 2, sets: 1, state: "unsupported", fallen: [{ sourceId: A, sourceState: "superseded", supersededBy: SUCC }], thoughtMoved: false })
+      && JSON.stringify(normaliseSupportWrite(unchanged, "w")) === JSON.stringify({ ok: true, unchanged: true, facetId: F1, state: "supported", fallen: [], thoughtMoved: true })
+      && JSON.stringify(refusalsDb.map((r) => normaliseSupportWrite(r, "w"))) === JSON.stringify([
+        { ok: false, error: "BAD_RECORD", reason: "a support record's coverage is complete or unknown" }, { ok: false, error: "SELF_REFERENCE" }, { ok: false, error: "THOUGHT_NOT_FOUND" },
+        { ok: false, error: "FORGOTTEN", forgottenAt: "2026-12-18T09:00:00.000Z" }, { ok: false, error: "THOUGHT_MOVED", fingerprint: "f-old", now: "f-new" },
+        { ok: false, error: "SOURCE_NOT_FOUND", sources: [{ sourceId: A, forgotten: true }, { sourceId: B, forgotten: false }] }, { ok: false, error: "SOURCE_MOVED", sources: [{ sourceId: A, fingerprint: "fa", now: "fb" }] }, { ok: false, error: "CONCURRENT_RECORD" }])
+      && [thrown43({ ok: false, error: "NEW_CODE", id: T }), thrown43({ ...written, state: "unknown" }), thrown43({ ...written, fallen: [{ source_id: A, source_state: "lost" }] }), thrown43(null), thrown43({ ok: false, error: "SOURCE_MOVED", sources: [] })]
+        .every((m) => m.startsWith("record_support answered") && !m.includes(T)),
+    `record_support's answers read whole in the API's names: written (no record replaced), replaced (a source fallen with its successor), unchanged (the thought moved), and each refusal with what it named; an unknown code, the unknown state, a fallen source's unknown state, no envelope and an empty source list are faults naming the call and nothing of the record`);
+
+  // update_thought with support alone: the record written and the thought not, under the key's envelope and scope,
+  // its sources cited and the thought opened; with a patch beside it, after the edit.
+  const updateOver = (answer: Record<string, unknown>, row: Record<string, unknown> | null = { id: T, content: "c", metadata: {}, created_at: AT, updated_at: AT }) => {
+    const asked: Record<string, unknown>[] = [], logged: unknown[] = [], updates: unknown[] = [];
+    const store = {
+      thoughtsNamed: async () => new Map(), getThought: async () => row,
+      recordSupport: async (o: Record<string, unknown>) => { asked.push(o); return normaliseSupportWrite(answer, "record_support"); },
+      updateThought: async (o: unknown) => { updates.push(o); return { ok: true, id: T, updatedAt: AT, stamp: {}, metadataMerged: true, sameText: true }; },
+      logActions: async (rows: unknown[]) => { logged.push(...rows); },
+    };
+    const core = createCore({ env: () => ({ OB1_QUERY_LOG: "on" }) as never, door: "test", store: async () => store as never });
+    return { core, asked, logged, updates };
+  };
+  const writer43 = { name: "writer", scope: "write", agentId: "00000000-0000-4000-8000-0000000043aa", keyHash: "h" } as never;
+  const alone = updateOver(written);
+  const aloneOut = await alone.core.updateThought(writer43, { id: T, support: { entries: [{ source_id: A, relation: "supports", set: 1 }, { source_id: A, relation: "supports", set: 2 }, { source_id: B, relation: "contradicts" }], coverage: "complete" } } as never);
+  const nothing = await updateOver(written).core.updateThought(writer43, { id: T } as never);
+  assert(aloneOut.ok && aloneOut.value.supportOnly === true && aloneOut.value.updatedAt === undefined && alone.updates.length === 0 && alone.asked.length === 1
+      && alone.asked[0].thought === T && JSON.stringify(alone.asked[0].actor) === JSON.stringify({ name: "writer", agentId: "00000000-0000-4000-8000-0000000043aa", via: "test" }) && alone.asked[0].scope === "write"
+      && JSON.stringify(aloneOut.value.support) === JSON.stringify(normaliseSupportWrite(written, "w"))
+      && JSON.stringify(alone.logged) === JSON.stringify([{ tool: "update_thought", agentId: "00000000-0000-4000-8000-0000000043aa", targetId: T, tier: undefined }, { tool: "update_thought/support", agentId: "00000000-0000-4000-8000-0000000043aa", targetId: A, tier: undefined }, { tool: "update_thought/support", agentId: "00000000-0000-4000-8000-0000000043aa", targetId: B, tier: undefined }].map((r) => JSON.parse(JSON.stringify(r))))
+      && !nothing.ok && nothing.refusal.code === "REFUSED_NOTHING_TO_UPDATE",
+    `support alone is an update: the record written under the key's envelope and scope, the thought not written (no updated_at), the thought opened and each source cited once; with nothing at all, refused as before (${JSON.stringify(alone.logged)})`);
+
+  // if_unchanged_since against the thought as it stands; a thought record_support does not find, never was or was
+  // forgotten, NOT_FOUND as an edit's; every other refusal a value, the tool answering.
+  const stale = updateOver(written, { id: T, content: "c", metadata: {}, created_at: AT, updated_at: "2026-12-18T10:00:00.000Z" });
+  const staleOut = await stale.core.updateThought(writer43, { id: T, support: record, if_unchanged_since: AT } as never);
+  const fresh = updateOver(written);
+  const freshOut = await fresh.core.updateThought(writer43, { id: T, support: record, if_unchanged_since: AT } as never);
+  const noRow = updateOver(written, null);
+  const noRowOut = await noRow.core.updateThought(writer43, { id: T, support: record, if_unchanged_since: AT } as never);
+  const gone = await updateOver({ ok: false, error: "THOUGHT_NOT_FOUND", id: T }).core.updateThought(writer43, { id: T, support: record } as never);
+  const forgot = await updateOver({ ok: false, error: "FORGOTTEN", id: T, forgotten_at: AT }).core.updateThought(writer43, { id: T, support: record } as never);
+  const missingSrc = updateOver({ ok: false, error: "SOURCE_NOT_FOUND", id: T, sources: [{ source_id: A, forgotten: false }] });
+  const missingOut = await missingSrc.core.updateThought(writer43, { id: T, support: record } as never);
+  assert(!staleOut.ok && staleOut.refusal.code === "REFUSED_STALE_READ" && JSON.stringify(staleOut.refusal) === JSON.stringify({ code: "REFUSED_STALE_READ", retryable: false, id: T, currentUpdatedAt: "2026-12-18T10:00:00.000Z" }) && stale.asked.length === 0
+      && freshOut.ok && fresh.asked.length === 1 && !noRowOut.ok && noRowOut.refusal.code === "NOT_FOUND" && noRow.asked.length === 0
+      && !gone.ok && JSON.stringify(gone.refusal) === JSON.stringify({ code: "NOT_FOUND", retryable: false, id: T }) && !forgot.ok && forgot.refusal.code === "NOT_FOUND"
+      && missingOut.ok && missingOut.value.support?.ok === false && missingSrc.logged.length === 0,
+    `support alone checks if_unchanged_since against the thought as it stands (written since: a stale read, nothing asked; not since: written; no thought: NOT_FOUND); record_support's THOUGHT_NOT_FOUND and FORGOTTEN are the edit's NOT_FOUND; SOURCE_NOT_FOUND is a value, nothing cited (${JSON.stringify([staleOut, gone, forgot].map((o) => (o.ok ? "ok" : o.refusal.code)))})`);
+
+  const patched = updateOver(replaced);
+  const patchedOut = await patched.core.updateThought(writer43, { id: T, metadata_patch: { summary_model: "m" }, support: record } as never);
+  assert(patchedOut.ok && patched.updates.length === 1 && patched.asked.length === 1 && patchedOut.value.supportOnly === undefined && patchedOut.value.support?.ok === true
+      && JSON.stringify((patched.logged as { tool: string }[]).map((r) => r.tool)) === JSON.stringify(["update_thought", "update_thought/support", "update_thought/support"])
+      && text43(say.renderUpdate(patchedOut)).endsWith(`\n\nSupport record written as ${F1}, replacing ${F0}: 2 entries in 1 set; it reads unsupported. Already fallen: ${A} superseded by ${SUCC}; the record keeps it, as what its writer used.`),
+    `beside a patch, the edit is written first and the record after it; the sources cited in the edit's batch; the reply's last line says the record replaced, its state and the source already fallen (${text43(say.renderUpdate(patchedOut)).split("\n").slice(-1)[0]})`);
+
+  // The words and the value of each answer: capture's and update's support line, the value's guarded fields (the
+  // fingerprints and a shape's reason in the text alone), the update alone's reply naming no updated_at.
+  const capReply = (support: unknown) => say.renderCapture({ ok: true, value: { id: T, existed: false, reader: true, tags: { topics: ["t"], type: "idea" }, embeddings: { allowed: true, reason: "r" }, chat: { allowed: true, reason: "r", base: "b" }, chunks: 0, contextFailures: 0, headWindow: null, recapture: null, support: support === null ? null : normaliseSupportWrite(support, "w") } } as never);
+  const last = (r: { content: { text: string }[] }) => text43(r).split("\n\n").slice(-1)[0];
+  const lines43 = {
+    written: last(capReply(written)), unchanged: last(capReply(unchanged)),
+    bad: last(capReply(refusalsDb[0])), moved: last(capReply(refusalsDb[4])), missing: last(capReply(refusalsDb[5])), srcMoved: last(capReply(refusalsDb[6])), concurrent: last(capReply(refusalsDb[7])),
+  };
+  const capValue = (support: unknown) => capReply(support).structuredContent.support;
+  const aloneReply = say.renderUpdate(aloneOut);
+  const aloneRefused = say.renderUpdate(missingOut);
+  assert(lines43.written === `Support record written as ${F1}: 2 entries in 1 set; it reads supported.`
+      && lines43.unchanged === `Support record unchanged (${F1}): the same record stands; it reads supported. The thought's text moved while the record was written: it names the version read first.`
+      && lines43.bad === `Support record not written — the brain refused its shape (BAD_RECORD): "a support record's coverage is complete or unknown". The thought stands, captured.`
+      && lines43.moved === `Support record not written — its fingerprint "f-old" is not the thought's text now, "f-new" (THOUGHT_MOVED): send the record with the fingerprint now, or none. The thought stands, captured.`
+      && lines43.missing === `Support record not written — no thought has ${A}, ${B} (SOURCE_NOT_FOUND; forgotten: ${A}): drop them, or name the thoughts that stand. The thought stands, captured.`
+      && lines43.srcMoved === `Support record not written — ${A} (read at "fa", now "fb") moved since the fingerprint given (SOURCE_MOVED): read it again. The thought stands, captured.`
+      && lines43.concurrent.startsWith("Support record not written — another record of this thought was written beside it at the same moment (CONCURRENT_RECORD)")
+      && !text43(capReply(null)).includes("Support record")
+      && JSON.stringify(capValue(written)) === JSON.stringify({ ok: true, unchanged: false, facetId: F1, replacedFacetId: null, entries: 2, sets: 1, state: "supported", fallen: [], thoughtMoved: false })
+      && JSON.stringify(capValue(replaced)) === JSON.stringify({ ok: true, unchanged: false, facetId: F1, replacedFacetId: F0, entries: 2, sets: 1, state: "unsupported", fallen: [{ sourceId: A, sourceState: "superseded", supersededBy: SUCC }], thoughtMoved: false })
+      && JSON.stringify(capValue(refusalsDb[6])) === JSON.stringify({ ok: false, error: "SOURCE_MOVED", sources: [{ sourceId: A }] }) && JSON.stringify(capValue(refusalsDb[0])) === JSON.stringify({ ok: false, error: "BAD_RECORD" })
+      && capValue(null) === null
+      && text43(aloneReply) === `Thought ${T}: its text and metadata untouched. Support record written as ${F1}: 2 entries in 1 set; it reads supported.` && !text43(aloneReply).includes("updated_at")
+      && (aloneReply.structuredContent as Record<string, unknown>).supportOnly === true
+      && text43(aloneRefused).endsWith("(SOURCE_NOT_FOUND): drop it, or name the thoughts that stand. Nothing was written.") && !aloneRefused.isError,
+    `the reply's last line says the record written, unchanged (the thought moved meanwhile) or refused by each code, the thought standing; no record, no line; the value carries ids, counts and words, the fingerprints and a shape's reason in the text alone; support alone names no updated_at, and a refused record says nothing was written, the tool answering (${JSON.stringify(lines43)})`);
+
+  // The reads. thought_support: support_of's answer whole, in the API's names; no thought and a forgotten one found
+  // false, told apart; a word it does not name a fault.
+  const dbSupport = { thought_id: T, origin: "support", state: "supported", coverage: "complete", thought_moved: false,
+    entries: [{ source_id: A, relation: "supports", set: 1, source_state: "moved" }, { source_id: B, relation: "contradicts", set: null, source_state: "superseded" }],
+    sets: [{ set: 1, standing: true, entries: 1 }], facet_id: F1, writer: { name: "claude-code@laptop", agent_id: "00000000-0000-4000-8000-0000000043aa", kind: "agent", trust: "agent", scope: "write" },
+    recipe: { model: "qwen3:4b", prompt_version: "v1" }, written_at: "2026-12-18T09:00:00+00:00" };
+  const dbDerived = { thought_id: T, origin: "derived_from", state: "unknown", coverage: "unknown", thought_moved: null, entries: [{ source_id: A, relation: "derived_from", set: null, source_state: "superseded" }], sets: [], facet_id: null, writer: null, recipe: null, written_at: null };
+  const dbNone = { ...dbDerived, origin: "none", state: "none", entries: [] };
+  const readOver = (supportOf: unknown, deps: Record<string, unknown>[] = []) => {
+    const limits: number[] = [];
+    const core = createCore({ env: () => ({}) as never, door: "test", store: async () => ({
+      supportOf: async () => normaliseSupportOf(supportOf, "support_of"),
+      supportDependents: async (_s: string, limit: number) => { limits.push(limit); return deps.slice(0, Math.min(limit, 2000)).map((r) => normaliseSupportDependent(r, "support_dependents")); },
+    }) as never });
+    return { core, limits };
+  };
+  const reader43 = { name: "reader", scope: "read", keyHash: "h" } as never;
+  const sup = await readOver(dbSupport).core.thoughtSupport(reader43, { id: T.toUpperCase() } as never);
+  const der = await readOver(dbDerived).core.thoughtSupport(reader43, { id: T } as never);
+  const non = await readOver(dbNone).core.thoughtSupport(reader43, { id: T } as never);
+  const nf = await readOver(null).core.thoughtSupport(reader43, { id: T } as never);
+  const fg = await readOver({ forgotten: true }).core.thoughtSupport(reader43, { id: T } as never);
+  const readThrown = (r: unknown) => { try { normaliseSupportOf(r, "support_of"); return "read"; } catch (e) { return (e as Error).message; } };
+  const supText = sup.ok ? text43(say.renderThoughtSupport(sup, T)) : "";
+  assert(sup.ok && JSON.stringify(sup.value) === JSON.stringify({ found: true, thoughtId: T, origin: "support", state: "supported", coverage: "complete", thoughtMoved: false,
+        entries: [{ sourceId: A, relation: "supports", set: 1, sourceState: "moved" }, { sourceId: B, relation: "contradicts", set: null, sourceState: "superseded" }], sets: [{ set: 1, standing: true, entries: 1 }],
+        facetId: F1, writer: { name: "claude-code@laptop", agentId: "00000000-0000-4000-8000-0000000043aa", kind: "agent", trust: "agent", scope: "write" }, recipe: { model: "qwen3:4b", promptVersion: "v1" }, writtenAt: AT })
+      && JSON.stringify(say.renderThoughtSupport(sup, T).structuredContent) === JSON.stringify(sup.value)
+      && supText === [`Support of ${T}: its support record reads supported (a whole set of its sources stands), coverage complete.`,
+        `Record ${F1}, written ${AT} by "claude-code@laptop" ("agent"), by model "qwen3:4b" at prompt "v1".`, "Sets: set 1 stands (1 entry).",
+        "Entries (2):", `- ${A}: supports, set 1 — moved`, `- ${B}: contradicts, in no set — superseded`].join("\n")
+      && der.ok && der.value.found && der.value.state === "unknown" && text43(say.renderThoughtSupport(der, T)) === [`Support of ${T}: no support record; its derived_from is listed, not judged — state unknown, coverage unknown.`, "Entries (1):", `- ${A}: derived_from, in no set — superseded`].join("\n")
+      && non.ok && text43(say.renderThoughtSupport(non, T)) === `Support of ${T}: none recorded — no support record and no derived_from.`
+      && nf.ok && JSON.stringify(nf.value) === '{"found":false}' && text43(say.renderThoughtSupport(nf, T)) === `No thought has the id ${T}.`
+      && fg.ok && JSON.stringify(fg.value) === '{"found":false,"forgotten":true}' && text43(say.renderThoughtSupport(fg, T)).startsWith(`Thought ${T} was forgotten`)
+      && [readThrown({ ...dbSupport, state: "first_hand" }), readThrown({ ...dbSupport, entries: [{ source_id: A, relation: "supports", set: 1, source_state: "lost" }] }), readThrown({ forgotten: false })].every((m) => m.startsWith("support_of answered")),
+    `thought_support reads support_of whole in the API's names (the writer's agent id and the recipe's prompt version too), the value its JSON beside the words; a derived_from reading unknown, listed; none; no thought found false; a forgotten one found false and forgotten, each said; a state, a source state or a shape it does not name a fault (${supText.split("\n")[0]})`);
+
+  // thought_dependents: the store asked for one row past the limit; a page that fills the limit with more beyond
+  // truncated, one that does not not; at the cap a full page truncated, the brain giving no row past its 2000th.
+  const depRow = (i: number) => ({ thought_id: `00000000-0000-4000-8000-${String(5000 + i).padStart(12, "0")}`, origin: i % 2 ? "derived_from" : "support", relation: i % 2 ? "derived_from" : "supports", set_no: i % 2 ? null : 1, facet_id: i % 2 ? null : F1 });
+  const rows43 = Array.from({ length: 2001 }, (_, i) => depRow(i));
+  const three = readOver(null, rows43.slice(0, 3));
+  const atThree = await three.core.thoughtDependents(reader43, { id: T, limit: 3 } as never);
+  const atTwo = await readOver(null, rows43.slice(0, 3)).core.thoughtDependents(reader43, { id: T, limit: 2 } as never);
+  const capFull = await readOver(null, rows43.slice(0, 2000)).core.thoughtDependents(reader43, { id: T, limit: 2000 } as never);
+  const capShort = await readOver(null, rows43.slice(0, 1999)).core.thoughtDependents(reader43, { id: T, limit: 2000 } as never);
+  const none43 = await readOver(null, []).core.thoughtDependents(reader43, { id: T, limit: 5 } as never);
+  const depText = atTwo.ok ? text43(say.renderThoughtDependents(atTwo, T)) : "";
+  const depSchema = z.object(SPECS.thought_dependents.inputSchema).strict();
+  assert(three.limits.join() === "4" && atThree.ok && atThree.value.dependents.length === 3 && atThree.value.truncated === false
+      && atTwo.ok && atTwo.value.dependents.length === 2 && atTwo.value.truncated === true
+      && JSON.stringify(atTwo.value.dependents[0]) === JSON.stringify({ thoughtId: rows43[0].thought_id, origin: "support", relation: "supports", set: 1, facetId: F1 })
+      && JSON.stringify(atTwo.value.dependents[1]) === JSON.stringify({ thoughtId: rows43[1].thought_id, origin: "derived_from", relation: "derived_from", set: null, facetId: null })
+      && capFull.ok && capFull.value.truncated === true && capFull.value.dependents.length === 2000 && capShort.ok && capShort.value.truncated === false
+      && depText === [`Resting on ${T}, 2 rows; more stand beyond these (raise \`limit\`, up to 2000):`, `- ${rows43[0].thought_id}: its support record ${F1}, supports, set 1`, `- ${rows43[1].thought_id}: its derived_from`].join("\n")
+      && none43.ok && text43(say.renderThoughtDependents(none43, T)) === `Nothing rests on ${T}: no support record names it, and no thought's derived_from does.`
+      && depSchema.safeParse({ id: T }).success && (depSchema.parse({ id: T }) as { limit: number }).limit === 500 && !depSchema.safeParse({ id: T, limit: 2001 }).success && !depSchema.safeParse({ id: T, limit: 0 }).success,
+    `thought_dependents asks for one row past the limit: a page with more beyond truncated, one without not; at the cap of 2000 a full page truncated, a short one not; each row in the API's names; said, and none said; the limit 500 by default, 1 to 2000 (${JSON.stringify({ limits: three.limits, two: atTwo.ok && atTwo.value.truncated, cap: capFull.ok && capFull.value.truncated })})`);
+
+  // The tools' place: read scope, GET routes under the thought, the manifest's order beside validity.
+  assert(scopeOf("thought_support") === "read" && scopeOf("thought_dependents") === "read"
+      && R43.thought_support.method === "GET" && R43.thought_support.path === "/v1/thoughts/{id}/support" && R43.thought_dependents.method === "GET" && R43.thought_dependents.path === "/v1/thoughts/{id}/dependents"
+      && SPECS.thought_support.annotations.readOnlyHint === true && SPECS.thought_dependents.annotations.readOnlyHint === true,
+    "thought_support and thought_dependents are reads, at GET /v1/thoughts/{id}/support and /v1/thoughts/{id}/dependents");
+}
+
 report();

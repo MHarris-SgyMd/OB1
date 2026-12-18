@@ -124,7 +124,8 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     job_status: { job_id: "job/with?odd chars" },
     scan_thoughts: { limit: 10 },
     capture_thought: { content: "c", derived_from: [ID], metadata: { k: "v", n: 2, b: true } },
-    update_thought: { id: ID, content: "new text", supersedes: null },
+    // SMD-3896 PR 2: a support record rides the PATCH body, a contradicting source in no set beside a set's.
+    update_thought: { id: ID, content: "new text", supersedes: null, support: { entries: [{ source_id: ID, relation: "supports", set: 1 }, { source_id: "22222222-2222-4222-8222-222222222222", relation: "contradicts", set: null }], coverage: "unknown", recipe: { model: "m & more?", prompt_version: "v1" } } },
     delete_thought: { id: ID, detach_citations: true },
     forget_thought: { id: ID, confirm: ID, detach_citations: true },
     reset_capture_stamp: { id: ID },
@@ -173,6 +174,9 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     verify_deliverable: { id: ID, status: "verified", method: "review & tests", finding: "it meets the spec?" },
     deliverable_history: { id: ID },
     validity: { ids: [ID] },
+    // Support records (SMD-3896 PR 2): the thought in the path, the limit in the query.
+    thought_support: { id: ID },
+    thought_dependents: { id: ID, limit: 7 },
     // The agenda (SMD-3669): its scope and flags ride the query string.
     agenda: { source: "linear", project: "Retrieval & more?", label: "bug", holder: "mine", limit: 7, include_blocked: true, include_claimed: true, include_proposed: true },
     // plan_context (SMD-2684): the request rides the body.

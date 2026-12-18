@@ -35,6 +35,7 @@ import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRe
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
+import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
 import { visibleIn } from "./one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
@@ -2015,6 +2016,32 @@ export class SqlStore implements ThoughtStore {
     // operation's schema), so the cast refuses nothing a caller could send.
     const rows = await this.sql`SELECT thought_validity(${this.sql.array(ids, "TEXT")}::uuid[]) AS r`;
     return normaliseValidity(rows[0]?.r, "thought_validity");
+  }
+
+  // SMD-3896 PR 2: 173's writer after the thought's write, in a short transaction of its own (the maintainer,
+  // 2026-12-18): a capture stays one statement, and the record's locks (the supersession advisory lock, then the rows)
+  // are never taken inside a thought's write, whose order is the other way. record_support stamps the writer from
+  // ob1.actor alone, so the key's envelope, its scope stated, is set for the transaction first; without it the
+  // record's writer would be {}.
+  async recordSupport(opts: { thought: string; record: SupportRecordInput; actor?: Actor; scope: "write" | "capture" | undefined }): Promise<SupportWrite> {
+    const envelope = itemEnvelope(opts.actor, opts.scope, undefined);
+    const rows = await this.sql.begin(async (tx) => {
+      if (envelope) await tx`SELECT set_config('ob1.actor', ${JSON.stringify(envelope)}::text, true)`;
+      return await tx`SELECT record_support(${opts.thought}::uuid, ${opts.record}::jsonb) AS r`;
+    });
+    return normaliseSupportWrite(rows[0]?.r, "record_support");
+  }
+
+  async supportOf(thought: string): Promise<SupportRead> {
+    const rows = await this.sql`SELECT support_of(${thought}::uuid) AS r`;
+    return normaliseSupportOf(rows[0]?.r, "support_of");
+  }
+
+  async supportDependents(source: string, limit: number): Promise<SupportDependent[]> {
+    const rows = await this.sql`
+      SELECT thought_id::text AS thought_id, origin, relation, set_no, facet_id::text AS facet_id
+        FROM support_dependents(${source}::uuid, ${limit}::int)` as Record<string, unknown>[];
+    return rows.map((r) => normaliseSupportDependent(r, "support_dependents"));
   }
 
   async derivedFromOf(id: string): Promise<string[] | null> {

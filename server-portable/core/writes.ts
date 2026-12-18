@@ -20,6 +20,7 @@ import { decideCalls, type EgressSubject } from "../egress.ts";
 import { UUID_RE, type ActorStamp, type Citation, type ForgetEvidence, type ForgetResult, type RecaptureLabel, type ThoughtStore } from "../store.ts";
 import { canRead, type Principal } from "../auth.ts";
 import { citeRows, type Ctx } from "./context.ts";
+import type { SupportRecordInput, SupportWrite } from "../support.ts";
 import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, SOURCE_RE, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { isoTime } from "./since.ts";
@@ -310,6 +311,12 @@ export type Captured = {
    */
   keyed?: "matched" | "recaptured" | "recorded" | "held";
   heldKey?: string;
+  /**
+   * The support record's write (SMD-3896 PR 2, migration 173), made after the thought's in a write of its own:
+   * record_support's answer — written, replaced or unchanged, or refused, the thought standing either way. Null when
+   * the capture sent no `support`, and when a client_key matched a thought holding other text, which writes nothing.
+   */
+  support: SupportWrite | null;
 };
 
 /**
@@ -321,7 +328,7 @@ function keyMatched(id: string, chatBase: string): Captured {
   return {
     id, existed: true, reader: true, tags: {},
     embeddings: { allowed: false, reason }, chat: { allowed: false, reason, base: chatBase },
-    chunks: 0, contextFailures: 0, headWindow: null, recapture: null, keyed: "matched",
+    chunks: 0, contextFailures: 0, headWindow: null, recapture: null, keyed: "matched", support: null,
   };
 }
 
@@ -338,7 +345,7 @@ export function captureCallSeconds(cfg: Pick<EmbedConfig, "timeoutMs" | "chunkCo
   return Math.max(rounds * cfg.timeoutMs, jev ? requestTimeoutMs(jev, 1) : 0) / 1000;
 }
 
-export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
+export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key, support }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
   // What a key that cannot read is told and allowed — decided once here
   // and read below, in the catch too (fifth review pass: six scattered
   // canRead tests; sixth: one survived in the catch).
@@ -375,6 +382,10 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       if (!UUID_RE.test(client_key)) return refuse({ code: "REFUSED_CLIENT_KEY_SHAPE", retryable: false, value: client_key });
       clientKey = client_key.toLowerCase();
     }
+    // A support record (SMD-3896 PR 2): a key that can read only, as client_key above — record_support's answers
+    // (SOURCE_NOT_FOUND, SOURCE_MOVED…) would tell a capture-only key whether a thought exists (the maintainer,
+    // 2026-12-18). Refused before any model call, so nothing is written. Its derived_from stays open to it, trimmed.
+    if (support !== undefined && !reader) return refuse({ code: "REFUSED_SUPPORT_SCOPE", retryable: false });
     // A reader's names resolve on this brain (SMD-3314): the thought with
     // that id, else the one keeping it as its client_key — so a write copied
     // from another brain names its thoughts as that brain did. One read for
@@ -745,6 +756,10 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       const proposedItems = await proposeActionItems(ctx, principal, captured.id, metadata as Record<string, unknown>);
       await stateInferred(ctx, principal, captured.id, proposedItems, inferred);
     }
+    // The support record (SMD-3896 PR 2), on the thought this capture landed on, new or a re-capture: after the
+    // thought's write, in a write of its own (writeSupport). A key that cannot read was refused one above.
+    const supportWrite = support !== undefined ? await writeSupport(ctx, principal, captured.id, support, "capture_thought") : null;
+    if (supportWrite) await ctx.logActions(principal, supportWrite.cites);
 
     // What a key that cannot read may be told about the row: not whether
     // the text was already a thought, nor what it points at (first review
@@ -779,6 +794,7 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       ...(vectorFailed ? { vectorFailed: { ...vectorFailed, base: cfg.embeddings.base } } : {}),
       ...(keyed ? { keyed } : {}),
       ...(heldKey ? { heldKey } : {}),
+      support: supportWrite?.support ?? null,
     });
   } catch (err: unknown) {
     const msg = (err as Error)?.message ?? "";
@@ -824,6 +840,21 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // returning 401: the MCP layer says STORE_UNAVAILABLE (SMD-1978).
     throw err;
   }
+}
+
+/**
+ * A thought's support record (SMD-3896 PR 2, migration 173), written after the thought's own write in a short write of
+ * its own (the maintainer, 2026-12-18): a capture stays one statement, and record_support's locks (the supersession
+ * advisory lock, then the rows) are never taken inside it. The store sets the key's envelope, its scope stated, so the
+ * record's writer is the key. record_support's refusals are values beside the write that stands: the thought was
+ * written, and the reply says why the record was not. A record the brain wrote names each source as a cite (SMD-1719),
+ * `<writer>/support`, as a fresh row's derived_from does: a pointer the database accepted. One unchanged wrote nothing
+ * and cites nothing, as a re-capture's derived_from cites nothing.
+ */
+async function writeSupport(ctx: Ctx, principal: Principal, thought: string, record: SupportRecordInput, writer: "capture_thought" | "update_thought") {
+  const support = await (await ctx.store()).recordSupport({ thought, record, actor: actorOf(ctx, principal), scope: writerScope(principal) });
+  const cites = support.ok && !support.unchanged ? citeRows(writer, { support: record.entries.map((e) => e.source_id) }) : [];
+  return { support, cites };
 }
 
 /** The keys of a thought's stamp, which the server writes and a caller's metadata cannot (050, 073). */
@@ -885,6 +916,10 @@ export type Updated = {
   headWindow: HeadWindow | null;
   /** The gate's reason when it refused the embedding call (SMD-1903). */
   noVectorReason?: string;
+  /** The support record's write (SMD-3896 PR 2), after the edit's, or alone; null when the edit sent no `support`. */
+  support: SupportWrite | null;
+  /** The edit sent `support` alone: the thought itself was not written, and `updatedAt` is not given. */
+  supportOnly?: true;
 };
 
 /**
@@ -937,8 +972,9 @@ export async function targetNamed(ctx: Ctx, principal: Principal, name: string):
   return id && id !== name.toLowerCase() ? { id, byClientKey: name.toLowerCase() } : { id: name };
 }
 
-export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
-  if (content === undefined && metadata_patch === undefined && supersedes === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
+export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes, support }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
+  // A support record alone is an update (SMD-3896 PR 2): of the record, not of the thought.
+  if (content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
   // The shape here, as the two named refusals are; the function would raise on
   // it, and a raised message reads as a failure rather than a refusal. The
   // string "null" is not a clear — clearing is JSON null, and a client that
@@ -981,6 +1017,9 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // The thought and the pointer, each by id else by client_key (SMD-3314).
   const { id, byClientKey } = await targetNamed(ctx, principal, name);
   if (typeof supersedes === "string") supersedes = (await targetNamed(ctx, principal, supersedes)).id;
+  if (support !== undefined && content === undefined && metadata_patch === undefined && supersedes === undefined) {
+    return supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
+  }
 
   // Only re-embed when the text actually changed. A metadata-only edit
   // must not spend two model calls, nor risk replacing a good vector.
@@ -1077,9 +1116,13 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // re-capture note sends the caller down. The function accepted the
   // pointer (a ghost or a loop was refused above), so it is a cite of the
   // SUPERSEDED id; the edited id stays "opened". One batch, one round trip.
+  // The support record (SMD-3896 PR 2), after the edit, in a write of its own (writeSupport): on a change of text,
+  // a fingerprint it names must be the new text's. Its sources' cites ride the edit's batch.
+  const supportWrite = support !== undefined ? await writeSupport(ctx, principal, id, support, "update_thought") : null;
   await ctx.logActions(principal, [
     { tool: "update_thought", targetId: id },
     ...(typeof supersedes === "string" ? citeRows("update_thought", { supersedes }) : []),
+    ...(supportWrite?.cites ?? []),
   ]);
 
   return ok({
@@ -1112,6 +1155,32 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
     ...(result.fingerprintHeldBy ? { fingerprintHeldBy: result.fingerprintHeldBy } : {}),
     headWindow: headWindowOf(embedded),
     ...(gate && !gate.embeddings.allowed ? { noVectorReason: gate.embeddings.reason } : {}),
+    support: supportWrite?.support ?? null,
+  });
+}
+
+/**
+ * update_thought with `support` alone (SMD-3896 PR 2): the record is written and the thought is not, so no embedding
+ * and no update_thought call. if_unchanged_since guards the thought as it stands, read and compared at milliseconds as
+ * update_thought compares it (148): a thought written since is a stale read, as an edit's would be. A thought that is
+ * not there is refused as an edit of one is, NOT_FOUND, whether record_support says it never was or was forgotten (an
+ * edit's update_thought answers a forgotten id NOT_FOUND too). Every other refusal of the record's is a value, as
+ * beside an edit. A record written is an edit's open of the thought (034) and a cite of each source.
+ */
+async function supportAlone(ctx: Ctx, principal: Principal, a: { id: string; byClientKey?: string; support: SupportRecordInput; ifUnchangedSince?: string }): Promise<Outcome<Updated>> {
+  if (a.ifUnchangedSince !== undefined) {
+    const row = await (await ctx.store()).getThought(a.id);
+    if (!row) return refuse({ code: "NOT_FOUND", retryable: false, id: a.id });
+    const at = row.updated_at ?? row.created_at;
+    const given = new Date(isoTime(a.ifUnchangedSince, false) ?? a.ifUnchangedSince).getTime();
+    if (at !== null && new Date(at).getTime() > given) return refuse({ code: "REFUSED_STALE_READ", retryable: false, id: a.id, currentUpdatedAt: new Date(at).toISOString() });
+  }
+  const { support, cites } = await writeSupport(ctx, principal, a.id, a.support, "update_thought");
+  if (!support.ok && (support.error === "THOUGHT_NOT_FOUND" || support.error === "FORGOTTEN")) return refuse({ code: "NOT_FOUND", retryable: false, id: a.id });
+  if (support.ok) await ctx.logActions(principal, [{ tool: "update_thought", targetId: a.id }, ...cites]);
+  return ok({
+    id: a.id, ...(a.byClientKey ? { byClientKey: a.byClientKey } : {}),
+    contentChange: null, metadataMerged: false, contextFailures: 0, headWindow: null, support, supportOnly: true,
   });
 }
 

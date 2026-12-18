@@ -543,7 +543,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "link words", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "support", "link words", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -3882,6 +3882,48 @@ if (configFailed) {
                 "Grant the deliverables group (SMD-1715): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups deliverables (db/README.md, Grants for a capturing role).");
           } else {
             add("deliverables", "ok", "record_deliverable, verify_deliverable, and deliverable_history present; the server's role holds the deliverables group");
+          }
+        }
+
+        /**
+         * Migration 173's support records (SMD-3896 PR 2): the functions capture_thought's and update_thought's
+         * `support` and the thought_support and thought_dependents tools call, under 173's signatures, and the server
+         * role's `support` grant — soft, as the deliverables group is (173's PRIVILEGES: a role without it is refused
+         * those calls alone, naming the table or the view). The group's tables and its view, each by
+         * has_table_privilege, which reads a view's privileges as a table's. Before 173 (no function, no view, and a
+         * ledger that does not record it) a skip; a function or the view missing where 173 stands, a failure.
+         */
+        {
+          const SUPPORT_FNS = ["record_support(uuid,jsonb)", "support_of(uuid)", "support_dependents(uuid,integer)"];
+          // The group's grants from ROLE_GRANTS: its tables' and its view's.
+          const SUPPORT_GRANTS = ROLE_GRANTS.support.flatMap((g) => g.privileges.map((p) => [(g.table ?? g.view) as string, p] as const));
+          const sRows = await sql.unsafe(`
+            SELECT to_regclass('public.thought_support_entries') IS NOT NULL AS has_view,
+                   ARRAY(SELECT f FROM unnest(ARRAY[${SUPPORT_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
+                   ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${SUPPORT_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
+                          -- CASE, not OR, as the deliverables row's: the text form raises for an object not there.
+                          WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.o, g.p) END) AS ungranted`)
+            .then((r) => r as (GrantsRow & { has_view: boolean })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const sp = Array.isArray(sRows) ? sRows[0] : null;
+          const missing = sp ? [...sp.missing, ...(sp.has_view ? [] : ["the view thought_support_entries"])] : [];
+          if (!sp) {
+            add("support", "warn", `could not verify: ${(sRows as Error).message}`, "The check reads 173's functions and thought_support_entries in public; the message says why it failed.");
+          } else if (missing.length === SUPPORT_FNS.length + 1 && !ledger.has("173")) {
+            add("support", "skip", "not checked — record_support does not exist (migration 173 not applied); capture_thought's and update_thought's support, thought_support and thought_dependents fault until it is");
+          } else if (missing.length) {
+            add("support", "fail", `migration 173's ${missing.join(", ")} missing under 173's signature; capture_thought's and update_thought's support, thought_support and thought_dependents call them`,
+                ledgerRemedy("173", "Apply db/migrations/173_support_records.sql."));
+          } else if (sp.ungranted?.length) {
+            // The reads (support_of, support_dependents) read thought_facets, and support_of the supersession pointers
+            // and the forgotten ledger; record_support reads all three and writes thought_facets. No call of the
+            // server's reads the view or the repository: a role short of those alone fails nothing, and is told so.
+            const reads = sp.ungranted.some((g) => g === "thought_facets SELECT" || g === "ob1_superseded_by SELECT" || g === "thought_forgotten SELECT");
+            const writes = sp.ungranted.some((g) => g === "thought_facets INSERT" || g === "thought_facets UPDATE");
+            add("support", "warn", `the server's role holds no ${sp.ungranted.join(", ")}: ${reads ? "capture_thought's and update_thought's support, thought_support and thought_dependents fail naming the table, and nothing else does"
+              : writes ? "capture_thought's and update_thought's support fails naming the table, and nothing else does" : "no call of the server's fails, but the role is short of the support group"}`,
+                "Grant the support group (SMD-3896): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
+          } else {
+            add("support", "ok", "record_support, support_of, support_dependents and thought_support_entries present; the server's role holds the support group");
           }
         }
 

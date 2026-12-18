@@ -46,6 +46,9 @@ export type Refusal =
   // capture_thought's `client_key` (SMD-3314, migration 112).
   | { code: "REFUSED_CLIENT_KEY_SHAPE"; retryable: false; value: string } // not a UUID
   | { code: "REFUSED_CLIENT_KEY_SCOPE"; retryable: false }                // a capture-only key sent one: its dedup reply would say whether an id exists
+  // capture_thought's `support` (SMD-3896 PR 2, migration 173): a key that can read only, as client_key — a record's
+  // answers (SOURCE_NOT_FOUND, SOURCE_MOVED…) would say whether a thought exists (the maintainer, 2026-12-18).
+  | { code: "REFUSED_SUPPORT_SCOPE"; retryable: false }
   // capture_thought's `source` and update_thought's metadata_patch (SMD-3600): a label the board's importers write directly, which a ticket row's closing release reads (migration 118);
   // or a plugin's name, which only that plugin's own ctx.call writes (`plugin`, SMD-5384).
   | { code: "REFUSED_SOURCE_RESERVED"; retryable: false; source: string; plugin?: string }
@@ -283,6 +286,7 @@ const FACTS: Facts = {
   REFUSED_METADATA_SHAPE: (r) => ({ problem: r.problem, ...(r.key !== undefined && r.problem !== "bad_key" ? { key: r.key } : {}), ...(r.count !== undefined ? { count: r.count } : {}), ...(r.length !== undefined ? { length: r.length } : {}), ...(r.plugin !== undefined ? { plugin: r.plugin } : {}) }),
   REFUSED_CLIENT_KEY_SHAPE: none,
   REFUSED_CLIENT_KEY_SCOPE: none,
+  REFUSED_SUPPORT_SCOPE: none,
   REFUSED_SOURCE_RESERVED: (r) => ({ source: r.source, ...(r.plugin !== undefined ? { plugin: r.plugin } : {}) }),
   SUPERSEDES_UNJUDGED: none,
   REFUSED_SUPERSEDES_UNKNOWN: none,

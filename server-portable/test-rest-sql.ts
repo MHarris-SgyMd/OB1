@@ -7650,6 +7650,120 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
   }
 }
 
+console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration 173): a capture with a support record writes the thought, then the record, its writer the key's (name and agent id), and a re-capture of the text replaces it; a record naming a deleted source is refused SOURCE_NOT_FOUND beside a thought that stands, the tool answering; a capture-only key's record refused 403 REFUSED_SUPPORT_SCOPE and nothing written; update_thought with support alone, and with a change of text and the new text's fingerprint (the old one THOUGHT_MOVED); thought_support for a record, a derived_from-only thought (unknown), none, no thought and a forgotten one; thought_dependents truncated at its limit; both doors answer the same; a capture key cannot read either, and a limit past 2000 is refused 400");
+{
+  const ins = async (content: string, derived: string[] | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, derived_from) VALUES (${content}, '{}'::jsonb, ${derived}::jsonb) RETURNING id`)[0].id);
+  const fingerprintOf = async (text: string) => String((await sql`SELECT content_fingerprint_of(${text}) AS f`)[0].f);
+  const standingWriter = async (id: string) => ((await sql`SELECT payload->'writer' AS w FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0]?.w ?? null) as Record<string, unknown> | null;
+  const [writerAgent] = (await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'writer'`) as { id: string }[];
+  type SW = { ok: boolean; unchanged?: boolean; facetId?: string; replacedFacetId?: string | null; entries?: number; sets?: number; state?: string; error?: string; sources?: { sourceId: string; forgotten?: boolean }[]; fallen?: unknown[] };
+  try {
+    const a = await ins("[41] support: the first report"), b = await ins("[41] support: the second report");
+    const record = { entries: [{ source_id: a, relation: "supports", set: 1 }, { source_id: b, relation: "supports", set: 2 }], coverage: "complete" };
+
+    // A capture with a record: the thought, then the record, its writer the key's; both doors alike.
+    const viaRest = await rest("POST", "/v1/thoughts", { content: "[41] support: a digest of both reports", support: record });
+    const restSupport = viaRest.body.support as SW;
+    const restId = String(viaRest.body.id);
+    const restWriter = await standingWriter(restId);
+    const viaMcp = await mcp("capture_thought", { content: "[41] support: a digest over MCP", support: record });
+    const mcpSupport = viaMcp.sc.support as SW;
+    const mcpId = String(viaMcp.sc.id);
+    assert(viaRest.status === 201 && restSupport?.ok === true && restSupport.unchanged === false && restSupport.replacedFacetId === null && restSupport.entries === 2 && restSupport.sets === 2 && restSupport.state === "supported"
+        && restWriter?.name === "writer" && restWriter.scope === "write" && (writerAgent ? restWriter.agent_id === writerAgent.id : true)
+        && !viaMcp.isError && mcpSupport?.ok === true && mcpSupport.state === "supported" && viaMcp.text.includes(`Support record written as ${mcpSupport.facetId}: 2 entries in 2 sets; it reads supported.`)
+        && (await standingWriter(mcpId))?.name === "writer",
+      `a capture's record is written after the thought, its writer stamped from the key (name, agent id, scope), both doors alike, the MCP text saying it (${viaRest.status} ${JSON.stringify(restSupport)} writer ${JSON.stringify(restWriter)}; ${viaMcp.text.split("\n\n").slice(-1)[0]})`);
+
+    // A re-capture of the same text with another record: it lands on the thought, and the record replaces the first.
+    const again = await rest("POST", "/v1/thoughts", { content: "[41] support: a digest of both reports", support: { entries: [{ source_id: a, relation: "summarises", set: 1 }], coverage: "unknown" } });
+    const againSupport = again.body.support as SW;
+    const sameAgain = await rest("POST", "/v1/thoughts", { content: "[41] support: a digest of both reports", support: { entries: [{ source_id: a, relation: "summarises", set: 1 }], coverage: "unknown" } });
+    assert(again.status === 201 && again.body.id === restId && again.body.existed === true && againSupport?.ok === true && againSupport.replacedFacetId === restSupport.facetId && againSupport.entries === 1
+        && (sameAgain.body.support as SW)?.unchanged === true && (sameAgain.body.support as SW).facetId === againSupport.facetId,
+      `a re-capture lands on the thought and its record replaces the standing one; the same record again is unchanged (${JSON.stringify(againSupport)} ${JSON.stringify(sameAgain.body.support)})`);
+
+    // A record naming a deleted source: refused as a value, the thought standing, through both doors.
+    const ghost = await ins("[41] support: a source deleted before the record");
+    await sql`DELETE FROM thoughts WHERE id = ${ghost}::uuid`;
+    const ghostRecord = { entries: [{ source_id: ghost, relation: "supports", set: 1 }], coverage: "unknown" };
+    const refusedRest = await rest("POST", "/v1/thoughts", { content: "[41] support: resting on a ghost", support: ghostRecord });
+    const refusedMcp = await mcp("capture_thought", { content: "[41] support: resting on a ghost over MCP", support: ghostRecord });
+    const stands = (await sql`SELECT count(*)::int AS n FROM thoughts WHERE content IN ('[41] support: resting on a ghost', '[41] support: resting on a ghost over MCP')`)[0].n;
+    const noRecord = (await sql`SELECT count(*)::int AS n FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id WHERE f.kind = 'support' AND t.content LIKE '[41] support: resting on a ghost%'`)[0].n;
+    assert(refusedRest.status === 201 && same(refusedRest.body.support, { ok: false, error: "SOURCE_NOT_FOUND", sources: [{ sourceId: ghost, forgotten: false }] })
+        && !refusedMcp.isError && same(refusedMcp.sc.support, refusedRest.body.support) && refusedMcp.text.includes(`Support record not written — no thought has ${ghost} (SOURCE_NOT_FOUND)`) && refusedMcp.text.includes("The thought stands, captured.")
+        && stands === 2 && noRecord === 0,
+      `a record naming a deleted source is refused SOURCE_NOT_FOUND as a value: the thought stands, captured, no record written, both doors alike (${refusedRest.status} ${JSON.stringify(refusedRest.body.support)}; ${stands} thoughts, ${noRecord} records)`);
+
+    // A capture-only key: refused by scope, nothing written, both doors.
+    const byHookRest = await rest("POST", "/v1/thoughts", { content: "[41] support: a capture key's digest", support: record }, KEYS.hook);
+    const byHookMcp = await mcp("capture_thought", { content: "[41] support: a capture key's digest", support: record }, KEYS.hook);
+    const hookWrote = (await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = '[41] support: a capture key''s digest'`)[0].n;
+    assert(byHookRest.status === 403 && byHookRest.body.code === "REFUSED_SUPPORT_SCOPE" && byHookMcp.isError && byHookMcp.sc.code === "REFUSED_SUPPORT_SCOPE" && hookWrote === 0,
+      `a capture-only key's record is refused 403 REFUSED_SUPPORT_SCOPE through both doors, and nothing is written (${byHookRest.status} ${String(byHookRest.body.code)} ${String(byHookMcp.sc.code)} ${hookWrote})`);
+
+    // update_thought: support alone (the thought not written), and with a change of text, the record's fingerprint the
+    // new text's; the old text's THOUGHT_MOVED, the edit standing.
+    const target = await ins("[41] support: a note to edit");
+    const updatedBefore = String((await sql`SELECT COALESCE(updated_at, created_at)::text AS t FROM thoughts WHERE id = ${target}::uuid`)[0].t);
+    const aloneRest = await rest("PATCH", `/v1/thoughts/${target}`, { support: { entries: [{ source_id: a, relation: "assumes", set: 1 }], coverage: "unknown" } });
+    const aloneMcp = await mcp("update_thought", { id: target, support: { entries: [{ source_id: b, relation: "assumes", set: 1 }], coverage: "unknown" } });
+    const updatedAfter = String((await sql`SELECT COALESCE(updated_at, created_at)::text AS t FROM thoughts WHERE id = ${target}::uuid`)[0].t);
+    const newText = "[41] support: a note edited";
+    const edited = await rest("PATCH", `/v1/thoughts/${target}`, { content: newText, support: { entries: [{ source_id: a, relation: "supports", set: 1 }], coverage: "complete", fingerprint: await fingerprintOf(newText) } });
+    const oldPrint = await fingerprintOf("[41] support: a note edited");
+    const movedEdit = await rest("PATCH", `/v1/thoughts/${target}`, { content: "[41] support: a note edited twice", support: { entries: [{ source_id: a, relation: "supports", set: 1 }], coverage: "complete", fingerprint: oldPrint } });
+    assert(aloneRest.status === 200 && aloneRest.body.supportOnly === true && (aloneRest.body.support as SW)?.ok === true && !("updatedAt" in aloneRest.body)
+        && !aloneMcp.isError && (aloneMcp.sc.support as SW)?.replacedFacetId === (aloneRest.body.support as SW).facetId && aloneMcp.text.startsWith(`Thought ${target}: its text and metadata untouched. Support record written as `)
+        && updatedAfter === updatedBefore
+        && edited.status === 200 && edited.body.contentChange === "reembedded" && (edited.body.support as SW)?.ok === true && (edited.body.support as SW).state === "supported"
+        && movedEdit.status === 200 && (movedEdit.body.support as SW)?.error === "THOUGHT_MOVED" && (await sql`SELECT content FROM thoughts WHERE id = ${target}::uuid`)[0].content === "[41] support: a note edited twice",
+      `support alone writes the record and not the thought (no updated_at, the row's unmoved), both doors; with a change of text the new text's fingerprint is taken, the old one's THOUGHT_MOVED beside an edit that stands (${aloneRest.status} ${JSON.stringify(aloneRest.body.support)} ${JSON.stringify(movedEdit.body.support)})`);
+
+    // thought_support: a record, a derived_from-only thought, none, no thought, a forgotten one; both doors, a read key.
+    const derivedOnly = await ins("[41] support: derived from the first report", [a]);
+    const plain = await ins("[41] support: a first-hand note");
+    const forgotten = await ins("[41] support: a note to forget");
+    const fg = await rest("POST", `/v1/thoughts/${forgotten}/forget`, { confirm: forgotten });
+    const ghostRead = "3896f041-0000-4000-8000-000000000041";
+    const read = async (id: string) => ({ rest: await rest("GET", `/v1/thoughts/${id}/support`, undefined, KEYS.reader), mcp: await mcp("thought_support", { id }, KEYS.reader) });
+    const [rec, der, none, nf, fgt] = await Promise.all([read(restId), read(derivedOnly), read(plain), read(ghostRead), read(forgotten)]);
+    const recBody = rec.rest.body as { found: boolean; origin: string; state: string; coverage: string; entries: { sourceId: string; relation: string; set: number | null; sourceState: string }[]; writer: { name?: string; agentId?: string } };
+    assert(rec.rest.status === 200 && recBody.found === true && recBody.origin === "support" && recBody.state === "supported" && recBody.coverage === "unknown"
+        && same(recBody.entries, [{ sourceId: a, relation: "summarises", set: 1, sourceState: "standing" }]) && recBody.writer?.name === "writer"
+        && same(rec.mcp.sc, rec.rest.body) && rec.mcp.text.startsWith(`Support of ${restId}: its support record reads supported`)
+        && der.rest.body.origin === "derived_from" && der.rest.body.state === "unknown" && same(der.rest.body.entries, [{ sourceId: a, relation: "derived_from", set: null, sourceState: "standing" }]) && same(der.mcp.sc, der.rest.body)
+        && none.rest.body.origin === "none" && none.rest.body.state === "none" && same(none.mcp.sc, none.rest.body)
+        && nf.rest.status === 200 && same(nf.rest.body, { found: false }) && same(nf.mcp.sc, { found: false }) && nf.mcp.text === `No thought has the id ${ghostRead}.`
+        && fg.status === 200 && same(fgt.rest.body, { found: false, forgotten: true }) && same(fgt.mcp.sc, fgt.rest.body),
+      `thought_support through both doors, a read key's: the record (its writer the key), a derived_from-only thought listed unknown, none, no thought found false, a forgotten one found false and forgotten (${JSON.stringify([rec.rest.body.state, der.rest.body.state, none.rest.body.state, nf.rest.body, fgt.rest.body])})`);
+
+    // thought_dependents on the first report: the two digests' records, the note's and the derived_from thought rest
+    // on it; limit 2 truncated, a limit past them not; both doors alike.
+    const deps = async (limit: number) => ({ rest: await rest("GET", `/v1/thoughts/${a}/dependents?limit=${limit}`, undefined, KEYS.reader), mcp: await mcp("thought_dependents", { id: a, limit }, KEYS.reader) });
+    const two = await deps(2), all = await deps(50);
+    const allRows = (all.rest.body.dependents ?? []) as { thoughtId: string; origin: string; relation: string; set: number | null; facetId: string | null }[];
+    const expected = [restId, mcpId, target, derivedOnly].sort();
+    assert(two.rest.status === 200 && (two.rest.body.dependents as unknown[]).length === 2 && two.rest.body.truncated === true && same(two.mcp.sc, two.rest.body)
+        && all.rest.body.truncated === false && same(allRows.map((r) => r.thoughtId).sort(), expected) && same(all.mcp.sc, all.rest.body)
+        && allRows.find((r) => r.thoughtId === derivedOnly)?.origin === "derived_from" && allRows.find((r) => r.thoughtId === restId)?.relation === "summarises"
+        && two.mcp.text.includes("more stand beyond these"),
+      `thought_dependents through both doors: the records and the derived_from thought resting on a source, truncated at a limit they pass and not past them (${JSON.stringify(allRows.map((r) => `${r.origin}/${r.relation}`))})`);
+
+    // A capture key reads neither; a limit past 2000 and an id that is no uuid are the input's to refuse.
+    const hookRead = await rest("GET", `/v1/thoughts/${restId}/support`, undefined, KEYS.hook);
+    const hookDeps = await rest("GET", `/v1/thoughts/${a}/dependents`, undefined, KEYS.hook);
+    const tooMany = await rest("GET", `/v1/thoughts/${a}/dependents?limit=2001`, undefined, KEYS.reader);
+    const badId = await rest("GET", "/v1/thoughts/not-a-uuid/support", undefined, KEYS.reader);
+    assert(hookRead.status === 403 && hookDeps.status === 403 && tooMany.status === 400 && tooMany.body.code === "REFUSED_INPUT" && badId.status === 400,
+      `a capture key reads neither (403); a limit past 2000 is refused 400 REFUSED_INPUT, an id that is no uuid 400 (${hookRead.status} ${hookDeps.status} ${tooMany.status} ${badId.status})`);
+  } finally {
+    await sql`DELETE FROM thoughts WHERE content LIKE '[41] support:%'`;
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();
