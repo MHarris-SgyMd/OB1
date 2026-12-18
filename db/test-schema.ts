@@ -53,6 +53,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { EMBEDDING_DIM, EMBEDDING_MODEL, grantStatements } from "./config.mjs";
 import { stripSqlComments } from "./sql-rules.mjs";
 import { join } from "node:path";
@@ -4946,6 +4947,263 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     await db.exec(`DELETE FROM thoughts WHERE content LIKE '[157]%'`).catch(() => {});
     const left = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM thought_facets WHERE kind = 'support'`)).rows[0].n;
     assert(left === 0, `the section leaves no support record behind (${left})`);
+  }
+}
+
+console.log("\n[158] Migration 174: ticket approvals — the two tables and eleven functions commented naming 174, and four refusing triggers; an operator key approves a ticket's text as board-sync copied it, the hashes sha256 of the text as UTF-8 (a null description as the empty string), the decider stamped from the envelope; the same approval again unchanged, another replacing it, closed_by naming the new row; a pinned hash in any case taken, one the copy does not match refused naming the title or the description; an agent key refused until the operator names it a decider; a capture-only key, an envelope stating no write scope and a key with no agent id refused whatever their kind, and an operator holding no key not revoked; no copy, another media type, a copy that is not JSON or holds no string title refused; a declared decider's approval not live once the declaration is withdrawn and live again once it is declared again, and an agent's once it holds no key not revoked, one of two keys revoked leaving it live; matches_copy false once the copy changes; the text, the policy, or the decider's declaration, kind or name, each changed alone, a new approval; a withdrawal of the caller's own, an operator's of every open one, nothing to withdraw; the listing across tickets; append-only but for a window's close; the raises; one ticket's read holding its open approvals and its newest 100 closed; the listing's page of 1000 and its cursor; a re-apply keeping every row (SMD-5000)");
+{
+  type J = Record<string, unknown>;
+  type Approval = { id: string; seq: number; issue: string; title_sha256: string; description_sha256: string; text_copied_at: string; linear_updated_at: string | null; policy: string | null; reasons: string | null; decider: { name: string; agent_id: string; kind: string | null; declared: boolean }; closed_at: string | null; close_reason: string | null; closed_by: string | null; withdrawn_by: { name: string } | null; live?: boolean; not_live?: string[] | null; matches_copy?: boolean | null };
+  type Ans = { outcome: string; code?: string; message?: string; problem?: string; kind?: string | null; agent_id?: string; differs?: string[]; approval?: Approval; replaced?: string | null; copy?: J; withdrawn?: Approval[] };
+  type Read = { issue: string | null; copy: J | null; approvals: Approval[]; truncated?: boolean; next_before_seq?: number | null; history_truncated?: boolean; closed_more?: number };
+  const file = files.find((f) => f.endsWith("_ticket_approvals.sql")) ?? "no _ticket_approvals.sql";
+  const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+  const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
+  try {
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[158] op', 'operator'), ('[158] op2', 'operator'), ('[158] bot', 'agent'), ('[158] cap', 'operator'), ('[158] unclassified', NULL), ('[158] keyless', 'operator')`);
+    const idOf = async (label: string) => (await db.query<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).rows[0].id;
+    const key = async (label: string, n = 1) => { await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[158] ${label} ${n}`), await idOf(label)]); };
+    for (const l of ["[158] op", "[158] op2", "[158] bot", "[158] cap", "[158] unclassified"]) await key(l);
+    // The server states `write` for a write key's approval (PR 1b); an envelope stating none is a read key's.
+    const OP = { name: "[158] op", agent_id: await idOf("[158] op"), scope: "write" };
+    const OP2 = { name: "[158] op2", agent_id: await idOf("[158] op2"), scope: "write" };
+    const BOT = { name: "[158] bot", agent_id: await idOf("[158] bot"), scope: "write" };
+    const CAP = { name: "[158] cap", agent_id: await idOf("[158] cap"), scope: "capture" };
+    const NOBODY = { name: "[158] unregistered", scope: "write" };
+    const thought = async (content: string) => {
+      let id = "";
+      await db.transaction(async (tx) => {
+        await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [JSON.stringify({ name: "[158] op" })]);
+        id = (await tx.query<{ id: string }>(`INSERT INTO thoughts (content) VALUES ($1) RETURNING id`, [content])).rows[0].id;
+      });
+      return id;
+    };
+    const LINEAR = "application/vnd.linear.issue+json";
+    const ticket = async (issue: string, canonical: string, media = LINEAR) => {
+      const t = await thought(`${issue} — [158] a ticket`);
+      await db.query(`SELECT record_thought_source($1::uuid, 'linear', $2, $3, $4)`, [t, issue, canonical, media]);
+    };
+    const A = { identifier: "SMD-9101", title: "Make the café's wait time ✓", description: "## Problem\n\nSee <issue id=\"x\">SMD-1</issue>.\n", updatedAt: "2026-12-17T10:00:00.000Z" };
+    await ticket("SMD-9101", JSON.stringify(A));
+    await ticket("SMD-9102", JSON.stringify({ identifier: "SMD-9102", title: "No description", description: null, updatedAt: "2026-12-17T11:00:00.000Z" }));
+    await ticket("SMD-9103", "## a markdown copy", "text/markdown");
+    await ticket("SMD-9104", "{not json");
+    await ticket("SMD-9105", JSON.stringify({ identifier: "SMD-9105", title: 7 }));
+    const approve = async (actor: object | null, o: { issue?: string; policy?: string; reasons?: string; t?: string; d?: string } = {}) =>
+      (await db.query<{ r: Ans }>(`SELECT approve_ticket($1, $2, $3, $4, $5, $6::jsonb) AS r`,
+        [o.issue ?? "smd-9101", o.policy ?? null, o.reasons ?? null, o.t ?? null, o.d ?? null, actor ? JSON.stringify(actor) : null])).rows[0].r;
+    const withdraw = async (actor: object, issue = "SMD-9101") => (await db.query<{ r: Ans }>(`SELECT withdraw_ticket_approval($1, $2::jsonb) AS r`, [issue, JSON.stringify(actor)])).rows[0].r;
+    const read = async (issue: string | null, before: number | null = null) => (await db.query<{ r: Read }>(`SELECT ticket_approvals($1, $2) AS r`, [issue, before])).rows[0].r;
+
+    // The shape: two tables, each commented naming 174, each with its two refusing triggers; eleven functions naming 174.
+    const notes = (await db.query<{ t: string; c: string | null }>(`SELECT t, obj_description(to_regclass(t), 'pg_class') AS c FROM unnest(ARRAY['ticket_approvals', 'approval_deciders']) t`)).rows;
+    const triggers = (await db.query<{ n: string }>(`SELECT tgname AS n FROM pg_trigger WHERE tgrelid IN ('ticket_approvals'::regclass, 'approval_deciders'::regclass) AND NOT tgisinternal ORDER BY 1`)).rows.map((r) => r.n);
+    const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
+       WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ILIKE '%migration 174 / SMD-5000%' ORDER BY 1`)).rows.map((r) => r.n);
+    assert(notes.every((n) => /Migration 174 \/ SMD-5000/.test(n.c ?? ""))
+        && JSON.stringify(triggers) === JSON.stringify(["approval_deciders_append_only", "approval_deciders_no_truncate", "ticket_approvals_append_only", "ticket_approvals_no_truncate"])
+        && JSON.stringify(named) === JSON.stringify(["approve_ticket", "declare_approval_decider", "ob1_approval_actor", "ob1_approval_begin", "ob1_approval_copy", "ob1_approval_json", "ob1_approval_not_live", "ob1_approval_read", "ob1_approvals_guard", "ticket_approvals", "withdraw_ticket_approval"]),
+      `two tables commented naming 174, four refusing triggers, eleven functions naming 174 (${triggers.join(", ")}; ${named.join(", ")})`);
+
+    // An operator key approves: the copy's text hashed as UTF-8, the ticket key upper-cased, the decider from the envelope.
+    // A pin in upper case is the same hash.
+    const first = await approve(OP, { reasons: "small,\tand clear", t: hex(A.title).toUpperCase(), d: hex(A.description) });
+    const ap = first.approval!;
+    assert(first.outcome === "approved" && ap.issue === "SMD-9101" && ap.title_sha256 === hex(A.title) && ap.description_sha256 === hex(A.description)
+        && ap.reasons === "small, and clear" && ap.decider.name === OP.name && ap.decider.agent_id === OP.agent_id && ap.decider.kind === "operator" && ap.decider.declared === false
+        && first.replaced === null && first.copy!.linear_updated_at === A.updatedAt
+        && ap.text_copied_at === first.copy!.copied_at && ap.linear_updated_at === A.updatedAt,
+      `an operator key's approval: the title and description hashed as sha256 of their UTF-8 (a non-ASCII title too), a pin in upper case taken, the key upper-cased, the reasons cleaned, the decider stamped, nothing replaced, the copy's time and the issue's updatedAt stored (${JSON.stringify(first).slice(0, 300)})`);
+    const nullDesc = await approve(OP, { issue: "SMD-9102" });
+    assert(nullDesc.outcome === "approved" && nullDesc.approval!.description_sha256 === hex(""),
+      `a description Linear holds as null hashes as the empty string (${nullDesc.approval?.description_sha256})`);
+
+    // The same approval again writes nothing; other reasons replace it, the closed row naming its replacement.
+    const again = await approve(OP, { reasons: "small, and clear" });
+    const other = await approve(OP, { reasons: "re-read", policy: "  docs  only " });
+    const closed = (await read("SMD-9101")).approvals.find((a) => a.id === ap.id)!;
+    assert(again.outcome === "unchanged" && again.approval!.id === ap.id
+        && other.outcome === "approved" && other.replaced === ap.id && other.approval!.policy === "docs only"
+        && closed.close_reason === "replaced" && closed.closed_by === other.approval!.id && closed.live === false && JSON.stringify(closed.not_live) === JSON.stringify(["replaced"]),
+      `the same approval again is unchanged; another replaces it, its policy cleaned, the old row closed naming the new and not live (replaced) (${again.outcome}, ${other.outcome}, ${closed.close_reason})`);
+
+    // A pin the copy does not match is refused, naming which text; nothing is written.
+    const before = (await read("SMD-9101")).approvals.length;
+    const pinT = await approve(OP2, { t: hex("another title") });
+    const pinBoth = await approve(OP2, { t: hex("x"), d: hex("y") });
+    assert(pinT.outcome === "refused" && pinT.code === "TEXT_DIFFERS" && JSON.stringify(pinT.differs) === JSON.stringify(["title"]) && / the title you pinned is not /.test(pinT.message ?? "")
+        && pinBoth.code === "TEXT_DIFFERS" && JSON.stringify(pinBoth.differs) === JSON.stringify(["title", "description"]) && / the title and the description you pinned are not /.test(pinBoth.message ?? "")
+        && (await read("SMD-9101")).approvals.length === before,
+      `a pinned title the copy does not match is refused naming the title, both naming both; nothing written (${pinT.message} | ${pinBoth.message})`);
+
+    // Who may approve: an agent key not declared; a capture-only key, an operator key's envelope stating no scope (a read
+    // key's, as the server sends one) or the read scope, and a withdrawal stating none; a key the registry does not know;
+    // an unclassified agent whose key is named as an operator's label (its kind read by its agent id alone, as the live
+    // rule reads it); an operator whose agent holds no key.
+    const bot = await approve(BOT);
+    const cap = await approve(CAP);
+    const noScope = await approve({ name: OP.name, agent_id: OP.agent_id });
+    const readScope = await approve({ ...OP, scope: "read" });
+    const nobody = await approve(NOBODY);
+    const byName = await approve({ name: OP.name, agent_id: await idOf("[158] unclassified"), scope: "write" });
+    const noScopeOut = await withdraw({ name: OP.name, agent_id: OP.agent_id });
+    const keyless = await approve({ name: "[158] keyless", agent_id: await idOf("[158] keyless"), scope: "write" });
+    // A decider whose every key is revoked: refused as one with none, then its key restored for what follows.
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = now() WHERE key_hash = $1`, [hex("[158] [158] op2 1")]);
+    const revokedOut = await approve(OP2);
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = NULL WHERE key_hash = $1`, [hex("[158] [158] op2 1")]);
+    assert(bot.code === "NOT_A_DECIDER" && bot.kind === "agent" && bot.agent_id === BOT.agent_id && byName.kind === null && cap.code === "READ_ONLY_KEY" && noScope.code === "READ_ONLY_KEY" && readScope.code === "READ_ONLY_KEY" && /states no write scope/.test(noScope.message ?? "")
+        && nobody.code === "APPROVAL_UNATTRIBUTED" && byName.code === "NOT_A_DECIDER" && noScopeOut.code === "READ_ONLY_KEY"
+        && keyless.code === "NO_ACTIVE_KEY" && /holds no key that is not revoked/.test(keyless.message ?? "") && revokedOut.code === "NO_ACTIVE_KEY"
+        && /\(agent [0-9a-f-]{36}, of kind none\) is not a decider/.test(byName.message ?? "") && (await read("SMD-9101")).approvals.length === before,
+      `an undeclared agent key is not a decider, the refusal carrying its kind and agent id; a capture-only key and an envelope stating no write scope are refused READ_ONLY_KEY, a withdrawal too; a key with no agent id is unattributed; an unclassified agent under an operator's name is not a decider, of kind null; an operator whose agent holds no key, or only revoked ones, is refused NO_ACTIVE_KEY; the by-name refusal names the agent and its kind; nothing written (${bot.code}, ${cap.code}, ${noScope.code}, ${readScope.code}, ${nobody.code}, ${byName.code}, ${noScopeOut.code}, ${keyless.code}, ${revokedOut.code})`);
+
+    // No copy, another media type, a copy that is not JSON, one with no string title.
+    const copies = await Promise.all(["SMD-9100", "SMD-9103", "SMD-9104", "SMD-9105"].map((issue) => approve(OP, { issue })));
+    assert(copies.every((c) => c.outcome === "refused" && c.code === "NO_BOARD_COPY") && JSON.stringify(copies.map((c) => c.problem)) === JSON.stringify(["no_copy", "media_type", "not_json", "shape"])
+        && (await read("SMD-9103")).copy?.problem_code === "media_type"
+        && /holds no copy/.test(copies[0].message ?? "") && /is text\/markdown, not the issue's JSON/.test(copies[1].message ?? "") && /is not JSON/.test(copies[2].message ?? "") && /no string title/.test(copies[3].message ?? ""),
+      `no copy, a markdown copy, one that is not JSON and one with no string title are each refused NO_BOARD_COPY, saying which in its problem and message, and the read's copy names its problem_code (${copies.map((c) => c.message).join(" | ")})`);
+
+    // The operator names the agent a decider: it approves, declared. Withdrawn, its approval is not live.
+    const declared = (await db.query<{ r: J }>(`SELECT declare_approval_decider('[158] bot') AS r`)).rows[0].r;
+    const botOk = await approve(BOT, { policy: "docs-only" });
+    const liveThen = (await read("SMD-9101")).approvals.find((a) => a.id === botOk.approval?.id);
+    await db.query(`SELECT declare_approval_decider('[158] bot', false)`);
+    const liveAfter = (await read("SMD-9101")).approvals.find((a) => a.id === botOk.approval?.id);
+    const refusedAfter = await approve(BOT, { policy: "another" });
+    // A withdrawal suspends: declared again, the open approval is live again; withdrawn again for what follows.
+    await db.query(`SELECT declare_approval_decider('[158] bot')`);
+    const revived = (await read("SMD-9101")).approvals.find((a) => a.id === botOk.approval?.id);
+    await db.query(`SELECT declare_approval_decider('[158] bot', false)`);
+    assert(revived?.live === true && revived.closed_at === null, `a declaration withdrawn suspends the key's open approval, and a later one revives it (${revived?.live})`);
+    assert(declared.ok === true && botOk.outcome === "approved" && botOk.approval!.decider.declared === true && botOk.approval!.decider.kind === "agent"
+        && liveThen?.live === true && liveThen.not_live === null && liveAfter?.live === false && JSON.stringify(liveAfter.not_live) === JSON.stringify(["not_a_decider"])
+        && refusedAfter.code === "NOT_A_DECIDER",
+      `a declared agent approves; its declaration withdrawn, the approval is not live (not_a_decider) and it approves no more (${JSON.stringify(liveAfter?.not_live)}, ${refusedAfter.code})`);
+
+    // Keys: one of two revoked leaves the agent's approval live; both revoked, it is not (no_active_key).
+    await key("[158] op", 2);
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = now() WHERE key_hash = $1`, [hex("[158] [158] op 1")]);
+    const oneRevoked = (await read("SMD-9101")).approvals.find((a) => a.id === other.approval!.id);
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = now() WHERE key_hash = $1`, [hex("[158] [158] op 2")]);
+    const allRevoked = (await read("SMD-9101")).approvals.find((a) => a.id === other.approval!.id);
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = NULL WHERE key_hash = $1`, [hex("[158] [158] op 2")]);
+    assert(oneRevoked?.live === true && allRevoked?.live === false && JSON.stringify(allRevoked.not_live) === JSON.stringify(["no_active_key"]),
+      `one of an agent's two keys revoked leaves its approval live; every key revoked, it is not (no_active_key) (${oneRevoked?.live}, ${JSON.stringify(allRevoked?.not_live)})`);
+
+    // The copy changes (board-sync copies an edit): the approval stays live and no longer matches the copy.
+    const edited = { ...A, description: A.description + "\nOne more line.\n" };
+    await db.query(`UPDATE thought_sources SET canonical = $1 WHERE system = 'linear' AND identity = 'SMD-9101'`, [JSON.stringify(edited)]);
+    const afterEdit = await read("SMD-9101");
+    const stillOp = afterEdit.approvals.find((a) => a.id === other.approval!.id);
+    assert(stillOp?.live === true && stillOp.matches_copy === false && afterEdit.copy?.description_sha256 === hex(edited.description) && afterEdit.copy?.title_sha256 === hex(A.title),
+      `once the copy changes the approval is live and matches_copy is false; the read's copy carries the new description's hash (${stillOp?.matches_copy})`);
+
+    // What makes "the same approval again": each of the text, the policy, and the decider's declaration, kind and name,
+    // changed alone, writes a new approval replacing the last.
+    const reCopy = await approve(OP, { reasons: "re-read", policy: "docs only" });
+    const rePolicy = await approve(OP, { reasons: "re-read", policy: "docs and tests" });
+    const op2First = await approve(OP2);
+    await db.query(`SELECT declare_approval_decider('[158] op2')`);
+    const reDeclared = await approve(OP2);
+    await db.query(`UPDATE ob1_agents SET kind = 'agent' WHERE label = '[158] op2'`);
+    const reKind = await approve(OP2);
+    // Renamed with its kind left as the last approval stamped it, so the name is all that differs.
+    await db.query(`UPDATE ob1_agents SET label = '[158] op2 renamed' WHERE label = '[158] op2'`);
+    const reName = await approve({ ...OP2, name: "[158] op2 renamed" });
+    await db.query(`UPDATE ob1_agents SET label = '[158] op2', kind = 'operator' WHERE label = '[158] op2 renamed'`);
+    await db.query(`SELECT declare_approval_decider('[158] op2', false)`);
+    assert(reCopy.outcome === "approved" && reCopy.replaced === other.approval!.id && reCopy.approval!.description_sha256 === hex(edited.description)
+        && rePolicy.outcome === "approved" && rePolicy.replaced === reCopy.approval!.id && rePolicy.approval!.policy === "docs and tests"
+        && op2First.outcome === "approved" && reDeclared.replaced === op2First.approval!.id && reDeclared.approval!.decider.declared === true
+        && reKind.replaced === reDeclared.approval!.id && reKind.approval!.decider.kind === "agent"
+        && reName.replaced === reKind.approval!.id && reName.approval!.decider.name === "[158] op2 renamed",
+      `the same decider, policy and reasons once the copy changed approve the new text, replacing the old; the policy alone, the decider's declaration, its kind and its name each write a new approval (${reCopy.outcome}, ${rePolicy.outcome}, ${reDeclared.outcome}, ${reKind.outcome}, ${reName.outcome})`);
+
+    // Withdrawals: an agent key closes its own alone, though no longer a decider; an operator key every open one on the
+    // ticket; then nothing is left; a key with no agent id is refused.
+    const op2Ok = await approve(OP2);
+    const own = await withdraw(BOT);
+    const all = await withdraw(OP2);
+    const none = await withdraw(OP);
+    const unattributed = await withdraw(NOBODY);
+    const open = (await read("SMD-9101")).approvals.filter((a) => a.closed_at === null);
+    assert(op2Ok.outcome === "approved" && own.outcome === "withdrawn" && own.withdrawn!.length === 1 && own.withdrawn![0].id === botOk.approval!.id && own.withdrawn![0].withdrawn_by?.name === BOT.name
+        && all.outcome === "withdrawn" && JSON.stringify(all.withdrawn!.map((a) => a.id).sort()) === JSON.stringify([rePolicy.approval!.id, op2Ok.approval!.id].sort())
+        && all.withdrawn!.every((a) => a.close_reason === "withdrawn" && a.withdrawn_by?.name === OP2.name)
+        && none.outcome === "nothing_to_withdraw" && /holds no open approval by anyone/.test(none.message ?? "") && unattributed.code === "APPROVAL_UNATTRIBUTED" && open.length === 0,
+      `an agent key withdraws its own alone; an operator key every open one, another operator's included, each naming who withdrew it; then nothing to withdraw; a key with no agent id refused (${own.withdrawn?.length}, ${all.withdrawn?.length}, ${none.outcome}, ${unattributed.code})`);
+
+    // The listing across tickets: the open approvals, the newest first, each read against its own ticket's copy.
+    const listed = await read(null);
+    const mine = listed.approvals.filter((a) => a.issue.startsWith("SMD-91"));
+    assert(listed.issue === null && listed.copy === null && listed.truncated === false && listed.next_before_seq === null && mine.length === 1 && mine[0].issue === "SMD-9102" && mine[0].matches_copy === true && mine[0].live === true,
+      `with no ticket, the open approvals on every ticket, each matched against its own copy and live, the page not truncated and naming no next (${JSON.stringify(mine.map((a) => [a.issue, a.matches_copy]))})`);
+
+    // Append-only but for closing a window: a closed row is not reopened or edited, nothing is deleted, a declaration's label is held.
+    const refusals = await Promise.all([
+      raised(`UPDATE ticket_approvals SET reasons = 'edited' WHERE issue = 'SMD-9102'`),
+      raised(`UPDATE ticket_approvals SET closed_at = NULL, close_reason = NULL WHERE id = $1::uuid`, [ap.id]),
+      raised(`DELETE FROM ticket_approvals WHERE issue = 'SMD-9101'`),
+      raised(`UPDATE approval_deciders SET label = 'renamed' WHERE label = '[158] bot'`),
+      raised(`DELETE FROM approval_deciders WHERE label = '[158] bot'`),
+      raised(`TRUNCATE ticket_approvals`),
+      raised(`TRUNCATE approval_deciders`)]);
+    assert(refusals.slice(0, 2).every((r) => /ticket_approvals is append-only: a row changes only to close its window, once/.test(r))
+        && /ticket_approvals is append-only: DELETE refused/.test(refusals[2]) && /approval_deciders is append-only: a row changes only/.test(refusals[3]) && /approval_deciders is append-only: DELETE refused/.test(refusals[4])
+        && /ticket_approvals is append-only: TRUNCATE refused/.test(refusals[5]) && /approval_deciders is append-only: TRUNCATE refused/.test(refusals[6]),
+      `an edit, a reopening, a delete and a truncate of the approvals, and an edit, a delete and a truncate of the declarations, are refused (${refusals.map((r) => r.slice(0, 50)).join(" | ")})`);
+
+    // The raises: a malformed key or pin, an envelope naming nobody, a transaction above READ COMMITTED.
+    const badKey = await raised(`SELECT approve_ticket('SMD-01', p_actor => $1::jsonb)`, [JSON.stringify(OP)]);
+    const badPin = await raised(`SELECT approve_ticket('SMD-9102', p_title_sha256 => 'abc', p_actor => $1::jsonb)`, [JSON.stringify(OP)]);
+    const noActor = await raised(`SELECT approve_ticket('SMD-9102')`);
+    let repeatable = "no raise";
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec(`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`);
+        await tx.query(`SELECT withdraw_ticket_approval('SMD-9102', $1::jsonb)`, [JSON.stringify(OP)]);
+      });
+    } catch (e) { repeatable = (e as Error).message; }
+    assert(/not a ticket key: 'SMD-01'/.test(badKey) && /a pinned hash is sha256 as 64 hexadecimal digits/.test(badPin) && /approve_ticket needs a decider: no actor envelope names one/.test(noActor)
+        && /withdraw_ticket_approval must run under READ COMMITTED; this transaction is REPEATABLE READ/.test(repeatable),
+      `a malformed key, a malformed pin, no envelope and a transaction above READ COMMITTED each raise (${badKey.slice(0, 40)} | ${badPin.slice(0, 40)} | ${noActor.slice(0, 40)} | ${repeatable.slice(0, 60)})`);
+
+    // One ticket's read holds its open approvals and the newest 100 closed, counting the rest: a decider's re-approvals
+    // grow the history without bound, and all of it in one jsonb would fail the read.
+    await db.query(`INSERT INTO ticket_approvals (issue, title_sha256, description_sha256, text_copied_at, decider_name, decider_agent_id, decider_kind, decider_declared, approved_at, closed_at, close_reason, withdrawn_by_name, withdrawn_by_agent_id)
+       SELECT 'SMD-9102', repeat('1', 64), repeat('1', 64), now(), '[158] op2', $1::uuid, 'operator', false, now(), now(), 'withdrawn', '[158] op2', $1::uuid FROM generate_series(1, 105)`, [OP2.agent_id]);
+    const history = await read("SMD-9102");
+    const newestClosed = (await db.query<{ id: string }>(`SELECT id::text FROM ticket_approvals WHERE issue = 'SMD-9102' AND closed_at IS NOT NULL ORDER BY seq DESC LIMIT 100`)).rows.map((r) => r.id);
+    const openOnes = history.approvals.filter((a) => a.closed_at === null);
+    assert(history.history_truncated === true && history.truncated === undefined && history.closed_more === 5 && openOnes.length === 1 && openOnes[0].id === nullDesc.approval!.id
+        && history.approvals.length === 101 && JSON.stringify(history.approvals.filter((a) => a.closed_at !== null).map((a) => a.id).sort()) === JSON.stringify(newestClosed.sort()),
+      `one ticket's read holds its open approval and its newest 100 closed ones, saying history_truncated (not the listing's truncated) and counting the 5 older left out (${history.approvals.length}, ${history.closed_more})`);
+
+    // The listing across tickets stops at 1000 open approvals and says more are open.
+    await db.query(`INSERT INTO ticket_approvals (issue, title_sha256, description_sha256, text_copied_at, decider_name, decider_agent_id, decider_kind, decider_declared, approved_at)
+       SELECT 'TRX-' || g, repeat('0', 64), repeat('0', 64), now(), '[158] op2', $1::uuid, 'operator', false, now() FROM generate_series(1, 1001) g`, [OP2.agent_id]);
+    const many = await read(null);
+    const page2 = await read(null, many.next_before_seq ?? null);
+    const ids1 = new Set(many.approvals.map((a) => a.id));
+    let pagedOne = "no raise";
+    try { await read("SMD-9102", 5); } catch (e) { pagedOne = (e as Error).message; }
+    assert(many.next_before_seq === many.approvals[999].seq && page2.truncated === false && page2.next_before_seq === null
+        && page2.approvals.some((a) => a.issue === "TRX-1") && page2.approvals.every((a) => !ids1.has(a.id) && a.seq < many.next_before_seq!)
+        && /p_before_seq pages the listing across tickets/.test(pagedOne),
+      `a truncated listing names the seq that reads its next page, and that page holds the rest, older, none twice; a ticket's own read refuses a cursor (${many.next_before_seq}, ${page2.approvals.length}, ${pagedOne.slice(0, 60)})`);
+    assert(many.truncated === true && many.approvals.length === 1000 && many.approvals[0].issue === "TRX-1001" && many.approvals[999].issue === "TRX-2",
+      `the listing across tickets holds 1000 open approvals, the newest first, and says more are open (${many.truncated}, ${many.approvals.length}, ${many.approvals[0]?.issue})`);
+
+    // A re-apply keeps every row and both declarations' history.
+    const snapshot = async () => JSON.stringify((await db.query(`SELECT a.*, (SELECT json_agg(d ORDER BY d.declared_at) FROM approval_deciders d) AS d FROM ticket_approvals a ORDER BY a.seq`)).rows);
+    const snap = await snapshot();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await snapshot()) === snap, `a re-apply keeps every approval and declaration as it was (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   }
 }
 
