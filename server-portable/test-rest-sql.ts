@@ -4843,6 +4843,10 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
       rest("POST", "/v1/plan-context", { request: 'how do I do "quill plan omega"', limit: 20 }), mcp("plan_context", { request: 'how do I do "quill plan omega"', limit: 20 }),
       rest("GET", `/v1/thoughts/${fid}`), mcp("fetch", { id: fid }), rest("GET", `/v1/thoughts/${hid}`), mcp("fetch", { id: hid }),
     ]);
+    // Each read that did not answer: a REST status other than 200, an MCP error. A read that failed reads as no rows
+    // below, so the rows comparing two reads name it (SMD-5138).
+    const failed = [...Object.entries({ compat, st, kw, list, fetched, ranked, ag, pc, bill, heirR }).filter(([, a]) => a.status !== 200).map(([n, a]) => `${n} ${a.status}`),
+      ...Object.entries({ compatMcp, stMcp, kwMcp, listMcp, fetchedMcp, agMcp, pcMcp, billMcp, heirMcp }).filter(([, r]) => r.isError).map(([n, r]) => `${n} ${r.text.slice(0, 80)}`)];
     const items = (ag.body.items ?? []) as { key: string; rank: number; effective: number; unreviewed?: On["unreviewed"]; inheritedFrom?: { key: string; unreviewed?: Mark } | null }[];
     const board = ((pc.body.board as { tickets?: { key: string; effective: number; unreviewed?: On["unreviewed"] }[] } | undefined)?.tickets ?? []);
     return {
@@ -4856,14 +4860,34 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
       notes: [JSON.parse(compatMcp.text).unreviewedNote, JSON.parse(fetchedMcp.text).unreviewedNote] as (string | undefined)[],
       scRead: [stMcp.sc.unreviewedRead, kwMcp.sc.unreviewedRead, listMcp.sc.unreviewedRead],
       bill: (bill.body.priority as On[] | undefined)?.[0], billTitle: String(JSON.parse(billMcp.text).title ?? ""), billSc: (JSON.parse(billMcp.text).priority as Record<string, unknown>[] | undefined)?.[0],
-      heir: heirR.body.priority as On[] | undefined, heirTitle: String(JSON.parse(heirMcp.text).title ?? ""),
+      heir: heirR.body.priority as On[] | undefined, heirTitle: String(JSON.parse(heirMcp.text).title ?? ""), failed,
     };
   };
   const on = (r: Row | undefined, key: string) => r?.priority?.find((p) => p.key === key);
   const days = (u: On["unreviewed"] | undefined) => (u === false ? "none" : u === null ? "unread" : u === undefined ? "absent" : u.days);
   // Everything a mark leaves alone: each read's order, and each item's kind, key and effective priority.
-  const bare = (r: Awaited<ReturnType<typeof reads>>) => JSON.stringify({ order: r.order, prio: r.rest.map((x) => x?.priority?.map((p) => [p.kind, p.key, p.effective])),
-    items: r.items.map((i) => [i.rank, i.key, i.effective]), board: r.board.map((t) => [t.key, t.effective]) });
+  type Read = Awaited<ReturnType<typeof reads>>;
+  const parts = (r: Read): Record<string, unknown[]> => ({ search: r.order[0].split(","), ranked: r.order[1].split(","), list: r.order[2].split(","),
+    prio: r.rest.map((x) => x?.priority?.map((p) => [p.kind, p.key, p.effective])), items: r.items.map((i) => [i.rank, i.key, i.effective]), board: r.board.map((t) => [t.key, t.effective]) });
+  const bare = (r: Read) => JSON.stringify(parts(r));
+  // Which parts of two reads differ, each at its first differing place with both values cut short (SMD-5138).
+  const unlike = (a: Read, b: Read) => {
+    const [pa, pb] = [parts(a), parts(b)];
+    return Object.keys(pa).filter((k) => !same(pa[k], pb[k])).map((k) => {
+      const i = pa[k].findIndex((x, j) => !same(x, pb[k][j]));
+      const at = i === -1 ? pa[k].length : i;
+      return `${k}[${at} of ${pa[k].length}/${pb[k].length}] ${JSON.stringify(pa[k][at])?.slice(0, 100)} vs ${JSON.stringify(pb[k][at])?.slice(0, 100)}`;
+    }).join(", ");
+  };
+  // A row's terms by name: each one's value, held or what it read (SMD-5138: a label of one term's values hid which failed).
+  type Term = [string, boolean, () => string];
+  const told = (terms: Term[]) => terms.map(([n, held, value]) => `${n} ${held ? "held" : `FAILED: ${value()}`}`).join("; ");
+  // Under the stub embedding most thoughts tie on distance, and which of them a search's index scan returns can change
+  // when a VACUUM of either table repairs the vector index: autovacuum between two reads failed the two rows comparing
+  // them (SMD-5138; a VACUUM forced between two reads moved the ranked search's fifth hit). Vacuumed now, nothing is
+  // left for autovacuum to do while the rows read: none of the section's writes after this one touches either table.
+  await sql`VACUUM thoughts`;
+  await sql`VACUUM thought_chunks`;
   try {
     const marked = await reads();
     const ev = ((found?.evidence as { statements?: { asserted_at: string }[] } | undefined)?.statements ?? []).map((s) => s.asserted_at);
@@ -4908,18 +4932,27 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
         && after.items.every((i) => i.unreviewed === false && (i.inheritedFrom?.unreviewed ?? false) === false) && after.board.every((t) => t.unreviewed === false)
         && after.texts.every((t) => !t.includes("unreviewed") && !t.includes("Unreviewed:")) && !after.compatTitle.includes("unreviewed") && !after.agText.includes("unreviewed"),
       `rejected or mooted, a finding marks nothing: every read, the agenda and the board say none (${after.rest.map((r) => days(on(r, STALE)?.unreviewed)).join(" ")} | ${after.items.map((i) => days(i.unreviewed)).join(" ")})`);
-    assert(bare(after) === bare(marked) && marked.order[0].includes(tid),
-      `with the marks or without, every read's order, rank and effective priority are the same (${bare(marked).slice(0, 200)})`);
+    const kept: Term[] = [["the same", bare(after) === bare(marked), () => unlike(after, marked)], ["the note found", marked.order[0].includes(tid), () => marked.order[0]],
+      ["every read answered", after.failed.length === 0 && marked.failed.length === 0, () => [...after.failed, ...marked.failed.map((f) => `first ${f}`)].join(", ")]];
+    assert(kept.every(([, held]) => held), `with the marks or without, every read's order, rank and effective priority are the same (${told(kept)})`);
 
     // A brain without the table (before 142): the priorities as read, every mark null, said once.
     await sql`ALTER TABLE priority_findings RENAME TO priority_findings_away_27`;
     let gone;
     try { gone = await reads(); } finally { await sql`ALTER TABLE priority_findings_away_27 RENAME TO priority_findings`; }
-    assert(bare(gone) === bare(marked) && gone.rest.every((r) => (r?.priority?.length ?? 0) > 0 && r!.priority!.every((p) => p.unreviewed === null)) && gone.items.every((i) => i.unreviewed === null && (i.inheritedFrom ? i.inheritedFrom.unreviewed === null : true))
-        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed or overridden could not be read").length === 2 && t.includes(`ticket ${STALE} at 4 (urgent (4))`))
-        && gone.scRead.every((x) => x === false) && gone.sc.slice(0, 3).every((p) => (p ?? []).every((x) => !("unreviewed" in x)))
-        && gone.notes.every((n) => typeof n === "string" && n.startsWith("Whether these priorities are unreviewed or overridden could not be read")),
-      `without priority_findings every read keeps its priorities, order and effective values, each mark null and said once, the MCP values' unreviewedRead false and no null on an item, search's and fetch's note (${gone.rest.map((r) => r?.priority?.map((p) => String(p.unreviewed)).join("/")).join(" ")})`);
+    const unread = "Whether these priorities are unreviewed or overridden could not be read";
+    const without: Term[] = [
+      ["the same", bare(gone) === bare(marked), () => unlike(gone, marked)],
+      ["REST marks null", gone.rest.every((r) => (r?.priority?.length ?? 0) > 0 && r!.priority!.every((p) => p.unreviewed === null)), () => gone.rest.map((r) => r?.priority?.map((p) => String(p.unreviewed)).join("/") ?? "none").join(" ")],
+      ["items null", gone.items.every((i) => i.unreviewed === null && (i.inheritedFrom ? i.inheritedFrom.unreviewed === null : true)), () => gone.items.map((i) => `${i.key}:${String(i.unreviewed)}/${String(i.inheritedFrom?.unreviewed)}`).join(" ")],
+      ["texts say it once", gone.texts.every((t) => t.split(unread).length === 2 && t.includes(`ticket ${STALE} at 4 (urgent (4))`)), () => gone.texts.map((t) => `${t.split(unread).length - 1}x ${t.includes(`ticket ${STALE} at 4 (urgent (4))`)}`).join(" ")],
+      ["unreviewedRead false", gone.scRead.every((x) => x === false), () => JSON.stringify(gone.scRead)],
+      ["no mark in a value", gone.sc.slice(0, 3).every((p) => (p ?? []).every((x) => !("unreviewed" in x))), () => gone.sc.slice(0, 3).map((p) => (p ?? []).filter((x) => "unreviewed" in x).map((x) => `${x.key}:${JSON.stringify(x.unreviewed)}`).join("/") || "-").join(" ")],
+      ["notes", gone.notes.every((n) => typeof n === "string" && n.startsWith(unread)), () => gone.notes.map((n) => String(n).slice(0, 60)).join(" | ")],
+      ["every read answered", gone.failed.length === 0, () => gone.failed.join(", ")],
+    ];
+    assert(without.every(([, held]) => held),
+      `without priority_findings every read keeps its priorities, order and effective values, each mark null and said once, the MCP values' unreviewedRead false and no null on an item, search's and fetch's note (${told(without)})`);
   } finally {
     await sql`UPDATE priority_findings SET status = 'moot', moot_at = now() WHERE status = 'pending'`;
   }
@@ -7177,6 +7210,9 @@ console.log("\n[39] The override mark on a priority through both doors (SMD-5390
   // The entry not read is the evidence's last, its newest (review pass 3): nobody is named, the two agents counted.
   const WORDS1 = `override pending: 2 agents state other levels, the source's high (3) wins until an operator decides (review_priority_finding)`;
   const WORDS3 = `override pending: "rival" says low (1), the source's urgent (4) wins until an operator decides (review_priority_finding)`;
+  // As in [27]: a VACUUM between two reads can change which tied hits the index scan returns (SMD-5138).
+  await sql`VACUUM thoughts`;
+  await sql`VACUUM thought_chunks`;
   try {
     const marked = await reads();
     const o1 = on(marked.rest[0], T1)?.override;
