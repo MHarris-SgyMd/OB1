@@ -1,6 +1,6 @@
 # Support records: what a derived thought rests on, and which sources suffice (SMD-3896)
 
-A design record. **The maintainer decided its four choices on 2026-12-17**, before it was built (rows 1 to 4). Rows 5 to 10 are the shapes the first pull request chose inside them. Migration 173 builds rows 1 to 10 in SQL. "Order" maps the rest to the pull requests that build it.
+A design record. **The maintainer decided its four choices on 2026-12-17**, before it was built (rows 1 to 4), and a fifth the same day, which a review of the first pull request raised (row 11). Rows 5 to 10 are the shapes the first pull request chose inside them. Migration 173 builds rows 1 to 11 in SQL. "Order" maps the rest to the pull requests that build it.
 
 ## Terms
 
@@ -38,14 +38,16 @@ Measured on stable, read-only, 2026-12-17: 412 of 5,660 thoughts carry `derived_
 | 8 | **Reads are one level deep.** `support_of` reads each source's own row, the supersession projection (068) and the forgotten ledger (139), never the source's own record. | chosen in PR 1 |
 | 9 | **`derived_from` keeps its meaning.** A compatibility view, `thought_support_entries`, reads a thought with no record through its `derived_from` as one set of `derived_from` entries with coverage unknown. No stored row changes. | chosen in PR 1 |
 | 10 | **The writer is stamped from the key**, never taken from the payload. The writer refuses as values: a missing source, a source whose fingerprint has moved since the writer read it, a thought whose fingerprint has moved, a self-reference, a malformed record. | chosen in PR 1 |
+| 11 | **A source already superseded when the record is written is accepted, and the reply says so.** The record says what its writer used: refusing it would block recording what was actually used. The reply gives the record's state as `support_of` reads it at once, and each source that has fallen, with its successor. A record sent again, unchanged, gets the same reply. | decided by the maintainer (2026-12-17) |
 
 ## The shape (migration 173)
 
 - **The facet.** `payload {entries: [{source_id, source_fingerprint, relation, set}], coverage, fingerprint, writer, recipe?}`, 1 to 200 entries, a source at most once in a set. `thought_facets_validate` checks it. One row stands per thought (`thought_facets_support_active_uniq`).
-- **`record_support(thought, record)`** writes it. An omitted fingerprint is stamped from the thought or source now. The same record again writes nothing.
+- **`record_support(thought, record)`** writes it. An omitted fingerprint is stamped from the thought or source now. The same record again writes nothing. Every success, the unchanged one too, carries `state` (`supported`, `unsupported` or `none`, as `support_of` reads the record at once) and `fallen` (each source that has fallen, once: `source_id`, `source_state` and, for a superseded source, `superseded_by`, its successor). So a writer that names a superseded source is told at once.
+- **A second writer.** `CONCURRENT_RECORD` means a standing record appeared beside the write's. At READ COMMITTED only a raw INSERT, which skips the advisory lock, can make one. Under REPEATABLE READ the snapshot predates the lock wait: the second of two `record_support` calls on a thought's first record answers `CONCURRENT_RECORD`, and on a replacement fails with a serialization failure (40001). Under SERIALIZABLE both fail with 40001. Preflight fails a server whose default is REPEATABLE READ and warns at SERIALIZABLE.
 - **The writer field** is stamped from the key by `record_support`, the one writer. The validator checks only that it is an object, so a row written by a raw INSERT carries whatever its writer said, as a relation facet's `judge_key` does. The writer is as trustworthy as INSERT on `thought_facets`. It is not stamped in the validator: a restore would overwrite every writer with the restorer's.
 - **`support_of(thought)`** is the standing read: origin, state, coverage, whether the thought moved, each entry's state and each set's.
-- **`thought_support_entries`** is the compatibility view. A `derived_from` element naming the thought itself is left out of it, of `support_of` and of `support_dependents`: `update_thought` (032) admits one, and read as support it would stand the thought on itself.
+- **`thought_support_entries`** is the compatibility view. A `derived_from` element naming the thought itself is left out of it, of `support_of` and of `support_dependents`: `update_thought` (032) admits one, and read as support it would stand the thought on itself. An element that is not a thought id is left out too. A raw write can store one, because 025's CHECK holds the array and not its elements. Each cast is guarded, so no plan makes a read throw on such an element. A `derived_from` with no element left reads origin `none`.
 - **`support_dependents(source, limit)`** is the reverse lookup: what rests on a thought, through a GIN index on the entries and 025's index on `derived_from`. `find_derivatives` (025) and `derivation_descendants` (063) are unchanged.
 
 ## Not here
@@ -62,7 +64,7 @@ Measured on stable, read-only, 2026-12-17: 412 of 5,660 thoughts carry `derived_
 
 | Piece | Builds | Depends on |
 |---|---|---|
-| SMD-3896 PR 1 | Rows 1 to 10 in SQL (migration 173), the `support` grant group and this record | — |
+| SMD-3896 PR 1 | Rows 1 to 11 in SQL (migration 173), the `support` grant group and this record | — |
 | SMD-3896 PR 2 | The write argument on capture and `update_thought`, the reads over MCP and REST, and preflight's row for the group | PR 1 |
 | SMD-3896 PR 3 | The writers: summaries, consolidation proposals, page sections | PR 2 |
 

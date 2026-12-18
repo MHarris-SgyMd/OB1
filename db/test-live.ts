@@ -2576,7 +2576,7 @@ if (want("6k")) {
 }
 
 if (want("6l")) {
-  console.log("\n[6l] record_support under a second writer: a raw writer's standing record in flight is waited out on the unique index and answered CONCURRENT_RECORD, a value; two record_support calls on one thought queue on the advisory lock and the second replaces the first; a raw close of the standing record in flight is waited out on its row, and the write lands beside it; a delete of the thought or of a source in flight is waited out and answered THOUGHT_NOT_FOUND or SOURCE_NOT_FOUND (migration 173, SMD-3896 review pass 1)");
+  console.log("\n[6l] record_support under a second writer: a raw writer's standing record in flight is waited out on the unique index and answered CONCURRENT_RECORD, a value; two record_support calls on one thought queue on the advisory lock and the second replaces the first; a raw close of the standing record in flight is waited out on its row, and the write lands beside it, or, the close rolled back, replaces the record; a delete of the thought or of a source in flight is waited out and answered THOUGHT_NOT_FOUND or SOURCE_NOT_FOUND (migration 173, SMD-3896 review passes 1 and 2)");
   type Rec = { ok: boolean; error?: string; id?: string; replaced?: string | null; reason?: string };
   const mk = async (label: string) => ((await sql`SELECT upsert_thought(${`[6l] ${label}`}, '{"metadata":{"source":"test"}}'::jsonb, ${unit(7)}::vector) AS r`)[0].r as { id: string }).id;
   const record = (sources: string[]) => ({ entries: sources.map((source_id, i) => ({ source_id, relation: "supports", set: i + 1 })), coverage: "unknown" });
@@ -2636,6 +2636,21 @@ if (want("6l")) {
       const r = await w;
       assert(before.ok && waited && r.r.ok === true && r.r.replaced === null && (await standing(t)) === 1,
         `with a raw close of the standing record uncommitted, record_support waits on its row, then writes beside the closed one, replacing nothing (waited ${waited}, ${JSON.stringify(r.r)})`);
+    }
+    // Arm 3b (review pass 2) — the same raw close, rolled back: record_support's FOR UPDATE waits on the row, reads it
+    // still standing, and replaces it (a lock that skipped the row would read none, and its insert meet the unique index).
+    {
+      const a = await mk("a source of the abandoned close"), b = await mk("a second source of the abandoned close"), t = await mk("a note whose record a raw writer nearly closes");
+      const before = ((await sql`SELECT record_support(${t}::uuid, ${record([a])}::jsonb) AS r`)[0].r as Rec);
+      await connW.unsafe("BEGIN");
+      await connW`UPDATE thought_facets SET valid_until = now() WHERE id = ${before.id}::uuid`;
+      const w = startWrite(t, record([a, b]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("ROLLBACK");
+      const r = await w;
+      const [old] = (await sql`SELECT superseded_by::text AS p, valid_until IS NOT NULL AS closed FROM thought_facets WHERE id = ${before.id}::uuid`) as { p: string | null; closed: boolean }[];
+      assert(before.ok && waited && r.r.ok === true && r.r.replaced === before.id && old?.closed === true && old?.p === r.r.id && (await standing(t)) === 1,
+        `with a raw close of the standing record rolled back, record_support waits on its row, then replaces it, the old row closed and naming the new (waited ${waited}, ${JSON.stringify(r.r)})`);
     }
     // Arm 4 — a raw delete of the thought, uncommitted: record_support's KEY SHARE waits on the row, then answers
     // THOUGHT_NOT_FOUND as a value, not the foreign key's fault at its insert.
