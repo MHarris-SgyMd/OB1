@@ -18131,15 +18131,25 @@ if (want("16")) {
           && gorseRefused.out.includes("  rejudge refused: its pair no longer meets the candidate rule — no shared entity. A run would settle the proposal with no judgement of its texts and record no part")
           && gorseRefused.out.includes("Nothing is written: the proposal stays pending"),
              `a pending proposal whose pair no longer meets the candidate rule is not set stale: the request is refused with the rule's reason, exit 1, and the row stays pending (exit ${gorseRefused.code}: ${gorseRefused.out.trim().slice(-260)}; ${JSON.stringify(gorseLeft)})`);
+      // Review pass 3. Short of a vector AND with no shared entity: the vector's arrival will not make the pair a
+      // candidate, and the pass would then settle the row unjudged, so the request is refused for the term that
+      // needs no vector. With the entity back and the vector still missing, it waits, and is asked for: by its id
+      // in capitals, which finds the same standing.
       await sql`UPDATE thoughts SET embedding = NULL WHERE id = ${gorseOld}::uuid`;
-      const gorseVectorless = await consolidate("--rejudge", gorse);
+      await sql`DELETE FROM thought_entities WHERE thought_id = ${gorseNew}::uuid`;
+      const gorseBoth = await consolidate("--rejudge", gorse);
+      const gorseBothLeft = await proposalRow(gorse);
+      await sql`SELECT record_thought_entities(${gorseNew}::uuid, ${EXTRACT}, ${[{ name: "gorse", type: "topic", confidence: 0.9 }]}::jsonb, '[]'::jsonb, NULL, NULL)`;
+      assert(gorseBoth.code === 1 && gorseBothLeft.status === "pending" && gorseBoth.out.includes("  rejudge refused: its pair no longer meets the candidate rule — no shared entity. "),
+             `a pair short of a vector that a term needing none already rules out is refused for that term, and stays pending: the vector would not make it a candidate (exit ${gorseBoth.code}: ${gorseBoth.out.trim().slice(-300, -200)}; ${JSON.stringify(gorseBothLeft)})`);
+      const gorseVectorless = await consolidate("--rejudge", gorse.toUpperCase());
       await sql`UPDATE thoughts SET embedding = ${unit(20)}::vector WHERE id = ${gorseOld}::uuid`;
       await sql`DELETE FROM thought_entities WHERE thought_id = ${gorseNew}::uuid`;
       const gorseStands = await consolidate("--rejudge", gorse);
-      assert(gorseVectorless.code === 0 && gorseVectorless.out.includes(`  rejudge asked for ${gorse}: the proposal is stale now (waiting for a vector the reembed pool writes); the run that takes it up judges its pair again`)
+      assert(gorseVectorless.code === 0 && gorseVectorless.out.includes(`  rejudge asked for ${gorse.toUpperCase()}: the proposal is stale now (waiting for a vector the reembed pool writes); the run that takes it up judges its pair again`)
           && gorseStands.code === 0 && gorseStands.out.includes(`  ${gorse} is stale already (waiting for the next run to re-pool it); its pair no longer meets the candidate rule (no shared entity), so the run that takes it up settles it with no judgement of its texts; nothing written`)
           && (await proposalRow(gorse)).status === "stale",
-             `a pair with a side that has no vector is asked for and told it waits for one; a row already stale whose pair has left the rule since is told the run will settle it unjudged (${gorseVectorless.out.trim().slice(-200)} | ${gorseStands.out.trim().slice(-240)})`);
+             `a pair with a side that has no vector, ruled out by nothing else, is asked for, by its id in capitals too, and told it waits for one; a row already stale whose pair has left the rule since is told the run will settle it unjudged (${gorseVectorless.out.trim().slice(-200)} | ${gorseStands.out.trim().slice(-240)})`);
       await sql`DELETE FROM thoughts WHERE id IN (${gorseOld}::uuid, ${gorseNew}::uuid)`;
       // Refused, each as its own cause, and nothing moved.
       const ofDecided = await consolidate("--rejudge", delta);
