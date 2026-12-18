@@ -18979,7 +18979,7 @@ console.log("\n[156] Migration 172: priority override findings — on an unsettl
   }
 }
 
-console.log("\n[157] Migration 173: support records for derived thoughts (SMD-3896) — applied over a brain holding derived_from, no stored row changes and every derived_from element listed through thought_support_entries in no set, coverage unknown, and support_of reading it unknown, listed, not judged (a superseded source among them listed, not fallen); record_support writes a support facet naming each source at its version, its relation and its set, and support_of reads it one level deep: a summary of A and B as two sets stays supported with A deleted or superseded, and as one set does not; a moved source still counts, and so does one the thought itself supersedes, while one superseded by another falls, moved or not; a thought with no record reads none and coverage unknown, a complete record whose every set fell unsupported; a self-reference refused by name, through the writer and on a raw insert; a cycle stored and read each way; SOURCE_NOT_FOUND (forgotten said), SOURCE_MOVED, THOUGHT_MOVED, FORGOTTEN, BAD_RECORD as values; a source already superseded accepted, the reply saying the state, what fell (never a contradicting source) and whether the thought moved; a second record replaces the first, an identical one is unchanged, a raw rewrite refused, one standing per thought; the writer the key's; support_dependents both origins, the support side through its GIN index; the view reads a thought with a record through it alone; the support group's grants; each comment; 169 by hand refuses the kind and the restore brings it back; a re-apply a no-op");
+console.log("\n[157] Migration 173: support records for derived thoughts (SMD-3896) — applied over a brain holding derived_from, no stored row changes and every derived_from element listed through thought_support_entries in no set, coverage unknown, and support_of reading it unknown, listed, not judged (a superseded source among them listed, not fallen); record_support writes a support facet naming each source at its version, its relation and its set, and support_of reads it one level deep: a summary of A and B as two sets stays supported with A deleted or superseded, and as one set does not; a moved source still counts, and so does one on the thought's own supersedes chain, while one superseded by another falls, moved or not; a thought with no record reads none and coverage unknown, a complete record whose every set fell unsupported; a self-reference refused by name, through the writer and on a raw insert; a cycle stored and read each way; SOURCE_NOT_FOUND (forgotten said), SOURCE_MOVED, THOUGHT_MOVED, FORGOTTEN, BAD_RECORD as values; a source already superseded accepted, the reply saying the state, what fell (never a contradicting source) and whether the thought moved; a second record replaces the first, an identical one is unchanged, a raw rewrite refused, one standing per thought; the writer the key's; support_dependents both origins, the support side through its GIN index; the view reads a thought with a record through it alone; the support group's grants; each comment; 169 by hand refuses the kind and the restore brings it back; a re-apply a no-op");
 {
   // By name, not number: main may take the number.
   const file = files.find((f) => f.endsWith("_support_records.sql")) ?? "no NNN_support_records.sql";
@@ -19091,12 +19091,13 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     assert(wOld.ok === true && wOld.replaced === null && wOld.state === "unsupported" && JSON.stringify(wOld.fallen) === fallenSaid && (await read(onOld)).state === "unsupported"
         && wOldAgain.ok === true && wOldAgain.unchanged === true && wOldAgain.state === "unsupported" && JSON.stringify(wOldAgain.fallen) === fallenSaid
         && wBoth.ok === true && wBoth.state === "supported" && JSON.stringify(wBoth.fallen) === fallenSaid,
-      `a source already superseded is accepted and said: the one-set record lands reading unsupported, its reply naming the source and its successor; sent again, the unchanged reply says the same; a two-set record beside a standing source reads supported and names the fallen one, once though it names it twice (${JSON.stringify({ wOld, wOldAgain: { state: wOldAgain.state, fallen: wOldAgain.fallen }, wBoth: { state: wBoth.state, fallen: wBoth.fallen } })})`);
+      `a source already superseded is accepted and said: the one-set record lands reading unsupported, its reply naming the source and its successor; sent again, the unchanged reply says the same; a two-set record beside a standing source reads supported and names the fallen one, its contradicting entry of the same source not listed (${JSON.stringify({ wOld, wOldAgain: { state: wOldAgain.state, fallen: wOldAgain.fallen }, wBoth: { state: wBoth.state, fallen: wBoth.fallen } })})`);
     // Review pass 3: a contradicting source makes no set stand or fall, so a superseded one is not listed as fallen; and
     // every success says whether the thought moved, read from the same support_of. A true thought_moved needs a content
-    // edit committing while the write runs (KEY SHARE does not wait it out) — a race this row does not contrive: an
-    // explicit old fingerprint is THOUGHT_MOVED, and a record re-sent after an edit is a replacement at the new one. So
-    // the field is asserted present and false, on a fresh write and an unchanged one.
+    // edit committing while the write runs (KEY SHARE does not wait it out): an explicit old fingerprint is
+    // THOUGHT_MOVED, and a record re-sent after an edit is a replacement at the new one. That race needs a second
+    // connection, which PGlite has not, so test-live [6l] holds it (review pass 4); here the field is asserted present
+    // and false, on a fresh write and an unchanged one.
     const onAgainst = await thought("a note a superseded source contradicts");
     const wAgainst = await rec(onAgainst, { entries: [{ source_id: sa, relation: "contradicts" }], coverage: "complete" });
     assert(wAgainst.ok === true && wAgainst.state === "none" && JSON.stringify(wAgainst.fallen) === "[]"
@@ -19122,6 +19123,31 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
         && ofV2d.state === "unknown" && (await states(v2d)) === "-:superseded_here"
         && v3 !== v2 && ofV2Later.state === "supported" && (await states(v2)) === "1:superseded_here" && ofV2Later.sets[0].standing === true,
       `a source the thought itself supersedes reads superseded_here and counts: the merge reads supported, nothing fallen, and still after a later supersession of the same source; another thought resting on it falls; a derived_from lists it superseded_here (${JSON.stringify({ wV2: [wV2.state, wV2.fallen], wOnV1: [wOnV1.state, wOnV1.fallen], v2d: await states(v2d), later: [ofV2Later.state, await states(v2)] })})`);
+    // Review pass 4: a source on the thought's own supersedes chain, two steps back, is superseded_here too. c3
+    // supersedes c2, which supersedes c1; c3 resting on {c1, c2} as one set reads both superseded_here and stands. A
+    // second successor of c1, cx beside c2, leaves c3's reading as it was; a thought whose own chain is elsewhere (cz
+    // supersedes cu) resting on c1 falls, c1 superseded.
+    const c1 = await thought("c1, the first of a chain");
+    const c2 = await thought("c2, which supersedes c1", { supersedes: c1 });
+    const c3 = await thought("c3, which supersedes c2 and rests on c1 and c2", { supersedes: c2 });
+    const wC3 = await rec(c3, { entries: [e(c1, "summarises", 1), e(c2, "summarises", 1)], coverage: "complete" });
+    await thought("cx, a second successor of c1 beside c2", { supersedes: c1 });
+    const ofC3 = await read(c3);
+    const cu = await thought("cu, a thought on another chain");
+    const cz = await thought("cz, which supersedes cu and rests on c1", { supersedes: cu });
+    const wCz = await rec(cz, { entries: [e(c1, "supports", 1)], coverage: "complete" });
+    assert(wC3.ok === true && wC3.state === "supported" && JSON.stringify(wC3.fallen) === "[]"
+        && ofC3.state === "supported" && (await states(c3)) === "1:superseded_here 1:superseded_here" && setsOf(ofC3) === "1:stands:2"
+        && wCz.ok === true && wCz.state === "unsupported" && (await states(cz)) === "1:superseded" && wCz.fallen?.length === 1 && wCz.fallen[0].source_id === c1,
+      `a source two steps back on the thought's own supersedes chain reads superseded_here and counts: c3 on {c1, c2} stands, before and after a second successor of c1 elsewhere; a thought whose own chain is elsewhere, resting on c1, falls (${JSON.stringify({ wC3: [wC3.state, wC3.fallen], c3: await states(c3), cz: [wCz.state, await states(cz), wCz.fallen] })})`);
+    // Review pass 4: a superseded source named in two numbered sets is listed once in fallen.
+    const fA = await thought("F, a source in two sets"), fB = await thought("F, a second source of set 1"), fC = await thought("F, a second source of set 2");
+    const fNote = await thought("F, a note on {A, B} or {A, C}");
+    const fANext = await thought("F, the source's successor", { supersedes: fA });
+    const wTwoSets = await rec(fNote, { entries: [e(fA, "supports", 1), e(fB, "supports", 1), e(fA, "supports", 2), e(fC, "supports", 2)], coverage: "complete" });
+    assert(wTwoSets.ok === true && wTwoSets.state === "unsupported"
+        && JSON.stringify(wTwoSets.fallen) === JSON.stringify([{ source_id: fA, source_state: "superseded", superseded_by: fANext }]),
+      `a superseded source named in two numbered sets makes both fall and is listed once in fallen (${JSON.stringify(wTwoSets)})`);
     // One set {A, B}: losing A loses it.
     const a3 = await thought("report A, joint"), b3 = await thought("report B, joint");
     const s3 = await thought("a conclusion needing both");
@@ -19265,6 +19291,9 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
       // Review pass 3: a relation none of the five, twice in one set, is the validator's relation rule, not a source
       // named twice.
       await rec(tgt, { entries: [e(src, "bogus", 1), e(src, "bogus", 1)], coverage: "unknown" }),
+      // Review pass 4: the relation is compared as written, so an upper-case one, twice, is the validator's relation
+      // rule too.
+      await rec(tgt, { entries: [e(src, "SUPPORTS", 1), e(src, "SUPPORTS", 1)], coverage: "unknown" }),
     ];
     // Review pass 3: a source_id that is not a thought id is BAD_RECORD from the shape check, a value, before any cast
     // to uuid could throw.
@@ -19288,6 +19317,7 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
         && /a contradicting source belongs to no set/.test(bad[7].reason ?? "")
         && /^a contradicting source belongs to no set: entry 2's set must be null, got 1$/.test(bad[8].reason ?? "")
         && /^a support record's entry 1 has relation supports, assumes, summarises, contradicts or derived_from, got 'bogus'$/.test(bad[9].reason ?? "")
+        && /^a support record's entry 1 has relation supports, assumes, summarises, contradicts or derived_from, got 'SUPPORTS'$/.test(bad[10].reason ?? "")
         && typeof notAnId === "object" && notAnId.error === "BAD_RECORD" && /naming its source by a thought id \(source_id\)/.test(notAnId.reason ?? "")
         && (await standing(tgt)) === 0,
       `a malformed record is BAD_RECORD with the rule it broke as its reason, a value, nothing written (${bad.map((r) => r.reason?.slice(0, 50)).join(" | ")} | ${JSON.stringify(notAnId)})`);
@@ -19366,6 +19396,19 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     ];
     assert(kDup.every(([, r, want]) => r.ok === false && r.error === "BAD_RECORD" && want.test(r.reason ?? "")) && (await standing(kFresh)) === 0,
       `a source twice in a set is BAD_RECORD, never unchanged: 1 and 1.0 are one set, and a contradicting source with set null or none is in no set twice, with a record standing or none (${JSON.stringify(kDup.filter(([, r, want]) => !want.test(r.reason ?? "")).map(([k, r]) => `${k}: ${JSON.stringify(r)}`))})`);
+
+    // Review pass 4: the duplicate check reads each of the five relations. For each, a note's standing record [A, B]
+    // in that relation (sets 1 and 2; none for contradicts), then [A, A] in it (set 1; none for contradicts), which a
+    // missed duplicate would answer unchanged.
+    const relDup: [string, Rec][] = [];
+    for (const rel of ["supports", "assumes", "summarises", "contradicts", "derived_from"]) {
+      const note = await thought(`K, a note whose record is in relation ${rel}`);
+      const set = (n: number) => (rel === "contradicts" ? null : n);
+      const standingRec = await rec(note, { entries: [e(kA, rel, set(1)), e(kB, rel, set(2))], coverage: "unknown" });
+      relDup.push([rel, standingRec.ok ? await rec(note, { entries: [e(kA, rel, set(1)), e(kA, rel, set(1))], coverage: "unknown" }) : standingRec]);
+    }
+    assert(relDup.every(([rel, r]) => r.ok === false && r.error === "BAD_RECORD" && twiceIn(rel === "contradicts" ? "no set" : "set 1").test(r.reason ?? "")),
+      `a source twice in a set is BAD_RECORD in each of the five relations, over a standing record in that relation, never unchanged (${JSON.stringify(relDup.filter(([rel, r]) => !twiceIn(rel === "contradicts" ? "no set" : "set 1").test(r.reason ?? "")))})`);
 
     // Review pass 1: a replaced record leaves the view and the reverse lookup. W's first record names P and Q, its
     // second Q alone: the view holds the second record's row only, P has no dependent W, and Q has one.

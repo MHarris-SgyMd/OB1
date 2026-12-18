@@ -2576,8 +2576,8 @@ if (want("6k")) {
 }
 
 if (want("6l")) {
-  console.log("\n[6l] record_support under a second writer: a raw writer's standing record in flight is waited out on the unique index and answered CONCURRENT_RECORD, a value; two record_support calls on one thought queue on the advisory lock and the second replaces the first; a raw close of the standing record in flight is waited out on its row, and the write lands beside it, or, the close rolled back, replaces the record; a delete of the thought or of a source in flight is waited out and answered THOUGHT_NOT_FOUND or SOURCE_NOT_FOUND (migration 173, SMD-3896 review passes 1 and 2)");
-  type Rec = { ok: boolean; error?: string; id?: string; replaced?: string | null; reason?: string };
+  console.log("\n[6l] record_support under a second writer: a raw writer's standing record in flight is waited out on the unique index and answered CONCURRENT_RECORD, a value; two record_support calls on one thought queue on the advisory lock and the second replaces the first; a raw close of the standing record in flight is waited out on its row, and the write lands beside it, or, the close rolled back, replaces the record; a delete of the thought or of a source in flight is waited out and answered THOUGHT_NOT_FOUND or SOURCE_NOT_FOUND; a content edit of the thought committed while the write waits on a source is not waited out, and the reply says thought_moved, the record naming the version read first (migration 173, SMD-3896 review passes 1, 2 and 4)");
+  type Rec = { ok: boolean; error?: string; id?: string; replaced?: string | null; reason?: string; thought_moved?: boolean | null };
   const mk = async (label: string) => ((await sql`SELECT upsert_thought(${`[6l] ${label}`}, '{"metadata":{"source":"test"}}'::jsonb, ${unit(7)}::vector) AS r`)[0].r as { id: string }).id;
   const record = (sources: string[]) => ({ entries: sources.map((source_id, i) => ({ source_id, relation: "supports", set: i + 1 })), coverage: "unknown" });
   const connW = racer();
@@ -2677,6 +2677,34 @@ if (want("6l")) {
       const r = await w;
       assert(waited && r.r.ok === false && r.r.error === "SOURCE_NOT_FOUND" && (await standing(t)) === 0,
         `with a raw delete of a source uncommitted, record_support waits on its row, then answers SOURCE_NOT_FOUND and writes nothing (waited ${waited}, ${JSON.stringify(r.r)})`);
+    }
+    // Arm 6 (review pass 4) — a content edit of the thought while the write waits: a source held FOR UPDATE, record_support
+    // reads the thought's fingerprint under KEY SHARE and waits on the source's; an edit of the thought on a third
+    // connection takes NO KEY UPDATE, which KEY SHARE does not block, and commits; the source released, the write lands
+    // naming the version it read, and its reply says thought_moved.
+    {
+      const a = await mk("a source held while its note is edited"), t = await mk("a note edited while its record is written");
+      const [{ f: readFp }] = (await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${t}::uuid`) as { f: string }[];
+      await connW.unsafe("BEGIN");
+      await connW`SELECT 1 FROM thoughts WHERE id = ${a}::uuid FOR UPDATE`;
+      const w = startWrite(t, record([a]));
+      const waited = await stillWaiting(w);
+      // The edit's wait capped too: were it to wait on the write, the write on the held source, and the holder on it, the
+      // cap ends it, and the row says so.
+      const t0 = Date.now();
+      let edited = "committed";
+      try {
+        await sql.begin(async (tx: SQL) => {
+          await tx`SET LOCAL statement_timeout = '8s'`;
+          await tx`UPDATE thoughts SET content = '[6l] a note edited while its record is written, edited', content_fingerprint = content_fingerprint_of('[6l] a note edited while its record is written, edited') WHERE id = ${t}::uuid`;
+        });
+      } catch (err) { edited = `failed: ${(err as Error).message}`; }
+      const editMs = Date.now() - t0;
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      const [row] = (await sql`SELECT f.payload->>'fingerprint' AS stored, t.content_fingerprint AS now FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id WHERE f.thought_id = ${t}::uuid AND f.kind = 'support' AND f.valid_until IS NULL AND f.superseded_by IS NULL`) as { stored: string; now: string }[];
+      assert(waited && edited === "committed" && r.r.ok === true && r.r.thought_moved === true && row?.stored === readFp && row?.now !== readFp,
+        `with a source held, a content edit of the thought commits while record_support waits (${edited} after ${editMs} ms), and the write lands naming the version it read, its reply saying thought_moved (waited ${waited}, ${JSON.stringify(r.r)}, ${JSON.stringify({ readFp, row })})`);
     }
   } finally {
     try { await connW.unsafe("ROLLBACK"); } catch { /* no transaction in progress */ }

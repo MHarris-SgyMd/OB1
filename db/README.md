@@ -2765,8 +2765,8 @@ record's `state` as `support_of` reads it at once, the sources in a set
 set, never) and `thought_moved` (an edit committing while the write runs is not
 waited out); its `entries` and `sets` count the row as stored, and an empty
 fingerprint is read as omitted. `support_of(thought)` reads it one level deep:
-each source standing, moved (still counted), superseded_here (superseded by
-the thought itself, still counted: its content lives on there), superseded,
+each source standing, moved (still counted), superseded_here (on the thought's
+own supersedes chain, still counted: its content lives on there), superseded,
 forgotten or gone, each set standing or fallen, and the thought supported,
 unsupported or none, never first-hand; a cycle reads once each way. A thought
 known only through `derived_from` is listed, not judged (the maintainer's
@@ -2784,7 +2784,8 @@ lookup, through a GIN index on the entries and 025's index on `derived_from`
 the view. Needs 016, 025, 042, 053, 068, 111, 116, 117, 134 and 139, refusing by
 name without them; a re-apply is a no-op. test-schema [157], test-live [6l]
 (a second writer in flight: CONCURRENT_RECORD, the advisory lock's queue, the
-row locks, a raw close committed or rolled back).
+row locks, a raw close committed or rolled back, a content edit in flight said in
+`thought_moved`).
 
 Migration 172 adds a fifth priority finding, **override** (SMD-5390 PR 1). An agent
 key's `set_priority` lands at the agent tier and loses to board-sync's copy of Linear at
