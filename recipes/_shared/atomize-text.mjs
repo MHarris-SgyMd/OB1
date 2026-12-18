@@ -22,7 +22,9 @@
  * and a prompt-injection payload could trigger tool calls on the host
  * (filesystem/network) — classic untrusted-input → agent-with-tools problem.
  * gmail-smart-pull's copy kept the same branch until SMD-1251 removed it.
- * Use one of the three HTTP/CLI providers below; they only generate text.
+ * Use one of the three providers below. The two HTTP APIs only generate text;
+ * claude-cli runs `claude -p`, an agent, which claude-cli.mjs shuts in: no
+ * tools, settings or MCP servers, and none of the run's keys (SMD-5449).
  *
  * API:
  *   atomizeText(text, {

@@ -7597,7 +7597,7 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
       refusedArg(() => raArgs([`--id=${r1}`, "--retry-kept"])), refusedArg(() => bfArgs(["--since=2026-04-20T10:00"])),
     ];
     const okArgs = [raArgs(["--all", "--limit=5", "--min-words=0", "--provider=anthropic", "--retry-kept"]), bfArgs(["--since=2026-04-20"]), bfArgs(["--since=2026-04-20T10:00:00Z", "--limit=3"])];
-    assert(flagWords.every((w) => w.length > 0) && flagWords[0].startsWith("--limit takes a whole number") && flagWords[3].includes("claude-cli is not offered for mail") && flagWords[6].startsWith("--since takes an ISO date")
+    assert(flagWords.every((w) => w.length > 0) && flagWords[0].startsWith("--limit takes a whole number") && flagWords[3].includes("claude -p is an agent, and a mail's text is untrusted") && flagWords[6].startsWith("--since takes an ISO date")
         && okArgs[0].limit === 5 && okArgs[0].minWords === 0 && okArgs[0].provider === "anthropic" && okArgs[0].retryKept === true && okArgs[1].since === "2026-04-20" && okArgs[2].limit === 3
         && exitCodeOf({ failed: 0, left_out: 0, refused: 0 }) === 0 && exitCodeOf({ failed: 0, left_out: 1, refused: 0 }) === 2 && exitCodeOf({ failed: 0, left_out: 0, refused: 1 }) === 2
         && exitCodeOf({ failed: 0, left_out: 0, refused: 0, more: 4 }) === 3 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, more: 4 }) === 2 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, stopped: true }) === 1

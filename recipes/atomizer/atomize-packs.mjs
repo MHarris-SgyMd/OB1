@@ -480,7 +480,7 @@ Usage:
 Providers:
   openrouter   OpenRouter API, default (requires OPENROUTER_API_KEY)
   anthropic    Anthropic API direct (requires ANTHROPIC_API_KEY)
-  claude-cli   Shell out to local \`claude\` binary (requires standalone terminal)
+  claude-cli   The local \`claude\` binary, run with no tools, settings or keys (requires standalone terminal)
 
 Known sources: ${KNOWN_SOURCES.join(", ")}
 

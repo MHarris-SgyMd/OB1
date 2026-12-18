@@ -18,6 +18,8 @@
  * Env (from recipes/atomizer/.env.local or process.env):
  *   OPENROUTER_API_KEY   required for --provider=openrouter (default)
  *   ANTHROPIC_API_KEY    required for --provider=anthropic
+ *   CLAUDE_CLI_PATH      optional path to the `claude` binary, for --provider=claude-cli
+ *   CLAUDE_CLI_ENV       optional: more variables to pass `claude`, by name (it gets none of this run's keys)
  */
 
 import path from "node:path";

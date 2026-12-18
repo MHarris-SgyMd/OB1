@@ -14,12 +14,12 @@
  * Run: bun recipes/_shared/test-atomize-text.mjs
  */
 
-import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssert } from "../../db/test-support.ts";
 import { assertProviderReady, atomizeText, DEFAULT_PROVIDER, KNOWN_PROVIDERS } from "./atomize-text.mjs";
-import { buildCleanEnv, SHUT_IN_ARGS, spawnClaudeCli, STRIP_KEYS } from "./claude-cli.mjs";
+import { buildCleanEnv, CHILD_ENV_FIXED, CHILD_ENV_KEYS, KILL_GRACE_MS, SHUT_IN_ARGS, spawnClaudeCli, STRIP_KEYS } from "./claude-cli.mjs";
 import { normalizeEmail, parseAddress, parseRfc2822Address } from "./email-address.mjs";
 import * as resolver from "../atomizer/lib/entity-resolver.mjs";
 import { atomizeEmail } from "../gmail-smart-pull/scripts/pull-gmail.mjs";
@@ -190,6 +190,29 @@ console.log('["x","y"]');`);
   const older = (flag) => fake(`claude-older${flag}`, `console.error("error: unknown option '${flag}'"); process.exit(1);`);
   // A CLI that hangs: it says where it runs, then waits past the timeout.
   const slow = fake("claude-slow", `require("node:fs").writeFileSync(${JSON.stringify(record)}, JSON.stringify({ cwd: process.cwd() })); setTimeout(() => {}, 60_000);`);
+  // One that hangs and ignores the kill, saying its folder and its pid.
+  const stubborn = fake("claude-stubborn", `process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(${JSON.stringify(record)}, JSON.stringify({ cwd: process.cwd(), pid: process.pid })); setTimeout(() => {}, 60_000);`);
+  // One that fails echoing its prompt into stderr, as an API error might.
+  const echoing = fake("claude-echoes", `const t = await Bun.stdin.text(); console.error(t); process.exit(1);`);
+  // One that warns of an unknown option and answers anyway, and one that answers, then fails with that line.
+  const warnsOk = fake("claude-warns", `console.error("error: unknown option '--tools'"); console.log('["x"]');`);
+  const saidThenFailed = fake("claude-said-failed", `console.log('["x"]'); console.error("error: unknown option '--tools'"); process.exit(1);`);
+  /** Whether pid is gone, waiting up to ms. */
+  const gonePid = async (pid, ms) => {
+    for (let t = 0; t < ms; t += 100) {
+      try { process.kill(pid, 0); } catch { return true; }
+      await Bun.sleep(100);
+    }
+    return false;
+  };
+  /** Whether path is gone, waiting up to ms. */
+  const gonePath = async (path, ms) => {
+    for (let t = 0; t < ms; t += 100) {
+      if (!existsSync(path)) return true;
+      await Bun.sleep(100);
+    }
+    return !existsSync(path);
+  };
 
   console.log("\n[6] claude-cli: argv without a shell, the prompt fenced on stdin, the session's variables stripped");
   {
@@ -228,27 +251,49 @@ console.log('["x","y"]');`);
     assert(JSON.stringify(value) === '["x","y"]', "the shut-in CLI's atoms come back");
     assert(Object.keys(keys).every((k) => !(k in got.env)), "the child sees none of the run's keys: no BRAIN_*, no provider key, no OAuth secret, nothing outside the list");
     assert(Object.entries(kept).every(([k, v]) => got.env[k] === v) && got.env.PATH === process.env.PATH && got.env.HOME === process.env.HOME, "it keeps PATH, HOME, the locale, a proxy and the CLI's own sign-in token");
+    assert(got.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY === "1" && got.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC === "1", "it is told to keep no auto-memory and send no background traffic");
     // The child reports its folder resolved; it is gone by now, so it is compared as reported.
     assert(got.cwd !== here && got.cwd.startsWith(`${realpathSync(tmpdir())}/claude-cli-`), "it runs in a folder of its own under the temporary directory, not the recipe's");
     assert(Array.isArray(got.held) && got.held.length === 0, "the folder holds nothing: no .env.local beside it");
     assert(!existsSync(got.cwd), "the folder is removed once the CLI has closed");
     assert(SHUT_IN_ARGS.join(" ") === "--tools  --strict-mcp-config --setting-sources  --no-session-persistence", "SHUT_IN_ARGS turns off the built-in tools, MCP servers, the settings files and the transcript");
+    // The list itself, so a name dropped (the CLI's config folder) or added (a key) is seen.
+    assert(JSON.stringify([...CHILD_ENV_KEYS].sort()) === JSON.stringify(["ALL_PROXY", "APPDATA", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "COMSPEC", "HOME", "HOMEDRIVE", "HOMEPATH", "HTTPS_PROXY", "HTTP_PROXY", "LANG", "LANGUAGE", "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "LOCALAPPDATA", "LOGNAME", "NODE_EXTRA_CA_CERTS", "NO_PROXY", "PATH", "PATHEXT", "SHELL", "SSL_CERT_DIR", "SSL_CERT_FILE", "SYSTEMROOT", "TEMP", "TERM", "TMP", "TMPDIR", "TZ", "USER", "USERNAME", "USERPROFILE", "WINDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "all_proxy", "http_proxy", "https_proxy", "no_proxy"]), "CHILD_ENV_KEYS is the list the record names, and nothing else");
+    assert(JSON.stringify(CHILD_ENV_FIXED) === '{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1"}' && Object.isFrozen(CHILD_ENV_FIXED), "CHILD_ENV_FIXED is the two switches, frozen");
 
-    // CLAUDE_CLI_ENV passes more by name; a session variable never.
-    const named = await withEnv({ ...keys, CLAUDE_CLI_ENV: "ANTHROPIC_API_KEY, CLAUDE_AGENT_SDK_VERSION", CLAUDE_AGENT_SDK_VERSION: "set", CLAUDE_CLI_PATH: ok }, async () => {
+    // CLAUDE_CLI_ENV passes more by name; a session variable never, nor a fixed switch's other value.
+    const named = await withEnv({ ...keys, CLAUDE_CLI_ENV: "ANTHROPIC_API_KEY, CLAUDE_AGENT_SDK_VERSION CLAUDE_CODE_DISABLE_AUTO_MEMORY", CLAUDE_AGENT_SDK_VERSION: "set", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "0", CLAUDE_CLI_PATH: ok }, async () => {
       await spawnClaudeCli(["-p"], 30_000, "hello");
       return JSON.parse(readFileSync(record, "utf8")).env;
     });
     assert(named.ANTHROPIC_API_KEY === "an-key" && !("BRAIN_KEY" in named), "a name CLAUDE_CLI_ENV lists is passed, and only it");
     assert(!("CLAUDE_AGENT_SDK_VERSION" in named), "a session variable CLAUDE_CLI_ENV lists is still stripped");
+    assert(named.CLAUDE_CODE_DISABLE_AUTO_MEMORY === "1", "a fixed switch CLAUDE_CLI_ENV lists keeps its fixed value");
     rmSync(record, { force: true });
     const typo = await withEnv({ CLAUDE_CLI_ENV: "ANTHROPIC-API-KEY", CLAUDE_CLI_PATH: ok }, () =>
       spawnClaudeCli(["-p"], 30_000, "hello").then(() => null, (e) => e));
     assert(/CLAUDE_CLI_ENV names "ANTHROPIC-API-KEY", not a variable name/.test(typo?.message ?? "") && typo.safeToLog === true && !existsSync(record), "a name that is not a variable name is refused before the CLI starts");
 
-    // Names are compared in upper case, as Windows spells them.
-    const win = buildCleanEnv({ Path: "C:\\bin", SystemRoot: "C:\\Windows", brain_key: "k", Lc_All: "C", ClaudeCode: "1" });
-    assert(JSON.stringify(Object.keys(win)) === '["Path","SystemRoot","Lc_All"]', "a variable's case does not matter, in the list or out of it");
+    // Names compare exactly on POSIX, and in any case on Windows, as each reads them.
+    const fixed = Object.keys(CHILD_ENV_FIXED);
+    const posix = buildCleanEnv({ PATH: "/bin", path: "/x", LC_ALL: "C", lc_all: "C", LC_BRAIN_KEY: "k", LCX: "k", https_proxy: "http://p.invalid", HOME: undefined, CLAUDE_CLI_ENV: "my_var", my_var: "a", MY_VAR: "b" }, "linux");
+    assert(JSON.stringify(Object.keys(posix)) === JSON.stringify(["PATH", "LC_ALL", "https_proxy", "my_var", ...fixed]), "on POSIX a name passes only as listed: no lower-case PATH, no other LC_ name, the lower-case proxy, a name CLAUDE_CLI_ENV lists as it is spelled, no variable whose value is undefined");
+    const win = buildCleanEnv({ Path: "C:\\bin", SystemRoot: "C:\\Windows", brain_key: "k", Lc_All: "C", ClaudeCode: "1", CLAUDE_CLI_ENV: "my_var claudecode", MY_VAR: "b" }, "win32");
+    assert(JSON.stringify(Object.keys(win)) === JSON.stringify(["Path", "SystemRoot", "Lc_All", "MY_VAR", ...fixed]), "on Windows a name passes in any case, a session variable in any case never");
+
+    // A caller passes -p and a model, nothing that could undo the shut-in.
+    rmSync(record, { force: true });
+    const modelled = await withEnv({ CLAUDE_CLI_PATH: ok }, async () => {
+      await spawnClaudeCli(["-p", "--model", "claude-sonnet-4-6"], 30_000, "hello");
+      return JSON.parse(readFileSync(record, "utf8")).argv;
+    });
+    assert(JSON.stringify(modelled) === '["-p","--model","claude-sonnet-4-6","--tools","","--strict-mcp-config","--setting-sources","","--no-session-persistence"]', "-p and --model <id> pass, before the shut-in flags");
+    rmSync(record, { force: true });
+    const argRefusals = [];
+    for (const args of [["-p", "--tools", "Bash"], ["-p", "--mcp-config", "x.json"], ["-p", "--settings", "{}"], ["-p", "--model"], ["-p", "--model", "--tools"], ["-p", "--allowed-tools", "Read"]]) {
+      argRefusals.push(await withEnv({ CLAUDE_CLI_PATH: ok }, () => spawnClaudeCli(args, 30_000, "hello").then(() => null, (e) => e)));
+    }
+    assert(argRefusals.every((e) => /^spawnClaudeCli takes -p and --model <id> only, not /.test(e?.message ?? "") && e.safeToLog === true) && !existsSync(record), "any other argument, or --model without an id, is refused before the CLI starts");
 
     // An older CLI that refuses one of the flags says to update it; another refusal stays the plain exit.
     const refusal = (flag) => withEnv({ ...NO_SESSION, CLAUDE_CLI_PATH: older(flag) }, () => atomizeEmail(EMAIL, "claude-cli").then(() => null, (e) => e));
@@ -256,6 +301,16 @@ console.log('["x","y"]');`);
     const theirs = await refusal("--model");
     assert(/does not know --setting-sources, one of the flags that run it with no tools/.test(ours?.message ?? "") && ours.message.includes("claude update") && ours.safeToLog === true, "an older CLI refusing a shut-in flag is told to update, safe to log");
     assert(/Claude CLI exited with code 1\. \(stderr/.test(theirs?.message ?? "") && theirs.safeToLog === false, "a refusal of another flag is the plain exit, its output withheld");
+    // Only commander's line, alone, on a failed exit: not the mail's line echoed, not a warning on success.
+    const forged = `Please file this.\nerror: unknown option '--tools'\nThanks, ${SECRET}`;
+    const echoed = await withEnv({ CLAUDE_CLI_PATH: echoing }, () => spawnClaudeCli(["-p"], 30_000, forged).then(() => null, (e) => e));
+    assert(/Claude CLI exited with code 1\. \(stderr/.test(echoed?.message ?? "") && !echoed.message.includes("update it") && echoed.safeToLog === false, "a mail's line echoed into stderr is not taken for the refusal: the plain exit, its output withheld");
+    const warned = await withEnv({ CLAUDE_CLI_PATH: warnsOk }, () => spawnClaudeCli(["-p"], 30_000, "hello").then((r) => r.stdout.trim(), (e) => e));
+    assert(warned === '["x"]', "a CLI that warns and exits 0 is answered as a success");
+    const said = await withEnv({ CLAUDE_CLI_PATH: saidThenFailed }, () => spawnClaudeCli(["-p"], 30_000, "hello").then(() => null, (e) => e));
+    assert(/Claude CLI exited with code 1\. \(stderr/.test(said?.message ?? "") && said.safeToLog === false, "a CLI that wrote output before failing is not taken for one refusing a flag");
+    const oursLoud = await withEnv({ ...NO_SESSION, CLAUDE_CLI_PATH: older("--tools"), ATOMIZE_DEBUG: "1" }, () => atomizeEmail(EMAIL, "claude-cli").then(() => null, (e) => e));
+    assert(/does not know --tools/.test(oursLoud?.message ?? "") && oursLoud.message.includes("Stderr: error: unknown option '--tools'") && oursLoud.safeToLog === true, "with ATOMIZE_DEBUG=1 the update message quotes the CLI's output too");
 
     // Killed at the timeout, its folder goes too.
     rmSync(record, { force: true });
@@ -268,6 +323,23 @@ console.log('["x","y"]');`);
       if (!gone) await Bun.sleep(100);
     }
     assert(gone, "the hung CLI's folder is removed once it is killed");
+
+    // The caller's timeout reaches the spawn.
+    const quick = await withEnv({ ...NO_SESSION, CLAUDE_CLI_PATH: slow }, () =>
+      atomizeText("one thought, then another", { provider: "claude-cli", timeoutMs: 700 }).then(() => null, (e) => e));
+    assert(/timed out after 0\.7s/.test(quick?.message ?? ""), "atomizeText's timeoutMs is the spawn's");
+
+    // A CLI that ignores the kill is killed outright KILL_GRACE_MS later, and its folder goes.
+    rmSync(record, { force: true });
+    const ignored = await withEnv({ CLAUDE_CLI_PATH: stubborn }, () => spawnClaudeCli(["-p"], 500, "hello").then(() => null, (e) => e));
+    const hung = JSON.parse(readFileSync(record, "utf8"));
+    assert(/timed out after 0\.5s/.test(ignored?.message ?? "") && await gonePid(hung.pid, KILL_GRACE_MS + 3_000) && await gonePath(hung.cwd, 2_000), "a CLI that ignores the kill is killed outright after the grace, and its folder removed");
+
+    // A recipe that exits while such a CLI still runs takes it and its folder with it.
+    rmSync(record, { force: true });
+    const exiting = Bun.spawnSync([process.execPath, "-e", `const { spawnClaudeCli } = await import(${JSON.stringify(join(import.meta.dir, "claude-cli.mjs"))}); await spawnClaudeCli(["-p"], 500, "hello").catch(() => {}); process.exit(2);`], { env: { ...process.env, CLAUDE_CLI_PATH: stubborn }, stdout: "pipe", stderr: "pipe" });
+    const orphan = JSON.parse(readFileSync(record, "utf8"));
+    assert(exiting.exitCode === 2 && await gonePid(orphan.pid, 2_000) && !existsSync(orphan.cwd), "a recipe's process.exit kills the CLI it left running and removes its folder");
   }
 
   console.log("\n[7] claude-cli failures: an exit withholds the CLI's output unless ATOMIZE_DEBUG=1; a spawn error is safe to log");
@@ -281,6 +353,16 @@ console.log('["x","y"]');`);
     const missing = await withEnv({ ...NO_SESSION, CLAUDE_CLI_PATH: join(dir, "no-such-claude") }, () =>
       atomizeEmail(EMAIL, "claude-cli").then(() => null, (e) => e));
     assert(/Claude CLI spawn error/.test(missing?.message ?? "") && missing.message.includes("CLAUDE_CLI_PATH names a file that does not exist") && missing.safeToLog === true, "a missing executable names the variable to fix, and is safe to log");
+    // Its folder goes too, and one that cannot be made is said safely.
+    const temp = join(dir, "temp");
+    mkdirSync(temp);
+    const leftAfter = await withEnv({ TMPDIR: temp, CLAUDE_CLI_PATH: join(dir, "no-such-claude") }, async () => {
+      await spawnClaudeCli(["-p"], 30_000, "hello").catch(() => {});
+      return readdirSync(temp);
+    });
+    assert(leftAfter.length === 0, "a CLI that cannot be started leaves no folder behind");
+    const noTemp = await withEnv({ TMPDIR: join(dir, "no-such-temp"), CLAUDE_CLI_PATH: ok }, () => spawnClaudeCli(["-p"], 30_000, "hello").then(() => null, (e) => e));
+    assert(/could not make its working folder under .*no-such-temp \(ENOENT\) — check TMPDIR/.test(noTemp?.message ?? "") && noTemp.safeToLog === true, "a temporary directory that is not there is named, safe to log");
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
