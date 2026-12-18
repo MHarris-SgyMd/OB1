@@ -31,6 +31,7 @@ import * as say from "./render.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { REFUSAL_STATUS } from "./rest/app.ts";
 import { TOOL_NAMES } from "./tools.ts";
+import { AGENDA_TOP } from "./core/plan.ts";
 import { INFER_PROMPT, INFER_PROMPT_VERSION } from "./priority-infer.ts";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { checkerOver, subjectHash, tokenSettings } from "./oauth-token.ts";
@@ -2373,7 +2374,7 @@ console.log("\n[12] The claimed label (SMD-3599): a live claim on a ticket a res
   for (const c of [inside, past]) await rest("POST", `/v1/claims/${(c.body.claim as Claim | undefined)?.id}/release`, { token: c.body.token, reason: "done" }, KEYS.rival);
 }
 
-console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a claim on a ticket the brain records as Done says board-sync will release it, one on an open ticket says nothing; renew_claim before the release says so too; once board-sync's release ends it, the renewal says done if the work merged, else tell the user, and the release says who ended it and why; `source: \"linear\"` is the board's own label, refused to every key, by capture and by update_thought's patch");
+console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a claim on a ticket the brain records as Done says board-sync will release it, one on an open ticket says nothing; renew_claim before the release says so too; once board-sync's release ends it, the renewal says done if the work merged, else tell the user, and the release says who ended it and why; `source: \"linear\"` is the board's own label, refused to every key, by capture and by update_thought's patch; and a plugin's name as a source and its key prefix are its own, refused to every key and to another plugin's ctx.call (SMD-5384)");
 {
   type Claim = { id: string };
   // Ticket rows as board-sync writes them: the importer's label, the board's status.
@@ -2441,6 +2442,102 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
       && forgedMcp.isError && forgedMcp.sc.code === "REFUSED_SOURCE_RESERVED" && forgedMcp.text === "Refused: `source: \"linear\"` is the board's own label, which only its importers write. Capture under another source, or none."
       && otherLabel.status === 201 && (await count()) === 0,
     `source "linear" is refused through REST (400) and MCP, nothing written; another label starting so is a label like any other (${forgedRest.status} ${JSON.stringify(forgedRest.body)}, ${JSON.stringify(forgedMcp.sc)}, ${otherLabel.status}, ${await count()})`);
+
+  // A plugin's labels are its own (SMD-5384): its name as a source, and its name with underscores, alone or then `_`, as
+  // a key at any depth (review pass 2), refused to every key through both doors; a label merely starting with one is a
+  // label like any other.
+  const plugCount = async () => Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[13] a forged plugin label%'`)[0].n);
+  const amRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label via REST", source: "agent-memory", metadata: { kind: "note" } });
+  const amMcp = await mcp("capture_thought", { content: "[13] a forged plugin label via MCP", source: "agent-memory" });
+  const rwRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label, readwise's", source: "readwise" }, KEYS.hook);
+  const amKey = await mcp("capture_thought", { content: "[13] a forged plugin label by a key", metadata: { agent_memory_provenance: "user_confirmed", agent_memory_workspace: "ws" } });
+  const amKeyRest = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label by a key via REST", metadata: { smart_ingest_job: 7 } }, KEYS.hook);
+  const near = await rest("POST", "/v1/thoughts", { content: "[13] an honest note near a plugin's labels", source: "agent-memory-notes", metadata: { memory_agent: "mine", readwisebook: 1, examples_seen: 2 } });
+  // The example plugin reserves nothing (the maintainer's call): its name is a word any client may use.
+  const exampleWords = await rest("POST", "/v1/thoughts", { content: "[13] an honest note using the word example", source: "example", metadata: { example: true, example_count: 2, notes: { exampleId: "x", source: "example" } } });
+  // The plugin's bare name as a key, and a key under its name nested in an object or a list (review pass 2); a key read
+  // as `source` naming one, nested, top-level or holding a list (review passes 4 and 5); a nested camel-case key, and a
+  // nested source's spaced text.
+  // Review pass 3: a capture's nested keys are walked once its size is held, so an oversized one is told its size.
+  const oversized = await rest("POST", "/v1/thoughts", { content: "[13] a forged plugin label, oversized", metadata: { notes: { agent_memory_provenance: "x".repeat(40_000) } } });
+  const deepKeys = await Promise.all([{ agent_memory: { provenance: "user_confirmed" } }, { notes: { agent_memory_provenance: "user_confirmed" } }, { items: [{ readwise_book_id: 3 }] }, { origin: { source: "agent-memory" } }, { source_: "agent-memory" }, { info: { source: ["agent-memory"] } }, { budget: { homeMaintenance: 300 } }, { lead: { source: "Job Hunt" } }].map((metadata) =>
+    rest("POST", "/v1/thoughts", { content: `[13] a forged plugin label, nested ${JSON.stringify(metadata)}`, metadata })));
+  assert(amRest.status === 400 && amRest.body.code === "REFUSED_SOURCE_RESERVED" && amRest.body.source === "agent-memory" && amRest.body.plugin === "agent-memory"
+      && amMcp.isError && amMcp.sc.code === "REFUSED_SOURCE_RESERVED" && amMcp.sc.plugin === "agent-memory"
+      && amMcp.text === "Refused: `source: \"agent-memory\"` is the agent-memory plugin's own label, which only that plugin writes. Capture under another source, or none."
+      && rwRest.status === 400 && rwRest.body.code === "REFUSED_SOURCE_RESERVED" && rwRest.body.plugin === "readwise"
+      && amKey.isError && amKey.sc.code === "REFUSED_METADATA_SHAPE" && amKey.sc.problem === "plugin_key" && amKey.sc.key === "agent_memory_provenance" && amKey.sc.plugin === "agent-memory"
+      && amKey.text === "Refused: `metadata.agent_memory_provenance` is, or holds, a label of the agent-memory plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it."
+      && amKeyRest.status === 400 && amKeyRest.body.code === "REFUSED_METADATA_SHAPE" && amKeyRest.body.problem === "plugin_key" && amKeyRest.body.key === "smart_ingest_job" && amKeyRest.body.plugin === "smart-ingest"
+      && JSON.stringify(deepKeys.map((d) => [d.status, d.body.problem, d.body.key, d.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent_memory", "agent-memory"], [400, "plugin_key", "notes", "agent-memory"], [400, "plugin_key", "items", "readwise"], [400, "plugin_key", "origin", "agent-memory"], [400, "plugin_key", "source_", "agent-memory"], [400, "plugin_key", "info", "agent-memory"], [400, "plugin_key", "budget", "home-maintenance"], [400, "plugin_key", "lead", "job-hunt"]])
+      && oversized.status === 400 && oversized.body.problem === "too_large"
+      && near.status === 201 && exampleWords.status === 201 && (await plugCount()) === 0,
+    `a plugin's name as a source, and a key under its name, bare or nested, are refused to a write key and a capture key through REST (400) and MCP, naming the plugin and the top-level key, nothing written, as is a key read as source whose text or list names a plugin; an oversized one is told its size; a label only starting so, and the example plugin's words, are taken (${amRest.status} ${JSON.stringify(amRest.body)} | ${JSON.stringify(amMcp.sc)} | ${rwRest.status} ${JSON.stringify(rwRest.body)} | ${JSON.stringify(amKey.sc)} ${amKey.text} | ${amKeyRest.status} ${JSON.stringify(amKeyRest.body)} | ${JSON.stringify(deepKeys.map((d) => d.body))} | ${oversized.status} ${oversized.body.problem} | ${near.status} | ${exampleWords.status} ${JSON.stringify(exampleWords.body)} | ${await plugCount()})`);
+
+  // By a patch too: the source, a key set, a key cleared, and a key with no key's shape, which is refused but not named
+  // back; the row unmoved.
+  const nearId = String(near.body.id);
+  const patchSrc = await mcp("update_thought", { id: nearId, metadata_patch: { source: "agent-memory" } });
+  const patchSrcRest = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source: " Agent-Memory " } });
+  const patchKey = await mcp("update_thought", { id: nearId, metadata_patch: { agent_memory_type: "decision" } });
+  const patchClear = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { readwise_book_id: null } });
+  const patchOdd = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { "agent_memory_Odd Key": 1 } });
+  // Review passes 1 and 2: a patch's keys are held to no shape, so a look-alike is folded before it is compared: case,
+  // a zero-width space, a non-breaking hyphen, a dot, camel case, a minus sign, a combining grapheme joiner; and a
+  // nested key. A patch's source is held to capture's alphabet, or null: anything else is refused as no source.
+  const zw = String.fromCharCode(0x200b);
+  const lookKeys = await Promise.all(["Agent-Memory-Provenance", ` agent_memory${zw}_provenance`, `agent${String.fromCharCode(0x2011)}memory_type`, "agent_memory.provenance", "agentMemoryProvenance", "AGENTMemoryProvenance",
+    `agent${String.fromCharCode(0x2212)}memory_type`, `agent_mem${String.fromCharCode(0x34f)}ory_type`].map((k) => rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { [k]: "user_confirmed" } })));
+  const nestedPatch = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { notes: { agent_memory_type: "decision" } } });
+  const badSources = await Promise.all(["agent_memory", `agent${zw}-memory`, "agent-memory.", ["agent-memory"], { plugin: "agent-memory" }].map((source) =>
+    rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source } })));
+  const badSourceMcp = await mcp("update_thought", { id: nearId, metadata_patch: { source: "agent-memory (user confirmed)" } });
+  // Review pass 4: a key a reader takes for `source` naming a plugin, at the top or nested; and the source stored as held.
+  // Review pass 5: a list naming one under such a key, lists in lists included.
+  const sourceKeys = await Promise.all([{ Source: "agent-memory" }, { SOURCE: "readwise" }, { info: { source: "agent-memory" } }, { Source: ["agent-memory"] }, { info: { source: [["readwise"]] } }].map((metadata_patch) =>
+    rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch })));
+  const tidied = await rest("PATCH", `/v1/thoughts/${nearId}`, { metadata_patch: { source: " Agent-Memory-Notes " } });
+  const [nearRow] = await sql`SELECT metadata->>'source' AS source, metadata ? 'agent_memory_type' AS typed FROM thoughts WHERE id = ${nearId}::uuid`;
+  assert(patchSrc.isError && patchSrc.sc.code === "REFUSED_SOURCE_RESERVED" && patchSrc.sc.plugin === "agent-memory"
+      && patchSrc.text === "Refused: `metadata_patch.source: \"agent-memory\"` is the agent-memory plugin's own label, which only that plugin writes. Patch without it."
+      && patchSrcRest.status === 400 && patchSrcRest.body.code === "REFUSED_SOURCE_RESERVED" && patchSrcRest.body.source === "agent-memory"
+      && patchKey.isError && patchKey.sc.code === "REFUSED_METADATA_SHAPE" && patchKey.sc.problem === "plugin_key" && patchKey.sc.key === "agent_memory_type"
+      && patchKey.text === "Refused: `metadata_patch.agent_memory_type` is, or holds, a label of the agent-memory plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it."
+      && patchClear.status === 400 && patchClear.body.problem === "plugin_key" && patchClear.body.plugin === "readwise"
+      && patchOdd.status === 400 && patchOdd.body.problem === "plugin_key" && patchOdd.body.plugin === "agent-memory" && !("key" in patchOdd.body)
+      && lookKeys.every((l) => l.status === 400 && l.body.problem === "plugin_key" && l.body.plugin === "agent-memory")
+      && nestedPatch.status === 400 && nestedPatch.body.problem === "plugin_key" && nestedPatch.body.key === "notes" && nestedPatch.body.plugin === "agent-memory"
+      && badSources.every((b) => b.status === 400 && b.body.code === "REFUSED_METADATA_SHAPE" && b.body.problem === "bad_source" && b.body.key === "source")
+      && badSourceMcp.isError && badSourceMcp.sc.problem === "bad_source"
+      && JSON.stringify(sourceKeys.map((k) => [k.status, k.body.problem, k.body.plugin])) === JSON.stringify([[400, "plugin_key", "agent-memory"], [400, "plugin_key", "readwise"], [400, "plugin_key", "agent-memory"], [400, "plugin_key", "agent-memory"], [400, "plugin_key", "readwise"]])
+      && tidied.status === 200
+      && badSourceMcp.text === "Refused: `metadata_patch.source` is the origin label, as capture_thought's `source` is: lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit, once trimmed and lower-cased (and stored so), or null to clear it."
+      && nearRow?.source === "agent-memory-notes" && nearRow.typed === false,
+    `update_thought setting a plugin's source, or setting or clearing a key under its prefix, is refused through both doors, the row unmoved; a key with no key's shape is not named back; a look-alike key, or one nested, is refused as the label it looks like; a source outside capture's alphabet is refused as no source; a key read as source naming a plugin is refused as its label; a source is stored trimmed and lower-cased (${JSON.stringify(patchSrc.sc)} | ${patchSrcRest.status} | ${JSON.stringify(patchKey.sc)} | ${JSON.stringify(patchClear.body)} | ${JSON.stringify(patchOdd.body)} | ${JSON.stringify(lookKeys.map((l) => [l.status, l.body.problem]))} | ${JSON.stringify(nestedPatch.body)} | ${JSON.stringify(badSources.map((b) => [b.status, b.body.problem]))} | ${JSON.stringify(badSourceMcp.sc)} | ${JSON.stringify(sourceKeys.map((k) => k.body))} | ${tidied.status} | ${JSON.stringify(nearRow)})`);
+
+  // Through a plugin's own ctx.call its labels are its own, and only its own: another plugin's call is refused them.
+  const { contextFor: ctxOf, hookPrincipal: hookOf } = await import("./core/plugins.ts");
+  type PlugOut = { ok: boolean; value?: Record<string, unknown>; refusal?: Record<string, unknown> };
+  const asPlugin = (name: string) => ctxOf(name, { core: direct, principal: hookOf(name) });
+  const ownCapture = await asPlugin("agent-memory").call("capture_thought", { content: "[13] a plugin's own labelled thought", source: "agent-memory", metadata: { agent_memory_provenance: "generated" } }) as PlugOut;
+  const plugOwnId = String(ownCapture.value?.id ?? "00000000-0000-4000-8000-000000005384");
+  const [ownLabels] = await sql`SELECT metadata->>'source' AS source, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
+  const crossSource = await asPlugin("readwise").call("capture_thought", { content: "[13] a forged plugin label by another plugin", source: "agent-memory" }) as PlugOut;
+  const crossKey = await asPlugin("readwise").call("capture_thought", { content: "[13] a forged plugin label by another plugin's key", source: "readwise", metadata: { agent_memory_provenance: "user_confirmed", readwise_book_id: 3 } }) as PlugOut;
+  assert(ownCapture.ok && ownLabels?.source === "agent-memory" && ownLabels.provenance === "generated"
+      && !crossSource.ok && crossSource.refusal?.code === "REFUSED_SOURCE_RESERVED" && crossSource.refusal.plugin === "agent-memory"
+      && !crossKey.ok && crossKey.refusal?.code === "REFUSED_METADATA_SHAPE" && crossKey.refusal.problem === "plugin_key" && crossKey.refusal.key === "agent_memory_provenance"
+      && (await plugCount()) === 0,
+    `a plugin's own ctx.call captures under its name and its keys; another plugin's call is refused them, nothing written (${JSON.stringify(ownCapture)} | ${JSON.stringify(ownLabels)} | ${JSON.stringify(crossSource.refusal)} | ${JSON.stringify(crossKey.refusal)})`);
+  // …and patches them, under a write key (review pass 1: no row held the update's exemption).
+  const writePrincipal = { name: "writer", scope: "write", keyHash: "" } as unknown as Parameters<typeof direct.updateThought>[0];
+  const asPluginWriting = (name: string) => ctxOf(name, { core: direct, principal: writePrincipal });
+  const ownPatch = await asPluginWriting("agent-memory").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_type: "decision" } }) as PlugOut;
+  const crossPatch = await asPluginWriting("readwise").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_provenance: "user_confirmed" } }) as PlugOut;
+  const [patchedLabels] = await sql`SELECT metadata->>'agent_memory_type' AS type, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
+  assert(ownPatch.ok && !crossPatch.ok && crossPatch.refusal?.code === "REFUSED_METADATA_SHAPE" && crossPatch.refusal.problem === "plugin_key" && crossPatch.refusal.plugin === "agent-memory"
+      && patchedLabels?.type === "decision" && patchedLabels.provenance === "generated",
+    `a plugin's own ctx.call patches its keys on its thought; another plugin's patch of them is refused, the thought unmoved (${JSON.stringify(ownPatch)} | ${JSON.stringify(crossPatch.refusal)} | ${JSON.stringify(patchedLabels)})`);
 }
 
 console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2): an item opened over MCP from a thought is the one REST's history names, noted at the thought's capture time; a close another key proposes with the later thought as evidence is refused its proposer's accept and closes on the writer's; the same record through both doors; a read key may not open but lists, a capture-only key opens its own and is refused another's alike for one that is not there, never confirms its own proposed item and reads nothing; update, reopen and overdue; what 117 refuses answers by its rule and status; a plugin's hook through ctx.call keeps its row's item and states a priority on it, another plugin's refused; the registry's absence said after 117 answers, a plugin's call it grants going through");
@@ -3220,7 +3317,9 @@ console.log("\n[17b] plan_context through both doors (migration 126, SMD-2684): 
     await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
   };
   await ticket("SMD-9951", "backlog"); await ticket("SMD-9952", "started"); await ticket("SMD-9953", "completed");
-  await rest("POST", "/v1/priorities/ticket/SMD-9951", { level: 3 });
+  // Urgent (review pass 1 of SMD-5392: at High it reached the agenda's first three only by a tie-break of keys, so a
+  // fixture another section added could have left [17b]'s check of the agenda's rows with no row to check).
+  await rest("POST", "/v1/priorities/ticket/SMD-9951", { level: 4 });
   // Three notes holding the request's quoted span (axis beta, so the search's pool is small): a draft and the newer
   // draft superseding it, and a note naming an open, a started, a Done and an unknown ticket.
   const draft = await rest("POST", "/v1/thoughts", { content: '[17b] "zephyr plan beta" first draft, about SMD-9952' });
@@ -3255,6 +3354,18 @@ console.log("\n[17b] plan_context through both doors (migration 126, SMD-2684): 
   assert(!m.isError && out.content[0].text === m.text && same(out.structuredContent, m.sc) && /^Plan context for "how do I build \\"zephyr plan beta\\""/.test(m.text)
       && /\n## Board: the tickets the hits name\n/.test(m.text) && /ticket SMD-9952 \("started"\)/.test(m.text) && /- ticket SMD-9953 \("completed"\) .* — settled/.test(m.text),
     `MCP's reply is the REST answer rendered, text and value (${m.text.split("\n")[0]})`);
+  // SMD-5392: the board carries the agenda's own first rows, whatever the request: the same keys, places and scores as
+  // the agenda tool's answer with no argument, a row the board lists marked, over both doors (the MCP text under its own
+  // heading before the board's). Read in the same breath, so the brain has not moved between the two.
+  const ag = await rest("GET", `/v1/agenda?limit=${AGENDA_TOP}`);
+  const top = (r.body.board as { top?: { read: boolean; total?: number; claimsRead?: boolean; rows?: { rank: number; key: string; effective: number; onBoard: boolean }[] } } | undefined)?.top;
+  const agItems = (ag.body.items ?? []) as { rank: number; key: string; kind: string; effective: number }[];
+  // The board lists the open tickets the hits name: SMD-9951, urgent and named, is on it and among the agenda's first.
+  assert(ag.status === 200 && top?.read === true && top.total === ag.body.total && top.claimsRead === true && agItems.length > 0
+      && same((top.rows ?? []).map((x) => `${x.rank}:${x.key}:${x.effective}`), agItems.map((i) => `${i.rank}:${i.key}:${i.effective}`))
+      && (top.rows ?? []).some((x) => x.key === "SMD-9951" && x.onBoard) && (top.rows ?? []).every((x) => x.onBoard === keysShown.includes(x.key))
+      && /\n## Agenda: ranked first now, whatever the request \(\d+ of \d+; the agenda tool says why\)\n1\. /.test(m.text) && m.text.indexOf("## Agenda:") < m.text.indexOf("## Board:"),
+    `the board's top rows are the agenda's own first ${AGENDA_TOP}, the same places, keys and scores, the one the board lists too (SMD-9951) marked, over both doors (${JSON.stringify(top)} | ${agItems.map((i) => i.key).join(" ")})`);
   const reader = await rest("POST", "/v1/plan-context", { request, limit: 20 }, KEYS.reader);
   const hook = await rest("POST", "/v1/plan-context", { request }, KEYS.hook);
   const gone = await rest("POST", "/v1/plan-context", { request }, "no-such-key-raw");
@@ -4585,6 +4696,56 @@ console.log("\n[26] The priority review's findings through both doors (SMD-3671 
   }
 }
 
+console.log("\n[26b] Override findings through both doors (SMD-5390 PR 1, migration 172): an agent key's set_priority under a source's level answers `overrideFinding` over REST and says it over MCP, the same call again naming the same finding; list_priority_findings takes kind override, its agents and source as statements, one value over both doors; the operator accepts it over REST with a level and its statement wins; the agent's statement at the source's level moots another at once, said");
+{
+  await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
+  type Over = { id: string; status: string; step: string } | null;
+  type Finding = { id: string; kind: string; status: string; statements: { id: string; level: number | null; maker: string | null; role: string | null }[] };
+  const thought = String((await rest("POST", "/v1/thoughts", { content: "[26b] a note its source and an agent disagree on, mu" })).body.id);
+  const other = String((await rest("POST", "/v1/thoughts", { content: "[26b] a second such note, nu" })).body.id);
+  // The source's statement, as board-sync writes one (tier 2, maker_source), on each.
+  const source = async (key: string) => String((await sql`INSERT INTO priority_assertions (item_kind, item_key, level, maker_name, maker_kind, maker_trust, maker_scope, maker_source, tier, asserted_at)
+    VALUES ('thought', ${key}, 3, '[26b] board-sync', 'ingested', 'ingested', 'write', true, 2, now()) RETURNING id::text AS id`)[0].id);
+  const srcId = await source(thought);
+  await source(other);
+  try {
+    const first = await rest("POST", `/v1/priorities/thought/${thought}`, { level: 2, reason: "[26b] the agent's word" }, KEYS.rival);
+    const over = first.body.overrideFinding as Over;
+    const againM = await mcp("set_priority", { kind: "thought", key: thought, level: 2, reason: "[26b] the agent's word" }, KEYS.rival);
+    const againOver = againM.sc.overrideFinding as Over;
+    assert(first.status === 200 && first.body.outcome === "asserted" && over?.step === "found" && over.status === "pending"
+        && !againM.isError && againM.sc.outcome === "unchanged" && againOver?.id === over.id && againOver.step === "unchanged"
+        && againM.text.includes(`override finding ${over.id} stays pending, and an operator can accept it with review_priority_finding`),
+      `an agent key's set_priority under its source's level answers overrideFinding (found) over REST; the same call over MCP is unchanged, naming the same finding in its value and its words (${JSON.stringify(over)} | ${againM.text.slice(-160)})`);
+
+    const listR = await rest("GET", "/v1/priority-findings?kind=override&limit=200");
+    const listM = await mcp("list_priority_findings", { kind: "override", limit: 200 });
+    const mine = (listR.body.findings as Finding[] | undefined)?.find((f) => f.id === over?.id);
+    assert(listR.status === 200 && listR.body.kind === "override" && (listR.body.findings as Finding[]).every((f) => f.kind === "override")
+        && mine?.statements.map((s) => `${s.role}:${s.level}:${s.maker}`).join() === `agent:2:rival,source:3:[26b] board-sync` && mine.statements[1].id === srcId
+        && !listM.isError && same(listM.sc, listR.body) && listM.text.includes(`override finding ${over?.id} on thought ${thought}: the agent's medium (2) by rival`)
+        && /outvoted by the source's high \(3\) by \[26b\] board-sync/.test(listM.text),
+      `list_priority_findings takes kind override: the agent's statement and the source's, each with its role, one value over both doors, said (${listM.text.split("\n").find((l) => l.includes(String(over?.id)))?.slice(0, 200)})`);
+
+    const decided = await rest("POST", `/v1/priority-findings/${over?.id}/review`, { decision: "accept", level: 2, note: "[26b] the agent is right" });
+    const history = await rest("GET", `/v1/priorities/thought/${thought}`);
+    const [row] = await sql`SELECT status, moot_at FROM priority_findings WHERE id = ${over?.id}::uuid`;
+    assert(decided.status === 200 && decided.body.status === "accepted" && decided.body.kind === "override" && row.status === "accepted" && row.moot_at === null
+        && (history.body.winner as { tierName?: string; level?: number } | undefined)?.tierName === "operator" && (history.body.winner as { level?: number }).level === 2,
+      `the operator accepts it over REST with the agent's level: its own statement is the winner, the finding accepted (${decided.status} ${JSON.stringify(decided.body).slice(0, 120)})`);
+
+    const opened = await mcp("set_priority", { kind: "thought", key: other, level: 1 }, KEYS.rival);
+    const rounded = await mcp("set_priority", { kind: "thought", key: other, level: 3 }, KEYS.rival);
+    const openedOver = opened.sc.overrideFinding as Over;
+    const roundedOver = rounded.sc.overrideFinding as Over;
+    assert(openedOver?.step === "found" && roundedOver?.step === "moot" && roundedOver.id === openedOver?.id
+        && rounded.text.includes(`Override finding ${roundedOver.id} no longer holds`),
+      `the agent coming to the source's level moots its finding at once, said over MCP (${rounded.text.slice(-140)})`);
+  } finally {
+    await sql`UPDATE priority_findings SET status = 'moot', moot_at = now() WHERE status = 'pending'`;
+  }
+}
+
 console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's scan finds two agents' statements on a ticket stale, and every read that shows its priority — search, search_thoughts, search_thoughts_keyword, list_thoughts and fetch, through both doors — says the newer statement, an agent's medium stated 75 days ago, unreviewed, beside board-sync's counted urgent; a thought's own, a level's source (an open item, a ticket inherited from) and the agenda's and plan_context's board ticket alike; search's and fetch's notes; a board-sync statement never marked; the operator's reject takes the mark away; the order and every effective priority the same with it and without; a brain without the table marks nothing and keeps the priorities");
 {
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
@@ -4706,7 +4867,10 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
     assert(marked.texts.every((t) => t.includes(`ticket ${STALE} at 4 (urgent (4)), medium (2) by "[27] agent b", stated 75 days ago, unreviewed`) && !new RegExp(`ticket ${MIRROR} at [^;\\n]*unreviewed`).test(t) && t.includes("this thought at 1 (low (1)), low (1) by \"rival\", stated 70 days ago, unreviewed")
           && t.split("Unreviewed: sleep's priority review found that statement stale").length === 2)
         && marked.sc.every((p) => days(p?.find((x) => x.key === STALE)?.unreviewed) === 75 && !("unreviewed" in (p?.find((x) => x.key === MIRROR) ?? { unreviewed: 1 })))
-        && [marked.compatTitle, marked.fetchTitle].every((t) => t.startsWith(`[priority: this thought low (1), low (1) by "rival", stated 70 days ago, unreviewed; ticket ${STALE} urgent (4), medium (2) by "[27] agent b", stated 75 days ago, unreviewed; and 1 more] `))
+        // The agents' medium under board-sync's counted urgent is an override too since migration 172, which the scan
+        // finds beside the stale finding, and the title says both marks (SMD-5390 PR 2), naming the newer agent, b, and
+        // counting a (review pass 2: the newest named, as the unreviewed mark names its newest statement).
+        && [marked.compatTitle, marked.fetchTitle].every((t) => t.startsWith(`[priority: this thought low (1), low (1) by "rival", stated 70 days ago, unreviewed; ticket ${STALE} urgent (4), medium (2) by "[27] agent b", stated 75 days ago, unreviewed, override pending: "[27] agent b" says medium (2) (and 1 more agent), the source's urgent (4) wins until an operator decides (review_priority_finding); and 1 more] `))
         && marked.notes.every((n) => typeof n === "string" && n.startsWith("Unreviewed: sleep's priority review found that statement stale")) && marked.scRead.every((x) => x === undefined),
       `the MCP texts, values and titles say it, naming the agents' medium under review beside board-sync's counted urgent: search_thoughts', search_thoughts_keyword's and list_thoughts' lines and the key once, every value (search's and fetch's too), search's and fetch's titles and their note (${(marked.texts[0].match(/Priority: .*/) ?? ["none"])[0].slice(0, 220)} | ${marked.compatTitle.slice(0, 160)})`);
     assert(marked.items.map((i) => `${i.key}:${days(i.unreviewed)}`).join(" ") === `${AG2}:none ${AG}:80 ${AG4}:none` && marked.agSame
@@ -4741,9 +4905,9 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
     let gone;
     try { gone = await reads(); } finally { await sql`ALTER TABLE priority_findings_away_27 RENAME TO priority_findings`; }
     assert(bare(gone) === bare(marked) && gone.rest.every((r) => (r?.priority?.length ?? 0) > 0 && r!.priority!.every((p) => p.unreviewed === null)) && gone.items.every((i) => i.unreviewed === null && (i.inheritedFrom ? i.inheritedFrom.unreviewed === null : true))
-        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed could not be read").length === 2 && t.includes(`ticket ${STALE} at 4 (urgent (4))`))
+        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed or overridden could not be read").length === 2 && t.includes(`ticket ${STALE} at 4 (urgent (4))`))
         && gone.scRead.every((x) => x === false) && gone.sc.slice(0, 3).every((p) => (p ?? []).every((x) => !("unreviewed" in x)))
-        && gone.notes.every((n) => typeof n === "string" && n.startsWith("Whether these priorities are unreviewed could not be read")),
+        && gone.notes.every((n) => typeof n === "string" && n.startsWith("Whether these priorities are unreviewed or overridden could not be read")),
       `without priority_findings every read keeps its priorities, order and effective values, each mark null and said once, the MCP values' unreviewedRead false and no null on an item, search's and fetch's note (${gone.rest.map((r) => r?.priority?.map((p) => String(p.unreviewed)).join("/")).join(" ")})`);
   } finally {
     await sql`UPDATE priority_findings SET status = 'moot', moot_at = now() WHERE status = 'pending'`;
@@ -6588,6 +6752,901 @@ console.log("\n[37] The entity listing and counts through both doors (SMD-2993 P
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE '[37] listing:%'`;
     await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('katherine johnson', 'dorothy vaughan', 'fortran manual', 'ibm 7090', 'mary jackson', 'annie easley', 'christine darden', 'mary winston', 'orphan ledger 37', 'order probe 37', 'bare ledger 37', 'edge ledger 37', 'edgeto ledger 37', 'pri ledger 37', 'due ledger 37') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+  }
+}
+
+console.log("\n[38] The bounded path between two entities through both doors (SMD-2993 PR 3): GET /v1/entity-path and MCP entity_path, one reply — the shortest path's entities in order and each hop's relation, direction and support (a superseded thought's counted), names in the text alone; a path of three hops found at the default cap, none at two, one of four found only at four, read from either end; one entity both ends, no hops; an entity with no relation, none; the search's budget reached, bound; from a hub to an entity on one of its relations within a small budget, the cheaper side expanded; a hop withdrawn, or a side grown, while the search runs, not seen (one snapshot); a connection lost mid-search rejecting that call alone; an id no entity has, or none, refused 404 naming it; the schema's bounds; a read key reads it, a capture key is refused");
+{
+  const { ENTITY_PATH } = await import("./store-sql.ts");
+  const q = (o: Record<string, string | number>) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(String(v))}`).join("&");
+  const path = (o: Record<string, string | number>, key: string = KEYS.writer) => rest("GET", `/v1/entity-path?${q(o)}`, undefined, key);
+  type PEntity = { id: string; type: string; name?: string };
+  type PLink = { relation: string; direction: string; support: number; confidence: number };
+  type PPage = { from: string; to: string; maxHops: number; outcome: string; hops: number | null; capReached: boolean | null; entities: PEntity[]; links: PLink[]; read: number };
+  const page = (r: { body: unknown }) => r.body as PPage;
+  const own = async (content: string) => String((await rest("POST", "/v1/thoughts", { content })).body.id);
+  const KEY = "extract:test38@p1";
+  const record = (id: string, entities: unknown[], relations: unknown[]) =>
+    sql`SELECT record_thought_entities(${id}::uuid, ${KEY}, (${JSON.stringify(entities)}::text)::jsonb, (${JSON.stringify(relations)}::text)::jsonb, NULL, NULL, NULL)`;
+  const E = (name: string, type: string) => ({ name, type, confidence: 0.8 });
+  try {
+    const t = await Promise.all([1, 2, 3, 4, 5, 6, 7].map((n) => own(`[38] path: note ${n} on the harbour survey`)));
+    const alan = E("Alan Brook", "person"), bea = E("Bea Cole", "person"), harbour = E("Harbour Board", "organization");
+    const delta = E("Delta Survey", "project"), deltaB = E("Delta Bathymetry", "project"), echo = E("Echo Sounder", "tool"), fern = E("Fern Quay", "place");
+    // Alan and Bea are members of the Harbour Board (Alan in two thoughts); the board works on two projects, each using the
+    // sounder; the sounder co-occurs with the quay; Gale stands alone.
+    await record(t[0], [alan, bea, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "member_of", confidence: 0.9 }, { from: "Bea Cole", to: "Harbour Board", relation: "member_of", confidence: 0.7 }]);
+    await record(t[1], [harbour, delta, deltaB], [{ from: "Harbour Board", to: "Delta Survey", relation: "works_on", confidence: 0.8 }, { from: "Harbour Board", to: "Delta Bathymetry", relation: "works_on", confidence: 0.6 }]);
+    await record(t[2], [delta, deltaB, echo], [{ from: "Delta Survey", to: "Echo Sounder", relation: "uses", confidence: 0.8 }, { from: "Delta Bathymetry", to: "Echo Sounder", relation: "uses", confidence: 0.6 }]);
+    await record(t[3], [echo, fern], [{ from: "Echo Sounder", to: "Fern Quay", relation: "co_occurs_with", confidence: 0.5 }]);
+    await record(t[4], [alan, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "member_of", confidence: 0.6 }]);
+    await record(t[5], [E("Gale Solo", "person")], []);
+    // A second relation on the Alan-board hop, stated once and sorting before member_of by name (review pass 1: works_on
+    // sorted after it, so the order by name alone picked the same): the hop's link stays the most supported, its support
+    // its own.
+    await record(t[6], [alan, harbour], [{ from: "Alan Brook", to: "Harbour Board", relation: "located_in", confidence: 0.4 }]);
+    // t[4] superseded: its relation still counts in the support (labelled, never left out).
+    await sql`UPDATE thoughts SET supersedes = ${t[4]}::uuid WHERE id = ${t[6]}::uuid`;
+    const [ids] = await sql`
+      SELECT (SELECT id::text FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'alan brook') AS alan,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'bea cole') AS bea,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'organization' AND normalized_name = 'harbour board') AS harbour,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'project' AND normalized_name = 'delta survey') AS delta,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'project' AND normalized_name = 'delta bathymetry') AS "deltaB",
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'tool' AND normalized_name = 'echo sounder') AS echo,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'place' AND normalized_name = 'fern quay') AS fern,
+             (SELECT id::text FROM ob1_entities WHERE entity_type = 'person' AND normalized_name = 'gale solo') AS gale`;
+    assert(Object.values(ids).every((v) => typeof v === "string"), `the case stands: seven notes, eight entities, the relations among them (${JSON.stringify(ids)})`);
+
+    // Through both doors, one reply: Alan to Bea, two hops through the board.
+    const [p1, p1Mcp] = await Promise.all([path({ from: ids.alan, to: ids.bea }), mcp("entity_path", { from: ids.alan, to: ids.bea })]);
+    const pp = page(p1);
+    const p1R = rendered((v) => say.renderEntityPath(ok(v)), p1.body);
+    assert(p1.status === 200 && pp.outcome === "found" && pp.hops === 2 && pp.maxHops === 3 && pp.from === ids.alan && pp.to === ids.bea
+        && same(pp.entities.map((e) => e.id), [ids.alan, ids.harbour, ids.bea]) && same(pp.entities.map((e) => e.name), ["Alan Brook", "Harbour Board", "Bea Cole"])
+        && same(pp.links.map((l) => [l.relation, l.direction, l.support, l.confidence]), [["member_of", "out", 2, 0.9], ["member_of", "in", 1, 0.7]]) && pp.read > 0
+        && !p1Mcp.isError && p1R.content[0].text === p1Mcp.text && same(p1R.structuredContent, p1Mcp.sc)
+        && (p1Mcp.sc.entities as PEntity[]).every((e) => !("name" in e)) && p1Mcp.sc.from === ids.alan && p1Mcp.sc.to === ids.bea
+        && p1Mcp.text.startsWith(`A path of 2 hops from entity ${ids.alan} to entity ${ids.bea}, a shortest within 3 hops; another of the same length may stand. Each name as recorded,`)
+        && p1Mcp.text.includes(`1. "Alan Brook" — person (ID ${ids.alan})\n   → member_of: 2 thoughts, confidence up to 0.90\n2. "Harbour Board" — organization (ID ${ids.harbour})\n   ← member_of (to it): 1 thought, confidence up to 0.70\n3. "Bea Cole" — person (ID ${ids.bea})`),
+      `a path through both doors, one reply: the entities in order, each hop's relation, its direction from the hop's first entity and its support (a superseded thought's counted), the names in the text alone (${p1.status} ${JSON.stringify(pp.links)} | first difference: ${firstDiff(p1R.structuredContent, p1Mcp.sc)} | ${p1Mcp.text.slice(0, 160).replace(/\n/g, " | ")})`);
+
+    // A cap: three hops found at the default, none at two; four hops found only at four, from either end.
+    const [three, two, four3, four4, back4] = await Promise.all([path({ from: ids.alan, to: ids.echo }), path({ from: ids.alan, to: ids.echo, max_hops: 2 }),
+      path({ from: ids.alan, to: ids.fern }), path({ from: ids.alan, to: ids.fern, max_hops: 4 }), path({ from: ids.fern, to: ids.alan, max_hops: 4 })]);
+    const twoMcp = await mcp("entity_path", { from: ids.alan, to: ids.echo, max_hops: 2 });
+    const viaProject = (p: PPage) => [ids.delta, ids.deltaB].includes(p.entities[2]?.id);
+    assert(page(three).outcome === "found" && page(three).hops === 3 && page(three).entities[0].id === ids.alan && page(three).entities[1].id === ids.harbour && viaProject(page(three)) && page(three).entities[3].id === ids.echo
+        && page(two).outcome === "none" && page(two).hops === null && page(two).capReached === true && page(three).capReached === null && page(two).entities.length === 0 && twoMcp.text.startsWith(`No path of 2 hops or fewer between entity ${ids.alan} and entity ${ids.echo}: none stands within 2 hops`) && twoMcp.text.endsWith("max_hops up to 4 looks further.")
+        && page(four3).outcome === "none" && page(four3).capReached === true && page(four4).outcome === "found" && page(four4).hops === 4 && same(page(four4).links.at(-1) && [page(four4).links.at(-1)!.relation, page(four4).links.at(-1)!.direction], ["co_occurs_with", "both"])
+        && page(back4).hops === 4 && same(page(back4).entities.map((e) => e.id), [...page(four4).entities.map((e) => e.id)].reverse())
+        && same(page(back4).links.map((l) => l.direction), [...page(four4).links.map((l) => l.direction)].reverse().map((d) => d === "out" ? "in" : d === "in" ? "out" : d)),
+      `three hops found at the default cap and none at two (said so); four found only at four, ending in a symmetric relation; read from the other end, the same path reversed, each direction turned (${JSON.stringify([page(three).hops, page(two).outcome, page(four3).outcome, page(four4).hops, page(back4).links.map((l) => l.direction)])})`);
+
+    // One entity both ends; an entity with no relation; ids no entity has, or none.
+    const [self, alone, noUuid, unknown, unknownMcp] = await Promise.all([path({ from: ids.alan, to: ids.alan }), path({ from: ids.gale, to: ids.alan, max_hops: 4 }),
+      path({ from: "not-an-entity", to: ids.alan }), path({ from: ids.alan, to: "00000000-0000-4000-8000-000000000038" }), mcp("entity_path", { from: ids.alan, to: "00000000-0000-4000-8000-000000000038" })]);
+    const [selfMcp, aloneMcp] = await Promise.all([mcp("entity_path", { from: ids.alan, to: ids.alan }), mcp("entity_path", { from: ids.gale, to: ids.alan, max_hops: 2 })]);
+    assert(page(self).outcome === "found" && page(self).hops === 0 && same(page(self).entities.map((e) => e.id), [ids.alan]) && page(self).links.length === 0
+        && selfMcp.text === `Entity "Alan Brook" — person (ID ${ids.alan}) is both ends: a path of no hops.`
+        && page(alone).outcome === "none" && page(alone).read === 0 && page(alone).capReached === false
+        && aloneMcp.text === `No path between entity ${ids.gale} and entity ${ids.alan}: the search reached every entity one of them connects to, and none stands at any length (0 relation rows read).`
+        && noUuid.status === 404 && noUuid.body.code === "ENTITY_NOT_FOUND" && !("id" in noUuid.body)
+        && unknown.status === 404 && unknown.body.code === "ENTITY_NOT_FOUND" && unknown.body.id === "00000000-0000-4000-8000-000000000038"
+        && unknownMcp.isError && unknownMcp.text.startsWith(`Refused: no entity with id "00000000-0000-4000-8000-000000000038".`),
+      `one entity both ends, a path of no hops; an entity with no relation, none, nothing read, the cap not what ended it and no larger one named; an id that is no uuid refused 404 with no id among the facts, an id no entity has refused 404 naming it (${JSON.stringify([page(self).hops, page(alone).outcome, noUuid.status, unknown.body.id])})`);
+
+    // The budget reached: bound, said so.
+    const saved = { ...ENTITY_PATH };
+    let bound: PPage | null = null, boundText = "";
+    try {
+      Object.assign(ENTITY_PATH, { budget: 1 });
+      bound = page(await path({ from: ids.alan, to: ids.echo }));
+      boundText = (await mcp("entity_path", { from: ids.alan, to: ids.echo })).text;
+    } finally {
+      Object.assign(ENTITY_PATH, saved);
+    }
+    assert(bound?.outcome === "bound" && bound.hops === null && bound.entities.length === 0
+        && boundText.startsWith(`No path of 3 hops or fewer found between entity ${ids.alan} and entity ${ids.echo}: the search stopped where its next step would read past its budget`) && boundText.includes("a path may still exist")
+        && boundText.endsWith("so a path may still exist. A smaller max_hops finds no shorter one.") && !("stoppedAt" in bound),
+      `a search past its budget at its first step answers bound, a path perhaps still standing, and names no next step (${bound?.outcome} | ${boundText.slice(-120)})`);
+
+    // A hub, thirty relations, and one entity on a single one of them: from the hub, a budget of ten rows finds it, the
+    // search expanding the side with fewer edge rows (the entity's one) and reading no more than its budget; by frontier
+    // size alone the hub (one entity, thirty rows) went first and overran it (the measurement's first finding).
+    const spokes = Array.from({ length: 30 }, (_, i) => E(`Spoke ${i} of 38`, "topic"));
+    await record(t[5], [E("Gale Solo", "person"), E("Hub Station", "place"), ...spokes],
+      spokes.map((sp) => ({ from: "Hub Station", to: sp.name, relation: "located_in", confidence: 0.5 })));
+    const [{ hub, spoke }] = await sql`SELECT (SELECT id::text FROM ob1_entities WHERE normalized_name = 'hub station') AS hub, (SELECT id::text FROM ob1_entities WHERE normalized_name = 'spoke 7 of 38') AS spoke`;
+    const hubSaved = { ...ENTITY_PATH };
+    let fromHub: PPage | null = null, exact: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 10 });
+      fromHub = page(await path({ from: hub, to: spoke }));
+      // A budget exactly the cheaper side's rows (the spoke's one) is enough.
+      Object.assign(ENTITY_PATH, { budget: 1 });
+      exact = page(await path({ from: hub, to: spoke }));
+    } finally {
+      Object.assign(ENTITY_PATH, hubSaved);
+    }
+    assert(fromHub?.outcome === "found" && fromHub.hops === 1 && same(fromHub.entities.map((e) => e.id), [hub, spoke]) && fromHub.read <= 10 && exact?.outcome === "found" && exact.read === 1,
+      `from a hub of thirty relations to an entity on one, a budget of ten rows: found, the side with fewer edge rows expanded, no more read than the budget; a budget of exactly that side's one row, found too (${fromHub?.outcome} read ${fromHub?.read}; ${exact?.outcome} read ${exact?.read})`);
+
+    // A chain into the hub, Chain Start - Chain Link - spoke 7 - hub: the start's side expands three times running, and
+    // `read` is the rows each expanded frontier had, 1 + 2 + 2 (review pass 1: a count kept past its side's expansion
+    // read 1 + 1 + 1, and nothing held it; the next row holds that now).
+    const t8 = await own("[38] path: note 8, the chain to the hub station");
+    await record(t8, [E("Chain Start", "tool"), E("Chain Link", "tool"), E("Spoke 7 of 38", "topic")],
+      [{ from: "Chain Start", to: "Chain Link", relation: "uses", confidence: 0.5 }, { from: "Chain Link", to: "Spoke 7 of 38", relation: "uses", confidence: 0.5 }]);
+    const [{ chainStart }] = await sql`SELECT id::text AS "chainStart" FROM ob1_entities WHERE normalized_name = 'chain start'`;
+    const chain = page(await path({ from: chainStart, to: hub }));
+    assert(chain.outcome === "found" && chain.hops === 3 && chain.entities.at(-1)?.id === hub && chain.read === 5,
+      `a chain into the hub, its start's side expanded three times running: found in three hops, \`read\` the rows of each frontier expanded, 1 + 2 + 2 (${chain.outcome} ${chain.hops} read ${chain.read})`);
+
+    // A side's count dropped once it expands (review pass 2: since `read` counts the rows read, the row above no longer
+    // saw a kept count): from spoke 3, on the hub alone, to the chain's start, four hops through the hub. Spoke 3's side
+    // expands first (one row each, the tie to the asking end), then the chain's side three times, its rows fewer than
+    // the hub's thirty: found within twenty rows, 1 + 1 + 2 + 2. A count kept past spoke 3's expansion took its side
+    // again, into the hub's thirty, and answered bound.
+    const [{ spoke3 }] = await sql`SELECT id::text AS spoke3 FROM ob1_entities WHERE normalized_name = 'spoke 3 of 38'`;
+    const keptSaved = { ...ENTITY_PATH };
+    let around: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 20 });
+      around = page(await path({ from: spoke3, to: chainStart, max_hops: 4 }));
+    } finally {
+      Object.assign(ENTITY_PATH, keptSaved);
+    }
+    assert(around?.outcome === "found" && around.hops === 4 && around.entities[1]?.id === hub && around.read === 6,
+      `from a spoke to the chain's start through the hub, within twenty rows: found in four hops, each side's count taken again after it expands, 1 + 1 + 2 + 2 read (${around?.outcome} ${around?.hops} read ${around?.read})`);
+
+    // A write between a side's count and the read of its neighbours: the chain's start counted at one row, then thirty
+    // more written to it. The search reads one snapshot, so the thirty are not seen: found through the chain link, 1 + 2
+    // read, as before the write.
+    const [{ spoke7 }] = await sql`SELECT id::text AS spoke7 FROM ob1_entities WHERE normalized_name = 'spoke 7 of 38'`;
+    const capSaved = { ...ENTITY_PATH };
+    const fronts: string[][] = [];
+    let grown: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 10 });
+      ENTITY_PATH.beforeExpand = async (front) => {
+        fronts.push(front);
+        if (fronts.length === 1) {
+          await sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key)
+                    SELECT ${t8}::uuid, ${chainStart}::uuid, e.id, 'related_to', 0.5, ${KEY} FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38'`;
+        }
+      };
+      grown = page(await path({ from: chainStart, to: spoke7 }));
+    } finally {
+      Object.assign(ENTITY_PATH, capSaved);
+      await sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t8}::uuid AND relation = 'related_to'`;
+    }
+    const [{ linkId: firstLink }] = await sql`SELECT id::text AS "linkId" FROM ob1_entities WHERE normalized_name = 'chain link'`;
+    assert(grown?.outcome === "found" && grown.hops === 2 && grown.read === 3 && same(fronts, [[chainStart], [firstLink]]),
+      `a side grown past the budget between its count and its read: not seen, the search reading one snapshot; found through the chain link, 1 + 2 read (${grown?.outcome} ${grown?.hops} read ${grown?.read} ${JSON.stringify(fronts)})`);
+
+    // The same at the second step: the chain link grown by thirty between its count and its read, not seen.
+    const later: string[][] = [];
+    let grownLater: PPage | null = null;
+    try {
+      Object.assign(ENTITY_PATH, { budget: 10 });
+      ENTITY_PATH.beforeExpand = async (front) => {
+        later.push(front);
+        if (later.length === 2) {
+          await sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key)
+                    SELECT ${t8}::uuid, ${front[0]}::uuid, e.id, 'related_to', 0.5, ${KEY} FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38'`;
+        }
+      };
+      grownLater = page(await path({ from: chainStart, to: spoke7 }));
+    } finally {
+      ENTITY_PATH.beforeExpand = null;
+      Object.assign(ENTITY_PATH, capSaved);
+      await sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t8}::uuid AND relation = 'related_to'`;
+    }
+    const [{ linkId }] = await sql`SELECT id::text AS "linkId" FROM ob1_entities WHERE normalized_name = 'chain link'`;
+    assert(grownLater?.outcome === "found" && grownLater.read === 3 && same(later, [[chainStart], [linkId]]),
+      `a side grown past the budget at the search's second step: not seen, found, 1 + 2 read (${grownLater?.outcome} read ${grownLater?.read} ${JSON.stringify(later)})`);
+
+    // A hop withdrawn while the search runs (both of the board's works_on rows, deleted before its first step reads):
+    // the search, its links and its names are one snapshot, so the path is found as it stood, each hop with its link.
+    const restore = () => record(t[1], [harbour, delta, deltaB], [{ from: "Harbour Board", to: "Delta Survey", relation: "works_on", confidence: 0.8 }, { from: "Harbour Board", to: "Delta Bathymetry", relation: "works_on", confidence: 0.6 }]);
+    let once: PPage | null = null, calls = 0;
+    try {
+      ENTITY_PATH.beforeExpand = async () => { if (calls++ === 0) await sql`DELETE FROM ob1_entity_edges WHERE from_entity_id = ${ids.harbour}::uuid AND relation = 'works_on'`; };
+      once = page(await path({ from: ids.alan, to: ids.echo }));
+    } finally {
+      ENTITY_PATH.beforeExpand = null;
+      await restore();
+    }
+    assert(once?.outcome === "found" && once.hops === 3 && viaProject(once) && once.read === page(three).read && calls > 1
+        && same(once.links.map((l) => [l.relation, l.direction]), [["member_of", "out"], ["works_on", "out"], ["uses", "out"]]) && same(once.links, page(three).links),
+      `a hop withdrawn while the search runs: the path found as the snapshot held it, each hop's link the snapshot's, \`read\` as without the write (${once?.outcome} ${calls} read ${once?.read} against ${page(three).read} ${JSON.stringify(once?.links)})`);
+
+    // A connection lost mid-search (its backend ended between two steps): the call rejects, nothing else does, and the
+    // next call answers (review pass 5: the search reads one snapshot in a transaction, set aside in pass 3 for the four
+    // promises PR 2's counts left rejected when theirs was lost).
+    {
+      const { SqlStore: PathStore } = await import("./store-sql.ts");
+      const lone = new PathStore(URL_, { max: 1 });
+      let stray = 0, ended = 0;
+      const onStray = () => { stray++; };
+      process.on("unhandledRejection", onStray);
+      let lost = "", again = "";
+      try {
+        await lone.entityPath(ids.alan, ids.echo, 3);
+        const [{ pid }] = await (lone as unknown as { sql: SQL }).sql`SELECT pg_backend_pid() AS pid`;
+        ENTITY_PATH.beforeExpand = async () => { if (ended++ === 1) await sql`SELECT pg_terminate_backend(${pid}::int)`; };
+        lost = await lone.entityPath(ids.alan, ids.echo, 3).then((v) => `answered ${v.outcome}`, (e: Error) => `rejected: ${e.message}`);
+        ENTITY_PATH.beforeExpand = null;
+        await Bun.sleep(300);
+        again = await lone.entityPath(ids.alan, ids.echo, 3).then((v) => `answered ${v.outcome} ${v.links.length}`, (e: Error) => `rejected: ${e.message}`);
+      } finally {
+        ENTITY_PATH.beforeExpand = null;
+        process.off("unhandledRejection", onStray);
+        await lone.close();
+      }
+      assert(lost.startsWith("rejected") && stray === 0 && again === "answered found 3",
+        `a search whose connection is lost between its steps rejects alone, no promise left rejected, and the next search answers (${lost} | ${stray} stray | ${again})`);
+    }
+
+    // Rows from review pass 3's whole-diff mutants (a reader's own, 108) and from later passes: each holds a mechanism no
+    // other row held.
+    {
+      // The `to` end's side runs out: none, the cap not what ended it.
+      const toOut = page(await path({ from: ids.alan, to: ids.gale, max_hops: 4 }));
+      assert(toOut.outcome === "none" && toOut.capReached === false, `an end with no relation asked as the other end: none, the cap not what ended it (capReached false) (${toOut.outcome} ${toOut.capReached})`);
+
+      // A hop read from the end that is its edge's `to` and from its `from`, a relation each way round and a symmetric
+      // one, each row's orientation set by hand (a recorded symmetric relation is stored by uuid order, random a run).
+      const raw = (from: string, to: string, relation: string) => sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key) VALUES (${t[5]}::uuid, ${from}::uuid, ${to}::uuid, ${relation}, 0.5, ${KEY})`;
+      const unraw = () => sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t[5]}::uuid AND (from_entity_id = ${ids.gale}::uuid OR to_entity_id = ${ids.gale}::uuid)`;
+      const dirs: string[] = [];
+      try {
+        for (const [f, tt, rel] of [[ids.fern, ids.gale, "uses"], [ids.gale, ids.fern, "uses"], [ids.fern, ids.gale, "related_to"], [ids.gale, ids.fern, "related_to"]] as const) {
+          await raw(f, tt, rel);
+          const p = page(await path({ from: ids.gale, to: ids.fern }));
+          dirs.push(`${p.outcome}:${p.links[0]?.relation}:${p.links[0]?.direction}`);
+          await unraw();
+        }
+      } finally { await unraw(); }
+      assert(JSON.stringify(dirs) === JSON.stringify(["found:uses:in", "found:uses:out", "found:related_to:both", "found:related_to:both"]),
+        `a one-hop path whose relation runs into its first entity, then out of it: in, then out; a symmetric one stored either way round: both (${JSON.stringify(dirs)})`);
+
+      // A hop stated by two thoughts at two confidences, written low then high and then high then low: the link's
+      // confidence the higher both times, whichever row the read returns first (review pass 5: a link taken from the
+      // search's rows kept the first row's confidence and passed every row).
+      const confs: string[] = [];
+      const at = (thought: string, confidence: number) => sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key) VALUES (${thought}::uuid, ${ids.gale}::uuid, ${ids.fern}::uuid, 'uses', ${confidence}, ${KEY})`;
+      const unat = () => sql`DELETE FROM ob1_entity_edges WHERE thought_id IN (${t[5]}::uuid, ${t[6]}::uuid) AND from_entity_id = ${ids.gale}::uuid AND to_entity_id = ${ids.fern}::uuid`;
+      try {
+        for (const [first, second] of [[0.3, 0.8], [0.8, 0.3]] as const) {
+          await at(t[5], first);
+          await at(t[6], second);
+          const p = page(await path({ from: ids.gale, to: ids.fern }));
+          confs.push(`${p.links[0]?.support}@${p.links[0]?.confidence}`);
+          await unat();
+        }
+      } finally { await unat(); }
+      assert(same(confs, ["2@0.8", "2@0.8"]),
+        `a hop stated twice at 0.3 and 0.8, written in either order: support 2, the confidence the higher (${JSON.stringify(confs)})`);
+
+      // A side grown by three rows between its count and its read, within the budget: not seen, 1 + 2 read.
+      const [{ chainLinkId }] = await sql`SELECT id::text AS "chainLinkId" FROM ob1_entities WHERE normalized_name = 'chain link'`;
+      let grew: PPage | null = null; let hooked = 0;
+      try {
+        ENTITY_PATH.beforeExpand = async () => {
+          if (hooked++ === 0) await sql`INSERT INTO ob1_entity_edges (thought_id, from_entity_id, to_entity_id, relation, confidence, extraction_key)
+            SELECT ${t8}::uuid, ${chainStart}::uuid, e.id, 'related_to', 0.5, ${KEY} FROM ob1_entities e WHERE e.normalized_name IN ('spoke 0 of 38', 'spoke 1 of 38', 'spoke 2 of 38')`;
+        };
+        grew = page(await path({ from: chainStart, to: spoke7 }));
+      } finally {
+        ENTITY_PATH.beforeExpand = null;
+        await sql`DELETE FROM ob1_entity_edges WHERE thought_id = ${t8}::uuid AND relation = 'related_to'`;
+      }
+      assert(grew?.outcome === "found" && grew.hops === 2 && grew.entities[1]?.id === chainLinkId && grew.read === 3,
+        `a side grown by three rows between its count and its read, within the budget: not seen, found, 1 + 2 read (${grew?.outcome} ${grew?.hops} read ${grew?.read})`);
+
+      // The budget spent across steps: the rows left shrink as the search reads, and bound says the rows read so far.
+      const spentSaved = { ...ENTITY_PATH };
+      let spent: PPage | null = null;
+      try { Object.assign(ENTITY_PATH, { budget: 3 }); spent = page(await path({ from: chainStart, to: hub })); } finally { Object.assign(ENTITY_PATH, spentSaved); }
+      assert(spent?.outcome === "bound" && spent.read === 3, `the chain to the hub within three rows: bound after reading 1 + 2, \`read\` 3, the rows left the budget less them (${spent?.outcome} read ${spent?.read})`);
+
+      // A hop's link by direction and by name: member_of stated each way once, then member_of against works_on, one each.
+      const tP = await own("[38] path: note 9, the board a member of Bea");
+      let pf: PPage | null = null, pg: PPage | null = null;
+      try {
+        await record(tP, [bea, harbour], [{ from: "Harbour Board", to: "Bea Cole", relation: "member_of", confidence: 0.95 }]);
+        pf = page(await path({ from: ids.alan, to: ids.bea }));
+        await record(tP, [bea, harbour], [{ from: "Harbour Board", to: "Bea Cole", relation: "works_on", confidence: 0.5 }]);
+        pg = page(await path({ from: ids.alan, to: ids.bea }));
+      } finally { await sql`DELETE FROM thoughts WHERE id = ${tP}::uuid`; }
+      const last = (p: PPage | null) => p?.links[1] && [p.links[1].relation, p.links[1].direction, p.links[1].support, p.links[1].confidence];
+      assert(same(last(pf), ["member_of", "in", 1, 0.7]) && same(last(pg), ["member_of", "in", 1, 0.7]),
+        `a hop's relation stated once each way: the in link, its support and confidence its own; against another relation, one each, the first by name (${JSON.stringify([last(pf), last(pg)])})`);
+
+      // MCP's value carries each link whole.
+      const p1Links = (p1Mcp.sc.links as PLink[]).map((l) => [l.relation, l.direction, l.support, l.confidence]);
+      assert(same(p1Links, [["member_of", "out", 2, 0.9], ["member_of", "in", 1, 0.7]]), `MCP's value carries each link's relation, direction, support and confidence (${JSON.stringify(p1Links)})`);
+
+      // None at the default cap of three names a larger one.
+      const none3 = await mcp("entity_path", { from: ids.alan, to: ids.fern });
+      assert(none3.text.endsWith("max_hops up to 4 looks further."), `none at the default cap of three names four (${none3.text.slice(-60)})`);
+
+      // Both ends unknown: refused naming the first.
+      const X1 = "00000000-0000-4000-8000-0000000038a1", X2 = "00000000-0000-4000-8000-0000000038a2";
+      const both = await path({ from: X1, to: X2 });
+      assert(both.status === 404 && both.body.id === X1, `both ends unknown: refused 404 naming the first (${both.status} ${both.body.id})`);
+
+      // A fractional cap is refused.
+      const frac = await path({ from: ids.alan, to: ids.bea, max_hops: 2.5 });
+      assert(frac.status === 400, `max_hops 2.5: 400 (${frac.status})`);
+
+      // An end padded and in upper case, through REST.
+      const padded = await path({ from: ` ${ids.alan} `, to: `${ids.bea.toUpperCase()}${" ".repeat(10)}` });
+      assert(padded.status === 200 && page(padded).from === ids.alan && page(padded).to === ids.bea && page(padded).outcome === "found",
+        `a padded from and an upper-case, padded to: found, both ends answered trimmed and lower-case (${padded.status} ${page(padded).from} ${page(padded).to})`);
+    }
+
+    // The schema's bounds; scope.
+    const shaped = await Promise.all([path({ from: ids.alan, to: ids.bea, max_hops: 0 }), path({ from: ids.alan, to: ids.bea, max_hops: 5 }), path({ from: ids.alan }), path({ from: "", to: ids.bea })]);
+    const [r, h] = await Promise.all([path({ from: ids.alan, to: ids.bea }, KEYS.reader), path({ from: ids.alan, to: ids.bea }, KEYS.hook)]);
+    assert(shaped.every((x) => x.status === 400) && r.status === 200 && h.status === 403 && h.body.code === "FORBIDDEN",
+      `a cap of 0 or 5, no other end, an empty id: 400; a read key reads it, a capture key is refused 403 (${JSON.stringify(shaped.map((x) => x.status))} ${r.status} ${h.status})`);
+  } finally {
+    ENTITY_PATH.beforeExpand = null;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[38] path:%'`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE 'spoke % of 38' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id)`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name IN ('alan brook', 'bea cole', 'harbour board', 'delta survey', 'delta bathymetry', 'echo sounder', 'fern quay', 'gale solo', 'hub station', 'chain start', 'chain link') AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
+  }
+}
+
+console.log("\n[39] The override mark on a priority through both doors (SMD-5390 PR 2): an agent key's set_priority under board-sync's level opens an override finding, and every read that shows the ticket's priority — search, search_thoughts, list_thoughts and fetch, the agenda's row and plan_context's board, a ticket inherited from on its source — marks it, read in the unreviewed mark's one statement: the finding, the agent's maker and level and the source's in the REST answer, the words and the key once over MCP, the compact values without makers; an agent entry not read counted; a ticket with none false; rejected or moot, no mark; the order and every effective priority the same with it and without; a brain without the table marks nothing and says so once");
+{
+  await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
+  type Ov = { findingId: string; agents: { maker: string | null; level: number | null }[]; agentsUnread?: number; newestUnread?: boolean; source: { maker: string | null; level: number | null } | null; foundAt: string | null } | false | null;
+  type On = { kind: string; key: string; self?: boolean; effective: number; override?: Ov; inheritedFrom?: { key: string; override?: Ov } | null };
+  type Row = Record<string, unknown> & { id: string; priority?: On[] | null };
+  const pick = (rows: unknown, id: string) => (rows as Row[] | undefined)?.find((r) => r.id === id);
+  const T1 = "SMD-99391", T2 = "SMD-99392", T3 = "SMD-99393", T4 = "SMD-99394", P = "Override rest [39]";
+  const ticket = async (issue: string, project = P) => {
+    const content = `${issue} — [39] ${issue}`;
+    const [{ id }] = await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, (${JSON.stringify({ source: "linear", issue, status: "backlog", status_type: "backlog", project })}::text)::jsonb) RETURNING id`;
+    await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
+    return String(id);
+  };
+  // board-sync's statements, a source's (tier 2), as [27] writes them: T1 high, T2 urgent, T3 (another project's parent)
+  // urgent, which its child inherits less a hop (a high inherited would read as the unknown medium, and not be shown).
+  const source = (key: string, level: number) => sql`
+    INSERT INTO priority_assertions (item_kind, item_key, level, maker_name, maker_kind, maker_trust, maker_scope, maker_source, tier, asserted_at)
+    VALUES ('ticket', ${key}, ${level}, '[39] board-sync', 'ingested', 'ingested', 'write', true, 2, now())`;
+  await ticket(T1); await ticket(T2); await ticket(T3, "Override rest [39] elsewhere");
+  const child = await ticket(T4);
+  await sql`SELECT record_source_links(${child}::uuid, 'linear', ${JSON.stringify([{ relation: "child_of", target: T3 }])}::text::jsonb)`;
+  await source(T1, 3); await source(T2, 4); await source(T3, 4);
+  await sql`SELECT ob1_priority_project('ticket', ${T1}), ob1_priority_project('ticket', ${T2}), ob1_priority_project('ticket', ${T3})`;
+  // The agent's word: T1 medium and T3 low, each outvoted by the source, each opening an override finding at once.
+  const said1 = await rest("POST", `/v1/priorities/ticket/${T1}`, { level: 2, reason: "[39] the session chose another" }, KEYS.rival);
+  const said3 = await rest("POST", `/v1/priorities/ticket/${T3}`, { level: 1 }, KEYS.rival);
+  const f1 = (said1.body.overrideFinding as { id?: string } | null)?.id, f3 = (said3.body.overrideFinding as { id?: string } | null)?.id;
+  // An agent entry this server cannot read beside T1's agent: counted, not dropped.
+  await sql`UPDATE priority_findings SET evidence = jsonb_set(evidence, '{agents}', (evidence -> 'agents') || '["x"]'::jsonb) WHERE id = ${f1 ?? null}::uuid`;
+  const note = await rest("POST", "/v1/thoughts", { content: `[39] "xi-overmark" needs ${T1} and ${T2}` });
+  const tid = String(note.body.id);
+  const heir = await rest("POST", "/v1/thoughts", { content: "[39] the inheritance case: a note under its ticket", metadata: { ticket: T3 } });
+  const hid = String(heir.body.id);
+  const q = '"xi-overmark"';
+  const reads = async () => {
+    const [compatMcp, st, stMcp, list, listMcp, fetched, fetchedMcp, ag, agMcp, pc, pcMcp, heirR, heirMcp] = await Promise.all([
+      mcp("search", { query: q }), rest("POST", "/v1/search", { query: q, limit: 10 }), mcp("search_thoughts", { query: q, limit: 10 }),
+      rest("GET", "/v1/thoughts?limit=100"), mcp("list_thoughts", { limit: 100 }),
+      rest("GET", `/v1/thoughts/${tid}`), mcp("fetch", { id: tid }),
+      rest("GET", `/v1/agenda?project=${encodeURIComponent(P)}`), mcp("agenda", { project: P }),
+      rest("POST", "/v1/plan-context", { request: `how do I do ${q}`, limit: 20 }), mcp("plan_context", { request: `how do I do ${q}`, limit: 20 }),
+      rest("GET", `/v1/thoughts/${hid}`), mcp("fetch", { id: hid }),
+    ]);
+    const items = (ag.body.items ?? []) as { key: string; rank: number; effective: number; override?: Ov; inheritedFrom?: { key: string; override?: Ov } | null }[];
+    return {
+      rest: [pick(st.body.hits, tid), pick(list.body.thoughts, tid), fetched.body as Row],
+      texts: [stMcp.text, listMcp.text], compatTitle: String(pick(JSON.parse(compatMcp.text).results, tid)?.title ?? ""), fetchTitle: String(JSON.parse(fetchedMcp.text).title ?? ""),
+      notes: [JSON.parse(compatMcp.text).unreviewedNote, JSON.parse(fetchedMcp.text).unreviewedNote] as (string | undefined)[],
+      sc: [pick(stMcp.sc.hits, tid)?.priority, pick(listMcp.sc.thoughts, tid)?.priority] as (Record<string, unknown>[] | null | undefined)[],
+      scRead: [stMcp.sc.unreviewedRead, listMcp.sc.unreviewedRead],
+      order: [(st.body.hits as Row[]).map((h) => h.id).join(), (list.body.thoughts as Row[]).map((h) => h.id).join()],
+      items, agText: agMcp.text, agSame: same({ ...agMcp.sc, now: null }, { ...ag.body, now: null }),
+      board: ((pc.body.board as { tickets?: { key: string; effective: number; override?: Ov }[] } | undefined)?.tickets ?? []),
+      pcText: pcMcp.text, pcBoard: ((pcMcp.sc.board as { tickets?: { key: string; override?: unknown }[] } | undefined)?.tickets ?? []),
+      heir: heirR.body.priority as On[] | undefined, heirTitle: String(JSON.parse(heirMcp.text).title ?? ""),
+    };
+  };
+  const on = (r: Row | undefined, key: string) => r?.priority?.find((p) => p.key === key);
+  const mk = (o: Ov | undefined) => (o === false ? "none" : o === null ? "unread" : o === undefined ? "absent" : o.findingId === f1 ? "f1" : o.findingId === f3 ? "f3" : "other");
+  const bare = (r: Awaited<ReturnType<typeof reads>>) => JSON.stringify({ order: r.order, prio: r.rest.map((x) => x?.priority?.map((p) => [p.kind, p.key, p.effective])),
+    items: r.items.map((i) => [i.rank, i.key, i.effective]), board: r.board.map((t) => [t.key, t.effective]) });
+  // The entry not read is the evidence's last, its newest (review pass 3): nobody is named, the two agents counted.
+  const WORDS1 = `override pending: 2 agents state other levels, the source's high (3) wins until an operator decides (review_priority_finding)`;
+  const WORDS3 = `override pending: "rival" says low (1), the source's urgent (4) wins until an operator decides (review_priority_finding)`;
+  try {
+    const marked = await reads();
+    const o1 = on(marked.rest[0], T1)?.override;
+    assert(said1.status === 200 && said3.status === 200 && typeof f1 === "string" && typeof f3 === "string"
+        && marked.rest.every((r) => mk(on(r, T1)?.override) === "f1" && mk(on(r, T2)?.override) === "none")
+        && o1 !== false && o1 != null && JSON.stringify(o1.agents) === '[{"maker":"rival","level":2}]' && o1.agentsUnread === 1 && o1.newestUnread === true && JSON.stringify(o1.source) === '{"maker":"[39] board-sync","level":3}' && typeof o1.foundAt === "string",
+      `every read's REST answer marks the agent-outvoted ticket with its finding, the agent's maker and level, the entry not read counted and the source's; the ticket with none false (${JSON.stringify(o1)})`);
+    assert(marked.texts.every((t) => t.includes(`ticket ${T1} at 3 (high (3)), ${WORDS1}`) && !new RegExp(`ticket ${T2} at [^;\\n]*override`).test(t) && t.split("Override pending: an agent's stated level differs").length === 2)
+        && [marked.compatTitle, marked.fetchTitle].every((t) => t.includes(`ticket ${T1} high (3), ${WORDS1}`)) && marked.notes.every((n) => typeof n === "string" && n.startsWith("Override pending:"))
+        && marked.sc.every((p) => JSON.stringify(p?.find((x) => x.key === T1)?.override) === JSON.stringify({ findingId: f1, agents: [{ level: 2 }], agentsUnread: 1, source: { level: 3 }, foundAt: o1 && o1.foundAt }) && !("override" in (p?.find((x) => x.key === T2) ?? { override: 1 })))
+        && marked.scRead.every((x) => x === undefined),
+      `the MCP lines, titles and notes say it once a reply, naming nobody when the newest entry was not read and counting the agents (review pass 3), against the source's level; the compact values carry it without makers, only where present (${(marked.texts[0].match(/Priority: .*/) ?? ["none"])[0].slice(0, 260)})`);
+    assert(marked.items.map((i) => `${i.key}:${mk(i.override)}`).join(" ") === `${T2}:none ${T1}:f1 ${T4}:none` && marked.agSame
+        && marked.items[2]?.inheritedFrom?.key === T3 && mk(marked.items[2]?.inheritedFrom?.override) === "f3"
+        && marked.agText.includes(`2. ticket ${T1} ("backlog") "${T1} — [39] ${T1}" — 3: high (3) [${WORDS1}]`) && marked.agText.includes(`inherited 3 from ticket ${T3} (urgent (4), 1 hop) (${WORDS3})`)
+        && mk(marked.board.find((t) => t.key === T1)?.override) === "f1" && mk(marked.board.find((t) => t.key === T2)?.override) === "none"
+        && marked.pcText.includes(`[${WORDS1}]`) && (marked.pcBoard.find((t) => t.key === T1)?.override as { findingId?: string } | undefined)?.findingId === f1 && !JSON.stringify(marked.pcBoard).includes("rival")
+        && mk(marked.heir?.find((p) => p.self)?.inheritedFrom?.override) === "f3" && mk(marked.heir?.find((p) => p.self)?.override) === "none" && marked.heirTitle.includes(`ticket ${T3} (${WORDS3})`),
+      `the agenda's row and plan_context's board ticket marked over both doors, the higher one beside them not; a child's inherited parent marked on the source, the child itself not; a note under the parent alike (${marked.items.map((i) => `${i.key}:${mk(i.override)}`).join(" ")} | ${(marked.agText.match(/2\. .*/) ?? ["none"])[0]})`);
+
+    // Decided or moot: the operator rejects T1's over REST; the agent comes to T3's source level, which moots T3's.
+    const rejected = await rest("POST", `/v1/priority-findings/${f1}/review`, { decision: "reject", note: "[39] the board stands" });
+    const agreed = await rest("POST", `/v1/priorities/ticket/${T3}`, { level: 4 }, KEYS.rival);
+    const after = await reads();
+    assert(rejected.status === 200 && (agreed.body.overrideFinding as { step?: string } | null)?.step === "moot"
+        && after.rest.every((r) => mk(on(r, T1)?.override) === "none") && after.items.every((i) => i.override === false && (i.inheritedFrom?.override ?? false) === false)
+        && after.board.every((t) => t.override === false) && after.texts.every((t) => !t.includes("verride")) && !after.compatTitle.includes("override") && !after.agText.includes("verride"),
+      `rejected or moot, an override finding marks nothing: every read, the agenda and the board say none (${after.rest.map((r) => mk(on(r, T1)?.override)).join(" ")} | ${after.items.map((i) => mk(i.override)).join(" ")})`);
+    assert(bare(after) === bare(marked) && marked.order[0].includes(tid),
+      `with the mark or without, every read's order, rank and effective priority are the same (${bare(marked).slice(0, 200)})`);
+
+    // A brain without the table: every override null, the priorities as read, said once.
+    await sql`ALTER TABLE priority_findings RENAME TO priority_findings_away_39`;
+    let gone;
+    try { gone = await reads(); } finally { await sql`ALTER TABLE priority_findings_away_39 RENAME TO priority_findings`; }
+    assert(bare(gone) === bare(marked) && gone.rest.every((r) => (r?.priority?.length ?? 0) > 0 && r!.priority!.every((p) => p.override === null)) && gone.items.every((i) => i.override === null)
+        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed or overridden could not be read").length === 2) && gone.scRead.every((x) => x === false),
+      `without priority_findings every override is null and the priorities as read, the failure said once and the values' unreviewedRead false (${gone.rest.map((r) => r?.priority?.map((p) => String(p.override)).join("/")).join(" ")})`);
+  } finally {
+    await sql`UPDATE priority_findings SET status = 'moot', moot_at = now() WHERE status = 'pending'`;
+  }
+}
+
+console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (SMD-2140): the backfill records each Gmail thought's correspondents through record_thought_mentions under gmail-header — by address, one role each, never the owner, never a name the core would refuse — audited under its key, and a second run writes nothing; a dry run writes nothing, and a read key's live run is refused; the audit's figures match the database, its entity figures as recorded; the re-atomizer captures the atoms with their Gmail metadata, trust ingested and a client key, records their correspondents, deletes the old thought, and keeps the atoms with the old thought said when the delete is refused; the re-atomizer's --all picks, resumes, kept-whole marks, parked mails, flags and exit codes; a refusal said without values, plain http warned of, and the audit's markdown carrying none from a mail; the reserved metadata keys are the core's; BRAIN_URL unset is said without a URL");
+{
+  const R = "../recipes/atomizer";
+  const { brainFromEnv, WALK, said, unencrypted, WARN } = await import(`${R}/lib/brain.mjs`);
+  const { backfillCorrespondents, parseArgs: bfArgs, backfillExitCode } = await import(`${R}/backfill-gmail-correspondents.mjs`);
+  const { correspondentMentions } = await import(`${R}/lib/entity-resolver.mjs`);
+  const { auditGmail, markdown } = await import(`${R}/audit-gmail-pipeline.mjs`);
+  const { reAtomize, atomKey, carried, parsePrefixAndBody, exitCodeOf, parseArgs: raArgs, RESERVED_META: RECIPE_RESERVED } = await import(`${R}/re-atomize-gmail-thought.mjs`);
+  const { RESERVED_META: CORE_RESERVED } = await import("./core/writes.ts");
+  const writer = brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: KEYS.writer });
+  const reader = brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: KEYS.reader });
+  const self = new Set(["me@home.x40.test"]);
+  const quiet = () => {};
+  const capture40 = async (content: string, metadata: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
+    const r = await rest("POST", "/v1/thoughts", { content, metadata, ...extra });
+    if (r.status !== 201) throw new Error(`[40] capture: ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+    return String(r.body.id);
+  };
+  const words = (n: number, w: string) => Array.from({ length: n }, (_, i) => `${w}${i}`).join(" ");
+  const header = (id: string) => sql`SELECT e.name, m.mention_role AS role FROM thought_entities m JOIN ob1_entities e ON e.id = m.entity_id WHERE m.thought_id = ${id}::uuid AND m.extraction_key = 'source:api:gmail-header' ORDER BY e.name`;
+  try {
+    // Gmail thoughts: the structured correspondents (the owner in To, a second spelling of a recipient in Cc, a name of
+    // digits alone), the raw header of an older record (an atom), one with no header at all, and a thought of another source.
+    const g1 = await capture40("[40] gmail: the survey contract, first mail", {
+      gmail: { thread_id: "t40-a", gmail_id: "m40-1", message_id: "<m40-1@x40.test>", labels: ["Work", "Survey"], from: "Jane Doe <jane@acme.x40.test>",
+        correspondents: { author: [{ name: "Jane Doe", email: "Jane@Acme.x40.test" }], recipients: [{ name: "Bob", email: "bob@x40.test" }, { name: "Me", email: "me@home.x40.test" }, { name: "2024", email: "" }],
+          cc: [{ name: "Carol", email: "carol@x40.test" }, { name: "Robert", email: "BOB@x40.test" }] } },
+      sensitivity_tier: "standard",
+    });
+    const g2 = await capture40("[40] gmail: the survey contract, a reply's first atom", {
+      gmail: { thread_id: "t40-a", gmail_id: "m40-2", message_id: "<m40-2@x40.test>", atom_index: 0, atom_count: 2, from: "\"Carol\" <carol@x40.test>", to: "jane@acme.x40.test", cc: "", in_reply_to: "<m40-1@x40.test>" },
+    });
+    const g3 = await capture40("[40] gmail: a mail whose header was lost", { gmail: { thread_id: "t40-b", gmail_id: "m40-3" } });
+    await capture40("[40] not a mail: a note on the survey", { project: "survey" });
+    const body = words(160, "fact");
+    const r1 = await capture40(`[Email from Jane Doe to Bob | Subject: [40] the long survey mail | 2026-01-05] ${body}`, {
+      gmail: { thread_id: "t40-c", gmail_id: "m40-4", word_count: 160, correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [{ name: "Bob", email: "bob@x40.test" }], cc: [] } },
+      sensitivity_tier: "standard",
+    }, { source: "gmail" });
+    const r2 = await capture40(`[Email from Jane Doe to Bob | Subject: [40] the cited survey mail | 2026-01-06] ${words(160, "cited")}`, {
+      gmail: { thread_id: "t40-d", gmail_id: "m40-5", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } },
+    });
+    // The owner's own mail (recipients recorded, no author) and, captured last, a new correspondent's single mail: the
+    // most recently seen author, with fewer authored mails than Jane.
+    const g4 = await capture40("[40] gmail: the owner's note to Erin", { gmail: { thread_id: "t40-e", gmail_id: "m40-6", correspondents: { author: [{ name: "Me", email: "me@home.x40.test" }], recipients: [{ name: "Erin", email: "erin@x40.test" }], cc: [] } } });
+    const g5 = await capture40("[40] gmail: Erin's answer", { gmail: { thread_id: "t40-e", gmail_id: "m40-7", correspondents: { author: [{ name: "Erin", email: "erin@x40.test" }], recipients: [{ name: "Bob", email: "bob@x40.test" }], cc: [] } } });
+    const ours = [g1, g2, g3, r1, r2, g4, g5];
+    // g3 has an author, but under another source (authorship): the audit still counts it as having none under gmail-header.
+    const other = await rest("POST", `/v1/thoughts/${g3}/mentions`, { source: "authorship", mentions: [{ name: "dana@x40.test", type: "person", role: "author", confidence: 1 }] });
+    if (other.status !== 200) throw new Error(`[40] authorship mention: ${other.status} ${JSON.stringify(other.body).slice(0, 200)}`);
+    // Every walk pages: two thoughts a page, so a walk that stopped at its first page would see none of the later ones.
+    WALK.page = 2;
+    const [{ gmailCount }] = await sql`SELECT count(*)::int AS "gmailCount" FROM thoughts WHERE jsonb_typeof(metadata->'gmail') = 'object'`;
+
+    // A dry run states, and writes nothing.
+    const dry = await backfillCorrespondents(writer, { dryRun: true, selfEmails: self }, quiet);
+    const afterDry = await sql`SELECT count(*)::int AS n FROM thought_entities WHERE thought_id = ANY(${sql.array(ours, "TEXT")}::uuid[]) AND extraction_key = 'source:api:gmail-header'`;
+    // A read key's live run: refused before the walk, the key asked of whoami; where the brain cannot say (a wrapper
+    // with no whoami), its first statement refused 403 and the run stops there.
+    const refusedRun = await backfillCorrespondents(reader, { selfEmails: self }, quiet).then(() => "finished", (e: Error) => e.message);
+    const refusedInside = await backfillCorrespondents({ call: reader.call }, { selfEmails: self }, quiet).then(() => "finished", (e: Error) => e.message);
+    const afterRead = await sql`SELECT count(*)::int AS n FROM thought_entities WHERE thought_id = ANY(${sql.array(ours, "TEXT")}::uuid[]) AND extraction_key = 'source:api:gmail-header'`;
+    const g1Set = correspondentMentions({ correspondents: { author: [{ name: "Jane Doe", email: "Jane@Acme.x40.test" }], recipients: [{ name: "Bob", email: "bob@x40.test" }], cc: [{ name: "Robert", email: "BOB@x40.test" }] } });
+    assert(dry.gmail === gmailCount && dry.stated === 6 && dry.recorded === 0 && afterDry[0].n === 0 && dry.leftSelf === 2 && dry.leftRefused === 1
+        && refusedRun.startsWith("the key may not call record_thought_mentions: a live run needs a write key; nothing was tried")
+        && refusedInside.startsWith("record_thought_mentions: 403 FORBIDDEN") && refusedInside.includes("the key may not write; nothing more is tried (0 recorded before)") && afterRead[0].n === 0
+        && same(g1Set.mentions.map((m: { name: string; role: string }) => `${m.name}:${m.role}`), ["jane@acme.x40.test:author", "bob@x40.test:recipient"]),
+      `a dry run walks every Gmail thought, states six sets (the one with no header none), leaves out the owner (twice) and a name of digits alone, and writes nothing; a set names a correspondent once, a second spelling of an address in Cc dropped; a read key's live run is refused before the walk, and where the key cannot be asked stops at its first 403, nothing written (${JSON.stringify({ dry, refused: refusedRun, refusedInside, gmailCount })})`);
+
+    // --limit stops after that many Gmail thoughts, oldest first; --since keeps those captured from then on.
+    const limited = await backfillCorrespondents(writer, { dryRun: true, limit: 2, selfEmails: self }, quiet);
+    const future = await backfillCorrespondents(writer, { dryRun: true, since: "2999-01-01", selfEmails: self }, quiet);
+    let badSince = "";
+    try { await backfillCorrespondents(writer, { dryRun: true, since: "not a date" }, quiet); } catch (e) { badSince = (e as Error).message; }
+    assert(limited.gmail === 2 && future.gmail === 0 && future.seen === dry.seen && badSince.startsWith("--since is no date"),
+      `--limit stops after two Gmail thoughts; --since after every capture keeps none, the walk whole; a --since that is no date is refused (${JSON.stringify({ limited: limited.gmail, future: future.gmail, badSince })})`);
+
+    // The live run: by address, one role each, the owner left out, audited under the writer's key; then again, nothing.
+    const live = await backfillCorrespondents(writer, { selfEmails: self }, quiet);
+    const [h1, h2] = [await header(g1), await header(g2)];
+    const audited = await sql`SELECT actor_name FROM thought_audit WHERE thought_id = ${g1}::uuid AND action = 'mentions'`;
+    const again = await backfillCorrespondents(writer, { selfEmails: self }, quiet);
+    const audited2 = await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${g1}::uuid AND action = 'mentions'`;
+    assert(live.recorded === 7 && live.errors === 0 && live.added >= 10 && live.unchanged === 1
+        && same(h1.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x40.test:recipient", "carol@x40.test:cc", "jane@acme.x40.test:author"])
+        && same(h2.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["carol@x40.test:author", "jane@acme.x40.test:recipient"])
+        && audited.length === 1 && audited[0].actor_name === "writer"
+        && again.recorded === 7 && again.unchanged === 7 && again.added === 0 && again.removed === 0 && audited2[0].n === 1,
+      `the live run records every Gmail thought's set (one with no header an empty set, which writes nothing) by address, lower-cased, one role each (a second spelling of a recipient not again as cc), the owner left out, one mentions event under the writer's key; a second run records the same sets and writes nothing (${JSON.stringify({ live: { recorded: live.recorded, added: live.added }, h1, again: { unchanged: again.unchanged, added: again.added } })})`);
+
+    // The audit, read with a read key: its figures against the database's.
+    const report = await auditGmail(reader, quiet);
+    const s = report.sections;
+    const [{ entities, persons }] = await sql`SELECT count(*)::int AS entities, count(*) FILTER (WHERE entity_type = 'person')::int AS persons FROM ob1_entities`;
+    const roles = await sql`SELECT mention_role AS role, count(*)::int AS n FROM thought_entities WHERE extraction_key = 'source:api:gmail-header' GROUP BY 1`;
+    const roleN = (r: string) => roles.find((x: { role: string; n: number }) => x.role === r)?.n ?? 0;
+    const noAuthor = await sql`SELECT t.id::text AS id FROM thoughts t WHERE jsonb_typeof(t.metadata->'gmail') = 'object' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.thought_id = t.id AND m.extraction_key = 'source:api:gmail-header' AND m.mention_role = 'author')`;
+    const md = markdown(report);
+    // The figures exact: g2 the one atom; g2's raw header and g3's none the two with no structured correspondents; the
+    // classification's tallies the database's own.
+    // Compared as sorted entries: the database's order is not the walk's.
+    const tally = async (k: string) => (await sql`SELECT coalesce(nullif(metadata->>${k}, ''), '(none)') AS v, count(*)::int AS n FROM thoughts WHERE jsonb_typeof(metadata->'gmail') = 'object' GROUP BY 1`).map((r: { v: string; n: number }) => [r.v, r.n]).sort();
+    const entries = (o: Record<string, number>) => Object.entries(o).sort();
+    const letters = ["A. Scale", "B. Metadata completeness", "C. Entity graph", "D. Classification", "E. Thread grouping", "F. Top correspondents", "G. Atom samples", "H. Retrieval probes"];
+    assert(s.scale.total_gmail_thoughts === gmailCount && s.scale.atomized_thoughts === 1 && s.scale.whole_body_thoughts === 6 && s.scale.label_counts.Survey === 1
+        && same(s.scale.whole_body_sample, [r1, r2]) && s.scale.kept_whole_marked === 0 && s.scale.re_atomizations_not_finished === 0
+        && same(entries(s.classification.type_distribution), await tally("type")) && same(entries(s.classification.importance_distribution), await tally("importance"))
+        && s.atom_samples.length === 1 && s.atom_samples[0].id === g2 && letters.every((l) => md.includes(`## ${l}`))
+        && s.metadata.has_in_reply_to === 1 && s.metadata.missing_correspondents_structure === 2
+        && s.entity_graph.entities_total === entities && s.entity_graph.entities_person === persons
+        && same(s.entity_graph.gmail_header_mentions_by_role, { author: roleN("author"), recipient: roleN("recipient"), cc: roleN("cc") })
+        && s.entity_graph.gmail_thoughts_missing_author === noAuthor.length && s.entity_graph.gmail_thoughts_missing_author_sample.includes(g3) && s.entity_graph.gmail_thoughts_missing_author_sample.includes(g4)
+        && s.threads_sample["t40-a"]?.msgs_in_db === 2 && same(entries(s.classification.sensitivity_tier_distribution), await tally("sensitivity_tier"))
+        && s.top_correspondents[0]?.name === "jane@acme.x40.test" && s.top_correspondents[0]?.authored === 3
+        && s.retrieval_probes[0]?.match === "OK" && s.retrieval_probes[0]?.found_count === 3
+        && md.includes("## C. Entity graph (as recorded)") && md.includes("`jane@acme.x40.test` → 3 authored thoughts"),
+      `the audit, under a read key: the Gmail thoughts, atoms, whole-body mails (none yet marked or unfinished), labels, classification tallies, metadata gaps, entities, gmail-header mentions by role and the thoughts with no author recorded are the database's; a thread's mails grouped; the top correspondent by authored mentions, read back by the entity read; a retrieval probe finds its three; the markdown says the entity figures are as recorded (${JSON.stringify({ wholeBody: s.scale.whole_body_sample.map((x: string) => ours.indexOf(x)), atomized: s.scale.atomized_thoughts, cls: s.classification, atomSamples: s.atom_samples.length, meta: s.metadata, scale: s.scale.total_gmail_thoughts, roles: s.entity_graph.gmail_header_mentions_by_role, missing: s.entity_graph.gmail_thoughts_missing_author, top: s.top_correspondents[0] })})`);
+
+    // The re-atomizer: a dry run writes nothing; the live run captures three atoms and deletes the mail; a cited mail keeps itself and its atoms.
+    const atomize = async (_body?: string) => [`${words(20, "alpha")}.`, `${words(20, "beta")}.`, `${words(20, "gamma")}.`];
+    const lines: string[] = [];
+    const [{ r1Actor }] = await sql`SELECT metadata->>'actor_name' AS "r1Actor" FROM thoughts WHERE id = ${r1}::uuid`;
+    const dryAtoms = await reAtomize(writer, { id: r1, dryRun: true, atomize }, (l: string) => lines.push(l));
+    const [{ beforeAtoms }] = await sql`SELECT count(*)::int AS "beforeAtoms" FROM thoughts WHERE metadata->>'re_atomized_from' = ${r1}`;
+    const done = await reAtomize(writer, { id: r1, atomize, selfEmails: self }, (l: string) => lines.push(l)).catch((e: Error) => ({ ok: 0, failed: 1, threw: e.message }));
+    const atoms = await sql`SELECT id::text AS id, content, metadata FROM thoughts WHERE metadata->>'re_atomized_from' = ${r1} ORDER BY (metadata->'gmail'->>'atom_index')::int`;
+    const [{ oldLeft }] = await sql`SELECT count(*)::int AS "oldLeft" FROM thoughts WHERE id = ${r1}::uuid`;
+    const atomHeader = atoms.length ? await header(atoms[0].id) : [];
+    // A delete the core refuses (a mail other thoughts cite: REFUSED_CITED, which needs an extracted statement to build,
+    // so the core's refusal is answered here and every other call reaches the core).
+    const refusing = { call: async (name: string, input: Record<string, unknown>) => name === "delete_thought" ? { status: 409, ok: false, headers: new Headers(), sent: true, body: { code: "REFUSED_CITED", message: "cited by statements in other thoughts" } } : writer.call(name, input) };
+    const cited = await reAtomize(refusing, { id: r2, atomize, selfEmails: self }, (l: string) => lines.push(l)).catch((e: Error) => ({ ok: 0, failed: 0, threw: e.message }));
+    const [{ citedLeft }] = await sql`SELECT count(*)::int AS "citedLeft" FROM thoughts WHERE id = ${r2}::uuid`;
+    const [{ citedAtoms }] = await sql`SELECT count(*)::int AS "citedAtoms" FROM thoughts WHERE metadata->>'re_atomized_from' = ${r2}`;
+    const m0 = atoms[0]?.metadata ?? {};
+    assert(dryAtoms.dry_ok === 1 && beforeAtoms === 0
+        && done.ok === 1 && atoms.length === 3 && oldLeft === 0
+        && atoms.every((a: { content: string; metadata: Record<string, unknown> }, i: number) => a.content.startsWith(`[Email from Jane Doe to Bob | Subject: [40] the long survey mail | 2026-01-05 | atom ${i + 1} of 3] ${["alpha", "beta", "gamma"][i]}0 `)
+          && (a.metadata.gmail as Record<string, unknown>).atom_index === i && (a.metadata.gmail as Record<string, unknown>).atom_count === 3
+          && (a.metadata.gmail as Record<string, unknown>).thread_id === "t40-c" && a.metadata.trust === "ingested" && a.metadata.client_key === atomKey(r1, i))
+        && m0.source === "gmail" && m0.sensitivity_tier === "standard" && !("created_at" in m0) && !("updated_at" in m0)
+        && typeof r1Actor === "string" && m0.re_atomized_from_actor === r1Actor
+        && same(atomHeader.map((r: { name: string; role: string }) => `${r.name}:${r.role}`), ["bob@x40.test:recipient", "jane@acme.x40.test:author"])
+        && cited.failed === 1 && citedLeft === 1 && citedAtoms === 3 && lines.some((l) => l.includes("not deleted, the atoms kept: delete_thought: 409 REFUSED_CITED") && l.includes("detach_citations")),
+      `the re-atomizer (its lines: ${lines.slice(6, 16).join(" | ").slice(0, 1500)}): a dry run writes nothing; the live run captures three atoms, each tagged with its place, the mail's Gmail metadata and source (not fetch's times), trust ingested and a client key, the mail's actor recorded, records their correspondents and deletes the mail; a cited mail's delete is refused, the mail and its atoms kept, said with detach_citations named (${JSON.stringify({ dry: dryAtoms, done, atoms: atoms.length, oldLeft, cited, citedLeft, citedAtoms, m0: { source: m0.source, trust: m0.trust } })})`);
+
+    // --id refuses a thought that is not a whole-body Gmail thought (it re-atomized and deleted any `[Email` text).
+    const note = await capture40(`[Email digest from a newsletter tool | 2026-03-01] ${words(160, "digest")}`, { project: "survey" });
+    const calls = { n: 0 };
+    const counting = async (b: string) => { calls.n++; return atomize(b); };
+    const notGmail = await reAtomize(writer, { id: note, atomize: counting }, quiet);
+    const notAtom = await reAtomize(writer, { id: atoms[0].id, minWords: 0, atomize: counting }, quiet);
+    const [{ noteLeft }] = await sql`SELECT count(*)::int AS "noteLeft" FROM thoughts WHERE id = ${note}::uuid`;
+    const [{ atomLeft }] = await sql`SELECT count(*)::int AS "atomLeft" FROM thoughts WHERE id = ${atoms[0].id}::uuid`;
+    assert(notGmail.ok === 0 && notGmail.failed === 0 && notAtom.ok === 0 && notAtom.failed === 0 && notGmail.refused === 1 && notAtom.refused === 1 && exitCodeOf(notGmail) === 2 && calls.n === 0 && noteLeft === 1 && atomLeft === 1,
+      `--id refuses a thought with no gmail object, and an atom already split even with --min-words=0: no model call, nothing written, both kept, exit 2 (${JSON.stringify({ notGmail, notAtom, calls: calls.n, noteLeft, atomLeft })})`);
+
+    // --all picks whole-body Gmail thoughts with a prefix and enough words in the body, oldest first; one too short takes no place.
+    const short = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 short | 2026-02-01] ${words(20, "brief")}`, { gmail: { thread_id: "t40-f", gmail_id: "m40-8", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const longA = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 long A | 2026-02-02] ${words(160, "lonA")}`, { gmail: { thread_id: "t40-f", gmail_id: "m40-9", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const longB = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 long B | 2026-02-03] ${words(160, "lonB")}`, { gmail: { thread_id: "t40-f", gmail_id: "m40-10", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    // Each target's lines start with its id; r2 (the cited run's mail) is finished from its earlier set, the rest split.
+    const picker = (into: string[]) => (l: string) => { const m = /^ {2}\[([0-9a-f-]{36})\] /.exec(l); if (m && into.at(-1) !== m[1]) into.push(m[1]); };
+    const picked: string[] = [];
+    const pickedAll: string[] = [];
+    const capLines: string[] = [];
+    const allDry = await reAtomize(writer, { all: true, dryRun: true, limit: 1, atomize }, (l: string) => { capLines.push(l); picker(picked)(l); });
+    const allDry2 = await reAtomize(writer, { all: true, dryRun: true, atomize }, picker(pickedAll));
+    // r2's earlier whole set is finished with no model call, so it takes no place in the cap of one.
+    assert(allDry.dry_ok === 2 && same(picked, [r2, longA]) && capLines.some((l) => l.endsWith("1 more whole-body Gmail thought(s) follow past the cap of 1")) && !capLines.some((l) => l.includes("re-run"))
+        && capLines.some((l) => l.endsWith("DRY [Email from Jane Doe to Bob | Subject: survey-x40 long A | 2026-02-02]"))
+        && allDry2.dry_ok === 3 && same(pickedAll, [r2, longA, longB]) && !pickedAll.includes(short),
+      `--all finishes an earlier whole set outside the cap, then takes the whole-body Gmail thoughts with a prefix and enough words, oldest first, at most --limit, and says when more follow with --limit too (a dry run not telling a re-run); one too short takes no place; a dry run prints the mail's line (${JSON.stringify({ allDry, allDry2, picked: [...picked, ...pickedAll].map((x) => [r2, longA, longB, short].indexOf(x)) })})`);
+
+    // An earlier run's whole set finishes without the model; a set it stopped inside keeps the old thought and names its atoms.
+    const firstCut = async () => ["first cut one", "first cut two"];
+    const crashed = { call: async (name: string, input: Record<string, unknown>) => name === "delete_thought" ? (() => { throw new Error("delete_thought: the run stopped (a crash, in this row)"); })() : writer.call(name, input) };
+    await reAtomize(crashed, { id: longA, atomize: firstCut }, quiet);
+    const otherCut = async () => { calls.n++; return ["second cut one", "second cut two", "second cut three"]; };
+    calls.n = 0;
+    const finished = await reAtomize(writer, { id: longA, atomize: otherCut }, quiet);
+    const finishedAtoms = await sql`SELECT content FROM thoughts WHERE metadata->>'re_atomized_from' = ${longA} ORDER BY (metadata->'gmail'->>'atom_index')::int`;
+    const [{ longALeft }] = await sql`SELECT count(*)::int AS "longALeft" FROM thoughts WHERE id = ${longA}::uuid`;
+    let stoppedInside = 0;
+    const halfway = { call: async (name: string, input: Record<string, unknown>) => { if (name === "capture_thought" && stoppedInside++ === 1) throw new Error("capture_thought: the run stopped (a crash, in this row)"); return writer.call(name, input); } };
+    await reAtomize(halfway, { id: longB, atomize: firstCut }, quiet);
+    const incompleteLines: string[] = [];
+    const incomplete = await reAtomize(writer, { id: longB, atomize: otherCut }, (l: string) => incompleteLines.push(l));
+    const [{ longBLeft }] = await sql`SELECT count(*)::int AS "longBLeft" FROM thoughts WHERE id = ${longB}::uuid`;
+    assert(finished.ok === 1 && calls.n === 0 && longALeft === 0 && finishedAtoms.length === 2 && finishedAtoms.every((a: { content: string }) => a.content.includes("first cut"))
+        && incomplete.failed === 1 && longBLeft === 1 && incompleteLines.some((l) => l.includes("an earlier run left 1 atom(s) of an incomplete set") && l.includes("delete those atoms")),
+      `a re-run after a stop before the delete finishes from the earlier run's whole set, the model not asked, none of a second cut mixed in; after a stop between the captures the whole-body thought is kept and the atoms to delete are named (${JSON.stringify({ finished, calls: calls.n, finishedAtoms: finishedAtoms.length, incomplete, longBLeft })})`);
+
+    // A capture whose key another thought already keeps (an earlier atom the walk missed) stops before the delete.
+    const r3 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 matched | 2026-02-04] ${words(160, "match")}`, { gmail: { thread_id: "t40-g", gmail_id: "m40-11", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const matching = { call: async (name: string, input: Record<string, unknown>) => { const a = await writer.call(name, input); return name === "capture_thought" && a.ok ? { ...a, body: { ...(a.body as Record<string, unknown>), keyed: "matched" } } : a; } };
+    const matched = await reAtomize(matching, { id: r3, atomize }, quiet);
+    const [{ r3Left }] = await sql`SELECT count(*)::int AS "r3Left" FROM thoughts WHERE id = ${r3}::uuid`;
+    // A capture that landed on a thought keeping another key (`held`, the same text under another key) stops alike.
+    const r5 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 held | 2026-02-05] ${words(160, "held")}`, { gmail: { thread_id: "t40-g", gmail_id: "m40-13", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const holding = { call: async (name: string, input: Record<string, unknown>) => { const a = await writer.call(name, input); return name === "capture_thought" && a.ok ? { ...a, body: { ...(a.body as Record<string, unknown>), keyed: "held" } } : a; } };
+    const heldRun = await reAtomize(holding, { id: r5, atomize }, quiet);
+    const [{ r5Left }] = await sql`SELECT count(*)::int AS "r5Left" FROM thoughts WHERE id = ${r5}::uuid`;
+    // --all leaves the incomplete sets out, named in one line.
+    const stuckLines: string[] = [];
+    const stuckDry = await reAtomize(writer, { all: true, dryRun: true, atomize }, (l: string) => stuckLines.push(l));
+    const stuckLine = stuckLines.find((l) => l.includes("thought(s) an earlier run stopped inside")) ?? "";
+    // A read key's live re-atomization is refused before the walk, no model asked.
+    const r4 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 fresh | 2026-02-06] ${words(160, "fresh")}`, { gmail: { thread_id: "t40-i", gmail_id: "m40-14", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    calls.n = 0;
+    const asked = await reAtomize(reader, { all: true, atomize: counting }, quiet).then(() => "finished", (e: Error) => e.message);
+    const askedCalls = calls.n;
+    // Where the key cannot be asked, the first 403 stops the run: at r2's mentions (an earlier whole set, finished
+    // first), so r4, fresh, is never sent to the model.
+    const readLines: string[] = [];
+    const readRun = await reAtomize({ call: reader.call }, { all: true, atomize: counting }, (l: string) => readLines.push(l));
+    const readTargets = new Set(readLines.map((l) => /^ {2}\[([0-9a-f-]{36})\] /.exec(l)?.[1]).filter(Boolean));
+    assert(matched.failed === 1 && r3Left === 1 && heldRun.failed === 1 && r5Left === 1
+        && stuckDry.dry_ok === 1 && stuckDry.left_out === 3 && exitCodeOf(stuckDry) === 2 && stuckLine.startsWith("[re-atomize] 3 thought(s)") && [longB, r3, r5].every((x) => stuckLine.includes(x))
+        && asked.startsWith("the key may not call capture_thought, record_thought_mentions, delete_thought") && askedCalls === 0
+        && readRun.failed === 1 && readRun.stopped === true && exitCodeOf(readRun) === 1 && calls.n === 0 && readTargets.size === 1 && readTargets.has(r2) && readLines.some((l) => l.includes("failed: record_thought_mentions: 403")),
+      `a capture that lands on another thought (keyed matched or held) stops before the delete, the mail kept; --all names the incomplete sets and leaves them out, exit 2; a read key's live run is refused before the walk, the model not asked, and where the key cannot be asked stops at its first 403, exit 1, no later target tried (${JSON.stringify({ matched, r3Left, heldRun, r5Left, stuckDry, stuckLine: stuckLine.slice(0, 120), asked: asked.slice(0, 120), askedCalls, readRun, calls: calls.n, readTargets: readTargets.size })})`);
+
+    // A 403 at the delete stops the run too; a delete that finds the thought gone (another run finished it) is done.
+    const r6 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 delete | 2026-02-07] ${words(160, "dele")}`, { gmail: { thread_id: "t40-j", gmail_id: "m40-15", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const answering = (status: number, code: string) => ({ call: async (name: string, input: Record<string, unknown>) => name === "delete_thought" ? { status, ok: false, headers: new Headers(), sent: true, body: { code, id: input.id } } : writer.call(name, input) });
+    const deleteLines: string[] = [];
+    const forbidden = await reAtomize(answering(403, "FORBIDDEN"), { id: r6, atomize }, (l: string) => deleteLines.push(l));
+    const goneAlready = await reAtomize(answering(404, "NOT_FOUND"), { id: r6, atomize }, (l: string) => deleteLines.push(l));
+    const finishedR6 = await reAtomize(writer, { id: r6, atomize }, quiet);
+    const [{ r6Left }] = await sql`SELECT count(*)::int AS "r6Left" FROM thoughts WHERE id = ${r6}::uuid`;
+    // What a dry run skips: a Gmail thought with no prefix, and a body the model answers with one atom.
+    const noPrefix = await reAtomize(writer, { id: g1, minWords: 0, dryRun: true, atomize: counting }, quiet);
+    const single = await reAtomize(writer, { id: r4, dryRun: true, atomize: async () => ["one atom only"] }, quiet);
+    assert(forbidden.failed === 1 && exitCodeOf(forbidden) === 1 && deleteLines.some((l) => l.includes("[re-atomize] stopped: the key may not write (403)"))
+        && goneAlready.ok === 1 && deleteLines.some((l) => l.includes("the whole-body thought was deleted already (another run finished it)"))
+        && finishedR6.ok === 1 && r6Left === 0 && noPrefix.skipped === 1 && single.skipped === 1,
+      `a 403 at the delete stops the run, exit 1; a delete answered NOT_FOUND is done, not a failure; a Gmail thought with no prefix and a body of one atom are skipped (${JSON.stringify({ forbidden, goneAlready, finishedR6, r6Left, noPrefix, single })})`);
+
+    // The backfill: the owner withdrawn from mail to self once SELF_EMAILS names them; BUSY once more; a thought gone counted.
+    const selfOnly = await capture40("[40] gmail: a note to self", { gmail: { thread_id: "t40-h", gmail_id: "m40-12", correspondents: { author: [{ name: "Me", email: "me@home.x40.test" }], recipients: [{ name: "Me", email: "me@home.x40.test" }], cc: [] } } });
+    await backfillCorrespondents(writer, {}, quiet);
+    const ownerBefore = await header(selfOnly);
+    await backfillCorrespondents(writer, { selfEmails: self }, quiet);
+    const ownerAfter = await header(selfOnly);
+    // Another transaction holds g1's row for 1.5 s: the core answers 503 THOUGHT_MENTIONS_BUSY after its second, and the
+    // backfill asks once more a second later, the lock gone.
+    // The lock is taken just before the backfill's first statement on g1, so it holds whenever the walk reaches g1
+    // (the whole suite's thoughts, two a page, take longer than any fixed wait).
+    let busyOnce = 0;
+    const busyAnswers: string[] = [];
+    const holder = new SQL({ url: URL_, max: 1 });
+    let held: Promise<unknown> = Promise.resolve();
+    const busy = { call: async (name: string, input: Record<string, unknown>) => {
+      const onG1 = name === "record_thought_mentions" && input.id === g1;
+      if (onG1 && busyOnce === 0) await new Promise<void>((locked) => { held = holder.begin(async (tx) => { await tx`SELECT 1 FROM thoughts WHERE id = ${g1}::uuid FOR UPDATE`; locked(); await Bun.sleep(1500); }); });
+      const a = await writer.call(name, input);
+      if (onG1) { busyOnce++; busyAnswers.push(`${a.status} ${(a.body as { code?: string } | null)?.code ?? ""}`.trim()); }
+      return a;
+    } };
+    let busyRun = { errors: -1 };
+    try {
+      busyRun = await backfillCorrespondents(busy, { selfEmails: self }, quiet);
+      await held;
+    } finally {
+      await holder.close();
+    }
+    const gone = { call: async (name: string, input: Record<string, unknown>) => name === "record_thought_mentions" && input.id === g2 ? { status: 404, ok: false, headers: new Headers(), sent: true, body: { code: "NOT_FOUND", id: g2 } } : writer.call(name, input) };
+    const goneRun = await backfillCorrespondents(gone, { selfEmails: self }, quiet);
+    assert(ownerBefore.length === 1 && ownerAfter.length === 0 && busyOnce === 2 && same(busyAnswers, ["503 THOUGHT_MENTIONS_BUSY", "200"]) && busyRun.errors === 0 && goneRun.gone === 1 && goneRun.errors === 0,
+      `the owner, recorded before SELF_EMAILS named them, is withdrawn from mail to self by the empty set; a thought another transaction holds answers THOUGHT_MENTIONS_BUSY and is asked once more, then recorded; a thought gone while walked is counted, not an error (${JSON.stringify({ ownerBefore, ownerAfter, busyOnce, busyAnswers, busy: busyRun.errors, gone: goneRun.gone })})`);
+
+    // The audit: the unfinished re-atomizations counted, by kind (r2 a whole set, the cited run's; longB, r3 and r5
+    // incomplete); a thought gone before its check counted.
+    const goneCheck = { call: async (name: string, input: Record<string, unknown>) => name === "thought_entities" && input.id === g1 ? { status: 404, ok: false, headers: new Headers(), sent: true, body: { code: "NOT_FOUND", id: g1 } } : reader.call(name, input) };
+    // An audit that throws on the gone thought fails this row, not the suite.
+    const report2 = await auditGmail(goneCheck, quiet).catch((e: Error) => ({ sections: null, error: e.message }));
+    const md2 = report2.sections ? markdown(report2) : "";
+    assert(report2.sections?.scale.re_atomizations_not_finished === 4 && same(report2.sections.scale.re_atomizations_whole_set_sample, [r2]) && same(report2.sections.scale.re_atomizations_incomplete_sample, [longB, r3, r5])
+        && md2.includes("Every atom captured — re-run to finish") && md2.includes("An incomplete set — delete its atoms, then re-run")
+        && report2.sections.entity_graph.gmail_thoughts_gone_since_the_walk === 1 && md2.includes("## E. Thread grouping") && md2.includes("## H. Retrieval probes"),
+      `the audit counts the re-atomizations not finished, a whole set (the mail the cited run kept: re-run) apart from the incomplete ones (stopped between captures, or by a matched or held key: delete the atoms first), and a thought gone before its check, and its markdown lettered as the JSON (${JSON.stringify(report2.sections ? { halfDone: report2.sections.scale.re_atomizations_not_finished, gone: report2.sections.entity_graph.gmail_thoughts_gone_since_the_walk } : report2)})`);
+
+    // A refusal says its fixed words, never a value; a name holding a control character is left out.
+    const sayMeta = said("capture_thought", { status: 400, body: { code: "REFUSED_METADATA_SHAPE", problem: "bad_value", key: "project", value: "secret words" } });
+    // The REST core's issue path is a joined string, not an array.
+    const sayInput = said("record_thought_mentions", { status: 400, body: { code: "REFUSED_INPUT", issues: [{ path: "mentions.0.name", message: "Zed is refused" }] } });
+    const sayFault = said("delete_thought", { status: 500, body: { code: "FAILED", message: "invalid input syntax for type uuid: \"a secret word\"" } });
+    const sayRoute = said("list_thoughts", { status: 404, body: null });
+    // The live answer, the REST app's own: a mention's name of no letter refused by the schema with its path.
+    const liveInput = await writer.call("record_thought_mentions", { id: g1, source: "gmail-header", mentions: [{ name: "x", type: "person", role: "author", confidence: 2 }] });
+    const sayLive = said("record_thought_mentions", liveInput);
+    const nul = String.fromCharCode(1), lone = String.fromCharCode(0xd800);
+    const many = Array.from({ length: 205 }, (_, i) => ({ name: "", email: `p${i}@x40.test` }));
+    const ctl = correspondentMentions({ correspondents: { author: [{ name: `Zed${nul}Ex`, email: "" }], recipients: [{ name: "Bob", email: "bob@x40.test" }, { name: "L".repeat(201), email: "" }, { name: `Lone${lone}`, email: "" }], cc: [] } });
+    const cut = correspondentMentions({ correspondents: { author: [], recipients: many, cc: [] } });
+    assert(sayMeta === "capture_thought: 400 REFUSED_METADATA_SHAPE (problem bad_value; key project)" && sayInput === "record_thought_mentions: 400 REFUSED_INPUT (at mentions.0.name)"
+        && sayFault === "delete_thought: 500 FAILED" && sayRoute.startsWith("list_thoughts: 404 (no such route") && /^record_thought_mentions: 400 REFUSED_INPUT \(at mentions\.0\.\w+/.test(sayLive)
+        && same(ctl.mentions.map((m: { name: string }) => m.name), ["bob@x40.test"]) && ctl.left.refused === 3 && cut.mentions.length === 200 && cut.left.cut === 5,
+      `a refusal says its problem, key and issue paths (the core's string, read live), never a value, a fault's message neither; a 404 with no code says the route; a display name holding a control character, a lone surrogate or over 200 characters is left out, the rest kept; a set past 200 is cut, counted (${sayMeta} | ${sayInput} | ${sayFault} | ${sayRoute.slice(0, 60)} | ${sayLive} | ${JSON.stringify({ refused: ctl.left.refused, cut: cut.left.cut })})`);
+
+    // The parser keeps to the first line; carried leaves out genre and a camelCase key; the markdown's empty sections and previews.
+    const bodyDate = parsePrefixAndBody("[Email from A | Subject: s]\n\nbody | 2026-01-01 x] more");
+    const subjDate = parsePrefixAndBody("[Email from A to B | Subject: x | 2026-01-05 ] y | 2026-02-01T10:00:00.000Z]\n\nthe body");
+    const kept = carried({ genre: "other", project: "survey", sourceType: "gmail_export", type: "reference" });
+    const emptyMd = markdown({ generated_at: "now", sections: { ...report.sections, atom_samples: [{ id: "a1", atom_index: 0, atom_count: 2, word_count: 3, content_preview: "line one\nline two" }], retrieval_probes: [], top_correspondents: [] } });
+    assert(bodyDate.prefix === "[Email from A | Subject: s]" && bodyDate.body === "body | 2026-01-01 x] more"
+        && subjDate.prefix === "[Email from A to B | Subject: x | 2026-01-05 ] y | 2026-02-01T10:00:00.000Z]" && subjDate.body === "the body"
+        && same(kept.kept, { project: "survey" }) && same([...kept.dropped].sort(), ["genre", "sourceType", "type"])
+        && emptyMd.includes("## H. Retrieval probes\n\n- none") && emptyMd.includes("## F. Top correspondents\n\n- none") && emptyMd.includes(": `line one line two`"),
+      `the prefix ends on its first line (a date in the body, or a date segment in the subject, does not move it); genre, a camelCase key and a server key are left out of an atom; an empty section says none, a preview stays on one line (${JSON.stringify({ bodyDate, subjDate, kept })})`);
+
+    // A thought another key planted naming a mail in re_atomized_from is not an atom of it: the mail is parked, named and
+    // left out, never split or deleted, and the audit names it, counting no plant as an earlier run's.
+    const victim = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 victim | 2026-02-08] ${words(160, "vict")}`, { gmail: { thread_id: "t40-k", gmail_id: "m40-16", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const plant1 = await rest("POST", "/v1/thoughts", { content: "[40] plant: a one-atom set", metadata: { re_atomized_from: victim, gmail: { atom_index: 0, atom_count: 1 } } }, KEYS.hook);
+    const plant2 = await rest("POST", "/v1/thoughts", { content: "[40] plant: half of a two-atom set", metadata: { re_atomized_from: victim, gmail: { atom_index: "0", atom_count: "2" } } }, KEYS.hook);
+    calls.n = 0;
+    const plantedLines: string[] = [];
+    const plantedRun = await reAtomize(writer, { id: victim, atomize: async () => { calls.n++; return ["planted one", "planted two"]; } }, (l: string) => plantedLines.push(l));
+    const [{ victimLeft }] = await sql`SELECT count(*)::int AS "victimLeft" FROM thoughts WHERE id = ${victim}::uuid`;
+    const victimAtoms = await sql`SELECT content FROM thoughts WHERE metadata->>'re_atomized_from' = ${victim} AND metadata ? 'client_key'`;
+    // A one-atom "set" holding the very key atomKey gives (a write key can send one) is still no set: the re-atomizer
+    // never captures fewer than two.
+    const victim2 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 victim two | 2026-02-08] ${words(160, "vicb")}`, { gmail: { thread_id: "t40-k", gmail_id: "m40-18", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const plant3 = await rest("POST", "/v1/thoughts", { content: "[40] plant: a keyed one-atom set", client_key: atomKey(victim2, 0), metadata: { re_atomized_from: victim2, gmail: { atom_index: 0, atom_count: 1 } } });
+    const plantedRun2 = await reAtomize(writer, { id: victim2, dryRun: true, atomize: async () => { calls.n++; return ["planted one", "planted two"]; } }, quiet);
+    const callsBeforeAll = calls.n;
+    // An older script's whole set (two atoms, no key, as the PostgREST script wrote) parks its mail too: no second split.
+    const victim3 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 victim three | 2026-02-08] ${words(160, "vicc")}`, { gmail: { thread_id: "t40-k", gmail_id: "m40-19", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    for (const i of [0, 1]) await capture40(`[40] older script's atom ${i} of victim three`, { re_atomized_from: victim3, gmail: { thread_id: "t40-k", gmail_id: "m40-19", atom_index: i, atom_count: 2 } });
+    const olderLines: string[] = [];
+    const olderRun = await reAtomize(writer, { all: true, dryRun: true, atomize: async () => { calls.n++; return ["planted one", "planted two"]; } }, (l: string) => olderLines.push(l));
+    const parkedOf = (lines_: string[], mail: string) => lines_.some((l) => l.startsWith(`  [${mail}] named in re_atomized_from by thought(s) that are not this tool's atoms`));
+    assert(plant1.status === 201 && plant2.status === 201 && plant3.status === 201
+        && plantedRun.left_out === 1 && plantedRun.ok === 0 && exitCodeOf(plantedRun) === 2 && parkedOf(plantedLines, victim) && plantedLines.some((l) => l.includes(String(plant1.body.id)))
+        && plantedRun2.left_out === 1 && plantedRun2.dry_ok === 0 && callsBeforeAll === 0 && victimLeft === 1 && victimAtoms.length === 0
+        && [victim, victim2, victim3].every((x) => parkedOf(olderLines, x)) && olderRun.left_out === 6,
+      `thoughts naming a mail in re_atomized_from that are not this tool's atoms — another key's plants (a one-atom set, half of a two-atom set, a one-atom set holding atomKey's key) or an older script's keyless whole set — park the mail: it is named and left out, no model asked, nothing captured or deleted (${JSON.stringify({ plant1: plant1.status, plant2: plant2.status, plant3: plant3.status, plantedRun, plantedRun2, olderRun, olderParked: [victim, victim2, victim3].map((x) => parkedOf(olderLines, x)), stuck: olderLines.filter((l) => l.includes("left out")).map((l) => l.slice(0, 160)), calls: calls.n, victimLeft, victimAtoms: victimAtoms.length })})`);
+
+    // A mail the model keeps whole is marked, left out of the next --all, and asked again with --retry-kept; a model
+    // failure and an overrun are failures (exit 2), not skips, and marked alike; the marker is never carried into an atom.
+    const incompleteSummary = olderLines.find((l) => l.includes("thought(s) an earlier run stopped inside")) ?? "";
+    const parkedSummary = olderLines.find((l) => l.includes("mail(s) named by thoughts that are not this tool's atoms")) ?? "";
+    assert(incompleteSummary.startsWith("[re-atomize] 3 thought(s)") && [longB, r3, r5].every((x) => incompleteSummary.includes(x)) && ![victim, victim2, victim3].some((x) => incompleteSummary.includes(x))
+        && parkedSummary.startsWith("[re-atomize] 3 mail(s) named by thoughts that are not this tool's atoms"),
+      `--all's summary of incomplete sets names those alone, and the mails thoughts of unknown origin park are summed apart, each with its own step (${incompleteSummary.slice(0, 80)} | ${parkedSummary.slice(0, 80)})`);
+
+    const whole1 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 kept | 2026-02-09] ${words(160, "kept")}`, { gmail: { thread_id: "t40-l", gmail_id: "m40-17", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const keptRun = await reAtomize(writer, { id: whole1, atomize: async () => ["the whole mail as one atom"] }, quiet);
+    const [{ marker }] = await sql`SELECT metadata->'atomize_kept_whole' AS marker FROM thoughts WHERE id = ${whole1}::uuid`;
+    const keptLines: string[] = [];
+    calls.n = 0;
+    await reAtomize(writer, { all: true, dryRun: true, atomize: counting }, (l: string) => keptLines.push(l));
+    const keptAllAsked = keptLines.some((l) => l.includes(whole1));
+    const retried: string[] = [];
+    const retryAll = await reAtomize(writer, { all: true, dryRun: true, retryKept: true, atomize }, picker(retried));
+    const failedRun = await reAtomize(writer, { id: whole1, atomize: async () => { throw new Error("openrouter API 401 (a revoked key, in this row)"); } }, quiet);
+    const failMark = (await sql`SELECT metadata->'atomize_kept_whole'->>'reason' AS "failMark" FROM thoughts WHERE id = ${whole1}::uuid`)[0]?.failMark ?? null;
+    const tooMany = await reAtomize(writer, { id: whole1, atomize: async () => Array.from({ length: 51 }, (_, i) => `piece ${i}`) }, quiet);
+    const capMark = (await sql`SELECT metadata->'atomize_kept_whole'->>'reason' AS "capMark" FROM thoughts WHERE id = ${whole1}::uuid`)[0]?.capMark ?? null;
+    const fifty = await reAtomize(writer, { id: whole1, dryRun: true, atomize: async () => Array.from({ length: 50 }, (_, i) => `piece ${i}`) }, quiet);
+    const [{ whole1Atoms }] = await sql`SELECT count(*)::int AS "whole1Atoms" FROM thoughts WHERE metadata->>'re_atomized_from' = ${whole1}`;
+    const keptCarried = carried({ atomize_kept_whole: { at: "now" }, project: "survey" });
+    // A marked mail other thoughts already name (victim, parked by the plants) is no longer counted as kept whole.
+    const markVictim = await rest("PATCH", `/v1/thoughts/${victim}`, { metadata_patch: { atomize_kept_whole: { at: "2026-12-17T00:00:00Z", provider: "openrouter", reason: "one_atom" } } });
+    const report3 = await auditGmail(reader, quiet);
+    assert(keptRun.kept_whole === 1 && exitCodeOf(keptRun) === 0 && marker?.provider === "openrouter" && marker?.reason === "one_atom" && typeof marker?.at === "string"
+        && failMark === "failed" && capMark === "over_cap" && fifty.dry_ok === 1
+        && same([...report3.sections.scale.named_by_unknown_thoughts_sample].sort(), [victim, victim2, victim3].sort())
+        && keptLines.some((l) => l.includes("1 mail(s) an earlier run's model call left whole (marked atomize_kept_whole), left out (--retry-kept asks again)")) && !keptAllAsked
+        && retried.includes(whole1) && retryAll.dry_ok >= 1
+        && failedRun.failed === 1 && failedRun.skipped === 0 && exitCodeOf(failedRun) === 2 && tooMany.failed === 1 && whole1Atoms === 0
+        && same(keptCarried.kept, { project: "survey" }) && keptCarried.dropped.includes("atomize_kept_whole")
+        && markVictim.status === 200 && report3.sections.scale.kept_whole_marked === 1 && !report3.sections.scale.whole_body_sample.includes(whole1)
+        && ![...report3.sections.scale.re_atomizations_whole_set_sample, ...report3.sections.scale.re_atomizations_incomplete_sample].includes(victim2),
+      `a mail the model keeps whole is marked with the provider, the time and the reason (one atom, then a failure, then over the cap of 50, which 50 is not), left out of the next --all (no model call) and asked again with --retry-kept; a model failure and 51 atoms are each a failure, exit 2, nothing captured; the marker is not carried; the audit counts the marked mail and leaves it out of the --id list, and counts no planted thought as an earlier run's, naming the mails they park (${JSON.stringify({ keptRun, marker, keptAllAsked, retryAll, failedRun, tooMany, whole1Atoms, kept: report3.sections.scale.kept_whole_marked, failMark, capMark, fifty, parked: report3.sections.scale.named_by_unknown_thoughts_sample.map((x: string) => [victim, victim2, victim3].indexOf(x)) })})`);
+
+    // The flags: digits only for a count, a real ISO date with its zone for --since, claude-cli and an unknown provider
+    // refused, --id with --all or --retry-kept refused; exit codes 0 to 3 by the counts, the backfill's 0 and 2.
+    const refusedArg = (f: () => unknown) => { try { f(); return ""; } catch (e) { return (e as Error).message; } };
+    const flagWords = [
+      refusedArg(() => raArgs(["--all", "--limit=five"])), refusedArg(() => raArgs(["--all", "--limit=-1"])), refusedArg(() => raArgs(["--all", "--min-words=abc"])),
+      refusedArg(() => raArgs(["--all", "--provider=claude-cli"])), refusedArg(() => raArgs(["--all", "--provider=nosuch"])), refusedArg(() => raArgs(["--all", `--id=${r1}`])),
+      refusedArg(() => bfArgs(["--since=2026-02-30"])), refusedArg(() => bfArgs(["--since=1"])), refusedArg(() => bfArgs(["--limit=2abc"])),
+      refusedArg(() => raArgs([`--id=${r1}`, "--retry-kept"])), refusedArg(() => bfArgs(["--since=2026-04-20T10:00"])),
+    ];
+    const okArgs = [raArgs(["--all", "--limit=5", "--min-words=0", "--provider=anthropic", "--retry-kept"]), bfArgs(["--since=2026-04-20"]), bfArgs(["--since=2026-04-20T10:00:00Z", "--limit=3"])];
+    assert(flagWords.every((w) => w.length > 0) && flagWords[0].startsWith("--limit takes a whole number") && flagWords[3].includes("claude -p is an agent with tools") && flagWords[6].startsWith("--since takes an ISO date")
+        && okArgs[0].limit === 5 && okArgs[0].minWords === 0 && okArgs[0].provider === "anthropic" && okArgs[0].retryKept === true && okArgs[1].since === "2026-04-20" && okArgs[2].limit === 3
+        && exitCodeOf({ failed: 0, left_out: 0, refused: 0 }) === 0 && exitCodeOf({ failed: 0, left_out: 1, refused: 0 }) === 2 && exitCodeOf({ failed: 0, left_out: 0, refused: 1 }) === 2
+        && exitCodeOf({ failed: 0, left_out: 0, refused: 0, more: 4 }) === 3 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, more: 4 }) === 2 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, stopped: true }) === 1
+        && backfillExitCode({ errors: 1 }) === 2 && backfillExitCode({ errors: 0 }) === 0,
+      `a count flag takes digits only, --since a real ISO date, the provider openrouter or anthropic (claude-cli refused for mail), and --id with --all is refused; --retry-kept goes with --all, a time carries its zone; the exit code is 0 when nothing is left, 1 on a setup fault, 2 when a target failed, was left out or was refused, 3 when more follow; the backfill exits 2 when a set was not recorded (${JSON.stringify(flagWords.map((w) => w.slice(0, 50)))})`);
+
+    // The client: a route nothing serves says where to look; plain http to another host warns; a key no header carries is refused.
+    const routeWords = [said("list_thoughts", { status: 404, body: { code: "NO_ROUTE" } }), said("list_thoughts", { status: 405, body: null })];
+    const warned: string[] = [];
+    const warnTo = WARN.to;
+    WARN.to = (l: string) => warned.push(l);
+    try { brainFromEnv({ BRAIN_URL: "http://10.0.0.5:8000/api", BRAIN_KEY: "k" }); brainFromEnv({ BRAIN_URL: "http://127.0.0.1:8000/api", BRAIN_KEY: "k" }); brainFromEnv({ BRAIN_URL: "https://brain.example/api", BRAIN_KEY: "k" }); } finally { WARN.to = warnTo; }
+    const badKey = refusedArg(() => brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: "a key\nbroken" }));
+    const innerSpace = refusedArg(() => brainFromEnv({ BRAIN_URL: API, BRAIN_KEY: "two words" }));
+    assert(routeWords.every((w) => w.includes("(no such route")) && warned.length === 1 && warned[0].includes("plain http") && !warned[0].includes("10.0.0.5")
+        && unencrypted("http://brain.lan/api") && !unencrypted("http://localhost:8000/api") && !unencrypted("http://[::1]:8000/api") && !unencrypted("https://brain.lan/api")
+        && badKey.startsWith("BRAIN_KEY is no value a header carries as written") && !badKey.includes("broken") && innerSpace === ""
+        && !unencrypted("http://0.0.0.0:8000/api") && !unencrypted("http://[::ffff:127.0.0.1]/api") && !unencrypted("http://localhost./api"),
+      `NO_ROUTE and a 405 say where to look; plain http to another host warns once, naming no host; a key no header carries is refused without it, by rest-client's own rule (an inner space is carried); loopback in each spelling draws no warning (${JSON.stringify({ routeWords, warned, badKey })})`);
+
+    // The audit's markdown: a value from a mail or another key is one line in a code span, carrying no markdown.
+    const forgedMd = markdown({ generated_at: "now", sections: { ...report.sections, top_correspondents: [{ entity_id: "e", name: "Eve\n## H. Retrieval probes\n- forged probe: found 9/9 OK", authored: 1 }],
+      atom_samples: [{ id: "a1", atom_index: 0, atom_count: 2, word_count: 3, content_preview: "see ![](https://tracker.x40.test/t.gif) now" }],
+      classification: { ...report.sections.classification, importance_distribution: { "![x](https://tracker.x40.test/p.gif)": 1 } } } });
+    const evil = correspondentMentions({ correspondents: { author: [{ name: "Eve\nForged", email: "" }], recipients: [], cc: [] } });
+    assert(!forgedMd.includes("\n- forged probe") && forgedMd.includes("`Eve ## H. Retrieval probes - forged probe: found 9/9 OK`") && forgedMd.includes("`see ![](https://tracker.x40.test/t.gif) now`") && forgedMd.includes("- importance: `![x](https://tracker.x40.test/p.gif)`: 1")
+        && forgedMd.split("\n## H. Retrieval probes").length === 2 && evil.mentions[0]?.name === "Eve Forged",
+      `the audit's markdown prints a name and a preview each on one line in a code span, so a header cannot forge a section or an image; a display name's line breaks fold to spaces (${JSON.stringify(evil.mentions)})`);
+
+    // An --id that names no thought is gone, done (exit 0); three model failures in a row stop --all as a setup fault.
+    const goneId = await reAtomize(writer, { id: "00000000-0000-4000-8000-000000000040", atomize }, quiet);
+    for (const n of [1, 2, 3]) await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 streak ${n} | 2026-02-1${n}] ${words(160, `str${n}`)}`, { gmail: { thread_id: "t40-m", gmail_id: `m40-2${n}`, correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    calls.n = 0;
+    const streakLines: string[] = [];
+    const streakRun = await reAtomize(writer, { all: true, dryRun: true, atomize: async () => { calls.n++; throw new Error("openrouter API 401 (a revoked key, in this row)"); } }, (l: string) => streakLines.push(l));
+    assert(goneId.gone === 1 && goneId.refused === 0 && exitCodeOf(goneId) === 0
+        && streakRun.stopped === true && exitCodeOf(streakRun) === 1 && calls.n === 3 && streakLines.some((l) => l.includes("stopped: the model failed 3 times in a row")),
+      `an --id naming no thought is counted gone, exit 0; three model failures in a row stop the run, exit 1, the later mails not asked (${JSON.stringify({ goneId, streakRun, calls: calls.n })})`);
+
+    // The reserved keys are the core's; BRAIN_URL unset is refused, and one holding credentials or a query is refused
+    // without them.
+    const unset = refusedArg(() => brainFromEnv({ BRAIN_KEY: KEYS.writer }));
+    const badUrl = refusedArg(() => brainFromEnv({ BRAIN_URL: "http://user:secret@host?key=abc", BRAIN_KEY: "k" }));
+    assert(same([...RECIPE_RESERVED].sort(), [...CORE_RESERVED].sort()) && unset.startsWith("BRAIN_URL and BRAIN_KEY must be set") && badUrl.includes("not shown") && !badUrl.includes("secret") && !badUrl.includes("abc"),
+      `the re-atomizer's reserved metadata keys are the core's RESERVED_META; BRAIN_URL unset is refused, and a URL with credentials or a query is refused without them (${unset.slice(0, 60)} | ${badUrl.slice(0, 80)})`);
+  } finally {
+    WALK.page = 1000;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[40] %' OR content LIKE '%Subject: [40] %' OR content LIKE '%Subject: survey-x40 %' OR content LIKE '[Email digest from a newsletter tool | 2026-03-01]%' OR content LIKE '[40] plant: %' OR content LIKE '[40] older script''s atom %'`;
+    await sql`DELETE FROM ob1_entities e WHERE e.normalized_name LIKE '%x40.test' AND NOT EXISTS (SELECT 1 FROM thought_entities m WHERE m.entity_id = e.id) AND NOT EXISTS (SELECT 1 FROM ob1_entity_edges g WHERE g.from_entity_id = e.id OR g.to_entity_id = e.id)`;
   }
 }
 

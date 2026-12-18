@@ -459,7 +459,9 @@
  *      background otherwise (after a lone `&`, inside a compound command a
  *      `&` ends, a `coproc` or a process substitution), or a leg nothing
  *      collects, is reported, since nothing reads its code (SMD-4722); a
- *      suite passed to a function that backgrounds it is not seen
+ *      suite passed to a function that backgrounds it is not seen. A suite's
+ *      parts are no `test-*` scripts and run through its entry: db/test-schema.ts
+ *      fails a row for any part that did not run to its end (SMD-4732)
  *  35. db/ci-parity.sh runs what CI runs (SMD-2903): every script a
  *      brain-checks.yml step runs (check 34's reader) is a `run` line of
  *      ci-parity.sh where the step sets DATABASE_URL, or a `nodb` line where it
@@ -544,7 +546,8 @@
  *      passes, the migrations' names, the line it reports, and that its walk
  *      reads each kind of file the brain's code has
  *  42. in every suite and smoke script (each `test-*` or `smoke*` JavaScript
- *      or TypeScript file git tracks or would track) every server and child
+ *      or TypeScript file git tracks or would track, and each in a `test-*`
+ *      directory, a suite's parts and helpers) every server and child
  *      is held to 127.0.0.1 — Bun.serve and Bun.listen name hostname
  *      "127.0.0.1" at their object's top level, a node listen its host, an
  *      object giving a child PORT 0 or OB1_LISTEN_HOST that literal, set last
@@ -798,21 +801,20 @@
  *      aclitem, a helper's signature passed to to_regprocedure), a call by
  *      named argument, and, as the last rule reads by name, DDL of another
  *      overload of the name before the capture
- *  65. db/test-schema.ts compares no last definer, and no restore's
- *      file list, with a file (SMD-5232). Each reads the files, not the
+ *  65. db/test-schema.ts and its parts compare no last definer, and no
+ *      restore's file list, with a file (SMD-5232). Each reads the files, not the
  *      database, so a row comparing it with a file fails when a later
  *      migration redefines the function, whatever the body: SMD-5022
  *      took 139 such terms out, and five sections brought sixteen back
- *      within four days. restoreShipped answers a Restored, which only
- *      prints, so the db typecheck refuses a comparison of it; this check
- *      holds that signature. And from section [1]'s header on, read as
- *      code by the scanner `blanked` uses (every template's `${…}`
- *      blanked too), the suite names lastDefinerOf only on the lines
- *      DEFINER_USES lists, once each; the helpers above that header apply
- *      or read the file lastDefinerOf names. Not held: a pin inside any
- *      `${…}`, a regex the scanner misreads, a helper that answers a
- *      pin's result, a pin through definedIn, reapply's answer, `files` or
- *      ownedFunctionsIn, and `String(restored)` compared
+ *      within four days. restoreShipped answers a Restored and lastDefinerOf
+ *      a LastDefiner (SMD-4732), each no string, so the db typecheck refuses
+ *      comparing either with a file; support.ts's `_refusals` holds that in
+ *      the typecheck, and this check holds both signatures, as code, and
+ *      `_refusals` whole. Not held: a conversion to a string first
+ *      (String(…), a template, `+ ""`, `.toString()`, `.toJSON()`,
+ *      JSON.stringify), a loose type, two answers compared, and a pin
+ *      through definedIn, reapply's answer, `files`, ownedFunctionsIn or
+ *      lastDefinerText
  *  66. A file under scripts/ imports a package only where RUNNER_PACKAGES
  *      says (SMD-5376). The scripts ran on Bun's and Node's own modules
  *      and this repository's files; scripts/package.json pins run-time
@@ -7412,6 +7414,8 @@ const REST_CLIENT = "a script still to port; it becomes a REST-core client throu
  * thought-enrichment's enrich-thoughts.mjs, backfill-type.mjs and backfill-sensitivity.mjs (SMD-2139),
  * the first writers — the two backfills since one db/ script, db/backfill-metadata.ts, and the enrichment
  * retired for db/retag.ts (SMD-3318).
+ * Four more went to the REST core through rest-client (SMD-2140): atomizer's audit-gmail-pipeline.mjs,
+ * backfill-gmail-correspondents.mjs (no line of its own), re-atomize-gmail-thought.mjs and lib/entity-resolver.mjs.
  */
 const POSTGREST_EXCEPTIONS = new Map<string, CountedException>([
   // Imports → the ingestion contract (after SMD-2136).
@@ -7424,9 +7428,6 @@ const POSTGREST_EXCEPTIONS = new Map<string, CountedException>([
   ["recipes/fingerprint-dedup-backfill/backfill-fingerprints.mjs", POSTGREST("superseded by migration 023; the file is removed", "SMD-2145", 1)],
   // Maintenance scripts → clients of the REST core.
   ["recipes/fingerprint-dedup-backfill/delete-duplicates.mjs", POSTGREST(`${REST_CLIENT}, its deletes through delete_thought`, "SMD-2145", 1)],
-  ["recipes/atomizer/audit-gmail-pipeline.mjs", POSTGREST(REST_CLIENT, "SMD-2140", 2)],
-  ["recipes/atomizer/lib/entity-resolver.mjs", POSTGREST(`${REST_CLIENT} (backfill-gmail-correspondents.mjs reaches the gateway through it)`, "SMD-2140", 2)],
-  ["recipes/atomizer/re-atomize-gmail-thought.mjs", POSTGREST(`${REST_CLIENT}, its thought writes through upsert_thought and delete_thought`, "SMD-2140", 2)],
   ["recipes/authorship-edges/lib/author-edges.mjs", POSTGREST(`${REST_CLIENT} (backfill-authorship.mjs reaches the gateway through it)`, "SMD-2141", 2)],
   ["recipes/typed-edge-classifier/classify-edges.mjs", POSTGREST(REST_CLIENT, "SMD-2141", 1)],
   ["recipes/wiki-synthesis/scripts/synthesize-wiki.mjs", POSTGREST(REST_CLIENT, "SMD-2143", 1)],
@@ -8139,8 +8140,8 @@ checkHealthcheckStarts();
  * name the columns anyway. Not seen: SQL built by concatenation or at run time (Bun's
  * `${sql(name)}`), and a row value expanded through a subquery or a column (`(SELECT t FROM thoughts t).*`,
  * `(s.r).*`); a CTE's name passes anywhere in its string, not only in its own statement. Tests and benches are
- * not read: test-store-sql's control prepares `*` to show the failure, and a bench times `SELECT *` so every
- * column is computed.
+ * not read (test-store-sql's control prepares `*` to show the failure, and a bench times `SELECT *` so every column
+ * is computed), nor a file in a directory named as one (db/test-schema/, SMD-4732).
  */
 const STAR_READ_DIRS = ["server-portable", "mcp-server", "dashboard", "plugins", "db", "deploy"];
 type SchemaNames = { functions: ReadonlySet<string>; relations: ReadonlySet<string> };
@@ -8356,7 +8357,8 @@ function starReadFiles(): string[] | null {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 41 is skipped)`);
     return null;
   }
-  return names.filter((n) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !/(?:^|\/)(?:test|bench)-[^/]*$/.test(n) && !n.includes("/node_modules/"))
+  // A test or bench by its name, or inside a directory so named: db/test-schema/'s parts and helpers (SMD-4732).
+  return names.filter((n) => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !/(?:^|\/)(?:test|bench)-[^/]*(?:\/|$)/.test(n) && !n.includes("/node_modules/"))
     .filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
 }
 function checkStarReads() {
@@ -8466,7 +8468,8 @@ checkStarReads();
  * Without git the walk cannot list them, and the check is skipped with a word, as check 41 is.
  */
 /**
- * The files check 42 reads: every `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would track,
+ * The files check 42 reads: every `test-*` or `smoke*` JavaScript or TypeScript file git tracks or would track, and
+ * every JavaScript or TypeScript file in a `test-*` directory (a suite's parts and helpers, SMD-4732),
  * declaration files and node_modules aside; null when git cannot list them.
  */
 function listenLoopbackFiles(): string[] | null {
@@ -8477,7 +8480,7 @@ function listenLoopbackFiles(): string[] | null {
     console.warn(`  (git ls-files failed — ${(e as Error).message.split("\n")[0]} — so check 42 is skipped)`);
     return null;
   }
-  return names.filter((n) => /(?:^|\/)(?:test-[^/]*|smoke[^/]*)\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !n.endsWith(".d.ts") && !n.includes("/node_modules/"))
+  return names.filter((n) => /(?:^|\/)(?:(?:test-[^/]*|smoke[^/]*)|test-[^/]*\/(?:[^/]+\/)*[^/]+)\.(?:[cm]?[jt]s|[jt]sx)$/.test(n) && !n.endsWith(".d.ts") && !n.includes("/node_modules/"))
     .filter((n) => existsSync(join(ROOT, n)) && statSync(join(ROOT, n)).isFile()).sort();
 }
 const LISTEN_EVERY_ADDRESS: [file: string, fragment: string, why: string][] = [
@@ -11474,14 +11477,14 @@ const DOC_TOKEN = /[A-Za-z0-9_.\-/]*[A-Za-z0-9_\-]\.(?:md|png|jpe?g|gif|webp|svg
 const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "AGENTS.md": { by: ["recipes/openclaw-taskflow-work-log/examples/writeback.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named by the session-capture hook's test, which repo-consistency runs, in a recipe's example payload, and in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, none read)" },
   "CHANGELOG.md": { by: ["scripts/assemble-release.ts", "scripts/check-landing.ts", "scripts/fragments.ts", "scripts/release-artifacts.ts"], why: "read by release-artifacts.ts's notes mode, which release-steps.yml alone runs, called by release.yml; the rest are repo-consistency's or the cut's" },
-  "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), and by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it)" },
+  "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema/part-2.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), and by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it)" },
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
   "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle and run harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
   "SETUP.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/preflight.ts"], why: "named in preflight's messages and by the hook's test (repo-consistency)" },
-  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
-  "docs/01-getting-started.md": { by: ["db/test-schema.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
+  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
+  "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "named in the self-check's assertion text (the probe list matches the design) and a refused-path case; it opens no file; start-flags-check.ts reads it for how the start flags are written, in a step repo-consistency runs" },
   "docs/claim-validity.md": { by: ["db/test-schema.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
   "docs/connector-taxonomy.md": { by: ["docs/connector-registry.json", "scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs; the registry names it as its spec" },
@@ -12700,7 +12703,8 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["db/sync-linear.ts", { fork: { why: KEPT.BOARD, lines: 1 }, name: { why: KEPT.BOARD, lines: 14 } }],
   ["db/test-cli.ts", { name: { why: KEPT.DATA, lines: 2 } }],
   ["db/test-live.ts", { fork: [{ why: KEPT.SOURCE, lines: 2 }, { why: KEPT.HISTORY, lines: 1 }], name: { why: KEPT.DATA, lines: 9 } }],
-  ["db/test-schema.ts", { name: { why: KEPT.DATA, lines: 94 } }],
+  ["db/test-schema/part-1.ts", { name: { why: KEPT.DATA, lines: 9 } }],
+  ["db/test-schema/part-2.ts", { name: { why: KEPT.DATA, lines: 85 } }],
   ["db/test-upgrade.ts", { name: { why: KEPT.DATA, lines: 1 } }],
   ["deploy/.env.example", { name: { why: KEPT.BOARD, lines: 1 } }],
   ["deploy/README.md", { fork: [{ why: KEPT.SENSE, lines: 1 }, { why: KEPT.HISTORY, lines: 1 }], name: [{ why: KEPT.HISTORY, lines: 2 }, { why: KEPT.BOARD, lines: 2 }] }],
@@ -12754,9 +12758,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["primitives/troubleshooting/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/atomizer/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/atomizer/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
-  ["recipes/atomizer/backfill-gmail-correspondents.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/atomizer/re-atomize-gmail-thought.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
+  ["recipes/atomizer/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/authorship-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/authorship-edges/backfill-authorship.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/chatgpt-conversation-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
@@ -16116,121 +16118,82 @@ checkHandAcl();
 
 // ── 65: test-schema compares no last definer, and no restore's file list, with a file (SMD-5232) ──
 //
-// lastDefinerOf(fn) in db/test-schema.ts reads the migration files, not the
-// database, and so does the list of files restoreShipped re-applied. A row
-// that compares either with a file name fails whenever a later migration
-// redefines the function, whatever the new body does, and says nothing of
-// the body meanwhile. SMD-5022 took 139 such terms out of the suite. Five
-// sections brought sixteen back within four days: three written before that
-// change and merged after it, two written after it (SMD-5232).
-//   - The restore's half is the type system's: restoreShipped answers a
-//     Restored, which prints its files in a message (`${restored}`) and
-//     offers nothing to compare, so `restored.at(-1) === file` fails the db
-//     typecheck. This check holds that restoreShipped still answers one.
-//   - The last definer's half is this check's. The suite is read as code by
-//     the scanner `blanked` uses (comments, string and regex bodies and
-//     template text blanked), each template's `${…}` blanked too. From
-//     section [1]'s header on, a line names lastDefinerOf only if
-//     DEFINER_USES lists it, once. Above that header are the module's
-//     helpers (lastDefinerOf itself, restoreShipped, applyLastDefiner,
-//     lastDefinerText), which apply or read the file they name.
-// A new use goes into the row's message, or into a helper. Not held: a pin
-// inside any `${…}`; a regex the scanner misreads (its limits are in
-// `blanked`'s docblock); a helper above section [1] that answers a pin's
-// result; a pin through definedIn, reapply's answer, `files` or
-// ownedFunctionsIn; and `String(restored)` compared, which says what it does.
-const DEFINER_SUITE = "db/test-schema.ts";
-/** The suite's lines, trimmed, from section [1]'s header on, that may name lastDefinerOf as code, once each, with why. */
-const DEFINER_USES: Record<string, string> = {
-  "const remedyOff = REMEDIED.filter((f) => owned.get(f) !== lastDefinerOf(f) || !preflightSrc.includes(lastDefinerOf(f)));": "[31] compares it with the migrator's reader and with preflight's source, never with a file name",
-};
-/** restoreShipped's signature, as check 65 holds it: the answer a Restored, not the files. */
-const RESTORE_SIGNATURE = "async function restoreShipped(...fns: string[]): Promise<Restored> {";
+// lastDefinerOf(fn) in db/test-schema/support.ts reads the migration files, not the database, and so does the list of
+// files restoreShipped re-applied. A row that compares either with a file name fails whenever a later migration
+// redefines the function, whatever the new body does, and says nothing of the body meanwhile. SMD-5022 took 139 such
+// terms out of the suite; five sections brought sixteen back within four days (SMD-5232).
+// Both halves are held by types: restoreShipped answers a Restored (SMD-5232) and lastDefinerOf a LastDefiner
+// (SMD-4732), each of which prints its file or files in a message and is no string or array itself. So
+// `lastDefinerOf(fn) === file`, `.startsWith` on it, its file read by name, its use where a string is typed,
+// `restored.at(-1) === file` and their like fail the db typecheck, under whatever name the function or its answer is
+// bound to. support.ts's `_refusals` holds that in the typecheck itself: each of its lines must fail it, so a type made
+// string-like leaves a `@ts-expect-error` unused, which fails it too. This check holds the two signatures, read as code
+// (a comment's copy holds nothing), and `_refusals` whole, its lines as REFUSALS lists them. Not held: a conversion to
+// a string first (String(…), a template, `+ ""`, `.toString()`, `.toJSON()`, JSON.stringify), a loose type (`any`,
+// `unknown`, a cast), and two answers compared with each other, each of which says what it does ([31] converts on
+// purpose, to compare two readers of the files with each other); and a pin through definedIn, reapply's answer,
+// `files`, ownedFunctionsIn, or lastDefinerText's text.
+const DEFINER_HELPERS = "db/test-schema/support.ts";
+/** The signatures check 65 holds, as code, with the function each belongs to: two whose answers only print, and `_refusals`'. */
+const DEFINER_SIGNATURES: [string, string][] = [
+  ["restoreShipped", "async function restoreShipped(...fns: string[]): Promise<Restored> {"],
+  ["lastDefinerOf", "export function lastDefinerOf(fn: string): LastDefiner {"],
+  ["_refusals", "function _refusals(d: LastDefiner, r: Restored, file: string): void {"],
+];
 /**
- * `text` as code: `blanked`'s reading (comments, string and regex bodies and template text blanked, newlines kept),
- * with each template's `${…}` blanked as well, and where that reading ended inside a template or `${` (-1 for none).
- * Once strings and regexes are blanked, every brace left is code, so a `${…}` ends at its matching `}`.
+ * `_refusals`' lines after its signature, trimmed, to its closing brace: each `@ts-expect-error` and the line it
+ * expects to fail. A line dropped or emptied would leave a refusal unheld with the typecheck passing, so the body is
+ * held as written; a refusal added goes here too.
  */
-function definerCode(text: string): { code: string; openAt: number } {
-  const { out, openAt } = blankedWithOpen(text, true);
-  let code = "";
-  for (let i = 0, inTemplate = false; i < out.length; i++) {
-    if (inTemplate && out[i] === "$" && out[i + 1] === "{") {
-      let j = i + 1;
-      for (let depth = 0; j < out.length; j++) { if (out[j] === "{") depth++; else if (out[j] === "}" && --depth === 0) break; }
-      code += out.slice(i, j + 1).replace(/[^\n]/g, " ");
-      i = j;
-      continue;
-    }
-    if (out[i] === "`") inTemplate = !inTemplate;
-    code += out[i];
-  }
-  return { code, openAt };
+const REFUSALS: readonly string[] = [
+  "// @ts-expect-error a last definer compared with a file's name", "void (d === file);",
+  "// @ts-expect-error a last definer read as a string", "void d.startsWith(file);",
+  "// @ts-expect-error a last definer where a string is typed", "void [file].includes(d);",
+  "// @ts-expect-error a last definer's file read by name", "void d[\"file\"];",
+  "// @ts-expect-error a restore's files read as an array", "void (r.at(-1) === file);",
+  "// @ts-expect-error a restore's files read by name", "void r[\"files\"];",
+  "}",
+];
+/**
+ * `_refusals`' body in `text`, its trimmed lines from below its signature to its closing brace; null with no signature.
+ * The signature is found as code (`blanked`'s reading), so a commented-out copy above the real one is not the one read.
+ */
+function refusalsBody(text: string): string[] | null {
+  const lines = text.split("\n").map((l) => l.trim());
+  const sig = DEFINER_SIGNATURES.find(([fn]) => fn === "_refusals")![1];
+  const at = blanked(text, true).split("\n").findIndex((l) => l.trim() === sig);
+  if (at < 0) return null;
+  const end = lines.indexOf("}", at);
+  return end < 0 ? lines.slice(at + 1) : lines.slice(at + 1, end + 1);
 }
-/** Each line of `text`, from its first section's header on, that names lastDefinerOf as code and is not listed, or is a listed line's second copy; where the first header is (0 for none), and where the reading ended. */
-function definerPinProblems(text: string, allowed: Record<string, string> = DEFINER_USES): { problems: [number, string][]; header: number; openAt: number } {
-  const { code: codeText, openAt } = definerCode(text);
-  const codeLines = codeText.split("\n");
-  const problems: [number, string][] = [];
-  const used = new Set<string>();
-  let header = 0;
-  text.split("\n").forEach((line, i) => {
-    const code = codeLines[i] ?? "";
-    // A section's header: a console.log at the line's start, read as code, whose string opens with `[` or `\n[`.
-    if (!header && code.startsWith("console.log(") && /^console\.log\((["'`])(?:\\n)?\[/.test(line)) header = i + 1;
-    if (!header || !/\blastDefinerOf\b/.test(code)) return;
-    const t = line.trim();
-    if (!Object.hasOwn(allowed, t) || used.has(t)) problems.push([i + 1, t]);
-    used.add(t);
-  });
-  return { problems, header, openAt };
+/** Whether `text` holds `signature` as a line of code: `blanked`'s reading, so a comment's copy holds nothing. */
+function signatureIn(text: string, signature: string): boolean {
+  return blanked(text, true).split("\n").some((l) => l.trim() === signature);
 }
 function checkDefinerPins() {
-  const H = 'console.log("[1] the first");\n';
-  // [why, a suite's text, the lines reported]
-  const probes: [string, string, number[]][] = [
-    ["a pin compared with the section's file", `${H}assert(lastDefinerOf("f") === file, "x");`, [2]],
-    ["a pin by its number", `${H}assert(lastDefinerOf("f").startsWith("016_"), "x");`, [2]],
-    ["a pin through a variable, at the binding", `${H}const d = lastDefinerOf("f");\nassert(d === file, "x");`, [2]],
-    ["a pin through a list", `${H}const ds = ["f"].map(lastDefinerOf);`, [2]],
-    ["a pin through an alias", `${H}const ld = lastDefinerOf;`, [2]],
-    ["a pin beside a message that prints it", `${H}assert(lastDefinerOf("f") === file, \`one f (\${lastDefinerOf("f")})\`);`, [2]],
-    ["a pin after a string holding an escaped quote", `${H}assert(x === "a\\"b" && lastDefinerOf("f") === file, "x");`, [2]],
-    ["a pin after a regex holding an apostrophe", `${H}assert(/it's/.test(x) && lastDefinerOf("f") === file, \`a\`);`, [2]],
-    ["a pin after a block comment holding an apostrophe", `${H}x(/* it's */ lastDefinerOf("f") === file);`, [2]],
-    ["a pin after a template that closes on its second line", `${H}assert(ok, \`a\nb\`) && lastDefinerOf("f") === file;`, [3]],
-    ["a pin on the line after a `${…}` holding a brace in a string", `${H}assert(ok, \`x \${s.split("{")[0]}\`);\nassert(lastDefinerOf("f") === file, "x");`, [3]],
-    ["the answer printed in a message", `${H}assert(n === 1, \`one f (its last definer \${lastDefinerOf("f")})\`);`, []],
-    ["the answer in a `${…}`, after braces of its own", `${H}assert(ok, \`\${xs.map((f) => { return f; }).concat(lastDefinerOf("f"))} x\`);`, []],
-    ["the answer in a template nested in a message's `${…}`", `${H}assert(ok, \`(\${xs.map((f) => \`\${f}: \${lastDefinerOf(f)}\`).join()})\`);`, []],
-    ["the word in a template's prose on its second line", `${H}assert(ok, \`one\nlastDefinerOf(f) === file\n\`);`, []],
-    ["the word in a string", `${H}assert(ok, "lastDefinerOf(f) === file once");`, []],
-    ["a docblock's line", `${H}/**\n * lastDefinerOf("f") reads the files\n */`, []],
-    ["a comment after code", `${H}run(); // lastDefinerOf("f") === file`, []],
-    ["a helper above the first header", 'function lastDefinerText(fn: string) { return readFileSync(lastDefinerOf(fn), "utf8"); }\nconsole.log("[1] the first");', []],
-    ["a header's words inside a template above it do not start the sections", 'const s = `\nconsole.log("[1] x")\n`;\nconst d = lastDefinerOf("f");\nconsole.log("[1] the first");', []],
-    ["the first header written with a new line", 'console.log("\\n[1] the first");\nconst d = lastDefinerOf("f");', [2]],
-    ["an indented console.log is no header", '  console.log("[debug] x");\nconst d = lastDefinerOf("f");\nconsole.log("[1] the first");\nconst e = lastDefinerOf("f");', [4]],
-    ["a listed line", `${H}${Object.keys(DEFINER_USES)[0]}`, []],
-    ["a listed line copied", `${H}${Object.keys(DEFINER_USES)[0]}\n${Object.keys(DEFINER_USES)[0]}`, [3]],
-    ["each of two pins, on lines 3 and 5", `${H}ok();\nassert(lastDefinerOf("f") === file, "x");\nok();\nassert(lastDefinerOf("g") === file, "y");`, [3, 5]],
+  const sig = DEFINER_SIGNATURES.find(([fn]) => fn === "lastDefinerOf")![1];
+  // [why, a text, whether it holds the signature]
+  const probes: [string, string, boolean][] = [
+    ["the signature under a docblock", `/** x */\n${sig}\n}`, true],
+    ["the signature indented, inside a function", `function f() {\n  ${sig}\n  }\n}`, true],
+    ["a copy in a block comment", `/*\n${sig}\n*/`, false],
+    ["a copy in a line comment", `// ${sig}`, false],
+    ["another answer", sig.replace("LastDefiner", "string"), false],
   ];
-  const wrong = probes.filter(([, text, want]) => JSON.stringify(definerPinProblems(text).problems.map(([l]) => l)) !== JSON.stringify(want)).map(([why]) => why);
-  if (wrong.length) fail(SELF, `check 65 no longer reads these probes as written: ${wrong.join("; ")} (SMD-5232)`);
-  const text = readFileSync(join(ROOT, DEFINER_SUITE), "utf8");
-  const read = definerPinProblems(text);
-  // The reading finds section [1]'s header, ends outside any template or `${`, and finds each listed line.
-  if (!read.header) fail(SELF, `check 65 finds no section header in ${DEFINER_SUITE}, so it reads nothing; fix the reading (SMD-5232)`);
-  if (read.openAt >= 0) fail(SELF, `check 65's reading of ${DEFINER_SUITE} ends inside a template or \`\${\` opened near offset ${read.openAt}, so it read code as text somewhere; fix the reading (SMD-5232)`);
-  const found = new Set(definerPinProblems(text, {}).problems.map(([, t]) => t));
-  for (const t of Object.keys(DEFINER_USES)) {
-    if (!found.has(t)) fail(SELF, `check 65 lists a use of lastDefinerOf that ${DEFINER_SUITE} no longer holds as written, or no longer reads as one: ${t.slice(0, 120)}; drop it from DEFINER_USES, or fix the reading (SMD-5232)`);
+  const wrong = probes.filter(([, text, want]) => signatureIn(text, sig) !== want).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 65 no longer reads these probes as written: ${wrong.join("; ")} (SMD-4732)`);
+  const helpers = existsSync(join(ROOT, DEFINER_HELPERS)) ? readFileSync(join(ROOT, DEFINER_HELPERS), "utf8") : "";
+  for (const [fn, signature] of DEFINER_SIGNATURES) {
+    if (!signatureIn(helpers, signature)) fail(DEFINER_HELPERS, `${fn} is no longer \`${signature}\`, in code. A last definer and a restore's files read the migration files, so their answers must be no string the typecheck lets a row compare with a file (SMD-5022), and _refusals holds that in the typecheck; print an answer in a message, \`\${…}\` (check 65, SMD-5232, SMD-4732)`);
   }
-  // The restore's half rests on the type: restoreShipped answers a Restored.
-  if (!text.split("\n").includes(RESTORE_SIGNATURE)) fail(`${DEFINER_SUITE}`, `restoreShipped no longer answers a Restored as \`${RESTORE_SIGNATURE}\`. Its answer must offer nothing to compare, so the db typecheck refuses a row that holds a restore by the files it ran (SMD-5022); print it in a message as \`\${restored}\` (check 65, SMD-5232)`);
-  for (const [line, t] of read.problems) {
-    fail(`${DEFINER_SUITE}:${line}`, `names lastDefinerOf as code in a section, on a line DEFINER_USES does not list or on a listed line's second copy: ${t.slice(0, 100)}. Its answer is the migration files', not the database's, so a row that compares it with a file fails when a later migration redefines the function, whatever the body (SMD-5022). Print it in the row's message; or, to apply or read the file it names, call applyLastDefiner or lastDefinerText (check 65, SMD-5232)`);
-  }
+  // `_refusals` whole: its body as REFUSALS lists it. Probed on a copy with one refusal dropped, and on an emptied body
+  // below a commented-out copy of the whole function.
+  const refusalsSig = DEFINER_SIGNATURES.find(([fn]) => fn === "_refusals")![1];
+  const whole = `${refusalsSig}\n${REFUSALS.join("\n")}\n`;
+  const matches = (t: string) => JSON.stringify(refusalsBody(t)) === JSON.stringify(REFUSALS);
+  if (!matches(whole) || matches(whole.replace(`${REFUSALS[1]}\n`, "")) || matches(`/*\n${whole}*/\n${refusalsSig}\n}\n`)) fail(SELF, "check 65 no longer reads _refusals' body as written, or no longer tells one with a refusal dropped, or reads a commented-out copy for the real one (SMD-4732)");
+  const body = refusalsBody(helpers);
+  if (body && JSON.stringify(body) !== JSON.stringify(REFUSALS)) fail(DEFINER_HELPERS, `_refusals' body is no longer as check 65's REFUSALS lists it: each \`@ts-expect-error\` line and the line it expects to fail hold LastDefiner and Restored to no string and no array; a line dropped or emptied leaves one unheld while the typecheck passes. Keep them, or change both together (check 65, SMD-4732)`);
 }
 checkDefinerPins();
 

@@ -47,6 +47,8 @@ export type SessionRequest = {
   maxBudgetUsd: number;
   /** The session's time limit, in milliseconds. */
   timeLimitMs: number;
+  /** `--max-turns` for this session (RunLimits `maxTurns`), which a worker's brief names (SMD-5313). */
+  maxTurns: number;
   /** The session id to resume — the worker's for its resume, the review's for its second read (SMD-4573) — else undefined. */
   resume?: string;
 };
@@ -129,6 +131,8 @@ export type RunLimits = {
   resumeMs: number;
   /** The least of the review's time that must be left for its second read, as secondReviewMinUsd is of its budget (5 minutes). */
   secondReviewMinMs: number;
+  /** Each session's turns (`--max-turns`, 200), the worker's briefs naming it (SMD-5313). */
+  maxTurns: number;
 };
 
 /** The run's fixed facts: the ticket, the base, and the identities and limits the sessions and the gate need. */
@@ -1023,10 +1027,15 @@ export async function run(input: RunInput): Promise<RunResult> {
   // Step 5 — work: the worker session in the clone, with the brief. Its bundle goes to the worker's temp directory.
   updateRecord(dir, (r) => { r.step = "work"; });
   const bundlePath = join(deps.workerTmp, "branch.bundle");
+  // The worker's checkpoint after each commit (SMD-5313): beside the done bundle, never in its place, so a way out
+  // (no done bundle) still reads as one.
+  const checkpointPath = join(deps.workerTmp, "checkpoint.bundle");
   const claimForBrief = input.claimId ?? "(none yet — a local run; the claim is cut 2c)";
-  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed, ...(input.neighbours ? { neighbours: input.neighbours } : {}) });
+  // The worker's limits, built once: its brief names them and its session is started with them (SMD-5313).
+  const workerLimits = { timeMs: limits.workerMs, turns: limits.maxTurns, budgetUsd: limits.workerBudgetUsd };
+  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed, ...(input.neighbours ? { neighbours: input.neighbours } : {}), pacing: { limits: workerLimits, checkpointPath } });
   startSession(dir, "worker");
-  const w = await deps.runWorker({ root: clone, prompt: workerBrief, maxBudgetUsd: limits.workerBudgetUsd, timeLimitMs: limits.workerMs });
+  const w = await deps.runWorker({ root: clone, prompt: workerBrief, maxBudgetUsd: workerLimits.budgetUsd, timeLimitMs: workerLimits.timeMs, maxTurns: workerLimits.turns });
   const wEnd = recordSession(dir, "worker", w, null);
   // The API not answering before the worker made any tool call is the environment's: Anthropic did not answer before
   // the work started (docs, "On a failure"), so the label is kept for a later run. An API error that refused this
@@ -1083,7 +1092,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   const reviewBrief = buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review, code: reviewCode });
   const reviewStarted = deps.now().getTime();
   startSession(dir, "review");
-  const rev = await deps.runReview({ root: review, prompt: reviewBrief, maxBudgetUsd: limits.reviewBudgetUsd, timeLimitMs: limits.reviewMs });
+  const rev = await deps.runReview({ root: review, prompt: reviewBrief, maxBudgetUsd: limits.reviewBudgetUsd, timeLimitMs: limits.reviewMs, maxTurns: limits.maxTurns });
   const firstReadMs = deps.now().getTime() - reviewStarted;
   const revEnd = recordSession(dir, "review", rev, null);
   // Only a review that finished has findings. An error result's text is the API's or Claude Code's, not the review's
@@ -1125,13 +1134,14 @@ export async function run(input: RunInput): Promise<RunResult> {
   const unread = reviewSessionId === null ? "the review session gave no id to resume it by" : room.ok ? null : room.why;
   if (decision.resume && sessionId !== null && reviewSessionId !== null && unread === null) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s); resuming the worker to address them ($${decision.budgetUsd.toFixed(2)} left)`); });
-    const resumeBrief = buildResumeBrief({ findings, branch, bundlePath });
+    const resumeLimits = { timeMs: limits.resumeMs, turns: limits.maxTurns, budgetUsd: decision.budgetUsd };
+    const resumeBrief = buildResumeBrief({ findings, branch, bundlePath, limits: resumeLimits, checkpointPath });
     // Clear the first run's bundle so the resume must write a fresh one: a resume that writes none (e.g. it takes the
     // way out) is then said to have written none (takeResume), instead of the stale bundle being read as a resume that
     // made no new commit.
     rmSync(bundlePath, { force: true });
     startSession(dir, "worker");
-    const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: decision.budgetUsd, timeLimitMs: limits.resumeMs, resume: sessionId });
+    const r2 = await deps.runWorker({ root: clone, prompt: resumeBrief, maxBudgetUsd: resumeLimits.budgetUsd, timeLimitMs: resumeLimits.timeMs, maxTurns: resumeLimits.turns, resume: sessionId });
     const r2End = recordSession(dir, "worker", r2, num(w.result?.totalCostUsd));
     const take: ResumeTake = r2End.kind === "finished" ? takeResume({ dir, bundlePath, bareRepo, branch, base, head, sizeCapBytes, git }) : { takeable: false, why: `the resumed worker ${r2End.why}`, kind: "not-taken" };
     if (take.takeable) {
@@ -1148,7 +1158,7 @@ export async function run(input: RunInput): Promise<RunResult> {
         // The answer code is made now, after the resumed worker ended: nothing it wrote can hold it.
         const code = answerCode();
         startSession(dir, "review");
-        const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.ok ? own.text : "", code }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, resume: reviewSessionId });
+        const rev2 = await deps.runReview({ root: review, prompt: buildSecondReviewBrief({ findings, diff: own.ok ? own.text : "", code }), maxBudgetUsd: room.budgetUsd, timeLimitMs: room.timeMs, maxTurns: limits.maxTurns, resume: reviewSessionId });
         const rev2End = recordSession(dir, "review", rev2, num(rev.result?.totalCostUsd));
         if (rev2End.kind !== "finished") refused = `the review's second read did not finish (the review session ${rev2End.why})`;
         else {

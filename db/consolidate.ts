@@ -274,7 +274,7 @@ import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
 import { consolidatePassKey, decidePair, movedWords, partAnswer, partHeldSql, partJudged, PARTS_MAX, partUndecidedSql, partWaitsSql, partWriteError, partWriteFault, PutBacks, refusedWords, repooled, settleAnswer, settleRefusal, unsettledWords, type DecideNote } from "../server-portable/consolidate-decide.ts";
 import { DecisionRefused, resolveDecideTier, type DecideTier, type JevConfig, type JevEnv } from "../server-portable/jev.ts";
-import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, isOut, lookupOutage, MAX_CALL_TIMEOUT_S, probeAtStart, probeChat, ProbeRefused, probeRefusal, probeTier, ProviderDown, ProviderOutage, JUDGE_REQUEST_FIELDS, regateMessage, requestShapeRefused, SUSPECT_WINDOW, throughOutage, timedOut, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, isOut, probeChat, ProbeRefused, probeRefusal, probeTier, ProviderDown, ProviderOutage, JUDGE_REQUEST_FIELDS, requestShapeRefused, SUSPECT_WINDOW, timedOut, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
 import { actorKindOf, judgedRecipe, CONSOLIDATE_PROMPT_VERSION, VERDICTS, judgePair, passSettledNote, proposalConfidence, proposalVerdict, relationConfidence, relationVerdict, JUDGE_LOGPROBS, DEFAULT_CANDIDATES, DEFAULT_MIN_CONFIDENCE, DEFAULT_MIN_SIMILARITY, PASS_SETTLED_PREFIX, type Judgement } from "../server-portable/consolidate.ts";
 import { actorPayload, PROPOSAL_STATUS_WORDS } from "../server-portable/store.ts";
 import { proposalRecipe } from "../server-portable/lineage.ts";
@@ -283,11 +283,12 @@ import { isPartSelectionWord, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS, pa
 import { PART_STATUSES, type PartStatus } from "../server-portable/part-listing.ts";
 import { isoTime } from "../server-portable/core/since.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
-import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, reportLost, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { passDoor, reportLost, sleepUnless, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { chatStartRefusal, claimEnds, claimSizes, cliEnds, cliSizes, passStart, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
 import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
-import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
+import { databaseUrl, type SessionSettings } from "./connect.ts";
 import { cliSelection, counts, has084, linkedTickets, NO_102, partsFlags, partsSelection, partsStore, printCounts, printQueue, printStatus, relationsOff, repoolForParts, repoolStale, review, selectionFlags, ticketCallsSaved, type Counts, type ReviewContext } from "./consolidate-review.ts";
 // test-live.ts imports these two from consolidate.ts, where they were before SMD-4313.
 export { capNote, pendingByPassLine } from "./consolidate-review.ts";
@@ -473,7 +474,10 @@ export interface ConsolidateOptions {
 const DECISION_STOPPED = "\n  stopped before the decision was written: the caller's signal was aborted";
 
 /** The run's numbers, each the option given or the CLI's default. */
-type Numbers = { workers: number; batch: number; ttl: number; heartbeat: number; timeout: number; k: number; minSim: number; minConfidence: number; limit: number; follow: number; stale: number };
+type Numbers = ClaimSizes<number> & ClaimEnds & { k: number; minSim: number; minConfidence: number; stale: number };
+
+/** The workers a run starts and its model call's timeout when --workers and --timeout are not given: run()'s and the CLI's (db/claim-run.ts). */
+const ABSENT = { workers: 2, timeout: JUDGE_TIMEOUT_S };
 
 /**
  * The run's numbers from its options, or the refusal of the first that breaks
@@ -483,39 +487,22 @@ type Numbers = { workers: number; batch: number; ttl: number; heartbeat: number;
  */
 function numbers(opts: ConsolidateOptions): Numbers | string {
   const read = optionReader(FLAGS, HINTS);
-  const workers = read("--workers", opts.workers, 2, { min: 1, max: MAX_WORKERS });
-  if (typeof workers === "string") return workers;
-  // One thought per claim: up to --k model calls per thought against a claim of
-  // half a millisecond, so a bigger batch buys nothing, and a worker that dies
-  // holds fewer rows. (Until migration 031 the lease was stamped once per batch
-  // and could not be moved, so a batch of several at a long timeout could
-  // outlive it; the heartbeat retires that reason.)
-  const batch = read("--batch", opts.batch, 1, { min: 1, max: MAX_BATCH });
-  if (typeof batch === "string") return batch;
-  // The lease is renewed on a heartbeat while the worker holds rows, so it has
-  // to outlast a missed beat, not the batch — db/lease.ts holds the rule the
-  // four claim passes share, and the refusal below is its.
-  const ttl = read("--ttl", opts.ttl, DEFAULT_TTL_S);
-  if (typeof ttl === "string") return ttl;
-  const heartbeat = read("--heartbeat", opts.heartbeat, heartbeatFor(ttl));
-  if (typeof heartbeat === "string") return heartbeat;
-  const timeout = read("--timeout", opts.timeout, JUDGE_TIMEOUT_S, { min: 1, max: MAX_CALL_TIMEOUT_S });
-  if (typeof timeout === "string") return timeout;
+  // The claim passes' sizes (db/claim-run.ts): --workers, --batch, --ttl,
+  // --heartbeat and --timeout, then this pass's own three before the lease
+  // pair, where the CLI reads them.
+  const sizes = claimSizes(read, opts, ABSENT);
+  if (typeof sizes === "string") return sizes;
   const k = read("--k", opts.k, DEFAULT_CANDIDATES, { min: 1, max: 50 });
   if (typeof k === "string") return k;
   const minSim = read("--min-sim", opts.minSim, DEFAULT_MIN_SIMILARITY, { min: -1, max: 1, fraction: true });
   if (typeof minSim === "string") return minSim;
   const minConfidence = read("--min-confidence", opts.minConfidence, DEFAULT_MIN_CONFIDENCE, { min: 0, max: 1, fraction: true });
   if (typeof minConfidence === "string") return minConfidence;
-  const lease = leaseRefusal(ttl, heartbeat, opts.heartbeat == null);
-  if (lease) return lease;
-  const limit = read("--limit", opts.limit, 0);
-  if (typeof limit === "string") return limit;
-  const follow = read("--follow", opts.follow, 0);
-  if (typeof follow === "string") return follow;
+  const ends = claimEnds(read, opts, sizes);
+  if (typeof ends === "string") return ends;
   const stale = read("--stale", opts.stale, 0, { min: 1, max: MAX_STALE_DAYS });
   if (typeof stale === "string") return stale;
-  return { workers, batch, ttl, heartbeat, timeout, k, minSim, minConfidence, limit, follow, stale };
+  return { ...sizes, k, minSim, minConfidence, ...ends, stale };
 }
 
 /**
@@ -708,47 +695,15 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   const DIRECTION = opts.direction ?? undefined;
   const FORCE = opts.force === true;
   const NOTE = opts.note ?? undefined;
-  /**
-   * A caller's signal aborted before the pass began stops the run before its
-   * next write — the agent's registration, the --retry-failed statement, the
-   * pool — returning 130, as a signal before the CLI's handlers ends the
-   * process where it stands.
-   */
-  const stoppedEarly = (): boolean => {
-    if (opts.signal?.aborted !== true) return false;
-    err(DECIDING ? DECISION_STOPPED : STOPPED_EARLY);
-    return true;
-  };
-  /**
-   * A statement of the start, before the first claim: a follower's outlasts
-   * the database going away, as extract-entities.ts's does (SMD-2752) — the
-   * sleep scheduler starts a pass at every sleep. Null when the caller's
-   * signal ends the wait (the CLI's, before its handlers: SMD-2666). A run
-   * without --follow, and a read or review beside it, still rejects on the
-   * error (review pass 3).
-   */
   const REVIEW_ONLY = takesThePassPlace(opts, STALE_DAYS);
-  const startSaid = { down: false };
-  const atStart = <T>(run: () => Promise<T>): Promise<T | null> =>
-    FOLLOW && !STATUS_ONLY && !DRY_RUN && !REVIEW_ONLY ? throughOutage(run, { wake: opts.signal ?? new AbortController().signal, said: startSaid, out, err }) : run();
-  /** An atStart wait the caller's signal ended (its null): a stop before the pass began. */
-  const stoppedWaiting = (): number => {
-    stoppedEarly();
-    return 130;
-  };
-  /** The start alone, for the sleep scheduler's check (SMD-2752): run() refused it beside anything but a follower run. */
-  const CHECK = opts.check === true;
-  /** The start's banner, which a pass the scheduler drives leaves to its check (SMD-2752). */
-  const say: Writer["out"] = opts.banner === false ? () => {} : out;
-  /** The end-of-run summary's queries, which a pass the scheduler drives leaves out (SMD-2752). */
-  const SUMMARY = opts.summary !== false;
-  const ADMIT = opts.admit;
-  /** A start refusal: said, reported to `onStart` as which it is (SMD-2752), 2. */
-  const refused = (kind: StartRefusal, line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: kind });
-    return 2;
-  };
+  /**
+   * The start's helpers (db/claim-run.ts's passStart). A stop before the pass comes before its next write — the
+   * agent's registration, the --retry-failed statement, the pool — and says a decision's line when it is one. A
+   * follower's start waits out a database outage; a read or review beside it does not (review pass 3). run() refused
+   * the check beside anything but a follower run.
+   */
+  const start = passStart(opts, { out, err }, { stopped: DECIDING ? DECISION_STOPPED : STOPPED_EARLY, waits: !!FOLLOW && !STATUS_ONLY && !DRY_RUN && !REVIEW_ONLY });
+  const { stoppedEarly, atStart, stoppedWaiting, check: CHECK, say, summary: SUMMARY, admit: ADMIT, refused } = start;
 
   const cfg = resolveEmbedConfig(env as EmbedEnv);
   // Decide mode (SMD-3115): the typed-decision tier's model gives each verdict, and the judge's model writes only
@@ -886,15 +841,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       return `\n  ${p.why.slice(0, 300)} at start.\n` +
         `  A --follow worker refuses this before it claims anything (SMD-2599, SMD-3115): ${p.state === "missing" ? `serve ${cfg.decider} at ${tierBaseKnob}, or set OB1_CONSOLIDATE_DECIDER to the model the tier serves (a new pass key). Once running, a decider that goes missing is waited for.` : `check ${tierBaseKnob}: it must be an ob1-jev/1 tier (jev/README.md).`}`;
     }
-    if (p.state === "missing") {
-      return `\n  ${cfg.chat.base} does not serve ${cfg.judgeModel} at start (${p.why.slice(0, 300)}).\n` +
-        "  A --follow worker refuses this before it claims anything (SMD-2599): pull the model, or set OB1_JUDGE_MODEL (else OB1_METADATA_MODEL) to one the provider serves. Once running, a model that goes missing is waited for.";
-    }
-    if (p.state === "refused") {
-      return `\n  ${cfg.chat.base} refuses a one-token call at start (${p.why.slice(0, 300)}).\n` +
-        "  A --follow worker refuses this before it claims anything (SMD-2599): check the chat endpoint's key (OB1_CHAT_API_KEY, else OB1_LLM_API_KEY) and its base URL (OB1_CHAT_BASE_URL, else OB1_LLM_BASE_URL — an OpenAI-compatible one ends in /v1).";
-    }
-    return null;
+    return chatStartRefusal(p, cfg.chat.base, { model: cfg.judgeModel, knob: "OB1_JUDGE_MODEL (else OB1_METADATA_MODEL)" });
   }
   /** The start's refusal of a probe that answered. */
   const refusalAtStart = async (p: Probe): Promise<FollowerRefusal | null> => {
@@ -904,9 +851,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /** Why the provider did not answer at start, when it did not: waited for below, before the pool. */
   let startOut: string | null = null;
   if (FOLLOW && !REVIEW_ONLY && !STATUS_ONLY && !DRY_RUN) {
-    if (stoppedEarly()) return 130;
-    const first = await probeAtStart({ probe: (wake) => probe(undefined, wake), refusal: refusalAtStart, wake: opts.signal });
-    if ("refused" in first) return refused(first.refused.kind, first.refused.line);
+    const first = await startProbe(start, { probe: (wake) => probe(undefined, wake), refusal: refusalAtStart });
+    if ("code" in first) return first.code;
     startOut = first.out;
   }
 
@@ -924,32 +870,18 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   let keyName: string | undefined;
   // A run, or a decision: both write and are attributed (run()'s `writes`, the one rule). --status, --dry-run, --list, --parts and --stale only read.
   if (writes) {
-    if (stoppedEarly()) return 130;
-    // Without a key the URL is not read; with one, run() refused a missing URL.
-    // A follower's lookup waits a database outage out, rather than writing its proposals unattributed.
-    // The agent line and the no-key warning are the banner's; a lookup that
-    // could not resolve is warned of whatever the banner (SMD-2752).
-    const id = await atStart(() => workerIdentity(opts.url ?? "", env, {
-      noKeyWarning: opts.banner === false ? "" : `  ⚠  OB1_WORKER_KEY is not set: ${ACCEPT || REJECT ? "the review is audited as 'consolidate' with no agent id" : ACCEPT_PART || REJECT_PART ? "the part records 'consolidate' as who decided, with no agent id" : "proposals will carry no agent id"}. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.`,
-      write: say,
-      warn: (l) => { if (l) err(l); },
-      outage: FOLLOW ? lookupOutage : undefined,
-    }));
-    if (id === null) return stoppedWaiting();
-    if (!id.ok) return refused("identity", id.message);
-    agentId = id.identity.agentId;
-    keyName = id.identity.keyName;
+    // A review is audited as the key's too, but sends no row to the provider, so it is not gated again.
+    const id = await startIdentity(start, {
+      env, follow: !!FOLLOW,
+      noKey: `  ⚠  OB1_WORKER_KEY is not set: ${ACCEPT || REJECT ? "the review is audited as 'consolidate' with no agent id" : ACCEPT_PART || REJECT_PART ? "the part records 'consolidate' as who decided, with no agent id" : "proposals will carry no agent id"}. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.`,
+      regate: REVIEW_ONLY ? null : { verb: "judged", refusal: () => egressRefusal(cfg.chat, cfg.egress, ROW_UNITS) },
+    });
+    if ("code" in id) return id.code;
+    agentId = id.agentId;
+    keyName = id.keyName;
     // The audit label above is not an actor; the resolved key's name, when there
     // is one, is (third review pass).
     if (keyName) actorName = keyName;
-    // A key that was set but did not resolve to a name is no actor: the blanket
-    // check above credited one, so it is asked again without (third review pass).
-    // A lookup that did not name the key may name it next time (a database
-    // refusing connections), so the refusal is `lookup`, not `egress` (SMD-2752).
-    if (env.OB1_WORKER_KEY && keyName === undefined && !REVIEW_ONLY) {
-      const again = egressRefusal(cfg.chat, cfg.egress, ROW_UNITS);
-      if (again) return refused("lookup", `\n  ${regateMessage("judged", again)}`);
-    }
   }
 
   /**
@@ -1109,22 +1041,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
 
   // ── The run ─────────────────────────────────────────────────────────────────
 
-  if (startOut !== null) {
-    // Before the CLI installs its handlers a signal ends the process; a caller's signal ends the wait. Said through a
-    // caller's stamper while it lasts — the sleep scheduler's, so heartbeat:sleep and preflight's row say a pass waits
-    // at its start for the provider, not that its passes run (SMD-2752).
-    const waited = await waitAtStart({
-      who: "the provider",
-      why: startOut,
-      meanwhile: `claims nothing until it does; it calls ${cfg.judgeModel} at ${cfg.chat.base} for one token`,
-      probe: (wake) => probe(undefined, wake),
-      refusal: refusalAtStart,
-      wake: opts.signal ?? new AbortController().signal,
-      writer: { out, err },
-      stamper: opts.stamper,
-    });
-    if (waited !== null && waited !== "up") return refused(waited.refused.kind, waited.refused.line);
-  }
+  // The provider the first probe found not answering, waited for here (db/claim-run.ts's startWait).
+  const waited = await startWait(start, { why: startOut, model: cfg.judgeModel, base: cfg.chat.base, probe: (wake) => probe(undefined, wake), refusal: refusalAtStart });
+  if (waited !== null) return waited;
   if (stoppedEarly()) return 130;
   if (RETRY_FAILED) {
     // An operator's flag, never the scheduler's: not under the start's wait,
@@ -2974,21 +2893,16 @@ if (import.meta.main) {
   // The numbers by the scanner's rules, in run()'s order — the lease pair
   // between them, as run() checks it — so a command breaking two rules is
   // refused for the same one it always was.
-  const workers = cli.int("workers", { absent: 2, min: 1, max: MAX_WORKERS });
-  const batch = cli.int("batch", { absent: 1, min: 1, max: MAX_BATCH });
-  const ttl = cli.int("ttl", { absent: DEFAULT_TTL_S, min: 1 });
-  const heartbeat = cli.has("heartbeat") ? cli.int("heartbeat", { absent: DEFAULT_HEARTBEAT_S, min: 1 }) : undefined;
-  const timeout = cli.int("timeout", { absent: JUDGE_TIMEOUT_S, min: 1, max: MAX_CALL_TIMEOUT_S });
+  const { workers, batch, ttl, heartbeat, timeout } = cliSizes(cli, ABSENT);
   const k = cli.int("k", { absent: DEFAULT_CANDIDATES, min: 1, max: 50 });
   const minSim = cli.number("min-sim", { absent: DEFAULT_MIN_SIMILARITY, min: -1, max: 1, fraction: true });
   const minConfidence = cli.number("min-confidence", { absent: DEFAULT_MIN_CONFIDENCE, min: 0, max: 1, fraction: true });
-  const lease = leaseRefusal(ttl, heartbeat ?? heartbeatFor(ttl), heartbeat === undefined);
-  if (lease) {
-    console.error(lease);
+  const ends = cliEnds(cli, { ttl, heartbeat });
+  if (typeof ends === "string") {
+    console.error(ends);
     process.exit(2);
   }
-  const limit = cli.has("limit") ? cli.int("limit", { absent: 0, min: 1 }) : undefined;
-  const follow = cli.has("follow") ? cli.int("follow", { absent: 0, bare: 15, min: 1 }) : undefined;
+  const { limit, follow } = ends;
   const stale = cli.has("stale") ? cli.int("stale", { absent: 0, bare: 90, min: 1, max: MAX_STALE_DAYS }) : undefined;
   const list = cli.has("list") ? (cli.value("list") ?? "pending") : undefined;
   const parts = cli.has("parts") ? (cli.value("parts") ?? "pending") : undefined;
@@ -3003,15 +2917,10 @@ if (import.meta.main) {
     console.error(review);
     process.exit(2);
   }
-  // One connection per worker and a spare (run()'s rule), opened lazily: a
-  // refusal before the first query opens none — and the first opens them all,
-  // Bun's pool connecting every one it may hold.
-  const sql = openSql(url, { max: workers + 1 });
-  // The signal handlers go when run() settles: a signal while the door closes
-  // the pool and flushes ends the process, as one before the pass does.
-  let uninstall = () => {};
-  await closeThenExit(sql, async () => {
-    return run({
+  // The door (db/lease.ts's passDoor): a connection per worker and a spare,
+  // and the signal handlers from the pass's start until run() settles.
+  await passDoor(url, workers, (sql, onPass) =>
+    run({
       sql, url, workers, batch, ttl, heartbeat, timeout, k, minSim, minConfidence, limit, follow, stale,
       dump: cli.value("dump"),
       list,
@@ -3030,7 +2939,6 @@ if (import.meta.main) {
       status: cli.has("status"),
       dryRun: cli.has("dry-run"),
       retryFailed: cli.has("retry-failed"),
-      onPass: (stop) => { uninstall = stopOnSignals(stop); },
-    }).finally(() => uninstall());
-  });
+      onPass,
+    }));
 }

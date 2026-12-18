@@ -635,6 +635,29 @@ sleep off nothing is marked. An operator's accept or reject
 (`review_priority_finding`), or the scan mooting the finding, takes the mark
 away.
 
+**Override, a mark beside it (SMD-5390 PR 2).** The same read, in the same
+statement, reads each item's pending `override` finding (migration 172: an
+agent-tier key's newest statement at another level than the source's, which
+wins, that no operator has decided), and every place that carries `unreviewed`
+carries `override` beside it, the level's sources included: `{findingId, agents,
+agentsUnread, newestUnread, source, foundAt}`, `agents` each differing agent's
+`{maker, level}` in the evidence's order (oldest first), `agentsUnread` the
+evidence's agent entries this server could not read (counted, never dropped),
+`newestUnread` whether the last of them, the newest, was among those, `source`
+the source's `{maker, level}` (null when not read). `false` is none; `null` is
+not checked, for the same reasons and at the same time as `unreviewed`, so
+`unreviewedUnchecked`, `unreviewedRead: false`, `unreviewed_not_read` and the
+failed read's note speak for both. Over MCP a marked item reads `…, override
+pending: "claude-code" says medium (2), the source's high (3) wins until an
+operator decides (review_priority_finding)` (the newest agent, the last `agents`
+lists, named and quoted, as the unreviewed mark names its newest statement; the
+rest counted; nobody named, the agents counted alone, when the newest was not
+read), after an unreviewed mark when both stand and joined to it by a comma, in
+a source's brackets too (in an agenda or board line, one more of its bracketed
+notes), and the reply says once what it means; the compact value carries
+`override` without makers, only where present. A mark, never a weight: it moves
+no place. It goes when the finding is accepted, rejected or mooted.
+
 ### Tickets that moved since a hit was written (migration 095)
 
 Both searches label, and never rank lower, a hit naming a ticket whose status
@@ -1499,7 +1522,7 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
 
 ## The entity graph, read (SMD-2993)
 
-Four **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
+Five **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
 `thought_entities`, `ob1_entity_edges`, with 162's mention role): what the entity
 extraction recorded, and what callers of `record_thought_mentions` stated. Nothing they
 return is a table's shape, so a graph store can answer them later (SMD-2758). All need
@@ -1603,6 +1626,30 @@ the same, slower.
   pass's row (another `source:` key) stood first (`heldElsewhere`, given only to the
   writer: no read shows the shortfall), and a person stated in two roles of one thought
   counts once. `entities` counts every row of the type whatever the filters.
+- **`entity_path(from, to, max_hops?)`** (REST `GET /v1/entity-path`, SMD-2993 PR 3)
+  finds the shortest path between two entities through 016's relations, either way
+  round, of `max_hops` or fewer (1–4, default 3). It searches breadth-first from both
+  ends. Each step expands the side whose frontier has fewer edge rows: a hub is one
+  entity and hundreds of thousands of rows, so choosing by the frontier's size alone
+  spent the budget on it. A side's rows are counted from the from- and to-indexes, each
+  read no further than one row past the rows left, and its count is kept until it
+  expands. The search reads
+  at most 20,000 edge rows (`ENTITY_PATH` in `store-sql.ts`), beside counting each
+  side's rows to that bound before a step. The whole read is one
+  `REPEATABLE READ READ ONLY` snapshot, so a write while it runs is not seen, and each
+  hop's link is made from the rows its expanded end's step read. `outcome` is `found`
+  (the entities in order, and a link a hop: the relation, with its direction, that the
+  most thoughts state between the two, the direction taken from the hop's first entity,
+  and its support and highest confidence), `none` (no path within the cap; `capReached`
+  false when an end's entities ran out, so none at any length) or `bound` (the next step
+  would read past the budget: a path may still exist). By id alone: an id no entity has
+  is `ENTITY_NOT_FOUND` (404); one no thought holds any longer (a deleted thought's
+  residue) is answered by its id, as the `entity` tool answers it, until SMD-5348. Cost (`changes/smd-2993-pr-3.md`): milliseconds at
+  stable's size; at a million thoughts (14.3 million edge rows), a run's p95 of 23 to
+  331 ms with a warm cache and seconds on a cold one, and a random pair `bound`
+  one time in thirty at three hops and one in seven at four. A* was weighed and
+  declined: entities have no coordinates, and a landmark table's bounds are weak in a
+  graph around a hub.
 - **Names ride the text.** Over MCP the structured value carries ids, types, roles,
   confidences, counts, times and pass keys; an entity's name and a thought's title are
   the text's alone, quoted, as other reads keep outside text out of the value. REST
@@ -2098,11 +2145,24 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   either replaces the caller's on the other, and the winner is the two's. The reply
   names the item asked (`item`) and every statement it replaced (`closed`, newest
   first, each on its own item; SMD-4238, migration 138); `replaced` is the newest.
+  `overrideFinding` (SMD-5390, migration 172) is what the write's override step did:
+  where the winner is a declared source's statement and an agent-tier key's newest
+  there states another level, the brain opens an override finding at once for an
+  operator to decide. `{id, status, step}`, step `found` (opened), `reopened` (the
+  item's newest moot override from within its window open again, one row while a
+  level flaps), `refreshed` or `unchanged` (pending already), `suppressed` (an
+  operator decided it at these same levels — the source's level and each agent's
+  level as they were — so a level said again raises nothing: `id` and `status` that
+  decision's) or `moot` (this write ended it); null when there is nothing to say, the
+  step was skipped (the scan running, or a role without the findings' grants), or
+  the key is capture-only, which is never shown it, as the winner. The text says it,
+  naming `review_priority_finding`.
 - **`clear_priority`** (`DELETE /v1/priorities/{kind}/{key}`, capture scope): closes
   the caller's own statement, never another key's, and names the winner after. On a
   ticket or one of its rows it closes the caller's statements on both, and the reply
   names the item asked (`item`) and every statement closed (`closed`, newest first;
-  `assertion` is the newest).
+  `assertion` is the newest), and `overrideFinding` as `set_priority`'s does (a clear
+  that closed nothing runs no step).
 - **`priority_history`** (`GET /v1/priorities/{kind}/{key}`, read scope): the winner
   and its level (null: unknown, not low), and every statement in the order written,
   each with its maker, tier, reason and how its window closed. A ticket's history and
@@ -2207,9 +2267,11 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   as history.
 - **`list_priority_findings`** (`GET /v1/priority-findings`, read scope; SMD-3671 PR 2,
   migration 142): the priority review's findings, which sleep's scan proposes —
-  `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142). `status`
+  `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142), and
+  `override` (migration 172: the source's level wins and an agent-tier key's newest
+  states another, which `set_priority` opens at once too). `status`
   (`pending` by default, `accepted`, `rejected`, `moot` or `all`), `kind` (one of the
-  four), `limit` (1 to 200, 20 by default) and `after` (the previous page's
+  five), `limit` (1 to 200, 20 by default) and `after` (the previous page's
   `cursor`). The answer is `{status, kind, total, before, findings, cursor}`: `total`
   counts every finding matching, `before` those ahead of the page, and `cursor`, while
   more follow (null at the end), is the last listed row's place, made under the status
@@ -2222,8 +2284,9 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   recently decided or mooted first, ties by id. Each finding is `{id, kind, item: {kind, key}, status, statements,
   evidence, windowDays, foundAt, refreshedAt, mootAt, decidedAt, decidedBy, note,
   outcome, suppressedUntil}`: `statements` are read out of the evidence (a stale or
-  settled finding's statements; a disagreement's operator and source, each with its
-  `role`; an overdue finding names a due time, so none), and `evidence` keeps the rest
+  settled finding's statements; a disagreement's operator and source, and an
+  override's agents and source, each with its `role`; an overdue finding names a due
+  time, so none), and `evidence` keeps the rest
   (a stale finding's `last_activity` and `window_days`, an overdue one's `due_at`,
   `due_from` and `level`); `outcome` is what an accept's writer
   answered, in the shape `review_priority_finding`'s reply gives it (null for a
@@ -2306,8 +2369,8 @@ it, each over REST and MCP alike:
 | `decide_item_close` | `POST /v1/item-proposals/{id}/decision` | capture | `{outcome: accepted\|rejected, proposal, item, event}` |
 | `item_history` | `GET /v1/items/{id}` | read | `{item, events, proposals}` |
 | `list_items` | `GET /v1/items` | read | `{items, truncated}`, each item with `overdue` and `pendingProposals` |
-| `agenda` | `GET /v1/agenda` | read | `{items, total, unknown, leftOut, blockedAbove, boardSync, claimsRead, claimsLive, keyed, order, weights, neighboursUnread, neighboursWaitingUnread, now}`: open tickets and open items ranked by effective priority (migrations 123 and 124); among items of one level plus urgency by the sooner due time, then what the item gates (migration 156, SMD-4594: the highest stated level, then the soonest due time, of one open item behind it along blocks links), then the unblocks term, then the more open items it unblocks (migration 137, SMD-4264), then kind and key; each with its terms, claims and blockers, its `gates` (`{key, level, dueAt, hops}`, null for none and from a brain before 156) its `scoreRank` (the place the score alone gave it: the list does not always follow `effective`) and its `movedBy` (what put it above a row whose score's place is better: `gates`, `due`, both or neither; over MCP such a row says which item it blocks, or that its own due time moved it), a ticket with its `status` and `statusType`; `blockedAbove` (migration 157, SMD-4594; null with `include_blocked` and from a brain before 157) names the blocked items whose level is at or above the first listed row's, which the list only counts in `leftOut.blocked`: `{floor, total, items}`, the first 10, the higher level first, each with `counted` (the level compared: its stated `level`, else the one it inherits, `inheritedFrom`, or the unknown weight), its `blockers`, `claimed`, its `startable` (the first 5 rows of this agenda at the end of its chains of blockers: `{key, rank, hops}`), `startableTotal`, `roots` (every such end, a row or not) and `noWayOut` (its own blockers on a blocks ring, or behind one); a started ticket no live claim covers is left out unless `include_started` and counted in `leftOut.started` (a claimed one is `include_claimed`'s, or holder `mine`'s); `claimsLive` is how many live claims this brain records (0: no claim could leave anything out); `unknown` counts the items in `total` with no priority; holder `mine` on a database role without the claims group is refused 503 `CLAIMS_UNREADABLE`; `order=due` (migration 129, SMD-4192) lists the items with a due time first, soonest first, then the undated by priority (a stated None counts as undated), the answer's `order` saying which was applied; on a brain before 129 it is refused 503 `ORDER_UNAVAILABLE`; `weights[name]=value` (SMD-4193) overrides the default weights by name for this call, echoed as `weights` (null without), a bad one refused 400, naming it (`REFUSED_INPUT` for a name or a range, `REFUSED_WEIGHTS` for cap below `unblocks_many_at`); each listed ticket's `claimedNeighbours` (SMD-4517) names the tickets near it holding an unreleased claim, live or lapsed, the nearest first (one link ahead of two; among the equally near, one holding a lapsed claim first) — one Linear link away, or two through a settled ticket linked to at most 20 Linear keys over relates or blocks links — each `{key, relation, via, claims}`, an open item's empty: a note read after the list was decided, under a 2-second ceiling, which moves no row; null when that read did not answer, `neighboursUnread` saying why (`deadline`, `failed`, or `claims_unread` where `claimsRead` is false), and, where the notes hold a live claim, `neighboursWaitingUnread` says why their claims carry no `waiting` state, if they do not |
-| `plan_context` | `POST /v1/plan-context` | read | `{request, knowledge, board, specs, procedures, tools, gaps, notes, deadlineMs}` (SMD-2684; `notes` SMD-3671): what the brain holds for a request in one read. `knowledge` is search_thoughts' hybrid arm with `prefer_current`, each hit labelled as there; `board` the tickets those hits name in one agenda call (migration 126's `keys` scope: blocked, claimed and started ones listed and said, the settled and unknown-type ones under `others`, those not yet startable under `waiting`; the first 15 each with the agenda's `claimedNeighbours`, SMD-4517, in what is left of the deadline, a note in `notes` when not read, and one for a waiting state not read where a live claim is still said after the budget); `specs` and `procedures` not available, naming the tickets they wait on; `tools` those this key's scope may call; `gaps` what it could not find, as values, little on this among them (SMD-4212: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024; on another embedding a `little_not_measured` note says so, a note and not a coverage gap). One deadline bounds the query's embedding (stopped 2 s before it, leaving the board a reserve; then exact matches alone) and the board (past it, or failing, a gap). The board reads up to 500 named tickets, lists 100, and counts the rest. The reply is held to a budget (SMD-4191), about 15,600 to 17,300 characters at the default 8 hits and about 61,800 for the largest shape tested (55,700 before SMD-4517 PR 2's claimed neighbours; about 3,400 and 8,100 more with settled parts on every hit, each with its marks): each hit's text cut to its share of 1,200 characters, never through a character (`contentChars` the whole); a hit's labels to 2 claims, 2 relations, 3 priorities and 1 settled part with its statement to 80 characters, and its topics, people and action items to 3, 3 and 2 of at most 60 characters; the board to 15 open tickets with 72-character titles, 3 blockers, one holder of each kind and one claimed neighbour with one of its claims kept whole (each line saying how many more), and the rest by key, settled ones past five by key and past 40 counted, 10 not yet startable, 20 missing keys; what is left out, and each text or title cut short, counted in a `trimmed` entry among the gaps, which is a cut and not a coverage gap, while a metadata item or a settled statement cut short ends in an ellipsis and is counted nowhere. A query_log row of its own kind (126), saying why a board was not read |
+| `agenda` | `GET /v1/agenda` | read | `{items, total, unknown, leftOut, blockedAbove, boardSync, claimsRead, claimsLive, keyed, order, weights, neighboursUnread, neighboursWaitingUnread, now}`: the read for "what should I work on next?" (SMD-5392: `plan_context` is for planning a request already in hand, and carries this read's first 3 rows); open tickets and open items ranked by effective priority (migrations 123 and 124); among items of one level plus urgency by the sooner due time, then what the item gates (migration 156, SMD-4594: the highest stated level, then the soonest due time, of one open item behind it along blocks links), then the unblocks term, then the more open items it unblocks (migration 137, SMD-4264), then kind and key; each with its terms, claims and blockers, its `gates` (`{key, level, dueAt, hops}`, null for none and from a brain before 156) its `scoreRank` (the place the score alone gave it: the list does not always follow `effective`) and its `movedBy` (what put it above a row whose score's place is better: `gates`, `due`, both or neither; over MCP such a row says which item it blocks, or that its own due time moved it), a ticket with its `status` and `statusType`; `blockedAbove` (migration 157, SMD-4594; null with `include_blocked` and from a brain before 157) names the blocked items whose level is at or above the first listed row's, which the list only counts in `leftOut.blocked`: `{floor, total, items}`, the first 10, the higher level first, each with `counted` (the level compared: its stated `level`, else the one it inherits, `inheritedFrom`, or the unknown weight), its `blockers`, `claimed`, its `startable` (the first 5 rows of this agenda at the end of its chains of blockers: `{key, rank, hops}`), `startableTotal`, `roots` (every such end, a row or not) and `noWayOut` (its own blockers on a blocks ring, or behind one); a started ticket no live claim covers is left out unless `include_started` and counted in `leftOut.started` (a claimed one is `include_claimed`'s, or holder `mine`'s); `claimsLive` is how many live claims this brain records (0: no claim could leave anything out); `unknown` counts the items in `total` with no priority; holder `mine` on a database role without the claims group is refused 503 `CLAIMS_UNREADABLE`; `order=due` (migration 129, SMD-4192) lists the items with a due time first, soonest first, then the undated by priority (a stated None counts as undated), the answer's `order` saying which was applied; on a brain before 129 it is refused 503 `ORDER_UNAVAILABLE`; `weights[name]=value` (SMD-4193) overrides the default weights by name for this call, echoed as `weights` (null without), a bad one refused 400, naming it (`REFUSED_INPUT` for a name or a range, `REFUSED_WEIGHTS` for cap below `unblocks_many_at`); each listed ticket's `claimedNeighbours` (SMD-4517) names the tickets near it holding an unreleased claim, live or lapsed, the nearest first (one link ahead of two; among the equally near, one holding a lapsed claim first) — one Linear link away, or two through a settled ticket linked to at most 20 Linear keys over relates or blocks links — each `{key, relation, via, claims}`, an open item's empty: a note read after the list was decided, under a 2-second ceiling, which moves no row; null when that read did not answer, `neighboursUnread` saying why (`deadline`, `failed`, or `claims_unread` where `claimsRead` is false), and, where the notes hold a live claim, `neighboursWaitingUnread` says why their claims carry no `waiting` state, if they do not |
+| `plan_context` | `POST /v1/plan-context` | read | `{request, knowledge, board, specs, procedures, tools, gaps, notes, deadlineMs}` (SMD-2684; `notes` SMD-3671): what the brain holds for a request in one read, for planning a request already in hand; choosing what to work on next is the agenda's question. `knowledge` is search_thoughts' hybrid arm with `prefer_current`, each hit labelled as there; `board.top` the agenda's first 3 rows whatever the request (SMD-5392: in a second agenda call beside the board's, as the agenda answers with no argument, each its place, kind (ticket or open item), key, title cut to 40 characters, score and whether the board lists it too, with how many the agenda ranks and whether claims were read (claimed work may be among the rows where not), or why they were not read; on a board not read too); `board` the tickets those hits name in one agenda call (migration 126's `keys` scope: blocked, claimed and started ones listed and said, the settled and unknown-type ones under `others`, those not yet startable under `waiting`; the first 15 each with the agenda's `claimedNeighbours`, SMD-4517, in what is left of the deadline, a note in `notes` when not read, and one for a waiting state not read where a live claim is still said after the budget); `specs` and `procedures` not available, naming the tickets they wait on; `tools` those this key's scope may call; `gaps` what it could not find, as values, little on this among them (SMD-4212: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024; on another embedding a `little_not_measured` note says so, a note and not a coverage gap). One deadline bounds the query's embedding (stopped 2 s before it, leaving the board a reserve; then exact matches alone) and the board (past it, or failing, a gap; its agenda rows past it say they were not read). The board reads up to 500 named tickets, lists 100, and counts the rest. The reply is held to a budget (SMD-4191), about 16,400 to 18,100 characters at the default 8 hits and about 62,600 for the largest shape tested (55,700 before SMD-4517 PR 2's claimed neighbours, about 740 less before SMD-5392's agenda rows at their longest; about 3,400 and 8,100 more with settled parts on every hit, each with its marks): each hit's text cut to its share of 1,200 characters, never through a character (`contentChars` the whole); a hit's labels to 2 claims, 2 relations, 3 priorities and 1 settled part with its statement to 80 characters, and its topics, people and action items to 3, 3 and 2 of at most 60 characters; the board to 15 open tickets with 72-character titles, 3 blockers, one holder of each kind and one claimed neighbour with one of its claims kept whole (each line saying how many more), and the rest by key, settled ones past five by key and past 40 counted, 10 not yet startable, 20 missing keys; what is left out, and each text or title cut short, counted in a `trimmed` entry among the gaps, which is a cut and not a coverage gap, while a metadata item or a settled statement cut short ends in an ellipsis and is counted nowhere. A query_log row of its own kind (126), saying why a board was not read |
 
 - **Capture proposes items** (SMD-3665 PR 3a). A capture that writes a thought opens a
   `proposed` item for each distinct non-blank action item the extractor reads from it, at
@@ -2670,7 +2733,13 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   most 200 UTF-16 units (`bad_value`, `value_too_long` with its `length`), and
   `kind`, read too, only a word as a key is, 2–40 lower-case letters, digits and
   underscores starting with a letter (`bad_kind`); a key's own value is the
-  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`)), SMD-1978's pointer
+  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`); a key that is a plugin's
+  name with hyphens made underscores, or starts with it and `_`, at any depth (compared as a reader takes it: case,
+  camel case and punctuation aside), and another key read as `source` (`source_`, a nested `source`) whose text, or
+  a list's, names a plugin, are that plugin's own (the example plugin owns none), refused to any other caller by a
+  capture and by an edit's patch alike (`plugin_key` with the `plugin`, SMD-5384); an edit's patch's `source` is
+  capture's alphabet once trimmed and lower-cased, and stored so, or null (`bad_source`)), `REFUSED_SOURCE_RESERVED`
+  (with the `source`: `linear`, the board's, SMD-3600, or a plugin's name, with the `plugin`, SMD-5384), SMD-1978's pointer
   codes (`DERIVED_FROM_MISSING` with a reader's `positions`, a reader's `REFUSED_SUPERSEDES_UNKNOWN`,
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync

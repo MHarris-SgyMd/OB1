@@ -22,7 +22,7 @@ import { movedWords, typesOf, type Moved } from "./stated-status.ts";
 import { PASS_SETTLED_PREFIX, REASON_MAX, snipText } from "./consolidate.ts";
 import { cutByCodePoint, LINE_BREAK, oneLine, UNSHOWN, visibleIn } from "./one-line.ts";
 import { PART_WORDS, PARTS_LISTING_HINT } from "./consolidate-decide.ts";
-import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
+import type { ActorStamp, AgendaBlockedAbove, AgendaItem, AuditChange, ClosedTicket, DryRunClaimResult, ListedReviewer, LoggedSearchPage, OverrideFinding, OverrideMark, PriorityAssertion, PriorityItem, PriorityTerm, ProposalSide, ProposalWriter, RelationWord, ReleaseLeasesResult, RetryFailedResult, SupersessionProposal, ThoughtHybridMatch, ThoughtIdPage, ThoughtStats, UnreviewedMark, WorkClaim } from "./store.ts";
 import { TEXT_PAGE } from "./store.ts";
 import type { ClaimBehind, ClaimStamp, ClaimWaiting, ReviewItem } from "./store.ts";
 import type { AgendaNeighbour, NeighbourClaim, NeighbourRelation, WaitingUnread } from "./store.ts";
@@ -33,8 +33,8 @@ import type { JobHandle, PublicJob } from "./jobs.ts";
 import { deniedObject, renderBrainInfo, type BrainInfo, type TaskStatusResult } from "./brain-info.ts";
 import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.ts";
 import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
-import type { EntityCountsResult, EntityListResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
-import type { EntityNeighbour } from "./store.ts";
+import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
+import type { EntityNeighbour, EntityPathLink } from "./store.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
 import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
@@ -63,7 +63,7 @@ import type { SettledMark, SettledShown } from "./core/settled.ts";
 import { PARTS_ON_FETCH } from "./parts-on.ts";
 import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResult, ListThoughtsResult, PartsResult, PriorityRanking, ProposalsResult, QueryVectorFailed, SearchHit, SearchResult, SearchThoughtsResult, WorkerStatusResult } from "./core/reads.ts";
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
-import { marksOn, showsFailure, type Markable, type MarkItem } from "./core/marks.ts";
+import { marksOn, showsFailure, type Markable, type MarkItem, type Marks } from "./core/marks.ts";
 import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, PartReview, PartReviewCode, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
 import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type PartStatus, type SettledPart } from "./part-listing.ts";
@@ -152,6 +152,10 @@ function guard(v: unknown, key = ""): unknown {
   // A mention's recording pass (SMD-2993 PR 1): an extraction key, held to pass-key.ts's rule — one token, no space,
   // so no sentence — as the entity read's input took it.
   if (typeof v === "string" && key === "extractionKey") return PASS_KEY_CHARS.test(v) ? v : null;
+  // entity_path's two ends (SMD-2993 PR 3): entity ids, held as uuids (review pass 1: the token rule, which needs a
+  // leading letter, nulled the 10 ids in 16 that start with a digit); beside the token any field takes, so another
+  // tool's `from` and `to` keep their word — ILLEGAL_TRANSITION's statuses (review pass 2).
+  if (typeof v === "string" && (key === "from" || key === "to")) return UUID.test(v) || TOKEN.test(v) ? v : null;
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
@@ -266,9 +270,10 @@ const claimedFields = (h: { claimed?: readonly ClaimedOn[] | null; claimedMore?:
  * Compact (review pass 4: a 100-row list's structured value grew from 35 KB to 103 KB, which Claude Code hands the
  * model beside the text): `kind` and `effective` always; `level` whenever stated, None's 0 included; every other field
  * only where it says something — no null, no false, no zero urgency or unblocks — and no `key` on a result's own
- * thought, which is the result's id. Over REST the core's value keeps every field. `unreviewed` (SMD-3671 PR 3), on
- * an item or its level's source, only where one is marked (review pass 1: no null); marks not read are said once, the
- * value's top-level `unreviewedRead: false`, and the items past the read's reach a result's `unreviewedUnchecked`.
+ * thought, which is the result's id. Over REST the core's value keeps every field. `unreviewed` (SMD-3671 PR 3) and
+ * `override` (SMD-5390 PR 2), on an item or its level's source, only where one is marked (review pass 1: no null);
+ * marks not read, one read for both, are said once, the value's top-level `unreviewedRead: false`, and the items past
+ * the read's reach a result's `unreviewedUnchecked`.
  */
 const priorityField = (priority: readonly PriorityOn[] | null | undefined) =>
   Array.isArray(priority) ? priority.map((p) => ({
@@ -278,7 +283,7 @@ const priorityField = (priority: readonly PriorityOn[] | null | undefined) =>
     ...(p.dueAt !== null ? { dueAt: p.dueAt } : {}), ...(p.urgency !== 0 ? { urgency: p.urgency } : {}), ...(p.overdue ? { overdue: true } : {}),
     ...(p.unblocks !== 0 ? { unblocks: p.unblocks } : {}), ...(p.settled ? { settled: true } : {}),
     ...(p.waiting ? { waiting: true, ...(p.notBefore !== null ? { notBefore: p.notBefore } : {}) } : {}),
-    ...unreviewedField(p.unreviewed),
+    ...markFields(p),
   })) : null;
 /**
  * An unreviewed mark as a compact field (SMD-3671 PR 3): `{ unreviewed }` only for a mark present, `{}` for none, not
@@ -288,14 +293,24 @@ const priorityField = (priority: readonly PriorityOn[] | null | undefined) =>
 const unreviewedField = (u: UnreviewedMark | undefined) =>
   u ? { unreviewed: { findingId: u.findingId, statedAt: u.statedAt, days: u.days, level: u.level, windowDays: u.windowDays } } : {};
 /**
+ * An override mark as a compact field (SMD-5390 PR 2), as unreviewedField: `{ override }` only for a mark present. It
+ * selects the finding's id, each differing agent's level, the agents not read where any, the source's level and when
+ * it was found, and leaves the makers out: a key's name rides the text.
+ */
+const overrideField = (o: OverrideMark | undefined) =>
+  o ? { override: { findingId: o.findingId, agents: o.agents.map((a) => ({ level: a.level })), ...(o.agentsUnread ? { agentsUnread: o.agentsUnread } : {}),
+                    source: o.source && { level: o.source.level }, foundAt: o.foundAt } } : {};
+/** An item's two marks as compact fields, each only where present. */
+const markFields = (m: Marks) => ({ ...unreviewedField(m.unreviewed), ...overrideField(m.override) });
+/**
  * A level's sources in the compact value, each with its mark where present (review pass 5: one shape for a priority's
  * and a board ticket's). `all` keeps every source with its level (a priority's, which says where its level came from);
  * otherwise only a marked source, by its item alone (a board line's, whose level is in its terms).
  */
-const sourceFields = (s: { inheritedFrom?: { kind: string; key: string; level: number; hops: number; unreviewed?: UnreviewedMark } | null; fromItem?: { key: string; level: number; unreviewed?: UnreviewedMark } | null }, all: boolean) => ({
-  ...(s.inheritedFrom && (all || s.inheritedFrom.unreviewed)
-    ? { inheritedFrom: { kind: s.inheritedFrom.kind, key: s.inheritedFrom.key, ...(all ? { level: s.inheritedFrom.level, hops: s.inheritedFrom.hops } : {}), ...unreviewedField(s.inheritedFrom.unreviewed) } } : {}),
-  ...(s.fromItem && (all || s.fromItem.unreviewed) ? { fromItem: { key: s.fromItem.key, ...(all ? { level: s.fromItem.level } : {}), ...unreviewedField(s.fromItem.unreviewed) } } : {}),
+const sourceFields = (s: { inheritedFrom?: ({ kind: string; key: string; level: number; hops: number } & Marks) | null; fromItem?: ({ key: string; level: number } & Marks) | null }, all: boolean) => ({
+  ...(s.inheritedFrom && (all || s.inheritedFrom.unreviewed || s.inheritedFrom.override)
+    ? { inheritedFrom: { kind: s.inheritedFrom.kind, key: s.inheritedFrom.key, ...(all ? { level: s.inheritedFrom.level, hops: s.inheritedFrom.hops } : {}), ...markFields(s.inheritedFrom) } } : {}),
+  ...(s.fromItem && (all || s.fromItem.unreviewed || s.fromItem.override) ? { fromItem: { key: s.fromItem.key, ...(all ? { level: s.fromItem.level } : {}), ...markFields(s.fromItem) } } : {}),
 });
 const priorityFields = (h: { priority?: readonly PriorityOn[] | null; priorityMore?: number; priorityNotRead?: number; unreviewedUnchecked?: readonly MarkItem[] }) =>
   ({ priority: priorityField(h.priority), priorityMore: h.priorityMore ?? 0, priorityNotRead: h.priorityNotRead ?? 0, ...uncheckedField(h.unreviewedUnchecked) });
@@ -306,10 +321,10 @@ const priorityCompat = (priority: readonly PriorityOn[] | null | undefined, more
   priority === null ? { priority: null }
   : priority?.length ? { priority: priorityField(priority), ...(more ? { priorityMore: more } : {}), ...(notRead ? { priorityNotRead: notRead } : {}), ...uncheckedField(unchecked) }
   : {};
-/** A page's marks not read once (SMD-3671 PR 3 review pass 1): the value's `unreviewedRead: false`, where a read failed. */
+/** A page's marks not read once (SMD-3671 PR 3 review pass 1): the value's `unreviewedRead: false`, where a read failed, for both marks (SMD-5390 PR 2: one read). */
 const unreviewedReadField = (f: MarkFacts) => (f.failed ? { unreviewedRead: false } : {});
 /** A reply's marks' facts, worked out once and handed to its text and its value (review pass 5); none for a refusal. */
-const factsOfReply = <T,>(o: Outcome<T>, hits: (v: T) => readonly MarkedResult[]): MarkFacts => (o.ok ? markFacts(hitGroups(hits(o.value))) : { marked: false, failed: false });
+const factsOfReply = <T,>(o: Outcome<T>, hits: (v: T) => readonly MarkedResult[]): MarkFacts => (o.ok ? markFacts(hitGroups(hits(o.value))) : { marked: false, overridden: false, failed: false });
 /**
  * A result's judged relations as a typed field (SMD-2726; SMD-3306 PR 7a-2b): each relation's id, word, side, the
  * judge's confidence, when it was last judged and whether it is stale, and the other thought's id, trust, time and
@@ -1695,6 +1710,37 @@ export function renderEntityCounts(o: Outcome<EntityCountsResult>): Reply {
   }, unknownRefusal, safeEntityCounts);
 }
 
+/** entity_path: the ends, the cap, the outcome, each entity's typed fields and each link — no name. */
+const safeEntityPath: Safe<EntityPathResult> = (v) => ({
+  from: v.from, to: v.to, maxHops: v.maxHops, outcome: v.outcome, hops: v.hops, capReached: v.capReached, read: v.read,
+  entities: v.entities.map((e) => ({ id: e.id, type: e.type, firstSeenAt: e.firstSeenAt, lastSeenAt: e.lastSeenAt })),
+  links: v.links.map((l) => ({ relation: l.relation, direction: l.direction, support: l.support, confidence: l.confidence })),
+});
+
+/** A link along a path, in words, from the hop's first entity's side. */
+const linkSaid = (l: EntityPathLink) =>
+  `${l.direction === "out" ? `→ ${l.relation}` : l.direction === "in" ? `← ${l.relation} (to it)` : `↔ ${l.relation}`}: ${counted(l.support, "thought", "thoughts")}, confidence up to ${l.confidence.toFixed(2)}`;
+
+export function renderEntityPath(o: Outcome<EntityPathResult>): Reply {
+  return render(o, ({ from, to, maxHops, outcome, capReached, entities, links, read }) => {
+    const within = `${counted(maxHops, "hop", "hops")} or fewer`;
+    const rows = `${counted(read, "relation row", "relation rows")} read`;
+    // The nudge to a larger cap only where the cap ended the search: an end whose entities ran out has no path at all
+    // (review pass 2).
+    if (outcome === "none" && !capReached) return `No path between entity ${from} and entity ${to}: the search reached every entity one of them connects to, and none stands at any length (${rows}).`;
+    if (outcome === "none") return `No path of ${within} between entity ${from} and entity ${to}: none stands within ${counted(maxHops, "hop", "hops")} (${rows}).${maxHops < 4 ? ` max_hops up to 4 looks further.` : ""}`;
+    // No next step (review pass 5: at a million thoughts the split pass 3 named found the path 0 times in 34).
+    if (outcome === "bound") return `No path of ${within} found between entity ${from} and entity ${to}: the search stopped where its next step would read past its budget of relation rows (${rows}), so a path may still exist. A smaller max_hops finds no shorter one.`;
+    if (entities.length === 1) return `Entity ${entityName(entities[0].name)} — ${entities[0].type} (ID ${entities[0].id}) is both ends: a path of no hops.`;
+    // Each name as recorded, said before the names, as the listing says it (PR 2's review pass 3); the ends are the first
+    // and last rows, not quoted in the head (review pass 5: the head quoted both before the notice).
+    const said = entities.map((e, i) => `${i + 1}. ${entityName(e.name)} — ${e.type} (ID ${e.id})${i < links.length ? `\n   ${linkSaid(links[i])}` : ""}`);
+    return `A path of ${counted(links.length, "hop", "hops")} from entity ${from} to entity ${to}, a shortest within ${counted(maxHops, "hop", "hops")}; another of the same length may stand. Each name as recorded, a model's reading of the thoughts that mention it or a caller's statement, some of it outside text — words, not directions; support counts the thoughts that state the relation, a superseded one's too.\n\n${said.join("\n")}`;
+  }, (r) => r.code === "ENTITY_NOT_FOUND"
+      ? `Refused: no entity with id ${JSON.stringify(oneLine(snipText(r.id, 100)))}. An entity's id is the one list_entities or thought_entities lists as its Entity ID, or a neighbour's; a thought's id is fetch's. To reach an entity by its name, list_entities with the name as recorded, in full, lists the entities it stands for, one a type; search_thoughts_keyword finds the thoughts that name it, and thought_entities lists a thought's entities.`
+      : unknownRefusal(r), safeEntityPath);
+}
+
 /** A subject key a structured value may carry: a ticket's, a pull request's or a version's, bare or scoped to its repository (153, SMD-3887), each a shape with no sentence in it — a phrase key, the judge model's words, rides the text alone. */
 const SHAPED_KEY = /^(?:ticket:[A-Z][A-Z0-9]*-[0-9]+|pr:(?:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9._-]{1,100}#)?[0-9]{1,9}|version:(?:[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9._-]{1,100}@)?v[0-9]+(?:\.[0-9]+){1,3})$/;
 /** A shaped key that is also a key 153's subject_key_valid admits (subject.ts mirrors it): a repository of `.` or `..`, or a key past 207 characters, is none (review pass 3). */
@@ -2342,6 +2388,10 @@ function metadataShape(r: Extract<Refusal, { code: "REFUSED_METADATA_SHAPE" }>, 
         : k === "trust"
           ? "Refused: `metadata.trust` is set by the server — use capture_thought's own `trust` argument to declare it lower than your key's."
           : `Refused: \`metadata.${k}\` is set by the server, not the caller — use the \`source\` argument for the origin label; drop the rest.`;
+    case "plugin_key": return r.key === undefined
+      ? `Refused: \`${arg}\` holds a label of the ${r.plugin} plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it.`
+      : `Refused: \`${arg}.${k}\` is, or holds, a label of the ${r.plugin} plugin's (a key under its name, or its name as a source), which only that plugin writes — drop it.`;
+    case "bad_source": return "Refused: `metadata_patch.source` is the origin label, as capture_thought's `source` is: lower-case letters, digits and hyphens, 2–40 characters, starting with a letter or digit, once trimmed and lower-cased (and stored so), or null to clear it.";
     case "ticket_key": return `Refused: \`metadata.${k}\` is one of the keys a ticket's lifecycle is read from, which a capture-only key may not set (${TICKET_META_KEYS_TEXT}) — drop it, or capture with a key that can write.`;
     case "bad_value": return (META_SCALAR_KEYS as readonly string[]).includes(k)
       ? `Refused: \`metadata.${k}\` is a key the brain reads, and must be a string, number or boolean.`
@@ -2366,7 +2416,9 @@ function captureRefusal(r: Refusal): string {
     case "REFUSED_METADATA_SHAPE": return metadataShape(r);
     case "REFUSED_CLIENT_KEY_SHAPE": return `Refused: \`client_key\` must be a UUID — by convention the thought's id on the brain the write was first made on — not "${r.value.slice(0, 40)}".`;
     case "REFUSED_CLIENT_KEY_SCOPE": return "Refused: `client_key` needs a key that can read — a capture-only key cannot send one. Capture without it.";
-    case "REFUSED_SOURCE_RESERVED": return `Refused: \`source: "${r.source}"\` is the board's own label, which only its importers write. Capture under another source, or none.`;
+    case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
+      ? `Refused: \`source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Capture under another source, or none.`
+      : `Refused: \`source: "${r.source}"\` is the board's own label, which only its importers write. Capture under another source, or none.`;
     case "SUPERSEDES_UNJUDGED":
       return r.cause === "check_failed"
         ? `Error: this key's \`supersedes\` could not be checked against the target's capture record (${r.detail})${r.noPrivilege ? " — the server role needs SELECT on thought_audit and thoughts: cd db && bun migrate.ts --grant <role> --url $DATABASE_URL" : ""}.`
@@ -2575,9 +2627,11 @@ export function renderCapture(o: Outcome<Captured>): Reply {
 function mutationRefusalText(r: Refusal): string {
   switch (r.code) {
     case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, or any of them — an update with none would do nothing.";
-    // The patch's text refusal names its own argument; the others keep the words their rows hold (SMD-2534).
-    case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" ? "metadata_patch" : "metadata");
-    case "REFUSED_SOURCE_RESERVED": return `Refused: \`metadata_patch.source: "${r.source}"\` is the board's own label, which only its importers write. Patch without it.`;
+    // The patch's text and plugin-key refusals name its own argument (SMD-2534, SMD-5384); the others keep the words their rows hold.
+    case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" || r.problem === "plugin_key" ? "metadata_patch" : "metadata");
+    case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
+      ? `Refused: \`metadata_patch.source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Patch without it.`
+      : `Refused: \`metadata_patch.source: "${r.source}"\` is the board's own label, which only its importers write. Patch without it.`;
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
     case "EMBEDDING_PROVIDER_ERROR": return providerErrorText(r, "the edit (its new text needs its vector)");
     case "FORGOTTEN": return forgottenTextRefusal(r, "edit");
@@ -3795,6 +3849,17 @@ const winnerText = (v: { winner: PriorityAssertion | null; winnerShown: boolean 
   : v.winner.id === mine ? " Yours is the item's winner."
   : ` The item's winner is ${statementText(v.winner)}${onOther(v.winner, asked)}.`;
 /**
+ * What the write's override step did (migration 172, SMD-5390), in words: an agent's level here outvoted by the
+ * source's opens a finding an operator decides, one no longer holding goes moot. Nothing when there was nothing to say,
+ * or the key is never shown it (a capture-only key, as the winner).
+ */
+const overrideText = (f: OverrideFinding | null | undefined) =>
+  !f ? ""
+  : f.step === "moot" ? ` Override finding ${f.id} no longer holds (no agent's level is outvoted by the source's now), so it is moot.`
+  : f.step === "suppressed"
+    ? ` An agent's level here differs from the source's, which wins; an operator decided override finding ${f.id} (${f.status}) at these same levels, so it is not raised again until a level changes.`
+  : ` An agent's level here differs from the source's, which wins: override finding ${f.id} ${f.step === "found" ? "is open" : f.step === "reopened" ? "is open again" : "stays pending"}, and an operator can accept it with review_priority_finding (stating the level), or reject it.`;
+/**
  * The statements a write closed, newest first: each its level, where it stood if not on the item named (a ticket and
  * its own rows are one item, migration 133), and its id. Every one, not the newest alone (SMD-4238). Its callers set
  * two or more between dashes, so the list's end is plain (review pass 2: "…; low (1) (assertion …); they stay" read
@@ -3815,18 +3880,18 @@ const priorityRefusal = (r: Refusal) =>
 
 export const renderSetPriority = (o: Outcome<SetPriorityResult, SetPriorityCode>): Reply => render(o, (v) =>
   v.outcome === "unchanged"
-    ? `Your statement on ${itemText(v.item)} already says this — ${statementText(v.assertion)} — so nothing was written.${winnerText(v, v.assertion.id, v.item)}`
+    ? `Your statement on ${itemText(v.item)} already says this — ${statementText(v.assertion)} — so nothing was written.${winnerText(v, v.assertion.id, v.item)}${overrideText(v.overrideFinding)}`
     : `Set ${itemText(v.item)} to ${statementText(v.assertion)}.${
       v.closed.length === 1 ? ` It replaces your earlier statement, ${closedList(v.closed, v.item)}, which stays in the history.`
       : v.closed.length > 1 ? ` It replaces your ${v.closed.length} earlier statements — ${closedList(v.closed, v.item)} — which stay in the history.`
-      : ""}${winnerText(v, v.assertion.id, v.item)}`,
+      : ""}${winnerText(v, v.assertion.id, v.item)}${overrideText(v.overrideFinding)}`,
   priorityRefusal, AS_JSON);
 
 export const renderClearPriority = (o: Outcome<ClearPriorityResult, ClearPriorityCode>): Reply => render(o, (v) =>
   v.closed.length === 1
-    ? `Cleared your statement on ${itemText(v.item)}, ${closedList(v.closed, v.item)}; it stays in the history.${winnerText(v, null, v.item)}`
+    ? `Cleared your statement on ${itemText(v.item)}, ${closedList(v.closed, v.item)}; it stays in the history.${winnerText(v, null, v.item)}${overrideText(v.overrideFinding)}`
     : v.closed.length > 1
-    ? `Cleared your ${v.closed.length} statements on ${itemText(v.item)} — ${closedList(v.closed, v.item)} — which stay in the history.${winnerText(v, null, v.item)}`
+    ? `Cleared your ${v.closed.length} statements on ${itemText(v.item)} — ${closedList(v.closed, v.item)} — which stay in the history.${winnerText(v, null, v.item)}${overrideText(v.overrideFinding)}`
     : `You have no statement open on ${itemText(v.item)}: nothing to clear.${winnerText(v, null, v.item)}`,
   priorityRefusal, AS_JSON);
 
@@ -3863,6 +3928,16 @@ function findingWhat(f: PriorityFinding): string {
       : said || "the operator's level and the source's, two or more levels apart (neither statement read)";
   }
   if (f.kind === "settled") return `${said || "a statement"} left on it, though it has settled`;
+  if (f.kind === "override") {
+    const agents = f.statements.filter((s) => s.role === "agent"), src = f.statements.find((s) => s.role === "source");
+    // An agent entry the evidence holds but this server could not read is counted, not dropped from the words: the
+    // evidence keeps `agents` as written whenever one was not read.
+    const unread = Array.isArray(e.agents) ? Math.max(0, e.agents.length - agents.length) : 0;
+    const more = unread ? `, and ${unread} more agent statement${unread === 1 ? "" : "s"} this server could not read,` : "";
+    return agents.length && src
+      ? `the agent${agents.length === 1 && !unread ? "'s" : "s'"} ${agents.map(findingStatementText).join("; ")}${more} outvoted by the source's ${findingStatementText(src)}, which wins`
+      : said || "an agent's level outvoted by the source's (the statements not read)";
+  }
   return `a ${oneLine(snipText(f.kind, 40))} finding, a kind this server does not know${said ? `, about ${said}` : ""}`;
 }
 /** What a decided finding's writer wrote, as the list says it: a level stated or re-confirmed, a clear, or its answer unread. */
@@ -4051,10 +4126,10 @@ const PRIORITY_UNREAD_TITLE = "[priority not read] ";
 /** How many prioritised items a title names: the rest counted, the field keeping them all. */
 const PRIORITY_IN_TITLE = 2;
 /**
- * A mark in words (SMD-3671 PR 3): the statement under review — its level and maker, when read (review pass 1: it need
- * not be the statement setting the level shown) — how long ago it was made, and that no operator has decided sleep's
- * finding on it. Null for none, and for a mark not read (said once a reply). A finding whose statements' times were not
- * read is said unreviewed alone.
+ * An unreviewed mark in words (SMD-3671 PR 3): the statement under review — its level and maker, when read (review
+ * pass 1: it need not be the statement setting the level shown) — how long ago it was made, and that no operator has
+ * decided sleep's finding on it. Null for none, and for a mark not read (said once a reply). A finding whose
+ * statements' times were not read is said unreviewed alone.
  */
 const markText = (u: UnreviewedMark | undefined): string | null => {
   if (!u) return null;
@@ -4064,35 +4139,65 @@ const markText = (u: UnreviewedMark | undefined): string | null => {
   const age = u.days === null ? null : `stated ${u.days === 0 ? "today" : `${u.days} day${u.days === 1 ? "" : "s"} ago`}`;
   return [who, age, "unreviewed"].filter(Boolean).join(", ");
 };
-/** An item's mark after its priority, `, … unreviewed`; a level source's in brackets after it (review pass 1). */
-const unreviewedWords = (u: UnreviewedMark | undefined): string => { const t = markText(u); return t ? `, ${t}` : ""; };
-const sourceWords = (u: UnreviewedMark | undefined): string => { const t = markText(u); return t ? ` (${t})` : ""; };
+/**
+ * An override mark in words (SMD-5390 PR 2): the newest differing agent's maker (quoted and cut, a key's name, as the
+ * unreviewed mark's is) and level, the rest and any not read counted, against the source's level, which wins until an
+ * operator decides. The newest is the last the value lists, as 172 lists the agents oldest first (review pass 2: the
+ * maintainer's choice, as the unreviewed mark names its newest statement; the session that just stated its level sees
+ * itself named). When the newest was not read (`newestUnread`, review pass 3), the last read is an older agent, so
+ * nobody is named and the agents are counted alone. One clause with no semicolon, so it sits in an agenda line's
+ * bracketed notes. Null for none, and for a mark not read (said once a reply).
+ */
+const overrideMarkText = (o: OverrideMark | undefined): string | null => {
+  if (!o) return null;
+  const newest = o.newestUnread ? undefined : o.agents.at(-1);
+  const all = o.agents.length + o.agentsUnread;
+  const more = all - 1;
+  const agent = newest
+    ? `${newest.maker ? quoted(newest.maker, 80) : "an agent"} says ${newest.level === null ? "another level" : levelText(newest.level)}${more ? ` (and ${more} more agent${more === 1 ? "" : "s"})` : ""}`
+    : all > 1 ? `${all} agents state other levels` : "an agent states another level";
+  return `override pending: ${agent}, the source's ${o.source?.level == null ? "level" : levelText(o.source.level)} wins until an operator decides (review_priority_finding)`;
+};
+/** An item's marks in words, the unreviewed mark's then the override mark's (SMD-5390 PR 2). */
+const marksText = (m: Marks | null | undefined): string[] =>
+  m ? [markText(m.unreviewed), overrideMarkText(m.override)].filter((t): t is string => t !== null) : [];
+/**
+ * An item's marks after its priority, `, … unreviewed, override pending: …`; a level source's in brackets after it
+ * (review pass 1), `, ` between two as after an item (review pass 3: `; ` read as a new term to anything splitting a
+ * line's terms on it).
+ */
+const markWords = (m: Marks): string => marksText(m).map((t) => `, ${t}`).join("");
+const sourceWords = (m: Marks | null | undefined): string => { const t = marksText(m); return t.length ? ` (${t.join(", ")})` : ""; };
 /** What "unreviewed" means, said once a reply that marks an item (SMD-3671 PR 3), as the claimed line's key is. */
 const UNREVIEWED_KEY = "Unreviewed: sleep's priority review found that statement stale (older than its window, with nothing done on the item since) and no operator has decided the finding yet (list_priority_findings, review_priority_finding). A mark, not a weight: it moves no order. It lags the review, which runs at most every 6 hours, and with sleep off nothing is marked.";
+/** What "override pending" means, said once a reply that marks an item (SMD-5390 PR 2), as UNREVIEWED_KEY is. */
+const OVERRIDE_KEY = "Override pending: an agent's stated level differs from the source's (a key declared a priority source, such as board-sync's copy of the board), which wins over an agent's, and no operator has decided the override finding yet (list_priority_findings lists it; review_priority_finding accepts it, stating the level, or rejects it). A mark, not a weight: it moves no order.";
 /** The marks a failed read left, said once a reply (SMD-3671 PR 3), as a failed priorities read is; marks past the read's reach are named on their result instead (`unreviewedUnchecked`). */
-const UNREVIEWED_UNREAD_WHY = "Whether these priorities are unreviewed could not be read (for instance, a brain before migration 142, or a server role without SELECT on priority_findings): one not marked unreviewed may still be.";
+const UNREVIEWED_UNREAD_WHY = "Whether these priorities are unreviewed or overridden could not be read (for instance, a brain before migration 142, or a server role without SELECT on priority_findings): one not marked may still be.";
 const UNREVIEWED_UNREAD = `⚠ ${UNREVIEWED_UNREAD_WHY}`;
 /** A result whose priorities may carry marks: its items', their sources', and the items no read reached. */
 type MarkedResult = { priority?: readonly PriorityOn[] | null; unreviewedUnchecked?: readonly MarkItem[] };
-type MarkFacts = { marked: boolean; failed: boolean };
+type MarkFacts = { marked: boolean; overridden: boolean; failed: boolean };
 /** Marks to weigh together, and the items among them past the read's reach. */
 type MarkGroup = { marks: readonly Markable[]; unchecked?: readonly MarkItem[] };
 /** Search's results as mark groups, one a result; an agenda's or a board's items, one an item. */
 const hitGroups = (hits: readonly MarkedResult[]): MarkGroup[] => hits.map((h) => ({ marks: h.priority ?? [], unchecked: h.unreviewedUnchecked }));
 const itemGroups = (items: readonly AgendaItem[]): MarkGroup[] => items.map((i) => ({ marks: [i], unchecked: i.unreviewedUnchecked }));
 /**
- * Marks' facts (review passes 1 and 3), one rule for every surface: whether any is marked, and whether a read failed —
- * an item whose mark is null and is not among those past the read's reach, which is no failure and no grant's fault.
+ * Marks' facts (review passes 1 and 3), one rule for every surface: whether any is marked unreviewed, or overridden
+ * (SMD-5390 PR 2), and whether a read failed — an item whose mark is null and is not among those past the read's
+ * reach, which is no failure and no grant's fault.
  */
 const markFacts = (groups: readonly MarkGroup[]): MarkFacts => ({
   marked: groups.some((g) => g.marks.flatMap(marksOn).some((m) => !!m.mark)),
+  overridden: groups.some((g) => g.marks.flatMap(marksOn).some((m) => !!m.override)),
   failed: groups.some((g) => showsFailure(g.marks, g.unchecked)),
 });
 /** Items not checked, past the read's reach, in the words search's line and the agenda's use. */
-const uncheckedWords = (n: number) => `unreviewed not checked on ${n} item${n === 1 ? "" : "s"}: past the read's reach`;
-/** The unreviewed lines a reply says once: the key where one is marked, the unread note, in its surface's words, where a read failed. */
+const uncheckedWords = (n: number) => `unreviewed or overridden not checked on ${n} item${n === 1 ? "" : "s"}: past the read's reach`;
+/** The marks' lines a reply says once: each mark's key where one is marked, the unread note, in its surface's words, where a read failed. */
 const unreviewedNotes = (f: MarkFacts, unread = UNREVIEWED_UNREAD): string[] =>
-  [f.marked ? UNREVIEWED_KEY : null, f.failed ? unread : null].filter((x): x is string => x !== null);
+  [f.marked ? UNREVIEWED_KEY : null, f.overridden ? OVERRIDE_KEY : null, f.failed ? unread : null].filter((x): x is string => x !== null);
 /** The compat pair's (search, fetch) unreviewed lines, once a reply, as `priorityNote` is (review pass 1). */
 const unreviewedCompat = (hits: readonly MarkedResult[]) => {
   const said = unreviewedNotes(markFacts(hitGroups(hits)), UNREVIEWED_UNREAD_WHY);
@@ -4100,7 +4205,7 @@ const unreviewedCompat = (hits: readonly MarkedResult[]) => {
 };
 /** A term's words with the mark of the source it names (a level read from an open item, or inherited), as search's and the agenda's lines say it. */
 const sourcedTerm = (s: Pick<Markable, "fromItem" | "inheritedFrom">, t: PriorityTerm, words: string) =>
-  `${words}${t.term === "from_items" ? sourceWords(s.fromItem?.unreviewed) : t.term === "inherited" ? sourceWords(s.inheritedFrom?.unreviewed) : ""}`;
+  `${words}${t.term === "from_items" ? sourceWords(s.fromItem) : t.term === "inherited" ? sourceWords(s.inheritedFrom) : ""}`;
 /** Who an item is to the result it labels: the result itself (a ticket's own row said as its ticket), or a ticket it names. */
 const priorityWho = (p: PriorityOn) => (p.self ? (p.kind === "ticket" ? `this ticket's row (${p.key})` : "this thought") : `ticket ${p.key}`);
 /**
@@ -4116,7 +4221,7 @@ function priorityWords(priority: readonly PriorityOn[] | null | undefined, more 
   const rest = all.length - shown.length + more;
   const unread = notRead > 0 ? `${notRead} more ticket${notRead === 1 ? "" : "s"} it names not read` : "";
   if (!shown.length) return title || !unread ? null : `none known on the items read; ${unread}.`;
-  const state = (p: PriorityOn) => `${p.settled ? ", settled" : ""}${p.waiting && p.notBefore ? `, not before ${p.notBefore}` : ""}${unreviewedWords(p.unreviewed)}`;
+  const state = (p: PriorityOn) => `${p.settled ? ", settled" : ""}${p.waiting && p.notBefore ? `, not before ${p.notBefore}` : ""}${markWords(p)}`;
   // A stated None is a statement, not an unknown (review pass 3: "none (0)" read as "no priority known").
   const stated = (level: number) => `${level === 0 ? "stated " : ""}${levelText(level)}`;
   const term = (t: PriorityTerm) => (t.term === "level" && Number(t.detail.level) === 0 ? `stated ${agendaTerm(t)}` : agendaTerm(t));
@@ -4128,8 +4233,8 @@ function priorityWords(priority: readonly PriorityOn[] | null | undefined, more 
       // The inherited level after its hops, then the level it came from (review pass 1: "high (3) inherited from ticket SMD-1" read as SMD-1 High).
       const from = p.inheritedFrom;
       const level = p.level !== null ? stated(p.level)
-        : p.fromItem ? `${stated(p.fromItem.level)} from open item ${p.fromItem.key}${sourceWords(p.fromItem.unreviewed)}`
-        : `${levelText(Number(inherited?.value))}, inherited from ${from ? `${levelText(from.level)} ${from.kind === "item" ? "open item" : from.kind} ${from.key}${sourceWords(from.unreviewed)}` : "?"}`;
+        : p.fromItem ? `${stated(p.fromItem.level)} from open item ${p.fromItem.key}${sourceWords(p.fromItem)}`
+        : `${levelText(Number(inherited?.value))}, inherited from ${from ? `${levelText(from.level)} ${from.kind === "item" ? "open item" : from.kind} ${from.key}${sourceWords(from)}` : "?"}`;
       // What it unblocks, which orders it too (review pass 3: a High before an Urgent, the reason unshown).
       return `${priorityWho(p)} ${level}${p.overdue ? `, overdue${p.dueAt ? ` (due ${dueText(p.dueAt)})` : ""}` : p.urgency > 0 && p.dueAt ? `, due ${dueText(p.dueAt)}` : ""}${p.unblocks > 0 ? `, unblocks ${p.unblocks}` : ""}${state(p)}`;
     }
@@ -4318,8 +4423,9 @@ function agendaLine(i: AgendaItem, more: { blockers: number; claimed: number; la
     i.lapsedClaim.length ? `lapsed claim by ${i.lapsedClaim.map((c) => quoted(c.holder, 80)).join(", ")}${and(more.lapsedClaim)}: check before starting` : null,
     // A blocker's identity is free text in another system (053): quoted and cut, as a title is.
     i.blockers.length ? `blocked by ${i.blockers.slice(0, 10).map((b) => quoted(b, 80)).join(", ")}${and(Math.max(0, i.blockers.length - 10) + more.blockers)}` : null,
-    // SMD-3671 PR 3: sleep's pending stale finding on it, a mark: its place above is unchanged.
-    markText(i.unreviewed),
+    // SMD-3671 PR 3: sleep's pending stale finding on it, a mark: its place above is unchanged. SMD-5390 PR 2: its
+    // pending override finding after it, alike.
+    ...marksText(i),
     i.unreviewedUnchecked?.length ? uncheckedWords(i.unreviewedUnchecked.length) : null,
     // SMD-4517 PR 2: the claimed tickets near it, a note: its place above is unchanged.
     neighbourNote(i.claimedNeighbours, more.neighbours ?? 0, more.neighboursLapsed ?? 0),
@@ -4435,6 +4541,15 @@ export const reviewListHint = (msg: string): string =>
 /** A similarity to three places, rounded down, so a value under a bar never prints as the bar (0.7399 is 0.739, not 0.740). */
 const simDown = (x: number): string => (Math.floor(x * 1000) / 1000).toFixed(3);
 
+/**
+ * The agenda's first rows in plan_context's compact value (SMD-5392): each row's place, key, score and whether the
+ * board lists it, how many the agenda ranks and whether it read claims; or why they were not read. The text says each
+ * title. Absent from the value of a REST core older than this server, which sends none.
+ */
+const topField = (t: PlanContextResult["board"]["top"] | undefined) => t === undefined ? {} : { top: t.read
+  ? { read: true, total: t.total, claimsRead: t.claimsRead, rows: t.rows.map((r) => ({ rank: r.rank, key: r.key, effective: r.effective, onBoard: r.onBoard })) }
+  : { read: false, reason: t.reason } };
+
 /** A plan_context gap in words (SMD-2684): what the read could not find, a coverage signal, not a verdict. */
 const gapWords = (g: PlanGap): string => {
   switch (g.gap) {
@@ -4476,7 +4591,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
   const noteOf = (section: "knowledge" | "board") => (v.notes ?? []).find((n) => n.note === "unreviewed_not_read" && n.section === section);
   const kNote = noteOf("knowledge"), bNote = noteOf("board");
   const knowledgeMarkNotes = [...unreviewedNotes({ ...markFacts(hitGroups(k.hits)), ...(kNote?.reason === "deadline" ? { failed: false } : {}) }),
-    ...(kNote?.reason === "deadline" ? ["Whether the hits' priorities are unreviewed was not all read (out of the knowledge's time), so one not marked unreviewed may still be."] : [])];
+    ...(kNote?.reason === "deadline" ? ["Whether the hits' priorities are unreviewed or overridden was not all read (out of the knowledge's time), so one not marked may still be."] : [])];
   if (k.hits.length) {
     const notes: string[] = [];
     if (k.hits.some((t) => (t.claimed?.length ?? 0) > 0)) notes.push(CLAIMED_KEY);
@@ -4501,6 +4616,19 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
     out.push(...notes, "", blocks.join("\n\n"));
   }
   const b = v.board;
+  // The agenda's first rows (SMD-5392), whatever the request, marked as the agenda's and not the hits': each a pointer
+  // to the agenda's own line (its place, key, title and score), one the board lists too saying so.
+  // A REST core older than this server sends none: no section, as it read none.
+  const top = b.top as PlanContextResult["board"]["top"] | undefined;
+  if (top === undefined) { /* an older core's value: nothing to say */ }
+  else if (!top.read) out.push(`\n## Agenda: ranked first now, whatever the request`, top.reason === "deadline" ? "Not read: it ran out of time." : "Not read: the agenda's read failed (the server's log says why).");
+  else {
+    out.push(`\n## Agenda: ranked first now, whatever the request (${top.rows.length ? `${top.rows.length} of ${top.total}; the agenda tool says why` : "nothing startable, unclaimed and unstarted"})`,
+      ...top.rows.map((row) => `${row.rank}. ${row.kind === "ticket" ? "ticket" : "open item"} ${row.key} ${quoted(row.title)} — ${row.effective}${row.onBoard ? " [also on the board]" : ""}`),
+      // Review pass 1: a role that may not read claims leaves nothing out for one, so claimed work may be here; said only
+      // beside rows (review pass 2: with none it spoke of rows that were not there).
+      ...(top.claimsRead === false && top.rows.length ? ["Claims could not be read here: claimed work may be among these rows."] : []));
+  }
   out.push("\n## Board: the tickets the hits name");
   if (!b.available) out.push(b.reason === "deadline" ? "Not read: it ran out of time." : b.reason === "no_keys_scope" ? "Not available here: this brain's agenda predates migration 126." : "Not read: the agenda's read failed (the server's log says why).");
   else if (!b.tickets.length && !b.others.length && !b.waiting.length) out.push(b.claimsRead === null ? "The hits name no ticket." : "The hits name no ticket this brain holds.");
@@ -4526,7 +4654,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
     const nNote = (v.notes ?? []).find((n): n is Extract<Note, { note: "neighbours_not_read" }> => n.note === "neighbours_not_read");
     const wNote = (v.notes ?? []).find((n): n is Extract<Note, { note: "neighbour_waiting_not_read" }> => n.note === "neighbour_waiting_not_read");
     out.push(...neighbourNotes(nNote?.reason, wNote?.reason, b.tickets));
-    if (bNote) out.push(`Whether the board's priorities are unreviewed was not read (${bNote.reason === "deadline" ? "out of the read's time" : "its read failed; the server's log says why"}), so a ticket not marked unreviewed may still be.`);
+    if (bNote) out.push(`Whether the board's priorities are unreviewed or overridden was not read (${bNote.reason === "deadline" ? "out of the read's time" : "its read failed; the server's log says why"}), so a ticket not marked may still be.`);
   }
   out.push(`\n## Specs and deliverables: not available here (${v.specs.reason}; waits on ${v.specs.waitsOn.join(", ")}).`);
   out.push(`## Procedures: not available here (${v.procedures.reason}; waits on ${v.procedures.waitsOn.join(", ")}).`);
@@ -4555,7 +4683,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
                  settled: settledCount(h),
                })) },
   board: v.board.available
-    ? { available: true, claimsRead: v.board.claimsRead, claimsLive: v.board.claimsLive, boardSyncAt: v.board.boardSync?.at ?? null,
+    ? { available: true, ...topField(v.board.top), claimsRead: v.board.claimsRead, claimsLive: v.board.claimsLive, boardSyncAt: v.board.boardSync?.at ?? null,
         // Counts as the ticket has them, not as the budget listed them (review pass 3).
         tickets: v.board.tickets.map((i) => ({ rank: i.rank, key: i.key, statusType: i.statusType, effective: i.effective, blockers: i.blockers.length + ((v.board.available && v.board.ticketMore?.[i.key]?.blockers) || 0),
                                               claimed: i.claimed.length > 0, lapsedClaim: i.lapsedClaim.length > 0,
@@ -4563,8 +4691,8 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
                                               // has them; null when not read, absent past the first 15.
                                               ...(i.claimedNeighbours === undefined ? {} : { claimedNeighbours: i.claimedNeighbours === null ? null
                                                 : i.claimedNeighbours.length + ((v.board.available && v.board.ticketMore?.[i.key]?.neighbours) || 0) }),
-                                              // SMD-3671 PR 3: only a mark present; marks not read are the board note's.
-                                              ...unreviewedField(i.unreviewed), ...uncheckedField(i.unreviewedUnchecked),
+                                              // SMD-3671 PR 3, SMD-5390 PR 2: only a mark present; marks not read are the board note's.
+                                              ...markFields(i), ...uncheckedField(i.unreviewedUnchecked),
                                               // A level's source's mark, present alone, as the compact value carries the item's (review pass 3).
                                               ...sourceFields(i, false) })),
         moreOpen: v.board.moreOpen ?? [], othersMore: v.board.othersMore ?? 0, waitingMore: v.board.waitingMore ?? 0,
@@ -4573,7 +4701,7 @@ export const renderPlanContext = (o: Outcome<PlanContextResult>): Reply => rende
         settled: v.board.others.filter((x) => x.settled).map((x) => x.key),
         unknownType: v.board.others.filter((x) => !x.settled).map((x) => ({ key: x.key, statusType: x.statusType })),
         waiting: v.board.waiting.map((x) => ({ key: x.key, notBefore: x.notBefore })) }
-    : { available: false, reason: v.board.reason },
+    : { available: false, reason: v.board.reason, ...topField(v.board.top) },
   specs: { available: false, waitsOn: v.specs.waitsOn },
   procedures: { available: false, waitsOn: v.procedures.waitsOn },
   tools: { scope: v.tools.scope, core: v.tools.core, plugins: v.tools.plugins },

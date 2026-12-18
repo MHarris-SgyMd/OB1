@@ -17,7 +17,7 @@ import { claimsDir, tokenState } from "./claims.ts";
 import { botLogin, prReads } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { branchLookups } from "./precheck.ts";
-import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, type RunRecord } from "./record.ts";
+import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, type ReworkRound, type RunRecord } from "./record.ts";
 import { reworkFirstReasons, selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
 import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 
@@ -32,27 +32,57 @@ import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 export const isPublished = (r: RunRecord): boolean => r.pr !== null && r.outcome === null;
 
 /**
- * A published run as the rework rule reads it, from its record (`isPublished`): the commit the runner last pushed is
- * the record's `head`; its claim's token is kept when claims.ts `tokenState` finds a file at its path, and odd when it
- * finds something else there (review pass 8); CI failed when step 0 recorded runs that didn't pass on that very head (`ci.failed`, a list of their names); a
- * relabel for a person is owed while the record owes a `label` step. `prOpen` is GitHub's answer, or null.
+ * A published run as the rework rule reads it, from its record (`isPublished`). Each round number is read once, from the
+ * list's last entry for it. Its rounds are those whose worker session started (record.ts `ReworkRound`; one that ended
+ * before it counts for nothing, SMD-5327). The commit the runner last pushed is the `pushedHead` of the latest such
+ * round whose push GitHub took (`pushed` `yes`), else the record's `head`; a later push that may or may not have landed
+ * (`maybe`, or a head written with no outcome and no end) is `pushUnsettled`. The latest round whose push landed read
+ * the feedback at its `readAt`, or, when that doesn't parse, is `readUnreadable`. A record with no `rounds` reads as
+ * before any round. Its claim's token is kept when claims.ts `tokenState` finds a file at its path, and odd when it
+ * finds something else there (review pass 8); CI failed when step 0 recorded runs that didn't pass on that very head,
+ * the one last pushed (`ci.failed`, a list of their names); a relabel for a person is owed while the record owes a
+ * `label` step. `prOpen` is GitHub's answer, or null.
  */
 export function publishedRun(r: RunRecord, token: "file" | "none" | "odd", prOpen: boolean | null): PublishedRun {
+  // Each round number once: the list's last entry for it, the one written last (review pass 3). `endedAt` can't order
+  // them, since a round still running, or killed, has none.
+  const byN = new Map<number, ReworkRound>();
+  for (const x of Array.isArray(r.rounds) ? r.rounds : []) if (typeof x === "object" && x !== null && Number.isFinite(x.n)) byN.set(x.n, x);
+  // The rounds that count toward the cap: those whose worker session started, latest first by their number.
+  const counted = [...byN.values()].filter((x) => x.sessionStarted === true).sort((a, b) => b.n - a.n);
+  // What came of a round's push. A head written with no outcome and no end is a round stopped between writing its head
+  // and its push's outcome (killed): the push may have run, as a `maybe` (review pass 3).
+  const pushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?? (typeof x.pushedHead === "string" && x.pushedHead !== "" && x.endedAt === undefined ? "maybe" : undefined);
+  // The latest round whose push ran decides the head the runner last pushed: a `yes`, its head. A `maybe` may have
+  // landed or not, and either guess can make the rule misread the PR's head as someone else's push, for good: the
+  // ticket is held, saying so, until PR 2's read of GitHub settles it, as step 0 settles a publish's `maybe`. A `no`
+  // (or a round that never pushed) leaves the head before it.
+  const lastPush = counted.find((x) => pushOf(x) === "yes" || pushOf(x) === "maybe");
+  const unsettled = lastPush !== undefined && pushOf(lastPush) === "maybe" ? lastPush.n : null;
+  // A published record always has its head; one without can match no PR's head, so the rule holds its ticket.
+  const pushedHead = lastPush !== undefined && pushOf(lastPush) === "yes" ? (typeof lastPush.pushedHead === "string" ? lastPush.pushedHead : "") : unsettled === null && typeof r.head === "string" ? r.head : "";
+  // The feedback's window moves only for a round whose push landed: one that pushed nothing acted on nothing it read, so
+  // that feedback is still the next round's (the maintainer's call, review pass 2). Before any such round, the PR's
+  // opening stands in (rework.ts). The latest such round's read time decides: one that doesn't parse holds the ticket
+  // (`readUnreadable`), since an earlier round's would hand the next round feedback that push answered (review pass 3).
+  const lastLanded = counted.find((x) => pushOf(x) === "yes");
+  const readOk = lastLanded !== undefined && typeof lastLanded.readAt === "string" && Number.isFinite(Date.parse(lastLanded.readAt));
+  const readAt = readOk ? lastLanded.readAt : null;
+  const readUnreadable = lastLanded !== undefined && !readOk ? lastLanded.n : null;
   return {
     run: r.run,
     pr: r.pr as number,
     branch: r.branch,
-    // A published record always has its head; one without can match no PR's head, so the rule holds its ticket.
-    pushedHead: typeof r.head === "string" ? r.head : "",
+    pushedHead,
     claimId: r.claimId ?? "",
     tokenKept: token === "file",
     ...(token === "odd" ? { tokenOdd: true as const } : {}),
-    // No record field holds a round's count, or when a round last read its feedback, until SMD-5327 builds the round:
-    // none has run, so none and never (the PR's opening stands in for the latter, rework.ts).
-    rounds: 0,
-    lastReadAt: null,
-    // CI failed on the head the runner pushed, not on one before it (review pass 1).
-    ciFailed: r.ci !== undefined && r.ci.head === r.head && Array.isArray(r.ci.failed) && r.ci.failed.length > 0,
+    rounds: counted.length,
+    lastReadAt: readAt,
+    ...(unsettled !== null ? { pushUnsettled: unsettled } : {}),
+    ...(readUnreadable !== null ? { readUnreadable } : {}),
+    // CI failed on the head the runner last pushed, not on one before it (review pass 1).
+    ciFailed: r.ci !== undefined && r.ci.head === pushedHead && Array.isArray(r.ci.failed) && r.ci.failed.length > 0,
     relabelOwed: Array.isArray(r.owed) && r.owed.some((o) => o.kind === "label"),
     prOpen,
   };

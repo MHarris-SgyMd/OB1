@@ -485,6 +485,19 @@ jobs:
       # feedback in its window), and the order. No key, no network, no disk.
       - name: The agent runner's rework rule
         run: bun scripts/agent-runner/rework-check.ts --self-check
+      # SMD-5327 PR 1: a rework round's base (round.ts) on temporary bare
+      # repositories, commits made by plumbing — main merged into the PR's
+      # head by merge-tree and commit-tree (head then main, the bot whatever
+      # the repository's author or committer config, a fixed message), no
+      # merge when main is in the head, a conflict's paths with nothing
+      # committed, every git call with live-run.ts LOCAL_GIT's flags (hooks
+      # off) and the runner's environment; the check that a merge is the
+      # runner's, refusing swapped or extra parents, another tree, author or
+      # committer, a signature or other extra header, and another message;
+      # and the rounds a published run's record keeps, as the rework rule
+      # reads them. No key, no network.
+      - name: The agent runner's rework round base
+        run: bun scripts/agent-runner/round-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
@@ -1298,7 +1311,8 @@ jobs:
       # --grant's helpers (migrate-plugins.ts, migrate-grant.ts, SMD-4747), and
       # the status halves of extract-entities.ts and reembed.ts, with
       # consolidate.ts's review and status half (extract-status.ts,
-      # reembed-status.ts, consolidate-review.ts, SMD-4313).
+      # reembed-status.ts, consolidate-review.ts, SMD-4313), and the claim
+      # engines' run scaffolding (claim-run.ts, SMD-5387).
       - name: Engines (importable db/ scripts, no database)
         working-directory: db
         run: bun test-engines.ts
@@ -2987,16 +3001,22 @@ jobs:
       # smoke key's name, as Verify asks. The planted proposal it rejects,
       # accepts and rejects again on the proposals page (PR 4) is read here
       # too: rejected, recording the smoke key as who decided, its pointer
-      # written and cleared under that key. The smoke reads its
+      # written and cleared under that key. The two planted parts it decides on
+      # the settled parts page (SMD-4446 PR 3d-2: the pending one rejected, the
+      # stale one accepted through "Accept anyway" after the arm edits its
+      # older thought on that thought's edit page, then rejected) are read
+      # here before they are removed: each rejected, recording the smoke key
+      # as who decided, and that one edit of their older thought made directly
+      # to the REST core under that key. The smoke reads its
       # keys from this job's environment, off its command line. Here, not after the
       # next step: that one configures the authorization server, and the GUI
       # then offers no key sign-in (review pass 1). Nothing is installed for
-      # it: the smoke imports three modules of the GUI's library (browse.ts,
-      # format.ts, parts.ts) and through them reaches one more of the
-      # library's and three of the server's, and none of the seven names a
-      # package or an alias. test-server [36h] walks from the smoke and
-      # holds that (SMD-4446 PR 3d-1, review pass 5: this said two modules,
-      # and nothing held it).
+      # it: the smoke imports four modules of the GUI's library (browse.ts,
+      # format.ts, parts.ts and, since SMD-4446 PR 3d-2, part-decision.ts) and
+      # through them reaches one more of the library's and four of the
+      # server's, and none of the nine names a package or an alias.
+      # test-server [36h] walks from the smoke and holds that (SMD-4446
+      # PR 3d-1, review pass 5: this said two modules, and nothing held it).
       - name: The operator GUI, driven through the proxy
         working-directory: dashboard
         run: |
@@ -3046,13 +3066,22 @@ jobs:
             "WITH stale AS (UPDATE settled_parts SET status = 'stale' WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6' AND holder = 'newer' RETURNING older_id, newer_id) SELECT (SELECT count(*) FROM stale) || ' ' || (record_supersession_proposal((SELECT older_id FROM stale), (SELECT newer_id FROM stale), 'newer_supersedes_older', 0.5, 'The operator GUI smoke''s whole-thought proposal on its parts'' pair (SMD-4446).', 0.5, 'ci-gui-smoke-parts', p_recipe => '{\"deterministic\": false, \"key\": \"ci-gui-smoke-parts\"}'::jsonb) IS NOT NULL)::text")
           [ "$varied" = "1 true" ] || { echo "the GUI smoke's stale part and its pair's whole-thought proposal were not made: \"$varied\""; exit 1; }
           bun smoke.ts --url http://127.0.0.1:8010/dashboard --require-thought --require-ingested --require-pages --require-rows --notes off --writes | tee /tmp/gui-smoke.out
+          written=$(sed -n 's/^  ·  the write arm.s thought: \([0-9a-f-]*\)$/\1/p' /tmp/gui-smoke.out)
+          [ -n "$written" ] || { echo "the smoke named no thought its write arm wrote"; exit 1; }
+          # The parts' decisions (SMD-4446 PR 3d-2), read before the parts are removed: the write arm rejected the
+          # pending one (the part its older thought holds), and accepted the stale one through "Accept anyway" and then
+          # rejected it, so each row is left rejected, recording the smoke key as who decided (151's trigger stamps
+          # it from the key's envelope). A part's decision writes no thought. The one write to a thought is the arm's
+          # edit of the pair's older thought, which makes the stale part's text moved: one update, made directly to
+          # the REST core under that key.
+          parted=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -qAtc \
+            "SELECT string_agg(sp.holder || ' ' || sp.status || ' ' || (sp.reviewed_by = (SELECT actor_name FROM thought_audit WHERE thought_id = '$written'::uuid AND action = 'capture'))::text || ' ' || (SELECT count(*) FROM thought_audit a WHERE a.thought_id = sp.older_id AND a.action = 'update' AND a.origin = 'open-brain-api' AND a.actor_name = sp.reviewed_by AND a.actor_context->'act' IS NULL), ', ' ORDER BY sp.holder) FROM settled_parts sp WHERE sp.judge_key = 'consolidate:ci-gui-smoke@p4d6'")
+          [ "$parted" = "newer rejected true 1, older rejected true 1" ] || { echo "the planted parts read \"$parted\", not each rejected, decided by the smoke key, their older thought edited once under that key directly to the REST core"; exit 1; }
           # The parts and their pair's proposal are the smoke's alone: removed, each by its own key, so the steps after
           # this one read the brain as they did before the page had rows to show (SMD-4446 PR 3d-1, review pass 1).
           gone=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -v ON_ERROR_STOP=1 -qAtc \
             "WITH p AS (DELETE FROM settled_parts WHERE judge_key = 'consolidate:ci-gui-smoke@p4d6' RETURNING 1), w AS (DELETE FROM supersession_proposals WHERE judge_key = 'ci-gui-smoke-parts' RETURNING 1) SELECT (SELECT count(*) FROM p) || ' ' || (SELECT count(*) FROM w)")
           [ "$gone" = "2 1" ] || { echo "the GUI smoke's planted parts and proposal were not removed: \"$gone\""; exit 1; }
-          written=$(sed -n 's/^  ·  the write arm.s thought: \([0-9a-f-]*\)$/\1/p' /tmp/gui-smoke.out)
-          [ -n "$written" ] || { echo "the smoke named no thought its write arm wrote"; exit 1; }
           rows=$(cd ../deploy && docker compose -f compose.yaml exec -T postgres psql -U postgres -d openbrain -qAtc \
             "SELECT string_agg(action || ' ' || origin || ' ' || coalesce(source, '-') || ' ' || (actor_name = (SELECT actor_name FROM thought_audit WHERE thought_id = '$written'::uuid AND action = 'capture'))::text || ' ' || (actor_context->'act' IS NULL)::text, ', ' ORDER BY seq) FROM thought_audit WHERE thought_id = '$written'::uuid")
           [ "$rows" = "capture open-brain-api dashboard true true, update open-brain-api dashboard true true, delete open-brain-api dashboard true true" ] || { echo "the write arm's thought's audit rows read \"$rows\", not its capture, one edit and one delete the GUI made directly, labelled dashboard, under the smoke key"; exit 1; }
