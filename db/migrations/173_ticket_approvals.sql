@@ -57,7 +57,9 @@
 --      (a read key's, which the server's envelopes state none for, or a
 --      capture-only key's) is refused (READ_ONLY_KEY): fail closed, as 116's
 --      review pass 1 made its writers, so the server's operations state
---      `write` (SMD-5000 PR 1b). The others are refused (NOT_A_DECIDER). A
+--      `write` (SMD-5000 PR 1b). The others are refused (NOT_A_DECIDER), and so
+--      is a decider whose agent holds no key not revoked (NO_ACTIVE_KEY), whose
+--      approval the live rule would read as not live from the start. A
 --      withdrawal holds to the same scope.
 --
 --   3. THE DECIDERS, approval_deciders: the keys the operator named deciders
@@ -138,9 +140,12 @@
 --   (UPDATE to close a window, the trigger refusing any other change), and
 --   SELECT alone on approval_deciders. The copy is read from thought_sources
 --   and a key's revocation from ob1_agent_keys (the server group's SELECT),
---   the decider's kind from ob1_agents (the capture group's). Soft: a role
---   without the group is refused the approval calls, naming the table, and
---   nothing else. The rules hold for callers of the functions, as 116's do: a
+--   the decider's kind from ob1_agents (the capture group's). The group's
+--   grants on the two tables are carried to every role holding INSERT on
+--   work_claims already, the claims group's mark (140's and 158's carry), so
+--   a brain granted before 173 needs no --grant again. Soft: a role without
+--   the group is refused the approval calls, naming the table, and nothing
+--   else. The rules hold for callers of the functions, as 116's do: a
 --   role holding the claims group can write ticket_approvals directly (an
 --   INSERT the trigger does not see), stamping any decider, and a role that
 --   may set ob1.actor can name any key to the functions. The server's role is
@@ -158,8 +163,8 @@
 --   008 (ob1_current_actor), 010 (ob1_agent_keys), 046 (ob1_registry_kind),
 --   053 (thought_sources), 061 (ob1_actor_agent_id), 115
 --   (ob1_work_claim_text, ob1_work_claim_issue). Applied by
---   `bun db/migrate.ts`. Re-applied: the tables and their rows are kept, and
---   the functions and the four triggers are replaced as they were.
+--   `bun db/migrate.ts`. Re-applied: the tables, their rows and the grants are
+--   kept, and the functions and the four triggers are replaced as they were.
 -- =============================================================================
 
 -- Refused up front, by name, on a schema the ledger records but does not
@@ -301,22 +306,40 @@ $$;
 COMMENT ON FUNCTION ob1_approvals_guard() IS
   'Refuses, on ticket_approvals and approval_deciders, an UPDATE other than an open row closing its window once, every DELETE and TRUNCATE — for the owner too. Migration 173 / SMD-5000.';
 
-DROP TRIGGER IF EXISTS ticket_approvals_append_only ON ticket_approvals;
-CREATE TRIGGER ticket_approvals_append_only
+CREATE OR REPLACE TRIGGER ticket_approvals_append_only
   BEFORE UPDATE OR DELETE ON ticket_approvals
   FOR EACH ROW EXECUTE FUNCTION ob1_approvals_guard();
-DROP TRIGGER IF EXISTS ticket_approvals_no_truncate ON ticket_approvals;
-CREATE TRIGGER ticket_approvals_no_truncate
+CREATE OR REPLACE TRIGGER ticket_approvals_no_truncate
   BEFORE TRUNCATE ON ticket_approvals
   FOR EACH STATEMENT EXECUTE FUNCTION ob1_approvals_guard();
-DROP TRIGGER IF EXISTS approval_deciders_append_only ON approval_deciders;
-CREATE TRIGGER approval_deciders_append_only
+CREATE OR REPLACE TRIGGER approval_deciders_append_only
   BEFORE UPDATE OR DELETE ON approval_deciders
   FOR EACH ROW EXECUTE FUNCTION ob1_approvals_guard();
-DROP TRIGGER IF EXISTS approval_deciders_no_truncate ON approval_deciders;
-CREATE TRIGGER approval_deciders_no_truncate
+CREATE OR REPLACE TRIGGER approval_deciders_no_truncate
   BEFORE TRUNCATE ON approval_deciders
   FOR EACH STATEMENT EXECUTE FUNCTION ob1_approvals_guard();
+
+-- The claims group's grants on the two tables, carried to the roles that hold
+-- the group already (140's and 158's carry): a role holding INSERT on
+-- work_claims, which the claims group alone grants (board-sync's closedclaims
+-- holds SELECT and UPDATE there, and gets nothing here), gets SELECT, INSERT
+-- and UPDATE on ticket_approvals and SELECT on approval_deciders, as
+-- db/config.mjs's group lists them; the owner holds every privilege already. A
+-- re-apply grants what is held already, which changes nothing.
+DO $grant$
+DECLARE
+  v_role text;
+BEGIN
+  FOR v_role IN
+    SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
+      FROM pg_class c, aclexplode(c.relacl) AS a
+     WHERE c.oid = 'work_claims'::regclass AND a.grantee <> c.relowner AND a.privilege_type = 'INSERT'
+  LOOP
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE ON ticket_approvals TO %s', v_role);
+    EXECUTE format('GRANT SELECT ON approval_deciders TO %s', v_role);
+  END LOOP;
+END
+$grant$;
 
 -- ---------------------------------------------------------------------------
 -- Helpers
@@ -507,6 +530,12 @@ BEGIN
     RETURN jsonb_build_object('outcome', 'refused', 'code', 'NOT_A_DECIDER',
       'message', format('the key %s is not a decider: an operator key approves, or a key the operator named a decider (declare_approval_decider)', v_who.name));
   END IF;
+  -- The live rule's other half, at the write: an agent holding no key not
+  -- revoked would write an approval not live from its first read.
+  IF NOT EXISTS (SELECT 1 FROM ob1_agent_keys k WHERE k.canonical_agent_id = v_who.agent_id AND k.revoked_at IS NULL) THEN
+    RETURN jsonb_build_object('outcome', 'refused', 'code', 'NO_ACTIVE_KEY',
+      'message', format('the key %s''s agent holds no key that is not revoked, so its approval would not be live', v_who.name));
+  END IF;
   SELECT * INTO v_copy FROM ob1_approval_copy(v_issue);
   IF NOT v_copy.present THEN
     RETURN jsonb_build_object('outcome', 'refused', 'code', 'NO_BOARD_COPY', 'message', format('%s: %s', v_issue, v_copy.problem));
@@ -547,7 +576,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION approve_ticket(text, text, text, text, text, jsonb) IS
-  'A decider approves a ticket for the agent runner: the ticket''s title and description as board-sync copied them, hashed, with the policy and reasons given, stamped with the key from the envelope. Returns {outcome: approved | unchanged | refused, code, message, approval, replaced, copy}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), one neither of operator kind nor a declared decider (NOT_A_DECIDER), a ticket with no readable copy (NO_BOARD_COPY), a pinned hash the copy does not match (TEXT_DIFFERS, with differs). The same approval again is unchanged and writes nothing; another closes the decider''s open one as replaced. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 173 / SMD-5000.';
+  'A decider approves a ticket for the agent runner: the ticket''s title and description as board-sync copied them, hashed, with the policy and reasons given, stamped with the key from the envelope. Returns {outcome: approved | unchanged | refused, code, message, approval, replaced, copy}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), one neither of operator kind nor a declared decider (NOT_A_DECIDER), one whose agent holds no key not revoked (NO_ACTIVE_KEY), a ticket with no readable copy (NO_BOARD_COPY), a pinned hash the copy does not match (TEXT_DIFFERS, with differs). The same approval again is unchanged and writes nothing; another closes the decider''s open one as replaced. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 173 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION withdraw_ticket_approval(p_issue text, p_actor jsonb DEFAULT NULL)
 RETURNS jsonb
@@ -637,7 +666,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ticket_approvals(text) IS
-  'A ticket''s approvals, closed ones included, in the order written, each read with live, not_live and matches_copy, and the brain''s copy of its text ({title_sha256, description_sha256, copied_at, linear_updated_at}, or {problem}); with p_issue NULL, the open approvals on every ticket, the newest first, at most 1000, truncated saying more are open. Takes no actor: any role with EXECUTE and the claims group reads every approval, reasons included. Raises on a malformed ticket key (22023). Migration 173 / SMD-5000.';
+  'A ticket''s approvals, closed ones included, in the order written, each read with live, not_live and matches_copy, and the brain''s copy of its text ({title_sha256, description_sha256, copied_at, linear_updated_at}, or {problem}); with p_issue NULL, the open approvals on every ticket, the newest first, at most 1000, truncated saying more are open. Takes no actor: a role holding the claims group, and the server and capture groups'' SELECTs on thought_sources, ob1_agent_keys and ob1_agents, reads every approval, reasons included. Raises on a malformed ticket key (22023). Migration 173 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION declare_approval_decider(p_label text, p_declared boolean DEFAULT true)
 RETURNS jsonb

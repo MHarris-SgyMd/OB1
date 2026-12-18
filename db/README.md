@@ -3030,7 +3030,8 @@ with an agent id, whose envelope states the `write` scope, that is of operator
 kind by its agent id or named by a standing declaration in `approval_deciders`
 (`declare_approval_decider`, the operator's by psql, as `declare_priority_source`):
 refused `APPROVAL_UNATTRIBUTED`, `READ_ONLY_KEY` (no scope stated, as for a read
-key, or another; fail closed, as 116's writers) and `NOT_A_DECIDER`; a ticket
+key, or another; fail closed, as 116's writers), `NOT_A_DECIDER` and
+`NO_ACTIVE_KEY` (its agent holds no key not revoked); a ticket
 with no readable copy is `NO_BOARD_COPY`, and a hash
 the caller pinned that the copy does not match is `TEXT_DIFFERS`, naming the title
 or the description. The same approval again is `unchanged`; another closes the
@@ -3044,9 +3045,13 @@ trigger. Revoked means `ob1_agent_keys.revoked_at`: a key only taken out of
 `MCP_ACCESS_KEYS` leaves its agent's approvals live until they are withdrawn. A
 withdrawn declaration suspends its key's open approvals, and a later one revives
 them. The rules bind callers of the functions: a role holding the claims group
-can write the table directly, as 116's group can its own. The runner reads them in
-SMD-5000's PR 2, hashing Linear's text at each tick. Needs 008, 010, 046, 053, 061
-and 115; a re-apply is a no-op. test-schema [157], test-upgrade [20de].
+can write the table directly, as 116's group can its own. The claims group's
+grants on both tables are carried to every role holding INSERT on `work_claims`
+(140's and 158's carry), so a role granted before 173 needs no `--grant` again;
+board-sync's role, which holds SELECT and UPDATE there, gets nothing. The runner
+reads them in SMD-5000's PR 2, hashing Linear's text at each tick. Needs 008, 010,
+046, 053, 061 and 115; a re-apply keeps every row and grant. test-schema [157],
+test-upgrade [20de].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the

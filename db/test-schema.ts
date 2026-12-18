@@ -13846,14 +13846,14 @@ console.log("\n[156] Migration 172: priority override findings — on an unsettl
 console.log("\n[157] Migration 173: ticket approvals — an operator key approves a ticket's text as board-sync copied it, hashed, the decider stamped from the envelope; the same approval again unchanged, another replacing it, closed_by naming the new row; a pinned hash in any case taken, one the copy does not match refused naming the title or the description; an agent key refused until the operator names it a decider, a capture-only key and a key with no agent id refused whatever their kind; no copy, another media type, a copy that is not JSON or holds no string title refused; a declared decider's approval not live once the declaration is withdrawn, and an agent's once it holds no key not revoked, one of two keys revoked leaving it live; matches_copy false once the copy changes; a withdrawal of the caller's own, an operator's of every open one, nothing to withdraw; the listing across tickets; append-only but for a window's close; the raises; the hashes equal sha256 of the text as UTF-8, a null description as the empty string; a re-apply keeping every row (SMD-5000)");
 {
   type J = Record<string, unknown>;
-  type Approval = { id: string; issue: string; title_sha256: string; description_sha256: string; policy: string | null; reasons: string | null; decider: { name: string; agent_id: string; kind: string | null; declared: boolean }; closed_at: string | null; close_reason: string | null; closed_by: string | null; withdrawn_by: { name: string } | null; live?: boolean; not_live?: string[] | null; matches_copy?: boolean | null };
+  type Approval = { id: string; issue: string; title_sha256: string; description_sha256: string; text_copied_at: string; linear_updated_at: string | null; approved_at: string; policy: string | null; reasons: string | null; decider: { name: string; agent_id: string; kind: string | null; declared: boolean }; closed_at: string | null; close_reason: string | null; closed_by: string | null; withdrawn_by: { name: string } | null; live?: boolean; not_live?: string[] | null; matches_copy?: boolean | null };
   type Ans = { outcome: string; code?: string; message?: string; differs?: string[]; approval?: Approval; replaced?: string | null; copy?: J; withdrawn?: Approval[] };
   type Read = { issue: string | null; copy: J | null; approvals: Approval[]; truncated: boolean };
   const file = files.find((f) => f.endsWith("_ticket_approvals.sql")) ?? "no _ticket_approvals.sql";
   const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
   const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
   try {
-    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[157] op', 'operator'), ('[157] op2', 'operator'), ('[157] bot', 'agent'), ('[157] cap', 'operator'), ('[157] unclassified', NULL)`);
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[157] op', 'operator'), ('[157] op2', 'operator'), ('[157] bot', 'agent'), ('[157] cap', 'operator'), ('[157] unclassified', NULL), ('[157] keyless', 'operator')`);
     const idOf = async (label: string) => (await db.query<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).rows[0].id;
     const key = async (label: string, n = 1) => { await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[157] ${label} ${n}`), await idOf(label)]); };
     for (const l of ["[157] op", "[157] op2", "[157] bot", "[157] cap", "[157] unclassified"]) await key(l);
@@ -13904,7 +13904,8 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
     const ap = first.approval!;
     assert(first.outcome === "approved" && ap.issue === "SMD-9101" && ap.title_sha256 === hex(A.title) && ap.description_sha256 === hex(A.description)
         && ap.reasons === "small, and clear" && ap.decider.name === OP.name && ap.decider.agent_id === OP.agent_id && ap.decider.kind === "operator" && ap.decider.declared === false
-        && first.replaced === null && (first.copy as J).linear_updated_at === A.updatedAt,
+        && first.replaced === null && (first.copy as J).linear_updated_at === A.updatedAt
+        && ap.text_copied_at === (first.copy as J).copied_at && ap.linear_updated_at === A.updatedAt,
       `an operator key's approval: the title and description hashed as sha256 of their UTF-8 (a non-ASCII title too), the key upper-cased, the reasons cleaned, the decider stamped (${JSON.stringify(first).slice(0, 300)})`);
     const nullDesc = await approve(OP, { issue: "SMD-9102" });
     assert(nullDesc.outcome === "approved" && nullDesc.approval!.description_sha256 === hex(""),
@@ -13938,9 +13939,11 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
     const nobody = await approve(NOBODY);
     const byName = await approve({ name: "[157] op", agent_id: await idOf("[157] unclassified"), scope: "write" });
     const noScopeOut = await withdraw({ name: OP.name, agent_id: OP.agent_id });
+    const keyless = await approve({ name: "[157] keyless", agent_id: await idOf("[157] keyless"), scope: "write" });
     assert(bot.code === "NOT_A_DECIDER" && cap.code === "READ_ONLY_KEY" && noScope.code === "READ_ONLY_KEY" && readScope.code === "READ_ONLY_KEY" && /states no write scope/.test(noScope.message ?? "")
-        && nobody.code === "APPROVAL_UNATTRIBUTED" && byName.code === "NOT_A_DECIDER" && noScopeOut.code === "READ_ONLY_KEY" && (await read("SMD-9101")).approvals.length === before,
-      `an undeclared agent key is not a decider; a capture-only key and an envelope stating no write scope are refused READ_ONLY_KEY, a withdrawal too; a key with no agent id is unattributed; an unclassified agent under an operator's name is not a decider; nothing written (${bot.code}, ${cap.code}, ${noScope.code}, ${readScope.code}, ${nobody.code}, ${byName.code}, ${noScopeOut.code})`);
+        && nobody.code === "APPROVAL_UNATTRIBUTED" && byName.code === "NOT_A_DECIDER" && noScopeOut.code === "READ_ONLY_KEY"
+        && keyless.code === "NO_ACTIVE_KEY" && /holds no key that is not revoked/.test(keyless.message ?? "") && (await read("SMD-9101")).approvals.length === before,
+      `an undeclared agent key is not a decider; a capture-only key and an envelope stating no write scope are refused READ_ONLY_KEY, a withdrawal too; a key with no agent id is unattributed; an unclassified agent under an operator's name is not a decider; an operator whose agent holds no key not revoked is refused NO_ACTIVE_KEY; nothing written (${bot.code}, ${cap.code}, ${noScope.code}, ${readScope.code}, ${nobody.code}, ${byName.code}, ${noScopeOut.code}, ${keyless.code})`);
 
     // No copy, another media type, a copy that is not JSON, one with no string title.
     const copies = await Promise.all(["SMD-9100", "SMD-9103", "SMD-9104", "SMD-9105"].map((issue) => approve(OP, { issue })));

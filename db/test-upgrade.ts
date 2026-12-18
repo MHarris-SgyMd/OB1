@@ -8940,7 +8940,7 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20de] Migration 173: onto a populated brain at the file before it — refused by name without 053's thought_sources or 115's ob1_work_claim_issue, nothing made; then applied: a ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description; two approvals by one decider at once, the second waits for the first's lock and replaces it, one open; a role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges, one without the claims group refused naming the table, and neither names a decider; a re-apply keeps every row (SMD-5000)");
+console.log("\n[20de] Migration 173: onto a populated brain at the file before it — refused by name without 053's thought_sources or 115's ob1_work_claim_issue, nothing made; then applied: a ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description; two approvals by one decider at once, the second waits for the first's lock and replaces it, one open; a role granted the claims group before the file approves after it, and board-sync's kind of role, SELECT and UPDATE on work_claims alone, gets nothing; a role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges, one without the claims group refused naming the table, and neither names a decider; a re-apply keeps every row (SMD-5000)");
 {
   const the173 = MIGRATIONS.find((f) => /^\d{3}_ticket_approvals\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the173.slice(0, 3);
@@ -8948,7 +8948,7 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
   await applyMigrations(URL_, { ...OPTS, only: (f) => f < the173 });
   const sql = new SQL({ url: URL_, max: 1 });
   const sqlA = new SQL({ url: URL_, max: 1 });
-  const ROLES = ["ob1_upgrade_173_claims", "ob1_upgrade_173_noclaims"];
+  const ROLES = ["ob1_upgrade_173_claims", "ob1_upgrade_173_noclaims", "ob1_upgrade_173_before", "ob1_upgrade_173_closed"];
   try {
     const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
     await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator'), ('upgrade-bot', 'agent')`;
@@ -8959,9 +8959,17 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
     const issue = { identifier: "SMD-9301", title: "Approve me — once", description: "## Problem\n\nThe café's line.\n", updatedAt: "2026-12-17T09:00:00.000Z" };
     const t = String((await sql`INSERT INTO thoughts (content) VALUES ('SMD-9301 — upgrade 173: a ticket') RETURNING id`)[0].id);
     await sql`SELECT record_thought_source(${t}::uuid, 'linear', 'SMD-9301', ${JSON.stringify(issue)}, 'application/vnd.linear.issue+json')`;
-    type Ans = { outcome: string; code?: string; replaced?: string | null; approval?: { id: string; title_sha256: string; description_sha256: string; closed_by: string | null } };
+    type Ans = { outcome: string; code?: string; replaced?: string | null; approval?: { id: string; title_sha256: string; description_sha256: string; closed_by: string | null; text_copied_at: string; approved_at: string; linear_updated_at: string | null } };
     const approve = async (db: SQL, reasons: string, actor = OP) => (await db`SELECT approve_ticket('SMD-9301', NULL, ${reasons}, NULL, NULL, (${actor}::text)::jsonb) AS r`)[0].r as Ans;
     const apply173 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the173 }).then(() => "applied", (e: Error) => e.message);
+    // Before 173: a role granted the capture, server and claims groups as a brain at the file before holds them (an
+    // object a later file adds is skipped, as migrate.ts --grant skips it), and one holding what board-sync's
+    // closedclaims group holds on work_claims, SELECT and UPDATE.
+    for (const r of ROLES) await sql.unsafe(`CREATE ROLE ${r} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${r}`);
+    const presentBefore = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[2], { groups: ["capture", "server", "claims"], present: presentBefore })) await sql.unsafe(st);
+    await sql.unsafe(`GRANT SELECT, UPDATE ON work_claims TO ${ROLES[3]}`);
     const made = async () => String((await sql`SELECT to_regclass('ticket_approvals') IS NOT NULL AS m`)[0].m);
 
     // Without 053's table, or 115's ticket reader: refused by name, nothing made.
@@ -8979,8 +8987,24 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
 
     const applied = await apply173();
     const first = await approve(sql, "read it whole");
-    assert(applied === "applied" && first.outcome === "approved" && first.approval?.title_sha256 === hex(issue.title) && first.approval.description_sha256 === hex(issue.description),
-      `applied: the ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description (${first.outcome})`);
+    assert(applied === "applied" && first.outcome === "approved" && first.approval?.title_sha256 === hex(issue.title) && first.approval.description_sha256 === hex(issue.description)
+        && Date.parse(first.approval.text_copied_at) < Date.parse(first.approval.approved_at) && first.approval.linear_updated_at === issue.updatedAt,
+      `applied: the ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description, the copy's time before the approval's and the issue's updatedAt kept (${first.outcome}, ${first.approval?.text_copied_at} < ${first.approval?.approved_at})`);
+
+    // The grant carried: the role granted the claims group before 173 holds the new tables' grants and approves; the
+    // role holding SELECT and UPDATE on work_claims alone holds nothing on them.
+    const held = async (role: string) => (await sql`SELECT has_table_privilege(${role}, 'ticket_approvals', 'SELECT') AS s, has_table_privilege(${role}, 'ticket_approvals', 'INSERT') AS i,
+        has_table_privilege(${role}, 'ticket_approvals', 'UPDATE') AS u, has_table_privilege(${role}, 'approval_deciders', 'SELECT') AS d, has_table_privilege(${role}, 'approval_deciders', 'INSERT') AS di`)[0] as Record<string, boolean>;
+    const heldBefore = await held(ROLES[2]), heldClosed = await held(ROLES[3]);
+    let carried = "";
+    try {
+      await sql.begin(async (tx) => {
+        await tx.unsafe(`SET LOCAL ROLE ${ROLES[2]}`);
+        carried = String(((await tx`SELECT approve_ticket('SMD-9301', NULL, 'granted before', NULL, NULL, (${OP}::text)::jsonb) AS r`)[0] as { r: Ans }).r.outcome);
+      });
+    } catch (e) { carried = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    assert(heldBefore.s && heldBefore.i && heldBefore.u && heldBefore.d && !heldBefore.di && !heldClosed.s && !heldClosed.i && !heldClosed.u && !heldClosed.d && carried === "approved",
+      `a role granted the claims group before the file holds SELECT, INSERT and UPDATE on ticket_approvals and SELECT alone on approval_deciders after it, and approves; a role holding SELECT and UPDATE on work_claims alone holds nothing there (${JSON.stringify(heldBefore)} ${JSON.stringify(heldClosed)} ${carried})`);
 
     // Two approvals by one decider at once: the second waits for the first's lock, then replaces it; one stays open.
     await sql`SET statement_timeout = '10s'`;
@@ -8998,13 +9022,12 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
     for (let i = 0; i < 100 && second === null; i++) await Bun.sleep(50);
     const rows = (await sql`SELECT reasons, closed_at IS NULL AS open, close_reason, closed_by::text AS closed_by, id::text AS id FROM ticket_approvals WHERE issue = 'SMD-9301' ORDER BY seq`) as { reasons: string; open: boolean; close_reason: string | null; closed_by: string | null; id: string }[];
     const ans = second as Ans | null;
-    assert(ans?.outcome === "approved" && waitedMs >= 350 && rows.length === 3 && rows.filter((r) => r.open).length === 1 && rows[2].reasons === "from B" && rows[2].open
-        && rows[1].reasons === "from A" && rows[1].close_reason === "replaced" && rows[1].closed_by === rows[2].id && ans.replaced === rows[1].id,
+    assert(ans?.outcome === "approved" && waitedMs >= 350 && rows.length === 4 && rows.filter((r) => r.open).length === 1 && rows[3].reasons === "from B" && rows[3].open
+        && rows[2].reasons === "from A" && rows[2].close_reason === "replaced" && rows[2].closed_by === rows[3].id && ans.replaced === rows[2].id,
       `two approvals by one decider at once: the second waits for the first (${waitedMs} ms), then replaces it; one open (${JSON.stringify(rows.map((r) => [r.reasons, r.open, r.close_reason]))})`);
 
     // A role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges; one
     // without the claims group is refused naming the table; neither can name a decider.
-    for (const r of ROLES) await sql.unsafe(`CREATE ROLE ${r} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${r}`);
     for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"] })) await sql.unsafe(st);
     for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"] })) await sql.unsafe(st);
     const asRole = async (role: string, call: string) => {
