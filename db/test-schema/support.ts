@@ -118,10 +118,13 @@ async function freshBrain(): Promise<PGlite> {
  * `const db = await partBrain(import.meta.url)`. Every migration applied once (freshBrain), or, for part 1, whose [1]
  * applies them and asserts each, an empty database (`{ migrated: false }`). It prints the part's name, so a log shows
  * which file the sections after it are in. suiteEnds() fails a row for a part that never opened, and for one that
- * opened and did not end.
+ * opened and did not end. A file outside db/test-schema/ that calls it fails a row: db/test-schema.ts holds no section.
  */
 export async function partBrain(url: string, { migrated = true } = {}): Promise<PGlite> {
-  const name = basename(fileURLToPath(url));
+  const path = fileURLToPath(url), name = basename(path);
+  if (dirname(path) !== join(HERE, "test-schema")) {
+    assert(false, `${path} opened a database with partBrain(), which only a part in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
+  }
   started.add(name);
   console.log(`\n── db/test-schema/${name}, on a database of its own ──`);
   return migrated ? await freshBrain() : newBrain();
