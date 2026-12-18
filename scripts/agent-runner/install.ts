@@ -293,7 +293,7 @@ function changesWords(entries: { code: string; path: string; from?: string }[]):
   return `${entries.length} path(s): ${entries.slice(0, 5).map((e) => `${e.code.trim()} ${pathWords(e.path)}${e.from === undefined ? "" : ` (from ${pathWords(e.from)})`}`).join("; ")}${entries.length > 5 ? `; and ${entries.length - 5} more` : ""}`;
 }
 /** How a change in the install is put back: from its commit, the index and the file both, so a change that was staged goes too. */
-const PUT_BACK = (install: string): string => `Put a changed file back with \`git -C ${shownText(install, 4096)} restore --source=HEAD --staged --worktree -- <its path>\`, and remove what was added (a line that begins ?? or !!)`;
+const PUT_BACK = (install: string): string => `Put a changed file back with \`git -C ${shownText(install, 4096)} restore --source=HEAD --staged --worktree -- <its path>\` (a renamed one by both its paths), and remove what was added (an entry that begins ?? or !!)`;
 
 /**
  * What under the install's scripts/ is other than its commit has it, or null: asked of git, the ignored shown too.
@@ -350,8 +350,9 @@ const PACKAGED_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.ts$/;
  * file RUNNER_PACKAGES lists is imported, in any form Bun's parser lists, by no file but another it lists, has its
  * path written as a string in none, and is no command.
  *
- * A file that can't be loaded is answered as a problem. So is a start without the runner's three flags: Bun would
- * otherwise ask the registry for a package it can't find, and a real one would be fetched and run with no word.
+ * A file that can't be loaded is answered as a problem. So is a start without the runner's three flags: without the
+ * third Bun would ask the registry for a package it can't find, and a real one would be fetched and run with no
+ * word; the other two keep a `.env` and a `bunfig.toml` from the start.
  *
  * `state` is the runner's own state directory and `here` the checkout the caller's file is in, by its whole path.
  * The check is of `state`'s install: where `here` is not that install nothing is checked, as runPackagesProblem

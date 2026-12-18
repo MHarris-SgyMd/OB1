@@ -16320,17 +16320,20 @@ checkDefinerPins();
 //     file and not what a started one does (review passes 1 to 4), so the
 //     import is refused whole and the one load is loadPackaged's, by a name
 //     computed there.
-// Not held: a name computed at run time (`require("a" + "b")`), or
-// spelled with an escape where the string rule reads it; a listed file
-// loaded by a path computed at run time, as loadPackaged's own load is, by
-// an absolute path, by one from the working directory, or by starting it; a
-// relative import written without its file's ending, which the reach
-// outside scripts/ does not follow; a load by one of the forms the parser
-// does not list of a package that is not pinned, which fails at its start
-// for want of the package; and this file's own code, for the string rule
-// alone. A devDependency is a tool and is not read here: the install leaves
-// them out (`bun install --production`), and an import of one from a script
-// fails this check as any package's does.
+// Not held: a name computed at run time (`require("a" + "b")`), or spelled
+// with an escape where the string rule reads it; a listed file loaded by a
+// path computed at run time, as loadPackaged's own load is, by an absolute
+// path, by one from the working directory, by its name alone given to a
+// `new URL(…, import.meta.url)`, or by starting it; in a file the scripts
+// reach outside scripts/, a listed file's path written as a string, and
+// there a file of its name with another ending is read as the listed one,
+// which fails an honest import of it; a relative import written without its
+// file's ending, which the reach outside scripts/ does not follow; a load
+// by one of the forms the parser does not list of a package that is not
+// pinned, which fails at its start for want of the package; and this file's
+// own code, for the string rule alone. A devDependency is a tool and is not
+// read here: the install leaves them out (`bun install --production`), and
+// an import of one from a script fails this check as any package's does.
 const RUNNER_PACKAGES: Record<string, string[]> = {
   // SMD-5373's state machine. No file imports it yet: stage 2 (SMD-5374) adds its module here.
   xstate: [],
@@ -16564,7 +16567,7 @@ function checkRunnerPackages() {
   const entry = (address = "", brought = "{}", version = "1.0.0", checksum = sum): string => `    "a-package": ["a-package@${version}", "${address}", ${brought}, "${checksum}"],`;
   const locks: [string, string, number][] = [
     ["a lockfile as Bun writes one", lockOf(entry()), 0],
-    ["the asked line in a comment, another entry in force", lockOf(`    // ${entry().trim()}\n${entry("https://example.invalid/a.tgz")}`), 1],
+    ["a comment in the lockfile, which is then no JSON: the entry in force is never read", lockOf(`    // ${entry().trim()}\n${entry("https://example.invalid/a.tgz")}`), 1],
     ["the entry twice, the second at another address", lockOf(`${entry()}\n${entry("https://example.invalid/a.tgz")}`), 2],
     ["the entry twice, the first at another address and spaced otherwise", lockOf(`${entry("https://example.invalid/a.tgz").replace('": [', '" :[')}\n${entry()}`), 1],
     ["another address", lockOf(entry("https://example.invalid/a.tgz")), 1],
@@ -16576,7 +16579,7 @@ function checkRunnerPackages() {
     ["a key Bun does not write there", lockOf(entry(), '\n  "overrides": { "a-package": "npm:b-package@1.0.0" },'), 1],
     ["the workspace's dependencies at another version", lockOf(entry(), "", '"a-package": "1.0.1",'), 1],
     ["an entry with a fifth part", lockOf(entry().replace('"],', '", "more"],')), 1],
-    ["a second workspace", lockOf(entry()).replace('  "packages": {', '  "packages": {').replace('    },\n  },\n  "packages"', '    },\n    "tools/x": { "name": "x" },\n  },\n  "packages"'), 1],
+    ["a second workspace", lockOf(entry()).replace('    },\n  },\n  "packages"', '    },\n    "tools/x": { "name": "x" },\n  },\n  "packages"'), 1],
   ];
   const mislocked = locks.filter(([, text, want]) => lockProblems(text, { "a-package": "1.0.0" }).length !== want).map(([why, text]) => `${why} (${lockProblems(text, { "a-package": "1.0.0" }).length})`);
   if (mislocked.length) fail(SELF, `check 66's reading of a lockfile no longer finds as many problems as written in: ${mislocked.join("; ")} (SMD-5376)`);
@@ -16593,7 +16596,7 @@ function checkRunnerPackages() {
     ["a listed file that names import.meta.main", { [M]: `${uses}\nif (import.meta.main) createMachine({});` }, { xstate: [M] }, [`${M}: is listed in RUNNER_PACKAGES in ${SELF} as importing xstate, and names \`import.meta.main\`. A listed file is a module`]],
     ["a listed file that begins with a hashbang, outside the runner's own directory", { "scripts/machine.ts": `#!/usr/bin/env bun\n${uses}` }, { xstate: ["scripts/machine.ts"] }, ["scripts/machine.ts: is listed in RUNNER_PACKAGES in scripts/check-consistency.ts as importing xstate, and is not a .ts file of scripts/agent-runner/ itself, and begins with a hashbang line. A listed file"]],
     ["a listed file in a directory under the runner's, one that is no .ts file, and one by a name the loader does not take", { "scripts/agent-runner/lib/machine.ts": uses, "scripts/agent-runner/machine.mjs": uses, "scripts/agent-runner/_machine.ts": uses }, { xstate: ["scripts/agent-runner/lib/machine.ts", "scripts/agent-runner/machine.mjs", "scripts/agent-runner/_machine.ts"] }, ["scripts/agent-runner/lib/machine.ts: is listed in RUNNER_PACKAGES", "scripts/agent-runner/machine.mjs: is listed in RUNNER_PACKAGES", "scripts/agent-runner/_machine.ts: is listed in RUNNER_PACKAGES"]],
-    ["the listed file's path written as a string, for a load the parser does not list: a Worker, a guarded import.meta.require by its name with no ending, and a path in another case", { [M]: uses, "scripts/agent-runner/a.ts": 'export const w = () => new Worker(new URL("./machine.ts", import.meta.url));', "scripts/agent-runner/b.ts": 'try { import.meta.require("./machine"); } catch { /* none */ }', "scripts/c.ts": 'export const where = "./agent-runner/Machine.ts";' }, { xstate: [M] }, [`scripts/agent-runner/a.ts: writes the path of ${M} as a string in its code ("./machine.ts"), and RUNNER_PACKAGES`, `scripts/agent-runner/b.ts: writes the path of ${M} as a string in its code ("./machine")`, `scripts/c.ts: writes the path of ${M} as a string in its code ("./agent-runner/Machine.ts")`]],
+    ["the listed file's path written as a string, for a load the parser does not list: a Worker, a guarded import.meta.require by its name with no ending, a path in another case, and a template that goes up a directory", { [M]: uses, "scripts/agent-runner/a.ts": 'export const w = () => new Worker(new URL("./machine.ts", import.meta.url));', "scripts/agent-runner/b.ts": 'try { import.meta.require("./machine"); } catch { /* none */ }', "scripts/c.ts": 'export const where = "./agent-runner/Machine.ts";', "scripts/agent-runner/sub/d.ts": "export const w = () => new Worker(new URL(`../machine.ts`, import.meta.url));" }, { xstate: [M] }, [`scripts/agent-runner/a.ts: writes the path of ${M} as a string in its code ("./machine.ts"), and RUNNER_PACKAGES`, `scripts/agent-runner/b.ts: writes the path of ${M} as a string in its code ("./machine")`, `scripts/c.ts: writes the path of ${M} as a string in its code ("./agent-runner/Machine.ts")`, `scripts/agent-runner/sub/d.ts: writes the path of ${M} as a string in its code ("../machine.ts")`]],
     ["the listed file's name alone, as the loader takes it, its path in a sentence, in a comment, in a type and from the repository's top are none", { [M]: uses, "scripts/agent-runner/a.ts": 'export type Machine = typeof import("./machine.ts");\n// "./machine.ts"\nexport const name = "machine.ts";\nexport const said = "see ./machine.ts for the machine";\nexport const where = "scripts/agent-runner/machine.ts";' }, { xstate: [M] }, []],
     ["a file of the listed file's name with another ending, imported and written by its own name, is that file", { [M]: uses, "scripts/agent-runner/machine.mjs": "export {};", "scripts/agent-runner/a.ts": 'import "./machine.mjs";\nexport const w = () => new Worker(new URL("./machine.mjs", import.meta.url));' }, { xstate: [M] }, []],
     ["a listed file that loads its package by a call the parser does not list is none to the list", { [M]: 'export const m = import.meta.require("xstate");' }, { xstate: [M] }, [`${SELF}: RUNNER_PACKAGES lists ${M} as importing xstate, which it does not`]],
