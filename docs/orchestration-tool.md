@@ -73,7 +73,9 @@ yet built):
   Measured on 2026-12-18 (`brain-coordinator.md`, "Measured"): the reason
   given does not hold. n8n 2.40.6 wrote its trigger's request to its store with
   saving on and with saving off in a workflow's settings, so a run's input now
-  goes by reference; and a response n8n takes for a file is written to disk.
+  goes by reference (the maintainer's decision of that day). An
+  `application/octet-stream` response is written to disk unless the node says
+  how to read it, and with progress saving on a node's data is in the store.
 - Gate 1's reading holds. With decision 2 reversed, every brain runs
   software under the SUL, which the maintainer accepted.
 
