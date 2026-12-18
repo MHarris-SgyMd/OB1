@@ -2528,7 +2528,9 @@ export async function selfCheck(): Promise<number> {
       };
       const realBare = [startedSuites([]), ...START_FLAGS.map((flag) => startedSuites(START_FLAGS.filter((f) => f !== flag)))];
       ok(realBare.every((r, k) => r.code === 2 && r.out === "" && r.err === `${startFlagsProblem(k === 0 ? [] : START_FLAGS.filter((f) => f !== START_FLAGS[k - 1]))}\n${USAGE}`), `suites.ts started for real, with no flag and with each one gone, says the flags and the usage on its error stream and exits 2 (${realBare.map((r) => r.code).join(", ")})`);
-      ok(readFileSync(join(import.meta.dir, "suites.ts"), "utf8").trimEnd().endsWith("\nif (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));"), "and its last line, read as text, gives main the arguments after the file and the start's own flags, and exits on its answer: the arguments' half no start here can hold");
+      const suitesText = readFileSync(join(import.meta.dir, "suites.ts"), "utf8");
+      const lastLine = suitesText.trimEnd().split("\n").at(-1) ?? "";
+      ok(lastLine === "if (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));" && suitesText.split("import.meta.main").length === 2, `and its last line, read as text, is the one place the file asks whether it was started: it gives main the arguments after the file and the start's own flags, and exits on its answer, the arguments' half being what no start here can hold (found ${JSON.stringify(lastLine.slice(0, 140))})`);
     });
 
     await section("podmanRunner on a stand-in podman: its arguments and environment, a rolling tail, and the kill at its limit (SMD-4998)", async () => {
