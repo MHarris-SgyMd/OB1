@@ -5021,7 +5021,7 @@ console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): P
   const falls = await ins("[28b] revalidate: the backup runs at two"), stands = await ins("[28b] revalidate: the backup runs at three");
   const ghost = "3900f028-0000-4000-8000-000000000028";
   type V = { id: string; found: boolean; version?: { fingerprint: string; seq: number | null } };
-  type R = { id: string; found: boolean; held: { fingerprint: string | null; seq: number | null }; now: { fingerprint: string; seq: number | null } | null; moved: boolean | null; textMoved: boolean | null; eligible: boolean; reasons: { axis: string; state: string }[] };
+  type R = { id: string; found: boolean; held: { fingerprint: string | null; seq: number | null }; now: { fingerprint: string; seq: number | null } | null; moved: boolean | null; textMoved: boolean | null; eligible: boolean; reasons: { axis: string; state: string }[]; othersMoved: string[] };
   // The versions a client holds: each thought's as validity reads it before anything moves.
   const read = (await rest("GET", `/v1/validity?ids=${[steady, edited, tagged, replaced, falls, stands].join("&ids=")}`, undefined, KEYS.reader)).body.thoughts as V[];
   const held = new Map(read.map((t) => [t.id, t.version!]));
@@ -5060,6 +5060,18 @@ console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): P
       && viaMcp.text.includes(`- ${ghost}: NOT fit to act on (not found).`) && viaMcp.text.includes(`- ${steady}: fit to act on; nothing compared: no version held`)
       && !viaMcp.text.includes("[28b] revalidate:"),
     `the MCP door carries the same value, and its text says each thought's verdict and where it stands against the version held, quoting no thought (${viaMcp.text.split("\n").slice(1, 3).join(" | ")})`);
+  // The maintainer's third choice (2026-12-18): the falling side edited makes the proposal's lineage row stale for both
+  // sides, as validity reads it; the rule counts it for the falling side, whose own text moved, and not for the standing one.
+  const fallsEdit = await rest("PATCH", `/v1/thoughts/${falls}`, { content: "[28b] revalidate: the backup runs at two, or at half past" });
+  const rawAfter = (await rest("GET", `/v1/validity?ids=${falls}&ids=${stands}`, undefined, KEYS.reader)).body.thoughts as { id: string; freshness: { state: string } }[];
+  const after = await rest("POST", "/v1/revalidate", { thoughts: [at(falls), at(stands)] }, KEYS.reader);
+  const ra = (after.body.thoughts ?? []) as R[];
+  const afterMcp = await mcp("revalidate", { thoughts: [at(falls), at(stands)] }, KEYS.reader);
+  assert(fallsEdit.status === 200 && rawAfter.length === 2 && rawAfter.every((t) => t.freshness.state === "stale") && after.status === 200
+      && !ra[0].eligible && why(ra[0]) === "validity:unresolved,freshness:stale" && ra[0].textMoved === true && same(ra[0].othersMoved, [])
+      && ra[1].eligible && why(ra[1]) === "" && ra[1].textMoved === false && same(ra[1].othersMoved, [falls])
+      && afterMcp.text.includes(`- ${stands}: fit to act on; stale only through an edit of 1 other thought(s), not counted; `),
+    `the falling side edited: validity reads both sides stale; the falling side out, unresolved and stale on its own text; the standing side fit, the falling side in its othersMoved, said in the text (${rawAfter.map((t) => t.freshness.state).join()} | ${ra.map((t) => `${t.eligible}:${why(t)}:${t.othersMoved?.join("+")}`).join(" ")})`);
   // A capture-only key reads nothing; a fingerprint that is not 64 hex digits, and more than 100 thoughts, are the
   // input's own refusals.
   const hook = await rest("POST", "/v1/revalidate", { thoughts: [{ id: steady }] }, KEYS.hook);

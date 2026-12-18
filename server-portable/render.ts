@@ -5031,7 +5031,9 @@ function revalidatedLine(t: RevalidatedThought): string {
     : t.textMoved === true ? "moved since the version held: its fingerprint moved (an edit)"
     : t.textMoved === null ? "moved since the version held: a later event (no fingerprint held, so whether its text moved is not said)"
     : "moved since the version held: a later event, its fingerprint as held";
-  return `- ${t.id}: ${verdict}; ${against} (now seq ${t.auditUnread ? "unread" : t.now?.seq ?? "none"}).`;
+  // The maintainer's choice of 2026-12-18: a view stale only through other thoughts' edits is said, and not counted.
+  const others = t.othersMoved.length > 0 ? `; stale only through an edit of ${t.othersMoved.length} other thought(s), not counted` : "";
+  return `- ${t.id}: ${verdict}${others}; ${against} (now seq ${t.auditUnread ? "unread" : t.now?.seq ?? "none"}).`;
 }
 
 /**
@@ -5039,7 +5041,7 @@ function revalidatedLine(t: RevalidatedThought): string {
  * read's JSON (AS_JSON): ids, versions, booleans and the reasons' axis and state, no thought's words.
  */
 export const renderRevalidate = (o: Outcome<RevalidateResult, RevalidateCode>): Reply => render(o, (v) => [
-  `${v.thoughts.length} thought(s) revalidated against the versions held (up to ${v.cap} a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown.`,
+  `${v.thoughts.length} thought(s) revalidated against the versions held (up to ${v.cap} a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none (a view stale only through another thought's edit not counted), and no axis unknown.`,
   ...v.thoughts.map(revalidatedLine),
 ].join("\n"), unknownRefusal, AS_JSON);
 

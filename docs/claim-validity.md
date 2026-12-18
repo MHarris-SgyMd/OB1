@@ -162,13 +162,14 @@ An id the caller gives twice is answered once, and the cap counts distinct ids. 
 Decided by the maintainer on 2026-12-18, over this read. A thought is **eligible**, fit to act on, when:
 
 - its validity reads **unchallenged** or **supported**;
-- its freshness reads **current**, **legacy** or **none**;
+- its freshness reads **current**, **legacy** or **none**, a row stale only through another thought's edit not counted (the third choice below);
 - and no axis reads **unknown**.
 
-So superseded, contested and unresolved leave a thought out, and so do stale and requested freshness (a pending or failed re-derivation reads one of these). Unknown on any axis leaves it out: a record that could have counted was not read. Two choices were the maintainer's:
+So superseded, contested and unresolved leave a thought out, and so do stale and requested freshness (a pending or failed re-derivation reads one of these). Unknown on any axis leaves it out: a record that could have counted was not read. Three choices were the maintainer's:
 
-- **The review axis alone leaves nothing out.** A pending proposal leaves out the side it would supersede, which validity reads contested or unresolved, and not the side that would stand, whose review alone reads pending. Chosen over leaving out both sides of an undecided proposal. The freshness rule still applies to both: a proposal's lineage row names both texts, so once either is edited both sides read stale and are left out on that axis, until the pass judges the pair again.
+- **The review axis alone leaves nothing out.** A pending proposal leaves out the side it would supersede, which validity reads contested or unresolved, and not the side that would stand, whose review alone reads pending. Chosen over leaving out both sides of an undecided proposal. An edit of either text leaves that so (the third choice).
 - **Legacy is fresh.** A legacy row is 061's backfill whose input fingerprints still match. Chosen over counting only current and none.
+- **A view stale only through another thought's edit leaves nothing out.** Freshness reads a lineage row stale when any input's text moved, and a proposal's or a relation's row names both texts. So an edit of one thought made every thought paired with it read stale, the standing side of a pending proposal among them, and nothing judges a pending pair again on an edit (only an operator's rebuild asks), so the standing side stayed out. A stale row counts where the thought's own text moved under it, or where what moved cannot be read. The other thoughts whose edit alone made a row stale are listed beside the verdict (`othersMoved`). Requested still leaves a thought out: a re-derivation was asked, and the pass clears it. Chosen on 2026-12-18, after PR 1's first review pass found the case, over keeping only a proposal's standing side in and over leaving both sides out until the pair is judged again.
 
 An id that is no thought, or a forgotten one, is not eligible. An open reassessment (SMD-3898) is no reason until something records one. The rule is one function, `server-portable/core/eligible.ts`. The revalidation read, `revalidate` (PR 1), applies it to thoughts a client holds at versions. The eligible mode on search, list and fetch (PR 3) applies it to the reads' hits. Neither changes a default read: labels stay the default.
 

@@ -15459,6 +15459,28 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
       && reasonWords({ axis: "review", state: "unknown" }) === "review unknown" && reasonWords({ axis: "thought", state: "forgotten" }) === "forgotten" && reasonWords({ axis: "thought", state: "not_found" }) === "not found",
     "the decided cases: the side a pending proposal would leave standing is eligible, its review pending; legacy freshness is fresh; the side that falls is not; an id that is no thought is forgotten where the ledger says so, else not found; each reason in words");
 
+  // The maintainer's third choice (2026-12-18): a lineage row stale only through another thought's edit is not counted,
+  // and those thoughts are listed; a row on the thought's own text counts, and so does one whose `moved` cannot be read.
+  const OTHER = "39000000-0000-4000-8000-0000000000ff", THIRD = "39000000-0000-4000-8000-0000000000fe";
+  const lrow = (state: string, moved?: unknown) => ({ kind: "proposal", artifact: "p", produced_by: "consolidate", state, ...(moved === undefined ? {} : { moved }) });
+  const staleBy = (rows: object[], v = "unchallenged") => ({ ...(thought(v, "pending", "stale") as object), freshness: { state: "stale", kinds: [], records: rows } }) as never;
+  const said = (e: { eligible: boolean; reasons: { axis: string; state: string }[]; othersMoved: string[] }) => `${e.eligible}|${e.reasons.map((x) => `${x.axis}:${x.state}`).join()}|${e.othersMoved.join()}`;
+  const othersOnly = eligibilityOf(staleBy([lrow("stale", [OTHER.toUpperCase()]), lrow("stale", [OTHER, THIRD]), lrow("current", [])]));
+  const ownToo = eligibilityOf(staleBy([lrow("stale", [OTHER]), lrow("stale", [OTHER, ID.toUpperCase()])]));
+  const plusRequested = eligibilityOf(staleBy([lrow("stale", [OTHER]), lrow("requested", [])]));
+  const unreadMoved = [eligibilityOf(staleBy([lrow("stale")])), eligibilityOf(staleBy([lrow("stale", [])])), eligibilityOf(staleBy([lrow("stale", [5])])), eligibilityOf(staleBy([lrow("stale", OTHER)]))];
+  const fallsEdited = eligibilityOf(staleBy([lrow("stale", [OTHER])], "unresolved"));
+  const noOthers = eligibilityOf(thought("unchallenged", "none", "current"));
+  assert(said(othersOnly) === `true||${THIRD},${OTHER}` && said(ownToo) === `false|freshness:stale|${OTHER}` && said(plusRequested) === `false|freshness:requested|${OTHER}`
+      && unreadMoved.every((e) => said(e) === "false|freshness:stale|") && said(fallsEdited) === `false|validity:unresolved|${OTHER}`
+      && said(noOthers) === "true||" && same(gone(true).othersMoved, []),
+    `a row stale only through other thoughts' edits is not counted, those thoughts listed once, lower-cased and sorted; a row on its own text counts, in any case; a requested row still leaves it out; a moved list that cannot be read counts; the falling side stays out on validity (${[othersOnly, ownToo, plusRequested, fallsEdited].map(said).join(" ; ")})`);
+  const othersReply = say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [revalidated({ id: ID, fingerprint: FP, seq: 7 }, staleBy([lrow("stale", [OTHER])]))] } } as never);
+  const othersLine = (othersReply.content[0] as { text: string }).text.split("\n")[1];
+  assert(othersLine === `- ${ID}: fit to act on; stale only through an edit of 1 other thought(s), not counted; at the version held (now seq 7).`
+      && same(revalidated({ id: ID }, staleBy([lrow("stale", [OTHER])])).othersMoved, [OTHER]) && same(revalidated({ id: ID }, thought("unchallenged", "none", "current")).othersMoved, []),
+    `the revalidation read carries othersMoved, and its line says a view stale only through another's edit, not counted (${othersLine})`);
+
   // The version held against the version now: each part compared where held, null where neither was.
   const now = thought("unchallenged", "none", "none", { fingerprint: FP, seq: 7 });
   const r = (held: { fingerprint?: string; seq?: number }) => revalidated({ id: ID, ...held }, now);
@@ -15526,7 +15548,7 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
   // The reply: the rule in a line, then a line a thought; the value is the read's JSON and quotes no thought.
   const reply = say.renderRevalidate(good);
   const t43 = (reply.content[0] as { text: string }).text;
-  assert(t43.startsWith("3 thought(s) revalidated against the versions held (up to 100 a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown.")
+  assert(t43.startsWith("3 thought(s) revalidated against the versions held (up to 100 a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none (a view stale only through another thought's edit not counted), and no axis unknown.")
       && t43.includes(`- ${A}: fit to act on; its seq as held (no fingerprint held) (now seq 4).`) && t43.includes(`- ${B}: NOT fit to act on (superseded); its fingerprint as held (no seq held, so an event since is not seen) (now seq 9).`)
       && t43.includes(`- ${A}: fit to act on; moved since the version held: a later event (no fingerprint held, so whether its text moved is not said) (now seq 4).`)
       && JSON.stringify(reply.structuredContent) === JSON.stringify(gv),

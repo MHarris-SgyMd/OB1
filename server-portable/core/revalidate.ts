@@ -34,7 +34,8 @@ export type ThoughtVersion = { fingerprint: string; seq: number | null };
  *   thought gone), so a reader knows which parts `moved` rests on (review pass 3);
  * - `auditUnread`: the audit log could not be read now, so the seq was not compared and an event since cannot be seen
  *   (review pass 2: `moved` read false over it, with nothing to say so);
- * - `eligible` and `reasons`: the rule's verdict, every reason that holds, none when eligible.
+ * - `eligible` and `reasons`: the rule's verdict, every reason that holds, none when eligible;
+ * - `othersMoved`: the other thoughts whose edit alone made a lineage row of this one stale, which the rule does not count.
  */
 export type RevalidatedThought = {
   id: string;
@@ -47,6 +48,7 @@ export type RevalidatedThought = {
   auditUnread: boolean;
   eligible: boolean;
   reasons: IneligibleReason[];
+  othersMoved: string[];
 };
 export type RevalidateResult = { cap: number; thoughts: RevalidatedThought[] };
 /** None: the schema holds the list to the cap, so thought_validity has nothing to refuse a call from here. */
@@ -54,17 +56,17 @@ export type RevalidateCode = never;
 
 /** One held version against the thought as read now. */
 export function revalidated(held: { id: string; fingerprint?: string; seq?: number | null }, t: ValidityThought): RevalidatedThought {
-  const { eligible, reasons } = eligibilityOf(t);
+  const { eligible, reasons, othersMoved } = eligibilityOf(t);
   const fingerprint = held.fingerprint ?? null, seq = held.seq ?? null;
   const auditUnread = t.unread.includes("audit");
-  if (!t.found) return { id: held.id, found: false, held: { fingerprint, seq }, now: null, moved: null, textMoved: null, seqMoved: null, auditUnread, eligible, reasons };
+  if (!t.found) return { id: held.id, found: false, held: { fingerprint, seq }, now: null, moved: null, textMoved: null, seqMoved: null, auditUnread, eligible, reasons, othersMoved };
   const now = { fingerprint: t.version.fingerprint, seq: t.version.seq };
   // The input is lower-cased; the stored key is compared in the same case (review pass 2: a key stored in capitals by a
   // write outside the brain's functions read as moved).
   const textMoved = fingerprint === null ? null : fingerprint !== now.fingerprint.toLowerCase();
   const seqMoved = held.seq === undefined || auditUnread ? null : seq !== now.seq;
   const moved = textMoved === null && seqMoved === null ? null : textMoved === true || seqMoved === true;
-  return { id: held.id, found: true, held: { fingerprint, seq }, now, moved, textMoved, seqMoved, auditUnread, eligible, reasons };
+  return { id: held.id, found: true, held: { fingerprint, seq }, now, moved, textMoved, seqMoved, auditUnread, eligible, reasons, othersMoved };
 }
 
 export async function revalidate(ctx: Ctx, _principal: Principal, input: Input<"revalidate">): Promise<Outcome<RevalidateResult, RevalidateCode>> {

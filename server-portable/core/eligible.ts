@@ -5,16 +5,20 @@
 // The rule, decided 2026-12-18:
 // - validity reads unchallenged or supported (superseded, contested and unresolved are left out; a pending proposal
 //   leaves out the side that would fall, which validity reads contested or unresolved, and its review alone leaves out
-//   neither side; but its lineage row names both texts, so once either is edited both sides read freshness stale, and
-//   are left out on that axis: review pass 1);
+//   neither side);
 // - freshness reads current, legacy or none (legacy is 061's backfill whose fingerprints still match: as fresh as
 //   current; stale and requested are left out, which is where a pending or failed re-derivation lands);
+// - a lineage row stale only through another thought's edit is not counted (decided 2026-12-18, after review pass 1
+//   found it): a proposal's and a relation's row name both texts, so an edit of one thought read every thought paired
+//   with it stale, the standing side of a proposal among them, and nothing judges a pending pair again on an edit (only
+//   an operator's rebuild asks), so the standing side stayed out. A stale row counts where this thought's own text moved
+//   under it, or where what moved cannot be read; the other thoughts are listed (`othersMoved`);
 // - no axis reads unknown (unknown is never eligible: a record that could have left the thought out was not read);
 // - the review axis alone never leaves a thought out;
 // - a thought not found, or forgotten, is not eligible.
 // An open reassessment (SMD-3898) is no reason yet: nothing records one.
 
-import type { FreshnessState, ValidityState, ValidityThought } from "../validity.ts";
+import type { FreshnessState, ValidityFound, ValidityState, ValidityThought } from "../validity.ts";
 
 /** The validity states a thought may be acted on in. */
 export const ELIGIBLE_VALIDITY: readonly ValidityState[] = ["unchallenged", "supported"];
@@ -31,21 +35,51 @@ export type IneligibleReason =
   | { axis: "review"; state: "unknown" }
   | { axis: "freshness"; state: Exclude<FreshnessState, "current" | "legacy" | "none"> };
 
-export type Eligibility = { eligible: boolean; reasons: IneligibleReason[] };
+/**
+ * The verdict, every reason that holds, and `othersMoved`: the other thoughts whose edit alone made a lineage row of this
+ * one stale, a row the rule does not count (sorted, lower-cased; empty where there is none, and for an id that is no
+ * thought). Listed whatever the verdict, so a reader sees what moved around a thought left in or out.
+ */
+export type Eligibility = { eligible: boolean; reasons: IneligibleReason[]; othersMoved: string[] };
+
+/**
+ * Freshness as the rule reads it: the read's state, unless it is stale and every stale row it rests on moved only under
+ * other thoughts' texts; then the worst of the rest, requested where a row is, else current (current and legacy are
+ * eligible alike, so the two are not told apart here). A row whose `moved` cannot be read as a list of ids counts, and
+ * a stale state with no stale row to read stays stale.
+ */
+export function freshnessForActing(t: ValidityFound): { state: FreshnessState; othersMoved: string[] } {
+  if (t.freshness.state !== "stale") return { state: t.freshness.state, othersMoved: [] };
+  const own = t.id.toLowerCase(), others = new Set<string>();
+  let counted = false, uncounted = false, requested = false;
+  for (const r of t.freshness.records) {
+    if (r.state === "requested") requested = true;
+    if (r.state !== "stale") continue;
+    const moved = Array.isArray(r.moved) && r.moved.length > 0 && r.moved.every((m) => typeof m === "string") ? (r.moved as string[]).map((m) => m.toLowerCase()) : null;
+    if (moved === null || moved.includes(own)) {
+      counted = true;
+      continue;
+    }
+    uncounted = true;
+    for (const m of moved) others.add(m);
+  }
+  const state: FreshnessState = counted || !uncounted ? "stale" : requested ? "requested" : "current";
+  return { state, othersMoved: [...others].sort() };
+}
 
 /**
  * A thought's eligibility under the rule above, with every reason that holds, validity's first, then review's, then
  * freshness's: an empty list is an eligible thought.
  */
 export function eligibilityOf(t: ValidityThought): Eligibility {
-  if (!t.found) return { eligible: false, reasons: [{ axis: "thought", state: t.forgotten === true ? "forgotten" : "not_found" }] };
+  if (!t.found) return { eligible: false, reasons: [{ axis: "thought", state: t.forgotten === true ? "forgotten" : "not_found" }], othersMoved: [] };
   const reasons: IneligibleReason[] = [];
   const v = t.validity.state;
   if (!ELIGIBLE_VALIDITY.includes(v)) reasons.push({ axis: "validity", state: v as Exclude<ValidityState, "unchallenged" | "supported"> });
   if (t.review.state === "unknown") reasons.push({ axis: "review", state: "unknown" });
-  const f = t.freshness.state;
+  const { state: f, othersMoved } = freshnessForActing(t);
   if (!ELIGIBLE_FRESHNESS.includes(f)) reasons.push({ axis: "freshness", state: f as Exclude<FreshnessState, "current" | "legacy" | "none"> });
-  return { eligible: reasons.length === 0, reasons };
+  return { eligible: reasons.length === 0, reasons, othersMoved };
 }
 
 /** A reason in words, for the replies' text: `superseded`, `freshness stale`, `review unknown`, `forgotten`. */
