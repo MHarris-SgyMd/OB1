@@ -785,9 +785,9 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     };
     await claimWorker<Row>({
       sql, job: JOB, prefix: "retag", n, ttlS: TTL, heartbeatS: HEARTBEAT, batch: BATCH, limit: LIMIT, follow: !!FOLLOW, admit: ADMIT,
-      // The pass's gate (onStop, halt, passes.ends): a worker waiting at the admit gate is woken by the run stopping for a
-      // reason of its own — another worker's fatal refusal, the shape streak, a throw — not only a stop from outside
-      // (PR 4a-1 review pass 1: it waited for the gate to open, and the run with it).
+      // The pass's gate (onStop, halt, passes.ends): a worker waiting at the admit gate is woken by the run stopping
+      // for a reason of its own — another worker's fatal refusal, the shape streak, a throw — not only a stop from
+      // outside (PR 4a-1 review pass 1: it waited for the gate to open, and the run with it).
       gate: () => passes.gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
       stopping: () => stops.stopping, hardStopped: () => stops.hardStopped, isolated: () => isolated, pollNow: () => { passes.pollNow = true; },
       count: { lost: () => { lost++; }, vanished: () => { vanished++; }, beats: (k) => { beats += k; } },
@@ -810,8 +810,8 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
               if (stops.hardStopped) return "stop";
               // The pass's caller aborted the call in hand (or the first stop its wait for a slot): the thought to the
               // back of the queue, nothing written, and the worker goes on with its next claim; a set-back the database
-              // refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2's rule; SMD-2298 PR 4a-1). Else
-              // thoughtFault's reading: claim-loop.ts's callFault reads both.
+              // refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2's rule; SMD-2298 PR 4a-1). Any
+              // other error is thoughtFault's. claim-loop.ts's callFault takes both cases.
               const turn = await callFault(faults, { id: b.thought_id, workerId, hb, attempt, streak, backFirst }, e, "tags call");
               if (turn === "stop") return "stop";
               if (turn !== null) ({ outcome, stopAfter } = turn);
@@ -963,11 +963,11 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   const passes = new FollowedPasses<Counts>({
     stamper, own: opts.stamper === undefined, follow: FOLLOW, stops, sql, writer: { out, err }, pass, unreturned, outage, waitForProvider,
     providerStops: () => providerStops, idle: () => lastPassIdle,
-    // Each pass's own `ends` and `gate`, the admit gate or not (PR 4a-1 review pass 2: an outage's abort would
-    // otherwise end every later pass's gate), and the admit gate before the pool's writes (SMD-3379 PR 1b). A stop
-    // while it waits (SMD-2298 PR 4a-1): a one-shot run's ends it with nothing pooled, as before the gate joined the
-    // pass — the stop's line, 130, no summary (review pass 1); a follower's ends its loop, and its summary is read as
-    // at any stop.
+    // Each pass makes its own `ends` and `gate`, with the admit gate or without (PR 4a-1 review pass 2: an outage's
+    // abort would otherwise end every later pass's gate), and takes the admit gate before the pool's writes (SMD-3379
+    // PR 1b). A stop while it waits (SMD-2298 PR 4a-1): a one-shot run's ends it with nothing pooled, as before the
+    // gate joined the pass — the stop's line, 130, no summary (review pass 1); a follower's ends its loop, and its
+    // summary is read as at any stop.
     admit: ADMIT, gateEachPass: true,
     atGate: async () => {
       if (!FOLLOW) {

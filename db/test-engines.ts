@@ -1651,7 +1651,7 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
     }) as unknown as import("bun").SQL;
     return { sql, said, values };
   };
-  /** A stamper that records what it is told; `timeline`, where it says too when `during` is entered and each write lands. */
+  /** A stamper that records what it is told, and in `timeline` when `during` is entered and each write lands. */
   const recorder = (timeline: string[] = []) => {
     const words: string[] = [];
     const stamper = {
@@ -1687,7 +1687,7 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
      && custom?.key === "heartbeat:retag:j" && JSON.stringify(ownLines) === JSON.stringify(["permission denied for table ob1_config"]),
      `followerStamper: the caller's stamper under --follow, none without --follow or given none, else the engine's own row, its interval the follower's, its failed write said in the default words or the engine's (${JSON.stringify({ errs, ownLines, key: own?.key, value: failing.values[0]?.[1] })})`);
 
-  /** A FollowedPasses over a recording pass, stamper and wait; `pass` sees what the pass sees. */
+  /** A FollowedPasses over a recording pass, stamper and wait; `pass` stands in for the engine's, handed `seen`. */
   const passesWith = (o: { follow: number; own?: boolean; gateEachPass?: boolean; admit?: import("./lease.ts").Admit; atGate?: () => Promise<string>; block?: () => Block | null; pass?: (seen: string[]) => Promise<string>; stamped?: boolean }) => {
     const timeline: string[] = [];
     const r = recorder(timeline);
@@ -1805,8 +1805,8 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
      && !noOutage.seen.some((l) => l.startsWith("wait")) && !stoppedOutage.seen.some((l) => l.startsWith("wait")),
      `…after a pass a worker found the provider down: stamped failed with the block, then the engine's wait inside during, on the first stop's signal; none without an outage or once stopping (${JSON.stringify({ words: waited.words, seen: waited.seen })})`);
 
-  // The polls: each pass after the first stamped with its word and block, beforePass before each poll's pass and
-  // afterPass after each pass, the first's included; pollNow runs the next at once; a stop or --limit ends them.
+  // The polls: each pass stamped with its word and block, the first's included; beforePass before each poll's pass
+  // and afterPass after each pass, the first's included; pollNow runs the next at once; a stop or --limit ends them.
   const order: string[] = [];
   let passesRun = 0;
   // Each afterPass judges a block, as extraction's does, so a stamp shows whether it came after it; the second pass
@@ -1860,8 +1860,8 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   ok((await stoppedAt) === "c" && beforeCalls === 2 && sleptOut === "first" && Date.now() - sleepT0 < 900 && sleepy.seen.length === 0,
      `…a stop ends the polls, during a poll's pass or its sleep, which the first stop wakes (${JSON.stringify({ beforeCalls, sleptOut, ms: Date.now() - sleepT0 })})`);
 
-  // The end: the engine's own row names the provider's refusal and ends failed; a caller's row is not named on; a
-  // clean end is stopped; the block rides each.
+  // The end: on a refusal the engine's own row names the provider and ends failed, a caller's row ends failed
+  // unnamed; a clean end is stopped; the block, where given, rides the end.
   const ownEnd = passesWith({ follow: 5, block: () => block });
   await ownEnd.p.end("refused");
   const callersEnd = passesWith({ follow: 5, own: false });
@@ -1871,8 +1871,8 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   ok(JSON.stringify(ownEnd.words) === JSON.stringify(["refused:provider", `end:failed:${JSON.stringify(block)}`]) && JSON.stringify(callersEnd.words) === JSON.stringify(["end:failed"]) && JSON.stringify(cleanEnd.words) === JSON.stringify(["end:stopped"]),
      `…end: the engine's own row names the provider's refusal, a caller's does not; failed on a refusal, else stopped, the block with it (${JSON.stringify({ own: ownEnd.words, callers: callersEnd.words, clean: cleanEnd.words })})`);
 
-  // passWorkers: every worker, or one said while the last outage's suspects are retried; a worker that throws stops
-  // the rest, and the pass rejects with its error once every worker has ended.
+  // passWorkers: every worker, or a single one while the last outage's suspects are retried, which it says; a worker
+  // that throws stops the rest, and the pass rejects with its error once every worker has ended.
   const started: number[] = [];
   const lines: string[] = [];
   await passWorkers({ workers: 3, isolated: false, suspected: 0, err: (l) => lines.push(l) }, async (n) => { started.push(n); }, () => {});
@@ -1965,7 +1965,7 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
      ]),
      `leftInPool: the leased and pending rows, the holders' remedy where asked, none once stopping, and at --limit the leased alone (${JSON.stringify(left)})`);
 
-  // callFault: the caller's abort sets the thought back (or stops the worker when the database refuses it); anything
+  // callFault: the caller's abort sets the thought back (or stops the worker when the database refuses that); anything
   // else is thoughtFault's: the thought failed, the worker stopping after it or not; called again; or stopped.
   const host = (o: { sql: import("bun").SQL; act: "thought" | "pause" | "fatal"; errs: string[] }) => ({
     sql: o.sql, job: "retag:j", follow: false, err: (l: string) => o.errs.push(l), outage: { reason: null } as unknown as import("./worker-bootstrap.ts").ProviderOutage,

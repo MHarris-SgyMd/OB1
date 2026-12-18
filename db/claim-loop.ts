@@ -11,14 +11,13 @@
  * the finally that returns what is still held; and, for the thought in hand,
  * what an error its call threw means (thoughtFault), the record of a
  * failure the worker stops after (recordFailedAndStop), the set-back of a
- * call its caller aborted (setBackAborted), the end of a thought's call loop
- * that reads its error through the set-back or thoughtFault (callFault) and
- * the release of a finished
- * claim with what it finds (releaseFinished). The release statement itself,
- * and each engine's own exceptions, are still the engine's. Re-embed takes
- * the loop and the set-back alone: its reading of an embedding call's error
- * has no pauses and a probe its caller can abort, and its release says and
- * counts three things the claim passes' does not.
+ * call its caller aborted (setBackAborted), the end of a thought's call loop,
+ * which hands its error to the set-back or to thoughtFault (callFault), and
+ * the release of a finished claim with what it finds (releaseFinished). The
+ * release statement itself, and each engine's own exceptions, are still the
+ * engine's. Re-embed takes the loop and the set-back alone: its reading of an
+ * embedding call's error has no pauses and a probe its caller can abort, and
+ * its release says and counts three things the claim passes' does not.
  *
  * The engine's state is read where the loop needs it, not copied: a flag that
  * changes under a running worker — the stop, the hard stop, the pass's gate,
@@ -523,8 +522,8 @@ export async function setBackAborted(o: ReleaseHost, t: { id: string; workerId: 
 export type CallOutcome = { outcome: { outcome: "setBack"; gone?: "deleted" | "lost" } | { outcome: "failed"; error: string }; stopAfter: boolean };
 
 /**
- * The end of a thought's call loop, after the engine's own exceptions (SMD-5387; consolidate.ts and retag.ts each held
- * a copy, extract-entities.ts the second half): the pass's caller aborted the call in hand, and the thought is set
+ * The end of a thought's call loop, after the engine's own exceptions (SMD-5387: consolidate.ts and retag.ts each held
+ * a copy, extract-entities.ts its second half). When the pass's caller aborted the call in hand, the thought is set
  * back (setBackAborted); any other error is thoughtFault's. "stop" ends the worker; null calls again; otherwise the
  * thought's outcome. `call` names the call in setBackAborted's line.
  */

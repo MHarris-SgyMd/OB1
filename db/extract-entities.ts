@@ -1434,8 +1434,8 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
                 outcome = e.claim === "deleted" ? { outcome: "vanished" } : e.claim === "lost" ? { outcome: "lost" } : { outcome: "superseded" };
                 continue;
               }
-              // The database's and the provider's errors are read by claim-loop.ts's thoughtFault (SMD-4308), through
-              // callFault, whose set-back of an aborted call the case above has taken first.
+              // Any other error, the database's or the provider's, is thoughtFault's (SMD-4308), through
+              // claim-loop.ts's callFault. Its other case, an aborted call, was set back above.
               const turn = await callFault(faults, { id: b.thought_id, workerId, hb, attempt, streak, backFirst }, e, "call");
               if (turn === "stop") return "stop";
               if (turn !== null) ({ outcome, stopAfter } = turn);

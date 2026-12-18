@@ -2368,8 +2368,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
               // thought to the back of the queue, its proposals so far standing, and
               // the worker goes on with its next claim; a set-back the database
               // refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2).
-              // Else the database's and the provider's errors, read by thoughtFault
-              // (SMD-4308): claim-loop.ts's callFault reads both.
+              // Any other error, the database's or the provider's, is thoughtFault's
+              // (SMD-4308). claim-loop.ts's callFault takes both cases.
               const turn = await callFault(faults, { id: b.thought_id, workerId, hb, attempt, streak, backFirst }, e, "judge call");
               if (turn === "stop") return "stop";
               if (turn !== null) ({ outcome, stopAfter } = turn);

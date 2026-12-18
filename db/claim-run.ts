@@ -357,9 +357,9 @@ export class PassStops {
    * The pass's own wake, a new one for each pass (FollowedPasses makes it, so an abort ends one pass's waits and not
    * every later pass's): a worker pausing on the provider, or waiting at the admit gate, wakes on it. The stop, first
    * or hard, aborts the pass's current one; so does, under --follow, another worker's provider outage, which ends the
-   * pass after the thought in hand (SMD-2599); and so do re-tag's refusals and throws. The other engines end the pass
-   * for those on a signal of their own (FollowedPasses' `ends`), which wakes a worker at the admit gate alone: one
-   * pausing on the provider sleeps its pause out.
+   * pass after the thought in hand (SMD-2599); and so do re-tag's refusals and throws. For those, the other engines
+   * abort FollowedPasses' `ends` alone, which wakes a worker at the admit gate but not one pausing on the provider:
+   * that one sleeps its pause out.
    */
   halt = new AbortController();
   /**
@@ -458,12 +458,13 @@ export function followerStamper(o: {
 }
 
 /**
- * A run's passes: each stamped on the follower's row, run again when a database outage ended it (followedPass,
- * SMD-2599), followed by a wait for a provider a worker found not answering, and, under --follow, polled again until
- * the run stops or reaches its --limit. Each begins with its own `halt` (PassStops'), and, where `gateEachPass`, its
- * own `ends` and `gate`, made anew so that one pass's abort does not end every later pass's waits; then the return of
- * the leases a worker could not return as it ended, a small write and no new work; then the admit gate (SMD-3379 PR
- * 1b), before the pass's own writes. The engine's pass, its counts and its wait for the provider are its own.
+ * A run's passes. Each is stamped on the follower's row; under --follow, one a database outage ended runs again once
+ * the database answers (followedPass, SMD-2599). A pass in which a worker found the provider not answering is followed
+ * by the engine's wait for it. Under --follow, the passes poll until the run stops or reaches its --limit. Each pass
+ * makes its own `halt` (PassStops') and, where `gateEachPass`, its own `ends` and `gate`, so that one pass's abort
+ * does not end every later pass's waits. It then returns the leases a worker could not return as it ended, a small
+ * write and no new work, and takes the admit gate (SMD-3379 PR 1b) before its own writes. The engine's pass, its
+ * counts and its wait for the provider are its own.
  */
 export class FollowedPasses<C> {
   /**
@@ -472,7 +473,7 @@ export class FollowedPasses<C> {
    * against rows failed read a down judge as ok); "ok" for one with work otherwise; an idle poll keeps the last word.
    */
   outcome: "ok" | "failed" = "ok";
-  /** The provider answered after a wait: the next pass runs at once, not after an interval (re-embed's rule, SMD-2636 PR 2). */
+  /** The provider answered after a wait: the next poll runs at once (re-embed's rule, SMD-2636 PR 2). */
   pollNow = false;
   /**
    * Aborted when the pass ends for a reason of its own — the provider's refusal, a worker's throw — so a worker
@@ -494,15 +495,15 @@ export class FollowedPasses<C> {
     stops: PassStops;
     sql: SQL;
     writer: Writer;
-    /** The engine's pass, which reads its counts. */
+    /** The engine's pass, which returns its counts. */
     pass: () => Promise<C>;
     /** The leases workers could not return as they ended, returned as each pass begins (SMD-2599). */
     unreturned: { returnAll: () => Promise<unknown> };
-    /** The workers that stopped on the provider, counted only up. */
+    /** How many workers have stopped on the provider; the count only rises. */
     providerStops: () => number;
     /** Whether the last pass found nothing to do. */
     idle: () => boolean;
-    /** The pass's outage, which a worker begins when it finds the provider not answering. */
+    /** The run's provider outage: `reason` is set when a worker finds the provider not answering. */
     outage: { reason: string | null };
     /** The engine's wait for its provider after such a pass. */
     waitForProvider: (wake: AbortSignal) => Promise<void>;
@@ -518,7 +519,7 @@ export class FollowedPasses<C> {
     this.gate = o.gateEachPass ? AbortSignal.any([o.stops.onStop.signal, o.stops.halt.signal, this.ends.signal]) : o.stops.onStop.signal;
   }
 
-  /** The pass, stamped: a pass that throws ends the run, its row saying so first as the worker's end. */
+  /** The pass in the row's `during`, setting `outcome`. One that throws ends the run, the row ended failed first. */
   private async stamped(): Promise<C> {
     const { stamper } = this.o;
     const at = this.o.providerStops();
@@ -566,9 +567,10 @@ export class FollowedPasses<C> {
   }
 
   /**
-   * A follower's polls after its first pass (`first`'s counts), each stamped, until the run stops or reaches its
-   * --limit: the last pass's counts, or null when a stop ended its wait for the database. `beforePass` runs before
-   * each poll's pass, `afterPass` after each pass, the first's included, before its stamp.
+   * A follower's polls after its first pass, whose counts are `first`: each pass stamped, the first's included, until
+   * the run stops or reaches its --limit. Returns the last pass's counts, or null when a stop ended its wait for the
+   * database. `beforePass` runs before each poll's pass; `afterPass` after each pass, the first's included, before its
+   * stamp.
    */
   async poll(first: C | null, o: { limitReached: () => boolean; beforePass?: () => Promise<void>; afterPass?: () => void }): Promise<C | null> {
     const { stamper, stops } = this.o;
@@ -609,10 +611,10 @@ export function workersBanner(o: { workers: number; batch: number; ttl: number; 
 }
 
 /**
- * The pass's workers, one while the pass retries the last outage's suspects (`isolated`, SMD-2641), said. A worker
- * that throws — a Writer that throws, a follower's database error that ends it (SMD-2636 PR 4) — stops the rest after
- * the thought in hand (`stop`, the engine's), and the pass rejects with its error once they have all ended, not while
- * they still hold rows and the client.
+ * The pass's workers: every one, or a single one while the pass retries the last outage's suspects (`isolated`,
+ * SMD-2641), which it says. A worker that throws — a Writer that throws, a follower's database error that ends it
+ * (SMD-2636 PR 4) — stops the rest after the thought in hand (`stop`, the engine's). The pass then rejects with its
+ * error once they have all ended, not while they still hold rows and the client.
  */
 export async function passWorkers(o: { workers: number; isolated: boolean; suspected: number; err: Writer["err"] }, worker: (n: number) => Promise<void>, stop: () => void): Promise<void> {
   if (o.isolated) o.err(`  retrying the last outage's ${o.suspected} suspect thought(s) one at a time${o.workers > 1 ? `, one worker, before the pass goes back to ${o.workers}` : ""}; one that errs again alone is blamed only on a one-token call made at once`);
@@ -653,7 +655,8 @@ export function rateProgress(o: {
 
 /**
  * A follower stopped while it waited for the database (SMD-2599): the counts cannot be read, and are not guessed.
- * `unread` names what else the summary reads ("the queue"). The run's exit code.
+ * `unread` names what else the summary reads ("the queue"). Returns the run's exit code: 2 on the provider's refusal,
+ * else 130 after a hard stop, else 0.
  */
 export function stoppedForDatabase(o: { err: Writer["err"]; summary: boolean; unread?: string; configError: string | null; hardStopped: boolean }): number {
   if (o.summary) o.err(`\n  stopped while the database was not answering: the pool's counts${o.unread ? ` and ${o.unread}` : ""} are not read — --status reads them once it answers`);
