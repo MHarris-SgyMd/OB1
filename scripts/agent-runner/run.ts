@@ -572,15 +572,19 @@ function openedWith(lead: string): string {
  *   label past the last finding is listed as one too (`F<n>: ...`), so nothing the read says of the changes is lost.
  * `label` is the one answers are read by: `F` for a first run's findings, `R` for a rework round's feedback items
  * (SMD-5327 PR 2b, brief.ts buildRoundReviewBrief). A line answering by the other label is no answer. With `R`, an
- * answer to an item past the last one is dropped, not listed as a new problem: it answers feedback the maintainer
- * never gave, so it must not resume the worker (`roundResumeFindings`; review pass 1). New problems come by `new:`.
+ * answer to an item past the last one is not listed as a new problem: it answers feedback the maintainer never gave,
+ * so it must not resume the worker (`roundResumeFindings`; review pass 1). New problems come by `new:`.
+ * - `stray` keeps those answers past the last item, `R<n>: ...` each, so the round's record and its PR comment can show
+ *   what the review said of them (PR 2c, SMD-5328; review pass 2); `roundResumeFindings` doesn't read it. With `F` it
+ *   is always empty, its answers past the last finding being in `added` as before.
  */
-export function parseSecondReview(report: string, count: number, code: string, label: AnswerLabel = "F"): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[] } {
+export function parseSecondReview(report: string, count: number, code: string, label: AnswerLabel = "F"): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[]; stray: string[] } {
   const yes = new Set<number>();
   const no = new Set<number>();
   const answers: string[][] = Array.from({ length: count }, () => []);
   const added: string[] = [];
-  if (code === "") return { addressed: [], answered: [], answers: [], added: [] };
+  const stray: string[] = [];
+  if (code === "") return { addressed: [], answered: [], answers: [], added: [], stray: [] };
   for (const raw of report.split(LINE_END)) {
     const line = raw.replace(FORMAT_CHARS, "").trimEnd();
     const at = line.indexOf(code);
@@ -593,9 +597,7 @@ export function parseSecondReview(report: string, count: number, code: string, l
       const answer = unwrapped(opened, t[2]!);
       const bare = bareOf(answer);
       if (bare === "") continue;
-      if (n > count) {
-        if (label === "F") added.push(`F${n}: ${answer}`);
-      }
+      if (n > count) (label === "F" ? added : stray).push(`${label}${n}: ${answer}`);
       else if (BARE_ADDRESSED.test(bare)) yes.add(n);
       else {
         no.add(n);
@@ -616,6 +618,7 @@ export function parseSecondReview(report: string, count: number, code: string, l
     answered: numbers.map((n) => yes.has(n) || no.has(n)),
     answers: answers.map((r) => r.join("; ")),
     added,
+    stray,
   };
 }
 

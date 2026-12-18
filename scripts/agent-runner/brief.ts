@@ -169,11 +169,12 @@ export function limitsSection(limits: SessionBriefLimits, branch: string, checkp
 /**
  * The brief's section on what the sandbox can run (SMD-4973): what the runner installed, that nothing more can be
  * installed, the checks that run there, and the suites that can't, which CI runs, so the worker doesn't spend turns
- * on them.
+ * on them. A rework round's install reads `main`'s tree, not the round's base ("Prepare"; SMD-5327 PR 2b review pass
+ * 2), so its brief names `main`'s locked packages (`round`).
  */
-function sandboxSection(installed: string[]): string[] {
+function sandboxSection(installed: string[], round: boolean): string[] {
   const what = installed.length > 0
-    ? `- The runner installed the base commit's locked packages in: ${installed.map((d) => `\`${d}\``).join(", ")}. Nothing else is installed, and nothing more can be: you have no network, and Bun's auto-install is off, so an import of a package outside those installs fails by name.`
+    ? `- The runner installed ${round ? "`main`'s" : "the base commit's"} locked packages in: ${installed.map((d) => `\`${d}\``).join(", ")}. Nothing else is installed, and nothing more can be: you have no network, and Bun's auto-install is off, so an import of a package outside those installs fails by name.`
     : "- The runner installed no packages. Nothing more can be installed: you have no network, and Bun's auto-install is off, so an import of a package that isn't there fails by name.";
   return [
     "# What runs in your sandbox",
@@ -296,7 +297,7 @@ export function buildBrief(input: BriefInput): string {
     "- Name no absolute path of this machine in a commit message or a line you add: not the clone's, your temp directory's or the home directory's. The repository is public, and the gate fails a commit that holds one. Write a path relative to the repository instead; your report may name them, since the runner replaces them there.",
     "- Nor this machine's host name, as `uname -a`, `hostname` or a shell prompt prints it: paste no such output into a commit message or a line you add, since the gate fails a commit that holds the name. Your report may hold it, since the runner replaces it there.",
     "",
-    ...sandboxSection(installed),
+    ...sandboxSection(installed, round !== undefined),
     "",
     ...(pacing ? [...limitsSection(pacing.limits, branch, pacing.checkpointPath), ""] : []),
     "# House rules",

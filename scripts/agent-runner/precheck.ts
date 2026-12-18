@@ -232,6 +232,19 @@ type IssueText = { issue: { identifier: string; title: string; description: stri
  */
 export type PrecheckAnswer = { ok: true } | { ok: false; reason: string; closed?: true; acted?: true };
 
+/**
+ * A rework round's step 8 answers as a first run's (`PrecheckAnswer`), or `again`: agent-rework was added again while
+ * the round worked, and the ticket gives no other reason that is someone's act (SMD-5327 PR 2b review pass 2, the
+ * maintainer's call, option a). The maintainer's new add asks for a round on the newer feedback, so it is no
+ * hand-over and never `acted`. The caller (PR 2c's `run()`, PR 2d's `live-run --rework`) ends the round short before
+ * its push, as a round that ends for an environment reason ends (docs/agent-runner.md, "What a round leaves"): it
+ * releases nothing, moves nothing, keeps agent-rework and stamps nothing, the reason kept in the round's record, so a
+ * later tick takes a fresh round, which reads the feedback again. A re-add beside any other reason that is someone's
+ * act (the pair's label moved, the ticket assigned or edited) is `acted`, as that reason alone would be; beside a read
+ * limit alone it is still `again`.
+ */
+export type RoundPrecheckAnswer = PrecheckAnswer | { ok: false; reason: string; again: true };
+
 /** What `prePublishCheck` reads with: the Linear client and the "nobody's work" readers. */
 export type PrecheckDeps = WorkReadDeps & { gql: Gql; cfg: Config };
 
@@ -323,8 +336,11 @@ export type RoundPair = "ready" | "handed-back";
  * (`reworkAt`, rework.ts `labelProof`'s `lastAdd`) and the pair's label was (`pairAt`, rework.ts `lastAddOf`), in ms
  * (`roundLabelsOf` reads them from the row the round was taken by). Either added again since (agent-rework re-added
  * mid-round, the pair's label taken off and put back) is the maintainer's new act, which step 8 reads as a reason.
+ * Linear can update a history entry after it writes it, so a re-add can land in the add's own entry, its `createdAt`
+ * kept: `reworkWrittenAt` and `pairWrittenAt` are when that entry was last written (`lastAddWrittenOf`), and one that
+ * moved since reads as an add again too, erring toward stopping the push (SMD-5327 PR 2b review pass 2).
  */
-export type RoundLabels = { pair: RoundPair; reworkAt: number; pairAt: number };
+export type RoundLabels = { pair: RoundPair; reworkAt: number; pairAt: number; reworkWrittenAt: number; pairWrittenAt: number };
 
 /** The labels' ids and the maintainer's Linear id, which a round's ticket checks read by. */
 export type RoundLabelIds = { reworkLabelId: string; readyLabelId: string; handedBackLabelId: string; maintainerId: string };
@@ -339,17 +355,35 @@ const pairName = (l: RoundPair): string => (l === "ready" ? "agent-ready" : "age
  */
 export function roundLabelsOf(row: Ticket, pair: RoundPair, ids: RoundLabelIds): RoundLabels | null {
   const reworkAt = labelProof(row, ids.reworkLabelId, "agent-rework", ids.maintainerId).lastAdd;
-  const pairAt = lastAddOf(row, pair === "ready" ? ids.readyLabelId : ids.handedBackLabelId);
-  return reworkAt === null || pairAt === null ? null : { pair, reworkAt, pairAt };
+  const pairId = pair === "ready" ? ids.readyLabelId : ids.handedBackLabelId;
+  const pairAt = lastAddOf(row, pairId);
+  const reworkWrittenAt = lastAddWrittenOf(row, ids.reworkLabelId);
+  const pairWrittenAt = lastAddWrittenOf(row, pairId);
+  return reworkAt === null || pairAt === null || reworkWrittenAt === null || pairWrittenAt === null ? null : { pair, reworkAt, pairAt, reworkWrittenAt, pairWrittenAt };
 }
+
+/**
+ * When the history entry of `labelId`'s last add (rework.ts `lastAddOf`) was last written, in ms: its `updatedAt`, or
+ * its `createdAt` where that is later, the latest of several entries at that time; null as `lastAddOf` is, or when a
+ * time can't be read.
+ */
+function lastAddWrittenOf(t: Ticket, labelId: string): number | null {
+  const at = lastAddOf(t, labelId);
+  if (at === null) return null;
+  const writes = t.history.filter((h) => h.addedLabelIds.includes(labelId) && Date.parse(h.createdAt) === at).map((h) => Math.max(at, Date.parse(h.updatedAt)));
+  return writes.every(Number.isFinite) ? Math.max(...writes) : null;
+}
+
+/** The reason a round's step 8 gives for agent-rework added again while the round worked: alone, its answer is `again` (`RoundPrecheckAnswer`). */
+export const REWORK_ADDED_AGAIN = "agent-rework was added again since the round was taken: the maintainer's new add asks for a round of its own";
 
 /**
  * The reasons a round's ticket gives before its push (SMD-5327 PR 2b; docs, "Before the push"): In Progress, assigned and
  * delegated to no one, unblocked (rework.ts `reworkBoardReasons`); labelled agent-rework by the maintainer, its text not
  * edited since (rework.ts `labelProof`); labelled besides as when the round was taken (`labels.pair`), that label last
  * added before agent-rework was (rework.ts `pairOrderReasons`, the rule that took the round); neither label added
- * again since the round was taken (`labels.reworkAt`, `labels.pairAt`); and its title and description the brief's own
- * text.
+ * again since the round was taken (`labels`: its last add, or its add's entry written, moved; agent-rework's is
+ * `REWORK_ADDED_AGAIN`); and its title and description the brief's own text.
  */
 export function roundTicketReasons(input: { briefed: Briefed; labels: RoundLabels; row: Ticket; fresh: { title: string; description: string } | null; ids: RoundLabelIds }): string[] {
   const { row, ids, labels } = input;
@@ -365,8 +399,8 @@ export function roundTicketReasons(input: { briefed: Briefed; labels: RoundLabel
     // A proof that stopped early (its reasons say why) has nothing to order against, as in rework.ts.
     out.push(...pairOrderReasons(row, labels.pair, ids, proof.lastAdd));
     const at = roundLabelsOf(row, labels.pair, ids);
-    if (at !== null && at.reworkAt !== labels.reworkAt) out.push("agent-rework was added again since the round was taken: the maintainer's new add asks for a round of its own");
-    if (at !== null && at.pairAt !== labels.pairAt) out.push(`${pairName(labels.pair)} was taken off and added again since the round was taken`);
+    if (at !== null && (at.reworkAt !== labels.reworkAt || at.reworkWrittenAt !== labels.reworkWrittenAt)) out.push(REWORK_ADDED_AGAIN);
+    if (at !== null && (at.pairAt !== labels.pairAt || at.pairWrittenAt !== labels.pairWrittenAt)) out.push(`${pairName(labels.pair)} was taken off and added again since the round was taken`);
   }
   out.push(...textReasons(input.briefed, input.fresh));
   return out;
@@ -398,7 +432,13 @@ export function roundWorkReasons(identifier: string, facts: Facts, own: RoundWor
   if (pr.head !== own.startHead) out.push(`its PR #${own.pr}'s head is ${pr.head.slice(0, 12)}, not ${own.startHead.slice(0, 12)} where the round started: someone pushed to its branch since`);
   const branch = facts.branches.filter((b) => b.name === own.branch);
   if (branch.length === 0) out.push(`its branch ${own.branch} is gone`);
-  else if (branch.some((b) => b.sha !== own.startHead)) out.push(`its branch ${own.branch} is not at ${own.startHead.slice(0, 12)}, where the round started: someone pushed to it since`);
+  // The facts hold GitHub's branches and the main checkout's local ones alike, by name and commit alone (select.ts
+  // `Branch`, probe-stamped), so which of the two moved can't be told: the reason names both places, and a local branch
+  // of that name is no push (review pass 2).
+  else {
+    const off = branch.find((b) => b.sha !== own.startHead);
+    if (off !== undefined) out.push(`a branch named ${own.branch}, on GitHub or in the main checkout, is at ${off.sha === null ? "a commit not read" : off.sha.slice(0, 12)}, not ${own.startHead.slice(0, 12)} where the round started`);
+  }
   out.push(...workReasons(identifier, withoutRoundWork(facts, own)).map((r) => `not nobody's work: ${r}`));
   return out;
 }
@@ -409,14 +449,15 @@ export type RoundPrecheckDeps = PrecheckDeps & { pr: (n: number, branch: string)
 /**
  * Step 8 for a rework round (SMD-5327 PR 2b; docs, "Before the push"), answered as `prePublishCheck` answers: the board
  * and the rework board (for the labels' ids and the ticket's row), the ticket's text (closed, deleted or archived is
- * `closed`), the ticket's reasons (`roundTicketReasons`; one that is someone's act answers at once), then its PR and its
- * work (`roundWorkReasons`). A read that fails throws, as there: the rework label not found among them.
+ * `closed`), the ticket's reasons (`roundTicketReasons`; one that is someone's act answers at once, `again` when it is
+ * agent-rework added again and no other act: `RoundPrecheckAnswer`), then its PR and its work (`roundWorkReasons`). A
+ * read that fails throws, as there: the rework label not found among them.
  *
  * The maintainer's feedback on the PR is not read again here (an item edited or withdrawn while the round worked):
  * whether step 8 reads it again is PR 2c's to decide (SMD-5327 PR 2b review pass 1). Own work is exact at the start
  * head (`RoundWork`), so this runs once, before the push, never after it.
  */
-export async function preRoundPushCheck(input: { briefed: Briefed; labels: RoundLabels; own: RoundWork }, deps: RoundPrecheckDeps): Promise<PrecheckAnswer> {
+export async function preRoundPushCheck(input: { briefed: Briefed; labels: RoundLabels; own: RoundWork }, deps: RoundPrecheckDeps): Promise<RoundPrecheckAnswer> {
   const id = input.briefed.identifier;
   const board = await readBoard(deps.gql, deps.cfg);
   const rework = await readReworkBoard(deps.gql, deps.cfg, board.initiativeId);
@@ -427,6 +468,9 @@ export async function preRoundPushCheck(input: { briefed: Briefed; labels: Round
   if (row === null) return { ok: false, reason: sayReasons([`${id} is no longer labelled agent-rework on the board: the label taken off, or the ticket moved out of the initiative`]), acted: true };
   const ids: RoundLabelIds = { reworkLabelId: rework.reworkLabelId, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: deps.cfg.maintainerLinearId };
   const ticket = roundTicketReasons({ briefed: input.briefed, labels: input.labels, row, fresh: text.fresh, ids });
+  // agent-rework added again, with no other reason that is someone's act, ends the round short with the label kept (the
+  // maintainer's call, PR 2b review pass 2): no hand-over, and no read of the work, since no push follows.
+  if (ticket.includes(REWORK_ADDED_AGAIN) && ticket.every((r) => r === REWORK_ADDED_AGAIN || readLimit(r))) return { ok: false, reason: sayReasons(ticket), again: true };
   if (ticket.some((r) => !readLimit(r))) return { ok: false, reason: sayReasons(ticket), acted: true };
   const pr = await deps.pr(input.own.pr, input.own.branch);
   if (!pr.ok) throw new Error(`its PR #${input.own.pr} couldn't be read: ${pr.detail}`);
