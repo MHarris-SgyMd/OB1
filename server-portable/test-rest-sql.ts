@@ -4843,8 +4843,9 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
       rest("POST", "/v1/plan-context", { request: 'how do I do "quill plan omega"', limit: 20 }), mcp("plan_context", { request: 'how do I do "quill plan omega"', limit: 20 }),
       rest("GET", `/v1/thoughts/${fid}`), mcp("fetch", { id: fid }), rest("GET", `/v1/thoughts/${hid}`), mcp("fetch", { id: hid }),
     ]);
-    // Each read that did not answer: a REST status other than 200, an MCP error. A read that failed reads as no rows
-    // below, so the rows comparing two reads name it (SMD-5138).
+    // Each read that did not answer: a REST status other than 200, an MCP error. A failed search or list, or an MCP read
+    // whose text is parsed, throws below; any other reads as no rows or no value, so the rows comparing two reads
+    // name it (SMD-5138).
     const failed = [...Object.entries({ compat, st, kw, list, fetched, ranked, ag, pc, bill, heirR }).filter(([, a]) => a.status !== 200).map(([n, a]) => `${n} ${a.status}`),
       ...Object.entries({ compatMcp, stMcp, kwMcp, listMcp, fetchedMcp, agMcp, pcMcp, billMcp, heirMcp }).filter(([, r]) => r.isError).map(([n, r]) => `${n} ${r.text.slice(0, 80)}`)];
     const items = (ag.body.items ?? []) as { key: string; rank: number; effective: number; unreviewed?: On["unreviewed"]; inheritedFrom?: { key: string; unreviewed?: Mark } | null }[];
@@ -4886,9 +4887,9 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
   // when a VACUUM of either table repairs the vector index: autovacuum between two reads failed the two rows comparing
   // them (SMD-5138; a VACUUM forced between two reads moved the ranked search's fifth hit). Vacuumed now, nothing is
   // left for autovacuum to do while the rows read: none of the section's writes after this one touches either table.
-  await sql`VACUUM thoughts`;
-  await sql`VACUUM thought_chunks`;
   try {
+    await sql`VACUUM thoughts`;
+    await sql`VACUUM thought_chunks`;
     const marked = await reads();
     const ev = ((found?.evidence as { statements?: { asserted_at: string }[] } | undefined)?.statements ?? []).map((s) => s.asserted_at);
     assert(note.status === 201 && own.status === 200 && scan.ok === true && typeof found?.id === "string" && ev.length === 2 && mirrored.length === 0,
@@ -7210,10 +7211,10 @@ console.log("\n[39] The override mark on a priority through both doors (SMD-5390
   // The entry not read is the evidence's last, its newest (review pass 3): nobody is named, the two agents counted.
   const WORDS1 = `override pending: 2 agents state other levels, the source's high (3) wins until an operator decides (review_priority_finding)`;
   const WORDS3 = `override pending: "rival" says low (1), the source's urgent (4) wins until an operator decides (review_priority_finding)`;
-  // As in [27]: a VACUUM between two reads can change which tied hits the index scan returns (SMD-5138).
-  await sql`VACUUM thoughts`;
-  await sql`VACUUM thought_chunks`;
   try {
+    // As in [27]: a VACUUM between two reads can change which tied hits the index scan returns (SMD-5138).
+    await sql`VACUUM thoughts`;
+    await sql`VACUUM thought_chunks`;
     const marked = await reads();
     const o1 = on(marked.rest[0], T1)?.override;
     assert(said1.status === 200 && said3.status === 200 && typeof f1 === "string" && typeof f3 === "string"
