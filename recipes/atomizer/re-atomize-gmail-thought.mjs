@@ -15,12 +15,13 @@
  * An atom is captured, so it carries the time of the run (the email's date stays in its metadata); no reply edges are
  * moved (`thought_edges` is in neither brain; the reply structure stays in the Gmail metadata, decided 2026-10-26).
  *
- * A run is not one transaction. Every run walks the brain once and gathers the atoms earlier runs captured, by the
- * thought each was cut from: a thought whose earlier run captured its whole set and stopped before the delete is
- * finished from those atoms, the model not asked again; one whose run stopped between its captures keeps its
- * whole-body thought and names the atoms to delete before a re-run. A cited thought's delete is refused (the core's
- * citation rule) and said, the atoms kept: pass delete_thought's detach_citations yourself once you have looked. A
- * mail other thoughts name in `re_atomized_from` without this tool's key is left out and named, never split.
+ * A run is not one transaction. Every run reads the Gmail thoughts, and any naming one in re_atomized_from, through
+ * list_thoughts' has_metadata (SMD-5432), and gathers the atoms earlier runs captured, by the thought each was cut
+ * from: a thought whose earlier run captured its whole set and stopped before the delete is finished from those
+ * atoms, the model not asked again; one whose run stopped between its captures keeps its whole-body thought and names
+ * the atoms to delete before a re-run. A cited thought's delete is refused (the core's citation rule) and said, the
+ * atoms kept: pass delete_thought's detach_citations yourself once you have looked. A mail other thoughts name in
+ * `re_atomized_from` without this tool's key is left out and named, never split.
  *
  * Usage (Bun):
  *   bun re-atomize-gmail-thought.mjs --id=<thought id> [--dry-run]
@@ -123,7 +124,8 @@ export const splittable = (t, minWords) => {
 };
 
 /**
- * The targets and the atoms earlier runs captured. One walk of every thought, whichever the mode, gathers the
+ * The targets and the atoms earlier runs captured. One read of the Gmail thoughts and those naming one in
+ * re_atomized_from (has_metadata, SMD-5432; every thought on a brain before it), whichever the mode, gathers the
  * re-atomizer's own atoms (ownAtom: its recorded client_key) by the thought each was cut from, so a thought whose
  * earlier run stopped before its delete is finished from them, not asked of the model again (review pass 1: a re-run
  * mixed two answers); a mail other thoughts name without that key is parked, named and left out, in either mode.
@@ -165,7 +167,8 @@ async function targets(brain, { id, all, limit, minWords, retryKept, dryRun }, l
   // none), or one another key planted. Either way not this run's to finish from, nor to split over: the mail is left
   // out and named, for its owner to settle (review pass 4: an older script's atoms had the mail split a second time).
   const unknownOf = new Map();
-  for await (const t of thoughts(brain)) {
+  // The Gmail thoughts, and any thought naming one in re_atomized_from, each read once (the atoms hold both keys).
+  for await (const t of thoughts(brain, { holding: ["gmail", "re_atomized_from"] }, log)) {
     const from = t.metadata?.re_atomized_from;
     if (typeof from === "string") {
       if (ownAtom(from, t)) atomsOf.set(from, [...(atomsOf.get(from) ?? []), t]);
