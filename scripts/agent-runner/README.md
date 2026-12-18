@@ -56,6 +56,7 @@ It reads:
 
   Until stable runs v2.0.0 with its proxy's `/api` route, every ticket's claims can't be read, and the dry run takes nothing. The route comes from `compose.api-public.yaml` (deploy/README.md, "The REST core and its opt-in `/api`"); stable's server must also set `OB1_TIER=stable`.
 * **The probe stamp,** `~/.local/share/open-brain/agent-runner/probe-stamp.json`, opened as the config is, for the install and the Claude Code version it names (SMD-5250).
+* **The runner's own records,** `~/.local/share/open-brain/agent-runner/runs/` and its claims' tokens, only when a neighbour holds a live claim on its whole ticket, and then that neighbour's claims from the brain: to tell the runner's own claims next door, which hold nothing (SMD-5415).
 
 No request it makes follows a redirect, logs its headers or relaxes TLS. A redirect would carry the key to wherever it points. Each request has a time limit: 20 seconds for GitHub and the brain, 30 for Linear. It exits 0 once it has printed, 1 when a read fails, and 2 for a refused option, start, environment, runner directory, config, key or access list. A rework read that fails is one note in the output: the `agent-ready` verdicts still print, and the exit stays 0.
 
@@ -196,6 +197,7 @@ A ticket the runner takes meets every criterion below. The runner checks the fir
   **Limits.** A branch names a ticket only by its whole id: a joint branch like `smd-3336-3173-x` names SMD-3336 alone. A worktree counts by its branch, so a locked worktree on a branch merged at its commit frees its ticket, uncommitted work and all. Claims cover both cases, since CLAUDE.md has every session at work hold one.
 * **no claimed neighbour** (SMD-5137), from the stable brain's `claimed_neighbours`:
   * no live claim, a piece's or the whole ticket's, on a ticket one link away, or two through a settled one reached over relates-to or blocks links and linked to at most 20 tickets;
+  * but a live claim two links away, through a settled ticket, holds nothing, nor does the runner's own on a published run whose claim's token it keeps (SMD-5415, `near.ts`); the brief names both;
   * a neighbour's claim in a state the rule doesn't know holds it; a lapsed one never released doesn't;
   * the brain holds the ticket's own row (`known`); an answer that doesn't say holds it.
 

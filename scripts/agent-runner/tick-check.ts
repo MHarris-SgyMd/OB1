@@ -17,7 +17,7 @@ import { lockBareRepo, type ExecEnv, type Taken, type runTaken } from "./live-ru
 import type { LiveResult } from "./live.ts";
 import type { ProcessDeps } from "./reconcile.ts";
 import type { GitRun } from "./gate.ts";
-import { candidatesOf, tick, type TickIo } from "./tick.ts";
+import { candidatesOf, selectionDeps, tick, type TickIo } from "./tick.ts";
 
 const MAINTAINER = "84f71912-b718-4b55-83a8-2df54580172c";
 const REST = "http://127.0.0.1:1/api";
@@ -250,6 +250,8 @@ export async function selfCheck(): Promise<number> {
       // SMD-5325: a rework verdict sits apart, in `rework`, which candidatesOf never reads (no tick takes one until SMD-5327).
       const withRework = { taken: null, verdicts: [v("SMD-2", false, ["blocked by SMD-4"])], rework: { tickets: 1, note: null, taken: "SMD-7", verdicts: [{ identifier: "SMD-7", title: "", take: true, reasons: [], notes: [], pr: 70, feedback: { comments: 1, reviews: 0, lines: 0 } }] } };
       ok(candidatesOf(withRework).length === 0 && JSON.stringify(candidatesOf({ ...withRework, taken: "SMD-1", verdicts: [v("SMD-1", true, [])] })) === JSON.stringify(["SMD-1"]), "a rework take is no candidate, and adds none: candidatesOf reads the agent-ready verdicts alone (SMD-5325)");
+      const sel = selectionDeps({ gql: async () => ({ data: null, errors: [] }), run: async () => ({ code: 0, stdout: "", stderr: "" }), fetch: async () => new Response("{}"), brainKey: "bk", githubToken: null, state: "/s", runnerDir: "/r" });
+      ok(sel.own?.state === "/s" && sel.own?.runnerDir === "/r" && sel.keys.brain === "bk" && sel.keys.github === null && sel.rework === undefined, "the tick's selection is given the runner's records, so its own claims next door hold nothing (SMD-5415), and no rework reads");
     });
 
     await section("a start refused before anything is held", async () => {
