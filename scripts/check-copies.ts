@@ -81,7 +81,8 @@
  * Before the tree, a probe: files written to a temporary directory, each case
  * its own body so no two match by chance, read by the same function the tree
  * is read by. It must report exactly the copies it holds, at their lines, how
- * many lines each file holds inside them, and the prints of four files' lines:
+ * many lines each file holds inside them, and four files' held lines (each at
+ * its number, with its print):
  * across two files, within one, between ignore markers, in JS, in a file over
  * 1 MB, across lone CRs, in one block in three files, after a BOM, after a
  * `#!` line, and across comment and blank lines that differ between its
@@ -574,7 +575,7 @@ function judgeCases(): string[] {
   want("grew", judge(m, [], rec({ "a.ts": ps(1, 10), "b.ts": ps(1, 4) }), false, "S"), 1, ["b.ts: 4 → 10 lines; code inside a copy and not in the record: lines 9-14", "a.ts:1-10 ~ b.ts:5-14", "records 14"], false);
   want("new file", judge(m, [], rec({ "a.ts": ps(1, 10) }), false, "S"), 1, ["b.ts: 0 → 10 lines; code inside a copy and not in the record: lines 5-14", "a.ts:1-10 ~ b.ts:5-14"], false);
   want("swap: one line's print new, the count the same", judge(m, [], rec({ "a.ts": [...ps(1, 9), P(99)], "b.ts": ps(1, 10) }), false, "S"), 1, ["a.ts: 10 → 10 lines; code inside a copy and not in the record: line 10", "a.ts:1-10 ~ b.ts:5-14"], false);
-  want("a repeated print once more", judge(m, [], rec({ "a.ts": [...ps(1, 9), P(1)], "b.ts": ps(1, 10) }), false, "S"), 1, ["a.ts: 10 → 10 lines; code inside a copy and not in the record: line 10"], false);
+  want("a print new to the record where it repeats another", judge(m, [], rec({ "a.ts": [...ps(1, 9), P(1)], "b.ts": ps(1, 10) }), false, "S"), 1, ["a.ts: 10 → 10 lines; code inside a copy and not in the record: line 10"], false);
   // a.ts holds prints 1, 2, 3, 1: print 3 is new, print 1 is held once more than recorded.
   const m2 = { copies: [copy("a.ts", 1, 4, "b.ts", 1, 4)], held: { "a.ts": [{ line: 1, print: P(1) }, { line: 2, print: P(2) }, { line: 3, print: P(3) }, { line: 4, print: P(1) }] } };
   want("a new print and a repeated one", judge(m2, [], rec({ "a.ts": [P(1), P(2)] }), false, "S"), 1, ["a.ts: 2 → 4 lines; code inside a copy and not in the record: line 3 (and text the record holds fewer times, on 2 other lines)"], false);
@@ -677,7 +678,7 @@ function check(dir: string, write: boolean): Outcome {
     "bom-b.ts": body(14, true),
     "shebang.ts": ["#!/usr/bin/env bun", ...body(15, true)],
     "shebang-b.ts": body(15, true),
-    // A `#!` past the first line: oxc reads up to it and no further, so the block before it still links.
+    // A `#!` past the first line: jscpd reads up to it and no further, so only oxlint's parse names this file.
     "bang.ts": [...body(17, true), "#!/usr/bin/env bun", ...body(18, true)],
     "bang-b.ts": body(18, true),
     "sep.ts": [body(16, true).join("\u2028")],
@@ -725,13 +726,20 @@ function check(dir: string, write: boolean): Outcome {
   const unreadRight = probed.unread.length === WANT_UNREAD.length && WANT_UNREAD.every(([f, has]) => probed.unread.some((u) => u.startsWith(`${f}: `) && has.every((h) => u.includes(h))))
     && !probed.unread.some((u) => u.includes("does not parse") && u.includes(UNNAMED));
   const gotLines = Object.fromEntries(Object.entries(probed.held).map(([f, h]) => [f, h.length]));
-  // The prints are each line's own: a.ts's and b.ts's are body 1's, line for line.
-  const bodyPrints = JSON.stringify(body(1, true).map(printOf).sort());
-  const printsRight = JSON.stringify(printsOf(probed.held)["a.ts"]) === bodyPrints && JSON.stringify(printsOf(probed.held)["b.ts"]) === bodyPrints
-    && JSON.stringify(printsOf(probed.held)["comment-a.ts"]) === JSON.stringify(body(19, true).map(printOf).sort())
-    && JSON.stringify(printsOf(probed.held)["comment-b.ts"]) === JSON.stringify(body(19, true).map(printOf).sort());
+  // Each held line is the file's own, at its number, with that line's print: a.ts holds body 1 at
+  // lines 1-23 and b.ts at 2-24; comment-a.ts and comment-b.ts hold body 19's code lines, their comment
+  // and blank lines not held.
+  const heldAs = (from: number, lines: string[]) => lines.map((text, i) => ({ line: from + i, print: printOf(text) }));
+  const b19 = body(19, true);
+  const WANT_HELD: Record<string, Held[]> = {
+    "a.ts": heldAs(1, body(1, true)),
+    "b.ts": heldAs(2, body(1, true)),
+    "comment-a.ts": [...heldAs(1, b19.slice(0, 10)), ...heldAs(12, b19.slice(10))],
+    "comment-b.ts": [...heldAs(1, b19.slice(0, 10)), ...heldAs(13, b19.slice(10))],
+  };
+  const printsRight = Object.entries(WANT_HELD).every(([f, want]) => JSON.stringify(probed.held[f]) === JSON.stringify(want));
   if (JSON.stringify(gotCopies) !== JSON.stringify([...WANT_COPIES].sort()) || JSON.stringify(gotLines) !== JSON.stringify(WANT_LINES) || !unreadRight || !printsRight) {
-    stop(`its probe did not read as it must, with jscpd ${pinned}:\n  wanted copies ${WANT_COPIES.join(", ")}\n  got           ${gotCopies.join(", ") || "none"}\n  wanted lines ${JSON.stringify(WANT_LINES)}\n  got          ${JSON.stringify(gotLines)}\n  a.ts's and b.ts's prints body 1's lines, and comment-a.ts's and comment-b.ts's body 19's: ${printsRight}\n  wanted not read as code: ${WANT_UNREAD.map(([f, has]) => `${f} (${has.join(" + ")})`).join("; ")}\n  got                      ${probed.unread.join("; ") || "none"}`);
+    stop(`its probe did not read as it must, with jscpd ${pinned}:\n  wanted copies ${WANT_COPIES.join(", ")}\n  got           ${gotCopies.join(", ") || "none"}\n  wanted lines ${JSON.stringify(WANT_LINES)}\n  got          ${JSON.stringify(gotLines)}\n  the held lines and prints of a.ts, b.ts, comment-a.ts and comment-b.ts as planted: ${printsRight}\n  wanted not read as code: ${WANT_UNREAD.map(([f, has]) => `${f} (${has.join(" + ")})`).join("; ")}\n  got                      ${probed.unread.join("; ") || "none"}`);
   }
   // The same read, judged: with its files not read as code, its separator files
   // and a caller's finding it fails, naming each, and writes no record; without
