@@ -273,7 +273,11 @@ export async function selfCheck(): Promise<number> {
       const near = { "SMD-9": [{ key: "SMD-90", relation: "relates_to", via: null, claims: [{ holder: "agent-runner", piece: null, label: "x", state: "live", expiresAt: "2026-12-14T00:00:00.000Z", waiting: null }] }] };
       const claimsOf = { "SMD-90": [{ id: "c-SMD-90", issue: "SMD-90", piece: null, holder: "agent-runner", label: "x", state: "live", expiresAt: "2026-12-14T00:00:00.000Z" }] };
       const held = await drive({ tickets: [issue("SMD-9")], near, claimsOf });
-      ok(held.code === 0 && held.ran.length === 0 && held.out.includes("no run: no ticket to take"), `no published run of the runner's: the claim a link away holds SMD-9 (${held.out.split("\n").filter((l) => l.includes("no run")).join(" | ")})`);
+      // The control: the same neighbour, its claim lapsed, leaves SMD-9 to take, so the claim's being live is what held it
+      // (the tidy's reader: the row checked only that nothing ran). Lapsed, not none: the narrowing drops a neighbour left
+      // with no claim, so the rule would never see it.
+      const clear = await drive({ tickets: [issue("SMD-9")], near: { "SMD-9": [{ ...near["SMD-9"][0], claims: [{ ...near["SMD-9"][0].claims[0], state: "lapsed" }] }] }, claimsOf });
+      ok(held.code === 0 && held.ran.length === 0 && held.out.includes("no run: no ticket to take") && clear.ran.map((r) => r.id).join() === "SMD-9", `no published run of the runner's: the live claim a link away holds SMD-9, which the same claim lapsed doesn't (${held.out.split("\n").filter((l) => l.includes("no run")).join(" | ")})`);
       const d = dirs();
       startRecord(d.state, { run: "R90", ticket: "SMD-90", base: "b".repeat(40), branch: "agent/smd-90-x" });
       updateRecord(runDir(d.state, "R90"), (r) => Object.assign(r, { head: "a".repeat(40), claimId: "c-SMD-90", pr: 390, step: "publish", startedAt: "2026-12-05T12:00:00.000Z" }));
