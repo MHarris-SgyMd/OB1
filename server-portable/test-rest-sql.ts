@@ -3440,7 +3440,8 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): a c
     const items = (r.body.items ?? []) as Row[];
     const row = (k: string) => items.find((i) => i.key === k);
     const a = row("SMD-99581")?.claimedNeighbours?.[0];
-    // claimed_neighbours over the same board still names C, through B (SMD-5415: the agent runner's read keeps every hop).
+    // claimed_neighbours over the same board still names C, through B (SMD-5415: the agent runner's read keeps every
+    // hop).
     const tool = await rest("GET", "/v1/claims/neighbours?ticket=SMD-99581");
     const toolNear = ((tool.body.neighbours ?? []) as Near[]).map((n) => `${n.key}${n.via ? `@${n.via.key}` : ""}`).join(" ");
     assert(levels.every((l) => l.status === 200) && held.status === 200 && nearClaim.status === 200 && goneRelease.status === 200 && r.status === 200 && r.body.neighboursUnread === null
@@ -3456,8 +3457,8 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): a c
         && /ticket SMD-99587 \("backlog"\) [^\n]*\[claimed neighbour: SMD-99588, which is blocked by this ticket, a lapsed claim by "writer", never released: check before starting, a lapsed claim may be work paused elsewhere\]/.test(m.text)
         && !/ticket SMD-9958[45] [^\n]*claimed neighbour/.test(m.text),
       `the MCP text names the claim one link away on the row, not the one through the Done ticket, a lapsed claim as lapsed, and no note where there is none (${m.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 200)})`);
-    // The order with the note and without: the same rows, ranks and scores once D's claim is released (C's, held, is
-    // no note).
+    // The order with the note and without: the same rows, ranks and scores once D's claim is released (C's, still
+    // held, is no note).
     const withOrder = items.map((i) => `${i.rank}:${i.key}:${i.effective}`).join(" ");
     const heldRelease = await rest("POST", `/v1/claims/${idOf(nearClaim)}/release`, { token: tokenOf(nearClaim), reason: "test-rest-sql [17c] the note's order" });
     const without = await rest("GET", q);

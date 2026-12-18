@@ -1,10 +1,10 @@
 // A claimed neighbour (SMD-4517 PR 2): the agenda's rows and plan_context's board say when a ticket one link from one
-// is under an unreleased claim (SMD-5415: not two links away, through a settled ticket, as claimed_neighbours reads
-// them), so a session does not start in code another session is changing. A note, not a term: read after the agenda
-// decided its list, it never moves a place, and a ticket with a claimed neighbour is listed as it was. Best-effort, as
-// the unreviewed mark: a read that does not answer leaves every row's note null, never a failure. The
-// claimed_neighbours tool at the end (SMD-5137) reads the same for one ticket, two links away too, and is not
-// best-effort: it fails or refuses where the note would be null.
+// is under an unreleased claim (SMD-5415: not one two links away through a settled ticket), so a session does not
+// start in code another session is changing. A note, not a term: read after the agenda decided its list, it never
+// moves a place, and a ticket with a claimed neighbour is listed as it was. Best-effort, as the unreviewed mark: a
+// read that does not answer leaves every row's note null, never a failure. The claimed_neighbours tool at the end
+// (SMD-5137) reads the same for one ticket, two links away too, and is not best-effort: it fails or refuses where the
+// note would be null.
 
 import type { AgendaNeighbour, ClaimedNeighbours, NeighbourClaim, ThoughtStore, WaitingUnread } from "../store.ts";
 import { faultCode, faultMessage, readFailedLine } from "../sqlstate.ts";

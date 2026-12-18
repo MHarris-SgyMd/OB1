@@ -12126,13 +12126,14 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
         && !loFlagged.includes("waiting states could not be read"),
       `a waiting state not read beside lapsed claims alone is no flag on the agenda, no entry on the board and no line, nor in the words for a value that flags one (${loAg.ok ? loAg.value.neighboursWaitingUnread : "refused"} ${JSON.stringify(loBoard.notes)})`);
   }
-  // Review pass 3, the maintainer's call: the nearest first, a neighbour holding a lapsed claim first only among the
-  // equally near; those counted past the ones said say how many hold a lapsed claim; the waiting line and the board's
-  // entry judged on the claims said, after the budget.
+  // Review pass 3, the maintainer's call: a neighbour holding a lapsed claim first among the equally near, and since
+  // SMD-5415 the note's are all one link away (the nearest-first order is claimed_neighbours', held in [37d]; two
+  // values built from its grouping hold the far case here); those counted past the ones said say how many hold a
+  // lapsed claim; the waiting line and the board's entry judged on the claims said, after the budget.
   {
     const { claimsUnread } = await import("./core/neighbours.ts");
-    // A live claim on the ticket's parent and two lapsed ones, all one link away (SMD-5415: the note holds none further):
-    // the lapsed ones first; the board keeps one and counts the rest, saying how many of those hold a lapsed claim.
+    // A live claim on the ticket's parent and two lapsed ones, all one link away (SMD-5415: the note holds none
+    // further): the lapsed ones first; the board keeps one and counts the rest, saying how many hold a lapsed claim.
     const parentTwoLapsed = { neighbours: [one("SMD-100", "SMD-70", "parent"), one("SMD-100", "SMD-71", "relates_to"), one("SMD-100", "SMD-72", "relates_to")],
       claims: [claim("SMD-70"), claim("SMD-71", "lapsed"), claim("SMD-72", "lapsed")], waitingUnread: null };
     const nearRead = await neighboursOf(nStore(parentTwoLapsed) as never, ["SMD-100"]);
@@ -12144,9 +12145,9 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
         && line4.endsWith(`[claimed neighbours: SMD-71, which relates to this ticket, a lapsed claim by "claude-code", never released; and 2 more, 1 with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]`),
       `of three equally near, the two holding a lapsed claim come first; the board keeps one and says how many of the two it counts hold a lapsed claim, with the hint (${line4.slice(-190)})`);
     // The budget and the words for a value that holds a neighbour two links away, as claimed_neighbours' grouping
-    // (groupNeighbours) gives one: the note's read gives none since SMD-5415, so a lapsed claim counted behind a live one
-    // said no longer comes from it (review pass 1 of its PR 2). The board keeps the parent, live and one link away, and
-    // counts the lapsed one two links away, which brings the hint.
+    // (groupNeighbours) gives one: the note's read gives none since SMD-5415, so a lapsed claim counted behind a live
+    // one said no longer comes from it (review pass 1 of SMD-5415 PR 2). The board keeps the parent, live and one link
+    // away, and counts the lapsed one two links away, which brings the hint.
     const parentLapsedFar = { neighbours: [one("SMD-100", "SMD-70", "parent"), two("SMD-100", "SMD-71", "relates_to", "SMD-72", "relates_to")], claims: [claim("SMD-70"), claim("SMD-71", "lapsed")] };
     const b4 = board4.board as unknown as { tickets: Record<string, unknown>[] };
     const farBoard = { ...b4, tickets: b4.tickets.map((x, i) => (i === 0 ? { ...x, claimedNeighbours: groupNeighbours(parentLapsedFar as never).get("SMD-100") ?? [] } : x)) };
@@ -12280,7 +12281,7 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
     asks.splice(0);
     const orderKeys = ordered.ok ? ordered.value.neighbours.map((n) => `${n.key}${n.via ? `@${n.via.key}` : ""}[${n.claims.map((c) => c.state).join(",")}]`).join(" ") : "refused";
     assert(orderKeys === "SMD-70[live] SMD-71@SMD-72[lapsed]",
-      `claimed_neighbours lists a live claim on the parent, one link away, ahead of a lapsed one two links away, whatever the read's order (${orderKeys})`);
+      `claimed_neighbours lists a live claim on the parent, one link away, ahead of a lapsed one two links away that the read listed first (${orderKeys})`);
   }
   // Review pass 1: a ticket that is no key is refused, never answered "none", and nothing is asked; 115's marks and
   // white space are read away as claim_work reads them; a read past the ceiling fails the call.
