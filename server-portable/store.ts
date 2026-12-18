@@ -667,6 +667,15 @@ export type ListFilters = {
    * list. Absent: every row.
    */
   trustIn?: string[];
+  /**
+   * SMD-5432: a key the metadata holds at its top level, whatever its value: an object's key. `metadata ? key` alone
+   * also matches an array's string element or a bare string (review pass 1), so `metadata -> key IS NOT NULL` keeps the
+   * object's — SQL NULL on an array or a string, JSON null held is not. Not `jsonb_typeof(metadata) = 'object'`: the
+   * planner has no statistics for it, guesses 0.5% of rows, and read a common key's every match on each page (review
+   * pass 2: 284-603 ms a page at a million, where the `created_at` index takes about 5). `?` is the half 001's GIN
+   * index serves: `->` alone gives the same rows by reading every row (review pass 4). Absent: every row.
+   */
+  hasMetadata?: string;
   /** SMD-2995: newest (the default) or oldest first. */
   sort?: ListSort;
   /** SMD-2995: the place the previous page ended — the rows after it, in `sort`'s order. */
