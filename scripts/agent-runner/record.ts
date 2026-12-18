@@ -114,9 +114,9 @@ export const SESSION_UNENDED = "unknown";
  *     feedback's window to it, so feedback made after it is the next round's: a round that pushed nothing acted on
  *     nothing it read, and that feedback stays the next round's (SMD-5327 PR 1 review pass 2). The latest such round's
  *     time decides; one that doesn't parse holds the ticket rather than fall back to an earlier round's (review pass 3);
- *   - `sessionStarted`, whether its worker session started. Only such a round counts toward `limits.reworkRounds`, or
- *     one that wrote a head to push, which only a worker's commits make (`readRounds`, review pass 4): a round that
- *     ended before its session (a conflict at the merge, a service not answering) doesn't;
+ *   - `sessionStarted`, whether its worker session started. Such a round counts toward `limits.reworkRounds`, and so
+ *     does one that wrote a head to push, which only a worker's commits make (`readRounds`; SMD-5327 PR 2a review
+ *     pass 4). A round that ended before its session (a conflict at the merge, a service not answering) doesn't;
  *   - `pushedHead`, the head the round would push to the PR, written before the push, or null while it has none;
  *   - `pushed`, what came of that push: `yes`, GitHub took it; `no`, it didn't land (GitHub refused it, or it never ran,
  *     `main`'s branch moved since); `maybe`, it ran and threw or failed in a way that leaves it unknown, until a read of
@@ -136,9 +136,9 @@ export type ReworkRound = { n: number; run: string; readAt: string; sessionStart
  * null until the round has read or made it (none made when `main` was already in the head).
  *
  * A round's record keeps its own `pr` and `claimId` null: the published run's record holds both. `classify` and
- * `isPublished` read a round first (`isRound`), but the readers that find a record by its claim don't: step 0's delete
- * of a token left beside a settled record, the orphan sweep's named claims, live-run.ts `heldAfterStepZero` and live.ts
- * `recordOfClaim` would take a round naming the claim for its holder (review pass 4).
+ * `isPublished` read a round first, and step 0's delete of a token left beside a settled record and its orphan sweep's
+ * named claims skip one (`isRound`, review pass 6); but live-run.ts `heldAfterStepZero` and live.ts `recordOfClaim`
+ * find a record by its claim alone, and would take a round naming the claim for its holder (review pass 4).
  */
 export type RoundOf = { n: number; published: string; pr: number; claimId: string; startHead: string; main: string | null; merged: string | null };
 

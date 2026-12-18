@@ -11,7 +11,10 @@
  *   - a published run's PR is read (cut 3b-3b): merged, its claim is released, its branch deleted and the ticket told;
  *     closed without merging, the same, and the ticket handed back; handed to a person (changes asked for, or the
  *     ticket assigned or delegated), its claim released; still open, its claim renewed, and CI's result on the head
- *     the runner pushed said once; a claim taken meanwhile stops the runner's part, the ticket labelled for a person;
+ *     the runner last pushed said once for that head; a claim taken meanwhile stops the runner's part, the ticket
+ *     labelled for a person;
+ *   - a rework round that died (SMD-5327 PR 2a) settles with nothing released, its entry in its published run's
+ *     record ended, and that run's read of the PR settles whether the round's push landed;
  *   - a run that stopped during its publish has its PR looked for on GitHub, and is published once the App's PR from
  *     its branch is found; without one its owed publish is retried from its record (cut 3b-3c), up to PUBLISH_TRIES
  *     tries that reach their push and, of tries stopping before it, stops spanning PUBLISH_STALL_HOURS (each gap
@@ -138,17 +141,17 @@ export type ReconcileDeps = {
  *     ahead);
  *   - `owed`: it settled with steps still owed;
  *   - `finished`: nothing to do;
- *   - `round`: a rework round's own record (`round`, SMD-5327 PR 2a) with no outcome, so it stopped without settling,
- *     as step 0 runs before any run; or settled with steps still owed, which step 0 doesn't retry for a round yet
- *     (SMD-5328), and never as a first run's. Read first, whatever else it holds: its claim and its PR are the
- *     published run's.
+ *   - `round`: a rework round's own record (`round`, SMD-5327 PR 2a), read as one first, whatever else it holds (its
+ *     claim and its PR are the published run's): with no outcome, it stopped without settling, as step 0 runs before
+ *     any run; or it settled with steps still owed, left for SMD-5328: step 0 never retries them as a first run's. A
+ *     round settled with nothing owed is `finished`.
  */
 export type Kind = "published" | "publishing" | "died" | "stranded" | "unclaimed" | "released" | "owed" | "finished" | "round";
 
 /** A record's kind (see Kind), with `token` what is at its claim's token path (`none` for a record with no claim). */
 export function classify(r: RunRecord, token: "file" | "none" | "odd"): Kind {
   // A round's record is never read as a first run's: settled with nothing owed it is finished, whatever claim or token
-  // it names, so no release of the published run's claim is ever owed for it (review pass 2).
+  // it names, so no release of the published run's claim is ever owed for it (SMD-5327 PR 2a review pass 2).
   if (isRound(r)) return r.outcome === null || (Array.isArray(r.owed) && r.owed.length > 0) ? "round" : "finished";
   // A record that says how its claim ended (`claimEnd`) holds it no more, whatever token is left: deleting it may have
   // failed after the write that said so (cut 3b-3b review pass 4).
@@ -437,8 +440,8 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       unreadable.push(`${run}: ${errLine(e, 200)}`);
       continue;
     }
-    // A round's record names no claim of its own (`RoundOf`): one that does is never taken for the claim's holder, here or
-    // in the token delete below (review pass 6).
+    // A round's record names no claim of its own (`RoundOf`): one that does is never taken for the claim's holder, here
+    // or in the token delete below (SMD-5327 PR 2a review pass 6).
     if (r.claimId !== null && !isRound(r)) named.add(r.claimId);
     try {
       // A token left behind after its record said how the claim ended (its delete failed, or a stop): deleted now, a
@@ -502,7 +505,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
         await publishedRun(d, dir, r, brain, now, did);
       } else if (kind === "round" && r.outcome !== null) {
         // A round's owed steps (its comment, its label write, its stamp) are SMD-5328's to retry: a first run's retries
-        // would write to the ticket as a hand-back does (review pass 1).
+        // would write to the ticket as a hand-back does (SMD-5327 PR 2a review pass 1).
         did.push(`rework round ${r.round?.n ?? "?"} owes ${r.owed.length} step(s), which step 0 doesn't retry for a round yet (SMD-5328): left as they are`);
       } else if (kind === "round") {
         const left = (d.removeWorkTrees ?? removeWorkTrees)(dir);
@@ -658,24 +661,25 @@ function settle(dir: string, r: RunRecord, kind: Kind, now: () => Date, did: str
   }
 }
 
-/** A name a round's record may give its published run's by: one directory under `runs/`, as record.ts `runId` makes one, never a path out of it. */
+/** A published run's name as a round's record may give it: one directory under `runs/`, as record.ts `runId` makes one, never a path out of it. */
 const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 /**
  * A rework round that stopped without settling (SMD-5327 PR 2a; docs, "Responding to review", "A round that died"),
- * once its leftover processes are ended and its clone deleted. A published record it can't read or write for a reason a
- * later tick may not meet (`MENDS`) leaves the round for that tick; one not there, or no record, ends nothing there. Its own record settles as a first run's death does, a
+ * once its leftover processes are ended and its clone deleted. Its own record settles as a first run's death does, a
  * work failure once its worker session began (its session's entry written) and an environment failure before, but owes
- * nothing and releases nothing: the published run's record goes on holding the claim, and the PR is still the work. In that record the
- * round's entry ends too: its worker session counts once it began, and a head it wrote with no outcome of its push is
- * a `maybe`, which that record's read of the PR settles (`settleRoundPush`), this tick or the next (step 0 reads the
- * newest records first, so a round before its published run). What a round that pushed owes (its comment, its label
- * write, its stamp) is SMD-5328's.
+ * nothing and releases nothing: the published run's record goes on holding the claim, and the PR is still the work.
+ * In that record the round's entry ends too: its worker session counts once it began, and a head it wrote with no
+ * outcome of its push is a `maybe`, which that record's read of the PR settles (`settleRoundPush`), this tick or the
+ * next (step 0 reads the newest records first, so a round before its published run). A published record that can't be
+ * read or written for a reason that may mend by a later tick (`MENDS`) leaves the round for that tick; one not named as
+ * a run, not a directory, not there, or of another ticket ends no entry, said. What a round that pushed owes (its
+ * comment, its label write, its stamp) is SMD-5328's.
  */
 function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, did: string[]): void {
   const at = now().toISOString();
-  // Its worker session began when run.ts wrote the session's entry, just before starting it: the day's count reads the
-  // same (gates.ts `dayUse`), where the step is set to `work` before the brief is even built (review pass 1).
+  // Its worker session began when run.ts wrote the session's entry, just before starting it, as the day's count reads
+  // it (gates.ts `dayUse`); not by its step, which run.ts sets to `work` before it builds the brief (review pass 1).
   const started = r.sessions.some((x) => x.role === "worker");
   const outcome: Outcome = started ? "work-failure" : "env-failure";
   const round = r.round as NonNullable<RunRecord["round"]>;
@@ -716,8 +720,8 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
         entry = found ? `its entry in ${round.published}'s record ended` : `${round.published}'s record holds no open entry for it`;
       }
     } catch (e) {
-      // No such record: nothing to end there. Any other failure may mend, so the round is left for the next tick, its
-      // entry's session and push not lost (review pass 3).
+      // A failure that may mend by a later tick (`MENDS`) leaves the round for that tick, its entry's session and push
+      // not lost (review passes 3 and 4).
       const code = (e as NodeJS.ErrnoException)?.code;
       if (code !== undefined && MENDS.has(code)) {
         did.push(`rework round ${round.n}: its published run's record ${round.published} couldn't be read or written (${errLine(e, 120)}): left for the next tick`);
@@ -736,7 +740,7 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
   did.push(`rework round ${round.n} settled ${outcome} (it stopped at ${r.step}), nothing released; ${entry}`);
 }
 
-/** The failures of a record's read or write a later tick may not meet: permissions, a read-only or full disk, the system's limits, I/O, a network mount's. */
+/** The failures of a record's read or write that may mend by a later tick: permissions, a read-only or full disk, the system's limits, I/O, a network mount's. */
 const MENDS = new Set(["EACCES", "EPERM", "EROFS", "EIO", "ENOSPC", "EDQUOT", "EMFILE", "ENFILE", "EAGAIN", "EBUSY", "ESTALE", "ETIMEDOUT"]);
 
 /** A ticket id from a record read from disk, shown as text. */
@@ -1360,6 +1364,8 @@ function renewalOf(reply: ClaimReply): { held: true } | { held: false; retry: st
  *     listed for one made or renewed meanwhile (CLAUDE.md step 4). Once held, CI's result on the head the runner last
  *     pushed (a rework round's, once its push landed) is said on the ticket once it has finished, once for each such
  *     head; a failure labels the ticket for a person too, and the runner doesn't try again.
+ * A rework round's push not known to have landed is settled from the PR before any end is (`settleRoundPush`, SMD-5327
+ * PR 2a); while a read again may yet settle it, every end waits for the next tick (`settleAs`).
  * What a settle owes is written ahead, then done, with what the run owed before, as any owed step is. A PR that can't
  * be read still has its claim renewed (a lapse over a GitHub outage would lose it), unless it was recorded lost, but
  * nothing settled. While whether the claim is still the runner's can't be told, or a read or write threw, nothing is
@@ -1384,11 +1390,14 @@ const LEASE_DAY = 86400;
 
 /**
  * A rework round's push that may or may not have landed (record.ts `readRounds` `unsettled`: a `maybe`, or a head
- * written with no outcome and no end), settled from the PR as GitHub has it now, open, merged or closed (SMD-5327 PR 2a): landed when the
- * round's head is the PR's head, or among the PR's commits (someone pushed over it since); not landed when it is
- * neither. A list of the PR's commits that couldn't be read, or as long as GitHub lists, settles nothing, said, and the
- * rework rule goes on holding the ticket. The record as it stands after, and `retry` when a read failed, so a read
- * again may settle it (review pass 2), within REPORT_READ_HOURS of the round's end (review pass 3).
+ * written with no outcome and no end), settled from the PR as GitHub has it now, open, merged or closed (SMD-5327
+ * PR 2a): landed when the round's head is the PR's head, or among the PR's commits (someone pushed over it since); not
+ * landed when it is neither. Two reads settle nothing yet and are made again next tick (`retry`): a list of the PR's
+ * commits that couldn't be read (review pass 2), and an open PR's that lacks the head of a round not yet ended, whose
+ * leftovers may still push (review passes 5 and 6). Each waits a bounded time (`within`): past it, a read that failed
+ * leaves the push unknown, and a head still missing didn't land. A list as long as GitHub lists settles nothing
+ * either, said, but holds no end. While the push is unsettled the rework rule holds the ticket. Returns the record as
+ * it stands after.
  */
 async function settleRoundPush(gh: PublishedGitHub, dir: string, r: RunRecord, pr: { head: string; open: boolean }, now: Date, did: string[]): Promise<{ record: RunRecord; retry: boolean }> {
   const prHead = pr.head;
@@ -1417,8 +1426,7 @@ async function settleRoundPush(gh: PublishedGitHub, dir: string, r: RunRecord, p
     else if (c.commits.some((k) => k.sha === head)) landed = "yes";
     else if (c.more) did.push(`whether rework round ${n}'s push landed can't be told: PR #${r.pr} has as many commits as GitHub lists`);
     // An entry not yet ended may belong to a round whose leftovers still run, its push yet to land: not taken as no
-    // push while the wait lasts (review pass 5).
-    // A merged or closed PR's commits are fixed: its answer is final (review pass 6).
+    // push while the wait lasts (review pass 5), unless the PR merged or closed, its commits fixed (review pass 6).
     else if (x?.endedAt === undefined && within && pr.open) {
       retry = true;
       did.push(`rework round ${n}'s head isn't among PR #${r.pr}'s commits yet, and the round hasn't settled: read again next tick`);
@@ -1436,7 +1444,7 @@ async function settleRoundPush(gh: PublishedGitHub, dir: string, r: RunRecord, p
   return { record: readRecord(dir), retry: false };
 }
 
-/** Read and settle a published run; `hold` when whether its claim is still the runner's isn't yet known (its claim lost with its PR unread, or past the lease's end with the check unfinished), so nothing is written to its ticket yet. */
+/** Read and settle a published run; `hold` when whether its claim is still the runner's isn't yet known (its claim lost with its PR unread, or past the lease's end with the check unfinished), or while a rework round's push waits on a read again (`settleAs`), so nothing is written to its ticket yet. */
 async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain: Brain, now: () => Date, did: string[]): Promise<"hold" | void> {
   const gh = d.github!;
   const n = r.pr as number;
@@ -1449,12 +1457,13 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
   // runner's own release, someone else's end, no such claim, or still held (`lost`, an ended claim's way), as when the
   // token goes after the settle (review passes 4, 5).
   const owedRelease = (reason: string, stands: boolean): OwedStep[] => (r.claimId === null ? [] : [owedStep("release", `release claim ${r.claimId}`, stands ? { reason: cut(reason), stands: true } : { reason: cut(reason) })]);
-  // Set once the PR is read: a round's push not known to have landed, whose read again may yet settle it (review pass 2).
+  // Set once the PR is read (SMD-5327 PR 2a): a round's push not known to have landed, whose read again may yet settle
+  // it (review pass 2).
   let pushWait = false;
   // A settle writes ahead its outcome, how the PR ended and what it owes; a move to In Progress still owed is wanted no
   // more, the PR no longer the runner's open one. Every end of a published run is settled here, once, after which the
   // record is read no more: while a round's push may yet be settled by a read again, any end (merged, closed, handed
-  // over, taken) waits for the next tick, nothing written meanwhile (`hold`; review passes 2 and 3).
+  // over, taken) waits for the next tick, nothing settled meanwhile (`hold`; review passes 2 and 3).
   const settleAs = (outcome: Outcome, prEnd: NonNullable<RunRecord["prEnd"]>, steps: OwedStep[], said: string, also: (rec: RunRecord) => void = () => {}): "hold" | void => {
     if (pushWait) {
       did.push(`whether a rework round's push landed isn't settled yet, so its end waits for the next tick (${said})`);
@@ -1503,7 +1512,8 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
     ], `${why}: settled handed-over, the ticket labelled for a person`, (rec) => { if (claimEnd) rec.claimEnd = claimEnd; });
 
   // A claim no longer the runner's, found while its end waits: recorded once, as `keepHeld` records one, since a revival
-  // names the claims made meanwhile in that reply alone; the next tick's `claimLost` reads it (review passes 5 and 6).
+  // names the claims made meanwhile in that reply alone; the next tick's `claimLost` reads it (SMD-5327 PR 2a review
+  // passes 5 and 6).
   const loseClaim = (why: string, closed: boolean): void => {
     updateRecord(dir, (rec) => {
       rec.claimLost ??= { at, why, ...(closed ? { closed: true as const } : {}) };
@@ -1511,15 +1521,14 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
     });
     did.push(`${why}: recorded, its claim renewed no more`);
   };
-  // An end held for a round's push read, before the renewal below: the claim is renewed all the same, its token's lease
-  // raised to a week, so a hold never lapses it (review pass 4). Its answer is read as `keepHeld` reads one: a claim no
-  // longer the runner's is recorded (`claimLost`), since a revival names the claims made meanwhile in that reply alone;
-  // and the lease's end is never written here, so the next tick's lapse check reads the lease as it stood (review pass 5).
   // Past the lease's end as last known, the claim may have lapsed. Never known, the bound is the run's start plus a day:
-  // step 8's renewal holds the claim a day, and the week's renewal after the PR opens may not have landed (review pass
-  // 2). A bound that can't be read lists all the same.
+  // step 8's renewal holds the claim a day, and the week's renewal after the PR opens may not have landed (cut 3b-3b
+  // review pass 2). A bound that can't be read lists all the same.
   const bound = Date.parse(r.leaseEnd ?? "") || Date.parse(r.startedAt) + LEASE_DAY * 1000;
   const mayHaveLapsed = !Number.isFinite(bound) || now().getTime() > bound;
+  // An end held for a round's push read while the PR is open (a hand-over, a ticket gone): the claim is renewed all the
+  // same, its token's lease raised to a week, so the hold never lapses it (PR 2a review pass 4). Its answer is read as
+  // `keepHeld` reads one, a claim no longer the runner's recorded (`loseClaim`, review pass 5).
   const holdRenewed = async (): Promise<"hold"> => {
     if (r.claimId === null || tokenGone) return "hold";
     try {
@@ -1551,11 +1560,11 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
 
   const pr = await gh.pr(n, r.branch);
   // A round's push not known to have landed is settled first, from the PR's head and commits as they stand, merged or
-  // closed too: a settle of the PR's end comes once, and would leave it unknown for good (review pass 1).
+  // closed too: a settle of the PR's end comes once, and would leave it unknown for good (PR 2a review pass 1).
   const pushRead = pr.ok ? await settleRoundPush(gh, dir, r, { head: pr.head, open: pr.state === "open" }, now(), did) : null;
   if (pushRead) r = pushRead.record;
-  // Any end then waits a tick (`settleAs`); a list cut short won't read otherwise next time, nor a read failing past its
-  // bound (`settleRoundPush`): the end is settled, the push left unknown, said.
+  // While a read again may settle it (`retry`), any end waits a tick (`settleAs`). A list cut short, or a read failing
+  // past its bound (`settleRoundPush`), won't read otherwise next time: the end settles, the push left unknown, said.
   pushWait = pushRead?.retry === true;
   if (pr.ok && pr.state !== "open") return closedPr(pr.state, pr.head);
   if (!pr.ok) did.push(`its PR couldn't be read (${pr.detail}): read again next tick, its claim renewed meanwhile`);
@@ -1596,7 +1605,7 @@ async function readAndSettle(d: ReconcileDeps, dir: string, r: RunRecord, brain:
   // Renew with the token's own lease (a week once the PR opened), and read the reply as step 8 does.
   if (r.claimId === null) return;
   // Past the lease's end as last known (`bound`, above), the claim may have lapsed: until the check completes, nothing is
-  // written to the ticket (`hold`), on every way it can stop short (review pass 4).
+  // written to the ticket (`hold`), on every way it can stop short (cut 3b-3b review pass 4).
   const holdIfLapsed = (): "hold" | void => (mayHaveLapsed ? "hold" : undefined);
   if (tokenGone) {
     if (!pr.ok) return holdIfLapsed();

@@ -283,7 +283,8 @@ export async function selfCheck(): Promise<number> {
       ok(classify({ ...base, outcome: "work-failure", claimEnd: "released", owed: [{ kind: "move", why: "m", at: "t", to: "Backlog" }] }, "file") === "owed", "a record that says how its claim ended, a token still beside it: owed, never taken for a hand-back not begun");
       ok(classify({ ...base, outcome: null, claimId: null }, "none") === "unclaimed", "no outcome and no claim: it stopped before it claimed");
       ok(classify({ ...base, outcome: null }, "none") === "released", "no outcome, its token gone: its claim was released");
-      // A rework round's own record (SMD-5327 PR 2a): read as a round first, whatever else it holds; once settled, as any run.
+      // A rework round's own record (SMD-5327 PR 2a): read as a round first, whatever else it holds; settled with
+      // nothing owed, finished.
       const ROUND = { n: 1, published: "run-0", pr: 12, claimId: "claim-1", startHead: "c".repeat(40), main: null, merged: null };
       ok((["file", "none", "odd"] as const).every((t) => classify({ ...base, outcome: null, claimId: null, round: ROUND }, t) === "round" && classify({ ...base, outcome: null, pr: 12, round: ROUND }, t) === "round"), "a round's record with no outcome: a round, never published, died or released, whatever the token and even with a PR written in it");
       ok(classify({ ...base, outcome: "work-failure", claimId: null, round: ROUND }, "none") === "finished", "a round's record settled with nothing owed: finished");
@@ -960,7 +961,8 @@ export async function selfCheck(): Promise<number> {
       await reconcile(pubDeps(gap, {}, {}, { pr: "open" }).d);
       ok(readRecord(gap.rdir).outcome === "env-failure" && readRecord(gap.dir).rounds?.[0]?.sessionStarted === false, "a round at step work with no worker session written: an environment failure, uncounted, as the day counts it");
 
-      // Settled with steps still owed (none is written yet; SMD-5328's): left as they are, never retried as a first run's (review pass 1).
+      // Settled with steps still owed (no round writes any yet: they are SMD-5328's): left as they are, never retried
+      // as a first run's (review pass 1).
       const owes = roundWorld();
       updateRecord(owes.rdir, (r) => { r.outcome = "work-failure"; r.endedAt = "2026-12-01T02:00:00.000Z"; r.owed = [{ kind: "comment", why: "say the round", at: "t" }, { kind: "label", why: "relabel", at: "t" }]; });
       const ox = pubDeps(owes, {}, {}, { pr: "open", head: X });
@@ -1119,8 +1121,8 @@ export async function selfCheck(): Promise<number> {
       const dx = pubDeps(dayToken, {}, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] });
       await reconcile(dx.d);
       ok(readRecord(dayToken.dir).outcome === null && renewLease(dx.fetchCalls) === 604800 && readToken(claimsDir(dayToken.runnerDir), "claim-1").lease_seconds === 604800, "a hand-over held for the push's read: the claim renewed for a week, its token's lease raised");
-      // A held renewal's answer is read: a revival naming a claim made meanwhile is recorded, said in that reply alone, and
-      // no lease's end is written, so the next tick still checks for a lapse (review pass 5).
+      // A held renewal's answer is read: a revival naming a claim made meanwhile is recorded, since that reply alone
+      // names it, and no lease's end is written for it (review pass 5).
       const revived = maybe();
       const rx = pubDeps(revived, { renew: "revived" }, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] });
       await reconcile(rx.d);

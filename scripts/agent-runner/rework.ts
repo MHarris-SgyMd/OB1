@@ -365,7 +365,7 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
 /**
  * Every rework ticket's verdict, in the order a round would consider them: by priority, then age. The first that passes
  * is the one a round would take; each later one that passes is skipped for that alone. These verdicts are the dry run's
- * to show: no tick takes one until SMD-5328 wires the round SMD-5327 builds into it.
+ * to show: no tick takes one until SMD-5328 wires in the round SMD-5327 builds.
  */
 export function selectRework(tickets: Ticket[], facts: ReworkFacts, rules: ReworkRules): ReworkVerdict[] {
   let taken: string | null = null;

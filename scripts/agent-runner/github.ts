@@ -682,10 +682,11 @@ export type PrReads = Omit<PublishedGitHub, "deleteBranch"> & {
 /**
  * The reads step 0's reconcile makes of a published run (cut 3b-3b, reconcile.ts `PublishedGitHub`): the run's PR, who
  * asked for changes on it, the App's PRs from its branch, the open PRs based on its branch, CI's runs on a commit, and
- * the PR's commits (a rework round's push); and the two a report of the run makes (`PrReads`). They read a public repository as the
- * dry run does (facts.ts): with the runner's read token when it has one, which raises GitHub's rate limit, else
- * unauthenticated; never with the App's token, which holds no read of CI (decision 13). Nothing they return is the
- * agent's text: GitHub's words go through `said`, and a login only when it is shaped like one. None throws.
+ * the PR's commits (to settle a rework round's push, SMD-5327 PR 2a); and the two a report of the run makes, the
+ * commits again and CI's first go at a commit (`PrReads`). They read a public repository as the dry run does
+ * (facts.ts): with the runner's read token when it has one, which raises GitHub's rate limit, else unauthenticated;
+ * never with the App's token, which holds no read of CI (decision 13). Nothing they return is the agent's text:
+ * GitHub's words go through `said`, and a login only when it is shaped like one. None throws.
  */
 export function prReads(d: ReadDeps): PrReads {
   const repo = d.app.repo;

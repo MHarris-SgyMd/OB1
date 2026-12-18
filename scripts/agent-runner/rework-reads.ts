@@ -3,7 +3,8 @@
  * review"): the rework board from Linear (facts.ts `readReworkBoard`), the runner's published runs from its records,
  * each PR's feedback from GitHub's GraphQL API on the read token, and the rules. dry-run.ts calls `readRework` after its
  * selection, on the work facts that selection read; the tick doesn't, since no tick takes a rework ticket until SMD-5328
- * wires in the round SMD-5327 builds. No git runs here: any worktree on a published run's branch holds its ticket (review pass 4).
+ * wires in the round SMD-5327 builds. No git runs here: any worktree on a published run's branch holds its ticket
+ * (review pass 4).
  *
  * Every read is a GET, a GraphQL query, or a record or token file looked at: nothing here claims or writes. A read a
  * rule asks for is made only when the rule asks for it: the rule runs once to learn which PRs' feedback it wants, again
@@ -24,25 +25,25 @@ import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 // ── Published runs, from the runner's records ─────────────────────────────────────────────────────────────────────
 
 /**
- * Whether a record is a published run: a PR and no outcome, and no rework round's own (`round`, which classify reads
- * first as a round, SMD-5327 PR 2a): reconcile.ts `classify`'s answer, which it gives before it reads the token or
- * anything else. Written here rather than imported: reconcile.ts imports report.ts, which
- * reads dry-run.ts's START_FLAGS as it loads, so an import of reconcile.ts from here (dry-run.ts imports this file)
- * makes a cycle that throws at load. reconcile-check.ts holds the two to one answer.
+ * Whether a record is a published run: a PR and no outcome, and no rework round's own record (`isRound`, SMD-5327
+ * PR 2a), as reconcile.ts `classify` answers before it reads the token or anything else, a round read first. Written
+ * here rather than imported: reconcile.ts imports report.ts, which reads dry-run.ts's START_FLAGS as it loads, so an
+ * import of reconcile.ts from here (dry-run.ts imports this file) makes a cycle that throws at load.
+ * reconcile-check.ts holds the two to one answer.
  */
 export const isPublished = (r: RunRecord): boolean => !isRound(r) && r.pr !== null && r.outcome === null;
 
 /**
  * A published run as the rework rule reads it, from its record (`isPublished`). Each round number is read once, from the
  * list's last entry for it. Its rounds are those whose worker session started, or that wrote a head to push (record.ts
- * `readRounds`; one that ended before it counts for nothing, SMD-5327). The commit the runner last pushed is the `pushedHead` of the latest such
- * round whose push GitHub took (`pushed` `yes`), else the record's `head`; a later push that may or may not have landed
- * (`maybe`, or a head written with no outcome and no end) is `pushUnsettled`. The latest round whose push landed read
- * the feedback at its `readAt`, or, when that doesn't parse, is `readUnreadable`. A record with no `rounds` reads as
- * before any round. Its claim's token is kept when claims.ts `tokenState` finds a file at its path, and odd when it
- * finds something else there (review pass 8); CI failed when step 0 recorded runs that didn't pass on that very head,
- * the one last pushed (`ci.failed`, a list of their names); a relabel for a person is owed while the record owes a
- * `label` step. `prOpen` is GitHub's answer, or null.
+ * `readRounds`; one that ended before its session counts for nothing, SMD-5327). The commit the runner last pushed is
+ * the `pushedHead` of the latest such round whose push GitHub took (`pushed` `yes`), else the record's `head`; a later
+ * push that may or may not have landed (`maybe`, or a head written with no outcome and no end) is `pushUnsettled`. The
+ * latest round whose push landed read the feedback at its `readAt`, or, when that doesn't parse, is `readUnreadable`.
+ * A record with no `rounds` reads as before any round. Its claim's token is kept when claims.ts `tokenState` finds a
+ * file at its path, and odd when it finds something else there (review pass 8); CI failed when step 0 recorded runs
+ * that didn't pass on that very head, the one last pushed (`ci.failed`, a list of their names); a relabel for a person
+ * is owed while the record owes a `label` step. `prOpen` is GitHub's answer, or null.
  */
 export function publishedRun(r: RunRecord, token: "file" | "none" | "odd", prOpen: boolean | null): PublishedRun {
   // The rounds, the head the runner last pushed and whether a push is unsettled, read as step 0 and the report read

@@ -336,10 +336,10 @@ function prOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): PrReport 
 
 function ciOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): CiReport | null {
   if (typeof r.pr !== "number") return null;
-  // The record's own word, once step 0 said CI's result on the ticket for the commit the runner pushed: its first
-  // finished read of it, made while the PR's head was still that commit (reconcile.ts), a cancelled run counted failed.
-  // On the first run's commit, as `githubFacts` asks (review pass 2): step 0's word for a round's head is no first go, and
-  // the first run's word is kept apart once a round's is said over it (`firstCi`, review pass 3).
+  // The record's own word, once step 0 said CI's result on the ticket for the first run's commit, as `githubFacts` asks
+  // (SMD-5327 PR 2a review pass 2): its first finished read of it, made while the PR's head was still that commit
+  // (reconcile.ts), a cancelled run counted failed. Step 0's word for a round's head is no first go, and the first
+  // run's word is kept apart once a round's is said over it (`firstCi`, review pass 3).
   const first = r.firstCi ?? r.ci;
   const recorded = first && typeof first.head === "string" && first.head === r.head ? { failed: strings(first.failed) } : null;
   if (gh?.ci?.ok) {
@@ -584,7 +584,7 @@ export async function keepReading(a: { state: string; runnerDir: string; dir: st
 
 // ── The summary over the runs ───────────────────────────────────────────────────────────────────────────────────────
 
-/** One ticket over its runs: how many, their cost and time together, and how its latest run fared: its latest that is no rework round's, since a round's row opens no PR and would hide how the PR it worked fared (SMD-5327 PR 2a review pass 1). */
+/** One ticket over its runs: how many, their cost and time together, and how its latest run fared: its latest that is no rework round's, since a round opens no PR and would hide how the PR it worked fared, else its latest round's (SMD-5327 PR 2a review pass 1). */
 export type TicketRow = { ticket: string; runs: number; costUsd: number; costWhole: boolean; minutes: number | null; fate: Fate };
 
 /** The pilot's measures over a set of reports (docs, "The pilot"). */
@@ -703,7 +703,7 @@ function reviewWords(r: Report): string {
   return `${v.findings} found, ${v.addressed} fixed, ${v.open} open`;
 }
 
-/** A PR's cell: its number; the commits made on it after the runner's own (`+N`), `rewritten` when the runner's commit is no longer among them, `+?` when GitHub was read and they couldn't be; and how the runner let it go, if it did. */
+/** A PR's cell: its number; the commits made on it after the runner's own (`+N`), `rewritten` when the runner's commit is no longer among them, `+?` when GitHub was read and they couldn't be; and how the runner let it go, if it did. A rework round opens no PR: its cell names the round and the PR it worked. */
 function prWords(r: Report): string {
   if (r.pr === null) return r.round ? `round ${r.round.n} on #${r.round.pr}` : "–";
   const after = r.pr.commitsAfter !== null ? ` +${r.pr.commitsAfter}` : r.pr.changes === "some" ? " rewritten" : r.pr.from === "github" ? " +?" : "";

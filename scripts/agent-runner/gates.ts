@@ -367,11 +367,12 @@ const ISO_Z = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 export type DayUse = { day: string; runs: string[]; usd: number };
 
 /**
- * The runs started on `now`'s Central day, by their records, and what they spent (`runSpend`). Every run record counts:
- * the live run writes one only once its claim is made. A rework round's counts once its worker session started. One started later than `now` counts too (a clock moved back),
- * and one more than a day later refuses, named. A record that can't be read, or whose start, sessions or step aren't
- * a record's, is a problem, not a run left out, and so is a runs directory that is there but can't be read: the caps
- * can't be checked without them. No runs directory yet is a day with no runs.
+ * The runs started on `now`'s Central day, by their records, and what they spent (`runSpend`). Every run record counts
+ * (the live run writes one only once its claim is made), a rework round's once its worker session started. One started
+ * later than `now` counts too (a clock moved back), and one more than a day later refuses, named. A record that can't
+ * be read, or whose start, sessions or step aren't a record's, is a problem, not a run left out, and so is a runs
+ * directory that is there but can't be read: the caps can't be checked without them. No runs directory yet is a day
+ * with no runs.
  */
 export function dayUse(state: string, now: Date): { ok: true; use: DayUse } | { ok: false; problem: string } {
   const day = central(now).day;

@@ -354,7 +354,8 @@ export type Deps = {
   keys: { brain: string | null; github: string | null };
   /**
    * Where the runner keeps its run records and its claims' tokens, for the rework reads (SMD-5325): the dry run's main
-   * gives it; the tick doesn't, so it reads nothing of rework (no tick takes a rework ticket until SMD-5328 wires the round in).
+   * gives it; the tick doesn't, so it reads nothing of rework (no tick takes a rework ticket until SMD-5328 wires the
+   * round in).
    */
   rework?: { state: string; runnerDir: string };
 };
