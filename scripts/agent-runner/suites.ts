@@ -487,11 +487,11 @@ async function probe(): Promise<number> {
 
 /**
  * The command: `--probe` alone, started with the runner's three flags (SMD-5376 PR 2b; guard.ts startFlagsProblem).
- * The probe starts podman and a server on the host's loopback, by hand, from wherever the operator stands. The flags
- * are asked first, whatever the arguments, as setup.ts asks them: so a start without them is refused with the usage
- * after it, and a row can start this file for real with a flag gone and an argument that is no `--probe`: two checks
- * then stand before the probe. No row starts it for real with the three, where one would. `run` is the probe, a
- * self-check's stand-in for it.
+ * The probe is started by hand, from wherever the operator stands, and starts podman and a server on the host's
+ * loopback. The flags are asked first, whatever the arguments, as setup.ts asks them, and a start without them is
+ * refused with the usage after it. So a row can start this file for real with a flag gone and an argument that is no
+ * `--probe`: two checks then stand before the probe. No row starts it for real with the three: one check alone would
+ * then stand before it. `run` is the probe and `err` is where a line is said, or a self-check's stand-ins for them.
  */
 export async function main(argv: readonly string[], execArgv: readonly string[], run: () => Promise<number> = probe, err: (line: string) => void = console.error): Promise<number> {
   const usage = `usage: bun ${START_FLAGS.join(" ")} scripts/agent-runner/suites.ts --probe`;
@@ -507,5 +507,6 @@ export async function main(argv: readonly string[], execArgv: readonly string[],
   return run();
 }
 
-// Kept as written: run-check.ts reads this line as text, and that no other place here asks whether the file was started.
+// Kept as written: run-check.ts reads this line as text, and holds it to be the one place here that asks whether the
+// file was started.
 if (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));

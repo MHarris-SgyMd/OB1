@@ -2517,9 +2517,10 @@ export async function selfCheck(): Promise<number> {
       ok(usages.every((u) => u === USAGE) && ran === 1, "with the three, no argument, --probe with more before or after it, --probe=1 and --self-check are each told the usage alone, which gives the command with the three flags, and the probe is not run");
       const bare = [await saidOf([], []), await saidOf(["--self-check"], []), await saidOf(["--probe", "more"], [])];
       ok(bare.every((u) => u === `${startFlagsProblem([])}\n${USAGE}`) && ran === 1, "with no flag, whatever the arguments, the flags are told first: they are asked before the arguments are read");
-      // The file itself, started for real with a flag gone and an argument that is no --probe, so that two checks
-      // stand before the probe: that the command asks the flags of the start it was given is what this shows. It is
-      // not started with the three: one line of main would then stand before podman (review pass 2).
+      // The file itself, started for real with no flag and with each one gone, each time with an argument that is no
+      // --probe, so that two checks stand before the probe: that the command asks the flags of the start it was given
+      // is what this shows. It is not started with the three: one check of main would then stand before podman
+      // (review pass 2).
       const startHome = join(fixture, "suites-start-home");
       mkdirSync(startHome, { mode: 0o700 });
       const startedSuites = (flags: readonly string[]): { code: number | null; out: string; err: string } => {

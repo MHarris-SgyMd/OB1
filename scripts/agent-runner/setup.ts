@@ -2107,7 +2107,8 @@ export function selfCheck(): number {
       ok(told === ["usage:", `  ${S} dirs`, `  ${S} install <${WHICHES.join("|")}> [--stdin]`, `  ${S} verify`, `  ${S} claude <path to a Claude Code binary>`, `  ${S} checkout [--commit <full commit id>]`, `  ${S} check-github-app`, `  ${S} schedule [--publish]`, `  ${S} unschedule [--now]`, "  bun scripts/agent-runner/setup.ts --self-check   (the self-check alone needs no flag)"].join("\n") && COMMANDS.every((c) => told.includes(`\n  ${S} ${c}`)), "the usage, word for word: each of the eight commands as it is started, with the three flags and its arguments, and the self-check with none, its line saying so");
       // The command's own block, started for real: on a home of this check's own, with `dirs`, which makes a directory
       // under that home and no more, with a command this file doesn't have, and with none. A refused start has run no
-      // command. Bun's own cache is kept out of that home, so the home shows what the command made: nothing.
+      // command. Bun's own cache is kept out of that home, so the home shows what a start made: nothing when it is
+      // refused, and the directory under the control.
       const home = join(root, "start-home");
       mkdirSync(home, { mode: 0o700 });
       const made = join(home, ".config", "open-brain", "agent-runner");
@@ -2144,7 +2145,10 @@ const realLaunchctl: Launchctl = (args) => {
   return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 };
 
-/** What a start with no command, or one this file doesn't have, is told: each command, as it is started. */
+/**
+ * What a start with no command, or one this file doesn't have, is told, and what follows a refusal: each command, as
+ * it is started.
+ */
 export function usage(): string {
   const start = `bun ${START_FLAGS.join(" ")} scripts/agent-runner/setup.ts`;
   return `usage:
@@ -2164,9 +2168,9 @@ export function usage(): string {
  * (guard.ts startFlagsProblem). `setup.ts` holds the keys' directory and moves the install, and is started by hand: a
  * `.env` or a `bunfig.toml` where the operator stands can load code into it, and without the third flag Bun fetches a
  * package it can't find (SMD-5376 PR 2b). The self-check reads no key and no state, and CI starts it bare. Asked
- * before any command is acted on, so a start that is refused has run no command, one this file doesn't have among
- * them: no directory made, no key read. It is no boundary: Bun has read the `.env` and the `bunfig.toml` by then, and
- * the refusal makes such a start fail aloud.
+ * before any command is acted on, whatever the command, none and one this file doesn't have among them: a start that
+ * is refused has run no command, with no directory made and no key read. It is no boundary: Bun has read the `.env`
+ * and the `bunfig.toml` by then, and the refusal makes such a start fail aloud.
  */
 export function startRefusal(cmd: string | undefined, execArgv: readonly string[]): string | null {
   return cmd === "--self-check" ? null : startFlagsProblem(execArgv);

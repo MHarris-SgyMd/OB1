@@ -22,23 +22,25 @@
  * and the command refuses. The reader of written flags (`shortForms`) sees one form alone, the flags in START_FLAGS'
  * order with a space between: another order, a line break between them or a list in code is not read. Under "none
  * found" is a floor (`writtenProblems`): the README, the design page and the files of `WRITTEN_IN_CODE` must be
- * among those read and write the three out, or the row fails. And every start of a file that refuses, as these
- * files write one, carries the three (`writtenStarts`, SMD-5376 PR 2b): `bun`, then `setup.ts`'s path and a command,
- * was twelve lines of the README, each one a reader pastes and the command refuses. A start the file takes with no
- * flag is let be, by the file (`REFUSING`): a `--self-check` or a `--help`, where the file has one and the word comes
- * first after the file; what follows that word is not read. A start built in code must not name one of the files in
- * the first `${…}` after `bun` (`builtStarts`): the tick's own refusal gave `setup.ts verify` so, and no reading of
- * text saw it (review pass 1). That reader knows the one shape; what each built start prints is pinned by a row of
- * its own file's check. The reading is of the forms these files are written in and is no parser of a shell line.
- * Not read: a start with no path (`cd` there first; limits.ts tells of two so, in a comment) or with its path cut
- * short (probes.ts's usage of its one probe); one with
- * a line break, or an option's value as a word of its own, between `bun` and the file; one that is not the word
- * `bun` (`bunx`, a variable); a path with a blank in it, a file named in another case or without its `.ts`; and a
- * command named in a sentence without `bun`, which is a name. Under "none refused" are two counts,
- * each asked exactly (`README_SETUP_STARTS`, `README_BARE_STARTS`): a README line rewritten in a form that is not read
- * is a line fewer, and a line added is one more, so the number is set with the line. To name a refused start on
- * purpose, in a warning, write it without `bun`.
- * This file writes no such line itself: its probes are put together from parts.
+ * among those read and write the three out, or the row fails.
+ *
+ * And every start of a file that refuses, as these files write one, carries the three (SMD-5376 PR 2b,
+ * `writtenStarts`): `bun`, then `setup.ts`'s path and a command, was twelve lines of the README, each one a reader
+ * pastes and the command refuses. A start the file takes with no flag is let be, by the file (`REFUSING`): a
+ * `--self-check` or a `--help`, where the file has one and the word comes first after the file; what follows that
+ * word is not read, but for a second start on the line. A start built in code must not name one of the files in the
+ * first `${…}` after `bun` (`builtStarts`): the tick's own refusal gave `setup.ts verify` so, and no reading of text
+ * saw it. That reader knows the one shape; what each built start prints is pinned by a row of its own file's check.
+ *
+ * The reading is of the forms these files are written in and is no parser of a shell line. Not read: a start with no
+ * path (`cd` there first; limits.ts tells of two so, in a comment) or with its path cut short (probes.ts's usage of
+ * its one probe); one with a line break, or an option's value as a word of its own, between `bun` and the file; one
+ * that is not the word `bun` (`bunx`, a variable); a path with a blank in it, a file named in another case or without
+ * its `.ts`; and a command named in a sentence without `bun`, which is a name. Under "none refused" are two counts,
+ * each asked exactly (`README_SETUP_STARTS`, `README_BARE_STARTS`): a README line rewritten in a form that is not
+ * read is a line fewer, and a line added is one more, so the number is set with the line. To name a refused start on
+ * purpose, in a warning, write it without `bun`. This file writes no such line itself: its probes are put together
+ * from parts.
  *
  * A check of its own because it needs a loopback socket. A sandbox that denies loopback, as a worker's does, can't
  * run it, and the dry run's self-check stays one such a sandbox can. CI runs it. Nothing here reaches the real
@@ -72,8 +74,7 @@ function nodeModulesAbove(dir: string): string[] {
 const RUNNER_README = join(import.meta.dir, "README.md");
 /**
  * The files that write the flags out: in a string of their code (a usage line, a `--help`, a refusal's command) or,
- * where that string is built from START_FLAGS, in no string at all: in their first line (`suites.ts`), and in a
- * comment too (`setup.ts`). They must be
+ * where START_FLAGS builds that string, in the first line (`suites.ts`) and a comment too (`setup.ts`). They must be
  * among the files read, or the reading read no code.
  */
 const WRITTEN_IN_CODE = ["tick.ts", "live-run.ts", "probes.ts", "suites.ts", "setup.ts"].map((f) => join(import.meta.dir, f));
@@ -100,12 +101,13 @@ export function shortForms(text: string, flags: readonly string[]): string[] {
 /**
  * The files whose commands refuse a start without the flags (the seven of SMD-5376 PR 1, and PR 2b's two), each with
  * the arguments it takes with none. Written by hand from each file's own command: `setup.ts` has no `--help`, and the
- * checks' probe, the guard and `suites.ts` have neither. A row holds the names to the directory, and each word to
- * `BARE_WORDS`: that a file writes a word somewhere says little, every option being so written (review pass 2).
- * A file or a word added here moves with: the sentence of the README, and of the design page, that says which
- * commands refuse and what each takes bare; the table's line for that file and word, which is read with this list;
- * `README_BARE_STARTS`, where the README then gives the start; the file's own rows; and, for a tenth file, the 9
- * the row asks for. A third bare word is `BARE_WORDS`' to take first, and the row that holds it to two.
+ * checks' probe, the guard and `suites.ts` have neither. A row holds the names to the directory, and each word to the
+ * file's own text and to `BARE_WORDS`: that a file writes a word somewhere says little, every option being so
+ * written. A file or a word added here moves with it: the sentence of the README, and of the design page, that says
+ * which commands refuse and what each takes bare; the line of the self-check's `lines` for that file and word, which
+ * is read with this list; `README_BARE_STARTS`, where the README then gives the start; the file's own rows; and, for
+ * a tenth file, the 9 the row asks for. A third bare word goes into `BARE_WORDS` first, and into the row that holds
+ * that list to two.
  */
 export const REFUSING: Readonly<Record<string, readonly string[]>> = {
   "dry-run.ts": ["--self-check", "--help"],
@@ -123,27 +125,31 @@ export const REFUSING: Readonly<Record<string, readonly string[]>> = {
 export const BARE_WORDS: readonly string[] = ["--self-check", "--help"];
 /**
  * The README's whole starts of `setup.ts`, and its starts of the nine taken with no flag, counted: what stands under
- * "none refused". The row asks for each number exactly. One fewer, and a line was dropped or rewritten in a form the
- * reading doesn't see; one more, and a line was added: the number is set with the line. A count is all it is: a line
- * added and another rewritten unread in one change leave it as it was.
+ * "none refused". The row asks for each number exactly. One fewer, and a line was dropped, rewritten in a form the
+ * reading doesn't see or, a bare one, given the flags; one more, and a line was added: the number is set with the
+ * line. A count is all it is: a line added and another rewritten unread in one change leave it as it was.
  */
 export const README_SETUP_STARTS = 16;
 export const README_BARE_STARTS = 4;
 
-/** A start as a text writes it: the file, the line cut, whether its options hold the three, whether the file takes it with none. */
+/**
+ * A start as a text writes it: the file, its line from `bun` on (cut short), whether its options hold the three, and
+ * whether the file takes it with none.
+ */
 export type WrittenStart = { file: string; line: string; whole: boolean; excused: boolean };
 
 /**
- * Each start of a refusing file that `text` writes: `bun`, a `run` or none, the options before the file, the file by
- * a path that ends in `scripts/agent-runner/<file>` (quoted or not, with a directory before it or none, a `//` or a
- * `./` in it), and what follows on its line, looked at and not taken: a second start on the line is read too (review
- * pass 2). `whole` when the options hold each of `flags`, in any order; `excused` when the first word after the
- * file, a blank between them, is one `refusing` lists for it, whole: the word ends at a blank, a quote, a closing
- * bracket, a shell's `;`, `|`, `&` or `>`, or a period or comma that ends a sentence, so `--self-check=x`,
- * `--help-me` and `--self-check,verify` are not it (review pass 3). The list is short on purpose and errs to a
- * refusal that names the line: a bare word followed by a string's `\n`, by a colon, or by a period and then a
- * closing quote or bracket is read as refused, though the start works (review pass 4): write a blank or a backtick
- * after the word. A period after the file ends a sentence; `<file>.bak` is another file.
+ * Each start of a refusing file that `text` writes: `bun`, a `run` or none, the options before the file, and the file
+ * by a path that ends in `scripts/agent-runner/<file>` (quoted or not, with a directory before it or none, a `//` in
+ * it, or a `./` before `scripts` or before the file's name). A period after the file ends a sentence; `<file>.bak` is
+ * another file. What follows on its line is looked at and not taken, so a second start on the line is read too.
+ *
+ * `whole` when the options hold each of `flags`, in any order. `excused` when the first word after the file, a blank
+ * between them, is one `refusing` lists for it, whole. The word ends at a blank, a quote or a backtick, a `)` or a
+ * `]`, a shell's `;`, `|`, `&` or `>`, the line's end, or a period or a comma that a blank or the line's end follows,
+ * so `--self-check=x`, `--help-me` and `--self-check,verify` are not it. The list is short on purpose and errs to a
+ * refusal that names the line: a bare word followed by a string's `\n`, by a colon, or by a period and then a closing
+ * quote or bracket is read as refused, though the start works. Write a blank or a backtick after the word.
  */
 export function writtenStarts(text: string, flags: readonly string[], refusing: Readonly<Record<string, readonly string[]>>): WrittenStart[] {
   const found: WrittenStart[] = [];
@@ -161,14 +167,14 @@ export function writtenStarts(text: string, flags: readonly string[], refusing: 
 export const refusedStarts = (starts: readonly WrittenStart[]): string[] => starts.filter((s) => !s.whole && !s.excused).map((s) => s.line);
 
 /**
- * The starts a `.ts` text builds in a template with one of the refusing files named, as a string or at the end of a
- * path in one (the shape the install's own printed commands have, review pass 4), in the first `${…}`
- * after `bun`: what such a line prints has no flag before the file, unless the piece holds the flags too, which is
- * refused all the same, as is one with a `--self-check` after it: a built start is given the flags whatever follows.
- * What follows is looked at and not taken, so a second one on a line is read. One shape alone. The flags given
- * short, the file by a constant, a concatenation and
- * `${process.execPath}` for `bun` are not read: what a built start prints is pinned by its own file's check
- * (tick-check.ts, setup.ts, live-run-check.ts and schedule-check.ts hold the tick's, the install's and the job's).
+ * The starts a `.ts` text builds in a template: `bun`, one blank, and a `${…}` that names one of the refusing files
+ * in double quotes, by its name alone or at the end of a path (the shape the install's own printed commands have).
+ * What such a line prints has no flag before the file. A piece that holds the flags too is refused all the same, and
+ * so is a start with a `--self-check` after it: a built start is given the flags whatever follows. What follows is
+ * looked at and not taken, so a second one on a line is read. One shape alone: the flags given short, the file by a
+ * constant, a concatenation and `${process.execPath}` for `bun` are not read. What a built start prints is pinned by
+ * its own file's check: tick-check.ts holds the tick's, setup.ts and live-run-check.ts the install's, and
+ * schedule-check.ts the job's.
  */
 export function builtStarts(text: string, refusing: Readonly<Record<string, readonly string[]>>): string[] {
   const found: string[] = [];
@@ -235,7 +241,7 @@ export async function selfCheck(): Promise<number> {
     : `no file of the runner's, nor its design page, writes the two older flags, one after the other, without the rest (${files.length} files read)${written.short.length ? `: ${written.short.slice(0, 5).join(" | ")}` : ""}`);
 
   // Every start of a file that refuses carries the three, or is one the file takes with none (SMD-5376 PR 2b:
-  // setup.ts's twelve README lines had no flag; review pass 1 turned the reading round, from "no flag at all").
+  // setup.ts's twelve README lines had no flag).
   const at = (file: string, prefix = ""): string => `${prefix}scripts/agent-runner/${file}`;
   const NAMES = Object.keys(REFUSING);
   const [SETUP, TICK, SUITES] = ["setup.ts", "tick.ts", "suites.ts"];
