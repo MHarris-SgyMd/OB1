@@ -6571,7 +6571,9 @@ supersession lock, and writes nothing else.
 - **A decided row is refused as a value,** `NOT_PENDING` with its status: a
   person's decision, and the pass's own rejection too, which a text move
   reopens. `NOT_FOUND` for an id of no proposal. A row already stale answers
-  `stands`, and nothing is written.
+  `stands`, and nothing is written. A row that was not pending when the
+  request was made and is pending under the locks answers `judged`: the
+  pass replaced it while the call waited, which is the judgement asked for.
 - **What follows is the pass's, unchanged:** the thought's pairs are judged
   again; a conflict found again at the floor replaces the row in place,
   pending under the pass's key; anything else settles it, rejected with the
@@ -6705,8 +6707,12 @@ unmoved (173, above): the way a pass reaches a pair that an earlier pass's
 pending proposal holds. It queues nothing, calls no model and takes no
 `--note`; a decided proposal is refused, exit 1, and so is a pair the
 candidate rule no longer admits (the reason named, the row left pending):
-the pass would settle it with no judgement, below. The line says where the
-row stands against the pass's pool, as `--list stale` does. It resolves no worker key:
+the pass would settle it with no judgement, below. The pair is read first,
+in a transaction of its own that holds the proposal's row alone and keeps
+nothing; the request is then one statement. The line says where the row
+stands against the pass's pool, as `--list stale` does. A request that waits
+behind the pass's replacement of the row is told the pair was judged again,
+and writes nothing. It resolves no worker key:
 the request records nobody. `--list stale` gives `--force` on a stale row's
 accept only where a text has moved, as on a pending row's. A stale
 row is the next pass's work whatever key wrote it, but for one on a pair that
@@ -10203,7 +10209,8 @@ bun board-findings.ts --url … --cap 2     # the 24-hour ceiling this run appli
   since it was last asserted. A settle reopened before 091 left no time, and
   that finding reads by its state now, which can only understate the rate;
   `--report` names 091 on a brain without it;
-  **open** — a proposal pending, or stale (a text moved) and not settled
+  **open** — a proposal pending, or stale (a text moved, or a rejudge was
+  asked) and not settled
   since it was last asserted, waiting on a re-judge or a reviewer, or a
   relation standing; or **unanswered**, open past `--days` (30), counted
   from the post — a finding the judge asserts again late in the window

@@ -8938,7 +8938,7 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
   await sql.close();
 }
 
-console.log("\n[20de] Migration 173: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row and then sets the replaced row stale; a re-apply is a no-op (SMD-4446 PR 4)");
+console.log("\n[20de] Migration 173: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row, is told the pair was judged and leaves the replaced row pending; a re-apply is a no-op (SMD-4446 PR 4)");
 {
   const the173 = MIGRATIONS.find((f) => /^\d{3}_rejudge_proposal\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the173.slice(0, 3);
@@ -9058,9 +9058,12 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
 
   // The row's own lock (review pass 2). The pass's replacement of a stale row takes the row alone, no advisory lock
   // (063's record_supersession_proposal). Held uncommitted, it makes a request for that proposal wait on the row,
-  // and once it commits the request reads the row as replaced: pending, and sets it stale in its turn. Read without
-  // the row's lock, the request saw the row still stale, answered that the request stands, and the proposal was
-  // pending a moment later with nobody asking.
+  // and once it commits the request reads the row as replaced: pending. Read without the row's lock, the request
+  // saw the row still stale and answered at once that the request stands.
+  // Review pass 4: the row was stale when the request was made and the pass has judged its pair since, which is
+  // what a request asks. So it is told so and writes nothing: the replaced row stays pending, under the pass's
+  // key. (Pass 2 had it set the fresh row stale in its turn: that judgement thrown away, and the pair judged a
+  // third time.)
   const V6 = "consolidate:stub+writer@p4d6";
   const fourth = new SQL({ url: URL_, max: 1 }), fifth = new SQL({ url: URL_, max: 1 });
   const fifthPid = Number((await fifth`SELECT pg_backend_pid() AS p`)[0].p);
@@ -9084,9 +9087,13 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
   const replacedRow = (await sql`SELECT status, judge_key FROM supersession_proposals WHERE id = ${asked.id}::uuid`)[0] as { status: string; judge_key: string };
   await fourth.close();
   await fifth.close();
-  assert(/^(transactionid|tuple)$/.test(replacedWait) && canon(afterReplaceSaid) === canon({ ok: true, action: "requested", id: asked.id, was: "pending", newer_id: asked.newer })
-      && replacedRow.status === "stale" && replacedRow.judge_key === V6,
-    `a request sent while the pass's replacement of the row is uncommitted waits on the row, which the replacement locks alone, then reads it as replaced and sets it stale in its turn (waited on ${replacedWait}; ${JSON.stringify(afterReplaceSaid)}; ${JSON.stringify(replacedRow)})`);
+  assert(/^(transactionid|tuple)$/.test(replacedWait) && canon(afterReplaceSaid) === canon({ ok: true, action: "judged", id: asked.id, was: "stale", newer_id: asked.newer })
+      && replacedRow.status === "pending" && replacedRow.judge_key === V6,
+    `a request sent while the pass's replacement of the row is uncommitted waits on the row, which the replacement locks alone, then is told the pair was judged while it waited and writes nothing: the replaced row stays pending under the pass's key (waited on ${replacedWait}; ${JSON.stringify(afterReplaceSaid)}; ${JSON.stringify(replacedRow)})`);
+  // …and asked again now, of the row as it stands, pending: an ordinary request.
+  const ofReplaced = await rejudge(asked.id);
+  assert(canon(ofReplaced) === canon({ ok: true, action: "requested", id: asked.id, was: "pending", newer_id: asked.newer }) && (await statusOf(asked.id)) === "stale",
+    `…and a request made once the replacement has committed finds the row pending and sets it stale (${JSON.stringify(ofReplaced)})`);
 
   // A re-apply is a no-op: the rows, the one form, the comment's one sentence.
   const [rowsNow, commentNow] = [await proposals(), await statusComment()];

@@ -300,7 +300,7 @@ import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { databaseUrl, type SessionSettings } from "./connect.ts";
-import { cliSelection, counts, has084, NO_102, notCandidateWhy, partsFlags, partsSelection, partsStore, printCounts, printQueue, printStatus, relationsOff, repoolForParts, repoolStale, review, selectionFlags, STALE_PAIR_TERMS_SQL, ticketCallsSaved, type Counts, type ReviewContext, type StalePairTerms } from "./consolidate-review.ts";
+import { cliSelection, counts, has084, HAS_079_SQL, NO_102, notCandidateWhy, partsFlags, partsSelection, partsStore, printCounts, printQueue, printStatus, relationsOff, repoolForParts, repoolStale, review, selectionFlags, STALE_PAIR_TERMS_SQL, ticketCallsSaved, type Counts, type ReviewContext, type StalePairTerms } from "./consolidate-review.ts";
 // test-live.ts imports these two from consolidate.ts, where they were before SMD-4313.
 export { capNote, pendingByPassLine } from "./consolidate-review.ts";
 
@@ -985,9 +985,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    * --status and --dry-run because the ticket asked that a run say how many
    * pairs it skipped (SMD-2448's second Work item).
    */
-  const has079 = await atStart(async () => ((await sql`
-    SELECT COALESCE((SELECT prosrc LIKE '%ob1:linked-tickets-not-paired%' FROM pg_proc WHERE oid = to_regprocedure('consolidation_candidates(uuid, int, float)')), false)
-           AND to_regprocedure('consolidation_linked_ticket_pairs_left_out(uuid, float)') IS NOT NULL AS has_079`) as { has_079: boolean }[])[0].has_079);
+  const has079 = await atStart(async () => ((await sql.unsafe(HAS_079_SQL)) as { has_079: boolean }[])[0].has_079);
   if (has079 === null) return stoppedWaiting();
   const HAS_079 = has079;
   /**

@@ -1,8 +1,9 @@
 // A supersession proposal's decision (SMD-3338): one guard for both doors —
 // db/consolidate.ts's --accept/--reject and the REST core's
 // review_supersession_proposal (store-sql.ts). 029's review function checks
-// what it checks (a text edited since judged, which is also what a stale row
-// is, 063; the direction; a pointer already held or a loop); the checks it
+// what it checks (a text edited since judged, as a stale row's most often is,
+// 063, though one set stale on request is not, 173; the direction; a pointer
+// already held or a loop); the checks it
 // does not make are this file's, read under its lock: an accept standing on a
 // lineage pair (070, SMD-2313) and one flagged WRITER (094, SMD-2707), each
 // waived by force alone, as --force waives them. One transaction holds the

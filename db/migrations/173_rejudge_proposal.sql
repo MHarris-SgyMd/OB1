@@ -33,6 +33,10 @@
 --         under the pass's reopens that one: 067);
 --       {ok: true, action: stands, id, was: stale, newer_id}: already stale.
 --         The request stands, and nothing is written;
+--       {ok: true, action: judged, id, was, newer_id}: the row was not
+--         pending when the request was made and is pending now: the pass
+--         judged its pair again while the request waited, which is what
+--         was asked. Nothing is written; `was` is the status found first;
 --       {ok: true, action: requested, id, was: pending, newer_id}: the row
 --         is set stale. Its verdict, reason, confidence, judge key and both
 --         fingerprints stay as judged, until the pass replaces or settles it.
@@ -103,7 +107,8 @@ RETURNS jsonb
 LANGUAGE plpgsql
 AS $$
 DECLARE
-  r supersession_proposals%ROWTYPE;
+  r      supersession_proposals%ROWTYPE;
+  v_seen text;
 BEGIN
   IF p_id IS NULL THEN
     RAISE EXCEPTION USING
@@ -119,6 +124,10 @@ BEGIN
   -- call until a replacement has committed: read without it, a row being
   -- replaced reads stale, and the answer would be that the request stands
   -- for a proposal that is pending a moment later.
+  --
+  -- The status as the request finds it, read before either lock, to tell a
+  -- row that became pending while this call waited (below).
+  SELECT status INTO v_seen FROM supersession_proposals WHERE id = p_id;
   PERFORM pg_advisory_xact_lock(hashtext('ob1:supersession-review'));
 
   SELECT * INTO r FROM supersession_proposals WHERE id = p_id FOR UPDATE;
@@ -138,6 +147,17 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'NOT_PENDING', 'id', p_id, 'status', r.status);
   END IF;
 
+  -- ob1:a-rejudge-is-of-the-row-as-asked — a CONTRACT SENTINEL (the 014
+  -- convention), read by db/test-schema.ts. A row that was stale when the
+  -- request was made and is pending under the locks was replaced by the
+  -- pass while this call waited on the row: its pair has just been judged
+  -- again, which is what a request asks. Set stale now, that judgement
+  -- would be thrown away unread and the pair judged a third time (review
+  -- pass 4 of SMD-4446 PR 4: it was).
+  IF v_seen IS DISTINCT FROM 'pending' THEN
+    RETURN jsonb_build_object('ok', true, 'action', 'judged', 'id', p_id, 'was', v_seen, 'newer_id', r.newer_id);
+  END IF;
+
   -- The status alone: the verdict, the reason, the judge key and both
   -- fingerprints stay as judged until the pass replaces or settles the row,
   -- and reviewed_at is NULL already (063's unreviewed CHECK reads pending
@@ -149,7 +169,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION rejudge_supersession_proposal(uuid) IS
-  'Asks for a pending supersession proposal''s pair to be judged again (173, SMD-4446): sets the row stale, so the next consolidation pass, whatever key wrote the row, judges the pair at the texts as they stand and replaces the row (a conflict found again at the floor: 063) or settles it (rejected with the pass''s note: 067); a decide-mode pass of version 6 records the pair''s settled parts first (151). For a pending proposal a pass that judges otherwise should see: a pair that holds a proposal that is not stale is never a candidate. Two answers write nothing and are values, each {ok: false, error, id}: NOT_FOUND (no such proposal, or a thought of its pair is gone and took it); NOT_PENDING, with status (accepted or rejected: a decision stands, and is undone by a decision). Otherwise {ok: true, action, id, was, newer_id}: action requested (was pending, now stale) or stands (already stale: nothing written); newer_id is the thought the pass pools for it. Only the status moves: the verdict, reason, judge key and fingerprints stay as judged, the lineage row is left alone, and no work is queued (the pass pools a stale row''s newer thought itself). Who asked is not recorded. Raises (invalid_parameter_value) on a NULL id. Takes the supersession advisory lock, then the row, as review_supersession_proposal does; the lock is held to the end of the caller''s transaction, so keep that transaction short (db/consolidate.ts reads the pair''s candidacy in it, one candidate read, to take the request back where the pass would settle the row unjudged). Writes no thought. Migration 173 / SMD-4446.';
+  'Asks for a pending supersession proposal''s pair to be judged again (173, SMD-4446): sets the row stale, so the next consolidation pass, whatever key wrote the row, judges the pair at the texts as they stand and replaces the row (a conflict found again at the floor: 063) or settles it (rejected with the pass''s note: 067); a decide-mode pass of version 6 records the pair''s settled parts first (151). For a pending proposal a pass that judges otherwise should see: a pair that holds a proposal that is not stale is never a candidate. Two answers write nothing and are values, each {ok: false, error, id}: NOT_FOUND (no such proposal, or a thought of its pair is gone and took it); NOT_PENDING, with status (accepted or rejected: a decision stands, and is undone by a decision). Otherwise {ok: true, action, id, was, newer_id}: action requested (was pending, now stale), stands (already stale: nothing written) or judged (not pending when the request was made and pending under the locks: the pass judged the pair again while the call waited, and nothing is written); newer_id is the thought the pass pools for it. Only the status moves: the verdict, reason, judge key and fingerprints stay as judged, the lineage row is left alone, and no work is queued (the pass pools a stale row''s newer thought itself). Who asked is not recorded. Raises (invalid_parameter_value) on a NULL id. Takes the supersession advisory lock, then the row, as review_supersession_proposal does; the lock is held to the end of the caller''s transaction, so call it as a statement of its own, as db/consolidate.ts does (its read of the pair''s candidacy comes first, in a transaction that takes no such lock). Above READ COMMITTED a row moved since the transaction''s snapshot raises a serialization failure at the row''s lock. Writes no thought. Migration 173 / SMD-4446.';
 
 -- ---------------------------------------------------------------------------
 -- 2. The status column's comment, which names one way to stale
