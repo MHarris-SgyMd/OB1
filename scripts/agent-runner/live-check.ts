@@ -50,6 +50,8 @@ type FetchScenario = {
    * current board-sync; unset, it carries none, so the check doesn't run, as before PR 3b.
    */
   near?: "free" | "live" | "lapsed" | "unknown" | "settled" | "own";
+  /** With `near: "own"`, the claims read of the neighbour throws, as a brain that timed out does (SMD-5415 review pass 1). */
+  ownClaimsThrow?: boolean;
 };
 
 /** A stubbed fetch for claims.ts that records every request, so a test asserts the order and that a step didn't run. */
@@ -69,6 +71,7 @@ function stubFetch(s: FetchScenario, seq: string[] = []): { fetch: Fetch; calls:
       return resp(200, { ticket: "SMD-9", known: s.near !== "unknown", neighbours: s.near === "live" ? one("live") : s.near === "lapsed" ? one("lapsed") : s.near === "settled" ? one("live").map((n) => ({ ...n, via: { key: "SMD-10", relation: "relates_to" } })) : s.near === "own" ? one("live").map((n) => ({ ...n, claims: n.claims.map((c) => ({ ...c, holder: "agent-runner", piece: null })) })) : [], waitingRead: true });
     }
     if (url.includes("/v1/claims?ticket=SMD-11&") && s.near === "own") {
+      if (s.ownClaimsThrow) throw new DOMException("timed out", "TimeoutError");
       return resp(200, { claims: [{ id: "c-SMD-11", issue: "SMD-11", piece: null, holder: "agent-runner", label: "l", state: "live", expiresAt: "2026-12-20T00:00:00.000Z" }], truncated: false });
     }
     if (url.includes("/renew") && method === "POST") {
@@ -482,8 +485,19 @@ export async function selfCheck(): Promise<number> {
         const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released", near: "own" }, {}, "work-failure", seen);
         (m.input.runInput as { state: string }).state = state;
         const r = await liveRun(m.input);
-        ok(r.stage === "ran" && (seen.neighbours?.passed?.[0] ?? "").startsWith("SMD-11 (related to it): the runner's own claim, on its draft PR waiting for review") && m.fetchCalls.some((c) => c.url.includes("/v1/claims?ticket=SMD-11&")),
+        ok(r.stage === "ran" && (seen.neighbours?.passed?.[0] ?? "").startsWith("SMD-11 (related to it): the runner's own claim, on a PR it published") && m.fetchCalls.some((c) => c.url.includes("/v1/claims?ticket=SMD-11&")),
           `the runner's own claim a link away, found after the claim, holds nothing: the run goes on, the claim named in the brief as its own (${JSON.stringify(seen.neighbours)})`);
+        // Review pass 1: the claims read throwing leaves the claim holding: released, nothing thrown (liveRun never throws).
+        const dir2 = join(root, "near-own-throws");
+        const state2 = join(dir2, "state");
+        startRecord(state2, { run: "R11", ticket: "SMD-11", base: "b".repeat(40), branch: "agent/smd-11-x" });
+        updateRecord(runDir(state2, "R11"), (r) => Object.assign(r, { head: "a".repeat(40), claimId: "c-SMD-11", pr: 311, step: "publish" }));
+        writeToken(claimsDir(dir2), { id: "c-SMD-11", token: "wc_x", ticket: "SMD-11", piece: null, lease_seconds: 604800 });
+        const m2 = makeInput(dir2, { brain: "stable", claim: "claimed", release: "released", near: "own", ownClaimsThrow: true }, {}, "work-failure", { claimId: undefined });
+        (m2.input.runInput as { state: string }).state = state2;
+        let threw: unknown = null;
+        const r2 = await liveRun(m2.input).catch((e) => { threw = e; return null; });
+        ok(threw === null && r2?.stage === "neighbour" && r2.released === "released", `a claims read that throws after the claim leaves the claim next door holding: released, nothing thrown (${String(threw ?? r2?.stage)})`);
       }
       {
         // Review pass 2: a release whose claim the brain had already ended (an operator, a take-over) is no claim left

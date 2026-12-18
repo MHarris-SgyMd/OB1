@@ -41,8 +41,15 @@ export async function ownClaimsFrom(
     const why = records.held.get(key);
     return why !== undefined ? { unreadable: why } : (byTicket.get(key) ?? []);
   };
+  // A claims read that throws (the brain timed out or refused the connection) is unreadable too: no claim is the
+  // runner's, so each holds as before, and neither the selection nor the run's read after its claim throws (review
+  // pass 1: liveRun never throws, and readNeighbours never fails the selection).
   return ownClaims(reads, runs, async (keys) => {
-    const got = await readClaims(keys);
-    return "unreadable" in got ? new Map() : got;
+    try {
+      const got = await readClaims(keys);
+      return "unreadable" in got ? new Map() : got;
+    } catch {
+      return new Map();
+    }
   });
 }
