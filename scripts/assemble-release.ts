@@ -394,14 +394,19 @@ export function frozenShasForRange(lo: number, hi: number, readMig: (n: number) 
  *     done: a stop before the fragments' removal, or a released record's fragment come back by a merge or a copy
  *     (check 15 refuses such a title on every pull request). The remedy finishes the cut: delete the fragment, write
  *     server-portable/version.ts. An uncommitted stop is also read by the last entry recorded at HEAD, titles edited
- *     or not; with HEAD's own words.
+ *     or not; with HEAD's own words. At HEAD every fragment still there was numbered by that cut (--write needs a
+ *     clean tree and numbers them all), so when one's title matches no file, some were retitled, and the cut is
+ *     undone rather than finished: finishing would leave the unmatched ones for the next cut to number again.
  * A last entry with no `changes` range is refused: the number reads it, and release-artifacts.ts refuses to tag such
- * an entry (every entry has one since SMD-1860). `tree.clean` is whether the working tree is clean, null when git
- * cannot say: a committed stop is undone from the commit before the cut, an uncommitted one with `git restore`.
+ * an entry (every entry has one since SMD-1860). `tree.tracked` names the entries of changes/ git tracks, null when
+ * git cannot say: a stop whose files are all tracked is committed and undone from the commit before the cut, one
+ * whose files none are is undone with `git restore`, and otherwise the words give both. Read from the files, not the
+ * tree's cleanliness: a committed stop in a tree dirty for another reason (the version bump the dry run asks for,
+ * say) is still committed, and `git restore` would put back the stop's own index and CHANGELOG.md section.
  * Not read: a stop after releases.json, committed, its files retitled since — no sign here reaches it. Null when
  * changes/ shows no stopped cut. Pure over a listing, so the self-check runs each state write() can stop in.
  */
-export function stoppedCut(entries: ChangeEntry[], releases: Pick<Release, "version" | "server" | "changes">[], tree: { clean: boolean | null; head: string | null }): string | null {
+export function stoppedCut(entries: ChangeEntry[], releases: Pick<Release, "version" | "server" | "changes">[], tree: { tracked: ReadonlySet<string> | null; head: string | null }): string | null {
   const { numbered, fragments } = classifyChanges(entries);
   if (fragments.length === 0) return null; // nothing pending: no cut stopped before removing its fragments
   const last = releases[releases.length - 1];
@@ -417,18 +422,23 @@ export function stoppedCut(entries: ChangeEntry[], releases: Pick<Release, "vers
   if (past.length) {
     // Before releases.json: undo the cut.
     const span = past.length === 1 ? `${CHANGES_REL}/${past[0].name}` : `${CHANGES_REL}/${past[0].name} to ${past[past.length - 1].name} (${past.length} files)`;
-    const undo = tree.clean === false
-      ? `the stop is not committed: delete ${span}, put changes/README.md and CHANGELOG.md back with \`git restore changes/README.md CHANGELOG.md\`, and run again`
-      : tree.clean === true
-        ? `the stop is committed: delete ${span}, restore changes/README.md and CHANGELOG.md from the commit before the cut (\`git restore --source=<that commit> -- changes/README.md CHANGELOG.md\`), commit, and run again`
-        : `delete ${span}, put changes/README.md and CHANGELOG.md back as they were before the cut, and run again`;
+    const tracked = tree.tracked === null ? null : past.filter((e) => tree.tracked!.has(e.name)).length; // tree.tracked checked non-null on the left
+    const uncommittedUndo = `delete ${span}, put changes/README.md and CHANGELOG.md back with \`git restore changes/README.md CHANGELOG.md\`, and run again`;
+    const committedUndo = `delete ${span}, restore changes/README.md and CHANGELOG.md from the commit before the cut (\`git restore --source=<that commit> -- changes/README.md CHANGELOG.md\`), commit, and run again`;
+    const undo = tracked === 0
+      ? `the stop is not committed (git tracks none of the files): ${uncommittedUndo}`
+      : tracked === past.length
+        ? `the stop is committed (git tracks the files): ${committedUndo}`
+        : `if the stop is not committed, ${uncommittedUndo}; if it is committed, ${committedUndo}`;
     const head = `${span} ${past.length === 1 ? "is" : "are"} numbered past ${recorded}, the last change releases.json records (release ${last!.version})`; // recorded is defined, so last is
     const theirs = matches.find((m) => m.file.n > recorded!); // past is non-empty only when recorded is defined
     if (theirs) return `${head}, and ${CHANGES_REL}/${theirs.file.name} carries ${theirs.fragment}'s record (same title) — a previous --write stopped after writing the numbered files, before releases.json; ${undo}`;
     return `${head}, and no fragment in ${CHANGES_REL}/ has ${past.length === 1 ? "its" : "their"} title — a previous --write stopped before releases.json and the titles were edited since, or a file was numbered by hand. A stopped cut: ${undo}. A file numbered by hand: make it a fragment again (${CHANGES_REL}/smd-NNNN.md, its ## Changelog and ## Record) for the cut to number`;
   }
   const atHead = last !== undefined && tree.head !== null && last.server === tree.head;
-  if (matches.length) {
+  // At HEAD, a fragment whose title matches no file is one the stopped cut numbered and a file retitled since:
+  // finishing would leave it for the next cut, so the cut is undone below.
+  if (matches.length && !(atHead && matches.length < fragments.length)) {
     // After releases.json: the fragment is numbered and recorded; finish the cut.
     const inRelease = (n: number) => releases.find((r) => r.changes && n >= r.changes[0] && n <= r.changes[1])?.version ?? "none";
     const list = matches.map((m) => `${m.fragment} as ${m.file.name} (release ${inRelease(m.file.n)})`).join(", ");
@@ -437,9 +447,10 @@ export function stoppedCut(entries: ChangeEntry[], releases: Pick<Release, "vers
     return `fragments still in ${CHANGES_REL}/ are already numbered, each file carrying its fragment's title: ${list} — a previous --write stopped after writing releases.json and before removing its fragments, or a released record's fragment came back by a merge or a copy; either way the fragment is done: ${finish}, and commit`;
   }
   if (atHead) {
-    // After releases.json, uncommitted, every title edited: which fragments the cut numbered is unknown, so undo it.
+    // After releases.json, uncommitted, some or every title edited: which file is which fragment's is unknown, so undo it.
     const [lo, hi] = last!.changes!; // atHead implies last, and a last entry without changes was refused above
-    return `releases.json's last entry, ${last!.version}, was recorded at HEAD (${tree.head}) while fragments are still in ${CHANGES_REL}/ — a previous --write, not committed, stopped after writing releases.json, and the titles of the files it wrote were edited since; undo it: delete the numbered files ${pad3(lo)} to ${pad3(hi)} that entry records, \`git restore changes CHANGELOG.md releases.json server-portable/version.ts\`, and run again`;
+    const unmatched = fragments.filter((f) => !matches.some((m) => m.fragment === f.name)).map((f) => f.name);
+    return `releases.json's last entry, ${last!.version}, was recorded at HEAD (${tree.head}) while fragments are still in ${CHANGES_REL}/ — a previous --write, not committed, stopped after writing releases.json and numbered every one of them, and the titles of files it wrote were edited since (${unmatched.join(", ")} ${unmatched.length === 1 ? "matches" : "match"} none); undo it: delete the numbered files ${pad3(lo)} to ${pad3(hi)} that entry records, \`git restore changes CHANGELOG.md releases.json server-portable/version.ts\`, and run again`;
   }
   return null;
 }
@@ -512,9 +523,8 @@ function buildPlan() {
   // A previous --write that stopped part-way leaves records beside the fragments
   // they came from; a second run would number them again. stoppedCut reads it by
   // the files' number and their titles, and an uncommitted one by HEAD (SMD-4655).
-  const status = gitStatus();
   const head = gitHead();
-  const stopped = stoppedCut(entries, releases, { clean: status === null ? null : status === "", head: head === "unknown" ? null : head });
+  const stopped = stoppedCut(entries, releases, { tracked: trackedChanges(), head: head === "unknown" ? null : head });
   if (stopped) throw new Error(stopped);
   // Merge order comes from each fragment's add commit; a shallow clone has one
   // commit and would order by ticket number, silently. Refuse it.
@@ -648,6 +658,16 @@ function write(plan: Plan) {
 function gitStatus() {
   try { return execFileSync("git", ["status", "--porcelain"], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
   catch { return null; } // no repository (a copied tree)
+}
+
+/** The names under changes/ git tracks (SMD-4655: whether a stopped cut is committed); null when git cannot say. */
+function trackedChanges(): Set<string> | null {
+  try {
+    const out = execFileSync("git", ["ls-files", "-z", "--", CHANGES_REL], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return new Set(out.split("\0").filter(Boolean).map((p) => p.slice(CHANGES_REL.length + 1)));
+  } catch {
+    return null; // no repository (a copied tree)
+  }
 }
 
 function isShallow() {
@@ -844,8 +864,10 @@ function selfCheck() {
     const files = cutFiles.slice(0, Math.min(k, 2)).map((f) => ({ name: f.name, text: retitle ? f.text.replace(/^# (\d+)\. /, "# $1. Retitled: ") : f.text }));
     return { entries: [...released, ...files, ...cutFrags.slice(Math.max(0, k - 6))], releases: k >= 5 ? [r1, r2] : [r1] };
   };
-  const uncommitted = { clean: false, head: "bbbb222" }; // the stop in the working tree, HEAD the commit the cut was planned at
-  const committed = { clean: true, head: "cccc333" }; // the stop committed, HEAD past it
+  // What git tracks: before the stop, the released files and the fragments; once it is committed, every file it wrote too.
+  const before = new Set([...released, ...cutFrags].map((f) => f.name));
+  const uncommitted = { tracked: before, head: "bbbb222" }; // the stop in the working tree, HEAD the commit the cut was planned at
+  const committed = { tracked: new Set([...before, ...cutFiles.map((f) => f.name)]), head: "cccc333" }; // the stop committed, HEAD past it
   ok(stoppedCut(stopAfter(0).entries, stopAfter(0).releases, committed) === null && stoppedCut(stopAfter(8).entries, stopAfter(8).releases, uncommitted) === null, "no stopped cut before write() starts, nor once it has removed the last fragment (SMD-4655)");
   for (let k = 1; k < steps.length; k++) {
     const { entries, releases } = stopAfter(k);
@@ -855,6 +877,10 @@ function selfCheck() {
       ok(now.includes("numbered past 19") && now.includes("before releases.json") && now.includes("the stop is not committed") && now.includes("`git restore changes/README.md CHANGELOG.md`"), `a cut stopped after ${steps[k - 1]}, not committed: refused, undone with git restore (SMD-4655)`);
       ok(then.includes("numbered past 19") && then.includes("before releases.json") && then.includes("the stop is committed") && then.includes("--source=<that commit>"), `a cut stopped after ${steps[k - 1]}, committed: refused, undone from the commit before the cut (SMD-4655)`);
       ok(now.includes(k === 1 ? "/020-a-seventh-title.md is numbered" : "/020-a-seventh-title.md to 021-an-eighth-title.md (2 files)"), `a cut stopped after ${steps[k - 1]}: the files it wrote are named (SMD-4655)`);
+      // Whether the stop is committed is read from its files, not the tree's cleanliness; git unable to say, or one
+      // file tracked and another not, gives both remedies.
+      const both = (m: string) => m.includes("if the stop is not committed, delete") && m.includes("if it is committed, delete") && m.includes("--source=<that commit>");
+      ok(both(stoppedCut(entries, releases, { tracked: null, head: null }) ?? "") && (k === 1 || both(stoppedCut(entries, releases, { tracked: new Set([...before, cutFiles[0].name]), head: "cccc333" }) ?? "")), `a cut stopped after ${steps[k - 1]}, git unable to say whether its files are committed, or only some committed: both remedies (SMD-4655)`);
       // SMD-4630's reviewer: a real --write stopped after its numbered files, each file's title edited, committed.
       const r = stopAfter(k, true);
       ok([stoppedCut(r.entries, r.releases, uncommitted) ?? "", stoppedCut(r.entries, r.releases, committed) ?? ""].every((m) => m.includes("numbered past 19") && m.includes("no fragment in changes/ has") && m.includes("titles were edited since") && m.includes("numbered by hand")), `a cut stopped after ${steps[k - 1]}, its files retitled since: refused by their number, committed or not (SMD-4655)`);
@@ -864,6 +890,13 @@ function selfCheck() {
       ok(then.includes("already numbered") && then.includes("(release 1.0.1)") && then.includes("stopped after writing releases.json") && then.includes(left) && then.includes("gen-version.ts") && !then.includes("HEAD"), `a cut stopped after ${steps[k - 1]}, committed: refused, finished by removing its fragments (SMD-4655)`);
       const r = stopAfter(k, true);
       ok((stoppedCut(r.entries, r.releases, uncommitted) ?? "").includes("undo it: delete the numbered files 020 to 021"), `a cut stopped after ${steps[k - 1]}, not committed, its files retitled since: refused by HEAD and undone (SMD-4655)`);
+      // One file retitled, the other not: finishing would delete only the matched fragment and leave the other for the
+      // next cut to number again, so at HEAD the cut is undone (a stop after smd-7.md's removal leaves smd-8.md alone).
+      if (k < 7) {
+        const part = { entries: [...released, cutFiles[0], { name: cutFiles[1].name, text: cutFiles[1].text.replace("# 21. ", "# 21. Retitled: ") }, ...cutFrags], releases: [r1, r2] };
+        const partNow = stoppedCut(part.entries, part.releases, uncommitted) ?? "";
+        ok(partNow.includes("undo it: delete the numbered files 020 to 021") && partNow.includes("(smd-8.md matches none)") && !partNow.includes("finish it"), `a cut stopped after ${steps[k - 1]}, not committed, one file retitled since: undone, not finished with a fragment left (SMD-4655)`);
+      }
     }
   }
   const handNumbered = [...released, { name: "020-by-hand.md", text: "# 20. By hand (SMD-9)\n" }, cutFrags[0]];
@@ -872,7 +905,7 @@ function selfCheck() {
   ok((stoppedCut(stopAfter(2).entries, [{ version: "1.0.0", server: "aaaa111" }], committed) ?? "").includes("records no change-file range"), "a last release entry with no `changes` is refused, not read as no stopped cut (SMD-4655)");
   const cameBack = stoppedCut([...released, { name: "smd-2.md", text: "---\ntype: fixed\nbump: patch\ntickets: [SMD-2]\n---\n## Changelog\nx (SMD-2).\n\n## Record\nAnother released title (SMD-2)\n" }], [r1], committed) ?? "";
   ok(cameBack.includes("smd-2.md as 019-another-released-title.md (release 1.0.0)") && cameBack.includes("came back by a merge"), "a released record's fragment come back by a merge is refused, the release that numbered it named (SMD-4655)");
-  ok(stoppedCut([...released, ...cutFrags], [], committed) === null && stoppedCut([...released, ...cutFrags], [r1], { clean: null, head: null }) === null, "no release yet, or git unable to say, and no sign: no stopped cut (SMD-4655)");
+  ok(stoppedCut([...released, ...cutFrags], [], committed) === null && stoppedCut([...released, ...cutFrags], [r1], { tracked: null, head: null }) === null, "no release yet, or git unable to say, and no sign: no stopped cut (SMD-4655)");
   if (bad === 0) console.log("assemble-release.ts self-check PASS");
   return bad === 0 ? 0 : 1;
 }
