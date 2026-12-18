@@ -73,8 +73,10 @@ yet built):
   Measured on 2026-12-18 (`brain-coordinator.md`, "Measured"): the reason
   given does not hold. n8n 2.40.6 wrote its trigger's request to its store with
   saving on and with saving off in a workflow's settings. The maintainer
-  decided that day that a run's input goes by reference; neither record is
-  rewritten to that yet (SMD-5535).
+  decided that day that a run's input goes by reference. Measured that way,
+  nothing was saved of JSON that nodes carried; an `application/octet-stream`
+  response left to the node was, and so was a node's data with progress
+  saving on. Neither record is rewritten to the decision yet (SMD-5535).
 - Gate 1's reading holds. With decision 2 reversed, every brain runs
   software under the SUL, which the maintainer accepted.
 
