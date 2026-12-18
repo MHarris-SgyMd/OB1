@@ -15477,9 +15477,11 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
 
   // A capture-only key: refused by scope before the store is asked, so nothing is written and no model is called.
   const touched: string[] = [];
-  const watched = new Proxy({}, { get: (_t, prop) => { touched.push(String(prop)); return async () => { throw new Error(`the store was asked ${String(prop)}`); }; } });
+  // No `then`: ctx.store() is awaited, and a thenable that never settles would hang the suite rather than fail the row.
+  const watched = new Proxy({}, { get: (_t, prop) => { if (prop === "then") return undefined; touched.push(String(prop)); return async () => { throw new Error(`the store was asked ${String(prop)}`); }; } });
   const capCore = createCore({ env: () => ({}) as never, door: "test", store: async () => watched as never });
-  const byHook = await capCore.capture({ name: "hook", scope: "capture", keyHash: "h" } as never, { content: "[43] a capture-only key's summary", support: record } as never);
+  const byHook = await capCore.capture({ name: "hook", scope: "capture", keyHash: "h" } as never, { content: "[43] a capture-only key's summary", support: record } as never)
+    .catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
   assert(!byHook.ok && byHook.refusal.code === "REFUSED_SUPPORT_SCOPE" && byHook.refusal.retryable === false && touched.length === 0 && REFUSAL_STATUS.REFUSED_SUPPORT_SCOPE === 403
       && /^Refused: `support` needs a key that can read — a capture-only key cannot send a support record\. Nothing was written\./.test(text43(say.renderCapture(byHook))),
     `a capture-only key's support is refused REFUSED_SUPPORT_SCOPE (403 over REST), final, before the store is asked, and said so (${byHook.ok ? "ok" : byHook.refusal.code}; asked ${touched.join(",") || "nothing"})`);
