@@ -14,13 +14,13 @@ import { join } from "node:path";
 import { claimsDir, hasToken, readToken, tokenState, writeToken } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { classify, commentFor, diedComment, endStrays, parsePs, PUBLISH_STALL_GAP_HOURS, PUBLISH_STALL_HOURS, PUBLISH_TRIES, REPORT_READ_HOURS, reconcile, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
+import { classify, commentFor, dirKind, diedComment, endStrays, parsePs, PUBLISH_STALL_GAP_HOURS, PUBLISH_STALL_HOURS, PUBLISH_TRIES, REPORT_READ_HOURS, reconcile, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
 import type { LivePublish } from "./live.ts";
 import type { PublishInput, PublishResult } from "./publish.ts";
 import { ticketNow } from "./board.ts";
 import { isPublished } from "./rework-reads.ts";
 import { readReading } from "./reading.ts";
-import { clonePath, isFinished, prBodyFile, readRecord, recordFile, reportFile, reviewCheckout, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
+import { clonePath, isFinished, prBodyFile, readRecord, recordFile, reportFile, reviewCheckout, roundPushOf, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
 import { keepReading, type ReportGitHub } from "./report.ts";
 
 const READY = "label-ready";
@@ -151,6 +151,8 @@ type GhScenario = {
   ci?: { finished: boolean; runs: number; failed: string[] } | "fail";
   prs?: readonly { number: number; url: string; createdAt: string | null }[] | "fail";
   del?: "deleted" | "gone" | "left" | "fail";
+  /** The PR's commits (SMD-5327 PR 2a: a round's unsettled push), as their ids, or a read that fails; `more` when GitHub listed as many as it lists. */
+  commits?: { shas: readonly string[]; more?: boolean } | "fail";
 };
 const PR_HEAD = "c".repeat(40);
 function stubGh(s: GhScenario, seq: string[]): { gh: PublishedGitHub; deletes: { branch: string; expect: string }[] } {
@@ -168,6 +170,10 @@ function stubGh(s: GhScenario, seq: string[]): { gh: PublishedGitHub; deletes: {
     prsFrom: async () => {
       seq.push("gh:prsFrom");
       return s.prs === "fail" ? { ok: false, detail: "GitHub answered 403 (rate limit)" } : { ok: true, prs: [...(s.prs ?? [])] };
+    },
+    commits: async () => {
+      seq.push("gh:commits");
+      return s.commits === "fail" ? { ok: false, detail: "GitHub answered 502" } : { ok: true, commits: (s.commits?.shas ?? [s.head ?? PR_HEAD]).map((sha) => ({ sha, parents: 1 })), more: s.commits?.more === true };
     },
     changesRequested: async () => {
       seq.push("gh:reviews");
@@ -277,8 +283,16 @@ export async function selfCheck(): Promise<number> {
       ok(classify({ ...base, outcome: "work-failure", claimEnd: "released", owed: [{ kind: "move", why: "m", at: "t", to: "Backlog" }] }, "file") === "owed", "a record that says how its claim ended, a token still beside it: owed, never taken for a hand-back not begun");
       ok(classify({ ...base, outcome: null, claimId: null }, "none") === "unclaimed", "no outcome and no claim: it stopped before it claimed");
       ok(classify({ ...base, outcome: null }, "none") === "released", "no outcome, its token gone: its claim was released");
+      // A rework round's own record (SMD-5327 PR 2a): read as a round first, whatever else it holds; settled with
+      // nothing owed, finished.
+      const ROUND = { n: 1, published: "run-0", pr: 12, claimId: "claim-1", startHead: "c".repeat(40), main: null, merged: null };
+      ok((["file", "none", "odd"] as const).every((t) => classify({ ...base, outcome: null, claimId: null, round: ROUND }, t) === "round" && classify({ ...base, outcome: null, pr: 12, round: ROUND }, t) === "round"), "a round's record with no outcome: a round, never published, died or released, whatever the token and even with a PR written in it");
+      ok(classify({ ...base, outcome: "work-failure", claimId: null, round: ROUND }, "none") === "finished", "a round's record settled with nothing owed: finished");
+      const nulled = { ...base, pr: 12, outcome: null, round: null as unknown as undefined };
+      ok(classify(nulled, "file") === "published" && isPublished(nulled), "a `round` of null, as unset fields are written, is no round: a published run reads as one (review pass 3)");
+      ok(classify({ ...base, outcome: "work-failure", owed: [], round: ROUND }, "file") === "finished", "a settled round's record naming a claim whose token is there: finished, never stranded, so no release of the published run's claim is owed (review pass 2)");
       // rework-reads.ts reads "published" without importing this file (an import cycle through report.ts): the two agree (SMD-5325).
-      const shapes = [{ pr: 12, outcome: null }, { pr: null, outcome: null }, { pr: 12, outcome: "work-failure" }, { pr: null, outcome: "passed" }, { pr: 12, outcome: null, claimId: null }, { pr: 12, outcome: null, step: "publish" }, { pr: null, outcome: null, step: "publish" }];
+      const shapes = [{ pr: 12, outcome: null }, { pr: null, outcome: null }, { pr: 12, outcome: "work-failure" }, { pr: null, outcome: "passed" }, { pr: 12, outcome: null, claimId: null }, { pr: 12, outcome: null, step: "publish" }, { pr: null, outcome: null, step: "publish" }, { pr: null, outcome: null, claimId: null, round: ROUND }, { pr: 12, outcome: null, round: ROUND }, { pr: null, outcome: "work-failure", claimId: null, round: ROUND }];
       ok(shapes.every((sh) => (["file", "none", "odd"] as const).every((t) => { const r = { ...base, ...sh } as typeof base; return isPublished(r) === (classify(r, t) === "published"); })), "rework-reads.ts isPublished answers as classify's published, whatever the token (SMD-5325)");
     });
 
@@ -903,6 +917,297 @@ export async function selfCheck(): Promise<number> {
       const z = pubDeps(theirs, {}, {}, { pr: "open", head: "e".repeat(40), ci: { finished: true, runs: 1, failed: [] } });
       await reconcile(z.d);
       ok(z.seq.includes("renew") && !z.seq.includes("gh:ci") && readRecord(theirs.dir).ci === undefined, "a head someone else pushed since: its CI isn't the runner's to say");
+    });
+
+    await section("a rework round that died: settled with nothing released and nothing published, its push then read from the PR (SMD-5327 PR 2a)", async () => {
+      const X = "d".repeat(40);
+      /** A published run with a round entry (`entry` over a started round with head X and no outcome of its push), and the round's own record, at `step` with a worker session when `worker`. */
+      const roundWorld = (entry: Partial<NonNullable<RunRecord["rounds"]>[number]> = {}, o: { step?: RunRecord["step"]; worker?: boolean; published?: string; ticket?: string } = {}) => {
+        const w = pubWorld((r) => { r.rounds = [{ n: 1, run: `${r.run}r1`, readAt: "2026-12-01T00:00:00.000Z", sessionStarted: false, pushedHead: X, ...entry }]; });
+        const rr = startRecord(w.state, { run: `${w.run}r1`, ticket: o.ticket ?? "SMD-9", base: H, branch: "agent/smd-9-fix-it" });
+        const rdir = runDir(w.state, rr.run);
+        updateRecord(rdir, (r) => {
+          r.step = o.step ?? "gate";
+          r.round = { n: 1, published: o.published === "self" ? rr.run : (o.published ?? w.run), pr: 12, claimId: "claim-1", startHead: H, main: null, merged: null };
+          if (o.worker !== false) r.sessions = [{ role: "worker", turns: 3, costUsd: 1, ended: "finished" }];
+        });
+        return { ...w, rdir };
+      };
+      const w = roundWorld();
+      mkdirSync(clonePath(w.rdir), { recursive: true });
+      const x = pubDeps(w, {}, {}, { pr: "open", head: X, ci: { finished: false, runs: 1, failed: [] } });
+      const res = await reconcile(x.d);
+      ok(!existsSync(clonePath(w.rdir)), "its clone is deleted, its leftovers known to be ended (review pass 1)");
+      const round = readRecord(w.rdir);
+      const pub = readRecord(w.dir);
+      ok(round.outcome === "work-failure" && round.died?.step === "gate" && round.owed.length === 0 && round.claimId === null && round.pr === null, "the round's own record settles a work failure, found dead at its step, owing nothing");
+      ok(!x.fetchCalls.some((c) => c.url.includes("/release")) && hasToken(claimsDir(w.runnerDir), "claim-1") && pub.outcome === null && pub.claimEnd === undefined, "nothing is released: the published run's record keeps the claim and its token, still published");
+      ok(!x.seq.includes("gh:prsFrom") && comments(x.gqlCalls) === 0 && updates(x.seq).length === 0, "no publish is looked for or retried, and nothing is written to Linear");
+      const e = pub.rounds?.[0];
+      ok(e?.sessionStarted === true && e.pushed === "yes" && typeof e.endedAt === "string" && e.ended === "died at step gate", "its entry ends with its session counted; the head it wrote is the PR's head, so its push landed, read in the same tick");
+      ok(res.reports.find((rp) => rp.run === `${w.run}r1`)?.kind === "round" && res.reports.find((rp) => rp.run === w.run)?.did.some((t) => t.includes("rework round 1's push landed")) === true, "the tick's log names the round, and the published run's settling of its push");
+      const again = pubDeps(w, {}, {}, { pr: "open", head: X });
+      await reconcile(again.d);
+      ok(readRecord(w.rdir).outcome === "work-failure" && readRecord(w.dir).rounds?.length === 1 && !again.fetchCalls.some((c) => c.url.includes("/release")), "the next tick finds the round finished: nothing written twice, nothing released");
+
+      // Ended before its worker session: an environment failure, its entry not counted; a head never written stays no push.
+      const early = roundWorld({ pushedHead: null }, { step: "prepare", worker: false });
+      await reconcile(pubDeps(early, {}, {}, { pr: "open" }).d);
+      const ee = readRecord(early.dir).rounds?.[0];
+      ok(readRecord(early.rdir).outcome === "env-failure" && ee?.sessionStarted === false && ee.pushed === undefined && ee.ended === "died at step prepare", "a round dead before its worker session: an environment failure, its entry ended uncounted and with no push");
+      // At step work, killed before its session's entry was written (run.ts sets the step before it builds the brief):
+      // not begun, as the day's count reads it (review pass 1).
+      const gap = roundWorld({ pushedHead: null }, { step: "work", worker: false });
+      await reconcile(pubDeps(gap, {}, {}, { pr: "open" }).d);
+      ok(readRecord(gap.rdir).outcome === "env-failure" && readRecord(gap.dir).rounds?.[0]?.sessionStarted === false, "a round at step work with no worker session written: an environment failure, uncounted, as the day counts it");
+
+      // Settled with steps still owed (no round writes any yet: they are SMD-5328's): left as they are, never retried
+      // as a first run's (review pass 1).
+      const owes = roundWorld();
+      updateRecord(owes.rdir, (r) => { r.outcome = "work-failure"; r.endedAt = "2026-12-01T02:00:00.000Z"; r.owed = [{ kind: "comment", why: "say the round", at: "t" }, { kind: "label", why: "relabel", at: "t" }]; });
+      const ox = pubDeps(owes, {}, {}, { pr: "open", head: X });
+      const ores = await reconcile(ox.d);
+      ok(readRecord(owes.rdir).owed.length === 2 && comments(ox.gqlCalls) === 0 && updates(ox.seq).length === 0 && ores.reports.find((rp) => rp.run === `${owes.run}r1`)?.kind === "round" && reconcileLines(ores).some((l) => l.includes("doesn't retry for a round yet")), "a settled round that owes steps: they are kept, nothing is written to Linear, and the log says they wait for SMD-5328");
+
+      // Its processes not yet ended: left, as a first run's death is.
+      const live = roundWorld();
+      const lx = deps(live, {}, {}, { problem: "ps failed" }, {}, { pr: "open", head: X });
+      await reconcile(lx.d);
+      ok(readRecord(live.rdir).outcome === null && readRecord(live.dir).rounds?.[0]?.endedAt === undefined, "with its leftover processes unknown, the round is left for the next tick");
+
+      // A published run's name that is a path, or a record of another ticket: nothing is written there.
+      const odd = roundWorld({}, { published: "../x" });
+      const oddRes = await reconcile(pubDeps(odd, {}, {}, { pr: "open", head: X }).d);
+      ok(readRecord(odd.rdir).outcome === "work-failure" && readRecord(odd.rdir).notes.some((t) => t.includes("isn't named as a run")) && readRecord(odd.dir).rounds?.[0]?.endedAt === undefined && oddRes.reports.length > 0, "a published run named by a path: the round settles, and no other record is written");
+      const self = roundWorld({}, { published: "self" });
+      await reconcile(pubDeps(self, {}, {}, { pr: "open", head: X }).d);
+      ok(readRecord(self.rdir).notes.some((t) => t.includes("isn't named as a run")) && !readRecord(self.rdir).notes.some((t) => t.includes("holds no open entry")), "a round naming its own record as the published run's: not taken as one (review pass 2)");
+      // The published run's record can't be written: the round is left for the next tick, its entry not lost; no such
+      // record at all: nothing to end, the round settles (review pass 3).
+      if (process.getuid?.() !== 0) {
+        const locked = roundWorld();
+        chmodSync(locked.dir, 0o500);
+        try {
+          const lr = await reconcile(pubDeps(locked, {}, {}, { pr: "open", head: X }).d);
+          ok(readRecord(locked.rdir).outcome === null && reconcileLines(lr).some((l) => l.includes("left for the next tick")), "its published run's record can't be written: the round is left for the next tick, said");
+        } finally {
+          chmodSync(locked.dir, 0o700);
+        }
+        await reconcile(pubDeps(locked, {}, {}, { pr: "open", head: X }).d);
+        ok(readRecord(locked.rdir).outcome === "work-failure" && readRecord(locked.dir).rounds?.[0]?.sessionStarted === true, "writable again: the next tick settles the round and ends its entry");
+      }
+      const torn = roundWorld();
+      writeFileSync(recordFile(torn.dir), "{ torn", { mode: 0o600 });
+      await reconcile(pubDeps(torn, {}, {}, { pr: "open", head: X }).d);
+      ok(readRecord(torn.rdir).outcome === "work-failure" && readRecord(torn.rdir).notes.some((t) => t.includes("couldn't be read as one")), "its published run's record torn, which no retry mends: the round settles, said (review pass 4)");
+      // Two entries of one number, from two runs: only the round's own is ended (review pass 4).
+      const twin = roundWorld();
+      updateRecord(twin.dir, (r) => { r.rounds = [...(r.rounds ?? []), { n: 1, run: "another-run", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: false, pushedHead: null }]; });
+      await reconcile(pubDeps(twin, {}, {}, { pr: "open", head: X }).d);
+      const tw = readRecord(twin.dir).rounds ?? [];
+      ok(tw.find((e) => e.run === "another-run")?.endedAt === undefined && tw.find((e) => e.run === `${twin.run}r1`)?.endedAt !== undefined, "two entries of its number: only the one naming its run is ended");
+      // A round's record naming the claim, its end recorded, a token beside it: the token is the published run's, kept
+      // (review pass 6).
+      const named = roundWorld();
+      updateRecord(named.rdir, (r) => { r.outcome = "work-failure"; r.claimId = "claim-1"; r.claimEnd = "released"; });
+      const nx = pubDeps(named, {}, {}, { pr: "open", head: X });
+      await reconcile(nx.d);
+      ok(hasToken(claimsDir(named.runnerDir), "claim-1") && readRecord(named.dir).outcome === null && comments(nx.gqlCalls) === 0, "a round's record naming the claim with its end: the published run's token kept, the run not taken");
+      // A published name that is a link out of the runs: nothing written through it (review pass 6).
+      const linked = roundWorld({}, { published: "linked-run" });
+      symlinkSync(linked.dir, runDir(linked.state, "linked-run"));
+      await reconcile(pubDeps(linked, {}, {}, { pr: "open", head: X }).d);
+      ok(readRecord(linked.rdir).notes.some((t) => t.includes("no directory under the runs")) && readRecord(linked.dir).rounds?.[0]?.endedAt === undefined, "a published name that is a link: the round settles, nothing written through the link");
+      // A look at the published directory that fails for a reason a later tick may mend says nothing of what is there:
+      // the round waits for that tick, never settled as if no directory were there (the boyscout read).
+      const failing = (code: string) => (): never => { throw Object.assign(new Error(code), { code }); };
+      ok(typeof dirKind("x", failing("EACCES")) === "object" && dirKind("x", failing("ENOENT")) === "gone" && dirKind("x", failing("ELOOP")) === false && dirKind("x", () => ({ isDirectory: () => true })) === true, "the published directory's look: a failure that may mend is its own answer, apart from nothing there or no directory");
+      const gone = roundWorld({}, { published: "run-none" });
+      await reconcile(pubDeps(gone, {}, {}, { pr: "open", head: X }).d);
+      ok(readRecord(gone.rdir).outcome === "work-failure" && readRecord(gone.rdir).notes.some((t) => t.includes("isn't there")), "no record by its published run's name: the round settles, nothing to end");
+      // A round's record with a PR written in it and a publish owed is never taken for a published run's (review pass 3).
+      const withPr = roundWorld();
+      updateRecord(withPr.rdir, (r) => { r.pr = 12; r.owed = [{ kind: "publish", why: "p", at: "t" }]; });
+      await reconcile(pubDeps(withPr, {}, {}, { pr: "open", head: X }).d);
+      ok(!readRecord(withPr.rdir).notes.some((t) => t.includes("its owed publish is done")) && !readRecord(withPr.rdir).owed.some((o) => o.kind === "move"), "a round's record with a PR and a publish owed: not settled as a published run's, no move owed onto it");
+      const other = roundWorld({}, { ticket: "SMD-10" });
+      await reconcile(pubDeps(other, {}, {}, { pr: "open", head: X }).d);
+      ok(readRecord(other.rdir).notes.some((t) => t.includes("is of SMD-9, not SMD-10")) && readRecord(other.dir).rounds?.[0]?.endedAt === undefined, "a published record of another ticket: no round entry ended there");
+    });
+
+    await section("a round's push that may or may not have landed is settled from the PR: its head, then its commits (SMD-5327 PR 2a)", async () => {
+      const X = "d".repeat(40);
+      const Y = "e".repeat(40);
+      const maybe = (more: Partial<NonNullable<RunRecord["rounds"]>[number]> = {}) => pubWorld((r) => { r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "maybe", endedAt: "2026-12-01T01:00:00.000Z", ...more }]; });
+      const settled = async (gs: GhScenario, more = {}) => {
+        const w = maybe(more);
+        const x = pubDeps(w, {}, {}, { pr: "open", ci: { finished: false, runs: 1, failed: [] }, ...gs });
+        await reconcile(x.d);
+        return { pushed: readRecord(w.dir).rounds?.[0]?.pushed, seq: x.seq };
+      };
+      const atHead = await settled({ head: X });
+      ok(atHead.pushed === "yes" && !atHead.seq.includes("gh:commits"), "the round's head is the PR's head: landed, the PR's commits not read");
+      ok((await settled({ head: Y, commits: { shas: [H, X, Y] } })).pushed === "yes", "someone pushed over it since: its head among the PR's commits, landed");
+      ok((await settled({ head: H, commits: { shas: [H] } })).pushed === "no", "neither the head nor among the commits: it didn't land");
+      ok((await settled({ head: H, commits: "fail" })).pushed === "maybe", "the commits can't be read: left a maybe, read again next tick");
+      ok((await settled({ head: H, commits: { shas: [H], more: true } })).pushed === "maybe", "as many commits as GitHub lists, the head not among them: left a maybe");
+      ok((await settled({ head: X }, { pushed: undefined, endedAt: undefined })).pushed === "yes", "a head written with no outcome and no end (killed mid-push) is settled the same way");
+      ok((await settled({ pr: "merged", head: X })).pushed === "yes" && (await settled({ pr: "closed", head: H, commits: { shas: [H] } })).pushed === "no", "the PR merged or closed meanwhile: settled all the same, before its end is settled, landed or not (review pass 1)");
+      // Merged with its commits unread: the PR's end waits a tick, since it is settled once and a read again may settle the
+      // push; a list cut short won't read otherwise, so the end is settled and the push left unknown (review pass 2).
+      const held = maybe();
+      const hx = pubDeps(held, {}, {}, { pr: "merged", head: H, commits: "fail" });
+      const hres = await reconcile(hx.d);
+      const hrec = readRecord(held.dir);
+      ok(hrec.outcome === null && hrec.rounds?.[0]?.pushed === "maybe" && !hx.fetchCalls.some((c) => c.url.includes("/release")) && comments(hx.gqlCalls) === 0 && reconcileLines(hres).some((l) => l.includes("its end waits for the next tick")), "merged, the commits unread: nothing settled, released or said, its end left for the next tick");
+      const hy = pubDeps(held, {}, {}, { pr: "merged", head: H, commits: { shas: [H, X] } });
+      await reconcile(hy.d);
+      ok(readRecord(held.dir).rounds?.[0]?.pushed === "yes" && readRecord(held.dir).prEnd?.state === "merged", "the next tick reads the commits: the push settled, then the PR's end");
+      // Every end waits on such a read, not only a merged or closed PR's: a hand-over, a claim taken, and a PR found merged
+      // on the read again after a renewal on a closed ticket (review pass 3).
+      for (const [what, f, g, gs] of [
+        ["changes asked for", {}, {}, { by: ["maintainer"] }],
+        ["the ticket assigned", {}, { assignee: "Someone" }, {}],
+        ["the claim ended by board-sync", { renew: "ended" as const }, {}, {}],
+        ["merged on the read again after a closed ticket's renewal", { renew: "closed" as const }, {}, { prSeq: ["open", "merged"] as ("open" | "merged")[] }],
+        ["the brain having no such claim", { renew: "notfound" as const }, {}, {}],
+      ] as const) {
+        const v = maybe();
+        const vx = pubDeps(v, f, g, { pr: "open", head: H, commits: "fail", ...gs });
+        const vr = await reconcile(vx.d);
+        const vrec = readRecord(v.dir);
+        ok(vrec.outcome === null && vrec.rounds?.[0]?.pushed === "maybe" && !vx.fetchCalls.some((c) => c.url.includes("/release")) && comments(vx.gqlCalls) === 0 && updates(vx.seq).length === 0 && reconcileLines(vr).some((l) => l.includes("its end waits for the next tick")) && hasToken(claimsDir(v.runnerDir), "claim-1"), `${what}, the round's commits unread: its end waits a tick, nothing released or written, its token kept`);
+      }
+      const asked = maybe();
+      await reconcile(pubDeps(asked, {}, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] }).d);
+      await reconcile(pubDeps(asked, {}, {}, { pr: "open", head: H, commits: { shas: [H, X] }, by: ["maintainer"] }).d);
+      ok(readRecord(asked.dir).rounds?.[0]?.pushed === "yes" && readRecord(asked.dir).prEnd?.state === "handed", "the next tick reads the commits: the push settled, then the hand-over");
+      // The wait is bounded: a round that ended over a day ago holds its published run's end no longer (review pass 3).
+      const stale = maybe({ endedAt: "2026-11-29T00:00:00.000Z" });
+      const sr = await reconcile(pubDeps(stale, {}, {}, { pr: "merged", head: H, commits: "fail" }).d);
+      ok(readRecord(stale.dir).prEnd?.state === "merged" && readRecord(stale.dir).rounds?.[0]?.pushed === "maybe" && reconcileLines(sr).some((l) => l.includes("left unknown")), "merged, the commits unread, the round ended over a day ago: the end settled, the push left unknown, said");
+      // A round's entry its round's settle hasn't reached (its leftovers not ended, its record torn): a head written with no
+      // end and its session not yet said started is still a push to read, its wait bounded from its read time and a run's
+      // longest (review pass 4).
+      const open = (readAt: string) => pubWorld((r) => { r.rounds = [{ n: 1, run: "rr", readAt, sessionStarted: false, pushedHead: X }]; });
+      const atX = open("2026-12-01T23:00:00.000Z");
+      await reconcile(pubDeps(atX, {}, {}, { pr: "merged", head: X }).d);
+      ok(readRecord(atX.dir).rounds?.[0]?.pushed === "yes" && readRecord(atX.dir).prEnd?.state === "merged", "an entry not yet ended, its head written, its session not said started: its push read, landed, before the PR's end");
+      const fresh = open("2026-12-01T23:00:00.000Z");
+      const fr = await reconcile(pubDeps(fresh, {}, {}, { pr: "merged", head: H, commits: "fail" }).d);
+      ok(readRecord(fresh.dir).outcome === null && reconcileLines(fr).some((l) => l.includes("its end waits for the next tick")), "such an entry with the commits unread, read an hour ago: the end waits, bounded from its read time");
+      // Its head not among the commits yet: its round's leftovers may still push, so no "didn't land" while the wait lasts;
+      // past it, didn't land (review pass 5).
+      const notYet = open("2026-12-01T23:00:00.000Z");
+      const ny = await reconcile(pubDeps(notYet, {}, {}, { pr: "open", head: H, commits: { shas: [H] } }).d);
+      ok(readRecord(notYet.dir).rounds?.[0]?.pushed === undefined && reconcileLines(ny).some((l) => l.includes("isn't among") && l.includes("read again next tick")), "an entry not yet ended, its head not among the commits: not settled as no push while its wait lasts");
+      const longGone = open("2026-11-28T00:00:00.000Z");
+      await reconcile(pubDeps(longGone, {}, {}, { pr: "open", head: H, commits: { shas: [H] } }).d);
+      ok(readRecord(longGone.dir).rounds?.[0]?.pushed === "no", "past its wait, the head not among the commits: it didn't land");
+      // A merged or closed PR's commits are fixed: an entry not yet ended whose head isn't among them didn't land, at once
+      // (review pass 6).
+      const mergedNot = open("2026-12-01T23:00:00.000Z");
+      await reconcile(pubDeps(mergedNot, {}, {}, { pr: "merged", head: H, commits: { shas: [H] } }).d);
+      ok(readRecord(mergedNot.dir).rounds?.[0]?.pushed === "no" && readRecord(mergedNot.dir).prEnd?.state === "merged", "merged, an entry not yet ended whose head isn't among its commits: didn't land, and the end settled, with no wait");
+      // A time ahead of the clock is out of the wait (review pass 6).
+      const ahead = open("2027-03-01T00:00:00.000Z");
+      await reconcile(pubDeps(ahead, {}, {}, { pr: "open", head: H, commits: { shas: [H] } }).d);
+      ok(readRecord(ahead.dir).rounds?.[0]?.pushed === "no", "an entry read at a time ahead of the clock: out of the wait, its head not among the commits, didn't land");
+      const aheadEnd = maybe({ endedAt: "2027-03-01T00:00:00.000Z" });
+      await reconcile(pubDeps(aheadEnd, {}, {}, { pr: "merged", head: H, commits: "fail" }).d);
+      ok(readRecord(aheadEnd.dir).prEnd?.state === "merged", "a round ended at a time ahead of the clock, its commits unread: no wait, the end settled");
+      const old = open("2026-11-28T00:00:00.000Z");
+      await reconcile(pubDeps(old, {}, {}, { pr: "merged", head: H, commits: "fail" }).d);
+      ok(readRecord(old.dir).prEnd?.state === "merged" && roundPushOf(readRecord(old.dir).rounds![0]!) === "maybe", "read days ago: past the bound, the end settled, the push left unknown");
+      // A hold on a hand-over renews the claim all the same, a day's token raised to a week (review pass 4).
+      const dayToken = maybe();
+      writeToken(claimsDir(dayToken.runnerDir), { id: "claim-1", token: `wc_${"a".repeat(64)}`, ticket: "SMD-9", piece: null, lease_seconds: 86400 });
+      const dx = pubDeps(dayToken, {}, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] });
+      await reconcile(dx.d);
+      ok(readRecord(dayToken.dir).outcome === null && renewLease(dx.fetchCalls) === 604800 && readToken(claimsDir(dayToken.runnerDir), "claim-1").lease_seconds === 604800, "a hand-over held for the push's read: the claim renewed for a week, its token's lease raised");
+      // A held renewal's answer is read: a revival naming a claim made meanwhile is recorded, since that reply alone
+      // names it, and no lease's end is written for it (review pass 5).
+      const revived = maybe();
+      const rx = pubDeps(revived, { renew: "revived" }, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] });
+      await reconcile(rx.d);
+      const rrec = readRecord(revived.dir);
+      ok(rrec.outcome === null && typeof rrec.claimLost?.why === "string" && rrec.leaseEnd === undefined, "a held hand-over whose renewal revived the claim with another made meanwhile: the loss recorded, no lease's end written");
+      await reconcile(pubDeps(revived, {}, {}, { pr: "open", head: H, commits: { shas: [H, X] } }).d);
+      ok(readRecord(revived.dir).prEnd?.state === "taken", "the next tick, the hand-over gone and the commits read: the loss settles it as taken");
+      // Within the lease as last known no lapse was possible: the new end is written; past it, none (review pass 6).
+      const plain = maybe();
+      updateRecord(plain.dir, (r) => { r.leaseEnd = "2026-12-05T00:00:00.000Z"; });
+      await reconcile(pubDeps(plain, {}, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] }).d);
+      ok(readRecord(plain.dir).leaseEnd !== "2026-12-05T00:00:00.000Z" && typeof readRecord(plain.dir).leaseEnd === "string", "a held renewal that lands within the lease as last known: its new end written");
+      const lapsedHold = maybe();
+      updateRecord(lapsedHold.dir, (r) => { r.leaseEnd = "2026-11-20T00:00:00.000Z"; });
+      await reconcile(pubDeps(lapsedHold, {}, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] }).d);
+      ok(readRecord(lapsedHold.dir).leaseEnd === "2026-11-20T00:00:00.000Z", "past the lease as last known: no end written, so the next tick still checks for a lapse");
+      // The renewal's other answers while an end waits: a retry is said; a claim taken on the normal path is recorded too
+      // (review pass 6).
+      const una = maybe();
+      const ur = await reconcile(pubDeps(una, { renew: "unattributed" }, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] }).d);
+      ok(reconcileLines(ur).some((l) => l.includes("its claim's renewal, while its end waits")), "a held renewal the registry can't attribute: said");
+      const claimed = maybe();
+      await reconcile(pubDeps(claimed, { renew: "claimed" }, {}, { pr: "open", head: H, commits: "fail" }).d);
+      ok(readRecord(claimed.dir).outcome === null && typeof readRecord(claimed.dir).claimLost?.why === "string", "the normal renewal says the work is claimed while an end waits: the loss recorded for the next tick");
+      const goneTicket = maybe();
+      const gx = pubDeps(goneTicket, {}, { readFail: "gone" }, { pr: "open", head: H, commits: "fail" });
+      await reconcile(gx.d);
+      ok(readRecord(goneTicket.dir).outcome === null && gx.fetchCalls.some((c) => c.url.includes("/renew")), "the ticket gone from Linear, held for the push's read: renewed all the same");
+      const cut = maybe();
+      await reconcile(pubDeps(cut, {}, {}, { pr: "closed", head: H, commits: { shas: [H], more: true } }).d);
+      ok(readRecord(cut.dir).prEnd?.state === "closed" && readRecord(cut.dir).rounds?.[0]?.pushed === "maybe", "closed, its commits cut short: the end settled, the push left unknown, since a read again would read the same");
+      const pr = await settled({ pr: "fail" as const });
+      ok(pr.pushed === "maybe" && !pr.seq.includes("gh:commits"), "the PR can't be read: nothing settled");
+    });
+
+    await section("CI is read and said on the head the runner last pushed, a round's once its push landed, once for each such head (SMD-5327 PR 2a)", async () => {
+      const X = "d".repeat(40);
+      const w = pubWorld((r) => { r.ci = { head: H, failed: [] }; r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "yes", endedAt: "2026-12-01T01:00:00.000Z" }]; });
+      const x = pubDeps(w, {}, {}, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: ["Brain Checks"] } });
+      await reconcile(x.d);
+      const rec = readRecord(w.dir);
+      ok(x.seq.includes("gh:ci") && rec.ci?.head === X && rec.ci.failed.join() === "Brain Checks", "CI said on the first run's head before; the round's head is read and recorded");
+      ok(comments(x.gqlCalls) === 1 && commentBody(x.gqlCalls).includes(X.slice(0, 12)) && updates(x.seq).join() === "update:-:labels", "its result commented, naming the round's head, and a failure labels the ticket for a person");
+      ok(rec.firstCi?.head === H && rec.firstCi.failed.length === 0, "the first run's CI word is kept apart, for the report's first go (review pass 3)");
+      const again = pubDeps(w, {}, {}, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: [] } });
+      await reconcile(again.d);
+      ok(!again.seq.includes("gh:ci") && comments(again.gqlCalls) === 0, "said once for that head");
+      const open = pubWorld((r) => { r.ci = { head: H, failed: [] }; r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "maybe", endedAt: "2026-12-01T01:00:00.000Z" }]; });
+      const y = pubDeps(open, {}, {}, { pr: "open", head: H, commits: "fail", ci: { finished: true, runs: 1, failed: [] } });
+      const yr = await reconcile(y.d);
+      ok(!y.seq.includes("gh:ci") && reconcileLines(yr).some((l) => l.includes("CI waits")), "a round's push unsettled: the head isn't known, so CI waits, saying so");
+      // An earlier head's CI comment and relabel still owed (Linear refusing them), and CI then finishing on the round's head:
+      // one comment and at most one relabel owed, and a pass drops the relabel owed for the earlier failure (review pass 1).
+      const owedFrom = (label: "ci" | "other") => {
+        return pubWorld((r) => {
+          r.ci = { head: H, failed: ["Brain Checks"] };
+          r.owed = [{ kind: "comment", why: "ci", at: "t1", about: "ci" }, label === "ci" ? { kind: "label", why: "CI failed", at: "t1", about: "ci" } : { kind: "label", why: "taken", at: "t1" }];
+          r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "yes", endedAt: "2026-12-01T01:00:00.000Z" }];
+        });
+      };
+      const passed = owedFrom("ci");
+      await reconcile(pubDeps(passed, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: [] } }).d);
+      const po = readRecord(passed.dir).owed;
+      ok(readRecord(passed.dir).ci?.head === X && po.filter((o) => o.kind === "comment" && o.about === "ci").length === 1 && !po.some((o) => o.kind === "label"), "CI passed on the round's head: one CI comment owed, and the relabel owed for the earlier head's failure dropped");
+      const red2 = owedFrom("ci");
+      await reconcile(pubDeps(red2, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: ["Brain Checks"] } }).d);
+      const ro = readRecord(red2.dir).owed;
+      ok(ro.filter((o) => o.kind === "comment" && o.about === "ci").length === 1 && ro.filter((o) => o.kind === "label").length === 1, "CI failed on the round's head too: still one CI comment and one relabel owed");
+      const fresh = pubWorld((r) => { r.ci = { head: H, failed: [] }; r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "yes", endedAt: "2026-12-01T01:00:00.000Z" }]; });
+      await reconcile(pubDeps(fresh, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: ["Brain Checks"] } }).d);
+      ok(readRecord(fresh.dir).owed.some((o) => o.kind === "label" && o.about === "ci"), "the relabel step 0 owes for a CI failure is marked as CI's, so a later pass can drop it (review pass 2)");
+      const otherLabel = owedFrom("other");
+      await reconcile(pubDeps(otherLabel, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: [] } }).d);
+      ok(readRecord(otherLabel.dir).owed.some((o) => o.kind === "label" && o.why === "taken"), "a relabel owed for another reason stays, whatever CI says");
+      const otherRed = owedFrom("other");
+      await reconcile(pubDeps(otherRed, {}, { commentOk: false, updateOk: false }, { pr: "open", head: X, ci: { finished: true, runs: 1, failed: ["Brain Checks"] } }).d);
+      ok(readRecord(otherRed.dir).owed.filter((o) => o.kind === "label").length === 1, "CI failing with a relabel owed for another reason: that relabel does it, no second owed (review pass 4)");
+      const before = pubWorld((r) => { r.rounds = [{ n: 1, run: "rr", readAt: "2026-12-01T00:00:00.000Z", sessionStarted: true, pushedHead: X, pushed: "no", endedAt: "2026-12-01T01:00:00.000Z" }]; });
+      const z = pubDeps(before, {}, {}, { pr: "open", head: H, ci: { finished: true, runs: 1, failed: [] } });
+      await reconcile(z.d);
+      ok(z.seq.includes("gh:ci") && readRecord(before.dir).ci?.head === H, "a round whose push didn't land leaves the head before it: CI on the first run's head");
     });
 
     await section("a run that stopped during its publish: the App's PR from its branch makes it published; none leaves it", async () => {
