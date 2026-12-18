@@ -27,6 +27,7 @@
  */
 
 import { SQL } from "bun";
+import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -5026,9 +5027,10 @@ console.log("\n[20bg] Migration 115: onto a populated brain at the file before i
   assert((await rows()) === before && (await audits()) === auditBefore && claimed.outcome === "claimed" && claimed.claim?.holder === "laptop" && other.outcome === "refused" && other.code === "WORK_CLAIMED",
     `applied, the file moves no thought nor audit row; a claim is taken under the envelope's key, and another holder's piece of it refused (${claimed.outcome}, ${other.code})`);
   const grants = grantStatements("ob1_upgrade_probe", { groups: ["claims"] });
-  assert(grants.length === 3 && /^GRANT SELECT, INSERT, UPDATE ON work_claims TO "ob1_upgrade_probe";$/.test(grants[0]) && /^GRANT SELECT, INSERT, UPDATE ON work_claim_cap_settings TO "ob1_upgrade_probe";$/.test(grants[1])
-      && /^GRANT SELECT, INSERT ON work_claim_waits TO "ob1_upgrade_probe";$/.test(grants[2]),
-    `--grant's claims group is SELECT, INSERT and UPDATE on work_claims and 140's work_claim_cap_settings, and SELECT and INSERT on 158's work_claim_waits, no DELETE (${grants.join("; ")})`);
+  assert(grants.length === 5 && /^GRANT SELECT, INSERT, UPDATE ON work_claims TO "ob1_upgrade_probe";$/.test(grants[0]) && /^GRANT SELECT, INSERT, UPDATE ON work_claim_cap_settings TO "ob1_upgrade_probe";$/.test(grants[1])
+      && /^GRANT SELECT, INSERT ON work_claim_waits TO "ob1_upgrade_probe";$/.test(grants[2])
+      && /^GRANT SELECT, INSERT, UPDATE ON ticket_approvals TO "ob1_upgrade_probe";$/.test(grants[3]) && /^GRANT SELECT ON approval_deciders TO "ob1_upgrade_probe";$/.test(grants[4]),
+    `--grant's claims group is SELECT, INSERT and UPDATE on work_claims, 140's work_claim_cap_settings and 174's ticket_approvals, SELECT and INSERT on 158's work_claim_waits, and SELECT alone on 174's approval_deciders, no DELETE (${grants.join("; ")})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the115 });
   const kept = Number((await sql`SELECT count(*)::int AS n FROM list_work_claims(ARRAY['SMD-9201'])`)[0].n);
   assert((await rows()) === before && kept === 1, `a re-apply is a no-op: the thoughts as they were, the claim kept (${kept})`);
@@ -8936,6 +8938,133 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
 
   await sql.unsafe(`DROP OWNED BY ${DECIDER}; DROP ROLE ${DECIDER}; DROP ROLE ${OTHER}`);
   await sql.close();
+}
+
+console.log("\n[20de] Migration 174: onto a populated brain at the file before it — refused by name without 053's thought_sources or 115's ob1_work_claim_issue, nothing made; then applied: a ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description, the copy's time before the approval's and the issue's updatedAt kept; a role granted the claims group before the file approves after it, board-sync's kind of role, SELECT and UPDATE on work_claims alone, gets nothing, and a PUBLIC grant of INSERT on work_claims is not carried; two approvals by one decider at once, the second waits for the first's lock and replaces it, one open; a role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges and cannot name a decider, one without the claims group refused naming the table; a re-apply keeps every row (SMD-5000)");
+{
+  const the174 = MIGRATIONS.find((f) => /^\d{3}_ticket_approvals\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the174.slice(0, 3);
+  await dropSchema(URL_);
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the174 });
+  const sql = new SQL({ url: URL_, max: 1 });
+  const sqlA = new SQL({ url: URL_, max: 1 });
+  const ROLES = ["ob1_upgrade_174_claims", "ob1_upgrade_174_noclaims", "ob1_upgrade_174_before", "ob1_upgrade_174_closed"];
+  try {
+    const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+    await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator'), ('upgrade-bot', 'agent')`;
+    const idOf = async (label: string) => String((await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = ${label}`)[0].id);
+    await sql`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES (${hex("upgrade-op key")}, ${await idOf("upgrade-op")}::uuid)`;
+    const OP = JSON.stringify({ name: "upgrade-op", agent_id: await idOf("upgrade-op"), scope: "write" });
+    // Before 174: board-sync's copy of a ticket, as Linear's API gave it.
+    const issue = { identifier: "SMD-9301", title: "Approve me — once", description: "## Problem\n\nThe café's line.\n", updatedAt: "2026-12-17T09:00:00.000Z" };
+    const t = String((await sql`INSERT INTO thoughts (content) VALUES ('SMD-9301 — upgrade 174: a ticket') RETURNING id`)[0].id);
+    await sql`SELECT record_thought_source(${t}::uuid, 'linear', 'SMD-9301', ${JSON.stringify(issue)}, 'application/vnd.linear.issue+json')`;
+    type Ans = { outcome: string; replaced?: string | null; approval?: { title_sha256: string; description_sha256: string; text_copied_at: string; approved_at: string; linear_updated_at: string | null } };
+    const approve = async (db: SQL, reasons: string, actor = OP) => (await db`SELECT approve_ticket('SMD-9301', NULL, ${reasons}, NULL, NULL, (${actor}::text)::jsonb) AS r`)[0].r as Ans;
+    const apply174 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the174 }).then(() => "applied", (e: Error) => e.message);
+    // Before 174: a role granted the capture, server and claims groups as a brain at the file before holds them (an
+    // object a later file adds is skipped, as migrate.ts --grant skips it), and one holding what board-sync's
+    // closedclaims group holds on work_claims, SELECT and UPDATE.
+    for (const r of ROLES) await sql.unsafe(`CREATE ROLE ${r} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${r}`);
+    const presentBefore = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[2], { groups: ["capture", "server", "claims"], present: presentBefore })) await sql.unsafe(st);
+    await sql.unsafe(`GRANT SELECT, UPDATE ON work_claims TO ${ROLES[3]}`);
+    // A PUBLIC grant of INSERT on work_claims, a misconfiguration the carry must not copy onto the approvals.
+    await sql.unsafe(`GRANT INSERT ON work_claims TO PUBLIC`);
+    const made = async () => String((await sql`SELECT to_regclass('ticket_approvals') IS NOT NULL AS m`)[0].m);
+
+    // Without 053's table, or 115's ticket reader: refused by name, nothing made.
+    await sql`ALTER TABLE thought_sources RENAME TO thought_sources_away`;
+    const noTable = await apply174();
+    const madeNoTable = await made();
+    await sql`ALTER TABLE thought_sources_away RENAME TO thought_sources`;
+    await sql`ALTER FUNCTION ob1_work_claim_issue(text) RENAME TO ob1_work_claim_issue_away`;
+    const noFn = await apply174();
+    const madeNoFn = await made();
+    await sql`ALTER FUNCTION ob1_work_claim_issue_away(text) RENAME TO ob1_work_claim_issue`;
+    assert(noTable.startsWith(`migration ${NUM} needs 053 (thought_sources); this schema lacks it`) && madeNoTable === "false"
+        && noFn.startsWith(`migration ${NUM} needs 115 (ob1_work_claim_issue); this schema lacks it`) && madeNoFn === "false",
+      `without 053's thought_sources, or 115's ob1_work_claim_issue, the file is refused by name, nothing made (${noTable.slice(0, 80)} | ${noFn.slice(0, 80)})`);
+
+    const applied = await apply174();
+    const first = await approve(sql, "read it whole");
+    assert(applied === "applied" && first.outcome === "approved" && first.approval?.title_sha256 === hex(issue.title) && first.approval.description_sha256 === hex(issue.description)
+        && Date.parse(first.approval.text_copied_at) < Date.parse(first.approval.approved_at) && first.approval.linear_updated_at === issue.updatedAt,
+      `applied: the ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description, the copy's time before the approval's and the issue's updatedAt kept (${first.outcome}, ${first.approval?.text_copied_at} < ${first.approval?.approved_at})`);
+
+    // The grant carried: the role granted the claims group before 174 holds the new tables' grants and approves; the
+    // role holding SELECT and UPDATE on work_claims alone holds nothing on them, and PUBLIC's INSERT is not carried.
+    const held = async (role: string) => (await sql`SELECT has_table_privilege(${role}, 'ticket_approvals', 'SELECT') AS s, has_table_privilege(${role}, 'ticket_approvals', 'INSERT') AS i,
+        has_table_privilege(${role}, 'ticket_approvals', 'UPDATE') AS u, has_table_privilege(${role}, 'approval_deciders', 'SELECT') AS d, has_table_privilege(${role}, 'approval_deciders', 'INSERT') AS di`)[0] as Record<string, boolean>;
+    const heldBefore = await held(ROLES[2]), heldClosed = await held(ROLES[3]);
+    const publicHeld = Number((await sql`SELECT count(*)::int AS n FROM pg_class c, aclexplode(c.relacl) a WHERE c.relname IN ('ticket_approvals', 'approval_deciders') AND a.grantee = 0`)[0].n);
+    await sql.unsafe(`REVOKE INSERT ON work_claims FROM PUBLIC`);
+    let carried = "";
+    try {
+      await sql.begin(async (tx) => {
+        await tx.unsafe(`SET LOCAL ROLE ${ROLES[2]}`);
+        carried = String(((await tx`SELECT approve_ticket('SMD-9301', NULL, 'granted before', NULL, NULL, (${OP}::text)::jsonb) AS r`)[0] as { r: Ans }).r.outcome);
+      });
+    } catch (e) { carried = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    assert(heldBefore.s && heldBefore.i && heldBefore.u && heldBefore.d && !heldBefore.di && !heldClosed.s && !heldClosed.i && !heldClosed.u && !heldClosed.d && carried === "approved" && publicHeld === 0,
+      `a role granted the claims group before the file holds SELECT, INSERT and UPDATE on ticket_approvals and SELECT alone on approval_deciders after it, and approves; a role holding SELECT and UPDATE on work_claims alone holds nothing there, and a PUBLIC grant of INSERT on work_claims is not carried (${JSON.stringify(heldBefore)} ${JSON.stringify(heldClosed)} ${carried} ${publicHeld})`);
+
+    // Two approvals by one decider at once: the second waits for the first's lock, then replaces it; one stays open.
+    await sql`SET statement_timeout = '10s'`;
+    let waitedMs = -1;
+    let second = null as Ans | null;
+    await sqlA.begin(async (tx) => {
+      const held = (await tx`SELECT approve_ticket('SMD-9301', NULL, 'from A', NULL, NULL, (${OP}::text)::jsonb) AS r`)[0].r as Ans;
+      const t0 = Date.now();
+      const pending = approve(sql, "from B");
+      await Bun.sleep(400);
+      if (held.outcome !== "approved") throw new Error(`A's approval: ${held.outcome}`);
+      // A commits as the callback returns; B's call is still waiting on the ticket's lock here.
+      void pending.then((r) => { second = r; waitedMs = Date.now() - t0; });
+    });
+    for (let i = 0; i < 100 && second === null; i++) await Bun.sleep(50);
+    const rows = (await sql`SELECT reasons, closed_at IS NULL AS open, close_reason, closed_by::text AS closed_by, id::text AS id FROM ticket_approvals WHERE issue = 'SMD-9301' ORDER BY seq`) as { reasons: string; open: boolean; close_reason: string | null; closed_by: string | null; id: string }[];
+    const ans = second as Ans | null;
+    assert(ans?.outcome === "approved" && waitedMs >= 350 && rows.length === 4 && rows.filter((r) => r.open).length === 1 && rows[3].reasons === "from B" && rows[3].open
+        && rows[2].reasons === "from A" && rows[2].close_reason === "replaced" && rows[2].closed_by === rows[3].id && ans.replaced === rows[2].id,
+      `two approvals by one decider at once: the second waits for the first (${waitedMs} ms), then replaces it; one open (${JSON.stringify(rows.map((r) => [r.reasons, r.open, r.close_reason]))})`);
+
+    // A role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges, but
+    // cannot name a decider; one without the claims group is refused naming the table.
+    for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"] })) await sql.unsafe(st);
+    for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"] })) await sql.unsafe(st);
+    const asRole = async (role: string, call: string) => {
+      try {
+        let out = "";
+        await sql.begin(async (tx) => {
+          await tx.unsafe(`SET LOCAL ROLE ${role}`);
+          out = JSON.stringify((await tx.unsafe(call, [OP]))[0].r);
+        });
+        return out;
+      } catch (e) { return `raised: ${(e as Error).message.split("\n")[0]}`; }
+    };
+    const roleApprove = await asRole(ROLES[0], `SELECT approve_ticket('SMD-9301', NULL, 'by the role', NULL, NULL, ($1::text)::jsonb) AS r`);
+    const roleRead = await asRole(ROLES[0], `SELECT ticket_approvals('SMD-9301') AS r, $1::text AS x`);
+    const roleWithdraw = await asRole(ROLES[0], `SELECT withdraw_ticket_approval('SMD-9301', ($1::text)::jsonb) AS r`);
+    const roleDeclare = await asRole(ROLES[0], `SELECT declare_approval_decider('upgrade-bot') AS r, $1::text AS x`);
+    const noClaims = await asRole(ROLES[1], `SELECT approve_ticket('SMD-9301', NULL, 'refused', NULL, NULL, ($1::text)::jsonb) AS r`);
+    assert(/"outcome":"approved"/.test(roleApprove) && /"live":true/.test(roleRead) && /"outcome":"withdrawn"/.test(roleWithdraw)
+        && /^raised: permission denied for table approval_deciders/.test(roleDeclare) && /^raised: permission denied for table approval_deciders/.test(noClaims),
+      `a role holding the capture, server and claims groups approves, reads and withdraws; it cannot name a decider, and a role without the claims group is refused at the first of its tables the call reads, approval_deciders (${roleDeclare.slice(0, 70)} | ${noClaims.slice(0, 70)})`);
+
+    // A re-apply keeps every row.
+    const snap = async () => JSON.stringify(await sql`SELECT * FROM ticket_approvals ORDER BY seq`);
+    const before = await snap();
+    const again = await apply174();
+    assert(again === "applied" && (await snap()) === before, `a re-apply keeps every approval as it was (${again.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `[20de] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    for (const r of ROLES) await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${r}') THEN EXECUTE 'DROP OWNED BY ${r}'; EXECUTE 'DROP ROLE ${r}'; END IF; END $$`);
+    await sql.close();
+    await sqlA.close();
+  }
 }
 
 console.log("\n[20df] Migration 175: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row, is told the pair was judged and leaves the replaced row pending, and so is one that found the row pending and waited on the advisory lock while it was set stale and replaced; a re-apply is a no-op (SMD-4446 PR 4)");

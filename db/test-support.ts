@@ -97,6 +97,11 @@ const TABLES = [
   "priority_assertions",
   "priority_current",
   "priority_sources",
+  // 174's ticket approvals and deciders (SMD-5000): no foreign key either way —
+  // an approval names its ticket by key and its decider by agent id. The
+  // first's CASCADE takes the helpers taking its row type, and its triggers.
+  "ticket_approvals",
+  "approval_deciders",
   // 132's operator's weights (SMD-4193 PR 2): no foreign key either way; its CASCADE takes its triggers.
   "priority_weight_settings",
   // 142's priority findings (SMD-3671): no foreign key either way — a finding names its statements by id.
@@ -488,6 +493,20 @@ const FUNCTIONS = [
   "priority_of(jsonb)",
   "priority_history(text, text)",
   "declare_priority_source(text, boolean)",
+  // 174 (SMD-5000): ticket approvals — the four calls, the triggers' function
+  // and the helpers (those taking ticket_approvals' row type go with its
+  // CASCADE, and are named anyway).
+  "approve_ticket(text, text, text, text, text, jsonb)",
+  "withdraw_ticket_approval(text, jsonb)",
+  "ticket_approvals(text, bigint)",
+  "declare_approval_decider(text, boolean)",
+  "ob1_approvals_guard()",
+  "ob1_approval_actor(jsonb, text)",
+  "ob1_approval_not_live(uuid)",
+  "ob1_approval_copy(text)",
+  "ob1_approval_json(ticket_approvals)",
+  "ob1_approval_read(ticket_approvals, text, text)",
+  "ob1_approval_begin(text, text)",
   "ob1_priority_projection_drift()",
   "ob1_rebuild_priority_projection()",
   "ob1_priority_assertions_guard()",
