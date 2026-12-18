@@ -18,12 +18,13 @@ import { endListenStream, type ListenEnd } from "../server-portable/telemetry.ts
  * Whether this server holds a listen stream open. It then declares `tools.listChanged: true` on 2026-07-28, and a
  * client told so opens one; told `false`, it opens none (Claude Code, measured).
  *
- * `false` until the stop, the stream's record and the caps have landed and been run against a real client (PR 2b).
- * One word, in a module of its own, and read by the entry alone: no setting turns it on. The suite's own apps are
- * given `createListenStreams(true, …)`, and its spawned entry is started with this module swapped for one that says
- * `true` (test-listen-on.ts, a preload).
+ * `true` since SMD-4347's last pull request; `false` before it, while the stop, the stream's record, the caps and
+ * what ends a stream alone were built and run against a real client. One word, in a module of its own, and read by
+ * the entry alone: no setting turns it off. The suite's own apps are given `createListenStreams(true, …)` or
+ * `(false, …)`, and where a row wants the entry holding none, its spawned entry is started with this module swapped
+ * for one that says `false` (test-listen-on.ts, a preload, at the suite's word).
  */
-export const HOLD_LISTEN_STREAMS = false;
+export const HOLD_LISTEN_STREAMS = true;
 
 /**
  * The most streams this server holds at once, counted by the route with the bound below. The SDK's own bound for

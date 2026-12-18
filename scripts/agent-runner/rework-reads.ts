@@ -2,8 +2,9 @@
  * rework-reads.ts — the reads that feed the rework rule (SMD-5325 PR 2; rework.ts; docs/agent-runner.md, "Responding to
  * review"): the rework board from Linear (facts.ts `readReworkBoard`), the runner's published runs from its records,
  * each PR's feedback from GitHub's GraphQL API on the read token, and the rules. dry-run.ts calls `readRework` after its
- * selection, on the work facts that selection read; the tick doesn't, since no tick takes a rework ticket until SMD-5327
- * builds the round. No git runs here: any worktree on a published run's branch holds its ticket (review pass 4).
+ * selection, on the work facts that selection read; the tick doesn't, since no tick takes a rework ticket until SMD-5328
+ * wires in the round SMD-5327 builds. No git runs here: any worktree on a published run's branch holds its ticket
+ * (review pass 4).
  *
  * Every read is a GET, a GraphQL query, or a record or token file looked at: nothing here claims or writes. A read a
  * rule asks for is made only when the rule asks for it: the rule runs once to learn which PRs' feedback it wants, again
@@ -17,55 +18,43 @@ import { claimsDir, tokenState } from "./claims.ts";
 import { botLogin, prReads } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { branchLookups } from "./precheck.ts";
-import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, type ReworkRound, type RunRecord } from "./record.ts";
+import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, isRound, readRounds, type RunRecord } from "./record.ts";
 import { reworkFirstReasons, selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules, type ReworkVerdict } from "./rework.ts";
 import type { BranchPrs, ClaimsRead, Facts, NeighboursRead } from "./select.ts";
 
 // ── Published runs, from the runner's records ─────────────────────────────────────────────────────────────────────
 
 /**
- * Whether a record is a published run: a PR and no outcome, reconcile.ts `classify`'s first answer, which it gives
- * before it reads the token or anything else. Written here rather than imported: reconcile.ts imports report.ts, which
- * reads dry-run.ts's START_FLAGS as it loads, so an import of reconcile.ts from here (dry-run.ts imports this file)
- * makes a cycle that throws at load. reconcile-check.ts holds the two to one answer.
+ * Whether a record is a published run: a PR and no outcome, and no rework round's own record (`isRound`, SMD-5327
+ * PR 2a), as reconcile.ts `classify` answers before it reads the token or anything else, a round read first. Written
+ * here rather than imported: reconcile.ts imports report.ts, which reads dry-run.ts's START_FLAGS as it loads, so an
+ * import of reconcile.ts from here (dry-run.ts imports this file) makes a cycle that throws at load.
+ * reconcile-check.ts holds the two to one answer.
  */
-export const isPublished = (r: RunRecord): boolean => r.pr !== null && r.outcome === null;
+export const isPublished = (r: RunRecord): boolean => !isRound(r) && r.pr !== null && r.outcome === null;
 
 /**
  * A published run as the rework rule reads it, from its record (`isPublished`). Each round number is read once, from the
- * list's last entry for it. Its rounds are those whose worker session started (record.ts `ReworkRound`; one that ended
- * before it counts for nothing, SMD-5327). The commit the runner last pushed is the `pushedHead` of the latest such
- * round whose push GitHub took (`pushed` `yes`), else the record's `head`; a later push that may or may not have landed
- * (`maybe`, or a head written with no outcome and no end) is `pushUnsettled`. The latest round whose push landed read
- * the feedback at its `readAt`, or, when that doesn't parse, is `readUnreadable`. A record with no `rounds` reads as
- * before any round. Its claim's token is kept when claims.ts `tokenState` finds a file at its path, and odd when it
- * finds something else there (review pass 8); CI failed when step 0 recorded runs that didn't pass on that very head,
- * the one last pushed (`ci.failed`, a list of their names); a relabel for a person is owed while the record owes a
- * `label` step. `prOpen` is GitHub's answer, or null.
+ * list's last entry for it. Its rounds are those whose worker session started, or that wrote a head to push (record.ts
+ * `readRounds`; one that ended before its session counts for nothing, SMD-5327). The commit the runner last pushed is
+ * the `pushedHead` of the latest such round whose push GitHub took (`pushed` `yes`), else the record's `head`; a later
+ * push that may or may not have landed (`maybe`, or a head written with no outcome and no end) is `pushUnsettled`. The
+ * latest round whose push landed read the feedback at its `readAt`, or, when that doesn't parse, is `readUnreadable`.
+ * A record with no `rounds` reads as before any round. Its claim's token is kept when claims.ts `tokenState` finds a
+ * file at its path, and odd when it finds something else there (review pass 8); CI failed when step 0 recorded runs
+ * that didn't pass on that very head, the one last pushed (`ci.failed`, a list of their names); a relabel for a person
+ * is owed while the record owes a `label` step. `prOpen` is GitHub's answer, or null.
  */
 export function publishedRun(r: RunRecord, token: "file" | "none" | "odd", prOpen: boolean | null): PublishedRun {
-  // Each round number once: the list's last entry for it, the one written last (review pass 3). `endedAt` can't order
-  // them, since a round still running, or killed, has none.
-  const byN = new Map<number, ReworkRound>();
-  for (const x of Array.isArray(r.rounds) ? r.rounds : []) if (typeof x === "object" && x !== null && Number.isFinite(x.n)) byN.set(x.n, x);
-  // The rounds that count toward the cap: those whose worker session started, latest first by their number.
-  const counted = [...byN.values()].filter((x) => x.sessionStarted === true).sort((a, b) => b.n - a.n);
-  // What came of a round's push. A head written with no outcome and no end is a round stopped between writing its head
-  // and its push's outcome (killed): the push may have run, as a `maybe` (review pass 3).
-  const pushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?? (typeof x.pushedHead === "string" && x.pushedHead !== "" && x.endedAt === undefined ? "maybe" : undefined);
-  // The latest round whose push ran decides the head the runner last pushed: a `yes`, its head. A `maybe` may have
-  // landed or not, and either guess can make the rule misread the PR's head as someone else's push, for good: the
-  // ticket is held, saying so, until PR 2's read of GitHub settles it, as step 0 settles a publish's `maybe`. A `no`
-  // (or a round that never pushed) leaves the head before it.
-  const lastPush = counted.find((x) => pushOf(x) === "yes" || pushOf(x) === "maybe");
-  const unsettled = lastPush !== undefined && pushOf(lastPush) === "maybe" ? lastPush.n : null;
-  // A published record always has its head; one without can match no PR's head, so the rule holds its ticket.
-  const pushedHead = lastPush !== undefined && pushOf(lastPush) === "yes" ? (typeof lastPush.pushedHead === "string" ? lastPush.pushedHead : "") : unsettled === null && typeof r.head === "string" ? r.head : "";
+  // The rounds, the head the runner last pushed and whether a push is unsettled, read as step 0 and the report read
+  // them (record.ts `readRounds`, SMD-5327 PR 2a). An unsettled push holds the ticket, saying so, until step 0's read of
+  // the PR settles it: either guess can make the rule misread the PR's head as someone else's push, for good. A
+  // published record always has its head; one without can match no PR's head, so the rule holds its ticket.
+  const { counted, unsettled, pushedHead, lastLanded } = readRounds(r);
   // The feedback's window moves only for a round whose push landed: one that pushed nothing acted on nothing it read, so
   // that feedback is still the next round's (the maintainer's call, review pass 2). Before any such round, the PR's
   // opening stands in (rework.ts). The latest such round's read time decides: one that doesn't parse holds the ticket
   // (`readUnreadable`), since an earlier round's would hand the next round feedback that push answered (review pass 3).
-  const lastLanded = counted.find((x) => pushOf(x) === "yes");
   const readOk = lastLanded !== undefined && typeof lastLanded.readAt === "string" && Number.isFinite(Date.parse(lastLanded.readAt));
   const readAt = readOk ? lastLanded.readAt : null;
   const readUnreadable = lastLanded !== undefined && !readOk ? lastLanded.n : null;

@@ -22,6 +22,7 @@
 
 import { fragmentFor } from "./gate.ts";
 import { codePointName } from "./guard.ts";
+import { passedOver, type IsOwn } from "./near.ts";
 import { HIDDEN_TEXT, TICKET_ID, neighbourWords, type NeighboursRead } from "./select.ts";
 
 /** The ticket the brief is for: its id, its title, description and Verify items, and the ids it names (parsed by the runner). */
@@ -32,34 +33,51 @@ export type BriefTicket = { identifier: string; title: string; description: stri
  * a neighbour, in words the runner built from checked fields alone (the neighbour's key, how it stands, the holder's key
  * name, the lease's end), never a claim's piece or label, which are another session's words; or that the check couldn't
  * run (`notRun`), whose reason the run's notes carry and the brief never quotes: it can hold the brain's URL and fields
- * of its answer (review pass 1). A live claim next door never reaches a brief: the run hands such a ticket back first.
+ * of its answer (review pass 1). A live claim next door that holds the ticket never reaches a brief: the run hands such
+ * a ticket back first. One that holds nothing (SMD-5415, near.ts) does, in `passed`: one reached through a settled
+ * ticket, or the runner's own on a published run, each in the same checked words, with why it holds nothing.
  */
-export type BriefNeighbours = { lapsed: string[]; notRun: boolean };
+export type BriefNeighbours = { lapsed: string[]; passed?: string[]; notRun: boolean };
 
-/** The most lapsed claims next door the brief lists; the rest are counted (SMD-5137 PR 3b review pass 2). */
+/**
+ * The most claims next door the brief lists of each kind, the lapsed and the passed over (SMD-5415); the rest are
+ * counted (SMD-5137 PR 3b review pass 2).
+ */
 export const NEIGHBOURS_IN_BRIEF = 10;
 
 /** A key's name as the brief shows it: letters, digits, `.`, `_`, `@` and `-`, as key names are; else it isn't shown. */
 const HOLDER = /^[A-Za-z0-9][A-Za-z0-9._@-]{0,63}$/;
 
-/** The neighbours' read as the brief says it (BriefNeighbours): lapsed claims, or that the check didn't run. */
-export function briefNeighbours(read: NeighboursRead): BriefNeighbours {
-  if ("notRun" in read) return { lapsed: [], notRun: true };
+/**
+ * The neighbours' read as the brief says it (BriefNeighbours): lapsed claims, the live ones that hold nothing (`isOwn`
+ * tells the runner's own, SMD-5415), or that the check didn't run.
+ */
+export function briefNeighbours(read: NeighboursRead, isOwn: IsOwn = () => false): BriefNeighbours {
+  if ("notRun" in read) return { lapsed: [], passed: [], notRun: true };
   const lapsed: string[] = [];
+  const passed: string[] = [];
   for (const n of read.neighbours) {
     for (const c of n.claims) {
-      if (c.state !== "lapsed") continue;
       const holder = HOLDER.test(c.holder) ? c.holder : "a key whose name isn't shown";
+      if (c.state === "live") {
+        const why = passedOver(n.via !== null, isOwn(n.key, c));
+        const until = Number.isFinite(Date.parse(c.expiresAt)) ? `, until ${new Date(Date.parse(c.expiresAt)).toISOString()}` : "";
+        if (why === "own") passed.push(`${neighbourWords(n, true)}: the runner's own claim, on a PR it published${until}`);
+        else if (why === "settled") passed.push(`${neighbourWords(n, true)}: a live claim by ${holder}${c.piece ? " on one of its pieces" : ""}, two links away through settled work${until}`);
+        continue;
+      }
+      if (c.state !== "lapsed") continue;
       const ended = Number.isFinite(Date.parse(c.expiresAt)) ? `, its lease ended ${new Date(Date.parse(c.expiresAt)).toISOString()}` : "";
       lapsed.push(`${neighbourWords(n, true)}: a lapsed claim by ${holder}${c.piece ? " on one of its pieces" : ""}, never released${ended}`);
     }
   }
-  return { lapsed, notRun: false };
+  return { lapsed, passed, notRun: false };
 }
 
 /** The brief's section on the work next door, or nothing when there is none to say. */
 function neighboursSection(n: BriefNeighbours | undefined): string[] {
-  if (!n || (n.lapsed.length === 0 && !n.notRun)) return [];
+  const passed = n?.passed ?? [];
+  if (!n || (n.lapsed.length === 0 && passed.length === 0 && !n.notRun)) return [];
   if (n.notRun) {
     return [
       "# Work next door",
@@ -67,11 +85,11 @@ function neighboursSection(n: BriefNeighbours | undefined): string[] {
       "",
     ];
   }
+  const list = (items: string[]): string[] => [...items.slice(0, NEIGHBOURS_IN_BRIEF).map((l) => `  - ${l}`), ...(items.length > NEIGHBOURS_IN_BRIEF ? [`  - and ${items.length - NEIGHBOURS_IN_BRIEF} more`] : [])];
   return [
     "# Work next door",
-    "- These tickets linked to this one hold a lapsed claim, never released: work that may be paused on another machine, or finished and never released. You can't see that work from here. If the ticket's own text says its change reaches into one of these tickets, stop and say why (the way out) rather than change it.",
-    ...n.lapsed.slice(0, NEIGHBOURS_IN_BRIEF).map((l) => `  - ${l}`),
-    ...(n.lapsed.length > NEIGHBOURS_IN_BRIEF ? [`  - and ${n.lapsed.length - NEIGHBOURS_IN_BRIEF} more`] : []),
+    ...(n.lapsed.length > 0 ? ["- These tickets linked to this one hold a lapsed claim, never released: work that may be paused on another machine, or finished and never released. You can't see that work from here. If the ticket's own text says its change reaches into one of these tickets, stop and say why (the way out) rather than change it.", ...list(n.lapsed)] : []),
+    ...(passed.length > 0 ? ["- These tickets near this one hold a live claim the runner doesn't wait for (SMD-5415): one two links away through settled work, or the runner's own claim on a PR it published. Their code may still change, and you can't see it from here. If the ticket's own text says its change reaches into one of these tickets, stop and say why (the way out) rather than change it.", ...list(passed)] : []),
     "",
   ];
 }
@@ -93,7 +111,49 @@ export type BriefInput = {
   installed: string[];
   /** The work next door, from the run's read after its claim (SMD-5137 PR 3b); absent, the brief says nothing of it. */
   neighbours?: BriefNeighbours;
+  /**
+   * The limits the session is started with and where it writes a checkpoint bundle after each commit (SMD-5313), so the
+   * worker can pace its work. run.ts always gives it. Optional only for the brief probe (probes.ts `--brief-probe`), a
+   * real-model worker session on a trivial ticket, whose file is a probed one: absent, the brief has no limits section,
+   * so that probe reads the brief without it until probes.ts next changes and can give it (review pass 2).
+   */
+  pacing?: { limits: SessionBriefLimits; checkpointPath: string };
 };
+
+/**
+ * A session's own limits as its brief names them (SMD-5313): the time it is given, its turns and its budget, the same
+ * figures run.ts starts it with. Reaching any of them ends the session with no reason handed back.
+ */
+export type SessionBriefLimits = { timeMs: number; turns: number; budgetUsd: number };
+
+/** A time limit in whole minutes, rounded down, at least 1, as a brief says it: "30 minutes", "1 minute". */
+export const minutesOf = (ms: number): string => {
+  const m = Math.max(1, Math.floor(ms / 60_000));
+  return `${m} minute${m === 1 ? "" : "s"}`;
+};
+
+/** A budget in dollars, rounded down to the cent so a brief never names more than the session has, as a brief says it. */
+export const dollarsOf = (usd: number): string => `$${(Math.floor(usd * 100 + 1e-9) / 100).toFixed(2)}`;
+
+/** A count of turns as a brief says it: "200 turns", "1 turn". */
+const turnsOf = (n: number): string => `${n} turn${n === 1 ? "" : "s"}`;
+
+/**
+ * The brief's section on the session's limits (SMD-5313): the three that end it, what a limit's end costs (no reason
+ * handed back), and what to do about them: pace the work, stop by the way out when it won't fit, and keep a checkpoint
+ * bundle after each commit. The checkpoint is no reason to run on (review pass 1): the brief promises no read of it,
+ * which only SMD-5313's second pull request makes, so a worker still ends by the way out when the work won't fit. The
+ * done condition's bundle still means the work is finished, and the way out still writes none. brief-check.ts holds the
+ * text word for word.
+ */
+export function limitsSection(limits: SessionBriefLimits, branch: string, checkpointPath: string): string[] {
+  return [
+    "# Your limits",
+    `- This session stops at the first of these: ${minutesOf(limits.timeMs)}, ${turnsOf(limits.turns)}, or ${dollarsOf(limits.budgetUsd)} of spend. A session stopped by one hands back no report and no reason.`,
+    "- Pace the work to fit: prefer the checks the directories you touched need over long suites, and leave to CI what your sandbox can't run. If the work won't fit, stop and say why (the way out) before a limit stops you.",
+    `- After each commit, write a checkpoint bundle of the branch to ${checkpointPath} (\`git bundle create ${checkpointPath} ${branch}\`), replacing the last one. It is not the done condition's bundle: write that one when you end with your report, and none when you take the way out. A checkpoint is no reason to run on past what fits: when the work won't fit, the way out is still how you end with your reason.`,
+  ];
+}
 
 /**
  * The brief's section on what the sandbox can run (SMD-4973): what the runner installed, that nothing more can be
@@ -188,7 +248,7 @@ export function fence(text: string): string {
  * instruction. Call `ticketProblem` first: this assumes the ticket is clean.
  */
 export function buildBrief(input: BriefInput): string {
-  const { ticket, clonePath, branch, base, claimId, bundlePath, installed, neighbours } = input;
+  const { ticket, clonePath, branch, base, claimId, bundlePath, installed, neighbours, pacing } = input;
   return [
     "You are an autonomous worker session. Do the one ticket below on the branch you are given, then stop. No one will reply to you while you run.",
     "",
@@ -204,7 +264,7 @@ export function buildBrief(input: BriefInput): string {
     "# What the runner has done, and does for you",
     "- It confirmed the ticket is eligible and unheld, and claimed it. Do not re-check or re-claim.",
     '- It stands in for "the user". Wherever CLAUDE.md or a house rule says to ask the user, ask by stopping with your question (the way out). You will get no answer mid-run.',
-    "- It, not you, pushes commits and writes any comment. You only commit on your branch and write the bundle named below.",
+    `- It, not you, pushes commits and writes any comment. You only commit on your branch and write the ${pacing ? "bundles" : "bundle"} named below.`,
     "",
     ...neighboursSection(neighbours),
     "# What you may and may not do",
@@ -216,6 +276,7 @@ export function buildBrief(input: BriefInput): string {
     "",
     ...sandboxSection(installed),
     "",
+    ...(pacing ? [...limitsSection(pacing.limits, branch, pacing.checkpointPath), ""] : []),
     "# House rules",
     `- Follow CLAUDE.md (the copy in your config), the commit grammar, and "a [core] subject ends in its ticket" — here, ${ticket.identifier}.`,
     recordRule(ticket.identifier),
@@ -228,7 +289,7 @@ export function buildBrief(input: BriefInput): string {
     "- A short final message as your report: what changed, each Verify item quoted with how you checked it (the bar's last part), and anything left undone.",
     "",
     "# The way out",
-    "- If the ticket is unclear, unsafe, needs a decision, needs a container or a service you don't have, needs a line the gate's secret scan would flag (the bar, above), or is bigger than one PR: stop and say why. That is an expected, clean end, not a failure — the runner hands the ticket back to a person with your reason.",
+    `- If the ticket is unclear, unsafe, needs a decision, needs a container or a service you don't have, needs a line the gate's secret scan would flag (the bar, above), ${pacing ? "won't fit within your limits (above), " : ""}or is bigger than one PR: stop and say why. That is an expected, clean end, not a failure — the runner hands the ticket back to a person with your reason.`,
   ].join("\n");
 }
 
@@ -314,6 +375,10 @@ export type ResumeBriefInput = {
   branch: string;
   /** The path, in the run's temp directory, where the worker writes its fresh bundle (the same path the first brief named). */
   bundlePath: string;
+  /** The resumed session's own limits (SMD-5313): its time, its turns and the budget its first run left. */
+  limits: SessionBriefLimits;
+  /** Where it writes a checkpoint bundle after each commit (the same path the first brief named). */
+  checkpointPath: string;
 };
 
 /**
@@ -323,7 +388,7 @@ export type ResumeBriefInput = {
  * work, like buildBrief. Call this only when there are findings to address.
  */
 export function buildResumeBrief(input: ResumeBriefInput): string {
-  const { findings, branch, bundlePath } = input;
+  const { findings, branch, bundlePath, limits, checkpointPath } = input;
   return [
     "A review session read your diff against the ticket and reported the findings below. Address them on the same branch, then stop. No one will reply to you while you run.",
     "",
@@ -337,6 +402,8 @@ export function buildResumeBrief(input: ResumeBriefInput): string {
     "- Keep your change's record saying what the branch does once these changes are in, and keep it in the branch: the gate fails a branch without it.",
     "- If you disagree with a finding, or cannot address it safely within this ticket, leave it and say so in your report — it will be listed on the PR for a person.",
     "",
+    ...limitsSection(limits, branch, checkpointPath),
+    "",
     "# Before you stop",
     "- Re-run the checks for the directories you touched, and say in your report how each went.",
     "",
@@ -346,7 +413,7 @@ export function buildResumeBrief(input: ResumeBriefInput): string {
     "- An updated short report, whole in itself: when your changes are taken it takes your first one's place, at the gate and on the PR. Say what the branch changes, what you changed for the findings, each of the ticket's Verify items again (quote it, then say how you checked it or why you couldn't), and anything left undone.",
     "",
     "# The way out",
-    "- If addressing a finding needs a decision, is unsafe, needs a container or service you don't have, or is bigger than this ticket: stop and say why, writing no new bundle. That is a clean end, not a failure — the runner keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them, for a person to decide.",
+    "- If addressing a finding needs a decision, is unsafe, needs a container or service you don't have, won't fit within your limits (above), or is bigger than this ticket: stop and say why, writing no new done bundle. That is a clean end, not a failure — the runner keeps the work the review read and, when it publishes, opens it as a draft PR with the findings open and your reason beside them, for a person to decide.",
   ].join("\n");
 }
 
