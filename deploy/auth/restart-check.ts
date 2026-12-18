@@ -46,8 +46,9 @@
  * sign-in in the same browser, prompt=login dropped and a day's max_age asked,
  * is asked the password all the same, and is on a grant of its own, which the
  * first one's revocation — sent while its consent page is up — leaves; and
- * with the AS's session live, prompt=none is answered login_required (review
- * passes 4 and 5). The first sign-in's two access tokens, which are for the
+ * prompt=none in that browser is answered login_required (review passes 4 and
+ * 5). The first sign-in must leave the AS's session cookie in the browser; that
+ * the session is live when the two later checks run is not checked (SMD-5511). The first sign-in's two access tokens, which are for the
  * REST core, name no grant (SMD-4493). It prints one line saying so, or why
  * not, and no token.
  *
@@ -183,6 +184,9 @@ function fail(why: string): never {
 /** The one redirect of every client this file registers: where the AS sends an authorization's answer. */
 const CALLBACK = "https://client.example/callback";
 
+/** The AS's session cookie: oidc-provider's default name, which server.ts keeps. */
+const SESSION_COOKIE = "_session";
+
 /** A PKCE pair (RFC 7636): the verifier a code is redeemed with, and its S256 challenge for the request. */
 function pkce(): { verifier: string; challenge: string } {
   const verifier = randomBytes(32).toString("base64url");
@@ -221,11 +225,11 @@ type SignIn = {
  * cookie kept in the jar. The sign-in page takes the password, the consent page
  * its Allow (its first form). A page that is not one of the prompts `accept`
  * names fails the mode. The walk ends at the first redirect back to the
- * request's redirect_uri (`back`), at a cookie named `stopAt` (`cookie`, its
+ * request's redirect_uri (`back`), at a cookie named `stopAt` (`attrs`, its
  * attributes), or after `steps` requests (neither). `prompts` is the pages
  * shown, in order.
  */
-async function walkSignIn(w: SignIn & { steps: number; accept: readonly string[]; stopAt?: string }): Promise<{ verifier: string; prompts: string[]; back?: URL; cookie?: string[] }> {
+async function walkSignIn(w: SignIn & { steps: number; accept: readonly string[]; stopAt?: string }): Promise<{ verifier: string; prompts: string[]; back?: URL; attrs?: string[] }> {
   const { verifier, challenge } = pkce();
   const query = new URLSearchParams({ response_type: "code", code_challenge: challenge, code_challenge_method: "S256", ...w.ask });
   // The server writes its own origin into every redirect; this side dials its port.
@@ -239,7 +243,7 @@ async function walkSignIn(w: SignIn & { steps: number; accept: readonly string[]
       const [pair, ...attrs] = line.split(";").map((s) => s.trim());
       const name = pair.slice(0, pair.indexOf("="));
       w.jar.set(name, pair.slice(pair.indexOf("=") + 1));
-      if (name === w.stopAt) return { verifier, prompts, cookie: attrs };
+      if (name === w.stopAt) return { verifier, prompts, attrs };
     }
     if (r.status >= 300 && r.status < 400) {
       const location = r.headers.get("location") ?? "";
@@ -263,10 +267,10 @@ async function walkSignIn(w: SignIn & { steps: number; accept: readonly string[]
 /** A sign-in and consent that must give a code: the code, its verifier and the pages shown, or the mode fails saying how it ended. */
 async function signInForCode(w: SignIn): Promise<{ code: string; verifier: string; prompts: string[] }> {
   const end = await walkSignIn({ ...w, steps: 16, accept: ["login", "consent"] });
-  if (!end.back) return fail("the sign-in and consent gave no code in 16 steps");
+  if (!end.back) fail("the sign-in and consent gave no code in 16 steps");
   const back = end.back.searchParams;
   const code = back.get("code") ?? fail(`the authorization request came back with no code: ${back.get("error")} ${back.get("error_description")}`);
-  // An empty code is no code, as the copies before this function read it.
+  // An empty `code=` is no code: it fails as a walk that gave none.
   if (!code) fail("the sign-in and consent gave no code in 16 steps");
   return { code, verifier: end.verifier, prompts: end.prompts };
 }
@@ -300,9 +304,9 @@ if (process.argv.includes("--register")) {
     console.error("--session-cookie needs OB1_AUTH_OPERATOR_PASSWORD (exec -e) and OB1_PUBLIC_ORIGIN in its environment");
     process.exit(2);
   }
-  const end = await walkSignIn({ origin, password, jar: new Map(), ask: { client_id, redirect_uri: CALLBACK, scope: "openid", state: "session-cookie-check", resource: `${origin}/mcp` }, steps: 10, accept: ["login"], stopAt: "_session" });
-  if (end.cookie) {
-    console.log(end.cookie.find((a) => /^path=/i.test(a))?.slice(5) ?? "(no Path)");
+  const end = await walkSignIn({ origin, password, jar: new Map(), ask: { client_id, redirect_uri: CALLBACK, scope: "openid", state: "session-cookie-check", resource: `${origin}/mcp` }, steps: 10, accept: ["login"], stopAt: SESSION_COOKIE });
+  if (end.attrs) {
+    console.log(end.attrs.find((a) => /^path=/i.test(a))?.slice(5) ?? "(no Path)");
     process.exit(0);
   }
   // Back at the client before any session: the server refused the request, and says why in the query.
@@ -331,7 +335,7 @@ if (process.argv.includes("--register")) {
   // The token exchanged from the /mcp one is for the REST core, and carries no claim of a grant (SMD-4493).
   const apiSays = claimsOf(api.body.access_token);
   if (!apiSays) fail("the exchanged token would not read as a JWT");
-  if ("ob1_grant" in apiSays!) fail("the exchanged token, which is for the REST core, names a grant");
+  if ("ob1_grant" in apiSays) fail("the exchanged token, which is for the REST core, names a grant");
   console.log(JSON.stringify({ mcp: mcp.body.access_token, api: api.body.access_token, client: client_id }));
 } else if (process.argv.includes("--gui-refresh")) {
   const password = process.env.OB1_AUTH_OPERATOR_PASSWORD ?? "";
@@ -360,9 +364,8 @@ if (process.argv.includes("--register")) {
     if (r.status !== 200) fail(`the revocation answered ${r.status}`);
   };
   const first = await exchange(await signIn({ prompt: "login consent" }));
-  // The rows below are about the AS's session in this one browser, so the first sign-in must have left its cookie in
-  // the jar (a value: a deleted cookie keeps its name with none). A cookie set is not a session live: SMD-5511.
-  if (!jar.get("_session")) fail("the first sign-in as gui left the browser no session cookie of the AS's (_session): the sign-ins after it would not be in its browser");
+  // The second sign-in's password page and prompt=none below are checks of the AS's session in this one browser, so the first sign-in must have left its cookie in the jar, with a value (a deleted cookie keeps its name with none). A cookie set does not prove a live session (SMD-5511).
+  if (!jar.get(SESSION_COOKIE)) fail(`the first sign-in as gui left no session cookie of the AS's (${SESSION_COOKIE}) in the browser: the second sign-in and the prompt=none request below would test no session`);
   const second = await asGui("/token", { grant_type: "refresh_token", refresh_token: first.refresh_token, resource });
   if (second.status !== 200 || !second.body.access_token || !second.body.refresh_token) fail(`the refresh answered ${second.status} ${second.body.error ?? ""}`);
   if (second.body.refresh_token === first.refresh_token || second.body.access_token === first.access_token) fail("the refresh handed back the same tokens: it did not rotate");
@@ -378,7 +381,7 @@ if (process.argv.includes("--register")) {
   // One consent: the grant made at it holds what the request asks, or the AS asks again (review pass 5).
   if (again.prompts.join(" → ") !== "login → consent") fail(`the sign-in's pages were ${again.prompts.join(" → ")}, not the password then one consent: the grant made at the consent fell short of the request`);
   const next = await exchange(again);
-  // With the AS's session live, prompt=none is answered login_required, as OpenID Connect has it, not let through (review pass 5).
+  // With the AS's session in this browser, prompt=none is answered login_required, as OpenID Connect has it, not let through (review pass 5; that the session is live is not checked: SMD-5511).
   const silentQuery = new URLSearchParams({ client_id: "gui", response_type: "code", redirect_uri: redirect, scope: "openid offline_access brain:write", state: "gui-refresh-check", code_challenge: pkce().challenge, code_challenge_method: "S256", resource, prompt: "none" });
   const silent = await fetch(`${BASE}/authorize?${silentQuery}`, { redirect: "manual", headers: { cookie: cookieHeader(jar) } });
   const silentAt = silent.headers.get("location") ?? "";
@@ -405,7 +408,7 @@ if (process.argv.includes("--register")) {
   const tokens = (await t.json()) as { access_token?: string; refresh_token?: string; error?: string };
   if (t.status !== 200 || !tokens.refresh_token) fail(`the code answered ${t.status} ${tokens.error ?? ""}, ${tokens.refresh_token ? "with" : "without"} a refresh token`);
   // Refreshed once before it is held: the token printed is one the server has just taken, so its refusal after the revoke is the revoke's.
-  const r = await fetch(`${BASE}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token!, client_id, resource: `${origin}/mcp` }) });
+  const r = await fetch(`${BASE}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token, client_id, resource: `${origin}/mcp` }) });
   const rotated = (await r.json()) as { access_token?: string; refresh_token?: string; error?: string };
   if (r.status !== 200 || !rotated.refresh_token) fail(`the held grant's first refresh answered ${r.status} ${rotated.error ?? ""}: it was never a working grant`);
   // What each of its access tokens says of the grant (SMD-4493): the SHA-256 of the id the page of grants revokes it
@@ -415,12 +418,12 @@ if (process.argv.includes("--register")) {
   const mine = listing?.grants?.filter((g) => g.clientId === client_id) ?? [];
   // A 429 is the listener's failure limit for this address, which --admin's refused probes count toward; `more` is a listing cut at its bound.
   if (page.status !== 200 || mine.length !== 1 || !mine[0].id) fail(`the page of grants answered ${page.status} with ${mine.length} grant(s) of the client just signed in, not its one${page.status === 429 ? " (the admin listener has turned this address away: too many failed authentications in its window, --admin's refused probes among them)" : listing?.more ? " (the listing was cut at its bound: the store holds more grants than one listing gives)" : ""}`);
-  const id = mine[0].id!;
+  const id = mine[0].id;
   const want = createHash("sha256").update(id).digest("base64url");
   for (const [which, jwt] of [["first", tokens.access_token], ["refreshed", rotated.access_token]] as const) {
     const says = claimsOf(jwt);
     if (!says) fail(`the ${which} access token would not read as a JWT`);
-    if (says!.ob1_grant !== want) fail(`the ${which} access token's ob1_grant is ${says!.ob1_grant === undefined ? "absent" : typeof says!.ob1_grant === "string" ? "another value" : `a ${typeof says!.ob1_grant}`}, not the digest of its grant's id`);
+    if (says.ob1_grant !== want) fail(`the ${which} access token's ob1_grant is ${says.ob1_grant === undefined ? "absent" : typeof says.ob1_grant === "string" ? "another value" : `a ${typeof says.ob1_grant}`}, not the digest of its grant's id`);
     if (JSON.stringify(says).includes(id)) fail(`the ${which} access token carries its grant's id itself`);
   }
   console.log(JSON.stringify({ client_id, refresh_token: rotated.refresh_token, resource: `${origin}/mcp` }));
