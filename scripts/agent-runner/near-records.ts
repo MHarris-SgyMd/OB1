@@ -19,8 +19,9 @@ export async function ownClaimsFrom(
   reads: NeighboursRead[],
   readClaims: (keys: string[]) => Promise<Map<string, ClaimsRead> | { unreadable: string }>,
 ): Promise<IsOwn> {
-  // Read only when a neighbour holds a live claim on its whole ticket: none can be the runner's otherwise, and most
-  // ticks have none. A read that throws is unreadable: no claim is the runner's, and its claims hold as before.
+  // Read the records only when a neighbour one link away holds a live claim on its whole ticket: only such a claim
+  // needs telling as the runner's own (one through a settled ticket holds nothing whoever holds it), and most ticks
+  // have none. A records read that throws is unreadable: no claim is the runner's, and its claims hold as before.
   const anyLive = reads.some((r) => !("notRun" in r) && r.neighbours.some((n) => n.via === null && n.claims.some((c) => c.state === "live" && c.piece === null)));
   if (!anyLive) return () => false;
   let records: ReturnType<typeof readPublished>;

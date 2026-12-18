@@ -6,21 +6,20 @@
  * that two kinds of live claim there hold nothing for a fresh run:
  *   - one reached through a settled ticket: two links through settled work is weak evidence that code next door is
  *     changing, and a settled ticket that many relate to made each a neighbour of all the others;
- *   - the runner's own, on a published run whose claim it still keeps: its draft PR waits for review, no run changes
- *     its code (until SMD-5327's rework rounds, which decide then whether a round's claim holds), and the runner was
- *     held behind itself.
+ *   - the runner's own, on a published run whose claim's token it keeps: its draft PR waits for review, no run
+ *     changes its code (until SMD-5327's rework rounds, which decide then whether a round's claim holds), and the
+ *     runner was held behind itself.
  * Both stay in the worker's brief, as work next door (brief.ts `briefNeighbours`).
  *
  * The narrowing filters the read before select.ts's rule sees it, as the rework rule's does (rework.ts `runnersOwn`),
  * so select.ts, a probed file, is unchanged. The selection (dry-run.ts `dryRun`, which the tick runs) and the run's
- * second read after its claim (live.ts) apply it alike.
+ * read after its claim (live.ts) apply it alike.
  *
- * The runner's own claim is told from its records, by the run's claim id (the rework rule matches the holder and asks
- * GitHub instead): the neighbour, one link away, has exactly one published run whose
- * claim's token the runner keeps, and that ticket's claims include the run's claim, live, on the whole ticket, by the
- * holder the neighbour read names. Its PR is not asked of GitHub, unlike the rework rule's: a fresh run beside a PR
- * merged or closed and not yet settled meets code that no longer changes either, and the tick's step 0 settles those
- * before its selection.
+ * The runner's own claim is told from its records, by the run's claim id, where the rework rule matches the holder and
+ * asks GitHub: the neighbour, one link away, has exactly one published run whose claim's token the runner keeps, and
+ * that ticket's claims include the run's claim, live, on the whole ticket, by the holder the neighbour read names. Its
+ * PR is not asked of GitHub: a fresh run beside a PR merged or closed and not yet settled meets code that no longer
+ * changes either, and the tick's step 0 settles those before its selection.
  */
 
 import type { ClaimsRead, NeighbourClaim, NeighboursRead } from "./select.ts";
@@ -56,9 +55,9 @@ export function narrowNeighbours(read: NeighboursRead, isOwn: IsOwn): Neighbours
 
 /**
  * Which live whole-ticket claims next door are the runner's own (`IsOwn`), from its published runs (`ownRuns`: the
- * runs a ticket has, or `unreadable`) and a claims read of the neighbours that might hold one (`readClaims`, asked
- * only of those). A neighbour whose runs or claims can't be read has no claim of the runner's: its claims hold, as
- * before SMD-5415.
+ * runs a ticket has, or `unreadable`) and a claims read of the neighbours one link away that might hold one
+ * (`readClaims`, asked only of those). A neighbour whose runs or claims can't be read has no claim of the runner's: its
+ * claims hold, as before SMD-5415.
  */
 export async function ownClaims(
   reads: NeighboursRead[],

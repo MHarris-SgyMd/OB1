@@ -109,8 +109,8 @@ export async function selfCheck(): Promise<number> {
     // The brain: its tier, and its claims route missing (a 404).
     brain?: string;
     claimsMissing?: boolean;
-    // SMD-5415: the brain's claimed_neighbours answer by ticket (unrouted when not given; given, the brain says
-    // board-sync is current, so the read runs), and a ticket's claims.
+    // SMD-5415: the brain's claimed_neighbours answers, by ticket (a ticket not given is unrouted; with `near` given,
+    // /v1/brain says board-sync is current, so the read runs), and its claims answers, by ticket (none when not given).
     near?: Record<string, unknown[]>;
     claimsOf?: Record<string, unknown[]>;
     // The team holding the agent-rework label too (SMD-5325), with an In Progress ticket under it on any rework board read.

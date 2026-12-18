@@ -363,8 +363,9 @@ export type Deps = {
   /**
    * Where the runner keeps its run records and its claims' tokens, to tell its own claims next door, which hold nothing
    * (SMD-5415, near.ts): the tick (tick.ts `selectionDeps`) and the dry run's main give it. Null, no claim next door is
-   * the runner's; a claim reached through a settled ticket holds nothing all the same. Required, so a caller that
-   * drops it doesn't compile (review pass 1: a row on the tick's deps alone couldn't see its call bypass them).
+   * the runner's; a claim reached through a settled ticket holds nothing all the same. Required, so a call that leaves
+   * it out doesn't compile (review pass 1); null compiles too, so tick-check holds the tick's value by driving a whole
+   * tick (review pass 4).
    */
   own: { state: string; runnerDir: string } | null;
 };
@@ -391,12 +392,13 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   const clear = candidates.filter((id) => workReasons(id, work).length === 0);
   const near = await readNeighbours(deps.fetch, cfg, deps.keys.brain, clear);
   // Two kinds of live claim next door hold nothing (SMD-5415, near.ts): one reached through a settled ticket, and the
-  // runner's own on a published run. The rule (select.ts) reads the read narrowed.
+  // runner's own on a published run. The rule (select.ts) sees the read narrowed.
   const isOwn = deps.own ? await ownClaimsFrom(deps.own, [...near.values()], (keys) => readClaims(deps.fetch, cfg, deps.keys.brain, keys)) : () => false;
   const facts: Facts = { ...work, neighbours: (id) => narrowNeighbours(near.get(id) ?? { notRun: "the neighbours were not read" }, isOwn) };
   const verdicts = select(board.tickets, facts, rules);
-  // The live claims next door that hold nothing, as notes, so the dry run's text and the tick's log show them, not the
-  // worker's brief alone (SMD-5415 review pass 2): five at most, the rest counted.
+  // The live claims next door that hold nothing, as notes in the brief's words, so the dry run's text and the tick's
+  // log (for its candidates) show them, not the worker's brief alone (SMD-5415 review pass 2): five at most, the rest
+  // counted. They come from the read before its narrowing, which takes them out.
   for (const v of verdicts) {
     const read = near.get(v.identifier);
     const passed = read ? (briefNeighbours(read, isOwn).passed ?? []) : [];
@@ -975,13 +977,15 @@ async function selfCheck(): Promise<number> {
     const both: NeighboursRead = { known: true, neighbours: [n("SMD-9", through("SMD-8"), [live("codex"), { holder: "codex", piece: null, state: "paused", expiresAt: UNTIL }])] };
     await ok(() => { const r = narrowNeighbours(both, none); return !("notRun" in r) && r.neighbours.length === 1 && r.neighbours[0].claims.map((c) => c.state).join() === "paused"; }, "a claim in a state the rule doesn't know stays, even through a settled ticket: the rule holds the ticket for it");
     await ok(() => { const r = narrowNeighbours({ notRun: "claimed_neighbours answered 500" }, none); return "notRun" in r && r.notRun === "claimed_neighbours answered 500"; }, "a read that did not run passes as it came");
-    // Review pass 4: the dry run's one isOwn answers for every candidate's read, so a ticket a link from one candidate
-    // can be two links, through a settled ticket, from another. There it is said as the run's read after its claim says it.
+    // Review pass 4: the dry run's one isOwn answers for every candidate's read, so a ticket a link from one
+    // candidate can be two links, through a settled ticket, from another. There it is said as the run's read after its
+    // claim says it.
     const twoAway: NeighboursRead = { known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")])] };
     const said = (briefNeighbours(twoAway, () => true).passed ?? []).join(" | ");
     await ok(() => said.includes("two links away through settled work") && !said.includes("the runner's own claim"), `a claim through a settled ticket is said as that, even when the same ticket's claim is the runner's own a link from another candidate (${said})`);
 
-    // The board of 2026-12-16 (the ticket's table): SMD-4655 held only through settled tickets, SMD-4779 by a session's claim a link away.
+    // The board of 2026-12-16 (the ticket's table): SMD-4655 held only through settled tickets, SMD-4779 by a
+    // session's claim a link away.
     const day: Record<string, NeighboursRead> = {
       "SMD-4655": { known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")]), n("SMD-4645", through("SMD-4630"), [live("agent-runner")]), n("SMD-4446", through("SMD-4630"), [live("claude-code", "PR 3d-2")])] },
       "SMD-4779": { known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")]), n("SMD-4645", through("SMD-5137"), [live("agent-runner")]), n("SMD-4446", null, [live("claude-code", "PR 3d-2")])] },
@@ -1400,7 +1404,8 @@ async function selfCheck(): Promise<number> {
     const onlyAssigned = await dryRun(cfg, { own: null, gql: async <T>(query: string) => ({ data: linearData(query, boardNodes.filter((n) => n.identifier === "SMD-15")) as T, errors: [] }), run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => onlyAssigned.taken === null && onlyAssigned.verdicts.length === 1 && !sent.slice(quiet).some((s) => s.url.startsWith("https://api.github.com/")), "with no ticket past the label and board checks, nothing is asked of GitHub");
     // SMD-5415: the same board, SMD-10's neighbour now holding a live claim. Through a settled ticket it holds nothing;
-    // a link away it holds SMD-10, unless it is the runner's own on a published run (the records under `own`).
+    // a link away it holds SMD-10, unless it is the runner's own on a published run whose token it keeps (the records
+    // under `own`).
     const asked90: string[] = [];
     const nearOf10 = (neighbours: unknown): Fetch => async (u, init) => {
       if (u === "http://127.0.0.1:8010/api/v1/claims/neighbours?ticket=SMD-10") return json({ ticket: "SMD-10", known: true, neighbours, waitingRead: true });

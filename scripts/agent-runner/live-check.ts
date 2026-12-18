@@ -44,10 +44,10 @@ type FetchScenario = {
   renew?: "clean" | "taken-over" | "refused";
   /**
    * The neighbours the read after the claim finds (SMD-5137 PR 3b): `free`, none claimed; `live`, a live claim next
-   * door; `lapsed`, a lapsed one; `unknown`, a ticket the brain holds no row for; `settled`, a live claim two links
-   * away through a settled ticket (SMD-5415); `own`, a live claim a link away by the runner's key, whose ticket's claims
-   * read hold claim `c-SMD-11` (SMD-5415). Set, the brain's answer carries a
-   * current board-sync; unset, it carries none, so the check doesn't run, as before PR 3b.
+   * door; `lapsed`, a lapsed one; `unknown`, a ticket the brain holds no row for; and (SMD-5415) `settled`, a live
+   * claim two links away through a settled ticket; `own`, a live claim a link away by the runner's key, whose ticket's
+   * claims read holds claim `c-SMD-11`. Set, the brain's answer carries a current board-sync; unset, it carries none,
+   * so the check doesn't run, as before PR 3b.
    */
   near?: "free" | "live" | "lapsed" | "unknown" | "settled" | "own";
   /** With `near: "own"`, the claims read of the neighbour throws, as a brain that timed out does (SMD-5415 review pass 1). */
@@ -465,7 +465,7 @@ export async function selfCheck(): Promise<number> {
         ok(!JSON.stringify(seen.neighbours).includes("IGNORE") && !JSON.stringify(seen.neighbours).includes("codex@laptop"), "never the claim's piece or label, another session's words");
       }
       {
-        // SMD-5415: a live claim two links away through a settled ticket holds nothing, after the claim as at the selection.
+        // SMD-5415: after the claim as at the selection, a live claim through a settled ticket holds nothing.
         const dir = join(root, "near-settled");
         const seen = { claimId: undefined as string | null | undefined } as { claimId: string | null | undefined; neighbours?: RunInput["neighbours"] };
         const m = makeInput(dir, { brain: "stable", claim: "claimed", release: "released", near: "settled" }, {}, "work-failure", seen);
@@ -487,7 +487,8 @@ export async function selfCheck(): Promise<number> {
         const r = await liveRun(m.input);
         ok(r.stage === "ran" && (seen.neighbours?.passed?.[0] ?? "").startsWith("SMD-11 (related to it): the runner's own claim, on a PR it published") && m.fetchCalls.some((c) => c.url.includes("/v1/claims?ticket=SMD-11&")),
           `the runner's own claim a link away, found after the claim, holds nothing: the run goes on, the claim named in the brief as its own (${JSON.stringify(seen.neighbours)})`);
-        // Review pass 1: the claims read throwing leaves the claim holding: released, nothing thrown (liveRun never throws).
+        // Review pass 1: the claims read throwing leaves the claim holding: released, and nothing thrown, since
+        // liveRun never throws.
         const dir2 = join(root, "near-own-throws");
         const state2 = join(dir2, "state");
         startRecord(state2, { run: "R11", ticket: "SMD-11", base: "b".repeat(40), branch: "agent/smd-11-x" });
