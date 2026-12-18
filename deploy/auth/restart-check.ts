@@ -49,12 +49,13 @@
  * prompt=none in that browser is answered login_required (review passes 4 and
  * 5). The AS gives gui both answers whether or not a session is live, so
  * those two checks have a positive control (SMD-5511): just before each, a
- * client that isn't GUI-kind and holds no grant, asked with prompt=none in that
- * browser, must be answered consent_required, which only a live session of the
- * AS's gives (with none it is login_required). The mode registers that client,
- * so it leaves one client in the store, and fails on a store at its cap; and
- * before the control, the first sign-in must have left the session cookie in
- * the browser.
+ * public client that holds no grant (not a GUI client, server.ts's `kind:
+ * "gui"`), asked with prompt=none in that browser, must be answered
+ * consent_required, which only a live session of the AS's gives (with none it
+ * is login_required). The mode registers that client, so it leaves one client
+ * in the store, which the store's purge drops once it is a day old and unused,
+ * and it fails on a store at its cap; and before the control, the first
+ * sign-in must have left the session cookie in the browser.
  * The first sign-in's two access tokens, which are for the REST core, name no
  * grant (SMD-4493). It prints one line saying so, or why not, and no token.
  *
@@ -389,8 +390,8 @@ if (process.argv.includes("--register")) {
     const r = await fetch(`${BASE}/token/revocation`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: `Basic ${btoa(`gui:${guiSecret}`)}` }, body: new URLSearchParams({ token, token_type_hint: "refresh_token" }) });
     if (r.status !== 200) fail(`the revocation answered ${r.status}`);
   };
-  // The positive control of the two checks below of the AS's session in this browser, whose answers for gui are the same with no session at all (SMD-5511):
-  // a client that isn't GUI-kind and holds no grant, asked with prompt=none, is answered consent_required while a session is live (its sign-in passes on
+  // The positive control for the two session checks below, whose answers for gui are the same with no session at all (SMD-5511):
+  // a public client that holds no grant (not a GUI client), asked with prompt=none, is answered consent_required while a session is live (its sign-in passes on
   // the session, and it has nothing granted) and login_required while none is. Registered before the first sign-in, so a refused registration fails first.
   const control = await registerPublic("session-check", ["authorization_code"]);
   const sessionLive = async (before: string) => {
@@ -398,7 +399,7 @@ if (process.argv.includes("--register")) {
     const error = s.back?.searchParams.get("error") ?? null;
     if (error === "consent_required") return;
     if (error === "login_required") fail(`just before ${before}, the AS held no live session in this browser: a client with no grant, asked with prompt=none, was answered error=login_required, not consent_required, so that check would test no session`);
-    // Any other answer is the control's own request gone wrong (a 400 for its redirect, say), not a reading of the session.
+    // Any answer but those two is the control's own request gone wrong (a 400 for its redirect, say), not a reading of the session.
     fail(`just before ${before}, the session control's own request went wrong: a client with no grant, asked with prompt=none, was answered ${s.back ? `error=${error}` : `${s.status} elsewhere`}, where consent_required (a session live) or login_required (none) is the AS's answer`);
   };
   const first = await exchange(await signIn({ prompt: "login consent" }));
