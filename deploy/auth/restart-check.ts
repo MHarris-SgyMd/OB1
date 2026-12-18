@@ -360,8 +360,9 @@ if (process.argv.includes("--register")) {
     if (r.status !== 200) fail(`the revocation answered ${r.status}`);
   };
   const first = await exchange(await signIn({ prompt: "login consent" }));
-  // The rows below hold the AS's session in this browser: with none, they would test nothing.
-  if (!jar.has("_session")) fail("the first sign-in as gui left the browser no session cookie of the AS's (_session): the sign-ins after it would hold nothing of a session");
+  // The rows below are about the AS's session in this one browser, so the first sign-in must have left its cookie in
+  // the jar (a value: a deleted cookie keeps its name with none). A cookie set is not a session live: SMD-5511.
+  if (!jar.get("_session")) fail("the first sign-in as gui left the browser no session cookie of the AS's (_session): the sign-ins after it would not be in its browser");
   const second = await asGui("/token", { grant_type: "refresh_token", refresh_token: first.refresh_token, resource });
   if (second.status !== 200 || !second.body.access_token || !second.body.refresh_token) fail(`the refresh answered ${second.status} ${second.body.error ?? ""}`);
   if (second.body.refresh_token === first.refresh_token || second.body.access_token === first.access_token) fail("the refresh handed back the same tokens: it did not rotate");
