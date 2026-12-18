@@ -2104,7 +2104,7 @@ export function selfCheck(): number {
       }
       const told = usage();
       const S = `bun ${START_FLAGS.join(" ")} scripts/agent-runner/setup.ts`;
-      ok(told === ["usage:", `  ${S} dirs`, `  ${S} install <${WHICHES.join("|")}> [--stdin]`, `  ${S} verify`, `  ${S} claude <path to a Claude Code binary>`, `  ${S} checkout [--commit <full commit id>]`, `  ${S} check-github-app`, `  ${S} schedule [--publish]`, `  ${S} unschedule [--now]`, "  bun scripts/agent-runner/setup.ts --self-check"].join("\n") && COMMANDS.every((c) => told.includes(`\n  ${S} ${c}`)), "the usage, word for word: each of the eight commands as it is started, with the three flags and its arguments, and the self-check with none");
+      ok(told === ["usage:", `  ${S} dirs`, `  ${S} install <${WHICHES.join("|")}> [--stdin]`, `  ${S} verify`, `  ${S} claude <path to a Claude Code binary>`, `  ${S} checkout [--commit <full commit id>]`, `  ${S} check-github-app`, `  ${S} schedule [--publish]`, `  ${S} unschedule [--now]`, "  bun scripts/agent-runner/setup.ts --self-check   (the self-check alone needs no flag)"].join("\n") && COMMANDS.every((c) => told.includes(`\n  ${S} ${c}`)), "the usage, word for word: each of the eight commands as it is started, with the three flags and its arguments, and the self-check with none, its line saying so");
       // The command's own block, started for real: on a home of this check's own, with `dirs`, which makes a directory
       // under that home and no more, with a command this file doesn't have, and with none. A refused start has run no
       // command. Bun's own cache is kept out of that home, so the home shows what the command made: nothing.
@@ -2156,7 +2156,7 @@ export function usage(): string {
   ${start} check-github-app
   ${start} schedule [--publish]
   ${start} unschedule [--now]
-  bun scripts/agent-runner/setup.ts --self-check`;
+  bun scripts/agent-runner/setup.ts --self-check   (the self-check alone needs no flag)`;
 }
 
 /**

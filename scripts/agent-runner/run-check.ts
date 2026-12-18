@@ -2517,8 +2517,9 @@ export async function selfCheck(): Promise<number> {
       ok(usages.every((u) => u === USAGE) && ran === 1, "with the three, no argument, --probe with more before or after it, --probe=1 and --self-check are each told the usage alone, which gives the command with the three flags, and the probe is not run");
       const bare = [await saidOf([], []), await saidOf(["--self-check"], []), await saidOf(["--probe", "more"], [])];
       ok(bare.every((u) => u === `${startFlagsProblem([])}\n${USAGE}`) && ran === 1, "with no flag, whatever the arguments, the flags are told first: they are asked before the arguments are read");
-      // The file itself, started for real with an argument that is no --probe, so that no probe starts whatever its
-      // command does: that the command asks the flags of the start it was given is what this shows.
+      // The file itself, started for real with a flag gone and an argument that is no --probe, so that two checks
+      // stand before the probe: that the command asks the flags of the start it was given is what this shows. It is
+      // not started with the three: one line of main would then stand before podman (review pass 2).
       const startHome = join(fixture, "suites-start-home");
       mkdirSync(startHome, { mode: 0o700 });
       const startedSuites = (flags: readonly string[]): { code: number | null; out: string; err: string } => {
@@ -2526,8 +2527,8 @@ export async function selfCheck(): Promise<number> {
         return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString().trim() };
       };
       const realBare = [startedSuites([]), ...START_FLAGS.map((flag) => startedSuites(START_FLAGS.filter((f) => f !== flag)))];
-      const realWhole = startedSuites(START_FLAGS);
-      ok(realBare.every((r, k) => r.code === 2 && r.out === "" && r.err === `${startFlagsProblem(k === 0 ? [] : START_FLAGS.filter((f) => f !== START_FLAGS[k - 1]))}\n${USAGE}`) && realWhole.code === 2 && realWhole.err === USAGE, `suites.ts started for real, with no flag and with each one gone, says the flags and the usage on its error stream and exits 2; with the three it says the usage alone (${realBare.map((r) => r.code).join(", ")}, ${realWhole.code})`);
+      ok(realBare.every((r, k) => r.code === 2 && r.out === "" && r.err === `${startFlagsProblem(k === 0 ? [] : START_FLAGS.filter((f) => f !== START_FLAGS[k - 1]))}\n${USAGE}`), `suites.ts started for real, with no flag and with each one gone, says the flags and the usage on its error stream and exits 2 (${realBare.map((r) => r.code).join(", ")})`);
+      ok(readFileSync(join(import.meta.dir, "suites.ts"), "utf8").trimEnd().endsWith("\nif (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));"), "and its last line, read as text, gives main the arguments after the file and the start's own flags, and exits on its answer: the arguments' half no start here can hold");
     });
 
     await section("podmanRunner on a stand-in podman: its arguments and environment, a rolling tail, and the kill at its limit (SMD-4998)", async () => {
