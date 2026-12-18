@@ -2508,7 +2508,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   const stamper = followerStamper({ sql, worker: "consolidate", job: JOB, follow: FOLLOW, stamper: opts.stamper, err });
   const passes = new FollowedPasses<Counts>({
     stamper, own: opts.stamper === undefined, follow: FOLLOW, stops, sql, writer: { out, err }, pass, unreturned, outage, waitForProvider,
-    providerStops: () => providerStops, idle: () => lastPassIdle, admit: ADMIT, gated: !!ADMIT,
+    providerStops: () => providerStops, idle: () => lastPassIdle, admit: ADMIT, gateEachPass: !!ADMIT,
     // The admit gate before the pass's pool, re-pool and counts (review pass 6). A stop while it waits ends the run
     // with no pass: the summary's counts are read only for a summary.
     atGate: async () => SUMMARY ? counts(ctx) : { pending: 0, claimed: 0, succeeded: 0, failed: 0, unpooled: 0, thoughts: 0, proposals: 0 },

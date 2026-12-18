@@ -11,8 +11,9 @@
  * the finally that returns what is still held; and, for the thought in hand,
  * what an error its call threw means (thoughtFault), the record of a
  * failure the worker stops after (recordFailedAndStop), the set-back of a
- * call its caller aborted (setBackAborted), the two read together at the end
- * of a thought's call loop (callFault) and the release of a finished
+ * call its caller aborted (setBackAborted), the end of a thought's call loop
+ * that reads its error through the set-back or thoughtFault (callFault) and
+ * the release of a finished
  * claim with what it finds (releaseFinished). The release statement itself,
  * and each engine's own exceptions, are still the engine's. Re-embed takes
  * the loop and the set-back alone: its reading of an embedding call's error

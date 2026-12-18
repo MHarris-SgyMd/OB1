@@ -785,7 +785,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     };
     await claimWorker<Row>({
       sql, job: JOB, prefix: "retag", n, ttlS: TTL, heartbeatS: HEARTBEAT, batch: BATCH, limit: LIMIT, follow: !!FOLLOW, admit: ADMIT,
-      // The pass's gate (onStop, halt, passEnds): a worker waiting at the admit gate is woken by the run stopping for a
+      // The pass's gate (onStop, halt, passes.ends): a worker waiting at the admit gate is woken by the run stopping for a
       // reason of its own — another worker's fatal refusal, the shape streak, a throw — not only a stop from outside
       // (PR 4a-1 review pass 1: it waited for the gate to open, and the run with it).
       gate: () => passes.gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
@@ -921,10 +921,9 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
   let lastPassIdle = false;
   const workersLine = workersBanner({ workers: WORKERS, batch: BATCH, ttl: TTL, heartbeat: HEARTBEAT, limit: LIMIT, follow: FOLLOW });
   /**
-   * One pass: the leases a worker could not return, the admit gate, the pool — every pass, the backlog having no
-   * capture trigger (the header) — and the workers until the pool is empty, a stop or --limit.
+   * One pass, after its own halt, the leases' return and the admit gate (FollowedPasses): the pool — every pass, the
+   * backlog having no capture trigger (the header) — and the workers until the pool is empty, a stop or --limit.
    */
-  /** A pass, after its own halt, the leases' return and the admit gate (FollowedPasses). */
   async function pass(): Promise<Counts> {
     // The pool, every pass, beside rebuild_derived's requeue (150): the backlog not pooled, and a re-tagged one due again.
     const [{ added }] = (await sql`SELECT enqueue_thoughts(${JOB}, ARRAY(${backlogIds()})) AS added`) as { added: number }[];
@@ -969,7 +968,7 @@ async function retagWith(sql: SQL, opts: RetagOptions, settled: Numbers, detach:
     // while it waits (SMD-2298 PR 4a-1): a one-shot run's ends it with nothing pooled, as before the gate joined the
     // pass — the stop's line, 130, no summary (review pass 1); a follower's ends its loop, and its summary is read as
     // at any stop.
-    admit: ADMIT, gated: true,
+    admit: ADMIT, gateEachPass: true,
     atGate: async () => {
       if (!FOLLOW) {
         gateStopped = true;

@@ -8,8 +8,8 @@
  * the CLI's door to db/lease.ts's passDoor, beside the signal handlers it
  * installs; the second, the run's start (below the numbers); the third, the
  * run's stop (below the start); the fourth, the passes (below the stop): the
- * follower's row, the passes it stamps and polls, the workers, the progress
- * line and the summary's closing lines.
+ * follower's row, the passes it stamps and polls, the workers and their banner
+ * line, the progress line and the summary's closing lines.
  *
  * The numbers every claim pass reads: --workers, --batch, --ttl, --heartbeat
  * and --timeout, then the lease pair, --limit and --follow. run() reads them
@@ -354,12 +354,12 @@ export class PassStops {
   }
   private hard = false;
   /**
-   * The pass's own wake, a new one for each pass (the engine makes it, so an abort ends one pass's waits and not
+   * The pass's own wake, a new one for each pass (FollowedPasses makes it, so an abort ends one pass's waits and not
    * every later pass's): a worker pausing on the provider, or waiting at the admit gate, wakes on it. The stop, first
    * or hard, aborts the pass's current one; so does, under --follow, another worker's provider outage, which ends the
    * pass after the thought in hand (SMD-2599); and so do re-tag's refusals and throws. The other engines end the pass
-   * for those on a signal of their own (passEnds), which wakes a worker at the admit gate alone: one pausing on the
-   * provider sleeps its pause out.
+   * for those on a signal of their own (FollowedPasses' `ends`), which wakes a worker at the admit gate alone: one
+   * pausing on the provider sleeps its pause out.
    */
   halt = new AbortController();
   /**
@@ -436,7 +436,8 @@ export class PassStops {
 /**
  * A follower's heartbeat (db/pass-stamp.ts, SMD-2261): stamped after every pass and re-stamped while one runs. A
  * one-shot run stamps nothing. A caller's stamper stands in for the engine's row (the sleep scheduler's, SMD-1794).
- * `onError` hears the row's first failed write; by default it blames the role, and says the follower goes on.
+ * `onError` hears the row's first failed write, and the first after a write succeeds again (passStamper's); by
+ * default it blames the role, and says the follower goes on.
  */
 export function followerStamper(o: {
   sql: SQL;
@@ -459,10 +460,10 @@ export function followerStamper(o: {
 /**
  * A run's passes: each stamped on the follower's row, run again when a database outage ended it (followedPass,
  * SMD-2599), followed by a wait for a provider a worker found not answering, and, under --follow, polled again until
- * the run stops. Each begins with its own `halt` (PassStops'), and its own `ends` and `gate`, made anew so that one
- * pass's abort does not end every later pass's waits; then the return of the leases a worker could not return as it
- * ended, a small write and no new work; then the admit gate (SMD-3379 PR 1b), before the pass's own writes. The
- * engine's pass, its counts and its wait for the provider are its own.
+ * the run stops or reaches its --limit. Each begins with its own `halt` (PassStops'), and, where `gateEachPass`, its
+ * own `ends` and `gate`, made anew so that one pass's abort does not end every later pass's waits; then the return of
+ * the leases a worker could not return as it ended, a small write and no new work; then the admit gate (SMD-3379 PR
+ * 1b), before the pass's own writes. The engine's pass, its counts and its wait for the provider are its own.
  */
 export class FollowedPasses<C> {
   /**
@@ -479,15 +480,15 @@ export class FollowedPasses<C> {
    */
   ends = new AbortController();
   /**
-   * What the admit gate waits on: the first stop, `halt` and `ends`, made new with each pass where `gated` (SMD-3379
-   * PR 1b-1, review pass 1); else the first stop alone.
+   * What the admit gate waits on: the first stop, `halt` and `ends`, made new with each pass where `gateEachPass`
+   * (SMD-3379 PR 1b-1, review pass 1); else the first stop alone.
    */
   gate: AbortSignal;
 
   constructor(private readonly o: {
     /** followerStamper's. */
     stamper: PassStamper | null;
-    /** run()'s option, as followerStamper reads it: whether the row is the engine's own. */
+    /** Whether the row is the engine's own: run()'s `stamper` option was not given (followerStamper's undefined). */
     own: boolean;
     follow: number;
     stops: PassStops;
@@ -510,11 +511,11 @@ export class FollowedPasses<C> {
     /** The scheduler's admit gate (SMD-3379 PR 1b), when it drives the pass. */
     admit: Admit | undefined;
     /** Whether each pass makes its own `ends` and `gate`: re-tag's always, the others' under the admit gate. */
-    gated: boolean;
+    gateEachPass: boolean;
     /** What the pass returns when a stop ends its wait at the admit gate: the run ends with no pass. */
     atGate: () => Promise<C>;
   }) {
-    this.gate = o.gated ? AbortSignal.any([o.stops.onStop.signal, o.stops.halt.signal, this.ends.signal]) : o.stops.onStop.signal;
+    this.gate = o.gateEachPass ? AbortSignal.any([o.stops.onStop.signal, o.stops.halt.signal, this.ends.signal]) : o.stops.onStop.signal;
   }
 
   /** The pass, stamped: a pass that throws ends the run, its row saying so first as the worker's end. */
@@ -524,7 +525,7 @@ export class FollowedPasses<C> {
     const run = async (): Promise<C> => {
       const { stops } = this.o;
       stops.halt = new AbortController();
-      if (this.o.gated) {
+      if (this.o.gateEachPass) {
         this.ends = new AbortController();
         this.gate = AbortSignal.any([stops.onStop.signal, stops.halt.signal, this.ends.signal]);
       }

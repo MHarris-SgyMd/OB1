@@ -1643,20 +1643,23 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   /** A Bun SQL stand-in: each statement answers `answer`'s rows (or throws), and is kept. */
   const fakeSql = (answer: () => unknown[]) => {
     const said: string[] = [];
-    const sql = (async (strings: TemplateStringsArray) => {
+    const values: unknown[][] = [];
+    const sql = (async (strings: TemplateStringsArray, ...given: unknown[]) => {
       said.push(strings.join("?").replace(/\s+/g, " ").trim());
+      values.push(given);
       return answer();
     }) as unknown as import("bun").SQL;
-    return { sql, said };
+    return { sql, said, values };
   };
-  /** A stamper that records what it is told. */
-  const recorder = () => {
+  /** A stamper that records what it is told; `timeline`, where it says too when `during` is entered and each write lands. */
+  const recorder = (timeline: string[] = []) => {
     const words: string[] = [];
     const stamper = {
       key: "heartbeat:test",
-      stamp: async (o: string, m?: Block | null) => { words.push(`stamp:${o}${m === undefined ? "" : `:${JSON.stringify(m)}`}`); },
-      end: async (o: string, m?: Block | null) => { words.push(`end:${o}${m === undefined ? "" : `:${JSON.stringify(m)}`}`); },
-      during: async <T>(p: Promise<T>) => { words.push("during"); return p; },
+      // Each lands a moment after it is called, as a row's write does, so a write the code does not await is missing.
+      stamp: async (o: string, m?: Block | null) => { await Bun.sleep(1); const w = `stamp:${o}${m === undefined ? "" : `:${JSON.stringify(m)}`}`; words.push(w); timeline.push(w); },
+      end: async (o: string, m?: Block | null) => { await Bun.sleep(1); const w = `end:${o}${m === undefined ? "" : `:${JSON.stringify(m)}`}`; words.push(w); timeline.push(w); },
+      during: async <T>(p: Promise<T>) => { words.push("during"); timeline.push("during"); return p; },
       alive: async () => {},
       refused: (why: string) => { words.push(`refused:${why}`); },
     } as unknown as Stamper;
@@ -1669,7 +1672,7 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const given = recorder().stamper;
   const failing = fakeSql(() => { throw new Error("permission denied for table ob1_config\nDETAIL: more"); });
   const errs: string[] = [];
-  const own = followerStamper({ sql: failing.sql, worker: "consolidate", job: "consolidate:j", follow: 5, stamper: undefined, err: (l) => errs.push(l) });
+  const own = followerStamper({ sql: failing.sql, worker: "consolidate", job: "consolidate:j", follow: 300, stamper: undefined, err: (l) => errs.push(l) });
   await own?.stamp("ok");
   const ownLines: string[] = [];
   const custom = followerStamper({ sql: failing.sql, worker: "retag", job: "retag:j", follow: 5, stamper: undefined, err: () => {}, onError: (e) => ownLines.push(e.message.split("\n")[0]) });
@@ -1679,13 +1682,15 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
      && followerStamper({ sql: failing.sql, worker: "consolidate", job: "j", follow: 5, stamper: null, err: () => {} }) === null
      && followerStamper({ sql: failing.sql, worker: "consolidate", job: "j", follow: 0, stamper: undefined, err: () => {} }) === null
      && own?.key === "heartbeat:consolidate:j" && failing.said.some((q) => q.startsWith("INSERT INTO ob1_config"))
+     && (JSON.parse(String(failing.values[0]?.[1] ?? "{}")) as { every_s?: number }).every_s === 300
      && JSON.stringify(errs) === JSON.stringify(["  heartbeat heartbeat:consolidate:j not written: permission denied for table ob1_config — a role needs the worker grant group (INSERT, UPDATE on ob1_config); the follower goes on"])
      && custom?.key === "heartbeat:retag:j" && JSON.stringify(ownLines) === JSON.stringify(["permission denied for table ob1_config"]),
-     `followerStamper: the caller's stamper under --follow, none without --follow or given none, else the engine's own row, its failed write said in the default words or the engine's (${JSON.stringify({ errs, ownLines, key: own?.key })})`);
+     `followerStamper: the caller's stamper under --follow, none without --follow or given none, else the engine's own row, its interval the follower's, its failed write said in the default words or the engine's (${JSON.stringify({ errs, ownLines, key: own?.key, value: failing.values[0]?.[1] })})`);
 
   /** A FollowedPasses over a recording pass, stamper and wait; `pass` sees what the pass sees. */
-  const passesWith = (o: { follow: number; own?: boolean; gated?: boolean; admit?: import("./lease.ts").Admit; atGate?: () => Promise<string>; block?: () => Block | null; pass?: (seen: string[]) => Promise<string>; stamped?: boolean }) => {
-    const r = recorder();
+  const passesWith = (o: { follow: number; own?: boolean; gateEachPass?: boolean; admit?: import("./lease.ts").Admit; atGate?: () => Promise<string>; block?: () => Block | null; pass?: (seen: string[]) => Promise<string>; stamped?: boolean }) => {
+    const timeline: string[] = [];
+    const r = recorder(timeline);
     const s = stops();
     const seen: string[] = [];
     let providerStops = 0;
@@ -1694,12 +1699,12 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
     const p = new FollowedPasses<string>({
       stamper: o.stamped === false ? null : r.stamper, own: o.own ?? true, follow: o.follow, stops: s, sql: fakeSql(() => [{ "?column?": 1 }]).sql, writer: { out: (l) => seen.push(`out:${l}`), err: (l) => seen.push(`err:${l}`) },
       pass: async () => { seen.push("pass"); return o.pass ? o.pass(seen) : "counts"; },
-      unreturned: { returnAll: async () => { seen.push("returnAll"); } },
+      unreturned: { returnAll: async () => { seen.push("returnAll"); timeline.push("return:start"); await Bun.sleep(1); timeline.push("return:end"); } },
       providerStops: () => providerStops, idle: () => idle, outage,
       waitForProvider: async (wake) => { seen.push(`wait:${wake === s.onStop.signal}`); },
-      block: o.block, admit: o.admit, gated: o.gated ?? false, atGate: o.atGate ?? (async () => "at gate"),
+      block: o.block, admit: o.admit, gateEachPass: o.gateEachPass ?? false, atGate: o.atGate ?? (async () => "at gate"),
     });
-    return { p, s, words: r.words, seen, outage, setStops: (n: number) => { providerStops = n; }, setIdle: (v: boolean) => { idle = v; } };
+    return { p, s, words: r.words, seen, timeline, outage, setStops: (n: number) => { providerStops = n; }, setIdle: (v: boolean) => { idle = v; } };
   };
 
   // A pass: its own halt, then the leases' return, then the pass, inside the row's `during`; and under the admit gate
@@ -1707,11 +1712,12 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const one = passesWith({ follow: 0 });
   const firstHalt = one.s.halt;
   const counts = await one.p.followed();
-  ok(counts === "counts" && one.s.halt !== firstHalt && JSON.stringify(one.seen) === JSON.stringify(["returnAll", "pass"]) && one.words[0] === "during" && one.p.gate === one.s.onStop.signal,
-     `FollowedPasses: a pass makes its own halt, returns the leases, then runs, inside the row's during; ungated, the gate is the first stop's (${JSON.stringify({ seen: one.seen, words: one.words })})`);
+  ok(counts === "counts" && one.s.halt !== firstHalt && JSON.stringify(one.seen) === JSON.stringify(["returnAll", "pass"]) && one.words[0] === "during"
+     && JSON.stringify(one.timeline) === JSON.stringify(["return:start", "during", "return:end"]) && one.p.gate === one.s.onStop.signal,
+     `FollowedPasses: a pass makes its own halt, returns the leases, then runs, the return and the pass inside the row's during; ungated, the gate is the first stop's (${JSON.stringify({ seen: one.seen, words: one.words, timeline: one.timeline })})`);
   const asked: AbortSignal[] = [];
   const open: import("./lease.ts").Admit = async (signal) => { asked.push(signal); };
-  const gated = passesWith({ follow: 0, gated: true, admit: open, pass: async (seen) => { seen.push(`halt-new:${gated.s.halt !== gatedHalt}`); return "counts"; } });
+  const gated = passesWith({ follow: 0, gateEachPass: true, admit: open, pass: async (seen) => { seen.push(`halt-new:${gated.s.halt !== gatedHalt}`); return "counts"; } });
   const gatedHalt = gated.s.halt;
   const firstEnds = gated.p.ends;
   await gated.p.followed();
@@ -1719,16 +1725,16 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const endsBefore = passGate.aborted;
   gated.p.ends.abort();
   ok(asked.length === 1 && asked[0] === passGate && gated.p.ends !== firstEnds && !endsBefore && passGate.aborted && JSON.stringify(gated.seen) === JSON.stringify(["returnAll", "pass", "halt-new:true"]),
-     `…gated, each pass makes its own end and gate, the admit gate asked on it after the leases' return, and the pass's end aborts it (${JSON.stringify({ asked: asked.length, seen: gated.seen })})`);
-  const haltWakes = passesWith({ follow: 0, gated: true });
+     `…with gateEachPass, each pass makes its own end and gate, the admit gate asked on it after the leases' return, and the pass's end aborts it (${JSON.stringify({ asked: asked.length, seen: gated.seen })})`);
+  const haltWakes = passesWith({ follow: 0, gateEachPass: true });
   await haltWakes.p.followed();
   const haltGate = haltWakes.p.gate;
   haltWakes.s.halt.abort();
-  const stopWakes = passesWith({ follow: 0, gated: true });
+  const stopWakes = passesWith({ follow: 0, gateEachPass: true });
   await stopWakes.p.followed();
   const stopGate = stopWakes.p.gate;
   stopWakes.s.stop();
-  const notGated = passesWith({ follow: 0, gated: false, admit: open });
+  const notGated = passesWith({ follow: 0, gateEachPass: false, admit: open });
   await notGated.p.followed();
   ok(haltGate.aborted && stopGate.aborted && notGated.p.gate === notGated.s.onStop.signal && asked.length === 2 && asked[1] === notGated.s.onStop.signal,
      `…the gate wakes on the pass's halt and on the first stop; ungated it is the first stop's, which the admit gate is asked on (${JSON.stringify({ halt: haltGate.aborted, stop: stopGate.aborted })})`);
@@ -1737,7 +1743,7 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
     if (signal.aborted) reject(new Error("stopped"));
     else signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
   });
-  const atGate = passesWith({ follow: 0, gated: true, admit: shut });
+  const atGate = passesWith({ follow: 0, gateEachPass: true, admit: shut });
   const waiting = atGate.p.followed();
   await Bun.sleep(5);
   atGate.s.stop();
@@ -1745,7 +1751,7 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   ok(atGateCounts === "at gate" && JSON.stringify(atGate.seen) === JSON.stringify(["returnAll"]),
      `…a stop while the pass waits at the admit gate ends it with no pass: the engine's counts for it (${JSON.stringify({ atGateCounts, seen: atGate.seen })})`);
   // A stop before the pass begins: its new halt is not aborted, so the first stop alone wakes the gate, at once.
-  const stoppedFirst = passesWith({ follow: 0, gated: true, admit: shut });
+  const stoppedFirst = passesWith({ follow: 0, gateEachPass: true, admit: shut });
   stoppedFirst.s.stop();
   const stoppedFirstCounts = await Promise.race([stoppedFirst.p.followed(), Bun.sleep(500).then(() => "still waiting")]);
   ok(stoppedFirstCounts === "at gate" && !stoppedFirst.s.halt.signal.aborted,
@@ -1756,25 +1762,35 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   worded.setStops(0);
   await worded.p.followed();
   const afterWork = worded.p.outcome;
-  const stopping = passesWith({ follow: 0, pass: async () => { stopping.setStops(1); return "counts"; } });
+  // Each pass says itself whether it was idle, as an engine's pass sets lastPassIdle as it runs.
+  const idleSteps = [false, true, false];
+  let wordPass = 0;
+  const stopping = passesWith({ follow: 0, pass: async () => { stopping.setIdle(idleSteps[wordPass++]); stopping.setStops(1); return "counts"; } });
   await stopping.p.followed();
-  stopping.setIdle(true);
   await stopping.p.followed();
   const keptIdle = stopping.p.outcome;
-  stopping.setIdle(false);
   await stopping.p.followed();
-  ok(afterWork === "ok" && keptIdle === "failed" && stopping.p.outcome === "ok",
+  ok(afterWork === "ok" && keptIdle === "failed" && stopping.p.outcome === "ok" && wordPass === 3,
      `…a pass's word: failed when a worker stopped on the provider, kept by an idle pass, ok for one with work (${JSON.stringify({ afterWork, keptIdle, last: stopping.p.outcome })})`);
 
   // A pass that throws: the row ended failed and the error thrown, but a database outage under --follow is no end.
-  const thrower = passesWith({ follow: 0, pass: async () => { throw new Error("boom"); } });
+  const thrower = passesWith({ follow: 0, block: () => ({ answers: 1, bad: 1, alarm: true }), pass: async () => { throw new Error("boom"); } });
   const thrown = await thrower.p.followed().then(() => "returned", (e: Error) => e.message);
   const outageErr = Object.assign(new Error("Connection closed"), { name: "PostgresError", code: "ERR_POSTGRES_CONNECTION_CLOSED" });
   const down = passesWith({ follow: 5, pass: async () => { throw outageErr; } });
   down.s.stop();
   const downCounts = await down.p.followed();
-  ok(thrown === "boom" && thrower.words.includes("end:failed") && downCounts === null && !down.words.includes("end:failed"),
-     `…a pass that throws ends the row failed and rejects; a database outage under --follow ends no row, and a stop during its wait gives null (${JSON.stringify({ thrown, words: thrower.words, downCounts, downWords: down.words })})`);
+  // The wait wakes on the first stop alone: a pass's halt, which a worker's provider outage aborts, ends no wait.
+  const haltDown = passesWith({ follow: 5, pass: async () => { throw outageErr; } });
+  haltDown.s.halt.abort();
+  const haltWait = await Promise.race([haltDown.p.followed().then((c) => `returned ${c}`), Bun.sleep(300).then(() => "still waiting")]);
+  haltDown.s.stop();
+  const oneShotDown = passesWith({ follow: 0, pass: async () => { throw outageErr; } });
+  const oneShot = await Promise.race([oneShotDown.p.followed().then(() => "returned", (e: Error) => e.message), Bun.sleep(300).then(() => "still waiting")]);
+  oneShotDown.s.stop();
+  ok(thrown === "boom" && JSON.stringify(thrower.words) === JSON.stringify(["during", "end:failed"]) && downCounts === null && !down.words.includes("end:failed")
+     && oneShot === "Connection closed" && oneShotDown.words.includes("end:failed") && haltWait === "still waiting",
+     `…a pass that throws ends the row failed, with no block, and rejects; a database outage under --follow ends no row, and a stop during its wait gives null, the pass's halt aborted not; without --follow it ends the run (${JSON.stringify({ thrown, words: thrower.words, downCounts, downWords: down.words, oneShot, haltWait })})`);
 
   // A worker found the provider not answering: the row stamped failed with the block, and the engine's wait inside
   // `during`, woken by the first stop; nothing when no outage stands or the pass is stopping.
@@ -1793,18 +1809,45 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   // afterPass after each pass, the first's included; pollNow runs the next at once; a stop or --limit ends them.
   const order: string[] = [];
   let passesRun = 0;
-  // A stop after the fifth pass bounds the row: one that did not read --limit fails it rather than polling for ever.
-  const polled = passesWith({ follow: 5, block: () => block, pass: async () => { passesRun++; polled.p.pollNow = true; order.push(`pass${passesRun}`); if (passesRun >= 5) polled.s.stop(); return `c${passesRun}`; } });
+  // Each afterPass judges a block, as extraction's does, so a stamp shows whether it came after it; the second pass
+  // stops a worker on the provider, so its stamp says failed. A stop after the fifth pass bounds the row: one that did
+  // not read --limit fails it rather than polling for ever.
+  let judgedBlocks = 0;
+  const polled = passesWith({
+    follow: 5, block: () => ({ answers: judgedBlocks, bad: 0, alarm: false }),
+    pass: async () => { passesRun++; polled.p.pollNow = true; if (passesRun === 2) polled.setStops(1); order.push(`pass${passesRun}`); if (passesRun >= 5) polled.s.stop(); return `c${passesRun}`; },
+  });
   const firstCounts = await polled.p.followed();
   const t0 = Date.now();
   const last = await polled.p.poll(firstCounts, {
     limitReached: () => passesRun >= 3,
-    beforePass: async () => { order.push("before"); },
-    afterPass: () => order.push("after"),
+    // beforePass takes a while, so a pass that did not wait for it starts first.
+    beforePass: async () => { polled.timeline.push("before:start"); await Bun.sleep(20); order.push("before"); polled.timeline.push("before"); },
+    afterPass: () => { judgedBlocks++; order.push("after"); polled.timeline.push("after"); },
   });
+  // Each stamp has landed before the poll goes on: after its afterPass, before the next beforePass begins.
+  const hooksAndStamps = polled.timeline.filter((e) => /^(after|before|stamp)/.test(e)).map((e) => e.startsWith("stamp:") ? e.split(":")[1] : e);
   const stamps = polled.words.filter((w) => w.startsWith("stamp"));
-  ok(last === "c3" && JSON.stringify(order) === JSON.stringify(["pass1", "after", "before", "pass2", "after", "before", "pass3", "after"]) && stamps.length === 3 && stamps.every((w) => w === `stamp:ok:${JSON.stringify(block)}`) && Date.now() - t0 < 2000,
-     `…poll: each pass stamped with its word and block, the hooks around each, pollNow taken without a sleep, --limit ending them with the last pass's counts (${JSON.stringify({ last, order, stamps })})`);
+  const judgedStamp = (word: string, n: number) => `stamp:${word}:${JSON.stringify({ answers: n, bad: 0, alarm: false })}`;
+  ok(last === "c3" && JSON.stringify(order) === JSON.stringify(["pass1", "after", "before", "pass2", "after", "before", "pass3", "after"])
+     && JSON.stringify(stamps) === JSON.stringify([judgedStamp("ok", 1), judgedStamp("failed", 2), judgedStamp("ok", 3)]) && Date.now() - t0 < 2000
+     && JSON.stringify(hooksAndStamps) === JSON.stringify(["after", "ok", "before:start", "before", "after", "failed", "before:start", "before", "after", "ok"]),
+     `…poll: each pass stamped with its own word and the block judged after it, the hooks around each, pollNow taken without a sleep, --limit ending them with the last pass's counts (${JSON.stringify({ last, order, stamps, hooksAndStamps })})`);
+  // A poll's pass is a followed one too: a worker that finds the provider down in it is followed by the wait.
+  let outagePasses = 0;
+  const pollOutage = passesWith({ follow: 5, stamped: false, pass: async () => { outagePasses++; pollOutage.p.pollNow = true; if (outagePasses === 2) pollOutage.outage.reason = "down"; if (outagePasses >= 5) pollOutage.s.stop(); return `c${outagePasses}`; } });
+  const outageLast = await pollOutage.p.poll(await pollOutage.p.followed(), { limitReached: () => outagePasses >= 2 });
+  ok(outageLast === "c2" && pollOutage.seen.filter((l) => l.startsWith("wait")).length === 1,
+     `…a poll's pass is followed as the first is: a provider outage found in it is waited out (${JSON.stringify({ outageLast, seen: pollOutage.seen })})`);
+  // pollNow is taken once: the next poll sleeps again, and a stop wakes the sleep.
+  let resetRuns = 0;
+  const resetPoll = passesWith({ follow: 1, stamped: false, pass: async () => { resetRuns++; return "c"; } });
+  resetPoll.p.pollNow = true;
+  const resetRun = resetPoll.p.poll("first", { limitReached: () => resetRuns >= 50 });
+  setTimeout(() => resetPoll.s.stop(), 300);
+  const resetLast = await resetRun;
+  ok(resetRuns === 1 && resetLast === "c" && !resetPoll.p.pollNow,
+     `…pollNow runs the next poll at once, once: the one after it sleeps (${JSON.stringify({ resetRuns, resetLast })})`);
   const stoppedPoll = passesWith({ follow: 5, stamped: false, pass: async () => { stoppedPoll.p.pollNow = true; return "c"; } });
   let beforeCalls = 0;
   stoppedPoll.p.pollNow = true;
@@ -1835,17 +1878,26 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   await passWorkers({ workers: 3, isolated: false, suspected: 0, err: (l) => lines.push(l) }, async (n) => { started.push(n); }, () => {});
   const isolatedStarted: number[] = [];
   await passWorkers({ workers: 3, isolated: true, suspected: 2, err: (l) => lines.push(l) }, async (n) => { isolatedStarted.push(n); }, () => {});
+  await passWorkers({ workers: 1, isolated: true, suspected: 1, err: (l) => lines.push(l) }, async () => {}, () => {});
   const ended: number[] = [];
+  const sawStop: boolean[] = [];
   let stopsCalled = 0;
+  let stopped = false;
+  // The others run on until the stop reaches them, as a worker finishes the thought in hand and claims no more.
   const rejected = await passWorkers({ workers: 3, isolated: false, suspected: 0, err: () => {} }, async (n) => {
     if (n === 0) throw new Error("worker 0 failed");
-    await Bun.sleep(20);
+    const t = Date.now();
+    while (!stopped && Date.now() - t < 200) await Bun.sleep(5);
+    sawStop.push(stopped);
     ended.push(n);
-  }, () => { stopsCalled++; }).then(() => "resolved", (e: Error) => e.message);
+  }, () => { stopsCalled++; stopped = true; }).then(() => "resolved", (e: Error) => e.message);
   ok(JSON.stringify(started) === JSON.stringify([0, 1, 2]) && JSON.stringify(isolatedStarted) === JSON.stringify([0])
-     && JSON.stringify(lines) === JSON.stringify(["  retrying the last outage's 2 suspect thought(s) one at a time, one worker, before the pass goes back to 3; one that errs again alone is blamed only on a one-token call made at once"])
-     && rejected === "worker 0 failed" && stopsCalled === 1 && JSON.stringify(ended.sort()) === JSON.stringify([1, 2]),
-     `passWorkers: every worker, or one said while the suspects are retried; a throw stops the rest and rejects once every worker has ended (${JSON.stringify({ started, isolatedStarted, lines, rejected, stopsCalled, ended })})`);
+     && JSON.stringify(lines) === JSON.stringify([
+       "  retrying the last outage's 2 suspect thought(s) one at a time, one worker, before the pass goes back to 3; one that errs again alone is blamed only on a one-token call made at once",
+       "  retrying the last outage's 1 suspect thought(s) one at a time; one that errs again alone is blamed only on a one-token call made at once",
+     ])
+     && rejected === "worker 0 failed" && stopsCalled === 1 && JSON.stringify(ended.sort()) === JSON.stringify([1, 2]) && JSON.stringify(sawStop) === JSON.stringify([true, true]),
+     `passWorkers: every worker, or one said while the suspects are retried; a throw stops the rest while they run and rejects once every worker has ended (${JSON.stringify({ started, isolatedStarted, lines, rejected, stopsCalled, ended, sawStop })})`);
 
   // rateProgress: at most every 3 s unless forced; the thoughts finished of those the run takes, the rate, the
   // engine's counts, the failures and the time left.
@@ -1857,10 +1909,17 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   tally.failed = 1;
   progress();
   progress(true);
+  const afterForced: string[] = [];
+  const forcedFirst = rateProgress({ out: (l) => afterForced.push(l), limit: 0, started: Date.now() - 1000, tally: () => ({ done: 0, failed: 0, total: 3 }), counts: () => "W" });
+  forcedFirst(true);
+  forcedFirst();
+  const withFailures: string[] = [];
+  rateProgress({ out: (l) => withFailures.push(l), limit: 0, started: Date.now() - 1000, tally: () => ({ done: 2, failed: 2, total: 10 }), counts: () => "Z" })(true);
   const unlimited: string[] = [];
   rateProgress({ out: (l) => unlimited.push(l), limit: 0, started: Date.now() - 1000, tally: () => ({ done: 0, failed: 0, total: 7 }), counts: () => "Y" })();
-  ok(said.length === 2 && said[0] === "  0/4  0.00/s  X counts" && /^ {2}3\/4 {2}[12]\.\d\d\/s {2}X counts {2}1 failed {2}~1s left$/.test(said[1]) && JSON.stringify(unlimited) === JSON.stringify(["  0/7  0.00/s  Y"]),
-     `rateProgress: throttled to every 3 s unless forced; the thoughts of those taken (--limit's), the rate, the counts, the failures and the time left (${JSON.stringify({ said, unlimited })})`);
+  ok(said.length === 2 && said[0] === "  0/4  0.00/s  X counts" && /^ {2}3\/4 {2}[12]\.\d\d\/s {2}X counts {2}1 failed {2}~1s left$/.test(said[1]) && JSON.stringify(unlimited) === JSON.stringify(["  0/7  0.00/s  Y"])
+     && /^ {2}4\/10 {2}[12]\.\d\d\/s {2}Z {2}2 failed {2}~3s left$/.test(withFailures[0] ?? "") && afterForced.length === 1,
+     `rateProgress: throttled to every 3 s unless forced, a forced line restarting the clock; the thoughts of those taken (--limit's), the rate, the counts, the failures and the time left (${JSON.stringify({ said, unlimited, withFailures, afterForced })})`);
 
   // workersBanner: the workers' line, the model call's timeout only where the engine sets one (re-tag's sets none).
   const banners = [
@@ -1897,12 +1956,14 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   leftInPool({ claimed: 1, pending: 0 }, { err: (l) => left.push(l), ttl: 60, stopping: false, limitReached: () => false, holders: false });
   leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: true, limitReached: () => false, holders: true });
   leftInPool({ claimed: 0, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: false, limitReached: () => true, holders: true });
+  leftInPool({ claimed: 4, pending: 3 }, { err: (l) => left.push(l), ttl: 30, stopping: false, limitReached: () => true, holders: false });
   ok(JSON.stringify(left) === JSON.stringify([
        "\n  2 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 900 s of the holder's last heartbeat; --status names each holder, and a dead one's rows return at once with SELECT release_claims_for_worker(job, worker_id).",
        "\n  3 row(s) are still pending: every worker stopped before the pool was empty. Re-run.",
        "\n  1 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 60 s of the holder's last heartbeat.",
+       "\n  4 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 30 s of the holder's last heartbeat.",
      ]),
-     `leftInPool: the leased and pending rows, the holders' remedy where asked, none once stopping and no pending at --limit (${JSON.stringify(left)})`);
+     `leftInPool: the leased and pending rows, the holders' remedy where asked, none once stopping, and at --limit the leased alone (${JSON.stringify(left)})`);
 
   // callFault: the caller's abort sets the thought back (or stops the worker when the database refuses it); anything
   // else is thoughtFault's: the thought failed, the worker stopping after it or not; called again; or stopped.
@@ -1921,17 +1982,23 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const refusing = fakeSql(() => { throw new Error("connection refused"); });
   hb.held.add("t1");
   const refusedTurn = await callFault(host({ sql: refusing.sql, act: "thought", errs: faultErrs }), at(0), new AbortedInHand(), "judge call");
+  const heldAfterRefused = hb.held.has("t1");
+  let goneCalls = 0;
+  const goneSql = fakeSql(() => { if (++goneCalls === 1) return []; throw new Error("the row could not be read"); });
+  hb.held.add("t1");
+  const goneTurn = await callFault(host({ sql: goneSql.sql, act: "thought", errs: faultErrs }), at(0), new AbortedInHand(), "call");
   const failedTurn = await callFault(host({ sql: backSql.sql, act: "thought", errs: faultErrs }), at(0), new Error("bad answer"), "call");
   const againTurn = await callFault(host({ sql: backSql.sql, act: "pause", errs: faultErrs }), at(0), new Error("503"), "call");
   const lastTurn = await callFault(host({ sql: backSql.sql, act: "pause", errs: faultErrs }), at(1), new Error("503"), "call");
   const fatalTurn = await callFault(host({ sql: backSql.sql, act: "fatal", errs: faultErrs }), at(0), new Error("401"), "call");
   ok(JSON.stringify(setBackTurn) === JSON.stringify({ outcome: { outcome: "setBack" }, stopAfter: false }) && backSql.said.some((q) => q.startsWith("UPDATE thought_work_claims"))
-     && refusedTurn === "stop" && faultErrs.some((l) => l.includes("could not set t1 back in the queue after its judge call was aborted")) && hb.held.has("t1")
+     && JSON.stringify(goneTurn) === JSON.stringify({ outcome: { outcome: "setBack", gone: "lost" }, stopAfter: false })
+     && refusedTurn === "stop" && faultErrs.some((l) => l.includes("could not set t1 back in the queue after its judge call was aborted")) && heldAfterRefused
      && JSON.stringify(failedTurn) === JSON.stringify({ outcome: { outcome: "failed", error: "bad answer" }, stopAfter: false })
      && againTurn === null
      && JSON.stringify(lastTurn) === JSON.stringify({ outcome: { outcome: "failed", error: "provider error after 1 retries: 503" }, stopAfter: true })
      && fatalTurn === "stop" && faultErrs.includes("fatal"),
-     `callFault: the caller's abort sets the thought back, or stops the worker when the database refuses; else thoughtFault's turn, the thought failed with whether the worker stops after it, called again, or stopped (${JSON.stringify({ setBackTurn, refusedTurn, failedTurn, againTurn, lastTurn, fatalTurn })})`);
+     `callFault: the caller's abort sets the thought back, saying when it was gone, or stops the worker when the database refuses; else thoughtFault's turn, the thought failed with whether the worker stops after it, called again, or stopped (${JSON.stringify({ setBackTurn, goneTurn, refusedTurn, failedTurn, againTurn, lastTurn, fatalTurn })})`);
 }
 
 // ---------------------------------------------------------------------------

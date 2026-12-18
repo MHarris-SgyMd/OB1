@@ -1598,7 +1598,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   const stamper = followerStamper({ sql, worker: "extract", job: JOB, follow: FOLLOW, stamper: opts.stamper, err });
   const passes = new FollowedPasses<Counts>({
     stamper, own: opts.stamper === undefined, follow: FOLLOW, stops, sql, writer: { out, err }, pass, unreturned, outage, waitForProvider,
-    providerStops: () => providerStops, idle: () => lastPassIdle, block: () => lastBlock, admit: ADMIT, gated: !!ADMIT,
+    providerStops: () => providerStops, idle: () => lastPassIdle, block: () => lastBlock, admit: ADMIT, gateEachPass: !!ADMIT,
     // The admit gate before the pass's pool and counts (review pass 6). A stop while it waits ends the run with no
     // pass: the summary's counts are read only for a summary.
     atGate: async () => SUMMARY ? counts(ctx) : { pending: 0, claimed: 0, succeeded: 0, partial: 0, leftOut: 0, leftOutOver: 0, failed: 0, unpooled: 0, thoughts: 0 },
@@ -1656,7 +1656,6 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   }
 
   say(workersBanner({ workers: WORKERS, batch: BATCH, ttl: TTL, heartbeat: HEARTBEAT, timeoutS: TIMEOUT_S, limit: LIMIT, follow: FOLLOW }));
-
 
   let after = await passes.followed();
   if (FOLLOW) {
