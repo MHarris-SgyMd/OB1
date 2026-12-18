@@ -174,11 +174,105 @@ async function askEnded(mcpSecret: string, digests: string[]): Promise<{ status:
   return { status: r.status, listed: whole ? grants!.map((g) => g.listed as boolean) : null };
 }
 
+/** A mode's failure: its words on stderr, and exit 1. */
+function fail(why: string): never {
+  console.error(why);
+  process.exit(1);
+}
+
+/** The one redirect of every client this file registers: where the AS sends an authorization's answer. */
+const CALLBACK = "https://client.example/callback";
+
+/** A PKCE pair (RFC 7636): the verifier a code is redeemed with, and its S256 challenge for the request. */
+function pkce(): { verifier: string; challenge: string } {
+  const verifier = randomBytes(32).toString("base64url");
+  return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
+}
+
+/** A public client (no secret) registered by DCR as `name`, CALLBACK its redirect: its id. */
+async function registerPublic(name: string, grantTypes: string[]): Promise<string> {
+  const reg = await fetch(`${BASE}/reg`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: name, redirect_uris: [CALLBACK], grant_types: grantTypes, response_types: ["code"], token_endpoint_auth_method: "none" }),
+  });
+  const { client_id } = (await reg.json()) as { client_id?: string };
+  if (reg.status !== 201 || !client_id) fail(`registration answered ${reg.status}`);
+  return client_id!;
+}
+
+/** A browser's cookies, as its next request's Cookie header. */
+const cookieHeader = (jar: Map<string, string>) => [...jar].map(([n, v]) => `${n}=${v}`).join("; ");
+
+type SignIn = {
+  origin: string;
+  password: string;
+  /** The browser: its cookies, kept across the walk, and across walks where a mode passes one jar to several. */
+  jar: Map<string, string>;
+  /** The request's own fields: client_id, redirect_uri, scope, state, resource, and any prompt or max_age. */
+  ask: Record<string, string>;
+  /** Run once each consent page is up, before its Allow. */
+  atConsent?: () => Promise<void>;
+};
+
+/**
+ * One walk of the AS's authorization flow, as a browser makes it: the request
+ * at /authorize with a PKCE challenge, each redirect followed by hand, every
+ * cookie kept in the jar. The sign-in page takes the password, the consent page
+ * its Allow (its first form). A page that is not one of the prompts `accept`
+ * names fails the mode. The walk ends at the first redirect back to the
+ * request's redirect_uri (`back`), at a cookie named `stopAt` (`cookie`, its
+ * attributes), or after `steps` requests (neither). `prompts` is the pages
+ * shown, in order.
+ */
+async function walkSignIn(w: SignIn & { steps: number; accept: readonly string[]; stopAt?: string }): Promise<{ verifier: string; prompts: string[]; back?: URL; cookie?: string[] }> {
+  const { verifier, challenge } = pkce();
+  const query = new URLSearchParams({ response_type: "code", code_challenge: challenge, code_challenge_method: "S256", ...w.ask });
+  // The server writes its own origin into every redirect; this side dials its port.
+  const local = (href: string) => new URL(href.startsWith(w.origin) ? `http://127.0.0.1:3000${href.slice(w.origin.length)}` : href, BASE);
+  const prompts: string[] = [];
+  let url = new URL(`${BASE}/authorize?${query}`);
+  let init: RequestInit = {};
+  for (let step = 0; step < w.steps; step++) {
+    const r = await fetch(url, { ...init, redirect: "manual", headers: { ...(init.headers as Record<string, string>), cookie: cookieHeader(w.jar) } });
+    for (const line of r.headers.getSetCookie()) {
+      const [pair, ...attrs] = line.split(";").map((s) => s.trim());
+      const name = pair.slice(0, pair.indexOf("="));
+      w.jar.set(name, pair.slice(pair.indexOf("=") + 1));
+      if (name === w.stopAt) return { verifier, prompts, cookie: attrs };
+    }
+    if (r.status >= 300 && r.status < 400) {
+      const location = r.headers.get("location") ?? "";
+      if (location.startsWith(w.ask.redirect_uri)) return { verifier, prompts, back: new URL(location) };
+      url = local(location);
+      init = {};
+      continue;
+    }
+    const page = await r.text();
+    const prompt = /data-prompt="([a-z]+)"/.exec(page)?.[1];
+    const action = /<form method="post" action="([^"]+)"/.exec(page)?.[1];
+    if (r.status !== 200 || !prompt || !w.accept.includes(prompt) || !action) fail(`the sign-in stopped at ${url.pathname}: HTTP ${r.status} ${page.slice(0, 200).replace(/\s+/g, " ")}`);
+    prompts.push(prompt!);
+    if (prompt === "consent" && w.atConsent) await w.atConsent();
+    url = local(action!.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c))));
+    init = { method: "POST", body: new URLSearchParams(prompt === "login" ? { password: w.password } : {}), headers: { origin: w.origin, "content-type": "application/x-www-form-urlencoded" } };
+  }
+  return { verifier, prompts };
+}
+
+/** A sign-in and consent that must give a code: the code, its verifier and the pages shown, or the mode fails saying how it ended. */
+async function signInForCode(w: SignIn): Promise<{ code: string; verifier: string; prompts: string[] }> {
+  const end = await walkSignIn({ ...w, steps: 16, accept: ["login", "consent"] });
+  if (!end.back) return fail("the sign-in and consent gave no code in 16 steps");
+  const back = end.back.searchParams;
+  return { code: back.get("code") ?? fail(`the authorization request came back with no code: ${back.get("error")} ${back.get("error_description")}`), verifier: end.verifier, prompts: end.prompts };
+}
+
 if (process.argv.includes("--register")) {
   const r = await fetch(`${BASE}/reg`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ client_name: "restart-check", redirect_uris: ["https://client.example/callback"], grant_types: ["authorization_code"], response_types: ["code"], token_endpoint_auth_method: "none" }),
+    body: JSON.stringify({ client_name: "restart-check", redirect_uris: [CALLBACK], grant_types: ["authorization_code"], response_types: ["code"], token_endpoint_auth_method: "none" }),
   });
   const body = (await r.json()) as { client_id?: string; registration_access_token?: string };
   if (r.status !== 201 || !body.client_id || !body.registration_access_token) {
@@ -203,55 +297,14 @@ if (process.argv.includes("--register")) {
     console.error("--session-cookie needs OB1_AUTH_OPERATOR_PASSWORD (exec -e) and OB1_PUBLIC_ORIGIN in its environment");
     process.exit(2);
   }
-  const verifier = randomBytes(32).toString("base64url");
-  const query = new URLSearchParams({
-    client_id,
-    response_type: "code",
-    redirect_uri: "https://client.example/callback",
-    scope: "openid",
-    state: "session-cookie-check",
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-    code_challenge_method: "S256",
-    resource: `${origin}/mcp`,
-  });
-  // The server writes its own origin into every redirect; this side dials its port.
-  const local = (href: string) => new URL(href.startsWith(origin) ? `http://127.0.0.1:3000${href.slice(origin.length)}` : href, BASE);
-  const jar = new Map<string, string>();
-  let url = new URL(`${BASE}/authorize?${query}`);
-  let init: RequestInit = {};
-  for (let step = 0; step < 10; step++) {
-    const r = await fetch(url, { ...init, redirect: "manual", headers: { ...(init.headers as Record<string, string>), cookie: [...jar].map(([n, v]) => `${n}=${v}`).join("; ") } });
-    for (const line of r.headers.getSetCookie()) {
-      const [pair, ...attrs] = line.split(";").map((s) => s.trim());
-      const name = pair.slice(0, pair.indexOf("="));
-      jar.set(name, pair.slice(pair.indexOf("=") + 1));
-      if (name === "_session") {
-        console.log(attrs.find((a) => /^path=/i.test(a))?.slice(5) ?? "(no Path)");
-        process.exit(0);
-      }
-    }
-    if (r.status >= 300 && r.status < 400) {
-      const location = r.headers.get("location") ?? "";
-      // Back at the client before any session: the server refused the request, and says why in the query.
-      if (location.startsWith("https://client.example/callback")) {
-        console.error(`the authorization request came back to the client with no session cookie set: ${new URL(location).search}`);
-        process.exit(1);
-      }
-      url = local(location);
-      init = {};
-      continue;
-    }
-    const page = await r.text();
-    const action = /<form method="post" action="([^"]+)"/.exec(page)?.[1];
-    if (r.status !== 200 || !/data-prompt="login"/.test(page) || !action) {
-      console.error(`the sign-in stopped at ${url.pathname}: HTTP ${r.status} ${page.slice(0, 200).replace(/\s+/g, " ")}`);
-      process.exit(1);
-    }
-    url = local(action.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c))));
-    init = { method: "POST", body: new URLSearchParams({ password }), headers: { origin, "content-type": "application/x-www-form-urlencoded" } };
+  const end = await walkSignIn({ origin, password, jar: new Map(), ask: { client_id, redirect_uri: CALLBACK, scope: "openid", state: "session-cookie-check", resource: `${origin}/mcp` }, steps: 10, accept: ["login"], stopAt: "_session" });
+  if (end.cookie) {
+    console.log(end.cookie.find((a) => /^path=/i.test(a))?.slice(5) ?? "(no Path)");
+    process.exit(0);
   }
-  console.error("the sign-in set no session cookie in 10 steps");
-  process.exit(1);
+  // Back at the client before any session: the server refused the request, and says why in the query.
+  if (end.back) fail(`the authorization request came back to the client with no session cookie set: ${end.back.search}`);
+  fail("the sign-in set no session cookie in 10 steps");
 } else if (process.argv.includes("--tokens")) {
   const scope = process.argv[process.argv.indexOf("--tokens") + 1] ?? "";
   const password = process.env.OB1_AUTH_OPERATOR_PASSWORD ?? "";
@@ -261,63 +314,11 @@ if (process.argv.includes("--register")) {
     console.error("--tokens <scope> needs OB1_AUTH_OPERATOR_PASSWORD (exec -e), and OB1_PUBLIC_ORIGIN and OB1_AUTH_SECRET_MCP in its environment");
     process.exit(2);
   }
-  const fail = (why: string): never => {
-    console.error(why);
-    process.exit(1);
-  };
-  const redirect = "https://client.example/callback";
-  const reg = await fetch(`${BASE}/reg`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ client_name: "token-check", redirect_uris: [redirect], grant_types: ["authorization_code"], response_types: ["code"], token_endpoint_auth_method: "none" }),
-  });
-  const { client_id } = (await reg.json()) as { client_id?: string };
-  if (reg.status !== 201 || !client_id) fail(`registration answered ${reg.status}`);
-  const verifier = randomBytes(32).toString("base64url");
-  const query = new URLSearchParams({
-    client_id: client_id!,
-    response_type: "code",
-    redirect_uri: redirect,
-    scope,
-    state: "token-check",
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-    code_challenge_method: "S256",
-    resource: `${origin}/mcp`,
-  });
-  const local = (href: string) => new URL(href.startsWith(origin) ? `http://127.0.0.1:3000${href.slice(origin.length)}` : href, BASE);
-  const jar = new Map<string, string>();
-  let url = new URL(`${BASE}/authorize?${query}`);
-  let init: RequestInit = {};
-  let code = "";
-  // The sign-in page takes the password, the consent page its Allow (its first form); the code comes back to the client.
-  for (let step = 0; step < 16 && !code; step++) {
-    const r = await fetch(url, { ...init, redirect: "manual", headers: { ...(init.headers as Record<string, string>), cookie: [...jar].map(([n, v]) => `${n}=${v}`).join("; ") } });
-    for (const line of r.headers.getSetCookie()) {
-      const pair = line.split(";")[0].trim();
-      jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
-    }
-    if (r.status >= 300 && r.status < 400) {
-      const location = r.headers.get("location") ?? "";
-      if (location.startsWith(redirect)) {
-        const back = new URL(location).searchParams;
-        code = back.get("code") ?? fail(`the authorization request came back with no code: ${back.get("error")} ${back.get("error_description")}`);
-        break;
-      }
-      url = local(location);
-      init = {};
-      continue;
-    }
-    const page = await r.text();
-    const prompt = /data-prompt="([a-z]+)"/.exec(page)?.[1];
-    const action = /<form method="post" action="([^"]+)"/.exec(page)?.[1];
-    if (r.status !== 200 || (prompt !== "login" && prompt !== "consent") || !action) fail(`the sign-in stopped at ${url.pathname}: HTTP ${r.status} ${page.slice(0, 200).replace(/\s+/g, " ")}`);
-    url = local(action!.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c))));
-    init = { method: "POST", body: new URLSearchParams(prompt === "login" ? { password } : {}), headers: { origin, "content-type": "application/x-www-form-urlencoded" } };
-  }
-  if (!code) fail("the sign-in and consent gave no code in 16 steps");
+  const client_id = await registerPublic("token-check", ["authorization_code"]);
+  const { code, verifier } = await signInForCode({ origin, password, jar: new Map(), ask: { client_id, redirect_uri: CALLBACK, scope, state: "token-check", resource: `${origin}/mcp` } });
   const form = (body: Record<string, string>, basic?: string) =>
     fetch(`${BASE}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...(basic ? { authorization: `Basic ${btoa(basic)}` } : {}) }, body: new URLSearchParams(body) }).then(async (r) => ({ status: r.status, body: (await r.json()) as Record<string, string> }));
-  const mcp = await form({ grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier, client_id: client_id!, resource: `${origin}/mcp` });
+  const mcp = await form({ grant_type: "authorization_code", code, redirect_uri: CALLBACK, code_verifier: verifier, client_id, resource: `${origin}/mcp` });
   if (mcp.status !== 200 || !mcp.body.access_token) fail(`the code answered ${mcp.status} ${mcp.body.error ?? ""}`);
   const api = await form(
     { grant_type: "urn:ietf:params:oauth:grant-type:token-exchange", subject_token: mcp.body.access_token, subject_token_type: "urn:ietf:params:oauth:token-type:access_token", resource: `${origin}/api` },
@@ -337,59 +338,13 @@ if (process.argv.includes("--register")) {
     console.error("--gui-refresh needs OB1_AUTH_OPERATOR_PASSWORD (exec -e), and OB1_PUBLIC_ORIGIN and OB1_AUTH_SECRET_GUI in its environment");
     process.exit(2);
   }
-  const fail = (why: string): never => {
-    console.error(why);
-    process.exit(1);
-  };
   const redirect = `${origin}/dashboard/auth/callback`;
   const resource = `${origin}/api`;
-  const local = (href: string) => new URL(href.startsWith(origin) ? `http://127.0.0.1:3000${href.slice(origin.length)}` : href, BASE);
   // One browser: the AS's session cookie is kept between the two sign-ins below.
   const jar = new Map<string, string>();
   /** A sign-in as the GUI's, with `extra` in its request, `atConsent` run once its consent page is up: the code, its verifier, and the pages the AS showed on the way. */
-  const signIn = async (extra: Record<string, string>, atConsent?: () => Promise<void>) => {
-    const verifier = randomBytes(32).toString("base64url");
-    const query = new URLSearchParams({
-      client_id: "gui",
-      response_type: "code",
-      redirect_uri: redirect,
-      scope: "openid offline_access brain:write",
-      state: "gui-refresh-check",
-      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-      code_challenge_method: "S256",
-      resource,
-      ...extra,
-    });
-    let url = new URL(`${BASE}/authorize?${query}`);
-    let init: RequestInit = {};
-    const prompts: string[] = [];
-    for (let step = 0; step < 16; step++) {
-      const r = await fetch(url, { ...init, redirect: "manual", headers: { ...(init.headers as Record<string, string>), cookie: [...jar].map(([n, v]) => `${n}=${v}`).join("; ") } });
-      for (const line of r.headers.getSetCookie()) {
-        const pair = line.split(";")[0].trim();
-        jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
-      }
-      if (r.status >= 300 && r.status < 400) {
-        const location = r.headers.get("location") ?? "";
-        if (location.startsWith(redirect)) {
-          const back = new URL(location).searchParams;
-          return { code: back.get("code") ?? fail(`the authorization request came back with no code: ${back.get("error")} ${back.get("error_description")}`), verifier, prompts };
-        }
-        url = local(location);
-        init = {};
-        continue;
-      }
-      const page = await r.text();
-      const prompt = /data-prompt="([a-z]+)"/.exec(page)?.[1];
-      const action = /<form method="post" action="([^"]+)"/.exec(page)?.[1];
-      if (r.status !== 200 || (prompt !== "login" && prompt !== "consent") || !action) fail(`the sign-in stopped at ${url.pathname}: HTTP ${r.status} ${page.slice(0, 200).replace(/\s+/g, " ")}`);
-      prompts.push(prompt!);
-      if (prompt === "consent" && atConsent) await atConsent();
-      url = local(action!.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c))));
-      init = { method: "POST", body: new URLSearchParams(prompt === "login" ? { password } : {}), headers: { origin, "content-type": "application/x-www-form-urlencoded" } };
-    }
-    return fail("the sign-in and consent gave no code in 16 steps");
-  };
+  const signIn = (extra: Record<string, string>, atConsent?: () => Promise<void>) =>
+    signInForCode({ origin, password, jar, ask: { client_id: "gui", redirect_uri: redirect, scope: "openid offline_access brain:write", state: "gui-refresh-check", resource, ...extra }, atConsent });
   const asGui = (path: string, body: Record<string, string>) =>
     fetch(`${BASE}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: `Basic ${btoa(`gui:${guiSecret}`)}` }, body: new URLSearchParams(body) }).then(async (r) => ({ status: r.status, body: ((await r.json().catch(() => ({}))) ?? {}) as Record<string, string> }));
   const exchange = async (s: { code: string; verifier: string }) => {
@@ -418,8 +373,8 @@ if (process.argv.includes("--register")) {
   if (again.prompts.join(" → ") !== "login → consent") fail(`the sign-in's pages were ${again.prompts.join(" → ")}, not the password then one consent: the grant made at the consent fell short of the request`);
   const next = await exchange(again);
   // With the AS's session live, prompt=none is answered login_required, as OpenID Connect has it, not let through (review pass 5).
-  const silentQuery = new URLSearchParams({ client_id: "gui", response_type: "code", redirect_uri: redirect, scope: "openid offline_access brain:write", state: "gui-refresh-check", code_challenge: createHash("sha256").update(randomBytes(32).toString("base64url")).digest("base64url"), code_challenge_method: "S256", resource, prompt: "none" });
-  const silent = await fetch(`${BASE}/authorize?${silentQuery}`, { redirect: "manual", headers: { cookie: [...jar].map(([n, v]) => `${n}=${v}`).join("; ") } });
+  const silentQuery = new URLSearchParams({ client_id: "gui", response_type: "code", redirect_uri: redirect, scope: "openid offline_access brain:write", state: "gui-refresh-check", code_challenge: pkce().challenge, code_challenge_method: "S256", resource, prompt: "none" });
+  const silent = await fetch(`${BASE}/authorize?${silentQuery}`, { redirect: "manual", headers: { cookie: cookieHeader(jar) } });
   const silentAt = silent.headers.get("location") ?? "";
   if (!silentAt.startsWith(redirect) || new URL(silentAt).searchParams.get("error") !== "login_required") fail(`a gui authorization with prompt=none answered ${silent.status} ${silentAt.startsWith(redirect) ? `error=${new URL(silentAt).searchParams.get("error")}` : "elsewhere"}, not login_required`);
   const after = await asGui("/token", { grant_type: "refresh_token", refresh_token: second.body.refresh_token, resource });
@@ -437,66 +392,14 @@ if (process.argv.includes("--register")) {
     console.error("--hold-grant needs OB1_AUTH_OPERATOR_PASSWORD (exec -e), and OB1_PUBLIC_ORIGIN and OB1_AUTH_SECRET_GUI in its environment");
     process.exit(2);
   }
-  const fail = (why: string): never => {
-    console.error(why);
-    process.exit(1);
-  };
-  const redirect = "https://client.example/callback";
-  const reg = await fetch(`${BASE}/reg`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ client_name: "grant-check", redirect_uris: [redirect], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }),
-  });
-  const { client_id } = (await reg.json()) as { client_id?: string };
-  if (reg.status !== 201 || !client_id) fail(`registration answered ${reg.status}`);
-  const verifier = randomBytes(32).toString("base64url");
+  const client_id = await registerPublic("grant-check", ["authorization_code", "refresh_token"]);
   // offline_access is honoured only with a consent asked for (OpenID Connect Core §11).
-  const query = new URLSearchParams({
-    client_id: client_id!,
-    response_type: "code",
-    redirect_uri: redirect,
-    scope: "openid offline_access brain:read",
-    prompt: "consent",
-    state: "grant-check",
-    code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-    code_challenge_method: "S256",
-    resource: `${origin}/mcp`,
-  });
-  const local = (href: string) => new URL(href.startsWith(origin) ? `http://127.0.0.1:3000${href.slice(origin.length)}` : href, BASE);
-  const jar = new Map<string, string>();
-  let url = new URL(`${BASE}/authorize?${query}`);
-  let init: RequestInit = {};
-  let code = "";
-  for (let step = 0; step < 16 && !code; step++) {
-    const r = await fetch(url, { ...init, redirect: "manual", headers: { ...(init.headers as Record<string, string>), cookie: [...jar].map(([n, v]) => `${n}=${v}`).join("; ") } });
-    for (const line of r.headers.getSetCookie()) {
-      const pair = line.split(";")[0].trim();
-      jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
-    }
-    if (r.status >= 300 && r.status < 400) {
-      const location = r.headers.get("location") ?? "";
-      if (location.startsWith(redirect)) {
-        const back = new URL(location).searchParams;
-        code = back.get("code") ?? fail(`the authorization request came back with no code: ${back.get("error")} ${back.get("error_description")}`);
-        break;
-      }
-      url = local(location);
-      init = {};
-      continue;
-    }
-    const page = await r.text();
-    const prompt = /data-prompt="([a-z]+)"/.exec(page)?.[1];
-    const action = /<form method="post" action="([^"]+)"/.exec(page)?.[1];
-    if (r.status !== 200 || (prompt !== "login" && prompt !== "consent") || !action) fail(`the sign-in stopped at ${url.pathname}: HTTP ${r.status} ${page.slice(0, 200).replace(/\s+/g, " ")}`);
-    url = local(action!.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c))));
-    init = { method: "POST", body: new URLSearchParams(prompt === "login" ? { password } : {}), headers: { origin, "content-type": "application/x-www-form-urlencoded" } };
-  }
-  if (!code) fail("the sign-in and consent gave no code in 16 steps");
-  const t = await fetch(`${BASE}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier, client_id: client_id!, resource: `${origin}/mcp` }) });
+  const { code, verifier } = await signInForCode({ origin, password, jar: new Map(), ask: { client_id, redirect_uri: CALLBACK, scope: "openid offline_access brain:read", prompt: "consent", state: "grant-check", resource: `${origin}/mcp` } });
+  const t = await fetch(`${BASE}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: CALLBACK, code_verifier: verifier, client_id, resource: `${origin}/mcp` }) });
   const tokens = (await t.json()) as { access_token?: string; refresh_token?: string; error?: string };
   if (t.status !== 200 || !tokens.refresh_token) fail(`the code answered ${t.status} ${tokens.error ?? ""}, ${tokens.refresh_token ? "with" : "without"} a refresh token`);
   // Refreshed once before it is held: the token printed is one the server has just taken, so its refusal after the revoke is the revoke's.
-  const r = await fetch(`${BASE}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token!, client_id: client_id!, resource: `${origin}/mcp` }) });
+  const r = await fetch(`${BASE}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tokens.refresh_token!, client_id, resource: `${origin}/mcp` }) });
   const rotated = (await r.json()) as { access_token?: string; refresh_token?: string; error?: string };
   if (r.status !== 200 || !rotated.refresh_token) fail(`the held grant's first refresh answered ${r.status} ${rotated.error ?? ""}: it was never a working grant`);
   // What each of its access tokens says of the grant (SMD-4493): the SHA-256 of the id the page of grants revokes it
@@ -646,67 +549,15 @@ if (process.argv.includes("--register")) {
     console.error("--end-grants needs OB1_AUTH_OPERATOR_PASSWORD (exec -e), and OB1_PUBLIC_ORIGIN, OB1_AUTH_SECRET_GUI and OB1_AUTH_SECRET_MCP in its environment");
     process.exit(2);
   }
-  const fail = (why: string): never => {
-    console.error(why);
-    process.exit(1);
-  };
-  const redirect = "https://client.example/callback";
   const resource = `${origin}/mcp`;
-  const reg = await fetch(`${BASE}/reg`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ client_name: "ended-check", redirect_uris: [redirect], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }),
-  });
-  const { client_id } = (await reg.json()) as { client_id?: string };
-  if (reg.status !== 201 || !client_id) fail(`registration answered ${reg.status}`);
-  const local = (href: string) => new URL(href.startsWith(origin) ? `http://127.0.0.1:3000${href.slice(origin.length)}` : href, BASE);
+  const client_id = await registerPublic("ended-check", ["authorization_code", "refresh_token"]);
   const form = (path: string, body: Record<string, string>) =>
-    fetch(`${BASE}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...body, client_id: client_id! }) }).then(async (r) => ({ status: r.status, body: ((await r.json().catch(() => ({}))) ?? {}) as Record<string, string> }));
+    fetch(`${BASE}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ ...body, client_id }) }).then(async (r) => ({ status: r.status, body: ((await r.json().catch(() => ({}))) ?? {}) as Record<string, string> }));
   /** One sign-in in a browser of its own (no cookie of another's), so on a grant of its own: its tokens, the code they came by, and the digest its access token names its grant by. */
   const signIn = async (what: string) => {
-    const verifier = randomBytes(32).toString("base64url");
     // offline_access is honoured only with a consent asked for (OpenID Connect Core §11).
-    const query = new URLSearchParams({
-      client_id: client_id!,
-      response_type: "code",
-      redirect_uri: redirect,
-      scope: "openid offline_access brain:read",
-      prompt: "consent",
-      state: "ended-check",
-      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
-      code_challenge_method: "S256",
-      resource,
-    });
-    const jar = new Map<string, string>();
-    let url = new URL(`${BASE}/authorize?${query}`);
-    let init: RequestInit = {};
-    let code = "";
-    for (let step = 0; step < 16 && !code; step++) {
-      const r = await fetch(url, { ...init, redirect: "manual", headers: { ...(init.headers as Record<string, string>), cookie: [...jar].map(([n, v]) => `${n}=${v}`).join("; ") } });
-      for (const line of r.headers.getSetCookie()) {
-        const pair = line.split(";")[0].trim();
-        jar.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
-      }
-      if (r.status >= 300 && r.status < 400) {
-        const location = r.headers.get("location") ?? "";
-        if (location.startsWith(redirect)) {
-          const back = new URL(location).searchParams;
-          code = back.get("code") ?? fail(`the authorization request came back with no code: ${back.get("error")} ${back.get("error_description")}`);
-          break;
-        }
-        url = local(location);
-        init = {};
-        continue;
-      }
-      const page = await r.text();
-      const prompt = /data-prompt="([a-z]+)"/.exec(page)?.[1];
-      const action = /<form method="post" action="([^"]+)"/.exec(page)?.[1];
-      if (r.status !== 200 || (prompt !== "login" && prompt !== "consent") || !action) fail(`the sign-in stopped at ${url.pathname}: HTTP ${r.status} ${page.slice(0, 200).replace(/\s+/g, " ")}`);
-      url = local(action!.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c))));
-      init = { method: "POST", body: new URLSearchParams(prompt === "login" ? { password } : {}), headers: { origin, "content-type": "application/x-www-form-urlencoded" } };
-    }
-    if (!code) fail("the sign-in and consent gave no code in 16 steps");
-    const redeem = () => form("/token", { grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier, resource });
+    const { code, verifier } = await signInForCode({ origin, password, jar: new Map(), ask: { client_id, redirect_uri: CALLBACK, scope: "openid offline_access brain:read", prompt: "consent", state: "ended-check", resource } });
+    const redeem = () => form("/token", { grant_type: "authorization_code", code, redirect_uri: CALLBACK, code_verifier: verifier, resource });
     const t = await redeem();
     if (t.status !== 200 || !t.body.access_token || !t.body.refresh_token) fail(`the code of the sign-in to end by ${what} answered ${t.status} ${t.body.error ?? ""}, ${t.body.refresh_token ? "with" : "without"} a refresh token`);
     const says = claimsOf(t.body.access_token);
