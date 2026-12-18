@@ -5,7 +5,7 @@ An architecture decision record. **Accepted by the maintainer on 2026-10-28.** T
 - **Two kinds of coordinator** (from SMD-3379's design). A dedicated coordinator for each brain runs that brain's own tasks. A coordinator for the federated case, shared by the brains on one host or in one federation, holds what no single brain can see, first of all SMD-3379's model-slot service.
 - **Every plugin and extension becomes an implementation the coordinator runs, interactive tools included.** n8n (the `orchestration` profile, `orchestration-tool.md`) is where each workflow is defined, and the integration point with services outside the brain.
 
-The decision table marks which rows are that direction, which the maintainer decided on their own (the open questions, answered on 2026-10-27 and 2026-10-28), and which were this record's proposals, accepted with it. Step 1 of "Order" is built (SMD-3476: the stack's `coordinator` service), and so are the per-plugin login roles (SMD-2756, see "Data"). Runs (step 2, SMD-3477) and every step after them are not built yet; "Order" lists the steps.
+The decision table marks which rows are that direction, which the maintainer decided on their own (the open questions, answered on 2026-10-27 and 2026-10-28), and which were this record's proposals, accepted with it. Step 1 of "Order" is built (SMD-3476: the stack's `coordinator` service), and so are the per-plugin login roles (SMD-2756, see "Data"). Runs (step 2, SMD-3477) and every step after them are not built yet; "Order" lists the steps. A measurement made before step 2 (2026-12-18, SMD-5496) found that row 14 does not hold as the run path is drawn. The maintainer decided the same day that a run's input goes by reference; measured that way, row 14 held for JSON that nodes carried, and not for an `application/octet-stream` response left to the node nor with progress saving on ("Measured"). The run path below is not yet rewritten to the decision: SMD-5535 does it.
 
 ## Terms
 
@@ -51,18 +51,20 @@ The direction joins the two. One runtime runs every task a brain has, whether a 
 | 11 | **n8n is part of every brain**, as the coordinator is: both are default services of the compose stack, not a profile. | Decided (maintainer, 2026-10-28) | n8n only in a brain that enables a plugin with a workflow; n8n as the opt-in `orchestration` profile |
 | 12 | **The brain keeps the inbound endpoint for webhooks.** The plugin's hook handler verifies the sender at `/hooks/<plugin>/<name>` as today, then opens a run. n8n gets no public route. | Accepted (2026-10-28) | n8n's own Webhook triggers published through the proxy |
 | 13 | **One status surface for the brain's tasks:** the coordinator's view, built from the core passes' heartbeat rows and the runs' rows, read by preflight, `brain_info` and a GUI page. n8n's own templates keep their history in n8n. | Accepted (2026-10-28) | n8n's run history; a separate surface per task |
-| 14 | **No brain content is saved in n8n.** A plugin workflow saves neither its successful nor its failed runs. Content passes through n8n's memory for a run's life. | Decided (maintainer, 2026-10-28) | n8n's 24-hour window for plugin runs |
+| 14 | **No brain content is saved in n8n.** A plugin workflow saves neither its successful nor its failed runs. Content passes through n8n's memory for a run's life. | Decided (maintainer, 2026-10-28). Measured 2026-12-18: it does not hold as the run path is drawn. The maintainer decided that day that a run's input goes by reference; measured that way it held for JSON that nodes carried, and not for an `application/octet-stream` response left to the node nor with progress saving on ("Measured"). Not yet rewritten: SMD-5535 | n8n's 24-hour window for plugin runs |
 
 ## The shape
 
 ### An interactive tool call
+
+*As accepted on 2026-10-28. The maintainer's decision of 2026-12-18, that a run's input goes by reference, changes this section; SMD-5535 rewrites it.*
 
 Take `add_contact`, professional-crm's operation (a plugin since SMD-2311), once it is a workflow:
 
 1. The client calls the tool on the brain's MCP server. The MCP server forwards it to the REST core as it forwards any plugin operation (`POST /v1/plugins/professional-crm/contacts`), with the client's key or exchanged token (`operator-surface-tiers.md`, "Identity").
 2. The REST core checks the caller, the scope and the input against the manifest, as it does today. The operation's implementation is a workflow, so it opens a run: a row with the caller's principal, the operation, its bounded scope, the class `live` and a deadline.
 3. The REST core asks the coordinator to start the run, authenticated with the dispatch key (see "Credentials"), passing the run id and the input.
-4. The coordinator admits the run against the plugin's limit, the brain's and n8n's (see "Failure and limits"). It POSTs to the workflow's Webhook trigger with the trigger key, the run id and the input, then waits up to the deadline.
+4. The coordinator admits the run against the plugin's limit, the brain's and n8n's (see "Failure and limits"). It POSTs to the workflow's Webhook trigger with the trigger key, the run id and the input, then waits up to the deadline. (Measured 2026-12-18: n8n 2.40.6 wrote this request to its store.)
 5. The workflow runs its steps:
    - its brain calls go to the REST core (`http://api:8000`) with the `run` key credential and the run id, each one its declaration lists: its plugin's data operations, core operations (for example `capture_thought`), another plugin's operations, and a model call through the egress gate;
    - its outside calls go through n8n credentials pinned to their hosts.
@@ -122,6 +124,8 @@ Core passes are not plugins. The coordinator runs them as `db/supervise.ts` runs
 
 ## Credentials
 
+*As accepted on 2026-10-28. The maintainer's decision of 2026-12-18, that a run's input goes by reference, changes this section; SMD-5535 rewrites it.*
+
 | Credential | Held by | Grants |
 | --- | --- | --- |
 | Dispatch key (new) | REST core; checked by the coordinator | Asking the coordinator to start a run the REST core opened |
@@ -129,6 +133,8 @@ Core passes are not plugins. The coordinator runs them as `db/supervise.ts` runs
 | Trigger key (new, separate from `N8N_WEBHOOK_KEY`) | The coordinator; checked by each plugin workflow's Webhook trigger | Starting a plugin workflow |
 | `run` key (new scope) | n8n, as a credential pinned to `api` | Nothing alone. With an open run's id, that run's bounded caller |
 | Board-sync's Linear keys, `OB1_WORKER_KEY`, the database credentials | The coordinator's container, as today's followers' | Each passed to its own child alone |
+
+Measured 2026-12-18: n8n 2.40.6 wrote each trigger's request, headers included, into its own row for the run, so the trigger key was in its database in the clear, in every row.
 
 `run` and `coordinate` are scopes like `forward` (`server-portable/auth.ts:91`): no caller holds them. The agent registry records each such key with no scope, as it records a forwarder (`recordedScope`, `server-portable/agents.ts:181`), so each has an agent id for `act` and a revocation reaches it.
 
@@ -138,8 +144,10 @@ Core passes are not plugins. The coordinator runs them as `db/supervise.ts` runs
 
 ## Identity
 
+*As accepted on 2026-10-28. The maintainer's decision of 2026-12-18, that a run's input goes by reference, changes this section; SMD-5535 rewrites it.*
+
 - **The REST core opens every run**, the only place that already checks callers. Neither the coordinator nor n8n mints anything.
-- **What n8n presents** is the `run` key, held as an n8n credential pinned to `api`, plus the run id in `x-brain-run`. The run id is random (128 bits), held in the brain only as a digest, never saved in n8n (row 14), and useless without the key. The key opens nothing without an open run. n8n sends a credential only to its pinned host, and the lint refuses a brain call made without it (check 31).
+- **What n8n presents** is the `run` key, held as an n8n credential pinned to `api`, plus the run id in `x-brain-run`. The run id is random (128 bits), held in the brain only as a digest, never saved in n8n (row 14), and useless without the key. The key opens nothing without an open run. n8n sends a credential only to its pinned host, and the lint refuses a brain call made without it (check 31). Measured 2026-12-18: n8n 2.40.6 wrote down what its trigger was sent, so a run id sent to the trigger is saved in n8n ("Row 14: what is in n8n's store after a run").
 - **The bound** is the caller's scope intersected with the operation's: a write-key caller of a read operation gets a read-scope run. Within it, the run may call only what its declaration lists in the manifest: data operations of its own plugin, core operations, and other plugins' operations (job-hunt writing a contact through professional-crm's operation, not its table). The run's row records its declaration, and each call is checked against that declaration's list and the bound.
 - **One bound for both implementations.** A handler has no run, but the same bound: the caller's scope intersected with the operation's, and the calls its operation lists. Today a handler's `ctx.call` acts with the caller's whole scope and reaches core operations alone (`server-portable/plugin-sdk.ts:50`, `:59`). Step 2 narrows it to that bound and lets it reach the other plugins' operations its operation lists, so swapping a handler for a workflow changes nothing a caller can do.
 - **Each use checks** that the run is open, inside its deadline, and that its caller is still valid. Revoking a key or banning a subject stops its runs at their next call.
@@ -166,9 +174,9 @@ Plugin tables stay where SMD-2310 put them: schema `plugin_<name>`, owned by rol
   - credentials only the `run` key's and those the manifest declares, every one pinned to its host, and none pinned to a host of the stack but `api` (so not `ollama`, `jev`, `orchestration-runner`, the coordinator or n8n itself);
   - every HTTP Request node credentialed, with a literal host, and every brain call made with the `run` credential to `http://api:8000`;
   - the trigger's header auth set, and its answer the last node's;
-  - an execution timeout no longer than the deadline, and each HTTP Request node's own timeout within it, since n8n's execution timeout is not known to stop a node mid-request (not used in the repo today; step 2 measures it);
+  - an execution timeout no longer than the deadline, and each HTTP Request node's own timeout within it, since n8n's execution timeout does not stop a node mid-request and the node's own does (measured 2026-12-18, "Timeouts" under "Measured"; the repo sets no execution timeout today, and the import template sets a node's own);
   - saving off for both successful and failed runs.
-  Provisioning refuses a plugin workflow that breaks any of these, as it refuses a misplaced brain credential today. Its brain-scope rule, which takes only capture and read (`deploy/orchestration/provision.ts:389`), gains `run` for plugin workflows alone. The Code node is barred because it runs arbitrary JavaScript, network calls included, that the credential rules cannot see. Expressions are code in every node too, which is why hosts must be literal. Whether n8n keeps credentials from a Code node has not been measured.
+  Provisioning refuses a plugin workflow that breaks any of these, as it refuses a misplaced brain credential today. Its brain-scope rule, which takes only capture and read (`deploy/orchestration/provision.ts:389`), gains `run` for plugin workflows alone. The Code node is barred because it runs arbitrary JavaScript, network calls included, that the credential rules cannot see. Expressions are code in every node too, which is why hosts must be literal. Whether n8n keeps credentials from a Code node has not been measured. Measured 2026-12-18, and not rules of this list: with progress saving on, content a node fetched was in n8n's store; and an `application/octet-stream` response was written to disk when the node was not told how to read it ("Row 14: what is in n8n's store after a run").
 - **Networks.** n8n stays on `egress` alone (SMD-2583). The coordinator joins `egress` to reach it and `data` for the core passes, as the followers do. The dispatch key is what lets only the REST core start a run: the coordinator listens on `egress`, beside n8n and the model servers.
 - **Outside services.** Every credential is pinned to its host, as SMD-2211 requires. A workflow that sends brain content out is a sink, and waits on SMD-2211's checkpoint (`orchestration-tool.md` decision 9).
 
@@ -209,7 +217,7 @@ A throwaway measurement on the maintainer's Mac:
 - **Workflows:** each a Webhook trigger with header auth that answers with its last node.
 - **The "brain":** a Bun stub on the host answering a small JSON body, with no database.
 - **The relay:** a Bun container in the VM forwarding to the stub, so the floor carries the same VM hop as n8n.
-- **Runs:** 30 warm-up calls, then 300 one after another, then 300 eight at a time. "Saving off" was n8n's global `EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`; row 14's per-workflow setting is expected to cost the same, not measured. Every figure is in milliseconds.
+- **Runs:** 30 warm-up calls, then 300 one after another, then 300 eight at a time. "Saving off" was n8n's global `EXECUTIONS_DATA_SAVE_ON_SUCCESS=none`; row 14's per-workflow setting is expected to cost the same, not measured. (Measured 2026-12-18: one at a time the per-workflow setting cost the same as saving every run, so it bought none of the gain the global setting showed here. The global setting was not run again.) Every figure is in milliseconds.
 
 | Shape | Saving successful runs | One at a time: p50 / p95 | Eight at a time: p50 / p95 |
 | --- | --- | --- | --- |
@@ -225,10 +233,169 @@ What it says:
 - **n8n adds about 46 ms at p50 and 64 ms at p95 to a call with one brain call** (W1 − D1, saving on); with saving off, about 36 ms and 46 ms. Each further step adds 4–8 ms at p50. An earlier run gave 41 ms per call, so expect about ±10% between runs.
 - **The floor is n8n's own, not the VM's.** A call from inside the VM, container to container, took 38.7 ms against 40.7 ms from the host. n8n's own run record shows about 4 ms for W0. By the timestamps (not profiled), the rest goes to the webhook's handling, setting up the execution and the answer.
 - **n8n is one process, and calls queue inside it.** Eight at a time, it served about 30–50 calls a second, and p50 rose to 150–275 ms. No measured call failed, and its CPU was not saturated (21–51% on the main thread), so something inside it serialises them. SQLite writes are a guess, not measured.
-- **Rare stalls of about 68 s** hit 18 of 1,200 three-step calls in the run above, and 8 of 600 one-step calls in the earlier run. They are not n8n's. n8n's HTTP Request node opens a new connection per call, and podman's forwarding from the VM to the host on macOS stalls on some of them. The image's own Node, opening a fresh connection per call, stalled the same way, and with connections reused its worst call was 9.5 ms. In the stack, n8n reaches `api:8000` over the compose network, not through the host forwarder, so step 2 measures that path in CI before anything relies on it.
+- **Rare stalls of about 68 s** hit 18 of 1,200 three-step calls in the run above, and 8 of 600 one-step calls in the earlier run. They are not n8n's. n8n's HTTP Request node opens a new connection per call, and podman's forwarding from the VM to the host on macOS stalls on some of them. The image's own Node, opening a fresh connection per call, stalled the same way, and with connections reused its worst call was 9.5 ms. In the stack, n8n reaches `api:8000` over the compose network, not through the host forwarder, so step 2 measures that path in CI before anything relies on it. (Measured on this Mac on 2026-12-18: no stall in 19,800 calls through n8n. Not yet in CI.)
 - **Memory:** about 500 MB for n8n under this load, against the profile's record of 369 MiB after its runs.
 
 Caveats: one machine, macOS with podman, a stub in place of the REST core and Postgres, and n8n on SQLite. The coordinator's hop and the MCP server's are not in the figures; each is a call on the stack's own network.
+
+### What n8n keeps of a run, where its timeouts bite, what a failed run answers and what the round trip costs (2026-12-18 UTC, SMD-5496)
+
+**In short**, on n8n 2.40.6 as the `orchestration` profile ships it, on one Mac, with most scenes run once:
+- n8n wrote the whole request its Webhook trigger received, body and headers, to its database as each run started, with saving off as with saving on. So row 14 does not hold as the run path is drawn, and the trigger's key was in every stored row in the clear.
+- With the trigger sent an id alone and a node fetching the content, JSON that nodes carried was not found in n8n's store. It was there with progress saving on, and an `application/octet-stream` response was written to disk when the node was not told how to read it.
+- n8n's execution timeout answered the caller and did not end a request in flight. The node's own timeout did.
+- n8n's answer for a failed run named no node and carried no code of the brain's.
+- A one-step workflow was under the 100 ms bar at p95 in most timings and over it in some. Nothing was measured on a CI runner.
+- The maintainer decided on 2026-12-18 that a run's input goes by reference. The run path in this record is not yet rewritten to that (SMD-5535).
+
+Measured before any of step 2 is built, on a scratch stack of its own compose project, on the same Mac as the 2026-10-28 measurement.
+- **The stack:** `deploy/compose.yaml` from a checkout at main `0c8bbb2cf`, with the `orchestration` profile's n8n as it ships (2.40.6 by digest, SQLite, the profile's own settings), the real REST core and Postgres with fifty seeded thoughts, and a stub model provider. Host podman 6.2.0, the podman machine's 6.0.2, Compose 5.8.1.
+- **The workflows:** hand-made, loaded through `deploy/orchestration/provision.ts` as a plugin's would be. Each is a Webhook trigger with header auth that answers with its last node, then HTTP Request nodes (version 4.2; one timing shape answers from a Set node). All four of a workflow's saving settings are off unless a table's row says otherwise: `saveDataSuccessExecution` and `saveDataErrorExecution` set to `none`, which are the two that row 14 names, and `saveManualExecutions` and `saveExecutionProgress` false. The execution's timeout is the workflow's `executionTimeout`, a node's own is its `options.timeout`, and how a node reads its response is its `options.response.response.responseFormat`.
+- **The helper:** a Bun container on the stack's `egress` network. It stands in for the coordinator's dispatch hop: it POSTs to the trigger with the trigger key and hands back what n8n answers. It also serves an endpoint that answers after a given time and logs when its caller hangs up, and the content for the by-reference scenes. Every call was made from inside that network.
+- **Most scenes were run once.** The change record has which were run again, the calls that have no log, and the two faults of the search's first form, both mended before any figure here.
+- **The scripts, logs and timing files are kept outside the repository**; the change record says where.
+
+#### Row 14: what is in n8n's store after a run
+
+**The search.** n8n's store here means its data directory: its SQLite database with the write-ahead log, its event logs, and a `storage/` directory. A marker string went into a run's input, once as a field and inside eight more strings. Afterwards every regular file under the n8n container's home (but its installed node modules), `/tmp`, `/var`, `/run` and `/root` (and `/dev/shm` in the later scenes) was read as bytes by the image's own Node, and a copy of the data directory was read the same way on the host. The container had changed nothing outside those directories but `/etc`. A control with every run saved, the marker in the trigger's request, was run before the first scene: the marker was found 18 times. A control for the by-reference shape was run later, after the first three by-reference scenes: the fetched marker was found 9 times. So the search finds what is there, in both shapes.
+
+The store was read about five seconds after the run ended; in the kill and stop scenes, after n8n's next start.
+
+n8n wrote a row for every run. With saving off the row read `running` and was marked deleted when the run ended. The row of a run cut off by a kill, or by a stop that ran out of time, read `crashed`, was rewritten by n8n's recovery at its next start, and was marked deleted.
+
+With the input in the trigger's request:
+
+| Scene | In n8n's store after the run |
+| --- | --- |
+| The run succeeds | The marker, 9 times, in the write-ahead log |
+| The REST core refuses the brain call | The marker, 9 times |
+| n8n sent SIGTERM while the run is in flight and killed 10 s later | The marker, 18 times |
+| n8n killed (SIGKILL) while the run is in flight | The marker, 18 times |
+
+By reference: the trigger's request carried an id alone. A node fetched the content from the helper (not from the REST core, which has no such call yet): a plain GET with the id in its address, answered with 348 bytes of JSON unless the row says otherwise. The next node sent the marker to the REST core, or in the scenes that hold a request open, the whole content to the helper; in the scenes with a larger response or an `application/octet-stream` one, it sent nothing of it.
+
+| Scene | In n8n's store after the run |
+| --- | --- |
+| The run succeeds | The id, once. Nothing of the content |
+| The REST core refuses the brain call | The id, once. Nothing of the content |
+| The refused node set to pass its error on | The id, once. Nothing of the content |
+| The execution's timeout (3 s) passes while the second node holds the content in a request | The id, once. Nothing of the content |
+| n8n sent SIGTERM with 90 s to finish while the second node holds the content | The id, once. Nothing of the content. n8n waited, the run finished and n8n exited 0 |
+| n8n killed while the second node holds the content | The id, twice. Nothing of the content |
+| The store read while the second node holds the content, and after | The id, once, both times. Nothing of the content |
+| Only the two settings row 14 names set off (progress saving is then off by n8n's default) | The id, once. Nothing of the content |
+| The content 243 KB of JSON | The id, once. Nothing of the content |
+| **Progress saving on**, the other three off | **The marker, 9 times while the second node held it, and 18 times after**; the id, 3 and 4 times. n8n's row for the run held the content, during the run and after |
+| **The response sent as `application/octet-stream`**, 300 KB (the content 860 times over) | **The whole response, in the clear, in a file under `storage/`**, and the id |
+| A response of that type, 348 bytes (the content once) | The whole response, in a file under `storage/`, and the id |
+| The 300 KB response of that type, the node told to read it as text | The id, once. Nothing of the content |
+| The 348-byte response of that type, the node told to read it as JSON | The id, once. Nothing of the content |
+
+What it says:
+- **n8n wrote the trigger's whole request to its database when a run started, with saving on and with saving off.** Those are the per-workflow settings that were run. The row's data held the request's body and its headers. With saving off, n8n marked the row deleted when the run ended, with a deletion time an hour in the past, and left its data in place.
+- **The trigger key was in every row, in the clear**, as a header of the stored request: in all 3,169 rows of a copy taken before the first hard-delete pass, and in every row of each other copy. The brain key was in no row, and nowhere in the store's files in the clear: the workflow's nodes send it as a credential, and it never passes through the trigger. n8n keeps a credential encrypted in the same database, and `deploy/compose.yaml` notes that n8n writes its encryption key into the same directory.
+- **An id sent to the trigger was stored** in each by-reference scene that searched for it: once, or more where n8n wrote the row again.
+- **The row goes at a hard-delete pass, and the bytes outlive it.** The first pass after a start of n8n came about 15 minutes after it, both times it was seen. n8n's row for the first run was still in the database 17 minutes after the run, since three restarts of n8n in between had each started the wait again. Once that pass had ended, none of the 2,539 marked-deleted rows was left. Under a minute later, three of the four markers from the removed rows were still in the database file, nine times each. SQLite then counted 2,771 of the file's 4,223 pages free; which pages held the bytes was not read. The three were still there 15 minutes later, after two kills and two starts of n8n, and gone two hours and about 13,000 runs after that. No bound on their stay was seen.
+- **JSON that a node fetched or sent was not found in the store**, after the run in nine scenes and during it in one: with all four saving settings off, or the two that row 14 names; HTTP Request nodes; bodies of 348 bytes and of 243 KB.
+- **With progress saving on, it was there**: the fetched content was in n8n's row for the run while the run was in flight, and after it.
+- **A response sent as `application/octet-stream` was written to disk, with saving off, at 348 bytes and at 300 KB.** n8n put each in a file of its own in the clear. The fetching node was set as in the JSON scenes, and the response's content type differed. With the node told to read the response as JSON (the 348 bytes), nothing was written. Told to read it as text (the 300 KB), nothing was found written at the one read after the run. No other content type was run.
+- **Such a file was gone within about 15 minutes of its run.** Two were seen gone together with n8n's row for their run, one of them after it had outlasted the run's end and a clean stop and start of n8n. Three more were timed by the count of files alone. After that no file held the content; what the disk beneath keeps of a removed file was not read.
+- **What spaces hard-delete passes after the first was not established.** A script watching the count of stored files saw one removal between 30 minutes 40 seconds and 30 minutes 55 seconds after a pass, the next 15 minutes after that, and a third 12 seconds after its file was made; it was stopped in its third round. A fourth removal, 122 minutes after another start, fell in a minute that also held a stop of n8n with a run in flight. `deploy/compose.yaml`'s note on n8n's pruning has a 15-minute sweep and an hour's buffer, which fits the deletion time an hour in the past.
+
+So **row 14 does not hold as the run path is drawn.** "An interactive tool call" has the coordinator POST the run id and the input to the trigger (step 4), and that request is what n8n wrote down. "Identity" says the run id is never saved in n8n; sent to the trigger, it was. With the trigger sent an id alone, row 14 held in these scenes for JSON that nodes carried with progress saving off, and did not hold for an `application/octet-stream` response left to the node, nor with progress saving on.
+
+**Decided by the maintainer on 2026-12-18: a run's input goes by reference.** Three options were put: that the input go by reference; that row 14 be amended to allow content in n8n's store until its hard-delete pass and in its file afterwards; and that a way be looked for to keep n8n's store off disk or to stop the write, of which nothing was measured. The author recommended the first, and the maintainer chose it. It read: "the trigger gets only a handle and the workflow's first node fetches its input from the REST core. This is the shape that measured clean. It costs one more brain call per run, and the handle itself still sits in n8n's store for a while." When it was chosen, that shape had been run in three scenes (a success, a refusal and a kill, each with 348 bytes of JSON) and had no control. The control, eleven further by-reference scenes, the two findings against the shape (progress saving, and an `application/octet-stream` response), and the timings with two brain calls all came after the answer. They were put to the maintainer and had no answer when this was written.
+
+**The run path above is not rewritten to the decision here.** "An interactive tool call", "Credentials" and "Identity" read as first accepted, with a line under each heading that says so, and row 14's status says the same. SMD-5535 rewrites them, with the lint's list and "Order" step 2, and holds the choices the decision brings: what the handle is and whether the fetch may repeat, what a reader of n8n's store can then do, which rules the lint gains, and where the REST core keeps a run's input.
+
+Not measured: n8n's global `EXECUTIONS_DATA_SAVE_ON_SUCCESS=none` (the 2026-10-28 run's setting) in place of the per-workflow ones; n8n on Postgres; a version after 2.40.6; whether any n8n setting stops the row being written at the start, or keeps a file in memory; a node of another type than HTTP Request; the node told to read a response as a file; a response of another type than JSON and `application/octet-stream`; the store read at more than one moment of a run; whether a stop of n8n with a run in flight removes marked-deleted rows; what is left of a stored file's bytes once n8n removes it; n8n while it starts up; swap or a memory dump; Docker's own engine.
+
+Inferred and not run: `import-on-demand.per-pipeline.json`, the shipped template with a Webhook trigger, has header auth and all four saving settings off, so its key (`N8N_WEBHOOK_KEY`) would be in n8n's rows the same way. And `orchestration-tool.md` says a run's data is deleted up to about 2¼ hours after it leaves the profile's window: that speaks of rows, and here bytes stayed in the file after their rows had gone.
+
+#### Timeouts
+
+A workflow called an endpoint that answers after a set time, and a second node after it called a witness endpoint, so a hit there says the workflow went on. One run of each row.
+
+| The workflow | The endpoint answers after | What the trigger's caller got | The request in flight | The next node |
+| --- | --- | --- | --- | --- |
+| Execution timeout 3 s, the node's own 120 s | 1 s | 200 after 2.1 s | Answered | Ran |
+| Execution timeout 3 s, the node's own 120 s | 20 s | 500 after 3.3 s | **Left open for the whole 20 s** and answered then, n8n still connected to it | Did not run |
+| No execution timeout, the node's own 3 s | 20 s | 500 after 3.3 s | Ended by n8n at 3.0 s | Did not run |
+| Execution timeout 3 s, the node's own 8 s | 20 s | 500 after 3.1 s | Ended by n8n at 8.0 s, five seconds after it had answered | Did not run |
+
+n8n's execution timeout answered the caller and stopped the workflow before its next node, but it did not end the request already in flight. The node's own timeout did, also after the execution's had fired. The by-reference scene with an execution timeout showed the first of these again (500 after 3.0 s, the request open its whole 20 s). Every request here began as its run began. In the two rows where the node's own timeout was longer than the execution's and the endpoint answered late, the request outlived n8n's answer, by 17 s and by 5 s. So a node's own timeout past the execution timeout does not stop a call outliving n8n's answer, and both can sit within a deadline. The lint's rule says "each HTTP Request node's own timeout within it", where "it" can be read as the deadline or as the execution timeout; no scene set a node's own timeout within the execution's.
+
+#### What the trigger's caller gets when a run fails
+
+| What happened | HTTP status | Body |
+| --- | --- | --- |
+| A node failed (the REST core answered it 400, `REFUSED_INPUT`) | 500 | `{"message":"Error in workflow"}` |
+| The same, the node set to pass its error on (`onError: continueRegularOutput`) and answering as the last node | 200 | `{"error":{…}}` with `message` (the REST core's own body inside it, its code with it), `name`, `stack`, `code` and `status` |
+| The execution's timeout passed | 500 | `{"code":0,"message":"There was a problem executing the workflow"}` |
+| The node's own timeout passed | 500 | `{"message":"Error in workflow"}` |
+| n8n killed while the run was in flight | none | The connection is reset (4 s and 25 s after the kill was asked for, in two scenes) |
+| n8n sent SIGTERM while the run was in flight, with the 10 s it gets today | none | n8n held the run and the connection; the connection was reset 10 to 11 s after the stop was asked for |
+| n8n sent SIGTERM with 90 s, the run needing 15 s more | 200 | The run's own answer: n8n finished it, then exited 0 |
+| A wrong trigger key, or none | 403 | `Authorization data is wrong!`, with no content type |
+| No workflow is published at the path | 404 | JSON with `code` 404 and a hint |
+| n8n's container is stopped | none | Its name does not resolve on the network (podman); the call fails in about 0.1 s |
+
+- **n8n's own answer for a failed run named no node and carried no code of the brain's.** A failed node and a node's timeout answered the same bytes. A node set to pass its error on answered 200 with the brain's code inside the error's message, and named no node either; that answer held a stack trace with the image's paths, and no key.
+- **A reset connection was the only sign seen of a run lost after the hand-off.** A 403, a 404 or a name that does not resolve each mean that attempt ran nothing.
+- **Compose gives n8n no stop grace of its own**, so a stop or restart gives it the default 10 s. In the one scene, n8n held the run for those 10 s and the connection was reset as they ended.
+- **After a start n8n was healthy again in about 12 to 44 s** (seven starts, at different loads), and its name did not resolve while its container was stopped. At one read of the helper after each of the three restarts that cut off a run, 28 to 41 s after the start, n8n had not run the cut-off execution again.
+
+Four older statements in this record do not agree with these rows or with the timings below. Each has a note beside it and none is re-decided here: "the failing node's name where n8n's answer gives it" (the run rows, and the sixth answered question); "so nothing runs beside it unseen" (the deadline); "drops the webhook connections in flight at once" (an n8n restart); and the seventh answered question's figures.
+
+Not measured: a trigger call while n8n starts up, or during its stop grace; a fetch of the input that is refused; a trigger set to answer otherwise than with its last node; a node of another type than HTTP Request; when a kill's signal landed; a request that begins late in its run.
+
+#### The round trip on the real path
+
+Timed from a container of its own on the stack's `egress` network, through the helper as the hop, so no call crossed from the podman machine to the host: 30 warm-up calls, then 300 one after another, then 300 eight at a time, as on 2026-10-28. The brain call is `list_thoughts` with a limit of one, a read that goes to Postgres. No run is opened, closed or checked by the REST core on these calls: that is not built. Every figure is in milliseconds, p50 / p95.
+
+A script waited 90 minutes for the Mac's one-minute load average to stay under 6, and it did not. So there are six timing runs at the loads that were had, and none was under 6. The loads named are the Mac's, read as each timing run began and ended. The podman machine's own load average, in the reads that were kept (one as each shape began and one as it ended; a shape timed twice keeps only its second pair), was 5 to 12 in run 1, 3 to 6 in runs 2 to 5, and 4 to 9 in run 6. Runs 1 and 6 began 53 and 91 seconds after a start of n8n; the others, more than an hour after one. Runs 5 and 6 timed some shapes twice, and both timings are given.
+
+One at a time:
+
+| Shape | Run 1, load 28 to 46 | Run 2, load 11 to 13 | Run 3, load 11 to 12 | Run 4, load about 7 | Run 5, load about 7 | Run 6, load 8 to 10 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Caller → REST core | 9.3 / 17.4 | 4.2 / 6.9 | 3.3 / 5.3 | 2.5 / 5.0 | not run | not run |
+| Caller → hop → REST core (the floor) | 10.0 / 18.0 | 4.2 / 7.3 | 3.1 / 4.8 | 2.4 / 5.0 | 2.6 / 4.0 | 2.2 / 3.5 |
+| Caller → hop → n8n: trigger → answer | 113.3 / 170.7 | 58.5 / 89.5 | 55.7 / 76.5 | 45.7 / 64.8 | not run | not run |
+| Caller → hop → n8n: trigger → one brain call → answer | 140.3 / 317.8 | 63.2 / 95.6 | 55.5 / 78.8 | 47.5 / 66.4 | 42.1 / 54.5, and 44.0 / 63.3 | 73.6 / 106.2, and 50.6 / 70.3 |
+| The same, two brain calls | not run | not run | not run | 65.9 / 89.0 | 49.1 / 74.6, and 49.1 / 68.5 | 71.6 / 98.3, and 71.6 / 102.4 |
+| The same, three brain calls | 194.3 / 331.7 | 80.9 / 112.3 | 70.3 / 102.7 | 57.8 / 82.0 | 59.2 / 86.2 | 80.1 / 108.5 |
+| One brain call, every run saved (n8n's default) | 129.5 / 216.3 | 65.0 / 95.2 | 53.7 / 75.7 | 45.9 / 60.8 | not run | not run |
+| One brain call, the caller straight to n8n (no hop) | 177.5 / 277.1 | 54.2 / 78.2 | 55.7 / 79.7 | 40.6 / 54.3 | not run | 61.7 / 85.5, and 45.5 / 60.2 |
+
+Eight at a time:
+
+| Shape | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Run 6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Caller → REST core | 25.7 / 51.6 | 8.9 / 25.6 | 8.6 / 13.6 | 6.3 / 14.7 | not run | not run |
+| The floor | 30.2 / 55.1 | 9.9 / 15.6 | 6.9 / 14.0 | 5.4 / 11.5 | 4.8 / 9.7 | 5.9 / 10.0 |
+| Trigger → answer | 626 / 3,436 | 258 / 379 | 198 / 313 | 159 / 201 | not run | not run |
+| One brain call | 568 / 880 | 277 / 397 | 229 / 333 | 198 / 269 | 165 / 211, and 197 / 262 | 248 / 365, and 220 / 331 |
+| Two brain calls | not run | not run | not run | 237 / 334 | 199 / 277, and 217 / 296 | 284 / 429, and 214 / 286 |
+| Three brain calls | 689 / 1,063 | 352 / 511 | 292 / 425 | 250 / 340 | 244 / 305 | 309 / 415 |
+| One brain call, every run saved | 973 / 1,841 | 272 / 385 | 253 / 368 | 171 / 226 | not run | not run |
+| One brain call, no hop | 817 / 1,075 | 225 / 297 | 226 / 307 | 160 / 200 | not run | 302 / 452, and 187 / 241 |
+
+What it says:
+- **A workflow with one brain call was under 100 ms at p95 in six of its eight timings**: 55 to 66 ms at a load of about 7, 79 and 96 ms at 11 to 13, 70 ms at 8 to 10. It was over twice: 106 ms in run 6, in the same run that later gave 70, and 318 ms at a load of 28 to 46.
+- **With two brain calls it took 69 to 89 ms at p95 in runs 4 and 5, and 98 and 102 ms in run 6**, the run begun 91 seconds after a start of n8n. It was not run at the higher loads. That is the shape of a one-step workflow once a run fetches its own input (the decision of 2026-12-18). Beside one brain call in the same run, the second call cost from 8 ms less to 32 ms more at p95.
+- **The figure moves between runs and within one, and the Mac's load does not order it.** Most of the call is n8n's own (40 to 70 ms at p50 over a floor of 2 to 4, in runs 2 to 6). Run 6, at a Mac load of 8 to 10, was slower in its first timings than run 3 at 11 to 12 on the three shapes both timed, and faster in its repeats: one brain call gave 106 and then 70 ms at p95, minutes apart. It began 91 seconds after a start of n8n, as the slowest run began 53 seconds after one. The podman machine's load is known beside four of run 6's seven timings through n8n, and was 8.5 to 9.1 beside a slow three-call and a slow two-call timing and 9.1 falling to 5.9 beside the two fast repeats; the three reads beside its first timings were lost. So neither load explains the spread within run 6. A recent start of n8n may, and it was not separated.
+- **A further brain call cost 7 to 9 ms at p50** in runs 2, 3 and 5, and 27 ms in the loaded run 1. The order of the shapes was not kept in runs 4 and 6: in run 4 two calls came out slower than three, and in run 6 the first timing of one call came out slower than both timings of two.
+- **At the lowest load one brain call was above the 2026-10-28 figure** (36 ms at p50 and 46 at p95, against a stub, with saving off globally) by 6 to 11 ms at p50 and 8 to 20 at p95: 42 to 48 and 55 to 66 here, on the real REST core.
+- **One at a time, saving off in the workflow's settings cost the same as saving every run** in the three runs after the loaded one that timed both (63 / 96 against 65 / 95, 56 / 79 against 54 / 76, 48 / 66 against 46 / 61), which fits the store's finding: n8n wrote a row either way. Eight at a time the two were mixed, and in the loaded run saving every run was the slower (973 / 1,841 against 568 / 880).
+- **The hop's own cost does not show.** The caller straight to the REST core and through the hop differed by less than a millisecond at p50 in each of the four runs that timed both. Straight to n8n and through the hop is the poorer test: the no-hop shape was timed last in four runs, and in run 6, timed first and next to last, it differed from itself (86 and 60 ms at p95) by more than it differed from the shape with the hop.
+- **Eight at a time, n8n served 13 to 48 executions of the one-brain-call shape a second** through the hop, the most at the lowest load, with p50 at 165 to 568 ms. Calls queue inside its one process, as on 2026-10-28.
+- **None of the 25,800 timed calls failed**, 19,800 of them through n8n. The longest took 7.9 s, in the loaded run; in the other five, 0.65 s. Warm-up calls were not timed.
+- **Memory:** n8n held 408 MB at a quiet read and 473 MB after run 6.
+
+So **the 100 ms bar is not shown to hold.** One brain call met it on this Mac except under heavy load and once at a middling one. Two brain calls, the one-step workflow under the decision of 2026-12-18, met it in runs 4 and 5 and were at 98 and 102 ms in run 6: once under, once over. Nothing was measured on the CI runner the bar is set for. The bar is the maintainer's decision of 2026-10-28 and stands as decided; whether it moves for a one-step workflow that is now two brain calls is not decided.
+
+Not measured: a machine with its load under 6; a GitHub-hosted runner; the coordinator's real dispatch, which is not built (the helper forwards one request and holds no caps); the REST core's own work for a run (opening it, resolving it on each call, closing it), which is not built; the fetch of a run's input as the REST core will serve it (the two-call shape stands in for it with a second `list_thoughts`); the MCP server's hop.
 
 ## Failure and limits
 
@@ -236,13 +403,13 @@ Caveats: one machine, macOS with podman, a stub in place of the REST core and Po
   - `UNAVAILABLE` (503, retryable, with `Retry-After`) when the coordinator or n8n does not answer before the run is handed to n8n, so nothing has run;
   - `RUN_OUTCOME_UNKNOWN` when the deadline passes, or n8n or the coordinator is lost after the hand-off. Steps may have committed, so it is retryable only for an operation that declares `idempotentHint`.
 - **Atomicity is per data operation.** A handler's writes roll back together. A workflow that fails after a data operation committed leaves that write in place, and answers `FAILED`. An operation whose writes must be all or nothing makes them in one data operation.
-- **The deadline** is the operation's own (declared in the manifest, with a default) and closes the run. A brain call made after it is refused, so a workflow left running cannot write to the brain. n8n stops the execution at its own timeout, which the lint holds to the deadline. The coordinator keeps the webhook connection open past the deadline, up to that timeout and a grace, and counts the run against its caps until n8n answers or the grace passes, so nothing runs beside it unseen.
+- **The deadline** is the operation's own (declared in the manifest, with a default) and closes the run. A brain call made after it is refused, so a workflow left running cannot write to the brain. n8n stops the execution at its own timeout, which the lint holds to the deadline. The coordinator keeps the webhook connection open past the deadline, up to that timeout and a grace, and counts the run against its caps until n8n answers or the grace passes, so nothing runs beside it unseen. (Measured 2026-12-18, "Timeouts": n8n answered at its execution timeout while a request it had begun ran on, for 17 s to the endpoint's answer in one scene and for 5 s to the node's own timeout in another. What the caps count for such a call is not re-decided here.)
 - **Retries** happen only inside the run's deadline, before the REST core answers, as a new execution under the same run: for an operation that declares `idempotentHint`, and a hook or task its declaration marks idempotent. Once the REST core has answered, the run is closed and nothing retries it. Otherwise a lost run is reported, not repeated.
-- **Concurrency.** The coordinator caps runs per plugin, per brain and inside n8n, and queues the rest itself. n8n's one process served about 30–50 calls a second eight at a time (measured above). Live runs are admitted ahead of background ones, and background runs inside n8n are capped below the whole cap, so live runs keep room there.
-- **An n8n restart** drops the webhook connections in flight at once. The coordinator retries the idempotent ones inside their deadlines; the others answer `RUN_OUTCOME_UNKNOWN`.
+- **Concurrency.** The coordinator caps runs per plugin, per brain and inside n8n, and queues the rest itself. n8n's one process served about 30–50 calls a second eight at a time (measured on 2026-10-28; 13 to 48 on 2026-12-18, on the real REST core). Live runs are admitted ahead of background ones, and background runs inside n8n are capped below the whole cap, so live runs keep room there.
+- **An n8n restart** drops the webhook connections in flight at once. The coordinator retries the idempotent ones inside their deadlines; the others answer `RUN_OUTCOME_UNKNOWN`. (Measured 2026-12-18: a kill reset them, 4 s and 25 s after it was asked for. A stop did not at once: n8n held a run and its connection through its stop grace, the default 10 s since compose gives n8n none, and the connection was reset as that ended. Given 90 s it finished the run and answered. n8n was healthy again about 12 to 44 s after a start, and its name did not resolve while its container was stopped; a call while it starts was not tried.)
 - **The coordinator down** fails every workflow operation and every webhook, and stops the core passes (sleep, the followers, board-sync) until it comes back. It is `unless-stopped` and restarts its children; the brain's servers and every core operation keep serving.
-- **The run rows** have one writer, the REST core: it opens and closes each run, records an end the coordinator reports with the `coordinate` key, and deletes rows past retention (7 days by default; the setting names the days). A row holds no brain content: the caller, the operation, timings, its state, and on failure a code, plus the failing node's name where n8n's answer gives it (step 2 measures what it gives), never a body. `brain_info` shows counts and states alone.
-- **Row 14 is unmeasured.** The latency measurement turned saving off globally and did not search n8n's store. Step 2 plants a marker string in a run's input and checks it is nowhere in n8n's store after the run, its SQLite file and write-ahead log included, and again after a run cut off by a restart.
+- **The run rows** have one writer, the REST core: it opens and closes each run, records an end the coordinator reports with the `coordinate` key, and deletes rows past retention (7 days by default; the setting names the days). A row holds no brain content: the caller, the operation, timings, its state, and on failure a code, plus the failing node's name where n8n's answer gives it (measured 2026-12-18: n8n's own answer for a failed run gave none, see "What the trigger's caller gets when a run fails"), never a body. `brain_info` shows counts and states alone.
+- **Row 14 was measured on 2026-12-18 (SMD-5496), and does not hold as the run path is drawn.** A marker string in a run's input was searched for in n8n's store after the run, its SQLite file and write-ahead log included, and again after runs cut off by a restart. With saving off, n8n 2.40.6 still wrote the trigger's request, body and headers, to its database as the run started, and removed the row at a hard-delete pass; three of four markers were still in the database file a quarter of an hour after the pass, and none two hours after that. "Row 14: what is in n8n's store after a run" under "Measured" has the scenes. The maintainer decided the same day that a run's input goes by reference. Measured that way, JSON that nodes carried was not found in the store with progress saving off; an `application/octet-stream` response left to the node was written to disk, and with progress saving on the content was in the store. SMD-5535 rewrites this record to the decision.
 
 ## What this reverses or amends
 
@@ -253,7 +420,7 @@ Applied with this record on 2026-10-28, each in its own text (the tickets' in th
   - **Decision 4** (REST core only, a capture key, no write key): the REST-core boundary holds. A plugin workflow holds the `run` key, which grants nothing alone; with a run, it may write within that run's bound. A template still holds no standing write key.
   - **Decision 5** (templates, not a runtime): OB1 still ships templates, now also in each plugin's directory. n8n becomes the runtime for plugin operations.
   - **Decision 7** is reversed for plugin operations: its dividing line sent a call on demand to the client's connector and stateful work to n8n. A plugin operation is a call on demand, and it runs through n8n, carried by a run (row 6). The core's own tools still never do. Extension tools stay on the brain's MCP server; n8n's act tool stays on n8n's endpoint until it becomes a plugin operation, so a client using it keeps two connectors until then.
-  - **Gate 2** is amended: "brain reads do not go through n8n" becomes "brain content passes through n8n's memory during a plugin run, and is saved nowhere in n8n" (row 14), and "nothing holds a write key" becomes the `run` key's rule above.
+  - **Gate 2** is amended: "brain reads do not go through n8n" becomes "brain content passes through n8n's memory during a plugin run, and is saved nowhere in n8n" (row 14; measured 2026-12-18, that is not so of the trigger's request, of an `application/octet-stream` response left to the node, or of what a node carried with progress saving on: "Measured"), and "nothing holds a write key" becomes the `run` key's rule above.
   - **Decision 9** is unchanged: a workflow that sends brain content out waits on SMD-2211.
   - **Gate 1, the licence:** the reading holds (OB1 references n8n's image and distributes none of it). Extension features now depend on software under the Sustainable Use License, which never converts to an open-source licence, while OB1's FSL-1.1-MIT does after two years. Hosting n8n for others stays outside the SUL. The maintainer accepted this on 2026-10-27, and with row 11 every brain, not only one with extensions, runs software under the SUL.
 - **`operator-surface-tiers.md`:**
@@ -280,9 +447,9 @@ Each step is its own PR. The ports run in parallel with handlers (decided 2026-1
    - the coordinator's dispatch;
    - check 31's workflow rules, and `provision.ts` loading plugin workflows under them;
    - a handler's `ctx.call` narrowed to the same bound, and reaching the other plugins' operations its operation lists;
-   - the marker check of row 14, and what n8n's timeout and failed-webhook answer give;
+   - the marker check of row 14, and what n8n's timeout and failed-webhook answer give (all three were run by hand on 2026-12-18, before any of step 2 was built: "Measured");
    - n8n made a default service of the stack (row 11), with its provisioning in the stack's setup;
-   - one workflow operation on the example plugin, and a CI full-stack step that times the round trip on the stack's own network and fails above 100 ms at p95 for a one-step workflow (decided 2026-10-28).
+   - one workflow operation on the example plugin, and a CI full-stack step that times the round trip on the stack's own network and fails above 100 ms at p95 for a one-step workflow (decided 2026-10-28). With a run's input by reference, as decided on 2026-12-18, a one-step workflow is two brain calls ("Not decided here" has the bar).
 3. **Data operations and the model call:** run-only data operations, and a model call through the egress gate as a REST-core operation carrying the run's class.
 4. **Plugin tasks** under the coordinator, in the background class, and the import template's schedule moved to a coordinator trigger.
 5. **Webhooks open runs:** `HookContext`'s run; a run's failure mapped to a throw, so `onceById` gives the claim back as it does today; an unknown outcome keeping the claim to lapse; the lease sized past the deadline.
@@ -297,8 +464,8 @@ The federated coordinator comes with SMD-3379's third PR, its slot service, and 
 3. **SMD-2756: answered 2026-10-28, one login per plugin**, its password derived from one master secret, before the first port that carries SQL (see "Data").
 4. **n8n: answered 2026-10-28, in every brain** (row 11), a default service rather than a profile.
 5. **The licence: answered 2026-10-27, accepted.** Extension features may depend on n8n's Sustainable Use License.
-6. **No run data in n8n: answered 2026-10-28, as recommended** (row 14). Neither successful nor failed plugin runs are saved. A failure is diagnosed from the run's row in the brain, which records the error's code, and the failing node's name where n8n's answer gives it. The declined alternative kept failed runs for n8n's 24-hour window, with brain content in them.
-7. **The latency budget: answered 2026-10-28, as recommended.** Measured: about 36–46 ms per call at p50 and 46–64 ms at p95, plus 4–8 ms a step, one at a time. It is accepted for interactive tools, since an AI client's turn takes seconds, and CI holds the stack's own path (step 2) to a ceiling of 100 ms at p95 for a one-step workflow.
+6. **No run data in n8n: answered 2026-10-28, as recommended** (row 14). Neither successful nor failed plugin runs are saved. A failure is diagnosed from the run's row in the brain, which records the error's code, and the failing node's name where n8n's answer gives it. The declined alternative kept failed runs for n8n's 24-hour window, with brain content in them. **Measured 2026-12-18:** n8n 2.40.6 wrote its trigger's request to its store with saving on and with saving off in a workflow's settings, so a run's input sent to the trigger is saved. The maintainer decided that day that the input goes by reference; SMD-5535 rewrites the record to that. n8n's own answer for a failed run gave neither a code of the brain's nor a node's name; with a node set to pass its error on, the answer carried the brain's code, and still no node's name. How a failed run is diagnosed is not re-decided here.
+7. **The latency budget: answered 2026-10-28, as recommended.** Measured: about 36–46 ms per call at p50 and 46–64 ms at p95, plus 4–8 ms a step, one at a time. It is accepted for interactive tools, since an AI client's turn takes seconds, and CI holds the stack's own path (step 2) to a ceiling of 100 ms at p95 for a one-step workflow. **Measured again 2026-12-18**, on the real REST core and on this Mac alone: 42 to 48 ms at p50 and 55 to 66 at p95 at the lowest load, more at others, and 7 to 9 ms a further brain call. With a run's input by reference a one-step workflow is two brain calls, and the ceiling is not shown to hold ("The round trip on the real path"). Nothing was measured on a CI runner. The answer is not re-decided here.
 8. **The import template's schedule: answered 2026-10-28, as recommended.** It moves from n8n's Schedule trigger to a coordinator trigger after step 4, so the brain has one clock.
 
 ## Not decided here
@@ -307,6 +474,10 @@ The federated coordinator comes with SMD-3379's third PR, its slot service, and 
 - **Workflows a brain writes on request** (SMD-2274). Under this record, only reviewed templates run.
 - **Multiple users per brain** (SMD-1716).
 - **Each port's details:** which of upstream's `user_id` columns survive, and which tables are adopted (SMD-2311's own decisions).
+- **What the measurement of 2026-12-18 left** (SMD-5496), in three kinds:
+  - **For SMD-5535:** the decision that a run's input goes by reference is not yet written into this record. That ticket rewrites row 14, "An interactive tool call", "Credentials", "Identity", the lint's list and "Order" step 2, and holds the choices to make first: what the handle is and whether the fetch may repeat; what a reader of n8n's store can then do, and what becomes of the trigger key; which rules the lint gains; where the REST core keeps a run's input; and whether to look first for a way to keep n8n's store off disk or to stop the write at a run's start, which was the third option put and was not tried.
+  - **The maintainer's, with no ticket yet:** the 100 ms bar, now that a one-step workflow is two brain calls; how a failed run is diagnosed when n8n's own answer names no node; what the caps count for a call that outlasts n8n's answer; and whether compose gives n8n a stop grace.
+  - **Work not done, with no ticket yet:** the round trip on a GitHub-hosted runner; and a look at the shipped on-demand import template, whose key n8n would write into its rows as it wrote the trigger key (inferred, not run).
 - **Provisioning as a service.** `provision.ts` runs from a checkout against n8n's loopback port today. Whether it becomes a one-shot service in the stack is not decided here.
 
 ## Related
