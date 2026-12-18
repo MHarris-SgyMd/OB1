@@ -11,12 +11,14 @@ import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { claimsDir, writeToken } from "./claims.ts";
 import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
 import { KILL_SWITCH, OUTAGES_FILE, OUTAGE_TICKS, lockTick, readOutages } from "./gates.ts";
 import { lockBareRepo, type ExecEnv, type Taken, type runTaken } from "./live-run.ts";
 import type { LiveResult } from "./live.ts";
 import type { ProcessDeps } from "./reconcile.ts";
 import type { GitRun } from "./gate.ts";
+import { runDir, startRecord, updateRecord } from "./record.ts";
 import { candidatesOf, selectionDeps, tick, type TickIo } from "./tick.ts";
 
 const MAINTAINER = "84f71912-b718-4b55-83a8-2df54580172c";
@@ -107,6 +109,10 @@ export async function selfCheck(): Promise<number> {
     // The brain: its tier, and its claims route missing (a 404).
     brain?: string;
     claimsMissing?: boolean;
+    // SMD-5415: the brain's claimed_neighbours answer by ticket (unrouted when not given; given, the brain says
+    // board-sync is current, so the read runs), and a ticket's claims.
+    near?: Record<string, unknown[]>;
+    claimsOf?: Record<string, unknown[]>;
     // The team holding the agent-rework label too (SMD-5325), with an In Progress ticket under it on any rework board read.
     reworkLabel?: boolean;
     // Linear's board: its labelled tickets, or each read's, the last repeated (the tick's before step 0, then the
@@ -187,8 +193,14 @@ export async function selfCheck(): Promise<number> {
       runTaken: stub,
       fetch: async (u, init) => {
         sent.push(u);
-        if (u === `${REST}/v1/brain`) return json({ tier: o.brain ?? "stable" });
-        if (u.startsWith(`${REST}/v1/claims?`)) return o.claimsMissing ? json({ message: "no route" }, 404) : json({ claims: [], truncated: false });
+        if (u === `${REST}/v1/brain`) return json({ tier: o.brain ?? "stable", ...(o.near ? { database: { workers: { heartbeats: [{ worker: "board-sync", stale: false, ended: false, outcome: "ok" }] } } } : {}) });
+        const nearOf = u.startsWith(`${REST}/v1/claims/neighbours?ticket=`) ? decodeURIComponent(u.slice(`${REST}/v1/claims/neighbours?ticket=`.length)) : null;
+        if (nearOf !== null && o.near?.[nearOf]) return json({ ticket: nearOf, known: true, neighbours: o.near[nearOf], waitingRead: true });
+        if (u.startsWith(`${REST}/v1/claims?`)) {
+          if (o.claimsMissing) return json({ message: "no route" }, 404);
+          const t = new URL(u).searchParams.get("ticket") ?? "";
+          return json({ claims: o.claimsOf?.[t] ?? [], truncated: false });
+        }
         o.seenInit?.set(u, init);
         if (u === "https://api.github.com/repos/MHarris-SgyMd/OB1") {
           if (o.githubThrows) throw new Error(`ECONNREFUSED ${"ab".repeat(32)}`);
@@ -251,7 +263,23 @@ export async function selfCheck(): Promise<number> {
       const withRework = { taken: null, verdicts: [v("SMD-2", false, ["blocked by SMD-4"])], rework: { tickets: 1, note: null, taken: "SMD-7", verdicts: [{ identifier: "SMD-7", title: "", take: true, reasons: [], notes: [], pr: 70, feedback: { comments: 1, reviews: 0, lines: 0 } }] } };
       ok(candidatesOf(withRework).length === 0 && JSON.stringify(candidatesOf({ ...withRework, taken: "SMD-1", verdicts: [v("SMD-1", true, [])] })) === JSON.stringify(["SMD-1"]), "a rework take is no candidate, and adds none: candidatesOf reads the agent-ready verdicts alone (SMD-5325)");
       const sel = selectionDeps({ gql: async () => ({ data: null, errors: [] }), run: async () => ({ code: 0, stdout: "", stderr: "" }), fetch: async () => new Response("{}"), brainKey: "bk", githubToken: null, state: "/s", runnerDir: "/r" });
-      ok(sel.own?.state === "/s" && sel.own?.runnerDir === "/r" && sel.keys.brain === "bk" && sel.keys.github === null && sel.rework === undefined, "selectionDeps gives the selection the runner's records (SMD-5415) and no rework reads; that the tick calls dryRun through it is the type's to hold (`own` is required)");
+      ok(sel.own?.state === "/s" && sel.own?.runnerDir === "/r" && sel.keys.brain === "bk" && sel.keys.github === null && sel.rework === undefined, "selectionDeps gives the selection the runner's records (SMD-5415) and no rework reads");
+    });
+
+    await section("the neighbour rule's reach in a tick (SMD-5415): the runner's own claim next door holds nothing, given its records", async () => {
+      // SMD-9's one neighbour, a link away, holds a live claim by the runner's holder. With no published run of the
+      // runner's on it, the claim holds SMD-9; with one whose token is kept and whose claim it is, the tick takes SMD-9
+      // and its log notes the claim passed over. Only a tick that hands the selection its records (review pass 4) does.
+      const near = { "SMD-9": [{ key: "SMD-90", relation: "relates_to", via: null, claims: [{ holder: "agent-runner", piece: null, label: "x", state: "live", expiresAt: "2026-12-14T00:00:00.000Z", waiting: null }] }] };
+      const claimsOf = { "SMD-90": [{ id: "c-SMD-90", issue: "SMD-90", piece: null, holder: "agent-runner", label: "x", state: "live", expiresAt: "2026-12-14T00:00:00.000Z" }] };
+      const held = await drive({ tickets: [issue("SMD-9")], near, claimsOf });
+      ok(held.code === 0 && held.ran.length === 0 && held.out.includes("no run: no ticket to take"), `no published run of the runner's: the claim a link away holds SMD-9 (${held.out.split("\n").filter((l) => l.includes("no run")).join(" | ")})`);
+      const d = dirs();
+      startRecord(d.state, { run: "R90", ticket: "SMD-90", base: "b".repeat(40), branch: "agent/smd-90-x" });
+      updateRecord(runDir(d.state, "R90"), (r) => Object.assign(r, { head: "a".repeat(40), claimId: "c-SMD-90", pr: 390, step: "publish", startedAt: "2026-12-05T12:00:00.000Z" }));
+      writeToken(claimsDir(d.runner), { id: "c-SMD-90", token: "wc_x", ticket: "SMD-90", piece: null, lease_seconds: 604800 });
+      const own = await drive({ ...d, tickets: [issue("SMD-9")], near, claimsOf });
+      ok(own.code === 0 && own.ran.map((r) => r.id).join() === "SMD-9" && own.out.includes("note on SMD-9, a live claim next door holds nothing (SMD-5415): SMD-90 (related to it): the runner's own claim, on a PR it published"), `its own published run's claim, its token kept: the tick takes SMD-9 and logs the claim passed over (${own.out.split("\n").filter((l) => l.includes("no run") || l.includes("note on")).join(" | ")})`);
     });
 
     await section("a start refused before anything is held", async () => {

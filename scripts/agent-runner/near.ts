@@ -6,8 +6,9 @@
  * that two kinds of live claim there hold nothing for a fresh run:
  *   - one reached through a settled ticket: two links through settled work is weak evidence that code next door is
  *     changing, and a settled ticket that many relate to made each a neighbour of all the others;
- *   - the runner's own, on a published run whose claim it still keeps: its draft PR waits for review, so its code isn't
- *     changing, and the runner was held behind itself.
+ *   - the runner's own, on a published run whose claim it still keeps: its draft PR waits for review, no run changes
+ *     its code (until SMD-5327's rework rounds, which decide then whether a round's claim holds), and the runner was
+ *     held behind itself.
  * Both stay in the worker's brief, as work next door (brief.ts `briefNeighbours`).
  *
  * The narrowing filters the read before select.ts's rule sees it, as the rework rule's does (rework.ts `runnersOwn`),
@@ -32,8 +33,11 @@ export type IsOwn = (key: string, claim: NeighbourClaim) => boolean;
 
 /** Why a live claim next door holds nothing for a fresh run, or null when it holds the ticket. */
 export function passedOver(via: boolean, own: boolean): "settled" | "own" | null {
-  if (own) return "own";
+  // Through a settled ticket first: the dry run's one `isOwn` answers for every candidate's read, so a ticket a link
+  // from one candidate and two from another is said the same way there as in the run's read after its claim (review
+  // pass 4).
   if (via) return "settled";
+  if (own) return "own";
   return null;
 }
 

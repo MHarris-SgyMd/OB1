@@ -975,6 +975,11 @@ async function selfCheck(): Promise<number> {
     const both: NeighboursRead = { known: true, neighbours: [n("SMD-9", through("SMD-8"), [live("codex"), { holder: "codex", piece: null, state: "paused", expiresAt: UNTIL }])] };
     await ok(() => { const r = narrowNeighbours(both, none); return !("notRun" in r) && r.neighbours.length === 1 && r.neighbours[0].claims.map((c) => c.state).join() === "paused"; }, "a claim in a state the rule doesn't know stays, even through a settled ticket: the rule holds the ticket for it");
     await ok(() => { const r = narrowNeighbours({ notRun: "claimed_neighbours answered 500" }, none); return "notRun" in r && r.notRun === "claimed_neighbours answered 500"; }, "a read that did not run passes as it came");
+    // Review pass 4: the dry run's one isOwn answers for every candidate's read, so a ticket a link from one candidate
+    // can be two links, through a settled ticket, from another. There it is said as the run's read after its claim says it.
+    const twoAway: NeighboursRead = { known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")])] };
+    const said = (briefNeighbours(twoAway, () => true).passed ?? []).join(" | ");
+    await ok(() => said.includes("two links away through settled work") && !said.includes("the runner's own claim"), `a claim through a settled ticket is said as that, even when the same ticket's claim is the runner's own a link from another candidate (${said})`);
 
     // The board of 2026-12-16 (the ticket's table): SMD-4655 held only through settled tickets, SMD-4779 by a session's claim a link away.
     const day: Record<string, NeighboursRead> = {

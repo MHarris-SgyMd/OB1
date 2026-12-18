@@ -197,7 +197,7 @@ A ticket the runner takes meets every criterion below. The runner checks the fir
   **Limits.** A branch names a ticket only by its whole id: a joint branch like `smd-3336-3173-x` names SMD-3336 alone. A worktree counts by its branch, so a locked worktree on a branch merged at its commit frees its ticket, uncommitted work and all. Claims cover both cases, since CLAUDE.md has every session at work hold one.
 * **no claimed neighbour** (SMD-5137), from the stable brain's `claimed_neighbours`:
   * no live claim, a piece's or the whole ticket's, on a ticket one link away, or two through a settled one reached over relates-to or blocks links and linked to at most 20 tickets;
-  * but a live claim two links away, through a settled ticket, holds nothing, nor does the runner's own on a published run whose claim's token it keeps (SMD-5415, `near.ts`); the brief names both, and the dry run's `note:` lines and the tick's log note each;
+  * but a live claim two links away, through a settled ticket, holds nothing, nor does the runner's own on a published run whose claim's token it keeps (SMD-5415, `near.ts`); the brief names both, and the dry run's `note:` lines note each, and the tick's log does for its candidates;
   * a neighbour's claim in a state the rule doesn't know holds it; a lapsed one never released doesn't;
   * the brain holds the ticket's own row (`known`); an answer that doesn't say holds it.
 
