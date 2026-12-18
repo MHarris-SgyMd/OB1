@@ -41,6 +41,7 @@
 //   ANTHROPIC_API_KEY            (optional) for --atomize-provider=anthropic
 //   GMAIL_ATOMIZE_PROVIDER       (optional) default for --atomize-provider
 //   CLAUDE_CLI_PATH              (optional) bare path to the claude executable, for --atomize-provider=claude-cli
+//   CLAUDE_CLI_ENV               (optional) more variables to pass the claude CLI, by name (it gets none of this run's keys)
 //   ATOMIZE_DEBUG                (optional) 1 to include model output, provider error bodies and CLI stdout/stderr snippets in atomization errors
 //   GMAIL_STATE_DIR              (optional) where run state lives (default: ../data/gmail-state)
 //   GMAIL_OUTPUT_DIR             (optional) where packs are written (default: ../data/local-export/gmail)

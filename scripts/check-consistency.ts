@@ -1536,7 +1536,7 @@ const CLAUDE_SPAWN_NON_PROBES: [SpawnLang, string][] = [
   ["sh", "export CLAUDE_CLI_PATH=/opt/claude/bin/claude"],
   ["sh", 'cat <<EOF\nUsage:\n  claude -p "prompt"\nEOF\necho done'],
   ["sh", 'echo "claude -p is not installed"'],
-  ["js", 'const { stdout } = await spawnClaudeCli(["-p"], buildCleanEnv(), timeoutMs, fullPrompt);'],
+  ["js", 'const { stdout } = await spawnClaudeCli(["-p"], timeoutMs, fullPrompt);'],
   ["js", 'const SOURCES = ["claude", "chatgpt", "perplexity"];'],
   ["js", 'const vendor = opts.vendor || "claude";'],
   ["js", 'anthropicModel = "claude-sonnet-4-5",'],

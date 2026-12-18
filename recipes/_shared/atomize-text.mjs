@@ -39,7 +39,7 @@
  * Responses must contain a valid JSON array of non-empty strings.
  */
 
-import { buildCleanEnv, inClaudeCodeSession, spawnClaudeCli } from "./claude-cli.mjs";
+import { inClaudeCodeSession, spawnClaudeCli } from "./claude-cli.mjs";
 
 /** The provider a caller that names none gets. */
 export const DEFAULT_PROVIDER = "openrouter";
@@ -152,12 +152,8 @@ async function atomizeViaClaudeCli(text, { prompt, timeoutMs }) {
   // Windows shell; stdin avoids every escaping question, and the spawn now uses
   // no shell at all (SMD-1251).
   const fullPrompt = `${prompt}\n\n${wrapInput(text)}\n\nOUTPUT (JSON array of atomic thoughts):`;
-  const { stdout } = await spawnClaudeCli(
-    ["-p"],
-    buildCleanEnv(),
-    timeoutMs,
-    fullPrompt,
-  );
+  // The spawn shuts the CLI in itself: no tools, no settings, no keys (SMD-5449).
+  const { stdout } = await spawnClaudeCli(["-p"], timeoutMs, fullPrompt);
   return parseAtomsFromResponse(stdout);
 }
 

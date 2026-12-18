@@ -27,6 +27,7 @@
  *   OPENROUTER_API_KEY   Required when --provider openrouter (default)
  *   ANTHROPIC_API_KEY    Required when --provider anthropic
  *   CLAUDE_CLI_PATH      Optional path to `claude` binary
+ *   CLAUDE_CLI_ENV       Optional: more variables to pass `claude`, by name (it gets none of this run's keys)
  *   ATOMIZE_DEBUG_ERRORS Set to 1 to persist full memory text into atomization-errors.json
  */
 

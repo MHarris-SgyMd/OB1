@@ -10,9 +10,60 @@
  * prompt via stdin so it never touches a command line, and strip the
  * environment variables that Claude CLI uses to detect a nested session —
  * otherwise it refuses to run.
+ *
+ * `claude -p` is an agent, and the text it is handed is untrusted (mail,
+ * exported memories). So every spawn runs it shut in (SMD-5449): no tools, no
+ * MCP server, none of the user's settings files (their hooks, permissions and
+ * CLAUDE.md), no transcript saved, in a new empty folder removed after, and
+ * with an environment of its own that holds none of the recipe's keys.
  */
 
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * The flags every spawn adds after the caller's, which leave the model no way
+ * to act: no built-in tool (`--tools ""`), no MCP server (`--strict-mcp-config`
+ * with no `--mcp-config`), no user, project or local settings file, so none of
+ * their hooks, permission rules or CLAUDE.md (`--setting-sources ""`), and no
+ * transcript of the prompt under ~/.claude/projects (`--no-session-persistence`).
+ * Measured on Claude Code 2.1.349 against a stand-in Messages API: with them
+ * the request offers no tool, a planted hook and MCP server never start, and
+ * a planted CLAUDE.md never reaches the model; with `-p` alone it offers Bash,
+ * Read, Write, Edit and Agent.
+ */
+export const SHUT_IN_ARGS = Object.freeze([
+  "--tools", "",
+  "--strict-mcp-config",
+  "--setting-sources", "",
+  "--no-session-persistence",
+]);
+
+/**
+ * The variables the child is given (compared in upper case, as Windows names
+ * them): what the CLI needs to run, to reach the network through a proxy, and
+ * to find its own sign-in (`claude auth login`'s, or the token
+ * `claude setup-token` makes) — never a recipe's keys. ANTHROPIC_API_KEY is
+ * not among them: it is the `anthropic` provider's key, and with it set the
+ * CLI would bill it instead of its own sign-in. CLAUDE_CLI_ENV names more.
+ */
+export const CHILD_ENV_KEYS = new Set([
+  // to run
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "LANG", "LANGUAGE", "TZ", "TMPDIR",
+  "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+  // to run on Windows
+  "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "USERNAME", "HOMEDRIVE", "HOMEPATH",
+  "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
+  // to reach the network
+  "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+  // the CLI's own sign-in
+  "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN",
+]);
+
+/** A name CLAUDE_CLI_ENV may hold. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * Environment variable keys that must be stripped from child processes
@@ -29,12 +80,30 @@ export const STRIP_KEYS = new Set([
 ]);
 
 /**
- * Build a clean child environment with session-detection vars stripped.
+ * The child's environment: the CHILD_ENV_KEYS this process has (and any `LC_`
+ * locale variable), plus the names CLAUDE_CLI_ENV lists, comma- or
+ * space-separated (`CLAUDE_CLI_ENV=ANTHROPIC_API_KEY` for a CLI signed in by
+ * that key, or a cloud provider's variables). A session variable in
+ * STRIP_KEYS is never passed, whatever CLAUDE_CLI_ENV says. A name in it that
+ * is not a variable name is refused, so a typo is not passed over in silence.
  */
-export function buildCleanEnv() {
-  const childEnv = { ...process.env };
-  for (const key of STRIP_KEYS) {
-    delete childEnv[key];
+export function buildCleanEnv(env = process.env) {
+  const named = String(env.CLAUDE_CLI_ENV ?? "").split(/[\s,]+/).filter(Boolean);
+  const bad = named.filter((n) => !ENV_NAME.test(n));
+  if (bad.length > 0) {
+    const e = new Error(`CLAUDE_CLI_ENV names ${bad.map((n) => JSON.stringify(n)).join(", ")}, not a variable name: list names, comma- or space-separated`);
+    e.safeToLog = true;
+    throw e;
+  }
+  const extra = new Set(named.map((n) => n.toUpperCase()));
+  const childEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    const up = key.toUpperCase();
+    if (CHILD_ENV_KEYS.has(up) || up.startsWith("LC_") || extra.has(up)) childEnv[key] = value;
+  }
+  for (const key of Object.keys(childEnv)) {
+    if (STRIP_KEYS.has(key.toUpperCase())) delete childEnv[key];
   }
   return childEnv;
 }
@@ -81,17 +150,54 @@ export function describeSpawnError(err) {
 }
 
 /**
+ * The error for a CLI that exited refusing one of SHUT_IN_ARGS, or null. Its
+ * stderr then holds only commander's line about our own flag, so the message
+ * is safe to log.
+ */
+function tooOldError(code, stderr) {
+  const flag = /^error: unknown option '([^']+)'/m.exec(stderr)?.[1];
+  if (!flag || !SHUT_IN_ARGS.includes(flag)) return null;
+  const e = new Error(
+    `Claude CLI exited with code ${code}: it does not know ${flag}, one of the flags that run it with no tools (${SHUT_IN_ARGS.filter((a) => a.startsWith("--")).join(" ")}) — update it (\`claude update\`); measured on 2.1.349`,
+  );
+  e.safeToLog = true;
+  return e;
+}
+
+/**
  * Spawn the Claude CLI — CLAUDE_CLI_PATH, or `claude` on PATH — as a child
- * process.
+ * process, shut in: the caller's arguments then SHUT_IN_ARGS, the environment
+ * buildCleanEnv() makes, and a new empty working folder, removed once the
+ * child has closed (or failed to start, or been killed at the timeout).
  *
  * @param {string[]} args - the CLI's arguments, without the executable
- * @param {object} env - environment variables
  * @param {number} timeoutMs - timeout in ms (default 180s)
  * @param {string} [stdinData] - optional data to pipe to stdin
  * @returns {Promise<{stdout: string, stderr: string}>}
  */
-export function spawnClaudeCli(args, env, timeoutMs = 180_000, stdinData = null) {
+export function spawnClaudeCli(args, timeoutMs = 180_000, stdinData = null) {
   return new Promise((resolve, reject) => {
+    let env;
+    try {
+      env = buildCleanEnv();
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    // An empty folder of its own: nothing in it to read, and no project
+    // settings or CLAUDE.md above it in a temporary directory.
+    const cwd = mkdtempSync(join(tmpdir(), "claude-cli-"));
+    let removed = false;
+    const removeCwd = () => {
+      if (removed) return;
+      removed = true;
+      try {
+        rmSync(cwd, { recursive: true, force: true });
+      } catch {
+        // Windows will not remove a folder a process still runs in; the OS's
+        // temporary-file cleanup takes it.
+      }
+    };
     // No shell (SMD-1251): args is an argv array and the prompt travels on
     // stdin, so nothing here is interpreted. A shell would read metacharacters
     // in CLAUDE_CLI_PATH. The cost: it must be a bare executable path (no ~,
@@ -100,11 +206,13 @@ export function spawnClaudeCli(args, env, timeoutMs = 180_000, stdinData = null)
     // path names is refused (EINVAL, thrown synchronously by spawn()).
     let child;
     try {
-      child = spawn(process.env.CLAUDE_CLI_PATH || "claude", args, {
+      child = spawn(process.env.CLAUDE_CLI_PATH || "claude", [...args, ...SHUT_IN_ARGS], {
         stdio: [stdinData ? "pipe" : "ignore", "pipe", "pipe"],
         env,
+        cwd,
       });
     } catch (err) {
+      removeCwd();
       reject(describeSpawnError(err));
       return;
     }
@@ -134,13 +242,18 @@ export function spawnClaudeCli(args, env, timeoutMs = 180_000, stdinData = null)
 
     child.on("error", (err) => {
       clearTimeout(timer);
+      removeCwd();
       reject(describeSpawnError(err));
     });
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      removeCwd();
       if (killed) return;
-      if (code !== 0) {
+      const old = code !== 0 ? tooOldError(code, stderr) : null;
+      if (old) {
+        reject(old);
+      } else if (code !== 0) {
         // Don't leak stdout/stderr into the error message by default — the
         // Claude CLI often echoes the input prompt, which here is arbitrary
         // memory or email text. Set ATOMIZE_DEBUG=1 to include the raw

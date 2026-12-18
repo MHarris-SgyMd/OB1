@@ -32,7 +32,7 @@
  *   BRAIN_URL           required: the brain's REST core (http://127.0.0.1:8000/api, opened by compose.api-public.yaml)
  *   BRAIN_KEY           required: a key of write scope (capture, delete and mentions)
  *   OPENROUTER_API_KEY  required for --provider=openrouter (the default)
- *   ANTHROPIC_API_KEY   required for --provider=anthropic (claude-cli is not offered for mail: an agent with tools)
+ *   ANTHROPIC_API_KEY   required for --provider=anthropic (claude-cli is not offered for mail)
  *   SELF_EMAILS         optional comma list of your own addresses, left out of each atom's correspondents
  */
 
@@ -396,9 +396,10 @@ export async function reAtomize(brain, { id = null, all = false, dryRun = false,
 export const exitCodeOf = (stats) => (stats.stopped ? 1 : stats.failed || stats.left_out || stats.refused ? 2 : stats.more ? 3 : 0);
 
 /**
- * The providers the re-atomizer offers mail to: the two HTTP APIs, which only generate text. `claude-cli` is not one:
- * `claude -p` is an agent with tools, run beside this run's keys, and a mail's text is untrusted (review pass 3; the
- * maintainer's choice of 2026-12-17). atomize-packs keeps it.
+ * The providers the re-atomizer offers mail to: the two HTTP APIs, which only generate text. `claude-cli` is not one,
+ * the maintainer's choice of 2026-12-17 (review pass 3): `claude -p` is an agent, and a mail's text is untrusted. The
+ * shared spawn has run it with no tools, settings or keys since SMD-5449; offering it here again is the maintainer's
+ * call. atomize-packs keeps it.
  */
 export const PROVIDERS = ["openrouter", "anthropic"];
 
@@ -435,7 +436,7 @@ export function parseArgs(argv) {
     else if (a === "--help" || a === "-h") args.help = true;
     else if (a.startsWith("--provider=")) {
       args.provider = a.slice("--provider=".length);
-      if (args.provider === "claude-cli") throw new Error("--provider=claude-cli is not offered for mail: claude -p is an agent with tools, run beside this run's keys, and a mail's text is untrusted; use openrouter or anthropic");
+      if (args.provider === "claude-cli") throw new Error("--provider=claude-cli is not offered for mail: claude -p is an agent, and a mail's text is untrusted; use openrouter or anthropic");
       if (!PROVIDERS.includes(args.provider)) throw new Error(`--provider takes ${PROVIDERS.join(" or ")}, not ${JSON.stringify(args.provider.slice(0, 20))}`);
     }
     else throw new Error(`unknown argument: ${a.slice(0, 40)}`);
