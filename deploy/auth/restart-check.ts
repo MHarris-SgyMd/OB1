@@ -48,16 +48,16 @@
  * first one's revocation — sent while its consent page is up — leaves; and
  * prompt=none in that browser is answered login_required (review passes 4 and
  * 5). The AS gives gui both answers whether or not a session is live, so
- * those two checks have a positive control (SMD-5511): just before each, a
- * public client that holds no grant (not a GUI client, server.ts's `kind:
- * "gui"`), asked with prompt=none in that browser, must be answered
- * consent_required, which only a live session of the AS's gives (with none it
- * is login_required). The mode registers that client, so it leaves one client
- * in the store, which the store's purge drops once it is a day old and unused,
- * and it fails on a store at its cap; and before the control, the first
- * sign-in must have left the session cookie in the browser.
- * The first sign-in's two access tokens, which are for the REST core, name no
- * grant (SMD-4493). It prints one line saying so, or why not, and no token.
+ * those two checks have a positive control (SMD-5511): just before each,
+ * a public client that holds no grant (not a GUI client, server.ts's
+ * `kind: "gui"`), asked with prompt=none in that browser, must be answered
+ * consent_required, which only a live session of the AS's gives (with none
+ * it is login_required). The mode registers that client, so it leaves one
+ * client in the store, which the store's purge drops once it is a day old
+ * and unused, and it fails on a store at its cap; and before the control, the
+ * first sign-in must have left the session cookie in the browser. The first
+ * sign-in's two access tokens, which are for the REST core, name no grant
+ * (SMD-4493). It prints one line saying so, or why not, and no token.
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --hold-grant > held.json
  *   compose exec -T auth bun restart-check.ts --admin
@@ -226,10 +226,10 @@ function keepCookies(jar: Map<string, string>, r: Response): { name: string; att
 }
 
 /**
- * An authorization request with prompt=none from this browser, its own fields
- * `ask` and a PKCE challenge: the answer's status, and where it was sent back to
- * the request's redirect_uri (`back`, whose query names the error), or null
- * where it was sent elsewhere or nowhere. The cookies it sets are kept.
+ * An authorization request with prompt=none from the browser `jar`, its own
+ * fields `ask` and a PKCE challenge: the answer's status, and `back`, the
+ * redirect back to the request's redirect_uri (its query names the error), or
+ * null where it was sent elsewhere or nowhere. The cookies it sets are kept.
  */
 async function askSilently(jar: Map<string, string>, ask: { redirect_uri: string } & Record<string, string>): Promise<{ status: number; back: URL | null }> {
   const query = new URLSearchParams({ response_type: "code", code_challenge: pkce().challenge, code_challenge_method: "S256", ...ask, prompt: "none" });
@@ -413,16 +413,16 @@ if (process.argv.includes("--register")) {
     const says = claimsOf(jwt);
     if (!says || "ob1_grant" in says) fail(`the GUI's ${which} access token ${says ? "names a grant, where one for the REST core names none" : "would not read as a JWT"}`);
   }
+  await sessionLive("the second sign-in");
   // The same browser again, prompt=login dropped from the request and a day's max_age asked: the AS asks gui the password all the same (review pass 4).
   // The first sign-in is revoked while this one's consent page is up, as the GUI's revoker may after an outage: this one is made all the same (review pass 5).
-  await sessionLive("the second sign-in");
   const again = await signIn({ prompt: "consent", max_age: "86400" }, () => revoke(second.body.refresh_token));
   if (again.prompts[0] !== "login") fail(`a sign-in as gui without prompt=login was let through on the AS's session, no password asked (${again.prompts.join(" → ") || "no page"})`);
   // One consent: the grant made at it holds what the request asks, or the AS asks again (review pass 5).
   if (again.prompts.join(" → ") !== "login → consent") fail(`the sign-in's pages were ${again.prompts.join(" → ")}, not the password then one consent: the grant made at the consent fell short of the request`);
   const next = await exchange(again);
-  // With the AS's session live in this browser, prompt=none is answered login_required, as OpenID Connect has it, not let through (review pass 5).
   await sessionLive("the prompt=none request as gui");
+  // With the AS's session live in this browser, prompt=none is answered login_required, as OpenID Connect has it, not let through (review pass 5).
   const silent = await askSilently(jar, { client_id: "gui", redirect_uri: redirect, scope: "openid offline_access brain:write", state: "gui-refresh-check", resource });
   const silentError = silent.back?.searchParams.get("error") ?? null;
   if (silentError !== "login_required") fail(`a gui authorization with prompt=none answered ${silent.status} ${silent.back ? `error=${silentError}` : "elsewhere"}, not login_required`);
