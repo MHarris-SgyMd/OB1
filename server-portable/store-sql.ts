@@ -615,8 +615,8 @@ export class SqlStore implements ThoughtStore {
   }
 
   async listThoughts(f: ListFilters): Promise<ThoughtListPage> {
-    // Each filter is jsonb containment, `@>`. Undefined filters are passed as NULL and short-circuited in SQL, which keeps
-    // this a single prepared statement instead of a concatenated query.
+    // Most filters are jsonb containment, `@>`; one left undefined is passed as NULL and short-circuited in SQL, which
+    // keeps this one statement text instead of a concatenated query: Bun prepares it once a pattern of filters set.
     const since = f.days ? new Date(Date.now() - f.days * 86_400_000).toISOString() : null;
     // The ladder's words (SMD-1724) as an array literal, toUuidArray's way: Bun
     // binds a JS array comma-joined, without braces. Enum words, no quoting.
@@ -628,6 +628,7 @@ export class SqlStore implements ThoughtStore {
       AND (${f.saidBy ?? null}::text IS NULL OR metadata @> jsonb_build_object('actor_kind', ${f.saidBy ?? null}::text))
       AND (${f.actor?.trim() || null}::text IS NULL OR metadata @> jsonb_build_object('actor_name', ${f.actor?.trim() || null}::text))
       AND (${trustIn}::text[] IS NULL OR metadata->>'trust' = ANY(${trustIn}::text[]))
+      AND (${f.hasMetadata ?? null}::text IS NULL OR (metadata ? ${f.hasMetadata ?? null}::text AND (metadata -> ${f.hasMetadata ?? null}::text) IS NOT NULL))
       AND (${since}::timestamptz IS NULL OR created_at >= ${since}::timestamptz)`;
     // SMD-2995: a keyset on (created_at, id). Newest first is 001's index's
     // own order, `created_at DESC` with the undated first, ties by id; oldest
