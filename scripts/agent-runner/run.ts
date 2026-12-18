@@ -36,6 +36,7 @@ import type { SessionOutcome } from "./session.ts";
 import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, scrubPaths, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
+import type { FeedbackItem } from "./rework.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -501,8 +502,16 @@ const FORMAT_CHARS = /\p{Cf}/gu;
  * another word. Single-character classes, so nothing backtracks past linear time.
  */
 const CODE_LEAD = /^[\s>*_`#|+\-]*(?:\d{1,4}[.)][\s*_`]*)?$/;
-/** What follows the code on an answer: the finding's label (`F` and its number), markdown allowed around it, a colon and the answer. */
-const ANSWER_TAIL = /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i;
+/**
+ * What follows the code on an answer: the label (`F` and its number, or a rework round's `R` and its number, SMD-5327
+ * PR 2b), markdown allowed around it, a colon and the answer. One label alone, so an answer by another is no answer.
+ */
+const ANSWER_TAILS: Record<AnswerLabel, RegExp> = {
+  F: /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i,
+  R: /^[*_`]*\s+[*_`]*R(\d{1,4})[*_`]*\s*:(.*)$/i,
+};
+/** The labels an answer is read by: a first run's findings (`F`), a rework round's feedback items (`R`). */
+export type AnswerLabel = "F" | "R";
 /** What follows the code on a new problem: `new`, markdown allowed around it, a colon and the problem. */
 const NEW_TAIL = /^[*_`]*\s+[*_`]*new[*_`]*\s*:(.*)$/i;
 /** What follows the code on a first read's finding: `finding`, markdown allowed around it, a colon and the finding (SMD-5130). */
@@ -561,8 +570,10 @@ function openedWith(lead: string): string {
  * - `answered` says which findings had any answer: the run takes the resume only when every finding has one.
  * - `<code> new: ...` lists a new problem (`added`), but for an empty one or one saying there is none. An answer to a
  *   label past the last finding is listed as one too (`F<n>: ...`), so nothing the read says of the changes is lost.
+ * `label` is the one answers are read by: `F` for a first run's findings, `R` for a rework round's feedback items
+ * (SMD-5327 PR 2b, brief.ts buildRoundReviewBrief). A line answering by the other label is no answer.
  */
-export function parseSecondReview(report: string, count: number, code: string): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[] } {
+export function parseSecondReview(report: string, count: number, code: string, label: AnswerLabel = "F"): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[] } {
   const yes = new Set<number>();
   const no = new Set<number>();
   const answers: string[][] = Array.from({ length: count }, () => []);
@@ -574,13 +585,13 @@ export function parseSecondReview(report: string, count: number, code: string): 
     if (at < 0 || !CODE_LEAD.test(line.slice(0, at))) continue;
     const opened = openedWith(line.slice(0, at));
     const after = line.slice(at + code.length);
-    const t = ANSWER_TAIL.exec(after);
+    const t = ANSWER_TAILS[label].exec(after);
     const n = t ? Number(t[1]) : 0;
     if (t && n >= 1) {
       const answer = unwrapped(opened, t[2]!);
       const bare = bareOf(answer);
       if (bare === "") continue;
-      if (n > count) added.push(`F${n}: ${answer}`);
+      if (n > count) added.push(`${label}${n}: ${answer}`);
       else if (BARE_ADDRESSED.test(bare)) yes.add(n);
       else {
         no.add(n);
@@ -602,6 +613,24 @@ export function parseSecondReview(report: string, count: number, code: string): 
     answers: answers.map((r) => r.join("; ")),
     added,
   };
+}
+
+/**
+ * The findings a rework round's review leaves for the worker's one resume (SMD-5327 PR 2b; the maintainer's call,
+ * 2026-12-17): each feedback item the review answered open, or left unanswered, with the maintainer's words and the
+ * review's, and each new problem it listed. `parsed` is `parseSecondReview` of the review's report, read with the label
+ * `R` over `items`. One finding a line (the resume brief lists them so, and the second read labels them F1, F2 …), so an
+ * item's text is folded onto one line. None when every item was addressed and nothing new was found.
+ */
+export function roundResumeFindings(parsed: ReturnType<typeof parseSecondReview>, items: FeedbackItem[]): string[] {
+  const line = (t: string): string => t.replace(/\s+/g, " ").trim();
+  const where = (item: FeedbackItem): string => (item.kind === "line" ? ` on ${line(item.path ?? "a file not given")}${typeof item.line === "number" ? ` line ${item.line}` : ""}` : "");
+  const open = items.flatMap((item, i) => {
+    if (parsed.addressed[i] === true) return [];
+    const said = parsed.answered[i] === true ? `the review's answer: ${line(parsed.answers[i] ?? "")}` : "the review left it unanswered";
+    return [`R${i + 1} (the maintainer's ${item.kind === "comment" ? "comment" : item.kind === "review" ? "review" : "line comment"}${where(item)}): ${line(item.body)} — ${said}`];
+  });
+  return [...open, ...parsed.added.map((a) => `a new problem the review found: ${line(a)}`)];
 }
 
 /** A fresh answer code for one second read: `R` and ten hex digits, made by the runner after the resumed worker ended. */

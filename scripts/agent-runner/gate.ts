@@ -24,7 +24,8 @@
  *   - the work: the worker's report carries each Verify item's status, and every review finding is fixed or listed.
  *
  * It also names, for the top of the PR body, any changed file CI runs as a check or one of the base's checks loads
- * (ciCheckSet), since CI runs the branch's copy.
+ * (ciCheckSet), since CI runs the branch's copy. A rework round's gate (SMD-5327 PR 2b, `GateInput.ciBase`) reads that
+ * set from `main`'s tree, and that line and the change record on the branch's net change against `main`.
  */
 
 import { FRAGMENT } from "../changes-index.ts";
@@ -74,6 +75,14 @@ export type GateInput = {
   hostPaths: HostPath[];
   /** This host's names (SMD-5270; text.ts hostNameSpellings): a commit whose message or added lines hold one the base doesn't fails the gate too. */
   hostNames: string[];
+  /**
+   * A rework round's `main`, the commit it merged (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review", "The
+   * bounds and the gate"). When set, three reads are made against it rather than the round's base: the CI-check set is
+   * read from `main`'s tree (`ciCheckSet`), the PR body's line names what the branch changes against `main`, and the
+   * change record is looked for in the branch's net change against `main` (`checkFragment`), where the first run's
+   * record passes and a deleted one fails. Absent, the gate is the first run's, byte for byte.
+   */
+  ciBase?: string;
   deps: GateDeps;
 };
 
@@ -466,7 +475,10 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   else for (const n of baseTree.keys()) note(n);
   // The files the base's checks load, for the PR body's line: a base check that can't be read is a failed read, since
   // the gate names no set it could not read whole.
-  const ciSet = baseTree === null ? { files: new Set<string>(), unread: [] } : ciCheckSet(deps.git, input.bareRepo, baseTree);
+  const main = input.ciBase === undefined ? null : againstMain(input, input.ciBase);
+  if (main !== null) unread.push(...main.unread);
+  const setTree = main === null ? baseTree : main.tree;
+  const ciSet = setTree === null ? { files: new Set<string>(), unread: [] } : ciCheckSet(deps.git, input.bareRepo, setTree);
   unread.push(...ciSet.unread);
   const names = deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-z", "--name-only", "--full-tree", branch]);
   if (names.code !== 0) unread.push(`the names in ${shown(branch, 12)}: ${shown(names.stderr)}`);
@@ -551,15 +563,33 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
   const bytes = Buffer.byteLength(diff.stdout);
   checks.push(bytes <= input.sizeCapBytes ? ok("diff under the size cap", `${bytes} ≤ ${input.sizeCapBytes} bytes`) : bad("diff under the size cap", `${bytes} > ${input.sizeCapBytes} bytes`));
   checks.push(verdict("no binary file in the diff"));
-  checks.push(checkFragment(input.ticket.identifier, net));
+  // A round's record is on the branch's net change against main (the maintainer's call, 2026-12-17).
+  const netNamed = main === null ? net : main.net;
+  checks.push(checkFragment(input.ticket.identifier, netNamed));
   // The files CI runs as a check or within one, for the PR body's line: a check by its name, or a file of the base's
   // set, its extra entries among them. Those the base holds come first (changed or deleted), then those the branch
   // adds, each in name order: the body shows the first 50 (publish.ts), and a branch can add any number of
   // `scripts/check-*.ts`, which would otherwise sort above `scripts/fragments.ts` and push it under "and N more".
   const inCi = (path: string): boolean => CI_CHECK_FILE.test(path) || ciSet.files.has(path);
-  const namedOf = (added: boolean): string[] => [...new Set(net.filter((e) => (e.status === "A") === added).flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path])).filter(inCi))].sort();
+  const namedOf = (added: boolean): string[] => [...new Set(netNamed.filter((e) => (e.status === "A") === added).flatMap((e) => (e.path2 ? [e.path, e.path2] : [e.path])).filter(inCi))].sort();
   const ciCheckFiles = [...namedOf(false), ...namedOf(true)];
   return { checks, ciCheckFiles };
+}
+
+/**
+ * A rework round's reads against `main` (`GateInput.ciBase`, SMD-5327 PR 2b): `main`'s tree, for the CI-check set, and
+ * the branch's net change against it, for the change record and the PR body's line; and what couldn't be read, which
+ * fails the gate's reads as any other read does.
+ */
+function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net: DiffEntry[]; unread: string[] } {
+  const unread: string[] = [];
+  const list = input.deps.git(["-C", input.bareRepo, "ls-tree", "-r", "-l", "-z", "--full-tree", ciBase]);
+  const parsed = list.code === 0 ? parseTree(list.stdout) : null;
+  const tree = parsed instanceof Map ? parsed : null;
+  if (tree === null) unread.push(`main's names in ${shown(ciBase, 12)}: ${parsed === "unparsed" ? "an entry the gate couldn't parse" : parsed === "twins" ? "two paths that read as one name" : shown(list.stderr)}`);
+  const diff = input.deps.git(["-C", input.bareRepo, "diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", ciBase, input.branch]);
+  if (diff.code !== 0) unread.push(`the branch's change against main ${shown(ciBase, 12)}: ${shown(diff.stderr)}`);
+  return { tree, net: diff.code === 0 ? parseNameStatus(diff.stdout) : [], unread };
 }
 
 /**

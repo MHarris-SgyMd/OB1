@@ -218,6 +218,49 @@ export async function selfCheck(): Promise<number> {
       await ok(() => JSON.stringify(failedOnly(gone)) === JSON.stringify([want.check]), "a record one commit adds and the next removes fails it: the check reads the net change");
     });
 
+    await section("a rework round's gate reads main: the CI-check set from main's tree, the line and the record on the branch's net change against main (SMD-5327 PR 2b)", async () => {
+      const want = fragmentFor("SMD-9");
+      const wr = join(fixture, "work-round");
+      git(["clone", "-q", bare, wr], fixture);
+      // The first run's branch: the work, its record, and a check of its own that imports a helper.
+      git(["switch", "-q", "-c", "agent/smd-9-first", base], wr);
+      const files: Record<string, string> = { "feature.txt": "the change\n", "changes/smd-9.md": "the record\n", "scripts/check-new.ts": 'import { h } from "./helper.ts";\nexport const x = h;\n', "scripts/helper.ts": "export const h = 1;\n" };
+      for (const [p, text] of Object.entries(files)) {
+        mkdirSync(join(wr, p, ".."), { recursive: true });
+        writeFileSync(join(wr, p), text);
+      }
+      git(["add", "--", ...Object.keys(files)], wr);
+      git(["commit", "-q", "-m", "[core] the first run (SMD-9)"], wr);
+      const firstHead = git(["rev-parse", "HEAD"], wr).stdout.trim();
+      git(["push", "-q", "origin", "agent/smd-9-first"], wr);
+      // A round over it: the helper and the work changed, the record left as it is; and one that deletes the record.
+      const round = (name: string, step: () => void): void => {
+        git(["switch", "-q", "-c", name, firstHead], wr);
+        step();
+        git(["commit", "-q", "-a", "-m", "[core] rework round 1 (SMD-9)"], wr);
+        git(["push", "-q", "origin", name], wr);
+      };
+      round("agent/smd-9-round", () => {
+        writeFileSync(join(wr, "scripts/helper.ts"), "export const h = 2;\n");
+        writeFileSync(join(wr, "feature.txt"), "the change, reworked\n");
+      });
+      round("agent/smd-9-round-del", () => {
+        writeFileSync(join(wr, "feature.txt"), "the change, reworked\n");
+        git(["rm", "-q", "changes/smd-9.md"], wr);
+      });
+      const onMain = gate(input({ base: firstHead, branch: "agent/smd-9-round", ciBase: base }));
+      const onBase = gate(input({ base: firstHead, branch: "agent/smd-9-round" }));
+      const failed = (r: GateResult) => r.checks.filter((c) => !c.pass).map((c) => `${c.name} — ${c.detail}`).join("; ");
+      await ok(() => onMain.pass && onMain.checks.find((c) => c.name === want.check)?.detail === "changes/smd-9.md", `with main named, a round that leaves the first run's record as it is passes, the record found on the net change against main${onMain.pass ? "" : `: ${failed(onMain)}`}`);
+      await ok(() => !onBase.pass && JSON.stringify(onBase.checks.filter((c) => !c.pass).map((c) => c.name)) === JSON.stringify([want.check]), "without it, the same round fails the record check alone: over the round's base it adds no record (the first run's gate, unchanged)");
+      await ok(() => JSON.stringify(onMain.ciCheckFiles) === JSON.stringify(["scripts/check-new.ts"]), `with main named, the PR body's line names what the branch changes against main, a check the first run added among it, and reads the set from main's tree, where no check imports the helper (named ${JSON.stringify(onMain.ciCheckFiles)})`);
+      await ok(() => JSON.stringify(onBase.ciCheckFiles) === JSON.stringify(["scripts/helper.ts"]), `without it, the line is the round's own change, read against its base's set, which the branch's own check widens (named ${JSON.stringify(onBase.ciCheckFiles)})`);
+      const deleted = gate(input({ base: firstHead, branch: "agent/smd-9-round-del", ciBase: base }));
+      await ok(() => !deleted.pass && deleted.checks.find((c) => c.name === want.check)?.pass === false, `with main named, a round that deletes the record fails the record check (${failed(deleted)})`);
+      const unread = gate(input({ base: firstHead, branch: "agent/smd-9-round", ciBase: "0".repeat(40) }));
+      await ok(() => !unread.pass && unread.checks.some((c) => c.name === "each commit's changes read" && !c.pass && c.detail.includes("main's names in")) && unread.checks.find((c) => c.name === want.check)?.pass === false, "a main the gate can't read fails its reads, and finds no record: no PR is made on a change it couldn't read against main");
+    });
+
     await section("the gate fails each bad branch or diff", async () => {
       // A commit by someone other than the bot.
       const w2 = join(fixture, "work2");

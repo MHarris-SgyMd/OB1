@@ -10,6 +10,9 @@
  *     step 1) holds, counting none of the run's own work (its claim, its branch and a worktree on it at the gated
  *     commit, the App's open PR from it).
  *
+ * A rework round's step 8 (SMD-5327 PR 2b, `preRoundPushCheck`) reads the same, its own work exact: the published
+ * run's claim, its PR at the head the round started from, and its branch at that head (`RoundWork`).
+ *
  * A ticket found closed, deleted or archived answers `closed`; any other reason hands the ticket to a person
  * (publish.ts `precheck`). A read that fails leaves the publish owed, to be tried again, and so do claims that can't be
  * read, which are the brain's outage, not someone's work; only Linear's "not found" for a ticket off the board is an
@@ -18,11 +21,12 @@
  */
 
 import { strict, type Gql } from "../../db/linear-api.ts";
-import { readBoard, readBranchPrs, readBranches, readClaims, readOpenPrs, type Config, type Fetch, type Runner } from "./facts.ts";
+import { readBoard, readBranchPrs, readBranches, readClaims, readOpenPrs, readReworkBoard, type Config, type Fetch, type Runner } from "./facts.ts";
 import { BACKLOG, IN_PROGRESS, entityNotFound } from "./board.ts";
 import { botLogin, scrubToken } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { maskTokens } from "./text.ts";
+import { labelProof, reworkBoardReasons } from "./rework.ts";
 import { HIDDEN_TEXT, SETTLED_STATE_TYPES, branchOfLabel, labelReasons, mentionsTicket, workReasons, type BranchPrs, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
 
 /** What the "nobody's work" reads need: git, the hermetic fetch, the runner's brain key and its optional GitHub read token. */
@@ -104,12 +108,15 @@ export function withoutOwnWork(facts: Facts, own: OwnWork): Facts {
     // commit.
     worktrees: facts.worktrees.filter((w) => !(w.branch === own.branch && w.sha === own.head)),
     openPrs: facts.openPrs.filter((p) => !(p.head === own.branch && bot !== null && p.author.toLowerCase() === bot)),
-    claims: (id) => {
-      const read: ClaimsRead = facts.claims(id);
-      return "unreadable" in read ? read : { ...read, claims: read.claims.filter((c) => c.id !== own.claimId) };
-    },
+    claims: claimsWithout(facts, own.claimId),
   };
 }
+
+/** The facts' claims with one claim, by its id, left out; claims that couldn't be read stay so. */
+const claimsWithout = (facts: Facts, claimId: string) => (id: string): ClaimsRead => {
+  const read: ClaimsRead = facts.claims(id);
+  return "unreadable" in read ? read : { ...read, claims: read.claims.filter((c) => c.id !== claimId) };
+};
 
 export const MORE_RELATIONS = "it has more relations than the runner reads, so an open blocker could be among the rest";
 export const NOT_READ_AGAIN = "its title and description couldn't be read again";
@@ -140,12 +147,16 @@ export function ticketReasons(input: { briefed: Briefed; leftIn: LeftIn; row: Ti
   if (!row.blockersComplete) out.push(MORE_RELATIONS);
   const open = row.blockers.filter((b) => !SETTLED_STATE_TYPES.includes(b.stateType));
   if (open.length) out.push(`it is blocked by ${open.map((b) => b.identifier).join(", ")}`);
-  // The text itself, compared whole: Linear's history may fold or miss an edit, the text can't.
-  if (input.fresh === null) out.push(NOT_READ_AGAIN);
-  else {
-    if (input.fresh.title !== briefed.title) out.push("its title is not the one the brief carried");
-    if (input.fresh.description !== briefed.description) out.push("its description is not the one the brief carried");
-  }
+  out.push(...textReasons(briefed, input.fresh));
+  return out;
+}
+
+/** The text itself, compared whole: Linear's history may fold or miss an edit, the text can't. */
+function textReasons(briefed: Briefed, fresh: { title: string; description: string } | null): string[] {
+  if (fresh === null) return [NOT_READ_AGAIN];
+  const out: string[] = [];
+  if (fresh.title !== briefed.title) out.push("its title is not the one the brief carried");
+  if (fresh.description !== briefed.description) out.push("its description is not the one the brief carried");
   return out;
 }
 
@@ -232,37 +243,145 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   const board = await readBoard(deps.gql, deps.cfg);
   const rules: Rules = { readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: deps.cfg.maintainerLinearId };
   const row = board.tickets.find((t) => t.identifier === id) ?? null;
-  let text: IssueText | null = null;
-  try {
-    text = await strict<IssueText>(deps.gql, ISSUE_TEXT_QUERY, { id });
-  } catch (e) {
-    // A text read that fails is an outage, so the publish is left owed: a closed ticket is off the board too, and only
-    // its state, read again later, tells it from an unlabelled one. Only Linear's own "not found" for a ticket off the
-    // board is an answer: the ticket was deleted, which is as final as closed. Its claim is released and nothing on
-    // Linear touched (there is nothing to move).
-    if (row !== null || !entityNotFound((e as Error)?.message ?? "")) throw e;
-    return { ok: false, reason: sayReasons([`${id} was deleted`]), closed: true };
-  }
-  const issue = text?.issue && text.issue.identifier === id ? text.issue : null;
-  if (issue?.state && SETTLED_STATE_TYPES.includes(issue.state.type)) return { ok: false, reason: sayReasons([`${id} was closed (${issue.state.name})`]), closed: true };
-  // Linear keeps a deleted issue in its trash for 30 days, answering it with its old state, and an archived one the same:
-  // either is as final as closed (db/sync-linear.ts reads `trashed` alike).
-  if (issue?.trashed === true) return { ok: false, reason: sayReasons([`${id} was deleted`]), closed: true };
-  if (issue?.archivedAt) return { ok: false, reason: sayReasons([`${id} was archived`]), closed: true };
+  const text = await ticketText(id, row !== null, deps);
+  if ("answer" in text) return text.answer;
   if (row === null) return { ok: false, reason: sayReasons([offBoard(id)]), acted: true };
-  const fresh = issue ? { title: issue.title, description: issue.description ?? "" } : null;
-  const ticket = ticketReasons({ briefed: input.briefed, leftIn: input.leftIn, row, fresh, rules });
+  const ticket = ticketReasons({ briefed: input.briefed, leftIn: input.leftIn, row, fresh: text.fresh, rules });
   // A reason that is someone's act answers at once. One that is only a limit of the runner's reads the work as well,
   // since another holder's claim there is an act the limit mustn't hide.
   if (ticket.some((r) => !readLimit(r))) return { ok: false, reason: sayReasons(ticket), acted: true };
   // The run's own branch is looked up by name, whatever its claim's label says, so the run's own PR is always seen.
-  const { facts, claimsNote } = await readWorkFacts(deps.cfg, deps, [id], [input.own.branch]);
-  // Claims that can't be read are the brain's outage, not someone's work: throw, so the publish is left owed, not
-  // handed over.
+  const facts = await readableWork(id, input.own.branch, deps);
+  return answerOf(ticket, workReasonsFor(id, facts, input.own));
+}
+
+/**
+ * The ticket's text read fresh, or the answer it gives at once: closed, deleted or archived. A text read that fails is
+ * an outage, so the step is left owed (it throws): a closed ticket is off the board too, and only its state, read again
+ * later, tells it from an unlabelled one. Only Linear's own "not found" for a ticket off the board (`onBoard` false) is
+ * an answer: the ticket was deleted, which is as final as closed. Its claim is released and nothing on Linear touched
+ * (there is nothing to move).
+ */
+async function ticketText(id: string, onBoard: boolean, deps: PrecheckDeps): Promise<{ answer: PrecheckAnswer } | { fresh: { title: string; description: string } | null }> {
+  let text: IssueText | null = null;
+  try {
+    text = await strict<IssueText>(deps.gql, ISSUE_TEXT_QUERY, { id });
+  } catch (e) {
+    if (onBoard || !entityNotFound((e as Error)?.message ?? "")) throw e;
+    return { answer: { ok: false, reason: sayReasons([`${id} was deleted`]), closed: true } };
+  }
+  const issue = text?.issue && text.issue.identifier === id ? text.issue : null;
+  if (issue?.state && SETTLED_STATE_TYPES.includes(issue.state.type)) return { answer: { ok: false, reason: sayReasons([`${id} was closed (${issue.state.name})`]), closed: true } };
+  // Linear keeps a deleted issue in its trash for 30 days, answering it with its old state, and an archived one the same:
+  // either is as final as closed (db/sync-linear.ts reads `trashed` alike).
+  if (issue?.trashed === true) return { answer: { ok: false, reason: sayReasons([`${id} was deleted`]), closed: true } };
+  if (issue?.archivedAt) return { answer: { ok: false, reason: sayReasons([`${id} was archived`]), closed: true } };
+  return { fresh: issue ? { title: issue.title, description: issue.description ?? "" } : null };
+}
+
+/**
+ * The work facts for one ticket, its run's branch looked up by name, once its claims can be read. Claims that can't be
+ * read are the brain's outage, not someone's work: it throws, so the step is left owed, not handed over.
+ */
+async function readableWork(id: string, branch: string, deps: WorkReadDeps & { cfg: Config }): Promise<Facts> {
+  const { facts, claimsNote } = await readWorkFacts(deps.cfg, deps, [id], [branch]);
   const claims = facts.claims(id);
   if (claimsNote !== null || "unreadable" in claims) throw new Error(`the ticket's claims couldn't be read: ${claimsNote ?? ("unreadable" in claims ? claims.unreadable : "")}`);
-  const work = workReasonsFor(id, facts, input.own);
+  return facts;
+}
+
+/** The check's answer from the ticket's reasons and its work's: clean, or every reason, `acted` when a reason of its work is someone's act. */
+function answerOf(ticket: string[], work: string[]): PrecheckAnswer {
   const all = [...ticket, ...work];
   if (all.length === 0) return { ok: true };
   return { ok: false, reason: sayReasons(all), ...(work.some((r) => !readLimit(r)) ? { acted: true as const } : {}) };
+}
+
+/**
+ * A rework round's own work (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review", "Before the push"): the
+ * published run's claim, its PR (open, the App's, from the run's branch, at the head the round started from), and its
+ * branch while at that head. Exact, not timed: the PR predates the round, so the first run's "opened since the run
+ * began" (`workReasonsFor`) would never find it.
+ */
+export type RoundWork = { claimId: string; branch: string; pr: number; startHead: string; bot: string | null };
+
+/** The labels besides agent-rework a round was taken with: agent-ready as the publish left it, or step 0's relabel for a CI failure (agent-handed-back on, agent-ready off). */
+export type RoundLabels = "ready" | "handed-back";
+
+/** The labels' ids and the maintainer's Linear id, which a round's ticket checks read by. */
+export type RoundLabelIds = { reworkLabelId: string; readyLabelId: string; handedBackLabelId: string; maintainerId: string };
+
+const labelWords = (l: RoundLabels): string => (l === "ready" ? "agent-ready, no agent-handed-back" : "agent-handed-back, no agent-ready");
+
+/**
+ * The reasons a round's ticket gives before its push (SMD-5327 PR 2b; docs, "Before the push"): In Progress, assigned and
+ * delegated to no one, unblocked (rework.ts `reworkBoardReasons`); labelled agent-rework by the maintainer, its text not
+ * edited since (rework.ts `labelProof`); labelled besides as when the round was taken (`labels`); and its title and
+ * description the brief's own text.
+ */
+export function roundTicketReasons(input: { briefed: Briefed; labels: RoundLabels; row: Ticket; fresh: { title: string; description: string } | null; ids: RoundLabelIds }): string[] {
+  const { row, ids } = input;
+  const out = [...reworkBoardReasons(row)];
+  if (!row.labelIds.includes(ids.reworkLabelId)) out.push("not labelled agent-rework");
+  out.push(...labelProof(row, ids.reworkLabelId, "agent-rework", ids.maintainerId).reasons);
+  const ready = row.labelIds.includes(ids.readyLabelId);
+  const handed = row.labelIds.includes(ids.handedBackLabelId);
+  const now: RoundLabels | null = ready === handed ? null : ready ? "ready" : "handed-back";
+  if (now !== input.labels) out.push(`relabelled since the round was taken (${labelWords(input.labels)}): it carries ${now === null ? (ready ? "both agent-ready and agent-handed-back" : "neither agent-ready nor agent-handed-back") : labelWords(now)} now`);
+  out.push(...textReasons(input.briefed, input.fresh));
+  return out;
+}
+
+/** The facts with a round's own work taken out (RoundWork): its claim by id, its branch only at the head the round started from, and its PR by number, only the App's from that branch. Worktrees count as the rework rule counts them: any on the branch holds the ticket. */
+export function withoutRoundWork(facts: Facts, own: RoundWork): Facts {
+  const bot = own.bot?.toLowerCase() ?? null;
+  return {
+    ...facts,
+    branches: facts.branches.filter((b) => !(b.name === own.branch && b.sha === own.startHead)),
+    openPrs: facts.openPrs.filter((p) => !(p.number === own.pr && p.head === own.branch && bot !== null && p.author.toLowerCase() === bot)),
+    claims: claimsWithout(facts, own.claimId),
+  };
+}
+
+/**
+ * The reasons a round's work gives before its push (SMD-5327 PR 2b): its PR, as GitHub answers it, still open and at
+ * the head the round started from; its branch there and at that head; and "nobody's work" counting none of the round's
+ * own (`withoutRoundWork`): any other claim, branch or PR on the work is a reason.
+ */
+export function roundWorkReasons(identifier: string, facts: Facts, own: RoundWork, pr: { state: "open" | "merged" | "closed"; head: string }): string[] {
+  const out: string[] = [];
+  if (pr.state !== "open") out.push(`its PR #${own.pr} was ${pr.state}`);
+  if (pr.head !== own.startHead) out.push(`its PR #${own.pr}'s head is ${pr.head.slice(0, 12)}, not ${own.startHead.slice(0, 12)} where the round started: someone pushed to its branch since`);
+  const branch = facts.branches.filter((b) => b.name === own.branch);
+  if (branch.length === 0) out.push(`its branch ${own.branch} is gone`);
+  else if (branch.some((b) => b.sha !== own.startHead)) out.push(`its branch ${own.branch} is not at ${own.startHead.slice(0, 12)}, where the round started: someone pushed to it since`);
+  out.push(...workReasons(identifier, withoutRoundWork(facts, own)).map((r) => `not nobody's work: ${r}`));
+  return out;
+}
+
+/** What `preRoundPushCheck` reads with besides a publish's readers: the run's PR as GitHub answers it (github.ts `prReads` `pr`). */
+export type RoundPrecheckDeps = PrecheckDeps & { pr: (n: number, branch: string) => Promise<{ ok: true; state: "open" | "merged" | "closed"; head: string } | { ok: false; detail: string }> };
+
+/**
+ * Step 8 for a rework round (SMD-5327 PR 2b; docs, "Before the push"), answered as `prePublishCheck` answers: the board
+ * and the rework board (for the labels' ids and the ticket's row), the ticket's text (closed, deleted or archived is
+ * `closed`), the ticket's reasons (`roundTicketReasons`; one that is someone's act answers at once), then its PR and its
+ * work (`roundWorkReasons`). A read that fails throws, as there: the rework label not found among them.
+ */
+export async function preRoundPushCheck(input: { briefed: Briefed; labels: RoundLabels; own: RoundWork }, deps: RoundPrecheckDeps): Promise<PrecheckAnswer> {
+  const id = input.briefed.identifier;
+  const board = await readBoard(deps.gql, deps.cfg);
+  const rework = await readReworkBoard(deps.gql, deps.cfg, board.initiativeId);
+  if (rework.reworkLabelId === null) throw new Error(rework.note ?? "the agent-rework label couldn't be read");
+  const row = rework.tickets.find((t) => t.identifier === id) ?? null;
+  const text = await ticketText(id, row !== null, deps);
+  if ("answer" in text) return text.answer;
+  if (row === null) return { ok: false, reason: sayReasons([`${id} is no longer labelled agent-rework on the board: the label taken off, or the ticket moved out of the initiative`]), acted: true };
+  const ids: RoundLabelIds = { reworkLabelId: rework.reworkLabelId, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: deps.cfg.maintainerLinearId };
+  const ticket = roundTicketReasons({ briefed: input.briefed, labels: input.labels, row, fresh: text.fresh, ids });
+  if (ticket.some((r) => !readLimit(r))) return { ok: false, reason: sayReasons(ticket), acted: true };
+  const pr = await deps.pr(input.own.pr, input.own.branch);
+  if (!pr.ok) throw new Error(`its PR #${input.own.pr} couldn't be read: ${pr.detail}`);
+  const facts = await readableWork(id, input.own.branch, deps);
+  return answerOf(ticket, roundWorkReasons(id, facts, input.own, pr));
 }

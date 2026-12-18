@@ -30,7 +30,7 @@ import { branchFor, bundleFile, CLAUDE_CODE_CAP, clonePath, diffFile, listRuns, 
 import { DEFAULT_LIMITS, runSpend } from "./gates.ts";
 import { runLimitsOf } from "./limits.ts";
 import { reportOf } from "./report.ts";
-import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, claudeCodeOf, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, claudeCodeOf, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, roundResumeFindings, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
 import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
@@ -39,6 +39,7 @@ import { fixtureGit } from "./fixture-git.ts";
 import { HOST_PATH_CHECK } from "./gate.ts";
 import { rebaseOnto, workflowsEntry } from "./rebase.ts";
 import { REBASE_MESSAGE } from "./run.ts";
+import type { FeedbackItem } from "./rework.ts";
 
 /** A Bash call a stub session made: its command, and its result (an error, or none when `noResult`). */
 type BashCall = { command: string; isError?: boolean; noResult?: boolean };
@@ -2819,6 +2820,33 @@ export async function selfCheck(): Promise<number> {
       ok(out.answered[0] === false && out.added.length === 0, "the way out answers nothing and lists nothing (the resume is not taken for it)");
       ok(/^R[0-9a-f]{10}$/.test(answerCode()) && answerCode() !== answerCode(), "an answer code is R and ten hex digits, fresh each time");
       ok(!parseSecondReview(" F1: addressed\n F2: addressed", 2, "").answered.some(Boolean), "an empty code reads nothing");
+    });
+
+    await section("parseSecondReview reads a rework round's answers by the label R, and an answer by the other label is none; roundResumeFindings gives what resumes the worker (SMD-5327 PR 2b)", () => {
+      const C = "Rabc123def0";
+      const r = parseSecondReview(`${C} R1: addressed\n${C} R2: open — the name is unchanged\n${C} F3: addressed\n${C} R4: addressed\n${C} R4: open — half of it\n**${C} R5:** addressed\n${C} new: a new bug at g.ts:9\n${C} R7: addressed`, 5, C, "R");
+      ok(JSON.stringify(r.addressed) === JSON.stringify([true, false, false, false, true]) && JSON.stringify(r.answered) === JSON.stringify([true, true, false, true, true]), "with the label R, `<code> R<n>:` lines answer the items, a bare `addressed` alone counting; an `F3:` line answers nothing");
+      ok(r.answers[1] === "open — the name is unchanged" && r.answers[3] === "open — half of it" && JSON.stringify(r.added) === JSON.stringify(["a new bug at g.ts:9", "R7: addressed"]), "an open answer keeps its words; a new problem and an answer past the last item are listed, the latter by its R label");
+      const byF = parseSecondReview(`${C} R1: addressed\n${C} R2: open — x`, 2, C);
+      const byR = parseSecondReview(`${C} F1: addressed\n${C} F2: open — x`, 2, C, "R");
+      ok(!byF.answered.some(Boolean) && byF.added.length === 0 && !byR.answered.some(Boolean) && byR.added.length === 0, "an R answer isn't read as an F answer by default, nor an F answer as an R one");
+      const ITEMS: FeedbackItem[] = [
+        { kind: "comment", author: "m", at: "2026-12-17T10:00:00Z", editedAt: null, body: "Rename\n  the helper.", reviewState: null },
+        { kind: "review", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "Tighten the test.", reviewState: "COMMENTED" },
+        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "Off by one.", reviewState: "COMMENTED", path: "scripts/x.ts", line: 12 },
+        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "And here.", reviewState: "COMMENTED", path: "scripts/y.ts", line: null },
+        { kind: "comment", author: "m", at: "2026-12-17T10:06:00Z", editedAt: null, body: "Thanks.", reviewState: null },
+      ];
+      const found = roundResumeFindings(r, ITEMS);
+      ok(JSON.stringify(found) === JSON.stringify([
+        "R2 (the maintainer's review): Tighten the test. — the review's answer: open — the name is unchanged",
+        "R3 (the maintainer's line comment on scripts/x.ts line 12): Off by one. — the review left it unanswered",
+        "R4 (the maintainer's line comment on scripts/y.ts): And here. — the review's answer: open — half of it",
+        "a new problem the review found: a new bug at g.ts:9",
+        "a new problem the review found: R7: addressed",
+      ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item doesn't (${JSON.stringify(found)})`);
+      const done = parseSecondReview(ITEMS.map((_, i) => `${C} R${i + 1}: addressed`).join("\n"), ITEMS.length, C, "R");
+      ok(roundResumeFindings(done, ITEMS).length === 0 && roundResumeFindings(parseSecondReview("", 2, C, "R"), ITEMS.slice(0, 2)).length === 2, "every item addressed and nothing new resumes nothing; an empty report leaves every item unanswered");
     });
 
     await section("buildSecondReviewBrief gives the read's answer code, labels the findings, and fences them and the diff as data (SMD-4573)", () => {

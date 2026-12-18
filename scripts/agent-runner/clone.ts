@@ -11,12 +11,15 @@
  * object either, and the gate later reads the branch from the untouched bare repository.
  *
  * The clone's git identity is set to the bot, with signing off, so the session's commits are the bot's and unsigned —
- * the two the gate checks (gate.ts checkBranch). The runner then installs the base's packages in it (packages.ts,
+ * the two the gate checks (gate.ts checkBranch). A rework round's clone (SMD-5327 PR 2b) is made in two steps around the
+ * install: `prepareRoundClone` leaves it detached at `main` with the PR's branch fetched, and `takeRoundBase` puts it on
+ * the branch at the round's base. The runner then installs the base's packages in it (packages.ts,
  * SMD-4973), writes the profiles and starts the session on it (run.ts). Pure over an injected git (gate.ts's GitRun), so
  * it runs on fixtures.
  */
 
 import { GitRun } from "./gate.ts";
+import { OBJECT_ID } from "./rebase.ts";
 import { oneLine } from "./text.ts";
 
 export type CloneInput = {
@@ -49,20 +52,67 @@ export const CLONE_MAIN = ["clone", "--no-local", "--single-branch", "--branch",
  */
 export function prepareClone(input: CloneInput): CloneResult {
   const { bareRepo, base, branch, dest, bot, git } = input;
-  const fail = (what: string, stderr: string): CloneResult => ({ ok: false, problem: `${what} failed: ${oneLine(stderr)}` });
-
   const clone = git([...CLONE_MAIN, bareRepo, dest]);
-  if (clone.code !== 0) return fail("git clone", clone.stderr);
+  if (clone.code !== 0) return failed("git clone", clone.stderr);
 
   // Place the clone at the base commit on the run's branch. The base is main's head, so the clone holds it.
   const sw = git(["-C", dest, "switch", "--quiet", "--create", branch, base]);
-  if (sw.code !== 0) return fail(`switch to ${branch} at the base`, sw.stderr);
+  if (sw.code !== 0) return failed(`switch to ${branch} at the base`, sw.stderr);
 
-  // The session's commits must be the bot's and unsigned (gate.ts checkBranch).
+  return asBot(dest, bot, git);
+}
+
+/** A step that failed, in git's words on one line. */
+const failed = (what: string, stderr: string): CloneResult => ({ ok: false, problem: `${what} failed: ${oneLine(stderr)}` });
+
+/** The session's commits must be the bot's and unsigned (gate.ts checkBranch): the clone's own identity, signing off. */
+function asBot(dest: string, bot: { name: string; email: string }, git: GitRun): CloneResult {
   const settings: [string, string][] = [["user.name", bot.name], ["user.email", bot.email], ["commit.gpgsign", "false"]];
   for (const [key, value] of settings) {
     const c = git(["-C", dest, "config", key, value]);
-    if (c.code !== 0) return fail(`set ${key}`, c.stderr);
+    if (c.code !== 0) return failed(`set ${key}`, c.stderr);
   }
   return { ok: true, problem: null };
+}
+
+/**
+ * A rework round's clone, before its base (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review", "Prepare"):
+ * `main` of the bare repository through git's transport (CLONE_MAIN), then the PR's branch fetched from the bare
+ * repository into the clone's own `refs/remotes/origin/<branch>`, no tags, the clone left detached at `main`. The
+ * packages are then installed from `main`'s tree alone (packages.ts), so no file the first run's worker or a person put
+ * on the branch (an `.npmrc`, a `bunfig.toml`) is read by an install outside the sandbox; `takeRoundBase` moves the
+ * clone onto the round's base after. The round's base must be reachable from the bare repository's branch by then
+ * (the caller sets the branch to it, the merge of `main` included).
+ */
+export function prepareRoundClone(input: Omit<CloneInput, "base" | "bot">): CloneResult {
+  const { bareRepo, branch, dest, git } = input;
+  // The clone's first step is prepareClone's: main alone, through git's transport.
+  const steps: [string, string[]][] = [
+    ["git clone", [...CLONE_MAIN, bareRepo, dest]],
+    [`fetch of ${branch}`, ["-C", dest, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", bareRepo, `refs/heads/${branch}:refs/remotes/origin/${branch}`]],
+    ["switch to main, detached", ["-C", dest, "switch", "--quiet", "--detach", "main"]],
+  ];
+  for (const [what, args] of steps) {
+    const r = git(args);
+    if (r.code !== 0) return failed(what, r.stderr);
+  }
+  return { ok: true, problem: null };
+}
+
+/**
+ * The round's base taken in a clone `prepareRoundClone` made (SMD-5327 PR 2b): `switch -C <branch> <base>` through the
+ * runner's git, the bot's identity set with signing off as `prepareClone` sets it, and HEAD read back: on the branch,
+ * at the base. A base that isn't a full commit id, or that the clone doesn't hold, is refused.
+ */
+export function takeRoundBase(input: { clone: string; branch: string; base: string; bot: { name: string; email: string }; git: GitRun }): CloneResult {
+  const { clone, branch, base, bot, git } = input;
+  if (!OBJECT_ID.test(base)) return { ok: false, problem: `the round's base ${JSON.stringify(oneLine(base, 80))} is not a full commit id` };
+  const held = git(["-C", clone, "cat-file", "-e", `${base}^{commit}`]);
+  if (held.code !== 0) return { ok: false, problem: `the round's base ${base.slice(0, 12)} is not a commit the clone holds` };
+  const sw = git(["-C", clone, "switch", "--quiet", "--force-create", branch, base]);
+  if (sw.code !== 0) return failed(`switch to ${branch} at the round's base`, sw.stderr);
+  const head = git(["-C", clone, "rev-parse", "--verify", "HEAD"]).stdout.trim();
+  const on = git(["-C", clone, "symbolic-ref", "--quiet", "HEAD"]).stdout.trim();
+  if (head !== base || on !== `refs/heads/${branch}`) return { ok: false, problem: `the clone is at ${oneLine(head, 12) || "nothing"} on ${oneLine(on, 80) || "no branch"}, not ${base.slice(0, 12)} on ${branch}` };
+  return asBot(clone, bot, git);
 }
