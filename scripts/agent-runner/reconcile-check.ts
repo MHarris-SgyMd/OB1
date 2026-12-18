@@ -1004,6 +1004,18 @@ export async function selfCheck(): Promise<number> {
       await reconcile(pubDeps(twin, {}, {}, { pr: "open", head: X }).d);
       const tw = readRecord(twin.dir).rounds ?? [];
       ok(tw.find((e) => e.run === "another-run")?.endedAt === undefined && tw.find((e) => e.run === `${twin.run}r1`)?.endedAt !== undefined, "two entries of its number: only the one naming its run is ended");
+      // A round's record naming the claim, its end recorded, a token beside it: the token is the published run's, kept
+      // (review pass 6).
+      const named = roundWorld();
+      updateRecord(named.rdir, (r) => { r.outcome = "work-failure"; r.claimId = "claim-1"; r.claimEnd = "released"; });
+      const nx = pubDeps(named, {}, {}, { pr: "open", head: X });
+      await reconcile(nx.d);
+      ok(hasToken(claimsDir(named.runnerDir), "claim-1") && readRecord(named.dir).outcome === null && comments(nx.gqlCalls) === 0, "a round's record naming the claim with its end: the published run's token kept, the run not taken");
+      // A published name that is a link out of the runs: nothing written through it (review pass 6).
+      const linked = roundWorld({}, { published: "linked-run" });
+      symlinkSync(linked.dir, runDir(linked.state, "linked-run"));
+      await reconcile(pubDeps(linked, {}, {}, { pr: "open", head: X }).d);
+      ok(readRecord(linked.rdir).notes.some((t) => t.includes("no directory under the runs")) && readRecord(linked.dir).rounds?.[0]?.endedAt === undefined, "a published name that is a link: the round settles, nothing written through the link");
       const gone = roundWorld({}, { published: "run-none" });
       await reconcile(pubDeps(gone, {}, {}, { pr: "open", head: X }).d);
       ok(readRecord(gone.rdir).outcome === "work-failure" && readRecord(gone.rdir).notes.some((t) => t.includes("isn't there")), "no record by its published run's name: the round settles, nothing to end");
@@ -1086,6 +1098,18 @@ export async function selfCheck(): Promise<number> {
       const longGone = open("2026-11-28T00:00:00.000Z");
       await reconcile(pubDeps(longGone, {}, {}, { pr: "open", head: H, commits: { shas: [H] } }).d);
       ok(readRecord(longGone.dir).rounds?.[0]?.pushed === "no", "past its wait, the head not among the commits: it didn't land");
+      // A merged or closed PR's commits are fixed: an entry not yet ended whose head isn't among them didn't land, at once
+      // (review pass 6).
+      const mergedNot = open("2026-12-01T23:00:00.000Z");
+      await reconcile(pubDeps(mergedNot, {}, {}, { pr: "merged", head: H, commits: { shas: [H] } }).d);
+      ok(readRecord(mergedNot.dir).rounds?.[0]?.pushed === "no" && readRecord(mergedNot.dir).prEnd?.state === "merged", "merged, an entry not yet ended whose head isn't among its commits: didn't land, and the end settled, with no wait");
+      // A time ahead of the clock is out of the wait (review pass 6).
+      const ahead = open("2027-03-01T00:00:00.000Z");
+      await reconcile(pubDeps(ahead, {}, {}, { pr: "open", head: H, commits: { shas: [H] } }).d);
+      ok(readRecord(ahead.dir).rounds?.[0]?.pushed === "no", "an entry read at a time ahead of the clock: out of the wait, its head not among the commits, didn't land");
+      const aheadEnd = maybe({ endedAt: "2027-03-01T00:00:00.000Z" });
+      await reconcile(pubDeps(aheadEnd, {}, {}, { pr: "merged", head: H, commits: "fail" }).d);
+      ok(readRecord(aheadEnd.dir).prEnd?.state === "merged", "a round ended at a time ahead of the clock, its commits unread: no wait, the end settled");
       const old = open("2026-11-28T00:00:00.000Z");
       await reconcile(pubDeps(old, {}, {}, { pr: "merged", head: H, commits: "fail" }).d);
       ok(readRecord(old.dir).prEnd?.state === "merged" && roundPushOf(readRecord(old.dir).rounds![0]!) === "maybe", "read days ago: past the bound, the end settled, the push left unknown");
@@ -1104,9 +1128,23 @@ export async function selfCheck(): Promise<number> {
       ok(rrec.outcome === null && typeof rrec.claimLost?.why === "string" && rrec.leaseEnd === undefined, "a held hand-over whose renewal revived the claim with another made meanwhile: the loss recorded, no lease's end written");
       await reconcile(pubDeps(revived, {}, {}, { pr: "open", head: H, commits: { shas: [H, X] } }).d);
       ok(readRecord(revived.dir).prEnd?.state === "taken", "the next tick, the hand-over gone and the commits read: the loss settles it as taken");
+      // Within the lease as last known no lapse was possible: the new end is written; past it, none (review pass 6).
       const plain = maybe();
+      updateRecord(plain.dir, (r) => { r.leaseEnd = "2026-12-05T00:00:00.000Z"; });
       await reconcile(pubDeps(plain, {}, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] }).d);
-      ok(readRecord(plain.dir).leaseEnd === undefined, "a held renewal that lands writes no lease's end");
+      ok(readRecord(plain.dir).leaseEnd !== "2026-12-05T00:00:00.000Z" && typeof readRecord(plain.dir).leaseEnd === "string", "a held renewal that lands within the lease as last known: its new end written");
+      const lapsedHold = maybe();
+      updateRecord(lapsedHold.dir, (r) => { r.leaseEnd = "2026-11-20T00:00:00.000Z"; });
+      await reconcile(pubDeps(lapsedHold, {}, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] }).d);
+      ok(readRecord(lapsedHold.dir).leaseEnd === "2026-11-20T00:00:00.000Z", "past the lease as last known: no end written, so the next tick still checks for a lapse");
+      // The renewal's other answers while an end waits: a retry is said; a claim taken on the normal path is recorded too
+      // (review pass 6).
+      const una = maybe();
+      const ur = await reconcile(pubDeps(una, { renew: "unattributed" }, {}, { pr: "open", head: H, commits: "fail", by: ["maintainer"] }).d);
+      ok(reconcileLines(ur).some((l) => l.includes("its claim's renewal, while its end waits")), "a held renewal the registry can't attribute: said");
+      const claimed = maybe();
+      await reconcile(pubDeps(claimed, { renew: "claimed" }, {}, { pr: "open", head: H, commits: "fail" }).d);
+      ok(readRecord(claimed.dir).outcome === null && typeof readRecord(claimed.dir).claimLost?.why === "string", "the normal renewal says the work is claimed while an end waits: the loss recorded for the next tick");
       const goneTicket = maybe();
       const gx = pubDeps(goneTicket, {}, { readFail: "gone" }, { pr: "open", head: H, commits: "fail" });
       await reconcile(gx.d);
