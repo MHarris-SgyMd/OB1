@@ -5539,15 +5539,20 @@ jobs:
       # find a trace (the stub's 404 ends a provider span in error). So this
       # holds every name, and every label a matcher requires, on the pinned
       # images; check 37 holds the names and labels without a running profile.
-      # Of the listen streams' count (SMD-4458) this step holds less: no server
-      # here sends its series until one holds streams (SMD-4347), so its query
-      # answers the 0 of its own `or vector(0)`. The step holds that the query
-      # answers and that its witness as written, the servers'
-      # process_uptime_seconds, reads a series, and nothing of the count's own
-      # name, matchers or sum. The panel beside it, of how long the MCP
-      # server's pass has had no answer (SMD-4493), is held the same way and
-      # no more, and so are the two under them, of the pass's second question
-      # (SMD-5037). Loki refuses every record with its
+      # The listen streams' count (SMD-4458) is held as every query with no 0
+      # of its own is, since the MCP server holds streams (SMD-4347): the step
+      # opens a listen under the smoke key before its traffic and keeps it
+      # open through the polls, so the count's panel must read a number above
+      # 0, by its own name, matchers and sum. The panel beside it, of how long
+      # the MCP server's pass has had no answer (SMD-4493), has no 0 of its
+      # own either, and reads 0 while the pass is answered: it must return a
+      # series, of any value (AT_REST). The two under them, of the pass's
+      # second question (SMD-5037), keep their `or vector(0)`, since an MCP
+      # server that trades no OAuth token sends neither series. This job's
+      # server is set to trade them, and sends both; the step still holds of
+      # those two only that the query answers and that its witness as written,
+      # the servers' process_uptime_seconds, reads a series, and nothing of
+      # their own names, matchers or sums. Loki refuses every record with its
       # disk past 90% (PR 3c, measured), so the runner's is read once lgtm's
       # image is pulled (in the background since the job's start, SMD-3199),
       # before Loki starts, and room made where it is tight. The step is the
@@ -5640,6 +5645,23 @@ jobs:
           # A capture citing a thought that is not there: the store refuses it with
           # P0001 (measured), so the store's refusals line has a point to read.
           refusal() { call capture_thought '{"content":"The observability step cites a thought that is not there.","derived_from":["00000000-0000-0000-0000-000000000000"]}'; }
+          # A listen stream, held open through the polls below (SMD-4347): the
+          # count's panel has no 0 of its own, so it reads above 0 only while a
+          # stream is held. The MCP server acknowledges it and sends nothing more
+          # but a comment every 15 s.
+          curl -sN --max-time 900 -o /tmp/listen-stream -X POST -H 'content-type: application/json' -H 'accept: application/json, text/event-stream' -H "x-brain-key: $OB1_SMOKE_KEY" \
+            -H 'mcp-protocol-version: 2026-07-28' -H 'mcp-method: subscriptions/listen' \
+            -d '{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"ci-dashboard","version":"0"},"io.modelcontextprotocol/clientCapabilities":{}}}}' \
+            http://127.0.0.1:8010/mcp &
+          listen_pid=$!
+          # Whatever ends the step ends the stream's client with it.
+          trap 'kill "$listen_pid" 2> /dev/null || true' EXIT
+          for _ in $(seq 20); do grep -q 'notifications/subscriptions/acknowledged' /tmp/listen-stream 2> /dev/null && break; sleep 0.5; done
+          if ! grep -q 'notifications/subscriptions/acknowledged' /tmp/listen-stream 2> /dev/null || ! kill -0 "$listen_pid" 2> /dev/null; then
+            echo "the MCP server did not acknowledge a listen and hold its stream open: $(head -c 300 /tmp/listen-stream 2> /dev/null)" >&2
+            docker compose -f compose.yaml logs --tail 20 mcp >&2 || true
+            exit 1
+          fi
           first=$(traffic)
           echo "$first"
           refusal > /dev/null || true
@@ -5687,11 +5709,15 @@ jobs:
           zero_ok() { grep -qE ' or 0 \* | or vector\(0\)' <<<"$1"; }
           # But the store's refusals, which refusal() makes.
           REQUIRED="Store errors: refusals, faults and stops [A]"
+          # And a gauge with no 0 of its own that reads 0 while all is well: any
+          # number, from a series of its own name.
+          AT_REST="Listen pass unanswered [A]"
           empty() {
             local line t r u q n z missing=""
             while IFS= read -r line; do
               t=$(jq -r .t <<<"$line"); r=$(jq -r .r <<<"$line"); u=$(jq -r .u <<<"$line"); q=$(jq -r .q <<<"$line")
               z=positive; if zero_ok "$q" && [ "$t [$r]" != "$REQUIRED" ]; then z=any; fi
+              if [ "$t [$r]" = "$AT_REST" ]; then z=any; fi
               q=${q//\$__rate_interval/5m}; q=${q//\$__range/15m}; q=${q//\$service/.+}; q=${q//\$tier/.*}; q=${q//\$database/.+}
               case "$u" in
                 prometheus) n=$(in_lgtm curl -s -G http://127.0.0.1:9090/api/v1/query --data-urlencode "query=$q" | jq -r --arg z "$z" 'if .status == "success" then [.data.result[] | select(.value[1] | test("^[-+]?[0-9]")) | select($z == "any" or (.value[1] | tonumber) > 0)] | length else "error: \(.error)" end') ;;
@@ -5708,12 +5734,17 @@ jobs:
           while :; do
             missing=$(empty)
             [ -z "$missing" ] && break
-            [ $(($(date +%s) - t0)) -lt 180 ] || said "these dashboard queries returned no number (above 0 where they have no 0 of their own) within 3 minutes of traffic, or failed:$missing"
+            [ $(($(date +%s) - t0)) -lt 180 ] || said "these dashboard queries returned no number (above 0 where they have no 0 of their own, $AT_REST aside, which may read 0) within 3 minutes of traffic, or failed:$missing"
             traffic > /dev/null || true
             refusal > /dev/null || true
             sleep 10
           done
           echo "every query of the dashboard's $want returned a series, $NO_TRAFFIC aside, in $(($(date +%s) - t0)) s"
+          # The stream was held through every poll. It stays open while the
+          # rules are judged below, so the two listen rules are read normal
+          # with a stream held. Whether a pass was made and answered in that
+          # time is not read.
+          kill -0 "$listen_pid" 2> /dev/null || said "the listen stream opened before the traffic ended before the dashboard's queries were answered: $(tail -c 300 /tmp/listen-stream 2> /dev/null)"
           for _ in $(seq 12); do
             born=$(in_lgtm curl -s -G http://127.0.0.1:9090/api/v1/query --data-urlencode 'query=sum(increase(http_server_request_duration_seconds_count{ob1_tool="worker_status"}[10m]))' | jq -r '.data.result[0].value[1] // "none"')
             [[ "$born" =~ ^[0-9.]+$ ]] && awk -v b="$born" 'BEGIN { exit !(b > 0.5) }' && break
@@ -5760,6 +5791,21 @@ jobs:
           done
           echo "$st"
           judged || said "the alert rules are not the provider rule pending (the stub's 404s) and the other six normal and healthy after 18 rounds: $(tr '\n' ';' <<<"$st"); Prometheus's failed provider calls over 10 m: $(prom 'sum by (gen_ai_operation_name, error_type) (increase(gen_ai_client_operation_duration_seconds_count{error_type!="", ob1_probe=""}[10m]))')"
+          # The listen stream, held until here, is closed by its client: the
+          # MCP server's own line for a stream's end says `client`, and its log
+          # holds one more such line than it held before the client left.
+          ends() { docker compose -f compose.yaml logs --no-log-prefix mcp 2>&1 | grep -c '"event":"listen_end".*"end":"client"' || true; }
+          ends_before=$(ends)
+          kill -0 "$listen_pid" 2> /dev/null || said "the listen stream ended before the alert rules were judged: $(tail -c 300 /tmp/listen-stream 2> /dev/null)"
+          kill "$listen_pid" 2> /dev/null || true
+          wait "$listen_pid" 2> /dev/null || true
+          trap - EXIT
+          for _ in $(seq 10); do
+            ended=$(ends)
+            [ "$ended" -eq $((ends_before + 1)) ] && break
+            sleep 1
+          done
+          [ "$ended" -eq $((ends_before + 1)) ] || said "the MCP server's log has not one more listen_end line with end client within 10 s of the listen's client leaving ($ends_before before, $ended after; 0 and 0 may be a log that could not be read)"
           # SMD-3023: pg-exporter's front. From telemetry (lgtm), the one path
           # answers pg_up 1; /probe (a wrong password for ob1_monitor, its
           # target without TLS, since a TLS attempt is refused before the
