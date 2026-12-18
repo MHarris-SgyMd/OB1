@@ -3395,7 +3395,7 @@ console.log("\n[17b] plan_context through both doors (migration 126, SMD-2684): 
     `a long note's text is cut to its head (${cutHit?.content.length} of ${longText.length}), the trimmed gap counts it, the MCP text says how to read the whole, and fetch returns it all (${JSON.stringify(trimmed)})`);
 }
 
-console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the ticket's measured case — a ticket related to a Done one, which a claimed ticket also relates to — names that claim and the link through the Done one on the agenda's row and plan_context's board line, over REST and MCP; a ticket with none carries none; a released claim gives none; a lapsed one is said as lapsed; the agenda's order the same with the note and without");
+console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): a claim one link away is named on the agenda's row and plan_context's board line, over REST and MCP; the ticket's measured case — a ticket related to a Done one, which a claimed ticket also relates to — is no note since SMD-5415, while claimed_neighbours names it; a ticket with none carries none; a released claim gives none; a lapsed one is said as lapsed; the agenda's order the same with the note and without");
 {
   const PN = "Agenda rest [17c]";
   const ticket = async (issue: string, st: string, links: [string, string][] = []) => {
@@ -3404,10 +3404,13 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
     await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
     if (links.length) await sql`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(links.map(([relation, target]) => ({ relation, target })))}::text)::jsonb)`;
   };
-  // The measured case (SMD-4515, SMD-4468, SMD-4495): A relates to B, Done; C, claimed, relates to B too.
-  await ticket("SMD-99581", "backlog", [["relates_to", "SMD-99582"]]);
+  // The measured case (SMD-4515, SMD-4468, SMD-4495): A relates to B, Done; C, claimed, relates to B too. Since
+  // SMD-5415 the note leaves C out, two links away through a settled ticket; D, claimed, which A relates to, is named
+  // (a relates link, so A's place and terms are as before: a blocks link would add an unblocks term).
+  await ticket("SMD-99581", "backlog", [["relates_to", "SMD-99582"], ["relates_to", "SMD-99589"]]);
   await ticket("SMD-99582", "completed");
   await ticket("SMD-99583", "started", [["relates_to", "SMD-99582"]]);
+  await ticket("SMD-99589", "started");
   // No neighbour at all; a neighbour whose claim was released; one whose claim lapsed, never released.
   await ticket("SMD-99584", "backlog");
   await ticket("SMD-99585", "backlog", [["relates_to", "SMD-99586"]]);
@@ -3424,6 +3427,7 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
   const claimed = async (t: string, piece?: string) => { const c = await claimOn(t, piece); made.push(c); return c; };
   try {
     const held = await claimed("SMD-99583", "PR 2");
+    const nearClaim = await claimed("SMD-99589", "PR 1");
     const gone = await claimed("SMD-99586");
     const lapsing = await claimed("SMD-99588");
     const goneRelease = await rest("POST", `/v1/claims/${idOf(gone)}/release`, { token: tokenOf(gone), reason: "test-rest-sql [17c] released" });
@@ -3436,37 +3440,43 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
     const items = (r.body.items ?? []) as Row[];
     const row = (k: string) => items.find((i) => i.key === k);
     const a = row("SMD-99581")?.claimedNeighbours?.[0];
-    assert(levels.every((l) => l.status === 200) && held.status === 200 && goneRelease.status === 200 && r.status === 200 && r.body.neighboursUnread === null
-        && row("SMD-99581")?.claimedNeighbours?.length === 1 && a?.key === "SMD-99583" && a.relation === "relates_to" && same(a.via, { key: "SMD-99582", relation: "relates_to" })
-        && a.claims.length === 1 && a.claims[0].holder === "writer" && a.claims[0].piece === "PR 2" && a.claims[0].state === "live"
+    // claimed_neighbours over the same board still names C, through B (SMD-5415: the agent runner's read keeps every hop).
+    const tool = await rest("GET", "/v1/claims/neighbours?ticket=SMD-99581");
+    const toolNear = ((tool.body.neighbours ?? []) as Near[]).map((n) => `${n.key}${n.via ? `@${n.via.key}` : ""}`).join(" ");
+    assert(levels.every((l) => l.status === 200) && held.status === 200 && nearClaim.status === 200 && goneRelease.status === 200 && r.status === 200 && r.body.neighboursUnread === null
+        && row("SMD-99581")?.claimedNeighbours?.length === 1 && a?.key === "SMD-99589" && a.relation === "relates_to" && a.via === null
+        && a.claims.length === 1 && a.claims[0].holder === "writer" && a.claims[0].piece === "PR 1" && a.claims[0].state === "live"
+        && tool.status === 200 && toolNear === "SMD-99589 SMD-99583@SMD-99582"
         && same(row("SMD-99584")?.claimedNeighbours, []) && same(row("SMD-99585")?.claimedNeighbours, [])
         && row("SMD-99587")?.claimedNeighbours?.[0]?.key === "SMD-99588" && row("SMD-99587")?.claimedNeighbours?.[0]?.relation === "blocked_by" && row("SMD-99587")?.claimedNeighbours?.[0]?.claims[0]?.state === "lapsed"
         && !JSON.stringify(r.body).includes("wc_") && !m.isError && same({ ...m.sc, now: null }, { ...r.body, now: null }),
-      `REST and MCP give one agenda: the measured case names C's claim through the Done B; a ticket with no neighbour, and one whose neighbour's claim was released, carry none; a lapsed claim, never released, is said as lapsed; no token (${items.map((i) => `${i.key}:${(i.claimedNeighbours ?? []).map((n) => n.key)}`).join(" ")})`);
-    assert(m.text.includes(`ticket SMD-99581 ("backlog") "SMD-99581 — [17c] SMD-99581" — 3: high (3) [claimed neighbour: SMD-99583, which relates to SMD-99582 (settled), which relates to this ticket, claimed by "writer" (piece "PR 2") until `)
+      `REST and MCP give one agenda: A's note names D's claim one link away, and not C's, two links away through the Done B, which claimed_neighbours names (SMD-5415); a ticket with no neighbour, and one whose neighbour's claim was released, carry none; a lapsed claim, never released, is said as lapsed; no token (${items.map((i) => `${i.key}:${(i.claimedNeighbours ?? []).map((n) => n.key)}`).join(" ")} | tool ${toolNear})`);
+    assert(m.text.includes(`ticket SMD-99581 ("backlog") "SMD-99581 — [17c] SMD-99581" — 3: high (3) [claimed neighbour: SMD-99589, which relates to this ticket, claimed by "writer" (piece "PR 1") until `)
+        && !m.text.includes("SMD-99583,")
         && /ticket SMD-99587 \("backlog"\) [^\n]*\[claimed neighbour: SMD-99588, which is blocked by this ticket, a lapsed claim by "writer", never released: check before starting, a lapsed claim may be work paused elsewhere\]/.test(m.text)
         && !/ticket SMD-9958[45] [^\n]*claimed neighbour/.test(m.text),
-      `the MCP text names the claim and the link on the row, a lapsed claim as lapsed, and no note where there is none (${m.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 200)})`);
-    // The order with the note and without: the same rows, ranks and scores once C's claim is released.
+      `the MCP text names the claim one link away on the row, not the one through the Done ticket, a lapsed claim as lapsed, and no note where there is none (${m.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 200)})`);
+    // The order with the note and without: the same rows, ranks and scores once D's claim is released (C's, held, is
+    // no note).
     const withOrder = items.map((i) => `${i.rank}:${i.key}:${i.effective}`).join(" ");
-    const heldRelease = await rest("POST", `/v1/claims/${idOf(held)}/release`, { token: tokenOf(held), reason: "test-rest-sql [17c] the note's order" });
+    const heldRelease = await rest("POST", `/v1/claims/${idOf(nearClaim)}/release`, { token: tokenOf(nearClaim), reason: "test-rest-sql [17c] the note's order" });
     const without = await rest("GET", q);
     const withoutItems = (without.body.items ?? []) as Row[];
     assert(heldRelease.status === 200 && without.status === 200 && withoutItems.map((i) => `${i.rank}:${i.key}:${i.effective}`).join(" ") === withOrder
         && same(withoutItems.find((i) => i.key === "SMD-99581")?.claimedNeighbours, []),
-      `the agenda's order is the same with the note and without: releasing C's claim drops the note and moves no row (${withOrder})`);
+      `the agenda's order is the same with the note and without: releasing D's claim drops the note and moves no row (${withOrder})`);
     // plan_context's board line for the same ticket: claim it again, name A in a thought, and ask.
-    const again = await claimed("SMD-99583", "PR 2");
+    const again = await claimed("SMD-99589", "PR 1");
     const note = await rest("POST", "/v1/thoughts", { content: '[17c] "quill neighbour gamma" starts SMD-99581' });
     const request = 'how do I build "quill neighbour gamma"';
     const [pr, pm] = [await rest("POST", "/v1/plan-context", { request }), await mcp("plan_context", { request })];
     const board = pr.body.board as { available: boolean; tickets: Row[] } | undefined;
     const pa = board?.tickets.find((t) => t.key === "SMD-99581");
     const out = rendered((v) => say.renderPlanContext(ok(v)), pr.body);
-    assert(again.status === 200 && note.status === 201 && pr.status === 200 && board?.available === true && pa?.claimedNeighbours?.[0]?.key === "SMD-99583" && pa.claimedNeighbours[0].via?.key === "SMD-99582"
-        && !pm.isError && out.content[0].text === pm.text && pm.text.includes(`[claimed neighbour: SMD-99583, which relates to SMD-99582 (settled), which relates to this ticket, claimed by "writer" (piece "PR 2") until `)
+    assert(again.status === 200 && note.status === 201 && pr.status === 200 && board?.available === true && pa?.claimedNeighbours?.[0]?.key === "SMD-99589" && pa.claimedNeighbours[0].via === null
+        && !pm.isError && out.content[0].text === pm.text && pm.text.includes(`[claimed neighbour: SMD-99589, which relates to this ticket, claimed by "writer" (piece "PR 1") until `)
         && (pm.sc as { board?: { tickets?: { key: string; claimedNeighbours?: number }[] } }).board?.tickets?.find((t) => t.key === "SMD-99581")?.claimedNeighbours === 1,
-      `plan_context's board line names the same claim and link over REST and MCP, its compact value a count (${pm.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 160)})`);
+      `plan_context's board line names the same claim one link away, not the one through the Done ticket, over REST and MCP, its compact value a count (${pm.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 160)})`);
   } finally {
     for (const c of made) if (c.status === 200) await rest("POST", `/v1/claims/${idOf(c)}/release`, { token: tokenOf(c), reason: "test-rest-sql [17c] done" });
   }
