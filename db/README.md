@@ -2760,18 +2760,27 @@ and either under SERIALIZABLE, raises a serialization failure (40001), and
 preflight fails a server at REPEATABLE READ and warns at SERIALIZABLE. A source
 already superseded is accepted, the record saying what its writer used (the
 maintainer's decision), and every success, the unchanged one too, says the
-record's `state` as `support_of` reads it at once and the sources `fallen`, a
-superseded one with its successor. `support_of(thought)` reads it one level deep: each
-source standing, moved (still counted), superseded, forgotten or gone, each set
-standing or fallen, and the thought supported, unsupported or none, never
-first-hand; a cycle reads once each way. `thought_support_entries` reads every
-record's entries and, for a thought with no record, its `derived_from` as one set
-with coverage unknown, an element naming the thought itself or not a thought
-id left out (each cast guarded, so a raw non-id never makes a read throw), and
-one with nothing left read as none; no stored row changes. A forgotten source falls in a record but vanishes from a
-`derived_from` reading, which 139 strips (SMD-5472). `support_dependents(source,
-limit)` is the reverse lookup, through a GIN index on the entries and 025's
-index on `derived_from`. The new **support** grant group holds the writes and
+record's `state` as `support_of` reads it at once, the sources in a set
+`fallen` (a superseded one with its successor; a contradicting source, in no
+set, never) and `thought_moved` (an edit committing while the write runs is not
+waited out); its `entries` and `sets` count the row as stored, and an empty
+fingerprint is read as omitted. `support_of(thought)` reads it one level deep:
+each source standing, moved (still counted), superseded_here (superseded by
+the thought itself, still counted: its content lives on there), superseded,
+forgotten or gone, each set standing or fallen, and the thought supported,
+unsupported or none, never first-hand; a cycle reads once each way. A thought
+known only through `derived_from` is listed, not judged (the maintainer's
+decision, 2026-12-18: read as one set, 81 of stable's 412 would read
+unsupported at once): `thought_support_entries` reads every record's entries
+and, for a thought with no record, each `derived_from` element in no set
+(`set_no` null) with coverage unknown, and `support_of` lists them with their
+states and reads the thought unknown; an element naming the thought itself or
+not a thought id is left out (each cast guarded, so a raw non-id never makes a
+read throw), and one with nothing left reads none; no stored row changes. A
+forgotten source falls in a record but vanishes from a `derived_from` reading,
+which 139 strips (SMD-5472). `support_dependents(source, limit)` is the reverse
+lookup, through a GIN index on the entries and 025's index on `derived_from`
+(an id as stored: an upper-case one a raw write left is not found there). The new **support** grant group holds the writes and
 the view. Needs 016, 025, 042, 053, 068, 111, 116, 117, 134 and 139, refusing by
 name without them; a re-apply is a no-op. test-schema [157], test-live [6l]
 (a second writer in flight: CONCURRENT_RECORD, the advisory lock's queue, the
@@ -3656,7 +3665,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `subject_repo_settings` (153; 153 carries `SELECT` to every role reading or writing thought_facets, this group's among them; its writes are the **structure** group's alone) | `SELECT` |
 | | `ob1_superseded_by` (068; whether a source is superseded, which `support_of` reads — the **capture** group holds it too) | `SELECT` |
 | | `thought_forgotten` (139; whether a source or the thought was forgotten — the **capture** group holds it too) | `SELECT` |
-| | view `thought_support_entries` (173; every record's entries, and `derived_from` read as one set where a thought has none — a view needs its own `SELECT`) | `SELECT` |
+| | view `thought_support_entries` (173; every record's entries, and `derived_from` listed in no set where a thought has none — a view needs its own `SELECT`) | `SELECT` |
 | **community** — the schemas under `schemas/`, applied by hand beside the migrations (SMD-1796). Upstream's files granted these to Supabase's `service_role` and enabled RLS with a policy for it; neither exists off Supabase, so the files grant nothing now and this group does — the privileges upstream gave its service role, plus what Supabase's default privileges hid: `USAGE` on a `BIGSERIAL` column's sequence, and `EXECUTE` on a function `REVOKE`d `FROM PUBLIC`. Issued for whichever files you have applied; the rest are skipped and named | `thought_audit` (schemas/thought-audit — 008's table; upstream's `SELECT, INSERT`, kept) | `SELECT, INSERT` |
 | | view `thought_provenance` (schemas/thought-audit, `author-session-id.sql` — a view over `thoughts`, which needs its own `SELECT`) | `SELECT` |
 | | `openbrain_agents`, `agent_memory_keys` (schemas/per-agent-identity) | `SELECT, INSERT, UPDATE, DELETE` |

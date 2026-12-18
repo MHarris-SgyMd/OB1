@@ -19,7 +19,7 @@
 --   naming 1,349 source ids, at most 42 on one thought; none names a deleted
 --   thought or itself; no citation facet exists.
 --
--- WHAT (the maintainer's decisions, 2026-12-17; docs/support-records.md)
+-- WHAT (the maintainer's decisions, 2026-12-17 and 2026-12-18; docs/support-records.md)
 --   1. A sixth facet kind, `support`, on thought_facets: one ACTIVE row per
 --      thought holds the whole record. thought_facets_validate is 169's body
 --      verbatim with the kind admitted and a branch for it (ob1:support-facet):
@@ -53,9 +53,11 @@
 --      ledger), SOURCE_MOVED (every source whose source_fingerprint, when
 --      given, is not its fingerprint now), CONCURRENT_RECORD (a standing
 --      record appeared beside this write's: a raw writer's at READ COMMITTED,
---      or another record_support's above it, LOCKS below; the unique index's
---      unique_violation, caught, answered as a value, not retried). An omitted
---      fingerprint or source_fingerprint is stamped from the thought now. The
+--      or another record_support's on a thought's first record under
+--      REPEATABLE READ (SERIALIZABLE raises 40001), LOCKS below; the unique
+--      index's unique_violation, caught, answered as a value, not retried).
+--      An omitted (or empty) fingerprint or source_fingerprint is stamped from
+--      the thought now. The
 --      writer is stamped from the key (ob1.actor through 117's
 --      ob1_actor_maker: name, agent id, kind, trust, scope; {} where no
 --      envelope names one), never from the caller's payload. record_support
@@ -65,33 +67,48 @@
 --      trustworthy as INSERT on thought_facets. (Not stamped in the validator:
 --      a restore would overwrite every writer with the restorer's.) A record
 --      equal to the active one (entries, coverage, fingerprint, recipe) writes
---      nothing: {ok, id, unchanged: true}; a source named twice in a set is
---      BAD_RECORD before that comparison, whether or not a record stands.
---      Otherwise the old row is closed (valid_until = now()), the new one
---      inserted, and the old row's superseded_by set to it, in that order, so
---      the unique index holds at every statement.
+--      nothing: {ok, id, thought_id, unchanged: true, state, fallen,
+--      thought_moved}; a source named twice in a set is BAD_RECORD before that
+--      comparison, whether or not a record stands. Otherwise the old row is
+--      closed (valid_until = now()), the new one inserted, and the old row's
+--      superseded_by set to it, in that order, so the unique index holds at
+--      every statement: {ok, id, replaced, thought_id, entries, sets, state,
+--      fallen, thought_moved}, entries and sets counted from the row as stored
+--      (a set sent 1.0 is set 1).
 --      A source already superseded is accepted (the maintainer, 2026-12-17):
 --      the record says what its writer used, and refusing it would block
 --      recording that. The reply says so. Every success, the unchanged one
 --      too, carries state, the record's as support_of reads it at once
---      (supported, unsupported or none), and fallen, each source that falls at
---      once ({source_id, source_state, superseded_by}: the successor 068's
---      projection names, for a superseded source), read through support_of,
---      the one definition.
+--      (supported, unsupported or none), fallen, each source in a set that
+--      falls at once ({source_id, source_state, superseded_by}: the successor
+--      068's projection names, for a superseded source; a contradicting
+--      source makes no set stand or fall, so it is never listed), and
+--      thought_moved, read through support_of, the one definition. The
+--      thought is locked KEY SHARE, which a content edit does not wait on, so
+--      an edit that commits while the write runs leaves the record naming the
+--      version read first; thought_moved, read after, says so.
 --   4. support_of(thought) — the standing read, one level deep: origin
 --      (support, derived_from, none), coverage, thought_moved, each entry's
---      source_state (standing; moved, which still counts; superseded,
---      forgotten and gone, which fall), each set's standing, and the state:
---      supported (a set stands), unsupported (sets exist and none stands), none
---      (no record, or a record with no set). Never first-hand. A thought that
---      is not a row reads NULL, a forgotten one {forgotten: true}.
+--      source_state (standing; moved, which still counts; superseded_here,
+--      superseded by this thought itself, which counts too, its content living
+--      on in this thought; superseded by another, forgotten and gone, which
+--      fall), each set's standing, and the state. A support record is judged:
+--      supported (a set stands), unsupported (sets exist and none stands),
+--      none (a record with no set). Nothing recorded reads none. A thought
+--      known only through derived_from is listed, not judged (the maintainer,
+--      2026-12-18): state unknown, its entries each with its source_state,
+--      sets []. derived_from declares no sets; read as one set with every
+--      source required, 81 of stable's 412 such thoughts read unsupported on
+--      day one, most of them session notes whose derived_from means
+--      consulted. Never first-hand. A thought that is not a row reads NULL, a
+--      forgotten one {forgotten: true}.
 --   5. thought_support_entries — the compatibility view: every active support
 --      record's entries, and for every thought with a derived_from and no
---      active record one row per element, relation derived_from, set 1,
---      coverage unknown. No stored row changes. An element naming the thought
---      itself is left out here, in support_of and in support_dependents: 032's
---      update_thought admits one, and read as support it would stand the
---      thought on itself. So is an element that is not a thought id, which a
+--      active record one row per element, relation derived_from, set_no null
+--      (no set declared), coverage unknown. No stored row changes. An element
+--      naming the thought itself is left out here, in support_of and in
+--      support_dependents: 032's update_thought admits one, and read as
+--      support it would stand the thought on itself. So is an element that is not a thought id, which a
 --      raw write can store (025's CHECK holds the array, not its elements):
 --      each cast to uuid sits under a CASE on the id's pattern, so no
 --      evaluation order the planner picks makes a read throw. support_of
@@ -99,8 +116,12 @@
 --      left reads origin none, as the view holds no row for it.
 --   6. support_dependents(source, limit) — what rests on a thought: active
 --      support records naming it (the GIN index), and derived_from children
---      (025's idx_thoughts_derived_from) with no active record. 025's
---      find_derivatives and 063's derivation_descendants are untouched.
+--      (025's idx_thoughts_derived_from) with no active record, set_no null.
+--      025's find_derivatives and 063's derivation_descendants are untouched.
+--      The derived_from side finds an id as stored lower-case, as every public
+--      writer stores it (032's validate_derived_from, 025's rule); an upper-case
+--      id a raw write stored is read by the view and support_of, which cast
+--      it, but not found here.
 --
 -- LOCKS
 --   record_support takes 042's order: the supersession advisory lock first,
@@ -141,8 +162,8 @@
 --     forgotten, its set fallen; and forget's irreproducible[] does not list
 --     the thoughts whose support records name it. But 139 strips a forgotten
 --     id from other thoughts' derived_from, so through the compatibility
---     reading a forgotten source vanishes instead of falling: derived_from
---     [A, B] with A forgotten reads supported on B alone, and [X] with X
+--     reading a forgotten source vanishes instead of being listed forgotten:
+--     derived_from [A, B] with A forgotten lists B alone, and [X] with X
 --     forgotten reads origin none. forget's irreproducible[] lists those
 --     thoughts.
 --
@@ -735,6 +756,7 @@ DECLARE
   v_payload jsonb;
   v_old     thought_facets%ROWTYPE;
   v_new     uuid;
+  v_stored  jsonb;
   v_sets    int;
   v_reason  text;
   v_reply   jsonb;
@@ -770,16 +792,18 @@ BEGIN
   -- A source named twice in a set, refused here as the validator refuses it:
   -- the unchanged comparison below reads each new entry in the old record, so
   -- [A/1, A/1] against a standing [A/1, B/2] would otherwise answer unchanged
-  -- (review pass 1). An entry whose set is neither a number nor null, and a
-  -- contradicting entry with a numbered set, are left to the validator's rules
-  -- for sets, so its reason reaches the caller: [A supports 1, A contradicts
-  -- 1] is a contradicting source in a set, not a source named twice (review
-  -- pass 2).
+  -- (review pass 1). An entry whose set is neither a number nor null, a
+  -- contradicting entry with a numbered set, and an entry whose relation is
+  -- not one of the five, are left to the validator's rules, so its reason
+  -- reaches the caller: [A supports 1, A contradicts 1] is a contradicting
+  -- source in a set (review pass 2), and [A bogus 1, A bogus 1] a relation
+  -- that is none of them (review pass 3), not a source named twice.
   WITH k AS (
     SELECT x.ordinality AS ord, lower(x.value->>'source_id') AS src,
            CASE WHEN jsonb_typeof(x.value->'set') = 'number' THEN trim_scale((x.value->>'set')::numeric)::text END AS set_no
       FROM jsonb_array_elements(v_entries) WITH ORDINALITY x
      WHERE (jsonb_typeof(x.value->'set') IS NULL OR jsonb_typeof(x.value->'set') IN ('number', 'null'))
+       AND (x.value->>'relation') IN ('supports', 'assumes', 'summarises', 'contradicts', 'derived_from')
        AND ((x.value->>'relation') IS DISTINCT FROM 'contradicts' OR jsonb_typeof(x.value->'set') IS DISTINCT FROM 'number'))
   SELECT format('a source is named once in a set: entry %s names %s again in %s', k.ord, k.src, COALESCE('set ' || k.set_no, 'no set'))
     INTO v_reason
@@ -887,7 +911,7 @@ BEGIN
       END IF;
       INSERT INTO thought_facets (thought_id, kind, payload)
       VALUES (p_thought_id, 'support', v_payload)
-      RETURNING id INTO v_new;
+      RETURNING id, payload INTO v_new, v_stored;
       IF v_old.id IS NOT NULL THEN
         UPDATE thought_facets SET superseded_by = v_new WHERE id = v_old.id;
       END IF;
@@ -898,17 +922,23 @@ BEGIN
       WHEN unique_violation THEN
         RETURN jsonb_build_object('ok', false, 'error', 'CONCURRENT_RECORD', 'id', p_thought_id);
     END;
-    SELECT count(DISTINCT e->>'set') INTO v_sets FROM jsonb_array_elements(v_payload->'entries') e WHERE jsonb_typeof(e->'set') = 'number';
+    -- Counted from the row as stored, the validator's canonical form: a set
+    -- sent 1.0 is set 1 there, as support_of reads it (review pass 3).
+    SELECT count(DISTINCT e->>'set') INTO v_sets FROM jsonb_array_elements(v_stored->'entries') e WHERE jsonb_typeof(e->'set') = 'number';
     v_reply := jsonb_build_object('ok', true, 'id', v_new, 'replaced', v_old.id, 'thought_id', p_thought_id,
-                                  'entries', jsonb_array_length(v_payload->'entries'), 'sets', v_sets);
+                                  'entries', jsonb_array_length(v_stored->'entries'), 'sets', v_sets);
   END IF;
 
   -- ob1:support-write-says-what-fell — a source already superseded is
   -- accepted (the maintainer, 2026-12-17): the record says what its writer
   -- used. The reply says what support_of, the one definition, reads at once:
-  -- the record's state, and each source that falls, once, with the successor
-  -- 068's projection names for a superseded one. The unchanged reply too, so a
-  -- caller sending the record again is told again.
+  -- the record's state, each source in a set that falls, once, with the
+  -- successor 068's projection names for a superseded one (a contradicting
+  -- source is in no set, so it makes none fall, and is not listed: review
+  -- pass 3), and whether the thought moved: an edit committed while this
+  -- write ran is not waited out (KEY SHARE), so the record may name the
+  -- version read first (review pass 3). The unchanged reply too, so a caller
+  -- sending the record again is told again.
   v_of := support_of(p_thought_id);
   SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('source_id', x.source_id, 'source_state', x.source_state, 'superseded_by', sb.new_id))
                             ORDER BY x.ord), '[]'::jsonb)
@@ -916,14 +946,15 @@ BEGIN
     FROM (SELECT DISTINCT ON (y.value->>'source_id') y.value->>'source_id' AS source_id, y.value->>'source_state' AS source_state, y.ordinality AS ord
             FROM jsonb_array_elements(v_of->'entries') WITH ORDINALITY y
            WHERE y.value->>'source_state' IN ('superseded', 'forgotten', 'gone')
+             AND y.value->>'relation' IS DISTINCT FROM 'contradicts'
            ORDER BY y.value->>'source_id', y.ordinality) x
     LEFT JOIN ob1_superseded_by sb ON x.source_state = 'superseded' AND sb.old_id = x.source_id::uuid;
-  RETURN v_reply || jsonb_build_object('state', v_of->>'state', 'fallen', v_fallen);
+  RETURN v_reply || jsonb_build_object('state', v_of->>'state', 'fallen', v_fallen, 'thought_moved', v_of->'thought_moved');
 END;
 $$;
 
 COMMENT ON FUNCTION record_support(uuid, jsonb) IS
-  'Writes a thought''s support record (a support facet, SMD-3896): p_record {entries: [{source_id, source_fingerprint?, relation, set}], coverage, fingerprint?, recipe?}. An omitted fingerprint or source_fingerprint is stamped from the thought now; the writer is stamped from ob1.actor (117''s ob1_actor_maker), never from the payload; this is the one writer that stamps it (a raw insert''s writer is what that writer said, as trustworthy as INSERT on thought_facets). Refusals as values {ok: false, error, id, ...}: BAD_RECORD with a reason (a shape this function or thought_facets_validate refuses; a source named twice in a set is refused before the unchanged comparison), SELF_REFERENCE, THOUGHT_NOT_FOUND, FORGOTTEN (with forgotten_at), THOUGHT_MOVED (fingerprint and now), SOURCE_NOT_FOUND (sources, each with forgotten), SOURCE_MOVED (sources, each with the fingerprint given and now), CONCURRENT_RECORD (a standing record appeared beside this write''s, the unique index''s refusal, not retried: a raw writer''s at READ COMMITTED; above it another record_support''s on a thought''s first record under REPEATABLE READ, while a replacement there, and either under SERIALIZABLE, raises serialization_failure). A record equal to the standing one writes nothing: {ok, id, thought_id, unchanged: true}. Otherwise the standing row is closed (valid_until), the new row written and named on it (superseded_by): {ok, id, replaced, thought_id, entries, sets}. A source already superseded is accepted, the record saying what its writer used (the maintainer, 2026-12-17), and every success, unchanged too, says what support_of reads at once: state (supported | unsupported | none) and fallen [{source_id, source_state, superseded_by?}], each source that falls once, with the successor 068''s ob1_superseded_by names for a superseded one. Takes the supersession advisory lock, then KEY SHARE on the thought and its sources in id order, then the standing row FOR UPDATE (042''s order). Migration 173 / SMD-3896.';
+  'Writes a thought''s support record (a support facet, SMD-3896): p_record {entries: [{source_id, source_fingerprint?, relation, set}], coverage, fingerprint?, recipe?}. An omitted fingerprint or source_fingerprint is stamped from the thought now; the writer is stamped from ob1.actor (117''s ob1_actor_maker), never from the payload; this is the one writer that stamps it (a raw insert''s writer is what that writer said, as trustworthy as INSERT on thought_facets). Refusals as values {ok: false, error, id, ...}: BAD_RECORD with a reason (a shape this function or thought_facets_validate refuses; a source named twice in a set is refused before the unchanged comparison, but an entry whose set is neither a number nor null, a contradicting entry with a numbered set, and an entry whose relation is none of the five are left to the validator, whose reason is returned), SELF_REFERENCE, THOUGHT_NOT_FOUND, FORGOTTEN (with forgotten_at), THOUGHT_MOVED (fingerprint and now), SOURCE_NOT_FOUND (sources, each with forgotten), SOURCE_MOVED (sources, each with the fingerprint given and now), CONCURRENT_RECORD (a standing record appeared beside this write''s, the unique index''s refusal, not retried: a raw writer''s at READ COMMITTED; above it another record_support''s on a thought''s first record under REPEATABLE READ, while a replacement there, and either under SERIALIZABLE, raises serialization_failure). An empty fingerprint or source_fingerprint is read as omitted. A record equal to the standing one writes nothing: {ok, id, thought_id, unchanged: true, state, fallen, thought_moved}. Otherwise the standing row is closed (valid_until), the new row written and named on it (superseded_by): {ok, id, replaced, thought_id, entries, sets, state, fallen, thought_moved}, entries and sets counted from the row as stored (a set sent 1.0 is set 1). A source already superseded is accepted, the record saying what its writer used (the maintainer, 2026-12-17), and every success, unchanged too, says what support_of reads at once: state (supported | unsupported | none), fallen [{source_id, source_state, superseded_by?}], each source in a set that falls, once, with the successor 068''s ob1_superseded_by names for a superseded one (a contradicting source, in no set, is never listed; one superseded by this thought itself does not fall), and thought_moved (the thought is locked KEY SHARE, which a content edit does not wait on, so an edit committed while the write ran leaves the record naming the version read first, and this says so). Takes the supersession advisory lock, then KEY SHARE on the thought and its sources in id order, then the standing row FOR UPDATE (042''s order). Migration 173 / SMD-3896.';
 
 -- ---------------------------------------------------------------------------
 -- 4. support_of — the standing read, one level deep
@@ -936,6 +967,7 @@ AS $$
 DECLARE
   v_fp      text;
   v_derived jsonb;
+  v_supersedes uuid;
   f         thought_facets%ROWTYPE;
   v_origin  text;
   v_entries jsonb;
@@ -943,7 +975,7 @@ DECLARE
   v_sets    jsonb;
   v_state   text;
 BEGIN
-  SELECT COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)), t.derived_from INTO v_fp, v_derived
+  SELECT COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)), t.derived_from, t.supersedes INTO v_fp, v_derived, v_supersedes
     FROM thoughts t WHERE t.id = p_thought_id;
   IF NOT FOUND THEN
     IF EXISTS (SELECT 1 FROM thought_forgotten x WHERE x.thought_id = p_thought_id) THEN
@@ -959,7 +991,9 @@ BEGIN
     v_entries := f.payload->'entries';
   ELSE
     -- The compatibility reading of derived_from (thought_support_entries'):
-    -- one set, every element derived_from, no version read, each id once. An
+    -- listed, not judged (the maintainer, 2026-12-18). Every element
+    -- derived_from, no version read, no set (derived_from declares none),
+    -- each id once; the state below is unknown. An
     -- element naming the thought itself is left out: 032's update_thought
     -- admits one, and read here it would stand the thought on itself (review
     -- pass 1). So is one that is not a thought id, which a raw write can
@@ -968,7 +1002,7 @@ BEGIN
     -- are left out: nothing left reads none (review pass 2). A forgotten
     -- source is not here to fall: 139 strips its id from derived_from, so it
     -- vanishes from this reading (SMD-5472).
-    SELECT jsonb_agg(jsonb_build_object('source_id', d.id::text, 'source_fingerprint', NULL, 'relation', 'derived_from', 'set', 1) ORDER BY d.ord)
+    SELECT jsonb_agg(jsonb_build_object('source_id', d.id::text, 'source_fingerprint', NULL, 'relation', 'derived_from', 'set', NULL) ORDER BY d.ord)
       INTO v_entries
       FROM (SELECT x.u AS id, min(x.ord) AS ord
               FROM (SELECT CASE WHEN jsonb_typeof(y.value) = 'string'
@@ -983,7 +1017,11 @@ BEGIN
 
   -- ob1:support-one-level-deep — each source's own row, the supersession
   -- projection and the forgotten ledger; never the source's own support
-  -- record, so a cycle (A on B, B on A) reads once each way and stops.
+  -- record, so a cycle (A on B, B on A) reads once each way and stops. A
+  -- source this thought itself supersedes (a merge: v2 supersedes v1 and
+  -- rests on it) is superseded_here, and counts: its content lives on in this
+  -- thought, so it does not fall (review pass 3). One another thought
+  -- supersedes falls.
   WITH e AS (
     SELECT x.ordinality AS ord, x.value->>'source_id' AS source_id, x.value->>'relation' AS relation,
            CASE WHEN jsonb_typeof(x.value->'set') = 'number' THEN (x.value->>'set')::int END AS set_no,
@@ -992,6 +1030,7 @@ BEGIN
   ), s AS (
     SELECT e.*,
            CASE WHEN t.id IS NULL THEN CASE WHEN EXISTS (SELECT 1 FROM thought_forgotten g WHERE g.thought_id = e.source_id::uuid) THEN 'forgotten' ELSE 'gone' END
+                WHEN t.id = v_supersedes THEN 'superseded_here'
                 WHEN EXISTS (SELECT 1 FROM ob1_superseded_by sb WHERE sb.old_id = t.id) THEN 'superseded'
                 WHEN e.fp IS NOT NULL AND e.fp IS DISTINCT FROM COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) THEN 'moved'
                 ELSE 'standing' END AS source_state
@@ -999,13 +1038,15 @@ BEGIN
   )
   SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('source_id', s.source_id, 'relation', s.relation, 'set', s.set_no, 'source_state', s.source_state) ORDER BY s.ord) FROM s), '[]'::jsonb),
          COALESCE((SELECT jsonb_agg(jsonb_build_object('set', g.set_no, 'standing', g.standing, 'entries', g.n) ORDER BY g.set_no)
-                     FROM (SELECT s.set_no, bool_and(s.source_state IN ('standing', 'moved')) AS standing, count(*)::int AS n
+                     FROM (SELECT s.set_no, bool_and(s.source_state IN ('standing', 'moved', 'superseded_here')) AS standing, count(*)::int AS n
                              FROM s WHERE s.set_no IS NOT NULL GROUP BY s.set_no) g), '[]'::jsonb)
     INTO v_read, v_sets;
 
   -- ob1:support-any-set-suffices — one whole set standing supports the
-  -- thought; every set fallen leaves it unsupported, never first-hand.
-  v_state := CASE WHEN jsonb_array_length(v_sets) = 0 THEN 'none'
+  -- thought; every set fallen leaves it unsupported, never first-hand. Only
+  -- a support record is judged: a derived_from reading is unknown.
+  v_state := CASE WHEN v_origin = 'derived_from' THEN 'unknown'
+                  WHEN jsonb_array_length(v_sets) = 0 THEN 'none'
                   WHEN jsonb_path_exists(v_sets, '$[*] ? (@.standing == true)') THEN 'supported'
                   ELSE 'unsupported' END;
   RETURN jsonb_build_object(
@@ -1024,7 +1065,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION support_of(uuid) IS
-  'A thought''s support as it stands (SMD-3896), one level deep: {thought_id, origin (support: its active support record; derived_from: none, and a derived_from read as one set of derived_from entries, each id once, an element naming the thought itself or not a thought id left out, and a forgotten source absent rather than fallen, since 139 strips its id from derived_from; none: neither, or a derived_from with no element left), state (supported: a set stands; unsupported: sets exist and none stands; none: no record, or one with no set — never first-hand), coverage (the record''s; unknown for derived_from and none), thought_moved (the thought''s fingerprint now differs from the record''s; null without a record), entries [{source_id, relation, set, source_state}], sets [{set, standing, entries}] in set order, facet_id, writer, recipe, written_at (null without a record)}. source_state: standing; moved (its fingerprint now differs from the one recorded; it still counts; a derived_from entry has none to differ); superseded (068''s ob1_superseded_by names a successor), forgotten (139''s ledger) or gone (no row), which fall. A set stands while each of its entries stands or moved; a contradicting entry is in no set. Reads the sources'' rows and pointers, never their support records, so a cycle cannot loop. NULL for an id that is not a thought, {forgotten: true} for one forgotten. STABLE. Migration 173 / SMD-3896.';
+  'A thought''s support as it stands (SMD-3896), one level deep: {thought_id, origin (support: its active support record; derived_from: none, and a derived_from listed as derived_from entries in no set, each id once, an element naming the thought itself or not a thought id left out, and a forgotten source absent rather than listed forgotten, since 139 strips its id from derived_from; none: neither, or a derived_from with no element left), state (for a support record, supported: a set stands; unsupported: sets exist and none stands; none: a record with no set. unknown: origin derived_from, listed, not judged, as the maintainer decided 2026-12-18 — derived_from declares no sets. none: origin none. Never first-hand), coverage (the record''s; unknown for derived_from and none), thought_moved (the thought''s fingerprint now differs from the record''s; null without a record), entries [{source_id, relation, set, source_state}], sets [{set, standing, entries}] in set order, facet_id, writer, recipe, written_at (null without a record)}. source_state: standing; moved (its fingerprint now differs from the one recorded; it still counts; a derived_from entry has none to differ); superseded_here (the thought itself supersedes it, its content living on in the thought; it still counts); superseded (068''s ob1_superseded_by names a successor), forgotten (139''s ledger) or gone (no row), which fall. A set stands while each of its entries stands, moved or is superseded_here; a contradicting entry is in no set. Reads the sources'' rows and pointers, never their support records, so a cycle cannot loop. NULL for an id that is not a thought, {forgotten: true} for one forgotten. STABLE. Migration 173 / SMD-3896.';
 
 -- ---------------------------------------------------------------------------
 -- 5. thought_support_entries — the compatibility view
@@ -1048,7 +1089,9 @@ SELECT t.id                    AS thought_id,
        d.source_id,
        NULL::text              AS source_fingerprint,
        'derived_from'::text    AS relation,
-       1                       AS set_no,
+       -- No set: derived_from declares none, so it is listed, not judged (the
+       -- maintainer, 2026-12-18; support_of reads it state unknown).
+       NULL::int               AS set_no,
        'unknown'::text         AS coverage
   FROM thoughts t
   -- Each id once; an element that is not a thought id left out, the cast under
@@ -1069,7 +1112,7 @@ SELECT t.id                    AS thought_id,
    AND NOT EXISTS (SELECT 1 FROM thought_facets s WHERE s.thought_id = t.id AND s.kind = 'support' AND thought_facet_active(s));
 
 COMMENT ON VIEW thought_support_entries IS
-  'Every thought''s support entries, one row each (SMD-3896): an active support record''s (origin support, facet_id, source_fingerprint, relation, set_no — null for contradicts — and the record''s coverage), and, for a thought with a non-empty derived_from and no active support record, each derived_from element read as one set (origin derived_from, facet_id and source_fingerprint null, relation derived_from, set_no 1, coverage unknown), each id once, but an element naming the thought itself or not a thought id (a raw write can store one; the cast is guarded, so it never makes the view throw); a forgotten source is absent here rather than fallen, since 139 strips its id from derived_from. derived_from keeps its meaning and no stored row changes. Migration 173 / SMD-3896.';
+  'Every thought''s support entries, one row each (SMD-3896): an active support record''s (origin support, facet_id, source_fingerprint, relation, set_no — null for contradicts — and the record''s coverage), and, for a thought with a non-empty derived_from and no active support record, each derived_from element listed, not judged (origin derived_from, facet_id and source_fingerprint null, relation derived_from, set_no null — derived_from declares no set, as the maintainer decided 2026-12-18 — coverage unknown), each id once, but an element naming the thought itself or not a thought id (a raw write can store one; the cast is guarded, so it never makes the view throw); a forgotten source is absent here rather than listed forgotten, since 139 strips its id from derived_from. derived_from keeps its meaning and no stored row changes. Migration 173 / SMD-3896.';
 
 -- ---------------------------------------------------------------------------
 -- 6. support_dependents — what rests on a thought
@@ -1091,7 +1134,7 @@ AS $$
          AND e.value->>'source_id' = p_source::text
          AND thought_facet_active(f)
       UNION ALL
-      SELECT t.id, 'derived_from'::text, 'derived_from'::text, 1, NULL::uuid
+      SELECT t.id, 'derived_from'::text, 'derived_from'::text, NULL::int, NULL::uuid
         FROM thoughts t
        WHERE t.derived_from @> jsonb_build_array(p_source::text)
          AND t.id <> p_source
@@ -1102,7 +1145,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION support_dependents(uuid, integer) IS
-  'What rests on a thought (SMD-3896): each active support record naming p_source, one row per entry (origin support, its relation, set_no — null for contradicts — and the facet), through thought_facets_support_sources_idx; and each thought but p_source itself whose derived_from names it and that has no active support record (origin derived_from, relation derived_from, set_no 1), through 025''s idx_thoughts_derived_from. Ordered by thought_id, then set_no (nulls last); p_limit clamped to 1..2000 (default 500). One level; find_derivatives (025) and derivation_descendants (063) are unchanged. STABLE. Migration 173 / SMD-3896.';
+  'What rests on a thought (SMD-3896): each active support record naming p_source, one row per entry (origin support, its relation, set_no — null for contradicts — and the facet), through thought_facets_support_sources_idx; and each thought but p_source itself whose derived_from names it and that has no active support record (origin derived_from, relation derived_from, set_no null: derived_from declares no set, listed, not judged, as the maintainer decided 2026-12-18), through 025''s idx_thoughts_derived_from, by the id as stored: every public writer stores it lower-case (032''s validate_derived_from), and an upper-case id a raw write stored is read by the view and support_of, which cast it, but not found here. Ordered by thought_id, then set_no (nulls last); p_limit clamped to 1..2000 (default 500). One level; find_derivatives (025) and derivation_descendants (063) are unchanged. STABLE. Migration 173 / SMD-3896.';
 
 -- ---------------------------------------------------------------------------
 -- 7. The catalog's copy of the vocabulary
