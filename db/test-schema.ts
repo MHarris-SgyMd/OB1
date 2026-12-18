@@ -9935,9 +9935,9 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
 console.log("\n[158] Migration 174: ticket approvals — an operator key approves a ticket's text as board-sync copied it, hashed, the decider stamped from the envelope; the same approval again unchanged, another replacing it, closed_by naming the new row; a pinned hash in any case taken, one the copy does not match refused naming the title or the description; an agent key refused until the operator names it a decider, a capture-only key and a key with no agent id refused whatever their kind; no copy, another media type, a copy that is not JSON or holds no string title refused; a declared decider's approval not live once the declaration is withdrawn, and an agent's once it holds no key not revoked, one of two keys revoked leaving it live; matches_copy false once the copy changes; a withdrawal of the caller's own, an operator's of every open one, nothing to withdraw; the listing across tickets; append-only but for a window's close; the raises; the hashes equal sha256 of the text as UTF-8, a null description as the empty string; a re-apply keeping every row (SMD-5000)");
 {
   type J = Record<string, unknown>;
-  type Approval = { id: string; issue: string; title_sha256: string; description_sha256: string; text_copied_at: string; linear_updated_at: string | null; approved_at: string; policy: string | null; reasons: string | null; decider: { name: string; agent_id: string; kind: string | null; declared: boolean }; closed_at: string | null; close_reason: string | null; closed_by: string | null; withdrawn_by: { name: string } | null; live?: boolean; not_live?: string[] | null; matches_copy?: boolean | null };
-  type Ans = { outcome: string; code?: string; message?: string; differs?: string[]; approval?: Approval; replaced?: string | null; copy?: J; withdrawn?: Approval[] };
-  type Read = { issue: string | null; copy: J | null; approvals: Approval[]; truncated: boolean; closed_more: number | null };
+  type Approval = { id: string; seq: number; issue: string; title_sha256: string; description_sha256: string; text_copied_at: string; linear_updated_at: string | null; approved_at: string; policy: string | null; reasons: string | null; decider: { name: string; agent_id: string; kind: string | null; declared: boolean }; closed_at: string | null; close_reason: string | null; closed_by: string | null; withdrawn_by: { name: string } | null; live?: boolean; not_live?: string[] | null; matches_copy?: boolean | null };
+  type Ans = { outcome: string; code?: string; message?: string; problem?: string; kind?: string | null; agent_id?: string; differs?: string[]; approval?: Approval; replaced?: string | null; copy?: J; withdrawn?: Approval[] };
+  type Read = { issue: string | null; copy: J | null; approvals: Approval[]; truncated?: boolean; next_before_seq?: number | null; history_truncated?: boolean; closed_more?: number };
   const file = files.find((f) => f.endsWith("_ticket_approvals.sql")) ?? "no _ticket_approvals.sql";
   const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
   const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
@@ -9975,7 +9975,7 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
       (await db.query<{ r: Ans }>(`SELECT approve_ticket($1, $2, $3, $4, $5, $6::jsonb) AS r`,
         [o.issue ?? "smd-9101", o.policy ?? null, o.reasons ?? null, o.t ?? null, o.d ?? null, actor ? JSON.stringify(actor) : null])).rows[0].r;
     const withdraw = async (actor: object, issue = "SMD-9101") => (await db.query<{ r: Ans }>(`SELECT withdraw_ticket_approval($1, $2::jsonb) AS r`, [issue, JSON.stringify(actor)])).rows[0].r;
-    const read = async (issue: string | null) => (await db.query<{ r: Read }>(`SELECT ticket_approvals($1) AS r`, [issue])).rows[0].r;
+    const read = async (issue: string | null, before: number | null = null) => (await db.query<{ r: Read }>(`SELECT ticket_approvals($1, $2) AS r`, [issue, before])).rows[0].r;
 
     // The shape: two tables, each commented naming 174, each with its two refusing triggers; eleven functions naming 174.
     const notes = (await db.query<{ t: string; c: string | null }>(`SELECT t, obj_description(to_regclass(t), 'pg_class') AS c FROM unnest(ARRAY['ticket_approvals', 'approval_deciders']) t`)).rows;
@@ -10033,7 +10033,7 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
     await db.query(`UPDATE ob1_agent_keys SET revoked_at = now() WHERE key_hash = $1`, [hex("[158] [158] op2 1")]);
     const revokedOut = await approve(OP2);
     await db.query(`UPDATE ob1_agent_keys SET revoked_at = NULL WHERE key_hash = $1`, [hex("[158] [158] op2 1")]);
-    assert(bot.code === "NOT_A_DECIDER" && cap.code === "READ_ONLY_KEY" && noScope.code === "READ_ONLY_KEY" && readScope.code === "READ_ONLY_KEY" && /states no write scope/.test(noScope.message ?? "")
+    assert(bot.code === "NOT_A_DECIDER" && bot.kind === "agent" && bot.agent_id === BOT.agent_id && byName.kind === null && cap.code === "READ_ONLY_KEY" && noScope.code === "READ_ONLY_KEY" && readScope.code === "READ_ONLY_KEY" && /states no write scope/.test(noScope.message ?? "")
         && nobody.code === "APPROVAL_UNATTRIBUTED" && byName.code === "NOT_A_DECIDER" && noScopeOut.code === "READ_ONLY_KEY"
         && keyless.code === "NO_ACTIVE_KEY" && /holds no key that is not revoked/.test(keyless.message ?? "") && revokedOut.code === "NO_ACTIVE_KEY"
         && /\(agent [0-9a-f-]{36}, of kind none\) is not a decider/.test(byName.message ?? "") && (await read("SMD-9101")).approvals.length === before,
@@ -10041,7 +10041,8 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
 
     // No copy, another media type, a copy that is not JSON, one with no string title.
     const copies = await Promise.all(["SMD-9100", "SMD-9103", "SMD-9104", "SMD-9105"].map((issue) => approve(OP, { issue })));
-    assert(copies.every((c) => c.outcome === "refused" && c.code === "NO_BOARD_COPY")
+    assert(copies.every((c) => c.outcome === "refused" && c.code === "NO_BOARD_COPY") && JSON.stringify(copies.map((c) => c.problem)) === JSON.stringify(["no_copy", "media_type", "not_json", "shape"])
+        && (await read("SMD-9103")).copy?.problem_code === "media_type"
         && /holds no copy/.test(copies[0].message ?? "") && /is text\/markdown, not the issue's JSON/.test(copies[1].message ?? "") && /is not JSON/.test(copies[2].message ?? "") && /no string title/.test(copies[3].message ?? ""),
       `no copy, a markdown copy, one that is not JSON and one with no string title are each refused NO_BOARD_COPY, saying which (${copies.map((c) => c.message).join(" | ")})`);
 
@@ -10118,7 +10119,7 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
     // The listing across tickets: the open approvals, the newest first, each read against its own ticket's copy.
     const listed = await read(null);
     const mine = listed.approvals.filter((a) => a.issue.startsWith("SMD-91"));
-    assert(listed.issue === null && listed.copy === null && listed.truncated === false && mine.length === 1 && mine[0].issue === "SMD-9102" && mine[0].matches_copy === true && mine[0].live === true,
+    assert(listed.issue === null && listed.copy === null && listed.truncated === false && listed.next_before_seq === null && mine.length === 1 && mine[0].issue === "SMD-9102" && mine[0].matches_copy === true && mine[0].live === true,
       `with no ticket, the open approvals on every ticket, each matched against its own copy (${JSON.stringify(mine.map((a) => [a.issue, a.matches_copy]))})`);
 
     // Append-only but for closing a window: a closed row is not reopened or edited, nothing is deleted, a declaration's label is held.
@@ -10157,7 +10158,7 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
     const history = await read("SMD-9102");
     const closedSeqs = (await db.query<{ id: string }>(`SELECT id::text FROM ticket_approvals WHERE issue = 'SMD-9102' AND closed_at IS NOT NULL ORDER BY seq DESC LIMIT 100`)).rows.map((r) => r.id);
     const openOnes = history.approvals.filter((a) => a.closed_at === null);
-    assert(history.truncated === true && history.closed_more === 5 && openOnes.length === 1 && openOnes[0].id === nullDesc.approval!.id
+    assert(history.history_truncated === true && history.truncated === undefined && history.closed_more === 5 && openOnes.length === 1 && openOnes[0].id === nullDesc.approval!.id
         && history.approvals.length === 101 && JSON.stringify(history.approvals.filter((a) => a.closed_at !== null).map((a) => a.id).sort()) === JSON.stringify([...closedSeqs].sort()),
       `one ticket's read holds its open approval and its newest 100 closed ones, truncated, counting the 5 older left out (${history.approvals.length}, ${history.closed_more})`);
 
@@ -10165,7 +10166,15 @@ console.log("\n[158] Migration 174: ticket approvals — an operator key approve
     await db.query(`INSERT INTO ticket_approvals (issue, title_sha256, description_sha256, text_copied_at, decider_name, decider_agent_id, decider_kind, decider_declared, approved_at)
        SELECT 'TRX-' || g, repeat('0', 64), repeat('0', 64), now(), '[158] op2', $1::uuid, 'operator', false, now() FROM generate_series(1, 1001) g`, [OP2.agent_id]);
     const many = await read(null);
-    assert(many.truncated === true && many.closed_more === null && many.approvals.length === 1000 && many.approvals[0].issue === "TRX-1001" && many.approvals[999].issue === "TRX-2",
+    const page2 = await read(null, many.next_before_seq ?? null);
+    const ids1 = new Set(many.approvals.map((a) => a.id));
+    let pagedOne = "no raise";
+    try { await read("SMD-9102", 5); } catch (e) { pagedOne = (e as Error).message; }
+    assert(many.next_before_seq === many.approvals[999].seq && page2.truncated === false && page2.next_before_seq === null
+        && page2.approvals.some((a) => a.issue === "TRX-1") && page2.approvals.every((a) => !ids1.has(a.id) && a.seq < many.next_before_seq!)
+        && /p_before_seq pages the listing across tickets/.test(pagedOne),
+      `a truncated listing names the seq that reads its next page, and that page holds the rest, older, none twice; a ticket's own read refuses a cursor (${many.next_before_seq}, ${page2.approvals.length}, ${pagedOne.slice(0, 60)})`);
+    assert(many.truncated === true && many.approvals.length === 1000 && many.approvals[0].issue === "TRX-1001" && many.approvals[999].issue === "TRX-2",
       `the listing across tickets holds 1000 open approvals, the newest first, and says more are open (${many.truncated}, ${many.approvals.length}, ${many.approvals[0]?.issue})`);
 
     // A re-apply keeps every row and both declarations' history.

@@ -496,7 +496,7 @@ const FUNCTIONS = [
   // CASCADE, and are named anyway).
   "approve_ticket(text, text, text, text, text, jsonb)",
   "withdraw_ticket_approval(text, jsonb)",
-  "ticket_approvals(text)",
+  "ticket_approvals(text, bigint)",
   "declare_approval_decider(text, boolean)",
   "ob1_approvals_guard()",
   "ob1_approval_actor(jsonb, text)",

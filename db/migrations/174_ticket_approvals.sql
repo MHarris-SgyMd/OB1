@@ -125,16 +125,23 @@
 --        withdrawn}. An operator closes every open approval on the ticket; any
 --        other key its own. Refused: a key with no agent id, an envelope not
 --        stating `write`.
---      * ticket_approvals(p_issue): jsonb {issue, copy, approvals, truncated,
---        closed_more}: the ticket's open approvals and its newest 100 closed
---        ones, in the order written, each with live, not_live and
---        matches_copy; `closed_more` counts the older closed ones left out
---        (a decider's re-approvals grow a ticket's history without bound, and
---        one read of all of it would pass jsonb's size limit), `truncated` says
---        there are any. With p_issue NULL, the open approvals on every ticket,
---        the newest first, at most 1000, with `truncated`: one key's many
---        approvals can fill that window, so a reader that finds it truncated
---        reads the tickets it cares about one by one. STABLE.
+--      * ticket_approvals(p_issue, p_before_seq): with a ticket, jsonb {issue,
+--        copy, approvals, history_truncated, closed_more}: its open approvals
+--        and its newest 100 closed ones, in the order written, each with live,
+--        not_live and matches_copy; `closed_more` counts the older closed ones
+--        left out (a decider's re-approvals grow a ticket's history without
+--        bound, and one read of all of it would pass jsonb's size limit),
+--        `history_truncated` says there are any (every open one is there).
+--        With p_issue NULL, {approvals, truncated, next_before_seq}: the open
+--        approvals on every ticket, the newest first, a page of 1000; an
+--        approval stays open until replaced or withdrawn, a Done ticket's too,
+--        so the open ones only grow, and a reader that must see them all (the
+--        runner finding approved tickets to mirror its label onto) pages on
+--        with p_before_seq set to next_before_seq. Each row carries its seq.
+--        The copy's problem carries a problem_code (no_copy, media_type,
+--        not_json, shape), and NO_BOARD_COPY its `problem`, so a caller tells
+--        "not copied yet" from a malformed copy without reading the message;
+--        NOT_A_DECIDER carries the key's kind and agent_id. STABLE.
 --      * declare_approval_decider(p_label, p_declared): the operator's.
 --      The refusals are outcomes; a malformed argument (22023), an envelope
 --      naming nobody (42501) and a transaction above READ COMMITTED (0A000)
@@ -427,7 +434,7 @@ COMMENT ON FUNCTION ob1_approval_not_live(uuid) IS
 -- present false with a problem when there is none, or it can't be read as the
 -- issue's JSON with a string title.
 CREATE OR REPLACE FUNCTION ob1_approval_copy(p_issue text,
-  OUT present boolean, OUT problem text, OUT title_sha256 text, OUT description_sha256 text,
+  OUT present boolean, OUT problem text, OUT problem_code text, OUT title_sha256 text, OUT description_sha256 text,
   OUT copied_at timestamptz, OUT linear_updated_at text)
 LANGUAGE plpgsql
 STABLE
@@ -441,21 +448,25 @@ BEGIN
   SELECT * INTO v_src FROM thought_sources s WHERE s.system = 'linear' AND s.identity = p_issue;
   IF v_src.thought_id IS NULL THEN
     problem := 'board-sync holds no copy of this ticket';
+    problem_code := 'no_copy';
     RETURN;
   END IF;
   IF v_src.media_type IS DISTINCT FROM 'application/vnd.linear.issue+json' THEN
     problem := format('board-sync''s copy of this ticket is %s, not the issue''s JSON', left(v_src.media_type, 80));
+    problem_code := 'media_type';
     RETURN;
   END IF;
   BEGIN
     v_json := v_src.canonical::jsonb;
   EXCEPTION WHEN others THEN
     problem := 'board-sync''s copy of this ticket is not JSON';
+    problem_code := 'not_json';
     RETURN;
   END;
   IF jsonb_typeof(v_json) IS DISTINCT FROM 'object' OR jsonb_typeof(v_json->'title') IS DISTINCT FROM 'string'
      OR (v_json ? 'description' AND jsonb_typeof(v_json->'description') NOT IN ('string', 'null')) THEN
     problem := 'board-sync''s copy of this ticket holds no string title, or a description that is neither text nor null';
+    problem_code := 'shape';
     RETURN;
   END IF;
   present := true;
@@ -466,7 +477,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_approval_copy(text) IS
-  'The brain''s copy of a ticket''s text, board-sync''s canonical of the issue (thought_sources, system linear, identity the ticket key): sha256 hex of its title and of its description (null as the empty string), when the copy was written and the issue''s updatedAt in it; present false with a problem when there is no copy, or it is not the issue''s JSON with a string title. Migration 174 / SMD-5000.';
+  'The brain''s copy of a ticket''s text, board-sync''s canonical of the issue (thought_sources, system linear, identity the ticket key): sha256 hex of its title and of its description (null as the empty string), when the copy was written and the issue''s updatedAt in it; present false with a problem and its problem_code when there is no copy (no_copy: board-sync has not copied the ticket, or it is outside the boards board-sync reads), or the copy is another media type (media_type), not JSON (not_json) or not the issue''s JSON with a string title (shape). Migration 174 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION ob1_approval_json(a ticket_approvals)
 RETURNS jsonb
@@ -474,14 +485,14 @@ LANGUAGE sql
 STABLE
 AS $$
   SELECT jsonb_build_object(
-    'id', a.id, 'issue', a.issue, 'title_sha256', a.title_sha256, 'description_sha256', a.description_sha256,
+    'id', a.id, 'seq', a.seq, 'issue', a.issue, 'title_sha256', a.title_sha256, 'description_sha256', a.description_sha256,
     'text_copied_at', a.text_copied_at, 'linear_updated_at', a.linear_updated_at, 'policy', a.policy, 'reasons', a.reasons,
     'decider', jsonb_build_object('name', a.decider_name, 'agent_id', a.decider_agent_id, 'kind', a.decider_kind, 'declared', a.decider_declared),
     'approved_at', a.approved_at, 'closed_at', a.closed_at, 'close_reason', a.close_reason, 'closed_by', a.closed_by,
     'withdrawn_by', CASE WHEN a.withdrawn_by_name IS NOT NULL THEN jsonb_build_object('name', a.withdrawn_by_name, 'agent_id', a.withdrawn_by_agent_id) END)
 $$;
 COMMENT ON FUNCTION ob1_approval_json(ticket_approvals) IS
-  'One approval as jsonb: id, issue, title_sha256, description_sha256, text_copied_at, linear_updated_at, policy, reasons, decider {name, agent_id, kind, declared}, approved_at, closed_at, close_reason, closed_by, withdrawn_by {name, agent_id}. Migration 174 / SMD-5000.';
+  'One approval as jsonb: id, seq (the order written, the listing''s cursor), issue, title_sha256, description_sha256, text_copied_at, linear_updated_at, policy, reasons, decider {name, agent_id, kind, declared}, approved_at, closed_at, close_reason, closed_by, withdrawn_by {name, agent_id}. Migration 174 / SMD-5000.';
 
 -- READ COMMITTED alone, checked before a writer reads anything (068's rule).
 CREATE OR REPLACE FUNCTION ob1_approval_begin(p_issue text, p_what text)
@@ -545,7 +556,7 @@ BEGIN
       'message', format('the key %s states no write scope (a read or capture-only key), so it may not approve', v_who.name));
   END IF;
   IF v_who.kind IS DISTINCT FROM 'operator' AND NOT v_who.declared THEN
-    RETURN jsonb_build_object('outcome', 'refused', 'code', 'NOT_A_DECIDER',
+    RETURN jsonb_build_object('outcome', 'refused', 'code', 'NOT_A_DECIDER', 'kind', v_who.kind, 'agent_id', v_who.agent_id,
       'message', format('the key %s (agent %s, of kind %s) is not a decider: an operator key approves, or a key the operator named a decider (declare_approval_decider)', v_who.name, v_who.agent_id, COALESCE(v_who.kind, 'none')));
   END IF;
   -- The live rule's other half, at the write: an agent holding no key not
@@ -556,7 +567,7 @@ BEGIN
   END IF;
   SELECT * INTO v_copy FROM ob1_approval_copy(v_issue);
   IF NOT v_copy.present THEN
-    RETURN jsonb_build_object('outcome', 'refused', 'code', 'NO_BOARD_COPY', 'message', format('%s: %s', v_issue, v_copy.problem));
+    RETURN jsonb_build_object('outcome', 'refused', 'code', 'NO_BOARD_COPY', 'problem', v_copy.problem_code, 'message', format('%s: %s', v_issue, v_copy.problem));
   END IF;
   v_copy_j := jsonb_build_object('title_sha256', v_copy.title_sha256, 'description_sha256', v_copy.description_sha256,
     'copied_at', v_copy.copied_at, 'linear_updated_at', v_copy.linear_updated_at);
@@ -650,7 +661,7 @@ $$;
 COMMENT ON FUNCTION ob1_approval_read(ticket_approvals, text, text) IS
   'One approval as ticket_approvals shows it: ob1_approval_json''s fields, live (open, its agent a decider now and holding a key not revoked), not_live (replaced or withdrawn when closed, else ob1_approval_not_live''s reasons; null when live), and matches_copy (both hashes equal the copy''s given; null with no copy). Migration 174 / SMD-5000.';
 
-CREATE OR REPLACE FUNCTION ticket_approvals(p_issue text DEFAULT NULL)
+CREATE OR REPLACE FUNCTION ticket_approvals(p_issue text DEFAULT NULL, p_before_seq bigint DEFAULT NULL)
 RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
@@ -661,17 +672,26 @@ DECLARE
   v_rows  jsonb;
   v_more  boolean;
   v_closed bigint;
+  v_last  bigint;
 BEGIN
   IF p_issue IS NULL THEN
     -- Every ticket's open approvals, the newest first, each against its own
-    -- ticket's copy.
-    SELECT COALESCE(jsonb_agg(r.j ORDER BY r.seq DESC), '[]'::jsonb), bool_or(r.n > 1000)
-      INTO v_rows, v_more
+    -- ticket's copy, a page of 1000 at a time: an approval stays open until
+    -- it is replaced or withdrawn, so the open ones only grow, and a reader
+    -- that must find every approved ticket (the runner mirroring its label)
+    -- pages on with next_before_seq (review pass 5).
+    SELECT COALESCE(jsonb_agg(r.j ORDER BY r.seq DESC), '[]'::jsonb), bool_or(r.n > 1000), min(r.seq)
+      INTO v_rows, v_more, v_last
       FROM (SELECT a.seq, count(*) OVER () AS n, ob1_approval_read(a, c.title_sha256, c.description_sha256) AS j
-              FROM (SELECT * FROM ticket_approvals x WHERE x.closed_at IS NULL ORDER BY x.seq DESC LIMIT 1001) a
+              FROM (SELECT * FROM ticket_approvals x WHERE x.closed_at IS NULL AND (p_before_seq IS NULL OR x.seq < p_before_seq)
+                     ORDER BY x.seq DESC LIMIT 1001) a
               CROSS JOIN LATERAL ob1_approval_copy(a.issue) c
              ORDER BY a.seq DESC LIMIT 1000) r;
-    RETURN jsonb_build_object('issue', NULL, 'copy', NULL, 'approvals', v_rows, 'truncated', COALESCE(v_more, false), 'closed_more', NULL);
+    RETURN jsonb_build_object('issue', NULL, 'copy', NULL, 'approvals', v_rows, 'truncated', COALESCE(v_more, false),
+      'next_before_seq', CASE WHEN COALESCE(v_more, false) THEN v_last END);
+  END IF;
+  IF p_before_seq IS NOT NULL THEN
+    RAISE EXCEPTION USING MESSAGE = 'ticket_approvals: p_before_seq pages the listing across tickets; a ticket''s own read takes none', ERRCODE = 'invalid_parameter_value';
   END IF;
   v_issue := ob1_work_claim_issue(p_issue);
   SELECT * INTO v_copy FROM ob1_approval_copy(v_issue);
@@ -688,12 +708,12 @@ BEGIN
   RETURN jsonb_build_object('issue', v_issue,
     'copy', CASE WHEN v_copy.present THEN jsonb_build_object('title_sha256', v_copy.title_sha256, 'description_sha256', v_copy.description_sha256,
                                                           'copied_at', v_copy.copied_at, 'linear_updated_at', v_copy.linear_updated_at)
-                 ELSE jsonb_build_object('problem', v_copy.problem) END,
-    'approvals', v_rows, 'truncated', v_closed > 0, 'closed_more', v_closed);
+                 ELSE jsonb_build_object('problem', v_copy.problem, 'problem_code', v_copy.problem_code) END,
+    'approvals', v_rows, 'history_truncated', v_closed > 0, 'closed_more', v_closed);
 END;
 $$;
-COMMENT ON FUNCTION ticket_approvals(text) IS
-  'A ticket''s open approvals and its newest 100 closed ones, in the order written, each read with live, not_live and matches_copy, closed_more counting the older closed ones left out and truncated saying there are any, and the brain''s copy of its text ({title_sha256, description_sha256, copied_at, linear_updated_at}, or {problem}); with p_issue NULL, the open approvals on every ticket, the newest first, at most 1000, truncated saying more are open (closed_more null). Takes no actor: a role holding the claims group, and the server and capture groups'' SELECTs on thought_sources, ob1_agent_keys and ob1_agents, reads every approval, reasons included. Raises on a malformed ticket key (22023). Migration 174 / SMD-5000.';
+COMMENT ON FUNCTION ticket_approvals(text, bigint) IS
+  'A ticket''s open approvals and its newest 100 closed ones, in the order written, each read with live, not_live and matches_copy, closed_more counting the older closed ones left out and history_truncated saying there are any, and the brain''s copy of its text ({title_sha256, description_sha256, copied_at, linear_updated_at}, or {problem, problem_code}); with p_issue NULL, the open approvals on every ticket, the newest first, a page of at most 1000, truncated saying more are open and next_before_seq the p_before_seq that reads the next page (a ticket''s own read refuses p_before_seq, 22023). Takes no actor: a role holding the claims group, and the server and capture groups'' SELECTs on thought_sources, ob1_agent_keys and ob1_agents, reads every approval, reasons included. Raises on a malformed ticket key (22023). Migration 174 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION declare_approval_decider(p_label text, p_declared boolean DEFAULT true)
 RETURNS jsonb
