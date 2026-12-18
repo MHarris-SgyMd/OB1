@@ -3969,7 +3969,11 @@ export interface ThoughtStore {
     order?: AgendaOrder;
     /** The call's own weights (SMD-4193), overriding the defaults by name: 123's agenda takes them and checks them as 122 does, refusing a bad one 22023. */
     weights?: Partial<PriorityWeights>;
-    /** A ceiling on the call's statement, in ms (plan_context's deadline, SMD-2684); a stricter role or database setting is kept. Past it the call throws 57014. */
+    /**
+     * A ceiling on the call, in ms (plan_context's deadline, SMD-2684), counted from the call: time spent waiting for a
+     * pool connection is taken off it (SMD-5392 review pass 3). A stricter role or database setting is kept. Past it
+     * the call throws 57014.
+     */
     timeoutMs?: number;
   }): Promise<AgendaResult>;
   /**

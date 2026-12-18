@@ -7395,6 +7395,8 @@ const REST_CLIENT = "a script still to port; it becomes a REST-core client throu
  * thought-enrichment's enrich-thoughts.mjs, backfill-type.mjs and backfill-sensitivity.mjs (SMD-2139),
  * the first writers — the two backfills since one db/ script, db/backfill-metadata.ts, and the enrichment
  * retired for db/retag.ts (SMD-3318).
+ * Four more went to the REST core through rest-client (SMD-2140): atomizer's audit-gmail-pipeline.mjs,
+ * backfill-gmail-correspondents.mjs (no line of its own), re-atomize-gmail-thought.mjs and lib/entity-resolver.mjs.
  */
 const POSTGREST_EXCEPTIONS = new Map<string, CountedException>([
   // Imports → the ingestion contract (after SMD-2136).
@@ -7407,9 +7409,6 @@ const POSTGREST_EXCEPTIONS = new Map<string, CountedException>([
   ["recipes/fingerprint-dedup-backfill/backfill-fingerprints.mjs", POSTGREST("superseded by migration 023; the file is removed", "SMD-2145", 1)],
   // Maintenance scripts → clients of the REST core.
   ["recipes/fingerprint-dedup-backfill/delete-duplicates.mjs", POSTGREST(`${REST_CLIENT}, its deletes through delete_thought`, "SMD-2145", 1)],
-  ["recipes/atomizer/audit-gmail-pipeline.mjs", POSTGREST(REST_CLIENT, "SMD-2140", 2)],
-  ["recipes/atomizer/lib/entity-resolver.mjs", POSTGREST(`${REST_CLIENT} (backfill-gmail-correspondents.mjs reaches the gateway through it)`, "SMD-2140", 2)],
-  ["recipes/atomizer/re-atomize-gmail-thought.mjs", POSTGREST(`${REST_CLIENT}, its thought writes through upsert_thought and delete_thought`, "SMD-2140", 2)],
   ["recipes/authorship-edges/lib/author-edges.mjs", POSTGREST(`${REST_CLIENT} (backfill-authorship.mjs reaches the gateway through it)`, "SMD-2141", 2)],
   ["recipes/typed-edge-classifier/classify-edges.mjs", POSTGREST(REST_CLIENT, "SMD-2141", 1)],
   ["recipes/wiki-synthesis/scripts/synthesize-wiki.mjs", POSTGREST(REST_CLIENT, "SMD-2143", 1)],
@@ -12740,9 +12739,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["primitives/troubleshooting/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/atomizer/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/atomizer/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
-  ["recipes/atomizer/backfill-gmail-correspondents.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/atomizer/re-atomize-gmail-thought.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
+  ["recipes/atomizer/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/authorship-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/authorship-edges/backfill-authorship.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/chatgpt-conversation-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
