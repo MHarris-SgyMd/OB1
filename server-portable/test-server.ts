@@ -15429,6 +15429,8 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
   const say = await import("./render.ts");
   const ID = "39000000-0000-4000-8000-000000000001", FP = "a".repeat(64);
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  // A thought's line in the reply: its first line is the rule, then a line a thought.
+  const lineOf = (t: object) => (say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [t] } } as never).content[0] as { text: string }).text.split("\n")[1];
   const thought = (validity: string, review: string, freshness: string, version: { fingerprint: string; seq: number | null } = { fingerprint: FP, seq: 7 }) =>
     ({ id: ID, found: true as const, version, validity: { state: validity, found: validity === "unknown" ? "unchallenged" : validity, records: [], settledMore: 0 },
        review: { state: review, records: [] }, freshness: { state: freshness, kinds: [], records: [] }, unread: [] }) as never;
@@ -15477,10 +15479,9 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
       && unreadMoved.every((e) => said(e) === "false|freshness:stale|") && said(fallsEdited) === `false|validity:unresolved|${OTHER}`
       && said(noOthers) === "true||" && same(gone(true).othersMoved, []) && said(requestedOther) === "false|freshness:requested|",
     `a row stale only through other thoughts' edits is not counted, those thoughts listed once, lower-cased and sorted; a row on its own text counts, in any case; a requested row still leaves it out, one naming only another thought too, and names none; a moved list that cannot be read counts; the falling side stays out on validity (${[othersOnly, ownToo, plusRequested, fallsEdited].map(said).join(" ; ")})`);
-  const othersReply = say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [revalidated({ id: ID, fingerprint: FP, seq: 7 }, staleBy([lrow("stale", [OTHER])]))] } } as never);
-  const othersLine = (othersReply.content[0] as { text: string }).text.split("\n")[1];
-  const bothLine = (say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [revalidated({ id: ID, fingerprint: FP, seq: 7 }, staleBy([lrow("stale", [OTHER]), lrow("stale", [ID])]))] } } as never).content[0] as { text: string }).text.split("\n")[1];
-  const requestedLine = (say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [revalidated({ id: ID, fingerprint: FP, seq: 7 }, staleBy([lrow("stale", [OTHER]), lrow("requested", [])]))] } } as never).content[0] as { text: string }).text.split("\n")[1];
+  const atHeld = (rows: object[]) => lineOf(revalidated({ id: ID, fingerprint: FP, seq: 7 }, staleBy(rows)));
+  const othersLine = atHeld([lrow("stale", [OTHER])]), bothLine = atHeld([lrow("stale", [OTHER]), lrow("stale", [ID])]);
+  const requestedLine = atHeld([lrow("stale", [OTHER]), lrow("requested", [])]);
   assert(othersLine === `- ${ID}: fit to act on; views stale only through 1 other thought(s) edited or removed, not counted; at the version held (now seq 7).`
       && bothLine === `- ${ID}: NOT fit to act on (freshness stale); also views stale through 1 other thought(s) edited or removed; at the version held (now seq 7).`
       && requestedLine === `- ${ID}: NOT fit to act on (freshness requested); views stale only through 1 other thought(s) edited or removed, not counted; at the version held (now seq 7).`
@@ -15511,7 +15512,6 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
   // case the input is read in.
   const blindSame = revalidated({ id: ID, fingerprint: FP, seq: 6 }, auditUnread);
   const capsStored = revalidated({ id: ID, fingerprint: FP }, thought("unchallenged", "none", "none", { fingerprint: FP.toUpperCase(), seq: 7 }));
-  const lineOf = (t: object) => (say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [t] } } as never).content[0] as { text: string }).text.split("\n")[1];
   assert(blindSame.moved === false && blindSame.auditUnread && !nullNull.auditUnread && blindSeq.auditUnread && capsStored.textMoved === false && capsStored.moved === false
       && lineOf({ ...blindSame, id: ID }) === `- ${ID}: fit to act on; its fingerprint as held (no seq compared: the audit log could not be read, so an event since is not seen) (now seq unread).`
       && lineOf({ ...blindSeq, id: ID }) === `- ${ID}: fit to act on; nothing compared: no fingerprint held, and no seq compared: the audit log could not be read (now seq unread).`,

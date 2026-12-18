@@ -10,9 +10,9 @@
 // `moved` compares what the client held, either part: an edit, or any later event on the thought (a metadata change, a
 // trust change). A seq held as null is a thought read at no event, as validity gives one whose log holds none, and is
 // compared (review pass 1: the schema refused it); a seq not given is not. Where the audit log could not be read now
-// (`unread` names `audit`), the seq reads null for every thought, and the seq is not compared. Neither says whether the thought may
-// be acted on: a thought superseded since writes its event on the thought that supersedes it, and answers unmoved and
-// not eligible, superseded.
+// (`unread` names `audit`), the seq reads null for every thought, and the seq is not compared. Neither says whether the
+// thought may be acted on: a thought superseded since writes its event on the thought that supersedes it, and answers
+// unmoved and not eligible, superseded.
 
 import type { Principal } from "../auth.ts";
 import type { ValidityThought } from "../validity.ts";
@@ -21,7 +21,10 @@ import { eligibilityOf, type IneligibleReason } from "./eligible.ts";
 import { ok, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 
-/** A thought's version: its content fingerprint and its newest audit seq (null where its log holds no event, and wherever the audit log could not be read: `auditUnread`). */
+/**
+ * A thought's version: its content fingerprint and its newest audit seq (null where its log holds no event, and
+ * wherever the audit log could not be read: `auditUnread`).
+ */
 export type ThoughtVersion = { fingerprint: string; seq: number | null };
 
 /**
