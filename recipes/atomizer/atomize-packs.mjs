@@ -35,7 +35,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { atomizeText } from "../_shared/atomize-text.mjs";
+import { assertProviderReady, atomizeText } from "../_shared/atomize-text.mjs";
 import { loadEnv } from "./lib/env.mjs";
 
 // Load .env.local resolved relative to this script, not pwd. Lets users run
@@ -513,7 +513,14 @@ async function main() {
   console.log(`Sources: ${sources.join(", ")}\n`);
 
   if (!opts.dryRun && providerName === "claude-cli") {
-    console.log("NOTE: provider=claude-cli must be run from a STANDALONE terminal, not inside Claude Code.\n");
+    // What every call would refuse (a Claude Code session, a CLAUDE_CLI_ENV of
+    // values, no temporary directory) stops the run here, not once a memory.
+    try {
+      assertProviderReady({ provider: "claude-cli" });
+    } catch (err) {
+      console.error(err.message);
+      process.exit(1);
+    }
   }
 
   const reports = [];

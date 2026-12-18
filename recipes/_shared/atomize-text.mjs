@@ -41,7 +41,7 @@
  * Responses must contain a valid JSON array of non-empty strings.
  */
 
-import { inClaudeCodeSession, spawnClaudeCli } from "./claude-cli.mjs";
+import { checkClaudeCliReady, inClaudeCodeSession, spawnClaudeCli } from "./claude-cli.mjs";
 
 /** The provider a caller that names none gets. */
 export const DEFAULT_PROVIDER = "openrouter";
@@ -245,9 +245,12 @@ export const KNOWN_PROVIDERS = new Set(["openrouter", "anthropic", "claude-cli"]
 
 /**
  * Every configuration error a run can know before its first call, in one
- * place: an unknown provider, a missing key for the HTTP providers, and the
- * Claude CLI inside a Claude Code session. atomizeText calls it per call;
- * gmail-smart-pull's pull-gmail.mjs calls it ONCE at startup, because its
+ * place: an unknown provider, a missing key for the HTTP providers, and for
+ * the Claude CLI a Claude Code session, a CLAUDE_CLI_ENV that is not a list
+ * of names, or a temporary directory that cannot take its working folder
+ * (claude-cli.mjs's checkClaudeCliReady). atomizeText calls it per call;
+ * gmail-smart-pull's pull-gmail.mjs and atomize-packs.mjs call it ONCE at
+ * startup, because pull-gmail's
  * per-email catch falls back to a whole-email record and continues — a run
  * misconfigured this way would otherwise ingest the whole corpus un-atomized
  * with exit 0 and a stats field to show it. Throws with the remedy in the
@@ -274,6 +277,7 @@ export function assertProviderReady({ provider = DEFAULT_PROVIDER, anthropicApiK
       "terminal, or pass provider='openrouter' | 'anthropic'.",
     );
   }
+  if (provider === "claude-cli") checkClaudeCliReady();
 }
 
 /**

@@ -7,9 +7,9 @@
  * would carry, so a fix here stays one edit.
  *
  * We run the `claude` CLI as an argv array with NO shell (SMD-1251), pipe the
- * prompt via stdin so it never touches a command line, and strip the
- * environment variables that Claude CLI uses to detect a nested session —
- * otherwise it refuses to run.
+ * prompt via stdin so it never touches a command line, and give it an
+ * environment of its own (below), which never holds the variables by which
+ * the CLI detects a nested session — otherwise it refuses to run.
  *
  * `claude -p` is an agent, and the text it is handed is untrusted (mail,
  * exported memories). So every spawn runs it shut in (SMD-5449): no tools, no
@@ -22,7 +22,7 @@
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 
 /**
  * The flags every spawn adds after the caller's, which leave the model no way
@@ -45,9 +45,9 @@ export const SHUT_IN_ARGS = Object.freeze([
 /**
  * The variables the child is given (by exact name; on Windows, which reads
  * names in any case, by their upper case): what the CLI needs to run, the
- * POSIX locale categories, the proxies in either spelling with the CA files, and what it needs
- * to find its own sign-in (`claude auth login`'s, or the token
- * `claude setup-token` makes) — never a recipe's keys. ANTHROPIC_API_KEY is
+ * POSIX locale categories, the proxies in either spelling with the CA files,
+ * and what it needs to find its own sign-in (`claude auth login`'s, or the
+ * token `claude setup-token` makes) — never a recipe's keys. ANTHROPIC_API_KEY is
  * not among them: it is the `anthropic` provider's key, and with it set the
  * CLI would bill it instead of its own sign-in. CLAUDE_CLI_ENV names more.
  */
@@ -67,11 +67,11 @@ export const CHILD_ENV_KEYS = new Set([
 ]);
 
 /**
- * Set on every child, over anything else: no auto-memory folder under the
- * config's projects/ (one a spawn without it, each named for its temporary
- * folder), and none of the CLI's own background traffic (telemetry, error
- * reports, the update check). Measured on 2.1.349: with the first, a spawn
- * leaves nothing under projects/.
+ * Set on every child, over anything else: no auto-memory (without it each
+ * spawn left an empty memory folder under the config's projects/, named for
+ * its temporary folder), and none of the CLI's own background traffic
+ * (telemetry, error reports, the update check). Measured on 2.1.349: with the
+ * first, a spawn leaves nothing under projects/.
  */
 export const CHILD_ENV_FIXED = Object.freeze({
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
@@ -82,9 +82,10 @@ export const CHILD_ENV_FIXED = Object.freeze({
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
- * Environment variable keys that must be stripped from child processes
- * to prevent Claude CLI from detecting it's inside a Claude Code session.
- * The union of the two lists the recipes kept apart before SMD-1317.
+ * The variables by which the CLI detects a Claude Code session, which would
+ * make it refuse to run. None is in CHILD_ENV_KEYS, and buildCleanEnv drops
+ * each even when CLAUDE_CLI_ENV names it. The union of the two lists the
+ * recipes kept apart before SMD-1317.
  */
 export const STRIP_KEYS = new Set([
   "CLAUDECODE",
@@ -100,17 +101,18 @@ export const STRIP_KEYS = new Set([
  * names CLAUDE_CLI_ENV lists, comma- or space-separated
  * (`CLAUDE_CLI_ENV=ANTHROPIC_API_KEY` for a CLI signed in by that key, or a
  * cloud provider's variables), then CHILD_ENV_FIXED over them. A session
- * variable in STRIP_KEYS is never passed, whatever CLAUDE_CLI_ENV says. A
- * name in it that is not a variable name is refused, so a typo is not passed
- * over in silence. Names compare exactly, and on Windows in any case, as
- * Windows reads them.
+ * variable in STRIP_KEYS is never passed, whatever CLAUDE_CLI_ENV says. An
+ * entry in it that is not a variable name is refused, so a typo is not passed
+ * over in silence; the refusal says where it is and how long, never what it
+ * holds, since an entry written as a value may be a key. Names compare
+ * exactly, and on Windows in any case, as Windows reads them.
  */
 export function buildCleanEnv(env = process.env, platform = process.platform) {
   const fold = platform === "win32" ? (k) => k.toUpperCase() : (k) => k;
   const named = String(env.CLAUDE_CLI_ENV ?? "").split(/[\s,]+/).filter(Boolean);
-  const bad = named.filter((n) => !ENV_NAME.test(n));
+  const bad = named.flatMap((n, i) => (ENV_NAME.test(n) ? [] : [`entry ${i + 1} (${n.length} characters)`]));
   if (bad.length > 0) {
-    const e = new Error(`CLAUDE_CLI_ENV names ${bad.map((n) => JSON.stringify(n)).join(", ")}, not a variable name: list names, comma- or space-separated`);
+    const e = new Error(`CLAUDE_CLI_ENV's ${bad.join(", ")} ${bad.length === 1 ? "is not a variable name" : "are not variable names"}: list names, comma- or space-separated, not values (an entry is not shown, in case it is one)`);
     e.safeToLog = true;
     throw e;
   }
@@ -170,8 +172,9 @@ export function describeSpawnError(err) {
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/;
 
 /**
- * Refuse a caller argument other than `-p` (or `--print`) and `--model <id>`.
- * Any other flag could hand the child back what SHUT_IN_ARGS takes away:
+ * Refuse caller arguments other than exactly one `-p` (or `--print`) and an
+ * optional `--model <id>`, all strings. Any other flag could hand the child
+ * back what SHUT_IN_ARGS takes away:
  * `--tools Bash` adds to a variadic list, and `--mcp-config`, `--settings`,
  * `--allowed-tools`, `--add-dir` and `--plugin-dir` each add their own. A flag
  * left wanting a value would take the next one, a shut-in flag, as it.
@@ -222,8 +225,8 @@ export const KILL_GRACE_MS = 5_000;
 /**
  * Each live spawn's child, with the function that removes its folder. When
  * this process ends while a CLI still runs — a recipe's process.exit after a
- * timeout, or a Ctrl-C, SIGTERM or SIGHUP — each child is killed outright and
- * each folder removed.
+ * timeout, or a Ctrl-C or SIGTERM — each child is killed outright and each
+ * folder removed.
  */
 const live = new Map();
 
@@ -245,33 +248,79 @@ function endLive() {
   live.clear();
 }
 
-/** The signals that end a recipe without its 'exit' event. */
-const END_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+/**
+ * The signals that end a recipe without its 'exit' event, and so end its live
+ * spawns too. Not SIGHUP: a recipe started under nohup ignores it, and a
+ * listener would undo that (review pass 3); a terminal's hangup reaches the
+ * CLI itself, in the same session. A recipe that inherited an ignored SIGINT
+ * or SIGTERM (a background job of a script) is ended by it once a spawn has
+ * run, as neither Bun nor Node says whether a signal was ignored.
+ */
+const END_SIGNALS = ["SIGINT", "SIGTERM"];
 let exitHooked = false;
-function hookExit() {
-  if (exitHooked) return;
-  exitHooked = true;
-  process.on("exit", endLive);
+let signalsHooked = false;
+function hookEnds() {
+  if (!exitHooked) {
+    exitHooked = true;
+    process.on("exit", endLive);
+  }
+  if (signalsHooked) return;
+  signalsHooked = true;
   // A process ended by a signal runs no 'exit' listener, so each signal ends
   // the live spawns too, then is raised again with this listener gone, for
   // the process to end as it would have; a recipe's own listener, if it has
-  // one, decides instead.
+  // one, decides instead, and the next spawn listens again.
   const onSignal = (signal) => {
     endLive();
     for (const s of END_SIGNALS) process.off(s, onSignal);
+    signalsHooked = false;
     if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
   };
   for (const s of END_SIGNALS) process.on(s, onSignal);
 }
 
+/** A new empty working folder for a spawn, or a safe error naming TMPDIR. */
+function makeWorkFolder() {
+  try {
+    return mkdtempSync(join(tmpdir(), "claude-cli-"));
+  } catch (err) {
+    const e = new Error(`Claude CLI: could not make its working folder under ${tmpdir()} (${err.code ?? "error"}) — check TMPDIR`);
+    e.safeToLog = true;
+    throw e;
+  }
+}
+
 /**
- * Spawn the Claude CLI — CLAUDE_CLI_PATH, or `claude` on PATH — as a child
- * process, shut in: the caller's arguments (`-p`, `--model <id>`) then
- * SHUT_IN_ARGS, the environment buildCleanEnv() makes, and a new empty
- * working folder. The folder is removed when the child closes or fails to
- * start. At the timeout the child is killed, and killed outright
- * KILL_GRACE_MS later if it still runs; its folder goes when it closes, or
- * when this process ends (an exit, or a Ctrl-C, SIGTERM or SIGHUP).
+ * Throw what every spawn of this run would: a CLAUDE_CLI_ENV that is not a
+ * list of names, or a temporary directory that cannot take a working folder.
+ * atomize-text.mjs's assertProviderReady calls it, which a recipe calls once
+ * at startup: one that keeps a text whole when its call fails would otherwise
+ * do that for every text of the run (review pass 3).
+ */
+export function checkClaudeCliReady() {
+  buildCleanEnv();
+  rmSync(makeWorkFolder(), { recursive: true, force: true });
+}
+
+/**
+ * The executable to spawn: CLAUDE_CLI_PATH, or `claude` on PATH. A path with a
+ * separator in it is resolved here, from the recipe's working folder, since
+ * the CLI runs in a temporary one (review pass 3).
+ */
+function claudeExecutable() {
+  const path = process.env.CLAUDE_CLI_PATH;
+  return path && /[\\/]/.test(path) ? resolvePath(path) : path || "claude";
+}
+
+/**
+ * Spawn the Claude CLI — claudeExecutable() — as a child process, shut in:
+ * the caller's arguments (`-p`, `--model <id>`) then SHUT_IN_ARGS, the
+ * environment buildCleanEnv() makes, and a new empty working folder. The
+ * folder is removed when the child closes or fails to start. At the timeout
+ * the child is killed, and killed outright KILL_GRACE_MS later if it still
+ * runs; its folder goes when it closes, or when this process ends (an exit,
+ * or a Ctrl-C or SIGTERM). It takes no environment: a caller of the form it
+ * had before SMD-5449, (args, env, timeoutMs, stdin), is refused.
  *
  * @param {string[]} args - the CLI's arguments, without the executable
  * @param {number} timeoutMs - timeout in ms (default 180s)
@@ -281,24 +330,22 @@ function hookExit() {
 export function spawnClaudeCli(args, timeoutMs = 180_000, stdinData = null) {
   return new Promise((resolve, reject) => {
     let env;
-    try {
-      checkArgs(args);
-      env = buildCleanEnv();
-    } catch (err) {
-      reject(err);
-      return;
-    }
-    // An empty folder of its own, so the agent's working folder holds nothing
-    // (the recipe's holds .env.local). `--setting-sources ""` leaves out the
-    // project's settings files with the user's and the local ones; a user's
-    // CLAUDE.md was measured kept out, a project's was not planted.
     let cwd;
     try {
-      cwd = mkdtempSync(join(tmpdir(), "claude-cli-"));
+      if (!(typeof timeoutMs === "number" && timeoutMs > 0 && Number.isFinite(timeoutMs)) || (stdinData !== null && typeof stdinData !== "string")) {
+        const e = new Error("spawnClaudeCli(args, timeoutMs, stdin) takes a timeout in milliseconds and the prompt as a string or null; it takes no environment since SMD-5449");
+        e.safeToLog = true;
+        throw e;
+      }
+      checkArgs(args);
+      env = buildCleanEnv();
+      // An empty folder of its own, so the agent's working folder holds nothing
+      // (the recipe's holds .env.local). `--setting-sources ""` leaves out the
+      // project's settings files with the user's and the local ones; a user's
+      // CLAUDE.md was measured kept out, a project's was not planted.
+      cwd = makeWorkFolder();
     } catch (err) {
-      const e = new Error(`Claude CLI: could not make its working folder under ${tmpdir()} (${err.code ?? "error"}) — check TMPDIR`);
-      e.safeToLog = true;
-      reject(e);
+      reject(err);
       return;
     }
     let removed = false;
@@ -320,7 +367,7 @@ export function spawnClaudeCli(args, timeoutMs = 180_000, stdinData = null) {
     // path names is refused (EINVAL, thrown synchronously by spawn()).
     let child;
     try {
-      child = spawn(process.env.CLAUDE_CLI_PATH || "claude", [...args, ...SHUT_IN_ARGS], {
+      child = spawn(claudeExecutable(), [...args, ...SHUT_IN_ARGS], {
         stdio: [stdinData ? "pipe" : "ignore", "pipe", "pipe"],
         env,
         cwd,
@@ -330,7 +377,7 @@ export function spawnClaudeCli(args, timeoutMs = 180_000, stdinData = null) {
       reject(describeSpawnError(err));
       return;
     }
-    hookExit();
+    hookEnds();
     live.set(child, removeCwd);
 
     let stdout = "";
@@ -395,7 +442,7 @@ export function spawnClaudeCli(args, timeoutMs = 180_000, stdinData = null) {
       // so it is safe to log; the snippets follow it only when asked for.
       const old = tooOldFlag(stdout, stderr);
       const e = old
-        ? new Error(`Claude CLI exited with code ${code}: it does not know ${old}, one of the flags that run it with no tools (${SHUT_IN_ARGS.filter((a) => a.startsWith("--")).join(" ")}) — update it (\`claude update\`); measured on 2.1.349${debug ? detail : ""}`)
+        ? new Error(`Claude CLI exited with code ${code}: it does not know ${old}, one of the flags that shut it in (${SHUT_IN_ARGS.filter((a) => a.startsWith("--")).join(" ")}) — update it (\`claude update\`); measured on 2.1.349${debug ? detail : ""}`)
         : new Error(`Claude CLI exited with code ${code}.${detail}`);
       // The operator asked for the snippets; a caller that slices errors to
       // keep email text out of its log must not cut them off again.

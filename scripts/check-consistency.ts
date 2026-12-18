@@ -1410,8 +1410,8 @@ function sharedDirs() {
 // still hold its spawn line, so the rule cannot pass because the spawn moved or
 // was renamed out from under it.
 const CLAUDE_SPAWN_HOME = "recipes/_shared/claude-cli.mjs";
-/** The home's spawn: the line that must stay there. */
-const CLAUDE_SPAWN_HOME_LINE = /\bspawn\(\s*process\.env\.CLAUDE_CLI_PATH\s*\|\|\s*["']claude["']/;
+/** The home's spawn: the line that must stay there (its executable read by claudeExecutable(), SMD-5449). */
+const CLAUDE_SPAWN_HOME_LINE = /\bspawn\(\s*claudeExecutable\(\)\s*,/;
 type SpawnLang = "js" | "py" | "sh";
 /** The language check 59 reads a file as, by its extension or an extensionless file's #! line; null for a file it does not read. */
 function spawnLang(rel: string, text: string): SpawnLang | null {
@@ -1597,7 +1597,7 @@ function checkOneClaudeSpawn() {
     if (!lang) continue;
     for (const line of claudeSpawnLines(text, lang)) fail(`${rel}:${line}`, `spawns the Claude CLI, or reads the path it is spawned from — the recipes' one spawn is ${CLAUDE_SPAWN_HOME}: import spawnClaudeCli from it (check 59, SMD-1317)`);
   }
-  if (!home) fail(CLAUDE_SPAWN_HOME, "no longer holds the recipes' Claude CLI spawn (`spawn(process.env.CLAUDE_CLI_PATH || \"claude\", …)`) — it moved or was renamed; point CLAUDE_SPAWN_HOME and CLAUDE_SPAWN_HOME_LINE at its new home (check 59, SMD-1317)");
+  if (!home) fail(CLAUDE_SPAWN_HOME, "no longer holds the recipes' Claude CLI spawn (`spawn(claudeExecutable(), …)`) — it moved or was renamed; point CLAUDE_SPAWN_HOME and CLAUDE_SPAWN_HOME_LINE at its new home (check 59, SMD-1317)");
 }
 
 // ── 7: vendored SQL never redefines or drops a function a migration owns ─────
