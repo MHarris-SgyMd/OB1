@@ -854,7 +854,7 @@ function selfCheck() {
     if (k <= 4) {
       ok(now.includes("numbered past 19") && now.includes("before releases.json") && now.includes("the stop is not committed") && now.includes("`git restore changes/README.md CHANGELOG.md`"), `a cut stopped after ${steps[k - 1]}, not committed: refused, undone with git restore (SMD-4655)`);
       ok(then.includes("numbered past 19") && then.includes("before releases.json") && then.includes("the stop is committed") && then.includes("--source=<that commit>"), `a cut stopped after ${steps[k - 1]}, committed: refused, undone from the commit before the cut (SMD-4655)`);
-      ok(now.includes(k === 1 ? "changes/020-a-seventh-title.md is numbered" : "changes/020-a-seventh-title.md to 021-an-eighth-title.md (2 files)"), `a cut stopped after ${steps[k - 1]}: the files it wrote are named (SMD-4655)`);
+      ok(now.includes(k === 1 ? "/020-a-seventh-title.md is numbered" : "/020-a-seventh-title.md to 021-an-eighth-title.md (2 files)"), `a cut stopped after ${steps[k - 1]}: the files it wrote are named (SMD-4655)`);
       // SMD-4630's reviewer: a real --write stopped after its numbered files, each file's title edited, committed.
       const r = stopAfter(k, true);
       ok([stoppedCut(r.entries, r.releases, uncommitted) ?? "", stoppedCut(r.entries, r.releases, committed) ?? ""].every((m) => m.includes("numbered past 19") && m.includes("no fragment in changes/ has") && m.includes("titles were edited since") && m.includes("numbered by hand")), `a cut stopped after ${steps[k - 1]}, its files retitled since: refused by their number, committed or not (SMD-4655)`);
@@ -868,7 +868,7 @@ function selfCheck() {
   }
   const handNumbered = [...released, { name: "020-by-hand.md", text: "# 20. By hand (SMD-9)\n" }, cutFrags[0]];
   const byHand = stoppedCut(handNumbered, [r1], committed) ?? "";
-  ok(byHand.includes("changes/020-by-hand.md is numbered past 19") && byHand.includes("numbered by hand: make it a fragment again"), "a file numbered by hand past the last recorded change is refused, with that remedy beside the stopped cut's (SMD-4655)");
+  ok(byHand.includes("/020-by-hand.md is numbered past 19") && byHand.includes("numbered by hand: make it a fragment again"), "a file numbered by hand past the last recorded change is refused, with that remedy beside the stopped cut's (SMD-4655)");
   ok((stoppedCut(stopAfter(2).entries, [{ version: "1.0.0", server: "aaaa111" }], committed) ?? "").includes("records no change-file range"), "a last release entry with no `changes` is refused, not read as no stopped cut (SMD-4655)");
   const cameBack = stoppedCut([...released, { name: "smd-2.md", text: "---\ntype: fixed\nbump: patch\ntickets: [SMD-2]\n---\n## Changelog\nx (SMD-2).\n\n## Record\nAnother released title (SMD-2)\n" }], [r1], committed) ?? "";
   ok(cameBack.includes("smd-2.md as 019-another-released-title.md (release 1.0.0)") && cameBack.includes("came back by a merge"), "a released record's fragment come back by a merge is refused, the release that numbered it named (SMD-4655)");
