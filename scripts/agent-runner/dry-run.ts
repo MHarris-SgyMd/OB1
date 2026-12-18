@@ -1425,7 +1425,7 @@ async function selfCheck(): Promise<number> {
       startRecord(ownState, { run: "R90", ticket: "SMD-90", base: "b".repeat(40), branch: "agent/smd-90-x" });
       updateRecord(runDir(ownState, "R90"), (r) => Object.assign(r, { head: "a".repeat(40), claimId: "c-SMD-90", pr: 390, step: "publish" }));
       const withoutToken = await dryRun(cfg, { gql, run, fetch: nearOf10(liveOn90(null)), keys: { brain: SENTINEL, github: GH_TOKEN }, own: { state: ownState, runnerDir: ownRunner } });
-      await ok(() => withoutToken.taken !== "SMD-10", "a link away, the runner's published run without its token kept is not its own: the claim holds");
+      await ok(() => withoutToken.taken !== "SMD-10" && (withoutToken.verdicts.find((x) => x.identifier === "SMD-10")?.reasons.join() ?? "").startsWith("a live claim on its neighbour SMD-90 (related to it) by agent-runner"), "a link away, the runner's published run without its token kept is not its own: the claim holds, named (review pass 5)");
       writeToken(claimsDir(ownRunner), { id: "c-SMD-90", token: "wc_x", ticket: "SMD-90", piece: null, lease_seconds: 604800 });
       const askedBefore = asked90.length;
       const own = await dryRun(cfg, { gql, run, fetch: nearOf10(liveOn90(null)), keys: { brain: SENTINEL, github: GH_TOKEN }, own: { state: ownState, runnerDir: ownRunner } });
