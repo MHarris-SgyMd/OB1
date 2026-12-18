@@ -198,7 +198,7 @@ async function registerPublic(name: string, grantTypes: string[]): Promise<strin
   });
   const { client_id } = (await reg.json()) as { client_id?: string };
   if (reg.status !== 201 || !client_id) fail(`registration answered ${reg.status}`);
-  return client_id!;
+  return client_id;
 }
 
 /** A browser's cookies, as its next request's Cookie header. */
@@ -209,8 +209,8 @@ type SignIn = {
   password: string;
   /** The browser: its cookies, kept across the walk, and across walks where a mode passes one jar to several. */
   jar: Map<string, string>;
-  /** The request's own fields: client_id, redirect_uri, scope, state, resource, and any prompt or max_age. */
-  ask: Record<string, string>;
+  /** The request's own fields: client_id, redirect_uri (where the walk ends), scope, state, resource, and any prompt or max_age. */
+  ask: { redirect_uri: string } & Record<string, string>;
   /** Run once each consent page is up, before its Allow. */
   atConsent?: () => Promise<void>;
 };
@@ -252,9 +252,9 @@ async function walkSignIn(w: SignIn & { steps: number; accept: readonly string[]
     const prompt = /data-prompt="([a-z]+)"/.exec(page)?.[1];
     const action = /<form method="post" action="([^"]+)"/.exec(page)?.[1];
     if (r.status !== 200 || !prompt || !w.accept.includes(prompt) || !action) fail(`the sign-in stopped at ${url.pathname}: HTTP ${r.status} ${page.slice(0, 200).replace(/\s+/g, " ")}`);
-    prompts.push(prompt!);
+    prompts.push(prompt);
     if (prompt === "consent" && w.atConsent) await w.atConsent();
-    url = local(action!.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c))));
+    url = local(action.replace(/&#(\d+);/g, (_, c) => String.fromCharCode(Number(c))));
     init = { method: "POST", body: new URLSearchParams(prompt === "login" ? { password: w.password } : {}), headers: { origin: w.origin, "content-type": "application/x-www-form-urlencoded" } };
   }
   return { verifier, prompts };
@@ -265,7 +265,10 @@ async function signInForCode(w: SignIn): Promise<{ code: string; verifier: strin
   const end = await walkSignIn({ ...w, steps: 16, accept: ["login", "consent"] });
   if (!end.back) return fail("the sign-in and consent gave no code in 16 steps");
   const back = end.back.searchParams;
-  return { code: back.get("code") ?? fail(`the authorization request came back with no code: ${back.get("error")} ${back.get("error_description")}`), verifier: end.verifier, prompts: end.prompts };
+  const code = back.get("code") ?? fail(`the authorization request came back with no code: ${back.get("error")} ${back.get("error_description")}`);
+  // An empty code is no code, as the copies before this function read it.
+  if (!code) fail("the sign-in and consent gave no code in 16 steps");
+  return { code, verifier: end.verifier, prompts: end.prompts };
 }
 
 if (process.argv.includes("--register")) {
@@ -357,6 +360,8 @@ if (process.argv.includes("--register")) {
     if (r.status !== 200) fail(`the revocation answered ${r.status}`);
   };
   const first = await exchange(await signIn({ prompt: "login consent" }));
+  // The rows below hold the AS's session in this browser: with none, they would test nothing.
+  if (!jar.has("_session")) fail("the first sign-in as gui left the browser no session cookie of the AS's (_session): the sign-ins after it would hold nothing of a session");
   const second = await asGui("/token", { grant_type: "refresh_token", refresh_token: first.refresh_token, resource });
   if (second.status !== 200 || !second.body.access_token || !second.body.refresh_token) fail(`the refresh answered ${second.status} ${second.body.error ?? ""}`);
   if (second.body.refresh_token === first.refresh_token || second.body.access_token === first.access_token) fail("the refresh handed back the same tokens: it did not rotate");
