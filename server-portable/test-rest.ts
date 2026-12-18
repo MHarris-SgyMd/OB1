@@ -622,8 +622,16 @@ console.log("\n[5b2] Whether callers still stand (SMD-4493): the forwarder's own
   const answered = (doc.paths["/v1/callers/standing"]?.post as unknown as { responses?: Record<string, { content?: Record<string, { schema?: { properties?: Record<string, { type?: string; description?: string; items?: { properties?: Record<string, { required?: string[] }> } }> } }> }> })?.responses?.["200"]?.content?.["application/json"]?.schema?.properties;
   assert(answered?.ordersRead?.type === "boolean" && /every order on a name asked of is in this answer/.test(answered.ordersRead.description ?? "") && /says nothing of whether they can be/.test(answered.ordersRead.description ?? "")
       && same(answered?.callers?.items?.properties?.order?.required, ["id", "at", "ageSeconds"])
-      && ((doc.paths["/v1/callers/standing"]?.post as { description?: string } | undefined)?.description ?? "").includes("which the MCP server applies once by its `id`, to the streams that name opened before it (no server holds a stream yet: SMD-4347 turns them on)"),
-    `the document's answer has ordersRead, said as every order on a name asked of being in the answer and no more, and each pair's order by its id, its time and its age; and the route's own words say what the MCP server does with an order, and that no server holds a stream yet (${String(answered?.ordersRead?.type)})`);
+      && ((doc.paths["/v1/callers/standing"]?.post as { description?: string } | undefined)?.description ?? "").includes("which the MCP server applies once by its `id`, to the streams that name opened before it; `ordersRead`")
+      // …nor anywhere else in the document, in the old sentences' own words (review pass 1: the old sentence in
+      // another description passed). Which words has gone back and forth (review passes 2 to 4): wider ones refused
+      // true sentences, "where the operator turns them on" among them; these refuse a true sentence that happens to
+      // hold them (both "holds a stream yet to be acknowledged" and "SMD-4347 turns them on by one constant" are
+      // refused, by name); narrower ones let the old sentence by with one word changed; and no list finds a new
+      // sentence of the same sense. These are the old sentences' own, the ticket's phrase among them; a sentence they
+      // refuse is named in the row, and they are to be changed then.
+      && /[Nn]o (MCP )?servers? holds? [a-z ]{0,20}yet|holds a (listen )?stream yet|SMD-4347 turns them on|until one does, an order is recorded and has nothing to end/.exec(JSON.stringify(doc)) === null,
+    `the document's answer has ordersRead, said as every order on a name asked of being in the answer and no more, and each pair's order by its id, its time and its age; and the route's own words say what the MCP server does with an order, and nowhere in the document are the words of the old sentences that said no server holds a stream, which one does since SMD-4347's last pull request (${JSON.stringify(/[Nn]o (MCP )?servers? holds? [a-z ]{0,20}yet|holds a (listen )?stream yet|SMD-4347 turns them on|until one does, an order is recorded and has nothing to end/.exec(JSON.stringify(doc))?.[0] ?? "none found")}; ${String(answered?.ordersRead?.type)})`);
   revokedNow.clear();
 }
 

@@ -149,6 +149,10 @@ export async function selfCheck(): Promise<number> {
       ok(landed.call.url === `${BASE}/v1/claims/${ID}/waiting` && landed.call.init.method === "POST" && !landed.call.url.includes(KEY), "it posts to /v1/claims/{id}/waiting, the key not in the URL");
       ok((landed.call.init.headers as Record<string, string>)["x-brain-key"] === KEY && landed.call.init.redirect === "manual", "the key is in the x-brain-key header, and no redirect is followed");
       ok(String(landed.call.init.body) === JSON.stringify({ state: "maintainer", token: TOKEN, note: "draft PR #5 for review" }), "the body is the state maintainer, the token and the note");
+      // A rework round stamps the claim in work as it takes the PR back (SMD-5327 PR 2a), with no note unless given.
+      const work = stub(() => ({ body: { outcome: "stamped", claim: row() } }));
+      const worked = await stampWaiting(work.fetch, BASE, KEY, { id: ID, token: TOKEN, state: "work" });
+      ok(worked.kind === "stamped" && String(work.calls[0]?.init.body) === JSON.stringify({ state: "work", token: TOKEN }), "a stamp in work: the state work and the token, no note sent");
       const same = await send({ body: { outcome: "unchanged", claim: row() } });
       ok(same.reply.kind === "stamped" && same.reply.changed === false, "a 200 unchanged reply is a stamp that wrote nothing");
       const odd = await send({ body: { claim: row() } });
