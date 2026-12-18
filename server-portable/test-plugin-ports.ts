@@ -3183,9 +3183,15 @@ console.log("\n[readwise] its webhook: each highlight captured once, through the
   await old("An old highlight with a book id that is no number.", { source: "readwise", readwise_highlight_id: 8007, readwise_book_id: "b7" });
   await old("An old highlight whose tags are a string.", { source: "readwise", readwise_highlight_id: 8008, readwise_book_id: 7, tags: "a,b" });
   await old("A readwise thought whose id is not a number.", { source: "readwise", readwise_highlight_id: "x8004", readwise_book_id: 7 });
-  // Any capture key may label a capture readwise: the block copies only thoughts first captured by no key, as the old server's and readwise-import's were.
-  const keyed = await rest("POST", "/v1/thoughts", { content: "A capture key's thought labelled readwise.", source: "readwise", metadata: { readwise_highlight_id: 8006, readwise_book_id: 7 } }, KEYS.capture);
-  assert(keyed.status === 201, `a capture key may label a capture readwise (${keyed.status})`);
+  // A capture key may no longer label a capture readwise (SMD-5384: the plugin's key is refused first), but a brain may
+  // hold one captured before: the block copies only thoughts first captured by no key, as the old server's and
+  // readwise-import's were. One stands in, captured by the key under no plugin's labels and relabelled as before.
+  const keyedContent = "A capture key's thought labelled readwise.";
+  const refusedLabel = await rest("POST", "/v1/thoughts", { content: keyedContent, source: "readwise", metadata: { readwise_highlight_id: 8006, readwise_book_id: 7 } }, KEYS.capture);
+  const keyed = await rest("POST", "/v1/thoughts", { content: keyedContent }, KEYS.capture);
+  await sql`UPDATE thoughts SET metadata = metadata || (${JSON.stringify({ source: "readwise", readwise_highlight_id: 8006, readwise_book_id: 7 })}::text)::jsonb WHERE content = ${keyedContent}`;
+  assert(refusedLabel.status === 400 && refusedLabel.body.code === "REFUSED_METADATA_SHAPE" && refusedLabel.body.problem === "plugin_key" && refusedLabel.body.plugin === "readwise" && keyed.status === 201,
+    `a capture key is refused the readwise plugin's labels, and its capture under none stands in for one from before (${refusedLabel.status} ${JSON.stringify(refusedLabel.body)} | ${keyed.status})`);
   const copy = new SQL({ url: URL_, max: 1 });
   try {
     for (let run = 1; run <= 2; run++) await copy.unsafe(statements);
@@ -3628,6 +3634,13 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   const approverEdit = (await am("review_memory", { memory_id: byApprover.memory_id, action: "edit", content: "am_reset by the approver, reworded." })).body.memory as Mem | undefined;
   const observed = mems(await am("writeback", { ...base, workspace_id: "ws-reset", provenance: { default_status: "observed" }, memory_payload: { decisions: ["am_reset observed."] } }, { as: KEYS.writer2 }))[0];
   const observedEdit = (await am("review_memory", { memory_id: observed?.memory_id ?? NO_ROW, action: "edit", content: "am_reset observed, reworded." }, { as: KEYS.writer2 })).body.memory as Mem | undefined;
+  // The edit's new thought is labelled with the provenance the edit leaves (SMD-5384 review pass 1): the runtime's
+  // generated, never the person's word a search reader would take it for; the approver's the person's still.
+  const thoughtProvenance = async (memory_id: string) => (await one<{ p: string | null } | undefined>(sql`
+    SELECT t.metadata->>'agent_memory_provenance' AS p FROM plugin_agent_memory.memories m JOIN thoughts t ON t.id = m.thought_id WHERE m.id = ${memory_id}::uuid`))?.p ?? null;
+  const labelled = { runtime: await thoughtProvenance(byContent.memory_id), approver: await thoughtProvenance(byApprover.memory_id), observed: await thoughtProvenance(observed?.memory_id ?? NO_ROW) };
+  assert(JSON.stringify(labelled) === JSON.stringify({ runtime: "generated", approver: "user_confirmed", observed: "observed" }),
+    `an edit's new thought says the provenance the edit leaves: generated for a runtime's edit of a person's word, the person's for the approver's, a provenance on no person's word as it was (${JSON.stringify(labelled)})`);
   assert(graded(sameEdit) && graded(approverEdit) && approverEdit?.content === "am_reset by the approver, reworded." && (await droppedAudit(byApprover.memory_id)) === null
     && observedEdit?.review_status === "pending" && observedEdit.provenance.status === "observed" && observedEdit.content === "am_reset observed, reworded." && (await droppedAudit(observed?.memory_id ?? NO_ROW)) === null,
     `an edit that changes nothing a reader is told, and the approver's edit, keep the person's word; a runtime's edit of a memory on none changes no grade (${JSON.stringify([sameEdit?.review_status, approverEdit?.review_status, observedEdit?.review_status, observedEdit?.provenance])})`);

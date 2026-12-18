@@ -229,7 +229,7 @@ import { appendFileSync } from "node:fs";
 import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
-import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, lookupOutage, MAX_CALL_TIMEOUT_S, missingModelIs, modelListed, probeAtStart, probeChat, probeRefusal, ProviderOutage, regateMessage, EXTRACT_REQUEST_FIELDS, requestShapeRefused, throughOutage, Unreturned, waitAtStart, waitOutProvider, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, MAX_CALL_TIMEOUT_S, missingModelIs, modelListed, probeChat, probeRefusal, ProviderOutage, EXTRACT_REQUEST_FIELDS, requestShapeRefused, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
 import { callsMadeBy, callsOf, describeExtractWindow, extractEntities, extractionKey, MALFORMED_WINDOWS_MARK, OVER_BOUND_MARK, partialCaveat, StoppedBetweenWindows, windowingFor, windowList, type AbortedBy, type Extraction, type ExtractionWindow, type ExtractProgress } from "../server-portable/entities.ts";
 import { entityRecipe, subjectRecipe } from "../server-portable/lineage.ts";
 import { ruleSubject, subjectRuleKey } from "../server-portable/subject.ts";
@@ -237,10 +237,11 @@ import { DOOR_GRANTS, recordSubject, sweepSubjects } from "./subject-sweep.ts";
 import { decideEntities } from "../server-portable/hybrid-extract.ts";
 import { resolveJevConfig, type JevEnv } from "../server-portable/jev.ts";
 import { asPass, withCallWaits, type CallWaits } from "../server-portable/model-call.ts";
-import { DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, leaseRefusal, MAX_BATCH, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { passDoor, sleepUnless, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, StoppedWaiting, idleWhile, inHandCalls, callWaitsFor, claimAfterWait, ClaimGoneAtGate, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { chatStartRefusal, claimNumbers, cliNumbers, passStart, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
 import { commandLine, flagList, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
-import { closeThenExit, databaseUrl, openSql, type SessionSettings } from "./connect.ts";
+import { databaseUrl, type SessionSettings } from "./connect.ts";
 import { EXTRACT_MALFORMED_ALARM_MIN, EXTRACT_MALFORMED_ALARM_SHARE, malformedAlarm } from "./config.mjs";
 import { passStamper, stampKey, type MalformedBlock, type PassStamper } from "./pass-stamp.ts";
 import { counts, leftOutRow, partialKinds, partialRow, printCounts, printGraph, printPartials, printStatus, readSince, returnRows, unvouched, UNVOUCHED_WORDS, type Counts, type StatusContext } from "./extract-status.ts";
@@ -412,7 +413,10 @@ const unrefSleep = (ms: number): Promise<void> => new Promise((resolve) => { con
 const extractRequestFault = (e: unknown): boolean => requestShapeRefused(e, EXTRACT_REQUEST_FIELDS);
 
 /** The run's numbers, each the option given or the CLI's default. */
-type Numbers = { workers: number; batch: number; ttl: number; heartbeat: number; timeout: number; limit: number; follow: number };
+type Numbers = ClaimSizes<number> & ClaimEnds;
+
+/** The workers a run starts and its model call's timeout when --workers and --timeout are not given: run()'s and the CLI's (db/claim-run.ts). */
+const ABSENT = { workers: 2, timeout: 300 };
 
 /**
  * The run's numbers from its options, or the refusal of the first that breaks
@@ -421,33 +425,7 @@ type Numbers = { workers: number; batch: number; ttl: number; heartbeat: number;
  * input first.
  */
 function numbers(opts: ExtractOptions): Numbers | string {
-  const read = optionReader(FLAGS, HINTS);
-  const workers = read("--workers", opts.workers, 2, { min: 1, max: MAX_WORKERS });
-  if (typeof workers === "string") return workers;
-  // One thought per claim. A claim costs half a millisecond against a model call
-  // of ten seconds or more, so a bigger batch buys nothing, and a worker that
-  // dies holds fewer rows. (Until migration 031 there was a second reason: the
-  // lease was stamped per claim and could not be moved, so a batch of four at a
-  // 300 s timeout could outlive a 900 s lease and be extracted twice. The
-  // heartbeat retires it.)
-  const batch = read("--batch", opts.batch, 1, { min: 1, max: MAX_BATCH });
-  if (typeof batch === "string") return batch;
-  // The lease is renewed on a heartbeat while the worker holds rows, so it has
-  // to outlast a missed beat, not the batch — db/lease.ts holds the rule the
-  // four claim passes share, and the refusal below is its.
-  const ttl = read("--ttl", opts.ttl, DEFAULT_TTL_S);
-  if (typeof ttl === "string") return ttl;
-  const heartbeat = read("--heartbeat", opts.heartbeat, heartbeatFor(ttl));
-  if (typeof heartbeat === "string") return heartbeat;
-  const timeout = read("--timeout", opts.timeout, 300, { min: 1, max: MAX_CALL_TIMEOUT_S });
-  if (typeof timeout === "string") return timeout;
-  const lease = leaseRefusal(ttl, heartbeat, opts.heartbeat == null);
-  if (lease) return lease;
-  const limit = read("--limit", opts.limit, 0);
-  if (typeof limit === "string") return limit;
-  const follow = read("--follow", opts.follow, 0);
-  if (typeof follow === "string") return follow;
-  return { workers, batch, ttl, heartbeat, timeout, limit, follow };
+  return claimNumbers(optionReader(FLAGS, HINTS), opts, ABSENT);
 }
 
 /**
@@ -538,49 +516,13 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   // type), storing p_true as confidence. Opt-in and only with the tier configured.
   const DECIDE = opts.decide === true;
   /**
-   * A caller's signal aborted before the pass began stops the run before its
-   * next write — the agent's registration, the key, a --retry-* statement,
-   * the pool — returning 130, as a signal before the CLI's handlers ends the
-   * process where it stands; a retry's rows are not returned to a pool nothing
-   * will drain (review pass 1).
+   * The start's helpers (db/claim-run.ts's passStart). A stop before the pass comes before its next write — the
+   * agent's registration, the key, a --retry-* statement, the pool — so a retry's rows are not returned to a pool
+   * nothing will drain (review pass 1). A follower's start waits out a database outage; --status and --dry-run
+   * beside it do not (review pass 3). run() refused the check without follow.
    */
-  const stoppedEarly = (): boolean => {
-    if (opts.signal?.aborted !== true) return false;
-    err(STOPPED_EARLY);
-    return true;
-  };
-  /**
-   * A statement of the start, before the first claim: a follower's outlasts
-   * the database going away (worker-bootstrap.ts's throughOutage), since the
-   * sleep scheduler starts a pass at every sleep and meets a restarting
-   * database there, where a follower meets it once (SMD-2752). Null when the
-   * caller's signal ends the wait. The CLI has no handlers yet: a signal
-   * ends the process outside a container, and inside one bun as PID 1
-   * ignores it until compose's grace runs out (SMD-2666, the provider's
-   * start wait's too). A run without --follow, and --status or --dry-run
-   * beside it, still rejects on the error (review pass 3).
-   */
-  const startSaid = { down: false };
-  const atStart = <T>(run: () => Promise<T>): Promise<T | null> =>
-    FOLLOW && !STATUS_ONLY && !DRY_RUN ? throughOutage(run, { wake: opts.signal ?? new AbortController().signal, said: startSaid, out, err }) : run();
-  /** An atStart wait the caller's signal ended (its null): a stop before the pass began. */
-  const stoppedWaiting = (): number => {
-    stoppedEarly();
-    return 130;
-  };
-  /** The start alone, for the sleep scheduler's check (SMD-2752): run() refused it without follow. */
-  const CHECK = opts.check === true;
-  /** The start's banner, which a pass the scheduler drives leaves to its check (SMD-2752). */
-  const say: Writer["out"] = opts.banner === false ? () => {} : out;
-  /** The end-of-run summary's queries, which a pass the scheduler drives leaves out (SMD-2752). */
-  const SUMMARY = opts.summary !== false;
-  const ADMIT = opts.admit;
-  /** A start refusal: said, reported to `onStart` as which it is (SMD-2752), 2. */
-  const refused = (kind: StartRefusal, line: string): number => {
-    err(line);
-    opts.onStart?.({ ok: false, refused: kind });
-    return 2;
-  };
+  const start = passStart(opts, { out, err }, { stopped: STOPPED_EARLY, waits: !!FOLLOW && !STATUS_ONLY && !DRY_RUN });
+  const { stoppedEarly, atStart, stoppedWaiting, check: CHECK, say, summary: SUMMARY, admit: ADMIT, refused } = start;
 
   const cfg = resolveEmbedConfig(env as EmbedEnv);
   const jevCfg = DECIDE ? resolveJevConfig(env as unknown as JevEnv) : null;
@@ -685,17 +627,12 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
       stopping = true;
     }
   }
-  /** The start's refusal of what a probe found — a model unserved, or the endpoint refusing — or null. */
-  function startRefusal(p: Probe, model: string, knob: string): string | null {
-    if (p.state === "missing") {
-      return `\n  ${cfg.chat.base} does not serve ${model}, ${knob}, at start (${p.why.slice(0, 300)}).\n` +
-        `  A --follow worker refuses this before it claims anything (SMD-2599): pull the model, or set ${knob} to one the provider serves${knob === "OB1_EXTRACT_ESCALATE_MODEL" ? ", or unset it for the penalised retry" : ""}. Once running, a model that goes missing is waited for.`;
-    }
-    if (p.state === "refused") {
-      return `\n  ${cfg.chat.base} refuses a one-token call at start (${p.why.slice(0, 300)}).\n` +
-        "  A --follow worker refuses this before it claims anything (SMD-2599): check the chat endpoint's key (OB1_CHAT_API_KEY, else OB1_LLM_API_KEY) and its base URL (OB1_CHAT_BASE_URL, else OB1_LLM_BASE_URL — an OpenAI-compatible one ends in /v1).";
-    }
-    return null;
+  /**
+   * The start's refusal of what a probe found — the metadata model unserved, or the endpoint refusing — or null. The
+   * model is named with its knob, as the escalation model's refusal below names its own.
+   */
+  function startRefusal(p: Probe): string | null {
+    return chatStartRefusal(p, cfg.chat.base, { model: `${cfg.metadataModel}, OB1_METADATA_MODEL,`, knob: "OB1_METADATA_MODEL" });
   }
   /**
    * The escalation model's refusal, or null. Asked at start only (review
@@ -716,7 +653,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   }
   /** The start's refusal of a probe that answered: the metadata model's, then the escalation model's (by GET /models). */
   const refusalAtStart = async (p: Probe, wake?: AbortSignal): Promise<FollowerRefusal | null> => {
-    const own = startRefusal(p, cfg.metadataModel, "OB1_METADATA_MODEL");
+    const own = startRefusal(p);
     if (own) return { kind: probeRefusal(p), line: own };
     const escalation = await escalationRefusal(wake);
     return escalation ? { kind: "model", line: escalation } : null;
@@ -724,9 +661,8 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   /** Why the provider did not answer at start, when it did not: waited for below, before the pool. */
   let startOut: string | null = null;
   if (FOLLOW && !STATUS_ONLY && !DRY_RUN) {
-    if (stoppedEarly()) return 130;
-    const first = await probeAtStart({ probe: (wake) => probe(undefined, wake), refusal: refusalAtStart, wake: opts.signal });
-    if ("refused" in first) return refused(first.refused.kind, first.refused.line);
+    const first = await startProbe(start, { probe: (wake) => probe(undefined, wake), refusal: refusalAtStart });
+    if ("code" in first) return first.code;
     startOut = first.out;
   }
 
@@ -746,29 +682,14 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   /** The worker key's name, for the egress gate's `actor:` unit (SMD-1903); undefined without a key. */
   let actorName: string | undefined;
   if (!STATUS_ONLY && !DRY_RUN) {
-    if (stoppedEarly()) return 130;
-    // Without a key the URL is not read; with one, run() refused a missing URL.
-    // A follower's lookup waits a database outage out, rather than writing its rows unattributed.
-    // The agent line and the no-key warning are the banner's; a lookup that
-    // could not resolve is warned of whatever the banner (SMD-2752).
-    const id = await atStart(() => workerIdentity(opts.url ?? "", env, {
-      noKeyWarning: opts.banner === false ? "" : "  ⚠  OB1_WORKER_KEY is not set: mentions and edges will carry no agent id. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.",
-      write: say,
-      warn: (l) => { if (l) err(l); },
-      outage: FOLLOW ? lookupOutage : undefined,
-    }));
-    if (id === null) return stoppedWaiting();
-    if (!id.ok) return refused("identity", id.message);
-    agentId = id.identity.agentId;
-    actorName = id.identity.keyName;
-    // A key that was set but did not resolve to a name is no actor: the blanket
-    // check above credited one, so it is asked again without (third review pass).
-    // A lookup that did not name the key may name it next time (a database
-    // refusing connections), so the refusal is `lookup`, not `egress` (SMD-2752).
-    if (env.OB1_WORKER_KEY && id.identity.keyName === undefined) {
-      const again = egressRefusal(cfg.chat, cfg.egress, ROW_UNITS);
-      if (again) return refused("lookup", `\n  ${regateMessage("extracted", again)}`);
-    }
+    const id = await startIdentity(start, {
+      env, follow: !!FOLLOW,
+      noKey: "  ⚠  OB1_WORKER_KEY is not set: mentions and edges will carry no agent id. Mint one with server-portable/keygen.ts and add its hash to MCP_ACCESS_KEYS.",
+      regate: { verb: "extracted", refusal: () => egressRefusal(cfg.chat, cfg.egress, ROW_UNITS) },
+    });
+    if ("code" in id) return id.code;
+    agentId = id.agentId;
+    actorName = id.keyName;
   }
 
   const recorded = await atStart(async () => ({ key: ((await sql`SELECT value AS key FROM ob1_config WHERE key = 'entity_extraction_key'`) as { key: string }[])[0]?.key }));
@@ -808,22 +729,9 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
 
   // ── The run ─────────────────────────────────────────────────────────────────
 
-  if (startOut !== null) {
-    // Before the CLI installs its handlers a signal ends the process; a caller's signal ends the wait. Said through a
-    // caller's stamper while it lasts — the sleep scheduler's, so heartbeat:sleep and preflight's row say a pass waits
-    // at its start for the provider, not that its passes run (SMD-2752).
-    const waited = await waitAtStart({
-      who: "the provider",
-      why: startOut,
-      meanwhile: `claims nothing until it does; it calls ${cfg.metadataModel} at ${cfg.chat.base} for one token`,
-      probe: (wake) => probe(undefined, wake),
-      refusal: refusalAtStart,
-      wake: opts.signal ?? new AbortController().signal,
-      writer: { out, err },
-      stamper: opts.stamper,
-    });
-    if (waited !== null && waited !== "up") return refused(waited.refused.kind, waited.refused.line);
-  }
+  // The provider the first probe found not answering, waited for here (db/claim-run.ts's startWait).
+  const waited = await startWait(start, { why: startOut, model: cfg.metadataModel, base: cfg.chat.base, probe: (wake) => probe(undefined, wake), refusal: refusalAtStart });
+  if (waited !== null) return waited;
   if (stoppedEarly()) return 130;
   /** Thoughts the switch's transaction pooled, for the first pass's `pool:` line. */
   let pooledAtSwitch = 0;
@@ -2011,11 +1919,9 @@ if (import.meta.main) {
     const limit = cli.has("limit") ? cli.int("limit", { absent: 0, min: 1 }) : undefined;
     // Absent, the sweep's own default, which follows the question's reasoning (SMD-3306 PR 4).
     const timeout = cli.has("timeout") ? cli.int("timeout", { absent: 0, min: 1, max: MAX_CALL_TIMEOUT_S }) : undefined;
-    const sql = openSql(url, { max: 2 });
-    let uninstall = () => {};
-    await closeThenExit(sql, async () => {
-      return sweepSubjects({ sql, url, model: value !== "rules", limit, timeout, retryFailed: cli.has("retry-failed"), switchKey: cli.has("switch-key"), judgeChecked: cli.has("judge-checked"), dryRun: cli.has("dry-run"), onPass: (stop) => { uninstall = stopOnSignals(stop); } }).finally(() => uninstall());
-    });
+    // The pass's door, with the sweep's one worker: a connection and a spare.
+    await passDoor(url, 1, (sql, onPass) =>
+      sweepSubjects({ sql, url, model: value !== "rules", limit, timeout, retryFailed: cli.has("retry-failed"), switchKey: cli.has("switch-key"), judgeChecked: cli.has("judge-checked"), dryRun: cli.has("dry-run"), onPass }));
   }
   // The sweep's own flag, which the pass would drop: refused, as the pass's beside --subjects are.
   if (cli.has("judge-checked")) {
@@ -2025,29 +1931,16 @@ if (import.meta.main) {
   // The numbers by the scanner's rules, in run()'s order — the lease pair
   // between them, as run() checks it — so a command breaking two rules is
   // refused for the same one it always was.
-  const workers = cli.int("workers", { absent: 2, min: 1, max: MAX_WORKERS });
-  const batch = cli.int("batch", { absent: 1, min: 1, max: MAX_BATCH });
-  const ttl = cli.int("ttl", { absent: DEFAULT_TTL_S, min: 1 });
-  const heartbeat = cli.has("heartbeat") ? cli.int("heartbeat", { absent: DEFAULT_HEARTBEAT_S, min: 1 }) : undefined;
-  const timeout = cli.int("timeout", { absent: 300, min: 1, max: MAX_CALL_TIMEOUT_S });
-  const lease = leaseRefusal(ttl, heartbeat ?? heartbeatFor(ttl), heartbeat === undefined);
-  if (lease) {
-    console.error(lease);
+  const given = cliNumbers(cli, ABSENT);
+  if (typeof given === "string") {
+    console.error(given);
     process.exit(2);
   }
-  const limit = cli.has("limit") ? cli.int("limit", { absent: 0, min: 1 }) : undefined;
-  const follow = cli.has("follow") ? cli.int("follow", { absent: 0, bare: 15, min: 1 }) : undefined;
-  // One connection per worker and a spare (run()'s rule), opened lazily: a
-  // refusal before the first query opens none — and the first opens them all,
-  // Bun's pool connecting every one it may hold.
-  const sql = openSql(url, { max: workers + 1 });
-  // The signal handlers go when run() settles: a signal while the door closes
-  // the pool and flushes ends the process, as one before the pass does,
-  // rather than reaching a stop with no pass left (review pass 2).
-  let uninstall = () => {};
-  await closeThenExit(sql, async () => {
-    return run({
-      sql, url, workers, batch, ttl, heartbeat, timeout, limit, follow,
+  // The door (db/lease.ts's passDoor): a connection per worker and a spare,
+  // and the signal handlers from the pass's start until run() settles.
+  await passDoor(url, given.workers, (sql, onPass) =>
+    run({
+      sql, url, ...given,
       dump: cli.value("dump"),
       job: cli.value("job"),
       status: cli.has("status"),
@@ -2057,7 +1950,6 @@ if (import.meta.main) {
       retryPartial: cli.has("retry-partial"),
       retryLeftOut: cli.has("retry-left-out"),
       decide: cli.has("decide"),
-      onPass: (stop) => { uninstall = stopOnSignals(stop); },
-    }).finally(() => uninstall());
-  });
+      onPass,
+    }));
 }

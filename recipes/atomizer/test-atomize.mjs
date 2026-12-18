@@ -23,7 +23,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomizeText } from "../_shared/atomize-text.mjs";
-import { loadEnv } from "./lib/entity-resolver.mjs";
+import { loadEnv } from "./lib/env.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = loadEnv(path.join(__dirname, ".env.local"));
