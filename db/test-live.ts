@@ -2575,6 +2575,146 @@ if (want("6k")) {
   await sql`DELETE FROM thoughts`;
 }
 
+if (want("6l")) {
+  console.log("\n[6l] record_support under a second writer: a raw writer's standing record in flight is waited out on the unique index and answered CONCURRENT_RECORD, a value; two record_support calls on one thought queue on the advisory lock and the second replaces the first; a raw close of the standing record in flight is waited out on its row, and the write lands beside it, or, the close rolled back, replaces the record; a delete of the thought or of a source in flight is waited out and answered THOUGHT_NOT_FOUND or SOURCE_NOT_FOUND; a content edit of the thought committed while the write waits on a source is not waited out, and the reply says thought_moved, the record naming the version read first (migration 173, SMD-3896 review passes 1, 2 and 4)");
+  type Rec = { ok: boolean; error?: string; id?: string; replaced?: string | null; reason?: string; thought_moved?: boolean | null };
+  const mk = async (label: string) => ((await sql`SELECT upsert_thought(${`[6l] ${label}`}, '{"metadata":{"source":"test"}}'::jsonb, ${unit(7)}::vector) AS r`)[0].r as { id: string }).id;
+  const record = (sources: string[]) => ({ entries: sources.map((source_id, i) => ({ source_id, relation: "supports", set: i + 1 })), coverage: "unknown" });
+  const connW = racer();
+  const connR = racer();
+  // A wait that never ends would hang the suite: cap both sides.
+  await connW.unsafe("SET statement_timeout = '8s'");
+  await connR.unsafe("SET statement_timeout = '8s'");
+  const startWrite = (t: string, rec: unknown) => {
+    const t0 = Date.now();
+    return (async () => {
+      try { return { r: ((await connR`SELECT record_support(${t}::uuid, ${rec}::jsonb) AS r`) as { r: Rec }[])[0].r, ms: Date.now() - t0 }; }
+      catch (e) { return { r: { ok: false, error: (e as Error).message } as Rec, ms: Date.now() - t0 }; }
+    })();
+  };
+  const stillWaiting = async (p: Promise<unknown>) => (await Promise.race([p.then(() => "settled"), Bun.sleep(400).then(() => "waiting")])) === "waiting";
+  const standing = async (t: string) => Number((await sql`SELECT count(*)::int AS c FROM thought_facets WHERE thought_id = ${t}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0].c);
+  const closedBy = async (id: string | undefined) => ((await sql`SELECT superseded_by::text AS p, valid_until IS NOT NULL AS closed FROM thought_facets WHERE id = ${id}::uuid`) as { p: string | null; closed: boolean }[])[0];
+  try {
+    // Arm 1 — a raw INSERT of a standing record, uncommitted: record_support reads no standing row, and its insert waits
+    // on the unique index until the raw writer commits, then answers CONCURRENT_RECORD as a value, not retried.
+    {
+      const a = await mk("a source of the raw race"), t = await mk("a note a raw writer records first");
+      await connW.unsafe("BEGIN");
+      await connW`INSERT INTO thought_facets (thought_id, kind, payload) VALUES (${t}::uuid, 'support', jsonb_build_object('entries', jsonb_build_array(jsonb_build_object('source_id', ${a}::text, 'source_fingerprint', 'f', 'relation', 'supports', 'set', 1)), 'coverage', 'unknown', 'fingerprint', 'f', 'writer', '{}'::jsonb))`;
+      const w = startWrite(t, record([a]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      assert(waited && r.r.ok === false && r.r.error === "CONCURRENT_RECORD" && r.r.id === t && (await standing(t)) === 1,
+        `with a raw writer's standing record uncommitted, record_support waits on the unique index, then answers CONCURRENT_RECORD as a value, the raw record the one standing (waited ${waited}, ${JSON.stringify(r.r)} after ${r.ms} ms)`);
+    }
+    // Arm 2 — two record_support calls on one thought: the second waits on the advisory lock the first holds to its
+    // commit, then reads the first's record (READ COMMITTED) and replaces it.
+    {
+      const a = await mk("a source of the queued writers"), b = await mk("a second source of the queued writers"), t = await mk("a note two writers record");
+      await connW.unsafe("BEGIN");
+      const first = ((await connW`SELECT record_support(${t}::uuid, ${record([a])}::jsonb) AS r`) as { r: Rec }[])[0].r;
+      const w = startWrite(t, record([a, b]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("COMMIT");
+      const second = await w;
+      const old = await closedBy(first.id);
+      assert(first.ok && waited && second.r.ok === true && second.r.replaced === first.id && old?.closed === true && old?.p === second.r.id && (await standing(t)) === 1,
+        `two record_support calls on one thought queue on the advisory lock: the second waits, then replaces the first, which is closed and names it (waited ${waited}, ${JSON.stringify(second.r)})`);
+    }
+    // Arm 3 — a raw close of the standing record, uncommitted: record_support's FOR UPDATE waits on the row, reads it
+    // closed once the close commits, and writes its record beside it, replacing nothing (an unlocked read would close
+    // the closed row again, which the validator refuses).
+    {
+      const a = await mk("a source of the raw close"), b = await mk("a second source of the raw close"), t = await mk("a note whose record a raw writer closes");
+      const before = ((await sql`SELECT record_support(${t}::uuid, ${record([a])}::jsonb) AS r`)[0].r as Rec);
+      await connW.unsafe("BEGIN");
+      await connW`UPDATE thought_facets SET valid_until = now() WHERE id = ${before.id}::uuid`;
+      const w = startWrite(t, record([a, b]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      assert(before.ok && waited && r.r.ok === true && r.r.replaced === null && (await standing(t)) === 1,
+        `with a raw close of the standing record uncommitted, record_support waits on its row, then writes beside the closed one, replacing nothing (waited ${waited}, ${JSON.stringify(r.r)})`);
+    }
+    // Arm 3b (review pass 2) — the same raw close, rolled back: record_support's FOR UPDATE waits on the row, reads it
+    // still standing, and replaces it (a lock that skipped the row would read none, and its insert meet the unique index).
+    {
+      const a = await mk("a source of the abandoned close"), b = await mk("a second source of the abandoned close"), t = await mk("a note whose record a raw writer nearly closes");
+      const before = ((await sql`SELECT record_support(${t}::uuid, ${record([a])}::jsonb) AS r`)[0].r as Rec);
+      await connW.unsafe("BEGIN");
+      await connW`UPDATE thought_facets SET valid_until = now() WHERE id = ${before.id}::uuid`;
+      const w = startWrite(t, record([a, b]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("ROLLBACK");
+      const r = await w;
+      const old = await closedBy(before.id);
+      assert(before.ok && waited && r.r.ok === true && r.r.replaced === before.id && old?.closed === true && old?.p === r.r.id && (await standing(t)) === 1,
+        `with a raw close of the standing record rolled back, record_support waits on its row, then replaces it, the old row closed and naming the new (waited ${waited}, ${JSON.stringify(r.r)})`);
+    }
+    // Arm 4 — a raw delete of the thought, uncommitted: record_support's KEY SHARE waits on the row, then answers
+    // THOUGHT_NOT_FOUND as a value, not the foreign key's fault at its insert.
+    {
+      const a = await mk("a source of a vanishing note"), t = await mk("a note about to vanish");
+      await connW.unsafe("BEGIN");
+      await connW`DELETE FROM thoughts WHERE id = ${t}::uuid`;
+      const w = startWrite(t, record([a]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      assert(waited && r.r.ok === false && r.r.error === "THOUGHT_NOT_FOUND",
+        `with a raw delete of the thought uncommitted, record_support waits on its row, then answers THOUGHT_NOT_FOUND (waited ${waited}, ${JSON.stringify(r.r)})`);
+    }
+    // Arm 5 — a raw delete of a source, uncommitted: the sources' KEY SHARE waits on it, then SOURCE_NOT_FOUND, and
+    // nothing is written naming a thought that is gone.
+    {
+      const a = await mk("a source about to vanish"), t = await mk("a note on a vanishing source");
+      await connW.unsafe("BEGIN");
+      await connW`DELETE FROM thoughts WHERE id = ${a}::uuid`;
+      const w = startWrite(t, record([a]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      assert(waited && r.r.ok === false && r.r.error === "SOURCE_NOT_FOUND" && (await standing(t)) === 0,
+        `with a raw delete of a source uncommitted, record_support waits on its row, then answers SOURCE_NOT_FOUND and writes nothing (waited ${waited}, ${JSON.stringify(r.r)})`);
+    }
+    // Arm 6 (review pass 4) — a content edit of the thought while the write waits: a source held FOR UPDATE, record_support
+    // reads the thought's fingerprint under KEY SHARE and waits on the source's; an edit of the thought on a third
+    // connection takes NO KEY UPDATE, which KEY SHARE does not block, and commits; the source released, the write lands
+    // naming the version it read, and its reply says thought_moved.
+    {
+      const a = await mk("a source held while its note is edited"), t = await mk("a note edited while its record is written");
+      const [{ f: readFp }] = (await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${t}::uuid`) as { f: string }[];
+      await connW.unsafe("BEGIN");
+      await connW`SELECT 1 FROM thoughts WHERE id = ${a}::uuid FOR UPDATE`;
+      const w = startWrite(t, record([a]));
+      const waited = await stillWaiting(w);
+      // The edit's wait capped too: were it to wait on the write, the write on the held source, and the holder on it, the
+      // cap ends it, and the row says so.
+      const t0 = Date.now();
+      let edited = "committed";
+      try {
+        await sql.begin(async (tx: SQL) => {
+          await tx`SET LOCAL statement_timeout = '8s'`;
+          await tx`UPDATE thoughts SET content = '[6l] a note edited while its record is written, edited', content_fingerprint = content_fingerprint_of('[6l] a note edited while its record is written, edited') WHERE id = ${t}::uuid`;
+        });
+      } catch (err) { edited = `failed: ${(err as Error).message}`; }
+      const editMs = Date.now() - t0;
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      const [row] = (await sql`SELECT f.payload->>'fingerprint' AS stored, t.content_fingerprint AS now FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id WHERE f.thought_id = ${t}::uuid AND f.kind = 'support' AND f.valid_until IS NULL AND f.superseded_by IS NULL`) as { stored: string; now: string }[];
+      assert(waited && edited === "committed" && r.r.ok === true && r.r.thought_moved === true && row?.stored === readFp && row?.now !== readFp,
+        `with a source held, a content edit of the thought commits while record_support waits (${edited} after ${editMs} ms), and the write lands naming the version it read, its reply saying thought_moved (waited ${waited}, ${JSON.stringify(r.r)}, ${JSON.stringify({ readFp, row })})`);
+    }
+  } finally {
+    try { await connW.unsafe("ROLLBACK"); } catch { /* no transaction in progress */ }
+    await connW.close();
+    await connR.close();
+    await sql`DELETE FROM thoughts WHERE content LIKE '[6l]%'`;
+  }
+}
+
 if (want("7")) {
   console.log("\n[7] Chunk context survives capture, edit and a payload without it");
   await sql`DELETE FROM thoughts`;
@@ -18723,8 +18863,9 @@ if (want("16")) {
       `--status and --dry-run count the one judge call the k cut no longer spends on another ticket's rows (${line(statusT.out, /tickets:/)})`);
     await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("066_") });
     const undone = await consolidate("--status");
-    // 079 back over 066, then 169 over 079: 169 last defines consolidation_tickets_linked, with parent_of (SMD-5218).
-    await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079_") || /^\d{3}_parent_of_link\.sql$/.test(f) });
+    // 079 back over 066, then 169 over 079: 169 last defines consolidation_tickets_linked, with parent_of (SMD-5218);
+    // then the support records' file over 169, whose validator carries 169's with the support kind (SMD-3896).
+    await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079_") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) });
     assert(/tickets: pairs of two tickets Linear links are still judged — consolidation_candidates is from before migration 079/.test(undone.out),
       `with 066 re-applied by hand over 079 the count still stands but the rule is gone, and --status says such pairs are still judged (${line(undone.out, /tickets:/)})`);
     // One thought claimed and judged: the other four are pending now, and the
@@ -19945,8 +20086,9 @@ if (want("16")) {
     // parent_of file, whose validator carries 134's with the parent's side of child_of (SMD-5218), and the part
     // decisions' file, which drops the six-argument review_settled_part the settled parts' file makes again beside
     // its seven-argument one (SMD-4446 PR 3b-1: a decision of six arguments later in this section was refused as not
-    // unique, and the rest shard ended there).
-    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_part_decisions\.sql$/.test(f) });
+    // unique, and the rest shard ended there), and the support records' file, whose validator carries the parent_of
+    // file's with the support kind (SMD-3896).
+    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_part_decisions\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) });
 
     // Review pass 4 (walkthrough): a thought this key judged before 084 was
     // applied is counted, with the statement that re-pools exactly those; an

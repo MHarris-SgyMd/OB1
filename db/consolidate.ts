@@ -295,7 +295,7 @@ import { PART_STATUSES, type PartStatus } from "../server-portable/part-listing.
 import { isoTime } from "../server-portable/core/since.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
 import { passDoor, reportLost, sleepUnless, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { chatStartRefusal, claimEnds, claimSizes, cliEnds, cliSizes, passStart, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
+import { chatStartRefusal, claimEnds, claimSizes, cliEnds, cliSizes, passStart, PassStops, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
 import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
 import { commandLine, optionReader, type Writer } from "./cli.ts";
 import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
@@ -863,7 +863,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     else if (back !== null) {
       configError = back.refused;
       refusedByTier = back.tier === true;
-      stopping = true;
+      stops.stopping = true;
     }
   }
   /** The start's refusal of what a probe found — the judge model unserved, or the endpoint refusing — or null. */
@@ -1088,27 +1088,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     out(`  --retry-failed: ${n} failed row(s) returned to the pool`);
   }
 
-  let stopping = false;
-  /**
-   * Set by the hard stop, which has returned every worker's leases: a worker
-   * writes and releases nothing more — the thought in hand is the pool's
-   * again, and may already be another worker's.
-   */
-  let hardStopped = false;
-  /**
-   * Aborted by the first stop and by the hard stop: a follower's sleep and a
-   * transient pause wake on the first (SMD-2401), the judge's call in hand on
-   * the hard, so none holds run() nor sends a pair again on a stopping pass
-   * (db/lease.ts's sleepUnless keeps nothing per sleep).
-   */
-  const onStop = new AbortController();
-  const onHardStop = new AbortController();
-  /**
-   * The pass's own wake, a new one for each pass: a transient pause wakes on
-   * the first stop and on another worker's provider outage, which ends the
-   * pass after the thought in hand (SMD-2599).
-   */
-  let halt = new AbortController();
+  /** The run's stop and the state it sets, read here as the run goes (db/claim-run.ts's PassStops). */
+  const stops = new PassStops({ detach, ttl: TTL, err, errAside: (l) => errAside(l), release: () => releaseAll(), once: false, hardFirst: true });
   /**
    * Aborted when the pass ends for a reason of its own — the provider's
    * refusal, a worker's throw — so a worker waiting at the admit gate wakes to
@@ -1117,7 +1098,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    * pass (SMD-3379 PR 1b-1, review pass 1).
    */
   let passEnds = new AbortController();
-  let gate: AbortSignal = onStop.signal;
+  let gate: AbortSignal = stops.onStop.signal;
   let done = 0;
   let failed = 0;
   /** Of `done`, the thoughts that asked the judge at least once: the outage wait's count, with `failed` (SMD-2636 PR 2). */
@@ -1133,10 +1114,10 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /** Thoughts whose judge call in hand the pass's caller aborted, each set back in the queue (SMD-3379 PR 1b-2). */
   let abortedInHand = 0;
   /** Each worker's judge call for the thought it holds, behind abortInHand (db/lease.ts's inHandCalls, SMD-3379 PR 1b-2). */
-  const inCall = inHandCalls(() => detach.aborted || stopping);
+  const inCall = inHandCalls(() => detach.aborted || stops.stopping);
   // The first stop gives back a thought whose call waits for a slot, rather than waiting out other processes' calls
   // (SMD-3379 PR 2b-1, review pass 5).
-  onStop.signal.addEventListener("abort", () => inCall.abortWaiting(), { once: true });
+  stops.onStop.signal.addEventListener("abort", () => inCall.abortWaiting(), { once: true });
   let beats = 0;
   /** Rows that went to the judge — finished or not — so the pairs-per-thought ratio divides by the rows that cost pairs. */
   let judged = 0;
@@ -1645,7 +1626,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // A pair whose older thought is deleted during the calls is reached by no candidate either: its parts went
     // with the thought, and the last loop counts them gone.
     for (const wp of waitingParts) {
-      if (hardStopped) return { outcome: "abandoned" };
+      if (stops.hardStopped) return { outcome: "abandoned" };
       if (byId.has(wp.older_id)) continue;
       const ended = await removeOut(wp);
       if (ended !== null) return ended;
@@ -1656,7 +1637,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // would be terminal with the pairs never judged (review pass 1).
     const call = inCall.get(workerId);
     for (const [pairIndex, c] of candidates.entries()) {
-      if (hardStopped) return { outcome: "abandoned" };
+      if (stops.hardStopped) return { outcome: "abandoned" };
       // The admit gate before each pair (SMD-3379 PR 1b): the worker waits
       // here, its claim and lease kept.
       let readAtGate = false;
@@ -1723,7 +1704,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
           return { outcome: "failed", error: failure(pairIndex, problems.length === 1) };
         }
       }
-      if (hardStopped) return { outcome: "abandoned" };
+      if (stops.hardStopped) return { outcome: "abandoned" };
       const older = byId.get(c.older_id);
       if (!older) continue; // deleted between the candidate query and the read
       reachedOlders.add(c.older_id);
@@ -1749,7 +1730,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         // The pair's bound counts its calls' own time: a wait for a slot on the model-call seam pauses it, told by
         // the worker's waits observer beside its call in hand (SMD-3379 PR 2b-1); the limit as this call starts.
         const deadline = pausableTimeout(limitS * 1000);
-        const callSignal = AbortSignal.any([deadline.signal, onHardStop.signal, ...(call ? [call.abort.signal] : [])]);
+        const callSignal = AbortSignal.any([deadline.signal, stops.onHardStop.signal, ...(call ? [call.abort.signal] : [])]);
         // Decide mode (SMD-3115): the tier's verdict, the judge's model writing only a proposal it calls at this
         // pass's floor, which it would record (SMD-3151), after the link step that may cap the pair (SMD-3203); one
         // deadline for all three calls, as for the judge's one. Since decide version 6 (SMD-4446) the third call asks
@@ -1764,7 +1745,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       } catch (e) {
         llmMs += Date.now() - t0;
         // The hard stop aborted the call: the thought is abandoned, not failed.
-        if (hardStopped) return { outcome: "abandoned" };
+        if (stops.hardStopped) return { outcome: "abandoned" };
         // The pass's caller aborted it (abortInHand): the worker sets the thought back.
         if (call?.aborted) throw new AbortedInHand();
         // A timeout is a fact about this pair (the longest thoughts); anything
@@ -1779,8 +1760,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
           // Under --follow, a timeout the probe gets no answer past either is
           // the provider hung, not this pair (SMD-2599): the thought goes back
           // to the pool unrecorded, its proposals written so far standing.
-          if (FOLLOW && !stopping) {
-            const p = outage.reason !== null ? null : await probe(limitS * 1000, halt.signal);
+          if (FOLLOW && !stops.stopping) {
+            const p = outage.reason !== null ? null : await probe(limitS * 1000, stops.halt.signal);
             // Refused: the request's, as extract reads its deadline (SMD-2636 PR 3a, review pass 1).
             if (p !== null && p.state === "refused") throw Object.assign(new ProbeRefused(`the judge call timed out after ${limitS} s, and a one-token call was refused: ${p.why.slice(0, 200)}`), p.tier ? { tier: true as const } : {});
             if (p === null || isOut(p)) throw new ProviderDown(`the judge call timed out after ${limitS} s, and a one-token call got no answer either`);
@@ -1806,7 +1787,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         throw e;
       }
       llmMs += Date.now() - t0;
-      if (hardStopped) return { outcome: "abandoned" };
+      if (stops.hardStopped) return { outcome: "abandoned" };
       totals.pairs++;
       answered++;
       if (j.malformed) {
@@ -2295,7 +2276,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // A pair that was reached keeps its waiting parts where its judgement was not recorded: `problems` or
     // `unsettled` holds it, or a text moved.
     for (const wp of waitingParts) {
-      if (hardStopped) return { outcome: "abandoned" };
+      if (stops.hardStopped) return { outcome: "abandoned" };
       if (reachedOlders.has(wp.older_id) || dealt.has(wp.id)) continue;
       const ended = await removeOut(wp);
       if (ended !== null) return ended;
@@ -2314,7 +2295,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // decide-mode pass's, and is counted among the pairs left, whether
     // a candidate reached it or not.
     for (const s of stale) {
-      if (hardStopped) return { outcome: "abandoned" };
+      if (stops.hardStopped) return { outcome: "abandoned" };
       if (decideOnly.has(s.older_id)) {
         leftPairs.add(`${s.older_id} ${row.id}`);
         continue;
@@ -2381,8 +2362,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   async function worker(n: number): Promise<void> {
     // What this engine gives claim-loop.ts's thoughtFault to read an error with (SMD-4308).
     const faults: FaultHost & ReleaseHost = {
-      sql, job: JOB, follow: !!FOLLOW, err, outage, inCall, halt: () => halt, limit: LIMIT, taken, progress,
-      stopping: () => stopping, hardStopped: () => hardStopped,
+      sql, job: JOB, follow: !!FOLLOW, err, outage, inCall, halt: () => stops.halt, limit: LIMIT, taken, progress,
+      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped,
       // Under --follow, what to do is worker-bootstrap.ts's `fault`, as extract-entities.ts reads it
       // (SMD-2636 PR 3a): paused for, then an outage; an outage at once — the model missing, a pair's
       // timeout the probe got no answer past either (processRow's ProviderDown); the probe's to decide;
@@ -2393,7 +2374,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       },
       // The probe decides (a 401, a 404 naming no model, a 400 no rule reads): answered, the thought's; refused, the
       // request's; no answer, the provider's.
-      probe: () => probe(TIMEOUT_S * 1000, halt.signal),
+      probe: () => probe(TIMEOUT_S * 1000, stops.halt.signal),
       // processRow's probe after a pair's timeout found no answer (ProviderDown): a suspect alone is blamed on it, not probed twice (SMD-2641).
       probedOut: (e) => e instanceof ProviderDown,
       // The tier's probe refused it: the remedy names the tier (review pass 1).
@@ -2406,7 +2387,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         // "Check the chat endpoint"; only the follower's start refusal set this). So does a pair timeout
         // whose tier probe was refused (SMD-2636 PR 3a).
         if ((e instanceof ProbeRefused && e.tier) || (jev && e instanceof ProviderError && /^(Decision|Info) request to /.test(e.message))) refusedByTier = true;
-        stopping = true;
+        stops.stopping = true;
         passEnds.abort();
       },
       count: { providerStop: () => { providerStops++; }, failed: () => { failed++; }, lost: () => { lost++; }, vanished: () => { vanished++; } },
@@ -2416,7 +2397,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     await claimWorker<Row>({
       sql, job: JOB, prefix: "consolidate", n, ttlS: TTL, heartbeatS: HEARTBEAT, batch: BATCH, limit: LIMIT, follow: !!FOLLOW, admit: ADMIT,
       gate: () => gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
-      stopping: () => stopping, hardStopped: () => hardStopped, isolated: () => isolated, pollNow: () => { pollNow = true; },
+      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped, isolated: () => isolated, pollNow: () => { pollNow = true; },
       count: { lost: () => { lost++; }, vanished: () => { vanished++; }, beats: (k) => { beats += k; } },
       readRows: async (ids) => (await sql`
           SELECT id, content, created_at, content_fingerprint_of(content) AS fingerprint, metadata, (embedding IS NOT NULL) AS has_vector, md5(metadata::text) AS metadata_hash
@@ -2467,7 +2448,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
               }
             }
           }
-          if (hardStopped) return "stop";
+          if (stops.hardStopped) return "stop";
           inCall.end(workerId);
           // Not judged: another holds it, it goes back for its new text, or its call was aborted (review passes 5, and 1b-2's).
           if (outcome.outcome !== "lost" && outcome.outcome !== "moved" && outcome.outcome !== "setBack") {
@@ -2583,44 +2564,15 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     });
   }
 
-  // The pass's stop (db/lease.ts's PassStop), handed to the caller here, where
-  // the script installed its signal handlers — before this a signal ends the
-  // CLI at once. One while already stopping — a second, or the first after the
-  // provider's refusal stopped the workers — is the hard stop: the release of
-  // every worker's leases, the CLI exiting 130 when it settles.
-  const stop: PassStop = () => {
-    // After the run has returned there is no pass to stop.
-    if (detach.aborted) return null;
-    if (stopping) {
-      hardStopped = true;
-      onHardStop.abort();
-      onStop.abort();
-      halt.abort();
-      // Started before the line is written: a Writer that throws does not keep the leases.
-      const release = Promise.all([...activeWorkers].map((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`.catch(() => null)));
-      err(`\n  second signal — exiting now; leases not returned in time expire within ${TTL} s`);
-      return release;
-    }
-    stopping = true;
-    onStop.abort();
-    halt.abort();
-    err("\n  stopping after the current thought; unfinished claims go back to the pool (again to exit now)");
-    return null;
-  };
-  // A caller's signal is a first stop, in words that promise no second; its
-  // listener goes when the run returns (`detach`, run()'s).
-  const abort = () => {
-    if (stopping) return;
-    stopping = true;
-    onStop.abort();
-    halt.abort();
-    errAside("\n  stopping after the current thought; unfinished claims go back to the pool");
-  };
+  /** The hard stop's release of every worker's leases (stops.stop's). */
+  function releaseAll(): Promise<unknown> {
+    return Promise.all([...activeWorkers].map((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`.catch(() => null)));
+  }
   if (stoppedEarly()) return 130;
-  opts.signal?.addEventListener("abort", abort, { once: true, signal: detach });
+  stops.hearCaller(opts.signal);
   // Through the start: the provider answered its probe, at once or after the wait (SMD-2752).
   opts.onStart?.({ ok: true, provider: "up" });
-  opts.onPass?.(stop, inCall.abortInHand);
+  opts.onPass?.(stops.stop, inCall.abortInHand);
 
   /** Workers whose leases could not be returned as they ended, returned at the start of the next pass (SMD-2599). */
   const unreturned = new Unreturned((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`);
@@ -2658,10 +2610,10 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
 
   let firstPass = true;
   async function pass(): Promise<Counts> {
-    halt = new AbortController();
+    stops.halt = new AbortController();
     if (ADMIT) {
       passEnds = new AbortController();
-      gate = AbortSignal.any([onStop.signal, halt.signal, passEnds.signal]);
+      gate = AbortSignal.any([stops.onStop.signal, stops.halt.signal, passEnds.signal]);
     }
     await unreturned.returnAll();
     // After the leases a worker could not return, a small write and no new
@@ -2707,7 +2659,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // the pass rejects with its error once they have stopped, not while they
     // still hold rows and the client.
     const ends = await Promise.allSettled(Array.from({ length: isolated ? 1 : WORKERS }, (_, i) => worker(i).catch((e: unknown) => {
-      stopping = true;
+      stops.stopping = true;
       passEnds.abort();
       throw e;
     })));
@@ -2715,7 +2667,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     if (thrown) throw thrown.reason;
     progress(true);
     // A stopping pass's count is read only for the summary (SMD-2752), as extract-entities.ts's.
-    return stopping && !SUMMARY ? before : counts(ctx);
+    return stops.stopping && !SUMMARY ? before : counts(ctx);
   }
 
   say(`\n  ${WORKERS} worker(s), ${BATCH} per claim, ${TTL} s leases renewed every ${HEARTBEAT} s, ${TIMEOUT_S} s per model call${LIMIT ? `, stopping after ${LIMIT}` : ""}${FOLLOW ? `, then polling every ${FOLLOW} s` : ""}\n`);
@@ -2726,13 +2678,13 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // A worker found the provider not answering and ended the pass (SMD-2599): the heartbeat says so, and stays a
     // running follower's while it probes, so preflight reads it alive, not stale (SMD-2261).
     afterPass: async () => {
-      if (outage.reason === null || stopping) return;
+      if (outage.reason === null || stops.stopping) return;
       await stamper?.stamp("failed");
-      await (stamper ? stamper.during(waitForProvider(onStop.signal)) : waitForProvider(onStop.signal));
+      await (stamper ? stamper.during(waitForProvider(stops.onStop.signal)) : waitForProvider(stops.onStop.signal));
     },
     follow: !!FOLLOW,
     check: () => sql`SELECT 1`,
-    wake: onStop.signal,
+    wake: stops.onStop.signal,
     writer: { out, err },
   });
 
@@ -2747,10 +2699,10 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   let after = await followed();
   if (FOLLOW) {
     await stamper?.stamp(passOutcome);
-    while (!stopping && !limitReached()) {
-      if (!pollNow) await sleepUnless(FOLLOW * 1000, onStop.signal);
+    while (!stops.stopping && !limitReached()) {
+      if (!pollNow) await sleepUnless(FOLLOW * 1000, stops.onStop.signal);
       pollNow = false;
-      if (stopping) break;
+      if (stops.stopping) break;
       // A follower sees a migration or a grant applied while it runs — 102's sentinel too (SMD-3117),
       // both read before either is said (review pass 3). And the parts' store, which a judge-mode pass asks for
       // before it reads which pairs it leaves: asked again by this poll's first reader (judgeReadsParts).
@@ -2896,7 +2848,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // cannot be read, and are not guessed (SMD-2599).
     if (SUMMARY) err(`\n  stopped while the database was not answering: the pool's counts and the queue are not read — --status reads them once it answers`);
     if (configError) err(`\n  The provider refused the request itself: ${configError.slice(0, 300)}`);
-    return configError ? 2 : hardStopped ? 130 : 0;
+    return configError ? 2 : stops.hardStopped ? 130 : 0;
   }
   // The summary's queries are the run's report, not a pass the scheduler
   // drives: it waits for them at a wake (SMD-2752).
@@ -2908,10 +2860,10 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       await printFailures(sql, JOB, err);
     }
   }
-  if (after.claimed > 0 && !stopping) {
+  if (after.claimed > 0 && !stops.stopping) {
     err(`\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within ${TTL} s of the holder's last heartbeat; --status names each holder, and a dead one's rows return at once with SELECT release_claims_for_worker(job, worker_id).`);
   }
-  if (after.pending > 0 && !stopping && !limitReached()) {
+  if (after.pending > 0 && !stops.stopping && !limitReached()) {
     err(`\n  ${after.pending} row(s) are still pending: every worker stopped before the pool was empty. Re-run.`);
   }
   if (configError) {
@@ -2926,7 +2878,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   }
   const incomplete = after.failed > 0 || after.claimed > 0 || (after.pending > 0 && !limitReached());
   // A follower stopped exits 0 — unless hard-stopped, which is a signal's 130.
-  return stopping ? (FOLLOW && !hardStopped ? 0 : 130) : incomplete ? 1 : 0;
+  return stops.stopping ? (FOLLOW && !stops.hardStopped ? 0 : 130) : incomplete ? 1 : 0;
 }
 
 if (import.meta.main) {

@@ -663,6 +663,11 @@ const FUNCTIONS = [
   // 166 (SMD-4742): the migrator's helpers that carry a function's grants across a change of its signature.
   "ob1_capture_function_acl(integer, text, text[])",
   "ob1_replay_function_acl(regprocedure, text)",
+  // 173 (SMD-3896): support records — the writer, the standing read and the reverse lookup. Its view,
+  // thought_support_entries, goes with the CASCADE of the two tables it reads, as the community schemas' view does.
+  "record_support(uuid, jsonb)",
+  "support_of(uuid)",
+  "support_dependents(uuid, integer)",
 ];
 
 /**

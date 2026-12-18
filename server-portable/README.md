@@ -2237,10 +2237,9 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   opened before it, once for each order, each recorded `ordered`
   (`deploy/README.md`, "An operator can order one caller's streams ended"): the
   REST core holds no stream, and an order made while the pass has no answer, or
-  cannot read the orders, waits for the pass that reads it. No MCP server holds
-  a listen stream yet (SMD-4347 turns them on), so until one does an order is
-  recorded and has nothing to end; the tool's description and its text say so
-  first, and that ticket's last change takes those sentences out.
+  cannot read the orders, waits for the pass that reads it. The MCP server
+  holds listen streams since SMD-4347's last pull request; until then the tool's
+  description and its text said that an order had nothing to end.
 - **`set_subject_repo`** (`POST /v1/subject-repo`, write scope; SMD-3887 PR 3b-2,
   migrations 153 and 155): the operator names the repository, `<owner>/<repo>` as
   GitHub names it, that the brain's bare `pr:` and `version:` subject keys stand in, or
@@ -2842,7 +2841,7 @@ stripped (`X-Forwarded-Prefix`).
   route is what the MCP server asks, once a minute, of the callers whose listen
   streams it holds (`docs/mcp-listen-streams.md`, SMD-4493); a server that
   holds none asks nothing, except while a pass of its has had no answer, when
-  it asks of no caller; and no server holds one yet.
+  it asks of no caller.
 - **Authorization** is the key's: `x-brain-key`, `x-access-key` or `Authorization:
   Bearer` — never `?key=`, which only URL-only MCP connectors need. No key or a
   wrong one is a 401 `UNAUTHORIZED`, a revoked one a 401 `REVOKED`, a busy registry
