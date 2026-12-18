@@ -637,10 +637,11 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
 }
 
 /**
- * Whether the options ask for a review in the pass's place: a listing (--list, --parts), a decision or --stale. One
- * rule for run()'s start and for its body (review pass 1: the body's named --parts and the start's did not, so a
- * --parts run was started as a writing run: it resolved the worker key and wrote the agent's row, refused a caller's
- * client beside the key, stopped under an aborted signal, and took `check` and `follow`, where --list only reads).
+ * Whether the options ask for a review in the pass's place: a listing (--list, --parts), a decision, a --rejudge
+ * request (SMD-4446 PR 4) or --stale. One rule for run()'s start and for its body (review pass 1: the body's named
+ * --parts and the start's did not, so a --parts run was started as a writing run: it resolved the worker key and
+ * wrote the agent's row, refused a caller's client beside the key, stopped under an aborted signal, and took
+ * `check` and `follow`, where --list only reads).
  */
 export function takesThePassPlace(opts: Pick<ConsolidateOptions, "list" | "parts" | "accept" | "reject" | "rejudge" | "acceptPart" | "rejectPart">, staleDays: number): boolean {
   return opts.list != null || opts.parts != null || opts.accept != null || opts.reject != null || opts.rejudge != null || opts.acceptPart != null || opts.rejectPart != null || staleDays > 0;
@@ -666,9 +667,10 @@ async function runPass(opts: ConsolidateOptions): Promise<number> {
   /** Whether the options ask for a review in the pass's place: the one rule, takesThePassPlace. */
   const reviewing = (settled: Numbers): boolean => takesThePassPlace(opts, settled.stale);
   // A run and a decision write: they resolve the key, and stop under an
-  // aborted signal. --status, --dry-run, --list, --parts and --stale only read
-  // (review pass 2: the two rules had drifted apart for a decision beside
-  // --dry-run).
+  // aborted signal. A --rejudge request writes and stops so too, and resolves
+  // no key (SMD-4446 PR 4). --status, --dry-run, --list, --parts and --stale
+  // only read (review pass 2: the two rules had drifted apart for a decision
+  // beside --dry-run).
   const writes = (settled: Numbers): boolean => deciding || !(opts.status === true || opts.dryRun === true || reviewing(settled));
   return passRun(opts, {
     script: "consolidate.ts",

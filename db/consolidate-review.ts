@@ -801,8 +801,9 @@ const REJUDGE_MISSING = /rejudge_supersession_proposal\(uuid\) does not exist/;
  * --stale: a decision first, a proposal's or a settled part's, or a request to judge a proposal's pair again, then
  * the listings and the stale entities it was asked for, in that order. A --after
  * time Postgres cannot read is refused before anything is written. Returns the
- * run's exit code: 0, 1 when a decision is refused or a listing's migration is
- * missing, 2 for that --after, 130 for a caller's signal before a decision.
+ * run's exit code: 0, 1 when a decision or a request is refused or a migration
+ * it needs is missing, 2 for that --after, 130 for a caller's signal before a
+ * decision or a request.
  */
 export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number> {
   const { sql, out, err, after: AFTER, partsAfter: PARTS_AFTER } = ctx;

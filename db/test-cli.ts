@@ -286,9 +286,9 @@ const entries = sources.filter((f) => {
     .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, ...f) }));
   ok(besideRejudge.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --rejudge takes the pass's place, so ${flag} would be dropped without a word; pass one (the next run judges the pair).`)),
      `consolidate.ts refuses --limit, --follow, --retry-failed and --dump beside --rejudge, each by its name (exit ${besideRejudge.map(({ r }) => r.code).join(", ")})`);
-  // Review pass 2: one command, one refusal. The script asks the rules before it connects, and run() asks them again
-  // with every option: the script's call lacked three of the pass's flags, so beside a later rule's problem (--force
-  // on a part's reject) it named that one, where the rules, asked whole, name the flag first.
+  // PR 3b-3's review pass 2: one command, one refusal. The script asks the rules before it connects, and run() asks
+  // them again with every option: the script's call lacked three of the pass's flags, so beside a later rule's
+  // problem (--force on a part's reject) it named that one, where the rules, asked whole, name the flag first.
   const twoProblems = ([["--limit", "5"], ["--follow"], ["--retry-failed"], ["--dump", "/tmp/ob1-test-cli-no-such-dump.jsonl"]] as const)
     .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--reject-part", "00000000-0000-4000-8000-000000000001", "--was", "pending", "--force", ...f) }));
   ok(twoProblems.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --reject-part takes the pass's place`) && !r.err.includes("--force goes with")),
