@@ -10,9 +10,9 @@
  * `--register` registers a client by DCR and prints its id and registration
  * token; `--read` reads it back with that token (RFC 7592), which answers 200
  * only when the store kept the client and the token. The memory adapter forgot
- * both on every restart. CI's deploy-stack-auth job runs it (brain-checks.yml). Each
- * `--register` leaves a client in the store, so it is for a test stack, not a
- * running deploy.
+ * both on every restart. CI's deploy-stack-auth job runs it
+ * (brain-checks.yml). Each `--register` leaves a client in the store, so it is
+ * for a test stack, not a running deploy.
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --session-cookie < client.json
  *
@@ -48,9 +48,9 @@
  * first one's revocation — sent while its consent page is up — leaves; and
  * prompt=none in that browser is answered login_required (review passes 4 and
  * 5). The first sign-in must leave the AS's session cookie in the browser; that
- * the session is live when the two later checks run is not checked (SMD-5511). The first sign-in's two access tokens, which are for the
- * REST core, name no grant (SMD-4493). It prints one line saying so, or why
- * not, and no token.
+ * the session is live when the two later checks run is not checked (SMD-5511).
+ * The first sign-in's two access tokens, which are for the REST core, name no
+ * grant (SMD-4493). It prints one line saying so, or why not, and no token.
  *
  *   compose exec -T -e OB1_AUTH_OPERATOR_PASSWORD auth bun restart-check.ts --hold-grant > held.json
  *   compose exec -T auth bun restart-check.ts --admin
@@ -86,8 +86,8 @@
  * makes. `--admin-lockout` dials the container's own address (its first
  * non-loopback interface, on the mesh or on auth-egress: the listener is on
  * both), not 127.0.0.1, so the listener sees an address that neither --admin
- * nor --hold-grant's read has used: 20
- * refused credentials each 401, the 21st 429 with a Retry-After of the
+ * nor --hold-grant's read has used:
+ * 20 refused credentials each 401, the 21st 429 with a Retry-After of the
  * window's 900 s at most, and the GUI's own credentials from that address 429
  * too — the failure limit, 20 in the window (SMD-3307 PR 3's review passes 1
  * and 2). Each names another address in X-Forwarded-For, which the listener
@@ -172,7 +172,7 @@ async function askEnded(mcpSecret: string, digests: string[]): Promise<{ status:
   const body = (await r.json().catch(() => null)) as { grants?: unknown } | null;
   const grants = body !== null && typeof body === "object" && Array.isArray(body.grants) ? (body.grants as { digest?: unknown; listed?: unknown }[]) : null;
   const whole = r.status === 200 && grants !== null && grants.length === digests.length && grants.every((g, i) => g !== null && typeof g === "object" && g.digest === digests[i] && typeof g.listed === "boolean" && Object.keys(g).length === 2);
-  return { status: r.status, listed: whole ? grants!.map((g) => g.listed as boolean) : null };
+  return { status: r.status, listed: whole ? grants.map((g) => g.listed as boolean) : null };
 }
 
 /** A mode's failure: its words on stderr, and exit 1. */
@@ -193,7 +193,7 @@ function pkce(): { verifier: string; challenge: string } {
   return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
 }
 
-/** A public client (no secret) registered by DCR as `name`, CALLBACK its redirect: its id. */
+/** A public client (no secret) registered by DCR as `name`, with `grantTypes` and CALLBACK its redirect: its id, or the mode fails. */
 async function registerPublic(name: string, grantTypes: string[]): Promise<string> {
   const reg = await fetch(`${BASE}/reg`, {
     method: "POST",
@@ -575,7 +575,7 @@ if (process.argv.includes("--register")) {
     // An access token lasts 600 s: what a sign-out's listing waits out.
     const { iat, exp } = says as { iat?: unknown; exp?: unknown };
     if (typeof iat !== "number" || typeof exp !== "number" || exp - iat !== 600) fail(`the access token of the sign-in to end by ${what} lasts ${typeof iat === "number" && typeof exp === "number" ? `${exp - iat} s` : "no time it says"}, not 600 s`);
-    return { redeem, refresh: t.body.refresh_token, digest: digest as string };
+    return { redeem, refresh: t.body.refresh_token, digest };
   };
   const refreshed = (token: string) => form("/token", { grant_type: "refresh_token", refresh_token: token, resource });
   /** A refresh that must be refused as a grant's end refuses it. */
@@ -661,7 +661,7 @@ if (process.argv.includes("--register")) {
     };
     const ended = grants.map(([way, g]) => {
       const row = store.ended(g.digest);
-      if (!row) return fail(`the grant ended by ${way} has no entry on the list of ended grants under the digest its token named it by`);
+      if (!row) fail(`the grant ended by ${way} has no entry on the list of ended grants under the digest its token named it by`);
       if (row.way !== way) fail(`the grant ended by ${way} is on the list as ended by ${row.way}`);
       // A sign-out is listed once the last token issued under it has lapsed, 600 s on; every other end at once.
       const wait = way === "sign-out" ? 600 : 0;
