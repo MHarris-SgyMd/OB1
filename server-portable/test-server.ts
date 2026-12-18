@@ -15527,7 +15527,10 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
       && refusedOf({ thoughts: [{ id: ID, fingerprint: "a".repeat(63) }] }) && refusedOf({ thoughts: [{ id: ID, fingerprint: "g".repeat(64) }] })
       && refusedOf({ thoughts: [{ id: ID, seq: -1 }] }) && refusedOf({ thoughts: [{ id: ID, seq: 1.5 }] }) && refusedOf({ thoughts: [{ id: ID, version: 3 }] })
       && refusedOf({ thoughts: [] }) && refusedOf({ thoughts: Array.from({ length: 101 }, () => ({ id: ID })) }) && !refusedOf({ thoughts: Array.from({ length: 100 }, () => ({ id: ID })) })
-      && refusedOf({ thoughts: [{ id: "not-a-uuid" }] }),
+      && refusedOf({ thoughts: [{ id: "not-a-uuid" }] })
+      // Review pass 5: the published pattern takes the capitals the input takes, so a client checking against it can
+      // send back a key validity gave in capitals.
+      && new RegExp(String(((z.toJSONSchema(input, { io: "input" }) as unknown as { properties: { thoughts: { items: { properties: { fingerprint: { pattern: string } } } } } }).properties.thoughts.items.properties.fingerprint.pattern))).test("A".repeat(64)),
     `the input takes a null seq and a fingerprint in capitals or padded, as its lower case; it refuses a fingerprint of 63 digits or not hex, a negative or fractional seq, an unknown key, an empty list, 101 thoughts and an id that is no uuid; 100 pass (${JSON.stringify(parsed.success ? parsed.data.thoughts[0] : parsed.error.issues[0])})`);
 
   // The core's read: one validity read of the distinct ids, lower-cased; each thought answered in the order asked, a

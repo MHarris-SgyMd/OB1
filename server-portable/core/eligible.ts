@@ -7,7 +7,9 @@
 //   leaves out the side that would fall, which validity reads contested or unresolved, and its review alone leaves out
 //   neither side);
 // - freshness reads current, legacy or none (legacy is 061's backfill whose fingerprints still match: as fresh as
-//   current; stale and requested are left out, which is where a pending or failed re-derivation lands);
+//   current; stale and requested are left out: a view derived before the thought's text moved, or a re-derivation
+//   asked. A pending proposal's row is derived again only when an operator's rebuild asks the pass to judge the pair
+//   again, so an edit of the standing side's own text puts it out until then: review pass 5);
 // - a lineage row stale only through another thought's edit, or its removal, is not counted (decided 2026-12-18, after
 //   review pass 1 found it): a proposal's and a relation's row name both texts, so an edit of one thought read every
 //   thought paired with it stale, the standing side of a proposal among them, and nothing judges a pending pair again on

@@ -3970,7 +3970,7 @@ if (configFailed) {
           } else if (!vl.has_fn) {
             add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity and revalidate tools fault until it is");
           } else if (vl.unreadable.includes("thoughts")) {
-            add("validity", "warn", "the server's role cannot SELECT thoughts: the validity tool faults", "Grant the server its read group (db/README.md, Grants).");
+            add("validity", "warn", "the server's role cannot SELECT thoughts: the validity and revalidate tools fault", "Grant the server its read group (db/README.md, Grants).");
           } else {
             // Two warnings that can hold at once, each said where it holds (review pass 4: the second stood behind
             // the first as an else, so it was never said for a role that reads less than every table of the read,

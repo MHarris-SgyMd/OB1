@@ -5072,6 +5072,16 @@ console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): P
       && ra[1].eligible && why(ra[1]) === "" && ra[1].textMoved === false && same(ra[1].othersMoved, [falls])
       && afterMcp.text.includes(`- ${stands}: fit to act on; views stale only through 1 other thought(s) edited or removed, not counted; `),
     `the falling side edited: validity reads both sides stale; the falling side out, unresolved and stale on its own text; the standing side fit, the falling side in its othersMoved, said in the text (${rawAfter.map((t) => t.freshness.state).join()} | ${ra.map((t) => `${t.eligible}:${why(t)}:${t.othersMoved?.join("+")}`).join(" ")})`);
+  // Review pass 5: the standing side's own text edited counts for it (the pair was judged on its old text), and the
+  // falling side names it, not counted.
+  const falls2 = await ins("[28b] revalidate: the report goes out on Monday"), stands2 = await ins("[28b] revalidate: the report goes out on Tuesday");
+  await sql`SELECT record_supersession_proposal(${falls2}::uuid, ${stands2}::uuid, 'newer_supersedes_older', 0.8, '[28b]', 0.9, 'consolidate:[28b]@p1', NULL, NULL, NULL, NULL)`;
+  const standsEdit = await rest("PATCH", `/v1/thoughts/${stands2}`, { content: "[28b] revalidate: the report goes out on Tuesday morning" });
+  const pair2 = await rest("POST", "/v1/revalidate", { thoughts: [{ id: stands2 }, { id: falls2 }] }, KEYS.reader);
+  const p2 = (pair2.body.thoughts ?? []) as R[];
+  assert(standsEdit.status === 200 && pair2.status === 200 && !p2[0].eligible && why(p2[0]) === "freshness:stale" && same(p2[0].othersMoved, [])
+      && !p2[1].eligible && why(p2[1]) === "validity:unresolved" && same(p2[1].othersMoved, [stands2]),
+    `the standing side's own text edited: out on freshness, stale on its own text; the falling side out on validity alone, the standing side in its othersMoved (${p2.map((t) => `${t.eligible}:${why(t)}:${t.othersMoved?.join("+")}`).join(" ")})`);
   // Review pass 4: an operator's rebuild of the falling side marks the shared proposal stale (requested), which counts
   // whoever's text moved: the standing side is out again until the pass judges the pair again.
   const rebuilt = (await sql`SELECT rebuild_derived(${falls}::uuid, '[28b] operator: rebuild', false, NULL, false, false) AS r`)[0].r as Record<string, unknown>;
