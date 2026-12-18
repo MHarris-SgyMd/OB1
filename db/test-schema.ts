@@ -19410,6 +19410,28 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     assert(relDup.every(([rel, r]) => r.ok === false && r.error === "BAD_RECORD" && twiceIn(rel === "contradicts" ? "no set" : "set 1").test(r.reason ?? "")),
       `a source twice in a set is BAD_RECORD in each of the five relations, over a standing record in that relation, never unchanged (${JSON.stringify(relDup.filter(([rel, r]) => !twiceIn(rel === "contradicts" ? "no set" : "set 1").test(r.reason ?? "")))})`);
 
+    // The boyscout's read: the duplicate check compares only entries whose relation and set the validator
+    // accepts. An entry it refuses, sent twice, answers the validator's reason for it, the one it answers sent
+    // once, never "named once in a set". One row for the rule, where passes 2 and 3 each pinned one case.
+    const malformed: [string, object][] = [
+      ["supports with no set key", { source_id: kA, relation: "supports" }],
+      ["supports with set null", e(kA, "supports", null)],
+      ["supports in set 1.5", e(kA, "supports", 1.5)],
+      ["supports in set 0", e(kA, "supports", 0)],
+      ["supports in set 201", e(kA, "supports", 201)],
+      ["contradicts in set 1", e(kA, "contradicts", 1)],
+      ["a relation none of the five", e(kA, "bogus", 1)],
+      ["SUPPORTS", e(kA, "SUPPORTS", 1)],
+    ];
+    const malformedReasons: [string, string | undefined, string | undefined][] = [];
+    for (const [label, entry] of malformed) {
+      const once = await rec(kFresh, { entries: [entry], coverage: "unknown" });
+      const twice = await rec(kFresh, { entries: [entry, entry], coverage: "unknown" });
+      malformedReasons.push([label, once.error === "BAD_RECORD" ? once.reason : `not refused: ${JSON.stringify(once)}`, twice.error === "BAD_RECORD" ? twice.reason : `not refused: ${JSON.stringify(twice)}`]);
+    }
+    assert(malformedReasons.every(([, once, twice]) => once !== undefined && !/^not refused/.test(once) && once === twice && !/named once in a set/.test(twice ?? "")) && (await standing(kFresh)) === 0,
+      `an entry the validator refuses, sent twice, answers the validator's reason, the same as sent once, never "named once in a set" (${JSON.stringify(malformedReasons.filter(([, once, twice]) => once !== twice || /named once/.test(twice ?? "")))})`);
+
     // Review pass 1: a replaced record leaves the view and the reverse lookup. W's first record names P and Q, its
     // second Q alone: the view holds the second record's row only, P has no dependent W, and Q has one.
     const wQ = await thought("Q, kept across a replacement"), wP = await thought("P, dropped by a replacement"), ww = await thought("W, recorded twice");

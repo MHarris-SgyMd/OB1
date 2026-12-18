@@ -799,19 +799,25 @@ BEGIN
   -- A source named twice in a set, refused here as the validator refuses it:
   -- the unchanged comparison below reads each new entry in the old record, so
   -- [A/1, A/1] against a standing [A/1, B/2] would otherwise answer unchanged
-  -- (review pass 1). An entry whose set is neither a number nor null, a
-  -- contradicting entry with a numbered set, and an entry whose relation is
-  -- not one of the five, are left to the validator's rules, so its reason
-  -- reaches the caller: [A supports 1, A contradicts 1] is a contradicting
-  -- source in a set (review pass 2), and [A bogus 1, A bogus 1] a relation
-  -- that is none of them (review pass 3), not a source named twice.
+  -- (review pass 1). Only an entry whose relation and set the validator
+  -- accepts is compared: a contradicting entry with no set, or another of the
+  -- five relations with a whole set from 1 to 200. Every other entry is left
+  -- to the validator, so its reason reaches the caller: [A supports 1,
+  -- A contradicts 1] is a contradicting source in a set, [A bogus 1,
+  -- A bogus 1] a relation that is none of them, and [A supports, A supports]
+  -- an entry with no set, never a source named twice. Three passes patched
+  -- one case each (review passes 2 and 3, the boyscout's read); the rule is
+  -- the validator's own now, read once (a CASE, so no cast runs on a set
+  -- that is not a number).
   WITH k AS (
     SELECT x.ordinality AS ord, lower(x.value->>'source_id') AS src,
            CASE WHEN jsonb_typeof(x.value->'set') = 'number' THEN trim_scale((x.value->>'set')::numeric)::text END AS set_no
       FROM jsonb_array_elements(v_entries) WITH ORDINALITY x
-     WHERE (jsonb_typeof(x.value->'set') IS NULL OR jsonb_typeof(x.value->'set') IN ('number', 'null'))
-       AND (x.value->>'relation') IN ('supports', 'assumes', 'summarises', 'contradicts', 'derived_from')
-       AND ((x.value->>'relation') IS DISTINCT FROM 'contradicts' OR jsonb_typeof(x.value->'set') IS DISTINCT FROM 'number'))
+     WHERE CASE WHEN (x.value->>'relation') = 'contradicts'
+                  THEN jsonb_typeof(x.value->'set') IS NULL OR jsonb_typeof(x.value->'set') = 'null'
+                WHEN (x.value->>'relation') IN ('supports', 'assumes', 'summarises', 'derived_from') AND jsonb_typeof(x.value->'set') = 'number'
+                  THEN (x.value->>'set')::numeric = trunc((x.value->>'set')::numeric) AND (x.value->>'set')::numeric BETWEEN 1 AND 200
+                ELSE false END)
   SELECT format('a source is named once in a set: entry %s names %s again in %s', k.ord, k.src, COALESCE('set ' || k.set_no, 'no set'))
     INTO v_reason
     FROM k

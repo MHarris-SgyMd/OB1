@@ -765,7 +765,7 @@ const THEN_169 = " Then apply db/migrations/169_parent_of_link.sql — it last d
  * validator, so its tail says what it still does: THEN_169_UNDER_173.
  */
 const THEN_169_UNDER_173 = " Then apply db/migrations/169_parent_of_link.sql — it last defines consolidation_tickets_linked (on 079's body), which 079 also holds, so 079 applied alone puts back a link rule with no parent_of, a parent and its child judged as unlinked; it holds thought_facets_validate too, which 173 last defines";
-const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last defines thought_facets_validate (on 169's body, so with every facet kind and the parent_of link), which 042, 134 and 169 also hold, so any of them applied alone puts back a validator that refuses every support record a write states, and 042's and 134's every parent_of link too";
+const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last defines thought_facets_validate (on 169's body, so with every facet kind and the parent_of link), which 042, 134 and 169 also hold, so any of them applied alone puts back a validator that refuses every support record a write states, 042's and 134's every parent_of link too, and 042's every link, relation, subject and deliverable facet";
 /**
  * 063 also holds rebuild_derived, derivation_descendants and
  * ob1_record_derivation, which the settled parts' file last defines
