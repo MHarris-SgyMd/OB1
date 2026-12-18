@@ -70,6 +70,10 @@ yet built):
 - Gate 2: brain content passes through n8n's memory during a plugin run and
   is saved nowhere in n8n, since a plugin workflow saves no run. "Nothing
   holds a write key" becomes the `run` key's rule.
+  Measured on 2026-12-18 (`brain-coordinator.md`, "Measured"): the reason
+  given does not hold. n8n writes its trigger's request to its store whatever
+  a workflow saves, so a run's input now goes by reference; and a file a node
+  fetches is written to disk.
 - Gate 1's reading holds. With decision 2 reversed, every brain runs
   software under the SUL, which the maintainer accepted.
 
