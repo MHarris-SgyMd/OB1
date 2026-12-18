@@ -19,7 +19,7 @@
  * - for a thought in hand: what it reads of a stale proposal's pair and why
  *   such a pair is no candidate (STALE_PAIR_TERMS_SQL, notCandidateWhy), and
  *   the judge calls 079 saves (ticketCallsSaved);
- * - at its start: whether 079's exclusion is the candidate rule's (HAS_079_SQL);
+ * - at its start: whether 079's exclusion is the candidate rule's (candidateRuleHas079);
  * - at each pass's end: the counts again;
  * - in its summary: the "after" line and the queue.
  * consolidate.ts's reviewProblem checks a cursor against the selections
@@ -673,10 +673,16 @@ export async function ticketCallsSaved({ sql, k: K, minSim: MIN_SIM }: ReviewCon
  * Whether the candidate rule leaves out pairs of two tickets Linear links (079, SMD-2448): where the rule's body
  * carries 079's sentinel, not merely where its helpers stand, since 063 or 066 re-applied by hand over 079 keeps
  * the helpers and puts back a body that pairs them (preflight warns of that state). One read for the run and for a
- * --rejudge request (review pass 4 of SMD-4446 PR 4). Its one column is `has_079`.
+ * --rejudge request (review pass 4 of SMD-4446 PR 4). A function over the caller's client, which sends the statement
+ * as the run always sent it: a tagged one, its text in the template. (As a text handed to sql.unsafe, the run's
+ * start statement was out of reach of the live suite's start-outage hooks, which read a tagged call's text: two
+ * rows of the sleep shard failed in CI, at the head that first made it so.)
  */
-export const HAS_079_SQL = `SELECT COALESCE((SELECT prosrc LIKE '%ob1:linked-tickets-not-paired%' FROM pg_proc WHERE oid = to_regprocedure('consolidation_candidates(uuid, int, float)')), false)
-           AND to_regprocedure('consolidation_linked_ticket_pairs_left_out(uuid, float)') IS NOT NULL AS has_079`;
+export async function candidateRuleHas079(sql: SQL): Promise<boolean> {
+  return ((await sql`
+    SELECT COALESCE((SELECT prosrc LIKE '%ob1:linked-tickets-not-paired%' FROM pg_proc WHERE oid = to_regprocedure('consolidation_candidates(uuid, int, float)')), false)
+           AND to_regprocedure('consolidation_linked_ticket_pairs_left_out(uuid, float)') IS NOT NULL AS has_079`) as { has_079: boolean }[])[0].has_079 === true;
+}
 /**
  * What the leftover rule reads of a stale proposal's pair, as a SELECT list over the proposal `p`, its older thought
  * `o` and its newer one `me`: each side's vector, and the candidate rule's other terms. One text for the pass's
@@ -876,10 +882,10 @@ export async function review(ctx: ReviewContext, run: ReviewRun): Promise<number
            WHERE p.id = ${REJUDGE}::uuid AND p.status = 'stale'`) as Pair[];
         let why: string | null = null;
         if (pair && !pair.candidate) {
-          // Whether 079's exclusion is the rule's, read as the run reads it (HAS_079_SQL; review pass 4: read as
-          // "its predicate exists", a brain with 063 re-applied over 079 was refused a pair its rule admits).
-          const [{ has_079: has079 }] = (await tx.unsafe(HAS_079_SQL)) as { has_079: boolean }[];
+          // Whether 079's exclusion is the rule's, read as the run reads it (candidateRuleHas079; review pass 4: read
+          // as "its predicate exists", a brain with 063 re-applied over 079 was refused a pair its rule admits).
           const inTx = { ...ctx, sql: tx as unknown as SQL };
+          const has079 = await candidateRuleHas079(inTx.sql);
           // Short of a vector, the terms that need none alone; null there is "it waits for the vector".
           why = pair.older_vectorless || pair.newer_vectorless
             ? await notCandidateWhateverTheVectors(inTx, pair.older_id, pair.newer_id, pair, has079)
