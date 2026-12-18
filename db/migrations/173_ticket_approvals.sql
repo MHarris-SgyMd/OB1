@@ -125,11 +125,16 @@
 --        withdrawn}. An operator closes every open approval on the ticket; any
 --        other key its own. Refused: a key with no agent id, an envelope not
 --        stating `write`.
---      * ticket_approvals(p_issue): jsonb {issue, copy, approvals}: every
---        approval on the ticket, closed ones included, in the order written,
---        each with live, not_live and matches_copy; with p_issue NULL, the
---        open approvals on every ticket, the newest first, at most 1000, with
---        `truncated`. STABLE.
+--      * ticket_approvals(p_issue): jsonb {issue, copy, approvals, truncated,
+--        closed_more}: the ticket's open approvals and its newest 100 closed
+--        ones, in the order written, each with live, not_live and
+--        matches_copy; `closed_more` counts the older closed ones left out
+--        (a decider's re-approvals grow a ticket's history without bound, and
+--        one read of all of it would pass jsonb's size limit), `truncated` says
+--        there are any. With p_issue NULL, the open approvals on every ticket,
+--        the newest first, at most 1000, with `truncated`: one key's many
+--        approvals can fill that window, so a reader that finds it truncated
+--        reads the tickets it cares about one by one. STABLE.
 --      * declare_approval_decider(p_label, p_declared): the operator's.
 --      The refusals are outcomes; a malformed argument (22023), an envelope
 --      naming nobody (42501) and a transaction above READ COMMITTED (0A000)
@@ -334,16 +339,19 @@ CREATE OR REPLACE TRIGGER approval_deciders_no_truncate
 -- work_claims, which the claims group alone grants (board-sync's closedclaims
 -- holds SELECT and UPDATE there, and gets nothing here), gets SELECT, INSERT
 -- and UPDATE on ticket_approvals and SELECT on approval_deciders, as
--- db/config.mjs's group lists them; the owner holds every privilege already. A
--- re-apply grants what is held already, which changes nothing.
+-- db/config.mjs's group lists them; the owner holds every privilege already,
+-- and PUBLIC is passed over (a PUBLIC grant on work_claims is a misconfiguration
+-- this file does not copy onto the approvals). A re-apply grants the group's
+-- privileges again to every such role, one revoked from it since included, as
+-- 140's and 158's carries do.
 DO $grant$
 DECLARE
   v_role text;
 BEGIN
   FOR v_role IN
-    SELECT DISTINCT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END
+    SELECT DISTINCT quote_ident(pg_get_userbyid(a.grantee))
       FROM pg_class c, aclexplode(c.relacl) AS a
-     WHERE c.oid = 'work_claims'::regclass AND a.grantee <> c.relowner AND a.privilege_type = 'INSERT'
+     WHERE c.oid = 'work_claims'::regclass AND a.grantee <> c.relowner AND a.grantee <> 0 AND a.privilege_type = 'INSERT'
   LOOP
     EXECUTE format('GRANT SELECT, INSERT, UPDATE ON ticket_approvals TO %s', v_role);
     EXECUTE format('GRANT SELECT ON approval_deciders TO %s', v_role);
@@ -652,6 +660,7 @@ DECLARE
   v_copy  record;
   v_rows  jsonb;
   v_more  boolean;
+  v_closed bigint;
 BEGIN
   IF p_issue IS NULL THEN
     -- Every ticket's open approvals, the newest first, each against its own
@@ -662,21 +671,29 @@ BEGIN
               FROM (SELECT * FROM ticket_approvals x WHERE x.closed_at IS NULL ORDER BY x.seq DESC LIMIT 1001) a
               CROSS JOIN LATERAL ob1_approval_copy(a.issue) c
              ORDER BY a.seq DESC LIMIT 1000) r;
-    RETURN jsonb_build_object('issue', NULL, 'copy', NULL, 'approvals', v_rows, 'truncated', COALESCE(v_more, false));
+    RETURN jsonb_build_object('issue', NULL, 'copy', NULL, 'approvals', v_rows, 'truncated', COALESCE(v_more, false), 'closed_more', NULL);
   END IF;
   v_issue := ob1_work_claim_issue(p_issue);
   SELECT * INTO v_copy FROM ob1_approval_copy(v_issue);
+  -- The open approvals, at most one a decider, and the newest 100 closed: a
+  -- decider's re-approvals grow the history without bound, and all of it in
+  -- one jsonb would pass the type's size limit and fail every read of the
+  -- ticket (review pass 4).
   SELECT COALESCE(jsonb_agg(ob1_approval_read(a, v_copy.title_sha256, v_copy.description_sha256) ORDER BY a.seq), '[]'::jsonb)
-    INTO v_rows FROM ticket_approvals a WHERE a.issue = v_issue;
+    INTO v_rows
+    FROM (SELECT * FROM ticket_approvals o WHERE o.issue = v_issue AND o.closed_at IS NULL
+          UNION ALL
+          (SELECT * FROM ticket_approvals c WHERE c.issue = v_issue AND c.closed_at IS NOT NULL ORDER BY c.seq DESC LIMIT 100)) a;
+  v_closed := GREATEST((SELECT count(*) FROM ticket_approvals c WHERE c.issue = v_issue AND c.closed_at IS NOT NULL) - 100, 0);
   RETURN jsonb_build_object('issue', v_issue,
     'copy', CASE WHEN v_copy.present THEN jsonb_build_object('title_sha256', v_copy.title_sha256, 'description_sha256', v_copy.description_sha256,
                                                           'copied_at', v_copy.copied_at, 'linear_updated_at', v_copy.linear_updated_at)
                  ELSE jsonb_build_object('problem', v_copy.problem) END,
-    'approvals', v_rows, 'truncated', false);
+    'approvals', v_rows, 'truncated', v_closed > 0, 'closed_more', v_closed);
 END;
 $$;
 COMMENT ON FUNCTION ticket_approvals(text) IS
-  'A ticket''s approvals, closed ones included, in the order written, each read with live, not_live and matches_copy, and the brain''s copy of its text ({title_sha256, description_sha256, copied_at, linear_updated_at}, or {problem}); with p_issue NULL, the open approvals on every ticket, the newest first, at most 1000, truncated saying more are open. Takes no actor: a role holding the claims group, and the server and capture groups'' SELECTs on thought_sources, ob1_agent_keys and ob1_agents, reads every approval, reasons included. Raises on a malformed ticket key (22023). Migration 173 / SMD-5000.';
+  'A ticket''s open approvals and its newest 100 closed ones, in the order written, each read with live, not_live and matches_copy, closed_more counting the older closed ones left out and truncated saying there are any, and the brain''s copy of its text ({title_sha256, description_sha256, copied_at, linear_updated_at}, or {problem}); with p_issue NULL, the open approvals on every ticket, the newest first, at most 1000, truncated saying more are open (closed_more null). Takes no actor: a role holding the claims group, and the server and capture groups'' SELECTs on thought_sources, ob1_agent_keys and ob1_agents, reads every approval, reasons included. Raises on a malformed ticket key (22023). Migration 173 / SMD-5000.';
 
 CREATE OR REPLACE FUNCTION declare_approval_decider(p_label text, p_declared boolean DEFAULT true)
 RETURNS jsonb

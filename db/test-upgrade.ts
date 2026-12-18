@@ -8970,6 +8970,8 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
       .filter((r) => r.present).map((r) => r.name));
     for (const st of grantStatements(ROLES[2], { groups: ["capture", "server", "claims"], present: presentBefore })) await sql.unsafe(st);
     await sql.unsafe(`GRANT SELECT, UPDATE ON work_claims TO ${ROLES[3]}`);
+    // A PUBLIC grant of INSERT on work_claims, a misconfiguration the carry must not copy onto the approvals.
+    await sql.unsafe(`GRANT INSERT ON work_claims TO PUBLIC`);
     const made = async () => String((await sql`SELECT to_regclass('ticket_approvals') IS NOT NULL AS m`)[0].m);
 
     // Without 053's table, or 115's ticket reader: refused by name, nothing made.
@@ -8996,6 +8998,8 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
     const held = async (role: string) => (await sql`SELECT has_table_privilege(${role}, 'ticket_approvals', 'SELECT') AS s, has_table_privilege(${role}, 'ticket_approvals', 'INSERT') AS i,
         has_table_privilege(${role}, 'ticket_approvals', 'UPDATE') AS u, has_table_privilege(${role}, 'approval_deciders', 'SELECT') AS d, has_table_privilege(${role}, 'approval_deciders', 'INSERT') AS di`)[0] as Record<string, boolean>;
     const heldBefore = await held(ROLES[2]), heldClosed = await held(ROLES[3]);
+    const publicHeld = Number((await sql`SELECT count(*)::int AS n FROM pg_class c, aclexplode(c.relacl) a WHERE c.relname IN ('ticket_approvals', 'approval_deciders') AND a.grantee = 0`)[0].n);
+    await sql.unsafe(`REVOKE INSERT ON work_claims FROM PUBLIC`);
     let carried = "";
     try {
       await sql.begin(async (tx) => {
@@ -9003,8 +9007,8 @@ console.log("\n[20de] Migration 173: onto a populated brain at the file before i
         carried = String(((await tx`SELECT approve_ticket('SMD-9301', NULL, 'granted before', NULL, NULL, (${OP}::text)::jsonb) AS r`)[0] as { r: Ans }).r.outcome);
       });
     } catch (e) { carried = `raised: ${(e as Error).message.split("\n")[0]}`; }
-    assert(heldBefore.s && heldBefore.i && heldBefore.u && heldBefore.d && !heldBefore.di && !heldClosed.s && !heldClosed.i && !heldClosed.u && !heldClosed.d && carried === "approved",
-      `a role granted the claims group before the file holds SELECT, INSERT and UPDATE on ticket_approvals and SELECT alone on approval_deciders after it, and approves; a role holding SELECT and UPDATE on work_claims alone holds nothing there (${JSON.stringify(heldBefore)} ${JSON.stringify(heldClosed)} ${carried})`);
+    assert(heldBefore.s && heldBefore.i && heldBefore.u && heldBefore.d && !heldBefore.di && !heldClosed.s && !heldClosed.i && !heldClosed.u && !heldClosed.d && carried === "approved" && publicHeld === 0,
+      `a role granted the claims group before the file holds SELECT, INSERT and UPDATE on ticket_approvals and SELECT alone on approval_deciders after it, and approves; a role holding SELECT and UPDATE on work_claims alone holds nothing there, and a PUBLIC grant of INSERT on work_claims is not carried (${JSON.stringify(heldBefore)} ${JSON.stringify(heldClosed)} ${carried} ${publicHeld})`);
 
     // Two approvals by one decider at once: the second waits for the first's lock, then replaces it; one stays open.
     await sql`SET statement_timeout = '10s'`;

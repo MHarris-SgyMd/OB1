@@ -3037,10 +3037,11 @@ the caller pinned that the copy does not match is `TEXT_DIFFERS`, naming the tit
 or the description. The same approval again is `unchanged`; another closes the
 decider's open one as replaced. `withdraw_ticket_approval` closes an operator's
 choice of every open approval on the ticket, any other key's its own.
-`ticket_approvals(issue)` reads a ticket's approvals with the copy's hashes, each
-`live` (open, its agent a decider now and holding a key not revoked) or saying why
-not, and `matches_copy`; with no issue, the open approvals on every ticket, the
-newest first, at most 1000. Append-only but for closing a window, both tables, by
+`ticket_approvals(issue)` reads a ticket's open approvals and its newest 100 closed
+ones with the copy's hashes, each `live` (open, its agent a decider now and holding
+a key not revoked) or saying why not, and `matches_copy`, `closed_more` counting
+the older closed ones left out; with no issue, the open approvals on every ticket,
+the newest first, at most 1000, `truncated` when more are open. Append-only but for closing a window, both tables, by
 trigger. Revoked means `ob1_agent_keys.revoked_at`: a key only taken out of
 `MCP_ACCESS_KEYS` leaves its agent's approvals live until they are withdrawn. A
 withdrawn declaration, or the agent's last key revoked, suspends its open

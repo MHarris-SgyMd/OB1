@@ -13848,7 +13848,7 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
   type J = Record<string, unknown>;
   type Approval = { id: string; issue: string; title_sha256: string; description_sha256: string; text_copied_at: string; linear_updated_at: string | null; approved_at: string; policy: string | null; reasons: string | null; decider: { name: string; agent_id: string; kind: string | null; declared: boolean }; closed_at: string | null; close_reason: string | null; closed_by: string | null; withdrawn_by: { name: string } | null; live?: boolean; not_live?: string[] | null; matches_copy?: boolean | null };
   type Ans = { outcome: string; code?: string; message?: string; differs?: string[]; approval?: Approval; replaced?: string | null; copy?: J; withdrawn?: Approval[] };
-  type Read = { issue: string | null; copy: J | null; approvals: Approval[]; truncated: boolean };
+  type Read = { issue: string | null; copy: J | null; approvals: Approval[]; truncated: boolean; closed_more: number | null };
   const file = files.find((f) => f.endsWith("_ticket_approvals.sql")) ?? "no _ticket_approvals.sql";
   const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
   const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
@@ -14061,11 +14061,22 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
         && /withdraw_ticket_approval must run under READ COMMITTED; this transaction is REPEATABLE READ/.test(repeatable),
       `a malformed key, a malformed pin, no envelope and a transaction above READ COMMITTED each raise (${badKey.slice(0, 40)} | ${badPin.slice(0, 40)} | ${noActor.slice(0, 40)} | ${repeatable.slice(0, 60)})`);
 
+    // One ticket's read holds its open approvals and the newest 100 closed, counting the rest: a decider's re-approvals
+    // grow the history without bound, and all of it in one jsonb would fail the read.
+    await db.query(`INSERT INTO ticket_approvals (issue, title_sha256, description_sha256, text_copied_at, decider_name, decider_agent_id, decider_kind, decider_declared, approved_at, closed_at, close_reason, withdrawn_by_name, withdrawn_by_agent_id)
+       SELECT 'SMD-9102', repeat('1', 64), repeat('1', 64), now(), '[157] op2', $1::uuid, 'operator', false, now(), now(), 'withdrawn', '[157] op2', $1::uuid FROM generate_series(1, 105)`, [OP2.agent_id]);
+    const history = await read("SMD-9102");
+    const closedSeqs = (await db.query<{ id: string }>(`SELECT id::text FROM ticket_approvals WHERE issue = 'SMD-9102' AND closed_at IS NOT NULL ORDER BY seq DESC LIMIT 100`)).rows.map((r) => r.id);
+    const openOnes = history.approvals.filter((a) => a.closed_at === null);
+    assert(history.truncated === true && history.closed_more === 5 && openOnes.length === 1 && openOnes[0].id === nullDesc.approval!.id
+        && history.approvals.length === 101 && JSON.stringify(history.approvals.filter((a) => a.closed_at !== null).map((a) => a.id).sort()) === JSON.stringify([...closedSeqs].sort()),
+      `one ticket's read holds its open approval and its newest 100 closed ones, truncated, counting the 5 older left out (${history.approvals.length}, ${history.closed_more})`);
+
     // The listing across tickets stops at 1000 open approvals and says more are open.
     await db.query(`INSERT INTO ticket_approvals (issue, title_sha256, description_sha256, text_copied_at, decider_name, decider_agent_id, decider_kind, decider_declared, approved_at)
        SELECT 'TRX-' || g, repeat('0', 64), repeat('0', 64), now(), '[157] op2', $1::uuid, 'operator', false, now() FROM generate_series(1, 1001) g`, [OP2.agent_id]);
     const many = await read(null);
-    assert(many.truncated === true && many.approvals.length === 1000 && many.approvals[0].issue === "TRX-1001" && many.approvals[999].issue === "TRX-2",
+    assert(many.truncated === true && many.closed_more === null && many.approvals.length === 1000 && many.approvals[0].issue === "TRX-1001" && many.approvals[999].issue === "TRX-2",
       `the listing across tickets holds 1000 open approvals, the newest first, and says more are open (${many.truncated}, ${many.approvals.length}, ${many.approvals[0]?.issue})`);
 
     // A re-apply keeps every row and both declarations' history.
