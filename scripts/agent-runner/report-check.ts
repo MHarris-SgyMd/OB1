@@ -421,6 +421,32 @@ export async function selfCheck(): Promise<number> {
       calls.length = 0;
       const noHead = await githubFacts(gh(), rec({ pr: 12, head: "main" }));
       ok(noHead?.ci === null && !calls.some((c) => c.startsWith("ci")), "a record whose commit isn't a full id: CI isn't asked for");
+      // A rework round's push (SMD-5327 PR 2a): what was made after the runner's own commit is judged from its last push, a
+      // round's once it landed; CI's first go, the pilot's share, stays on the first run's commit (review pass 2).
+      const round = (pushed: "yes" | "maybe" | "no"): NonNullable<RunRecord["rounds"]> => [{ n: 1, run: "rr", readAt: "2026-12-15T00:00:00.000Z", sessionStarted: true, pushedHead: THIRD, pushed, endedAt: "2026-12-15T01:00:00.000Z" }];
+      for (const pushed of ["yes", "no", "maybe"] as const) {
+        calls.length = 0;
+        await githubFacts(gh(), rec({ pr: 12, rounds: round(pushed) }));
+        ok(calls.includes("ci aaaa") && !calls.includes("ci cccc"), `a round whose push is ${pushed}: CI's first go asked for on the first run's commit, never the round's`);
+      }
+      const after = reportAt(rec({ pr: 12, rounds: round("yes") }), NOTHING, facts({ head: THIRD, commits: { ok: true, commits: [commit(HEAD), commit(THIRD)], more: false } }));
+      ok(after.fate === "merged unchanged" && after.pr?.commitsAfter === 0, "merged with nothing after the round's push: merged unchanged, the round's commit the runner's own");
+      const unsettled = reportAt(rec({ pr: 12, rounds: round("maybe") }), NOTHING, facts());
+      ok(unsettled.pr?.changes === "unread" && unsettled.unread.some((u) => u.includes("whether a rework round's push landed isn't settled")), "a round's push unsettled: its changes unread, saying why");
+      // The first run's first go cancelled, and a round's push since: the push cut it short, no failure of the first run's.
+      const cancelled = reportAt(rec({ pr: 12, rounds: round("yes") }), NOTHING, facts({ head: THIRD, commits: { ok: true, commits: [commit(HEAD), commit(THIRD)], more: false }, ci: ciFirst({ "Brain Checks": "cancelled" }, false) }));
+      ok(cancelled.ci?.result === "cut short", "a cancelled first go on the first run's commit, a round's push on the PR since: cut short, as any later push's");
+      // GitHub not read: step 0's word stands for the first run's commit, never for a round's head (no first go).
+      const byRecordWord = reportAt(rec({ pr: 12, rounds: round("yes"), ci: { head: HEAD, failed: ["Brain Checks"] } }), NOTHING, null);
+      const roundWord = reportAt(rec({ pr: 12, rounds: round("yes"), ci: { head: THIRD, failed: ["Brain Checks"] } }), NOTHING, null);
+      // Step 0 said a round's CI over the first run's: the first run's word, kept apart, still stands (review pass 3).
+      const kept = reportAt(rec({ pr: 12, rounds: round("yes"), ci: { head: THIRD, failed: [] }, firstCi: { head: HEAD, failed: ["Brain Checks"] } }), NOTHING, null);
+      ok(kept.ci?.result === "failed" && kept.ci.from === "record", "a round's CI said over the first run's: the first run's word, kept apart, is the first go's");
+      ok(byRecordWord.ci?.result === "failed" && byRecordWord.ci.from === "record" && roundWord.ci?.result === "unread", "GitHub not read: step 0's word of CI on the first run's commit stands; its word on a round's head is no first go, so unread");
+      const own = reportAt(rec({ outcome: "work-failure", claimId: null, round: { n: 2, published: "r0", pr: 12, claimId: CLAIM, startHead: HEAD, main: null, merged: null } }), NOTHING, null);
+      ok(own.round?.n === 2 && own.round.pr === 12 && own.pr === null && render([own], summaryOf([own])).includes("round 2 on #12"), "a round's own record: its report names the round and the PR it worked, in the PR's column");
+      const opened = reportAt(rec({ pr: 12 }), NOTHING, facts({ state: "open" }));
+      ok(summaryOf([opened, own]).perTicket[0]?.fate === "PR open" && summaryOf([own]).perTicket[0]?.fate === "work failure", "a ticket's latest run is its latest that is no round's: a round's row doesn't hide how its PR fared, and alone it stands (review pass 1)");
     });
 
     await section("the command: what it refuses, and --help", async () => {
