@@ -30,6 +30,8 @@ export type ThoughtVersion = { fingerprint: string; seq: number | null };
  * - `now`: the thought's version now, null for an id that is no thought;
  * - `moved`: a part held differs from now (null where neither was compared, or the thought is gone);
  * - `textMoved`: the fingerprint held differs from now (null where none was held, or the thought is gone);
+ * - `auditUnread`: the audit log could not be read now, so the seq was not compared and an event since cannot be seen
+ *   (review pass 2: `moved` read false over it, with nothing to say so);
  * - `eligible` and `reasons`: the rule's verdict, every reason that holds, none when eligible.
  */
 export type RevalidatedThought = {
@@ -39,6 +41,7 @@ export type RevalidatedThought = {
   now: ThoughtVersion | null;
   moved: boolean | null;
   textMoved: boolean | null;
+  auditUnread: boolean;
   eligible: boolean;
   reasons: IneligibleReason[];
 };
@@ -50,12 +53,15 @@ export type RevalidateCode = never;
 export function revalidated(held: { id: string; fingerprint?: string; seq?: number | null }, t: ValidityThought): RevalidatedThought {
   const { eligible, reasons } = eligibilityOf(t);
   const fingerprint = held.fingerprint ?? null, seq = held.seq ?? null;
-  if (!t.found) return { id: held.id, found: false, held: { fingerprint, seq }, now: null, moved: null, textMoved: null, eligible, reasons };
+  const auditUnread = t.unread.includes("audit");
+  if (!t.found) return { id: held.id, found: false, held: { fingerprint, seq }, now: null, moved: null, textMoved: null, auditUnread, eligible, reasons };
   const now = { fingerprint: t.version.fingerprint, seq: t.version.seq };
-  const textMoved = fingerprint === null ? null : fingerprint !== now.fingerprint;
-  const seqMoved = held.seq === undefined || t.unread.includes("audit") ? null : seq !== now.seq;
+  // The input is lower-cased; the stored key is compared in the same case (review pass 2: a key stored in capitals by a
+  // write outside the brain's functions read as moved).
+  const textMoved = fingerprint === null ? null : fingerprint !== now.fingerprint.toLowerCase();
+  const seqMoved = held.seq === undefined || auditUnread ? null : seq !== now.seq;
   const moved = textMoved === null && seqMoved === null ? null : textMoved === true || seqMoved === true;
-  return { id: held.id, found: true, held: { fingerprint, seq }, now, moved, textMoved, eligible, reasons };
+  return { id: held.id, found: true, held: { fingerprint, seq }, now, moved, textMoved, auditUnread, eligible, reasons };
 }
 
 export async function revalidate(ctx: Ctx, _principal: Principal, input: Input<"revalidate">): Promise<Outcome<RevalidateResult, RevalidateCode>> {
