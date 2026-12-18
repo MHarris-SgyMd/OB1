@@ -4349,7 +4349,8 @@ const saidClaims = (ns: readonly AgendaNeighbour[] | null | undefined): Neighbou
   (ns ?? []).slice(0, NEIGHBOURS_SAID).flatMap((n) => n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID));
 /**
  * A row's claimed neighbours as one note (SMD-4517 PR 2): each neighbour, how it stands to this ticket (at two links,
- * through the settled ticket between), and its first NEIGHBOUR_CLAIMS_SAID claims, the rest counted; the first
+ * through the settled ticket between, for a value that holds one: since SMD-5415 the read leaves those out of the note,
+ * core/neighbours.ts neighboursOf), and its first NEIGHBOUR_CLAIMS_SAID claims, the rest counted; the first
  * NEIGHBOURS_SAID neighbours said and the rest counted, with `more` the ones a reply's budget already left out and
  * `moreLapsed` how many of those hold a lapsed claim. Those counted say how many hold a lapsed claim (the maintainer's
  * call, review pass 3), and any lapsed claim, said or counted, brings the paused-work hint. Keys are ticket keys (the
