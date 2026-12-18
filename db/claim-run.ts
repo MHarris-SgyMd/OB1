@@ -25,13 +25,13 @@
  * engine's own; re-tag gives none, its calls keep the configured timeout).
  *
  * Like claim-loop.ts, this module is engine code: no exit, no console call, no
- * argv read and no listener, which test-engines' census holds over the whole
- * file. A refusal of the numbers is returned in words for the caller to say:
- * run() returns it, and the CLI prints it and exits 2. On the command line,
- * only the lease pair is returned so: a value that is malformed or breaks its
- * flag's rule (`--workers 0`, `--limit 0`, past a bound) is refused by the
- * scanner the CLI hands in (cli.ts's commandLine), which exits itself, as it
- * always has. The start's refusals are said through the run's writer.
+ * argv read and no process listener, which test-engines' census holds over the
+ * whole file. A refusal of the numbers is returned in words for the caller to
+ * say: run() returns it, and the CLI prints it and exits 2. On the command
+ * line, only the lease pair is returned so: a value that is malformed or
+ * breaks its flag's rule (`--workers 0`, `--limit 0`, past a bound) is refused
+ * by the scanner the CLI hands in (cli.ts's commandLine), which exits itself,
+ * as it always has. The start's refusals are said through the run's writer.
  */
 
 import { leaseRefusal, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS, type Admit, type PassStop } from "./lease.ts";
@@ -335,25 +335,36 @@ export async function startWait(start: PassStart, o: {
  * (extraction's). Each is as the engine's copy had it.
  */
 export class PassStops {
-  /** A stop was asked for: each worker finishes the thought in hand and claims no more. */
+  /**
+   * A stop was asked for, or the run ends on its own (a refusal, a throw, the engine's own reasons): each worker
+   * finishes the thought in hand and claims no more. The engine sets it for its own reasons too.
+   */
   stopping = false;
   /**
    * Set by the hard stop, which has returned every worker's leases: a worker writes and releases nothing more —
-   * the thought in hand is the pool's again, and may already be another worker's.
+   * the thought in hand is the pool's again, and may already be another worker's. Only the stop sets it.
    */
-  hardStopped = false;
+  get hardStopped(): boolean {
+    return this.hard;
+  }
+  private hard = false;
   /**
-   * The pass's own wake, a new one for each pass (the engine makes it): a transient pause wakes on the first stop
-   * and on another worker's provider outage, which ends the pass after the thought in hand (SMD-2599).
+   * The pass's own wake, a new one for each pass (the engine makes it, so an abort ends one pass's waits and not
+   * every later pass's): a worker pausing on the provider, or waiting at the admit gate, wakes on the first stop and
+   * under --follow on another worker's provider outage, which ends the pass after the thought in hand (SMD-2599).
+   * re-tag's refusals and throws abort it too. The other engines end the pass for those on a signal of their own
+   * (passEnds), which wakes a worker at the admit gate alone: one pausing on the provider sleeps its pause out. The
+   * stop aborts the pass's current one.
    */
   halt = new AbortController();
   /**
-   * Aborted by the first stop (the hard stop finds it aborted, or aborts it): a follower's sleep and a transient
-   * pause wake on it, so neither holds run() nor sends a thought again on a stopping pass (SMD-2401), through
-   * db/lease.ts's sleepUnless, which keeps nothing per sleep.
+   * Aborted by the first stop (the hard stop finds it aborted, or aborts it): a follower's sleep between polls and
+   * its wait for the provider, the admit gate, and the calls waiting for a model-call slot wake on it, so none holds
+   * run() on a stopping pass (SMD-2401); the sleeps through db/lease.ts's sleepUnless, which keeps nothing per sleep.
+   * A transient pause wakes on `halt`, which the first stop aborts too.
    */
   readonly onStop = new AbortController();
-  /** Aborted by the hard stop: the model call in hand, and any call after it. */
+  /** Aborted by the hard stop: the model call in hand, and any window or retry after it (SMD-1794). */
   readonly onHardStop = new AbortController();
   /** The hard stop's release, returned again to a second hard call where `once`. */
   private hardRelease: Promise<unknown> | null = null;
@@ -377,7 +388,7 @@ export class PassStops {
     if (this.o.detach.aborted) return null;
     if (this.stopping) {
       if (this.o.once && this.hardRelease) return this.hardRelease;
-      this.hardStopped = true;
+      this.hard = true;
       if (this.o.hardFirst) {
         this.onHardStop.abort();
         this.onStop.abort();
@@ -386,7 +397,8 @@ export class PassStops {
         this.onHardStop.abort();
       }
       this.halt.abort();
-      // Started before the line is written: a writer that throws does not keep the leases.
+      // The state set and the release started before the line is written: a writer that throws neither keeps the
+      // leases nor leaves the workers writing.
       const release = this.o.release(how);
       if (this.o.once) this.hardRelease = release;
       this.o.err(`\n  second signal — exiting now; leases not returned in time expire within ${this.o.ttl} s`);

@@ -1059,7 +1059,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
 
   /**
    * The run's stop and the state it sets (db/claim-run.ts's PassStops): whether a stop was asked for, the hard stop,
-   * the pass's halt and the stop's two signals, read here as the run goes. A second hard call releases again, as this pass's copy did.
+   * the pass's halt and the stop's two signals, read here as the run goes. A second hard call releases again, as
+   * this engine's copy did.
    */
   const stops = new PassStops({ detach, ttl: TTL, err, errAside: (l) => errAside(l), release: () => releaseAll(), once: false, hardFirst: true });
   /**

@@ -211,8 +211,8 @@ for (const [lib, entry] of [["subject-sweep.ts", "sweepSubjects"]] as const) {
 // half (SMD-4313), and the claim engines' run scaffolding (claim-run.ts,
 // SMD-5387). Each is held to the census over the whole file, as its engine's
 // code is. None names consoleWriter: the plugin phase and the SMD-4313
-// modules write through the writer they are handed, and --grant's helpers and
-// claim-run.ts print nothing. That each one's import does nothing is read in a
+// modules and claim-run.ts write through the writer they are handed, and
+// --grant's helpers print nothing. That each one's import does nothing is read in a
 // child process of its own: this process imported the engines above, and
 // with them these modules, so an import here would run none of them again.
 for (const [lib, entry] of [["migrate-plugins.ts", "migratePlugins"], ["migrate-grant.ts", "exactTransaction"], ["extract-status.ts", "printStatus"], ["reembed-status.ts", "printStatus"], ["consolidate-review.ts", "printStatus"], ["claim-run.ts", "claimNumbers"]] as const) {
@@ -1509,7 +1509,7 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const make = (o: { once: boolean; hardFirst: boolean; detach?: AbortSignal }) => {
     const errs: string[] = [], asides: string[] = [], released: (boolean | undefined)[] = [], order: string[] = [];
     const stops = new PassStops({
-      detach: o.detach ?? new AbortController().signal, ttl: 900,
+      detach: o.detach ?? new AbortController().signal, ttl: 777,
       err: (l) => errs.push(l), errAside: (l) => asides.push(l),
       release: async (how) => { released.push(how?.cut); return "released"; },
       once: o.once, hardFirst: o.hardFirst,
@@ -1525,13 +1525,13 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   const hard = first.stops.stop({ cut: true });
   const hardAgain = first.stops.stop();
   ok(hard instanceof Promise && (await hard) === "released" && hardAgain === hard && first.stops.hardStopped && first.stops.onHardStop.signal.aborted
-     && JSON.stringify(first.released) === JSON.stringify([true]) && first.errs.at(-1) === "\n  second signal — exiting now; leases not returned in time expire within 900 s" && first.errs.length === 2,
+     && JSON.stringify(first.released) === JSON.stringify([true]) && first.errs.at(-1) === "\n  second signal — exiting now; leases not returned in time expire within 777 s" && first.errs.length === 2,
      `…a second is the hard stop: hardStopped, onHardStop aborted, the leases released with the stop's cut, said once; with once, a third returns the same release (${JSON.stringify({ released: first.released, errs: first.errs.length })})`);
   const again = make({ once: false, hardFirst: true });
   again.stops.stop();
   const one = again.stops.stop(), two = again.stops.stop();
-  ok(one instanceof Promise && two instanceof Promise && one !== two && again.released.length === 2 && again.errs.length === 3,
-     `…without once, a second hard call releases again and says so again (${again.released.length} releases)`);
+  ok(one instanceof Promise && two instanceof Promise && one !== two && JSON.stringify(again.released) === JSON.stringify([undefined, undefined]) && again.errs.length === 3,
+     `…without once, a second hard call releases again and says so again, each with no cut, as the stop gave none (${JSON.stringify(again.released)})`);
   // The order the hard stop aborts its signals in: onHardStop first where hardFirst, onStop first otherwise. A
   // first stop already aborted onStop, so the order shows on a hard stop alone: halt never aborted before it.
   const hardFirst = make({ once: true, hardFirst: true }), stopFirst = make({ once: true, hardFirst: false });
@@ -1561,9 +1561,70 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
   afterRun.stops.hearCaller(gone.signal);
   goneEnds.abort();
   gone.abort();
-  ok(JSON.stringify(asideOnce) === JSON.stringify(["\n  stopping after the current thought; unfinished claims go back to the pool"]) && heard.stops.stopping && heard.stops.halt.signal.aborted && heard.errs.length === 0
+  ok(JSON.stringify(asideOnce) === JSON.stringify(["\n  stopping after the current thought; unfinished claims go back to the pool"]) && heard.stops.stopping && heard.stops.halt.signal.aborted && heard.stops.onStop.signal.aborted && !heard.stops.onHardStop.signal.aborted && !heard.stops.hardStopped && heard.errs.length === 0
      && heard.asides.length === 1 && stoppedFirst.asides.length === 0 && !afterRun.stops.stopping && afterRun.asides.length === 0,
-     `…the caller's signal is a first stop, said aside in words that promise no second; none once stopping, and none after the run returned (${JSON.stringify({ asideOnce, again: heard.asides.length, afterRun: afterRun.stops.stopping })})`);
+     `…the caller's signal is a first stop alone, said aside in words that promise no second; none once stopping, and none after the run returned (${JSON.stringify({ asideOnce, again: heard.asides.length, afterRun: afterRun.stops.stopping })})`);
+  // A writer that throws at the second signal's line: the release was started before the line, and with once the
+  // memo was set before it, so a hard call after the throw returns that release and counts nothing again.
+  // (Each call is caught, so an order or a memo gone wrong fails this row rather than the suite.)
+  const throwingReleased: (boolean | undefined)[] = [];
+  const throwingStops = new PassStops({
+    detach: new AbortController().signal, ttl: 900, errAside: () => {},
+    err: (l) => { if (l.includes("second signal")) throw new Error("writer failed"); },
+    release: async (how) => { throwingReleased.push(how?.cut); return "released"; }, once: true, hardFirst: true,
+  });
+  throwingStops.stop();
+  const tryStop = (): { result?: Promise<unknown> | null; thrown?: string } => {
+    try { return { result: throwingStops.stop() }; } catch (e) { return { thrown: (e as Error).message }; }
+  };
+  // A new pass's halt, as a run makes one, so the hard stop's own abort of it shows.
+  throwingStops.halt = new AbortController();
+  const atThrow = tryStop();
+  const releasedAtThrow = throwingReleased.length;
+  const stateAtThrow = { hard: throwingStops.hardStopped, onHardStop: throwingStops.onHardStop.signal.aborted, halt: throwingStops.halt.signal.aborted };
+  const afterThrow = tryStop();
+  const afterSettled = afterThrow.result instanceof Promise ? await afterThrow.result : afterThrow.result;
+  ok(atThrow.thrown === "writer failed" && releasedAtThrow === 1 && stateAtThrow.hard && stateAtThrow.onHardStop && stateAtThrow.halt && afterThrow.thrown === undefined && afterSettled === "released" && throwingReleased.length === 1,
+     `…a writer that throws at the second signal's line keeps no lease and stops the workers: the hard stop's state was set and the release had started, and with once the next hard call returns it, releasing nothing again (${JSON.stringify({ atThrow, releasedAtThrow, stateAtThrow, afterThrow: afterThrow.thrown ?? "returned", released: throwingReleased.length })})`);
+  // The pass's halt, made new for each pass: the stop aborts the current one; and a hard call after the run returned,
+  // while stopping, is refused as a first one is.
+  // The hard stop's state under each pair of options the engines pass (consolidation's, extraction's, re-tag's, and
+  // the fourth): hardStopped, both signals and the pass's halt aborted, and the stop's cut handed to the release.
+  const configs = [[false, true], [true, false], [true, true], [false, false]] as const;
+  const underEach = configs.map(([once, hardFirst]) => {
+    const c = make({ once, hardFirst });
+    c.stops.stop();
+    c.stops.halt = new AbortController();
+    c.stops.stop({ cut: true });
+    return { once, hardFirst, ok: c.stops.hardStopped && c.stops.onStop.signal.aborted && c.stops.onHardStop.signal.aborted && c.stops.halt.signal.aborted && JSON.stringify(c.released) === JSON.stringify([true]) };
+  });
+  ok(underEach.every((u) => u.ok), `…the hard stop sets its state, aborts both signals and the pass's halt, and hands the cut on, under each pair of once and hardFirst (${JSON.stringify(underEach)})`);
+  // A writer that throws at the first stop's line: the state was set before it, so the run stops claiming, and the
+  // operator's next signal is the hard stop.
+  const firstThrows = new PassStops({
+    detach: new AbortController().signal, ttl: 777, errAside: () => {}, release: async () => "released", once: true, hardFirst: true,
+    err: (l) => { if (l.includes("stopping after the current thought")) throw new Error("writer failed"); },
+  });
+  let firstThrown = "";
+  try { firstThrows.stop(); } catch (e) { firstThrown = (e as Error).message; }
+  const firstState = { stopping: firstThrows.stopping, onStop: firstThrows.onStop.signal.aborted, halt: firstThrows.halt.signal.aborted };
+  // Caught too: a first stop again would throw again, and this row would end the suite.
+  let nextIsHard: Promise<unknown> | null | string = null;
+  try { nextIsHard = firstThrows.stop(); } catch (e) { nextIsHard = `threw ${(e as Error).message}`; }
+  ok(firstThrown === "writer failed" && firstState.stopping && firstState.onStop && firstState.halt && nextIsHard instanceof Promise && firstThrows.hardStopped,
+     `…a writer that throws at the first stop's line finds its state already set: the run stops claiming, and the next signal is the hard stop (${JSON.stringify({ firstThrown, firstState, hard: firstThrows.hardStopped })})`);
+  const passes = make({ once: true, hardFirst: true });
+  const firstHalt = passes.stops.halt;
+  firstHalt.abort();
+  passes.stops.halt = new AbortController();
+  passes.stops.stop();
+  const ended = new AbortController();
+  const endedRun = make({ once: true, hardFirst: true, detach: ended.signal });
+  endedRun.stops.stop();
+  const keptRelease = endedRun.stops.stop();
+  ended.abort();
+  ok(passes.stops.halt !== firstHalt && passes.stops.halt.signal.aborted && keptRelease instanceof Promise && endedRun.stops.stop() === null && endedRun.released.length === 1,
+     `…the stop aborts the pass's current halt, and after the run returned a hard call is refused, the release kept under once not returned again (${JSON.stringify({ halt: passes.stops.halt.signal.aborted, released: endedRun.released.length })})`);
 }
 
 // ---------------------------------------------------------------------------

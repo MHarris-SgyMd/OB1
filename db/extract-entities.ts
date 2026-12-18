@@ -833,7 +833,9 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
 
   /**
    * The run's stop and the state it sets (db/claim-run.ts's PassStops): whether a stop was asked for, the hard stop,
-   * the pass's halt and the stop's two signals, read here as the run goes. A second hard call, a wake and the operator's signal on one pass, returns the first one's release: it counted the stop again (review pass 2).
+   * the pass's halt and the stop's two signals, read here as the run goes. A second hard call — a wake and the
+   * operator's signal on one pass — returns the first one's release, where it once counted the stop again (review
+   * pass 2).
    */
   const stops = new PassStops({ detach, ttl: TTL, err, errAside: (l) => errAside(l), release: (how) => releaseAll(how), once: true, hardFirst: false });
   /**
