@@ -21,7 +21,7 @@ The third, `--no-install`, keeps Bun from fetching a package (SMD-5376). When a 
 
 The dry run refuses to start without all three, and so do the tick, the live run, the report, the probes, the checks' probe, the guard, `setup.ts` (every command but its self-check) and `suites.ts --probe`. The last two joined in SMD-5376 PR 2b: each is started by hand, from wherever the operator stands. A refusal is made after Bun has resolved the file's static imports, so the flag is what stops a fetch, and the refusal makes a start without it fail aloud. Every `bun` line below that starts one of these nine carries the three; a `--self-check` needs none and is shown bare. Where a sentence names a command without `bun` (`setup.ts verify`), that is its name, and it is typed `bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts verify`.
 
-It also refuses to start when its environment sets anything in these families, which can reroute a request, change what TLS trusts, log a request's headers or load code:
+The dry run also refuses to start when its environment sets anything in these families, which can reroute a request, change what TLS trusts, log a request's headers or load code:
 
 * Bun's (`BUN_…`), Node's (`NODE_…`) and OpenSSL's (`SSL_…`) settings;
 * the dynamic loader's (`DYLD_…`, `LD_…`);

@@ -507,6 +507,6 @@ export async function main(argv: readonly string[], execArgv: readonly string[],
   return run();
 }
 
-// Kept as written: run-check.ts reads this line as text, and holds it to be the one place here that asks whether the
-// file was started.
+// Kept as written: run-check.ts reads this line as text, and holds it to be the one place here that writes the words
+// it asks by. A start asked for by other words is what no row sees.
 if (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));

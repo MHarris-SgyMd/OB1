@@ -2513,10 +2513,11 @@ export async function selfCheck(): Promise<number> {
       }
       ok((await suitesMain(["--probe"], [...START_FLAGS], probe, say)) === 7 && ran === 1, "started with the three, the probe is run once and its exit is the command's");
       const saidOf = async (argv: string[], flags: readonly string[]): Promise<string> => ((await suitesMain(argv, flags, probe, say)) === 2 ? (said.at(-1) ?? "") : "NOT REFUSED");
+      const saidBefore = said.length;
       const usages = [await saidOf([], START_FLAGS), await saidOf(["--probe", "more"], START_FLAGS), await saidOf(["more", "--probe"], START_FLAGS), await saidOf(["--probe=1"], START_FLAGS), await saidOf(["--self-check"], START_FLAGS)];
-      ok(usages.every((u) => u === USAGE) && ran === 1, "with the three, no argument, --probe with more before or after it, --probe=1 and --self-check are each told the usage alone, which gives the command with the three flags, and the probe is not run");
-      const bare = [await saidOf([], []), await saidOf(["--self-check"], []), await saidOf(["--probe", "more"], [])];
-      ok(bare.every((u) => u === `${startFlagsProblem([])}\n${USAGE}`) && ran === 1, "with no flag, whatever the arguments, the flags are told first: they are asked before the arguments are read");
+      ok(usages.every((u) => u === USAGE) && said.length === saidBefore + usages.length && ran === 1, "with the three, no argument, --probe with more before or after it, --probe=1 and --self-check are each told the usage alone, once, which gives the command with the three flags, and the probe is not run");
+      const bare = [await saidOf(["--probe"], []), await saidOf([], []), await saidOf(["--self-check"], []), await saidOf(["--probe", "more"], [])];
+      ok(bare.every((u) => u === `${startFlagsProblem([])}\n${USAGE}`) && ran === 1, "with no flag, whatever the arguments, --probe alone among them, the flags are told first: they are asked before the arguments are read");
       // The file itself, started for real with no flag and with each one gone, each time with an argument that is no
       // --probe, so that two checks stand before the probe: that the command asks the flags of the start it was given
       // is what this shows. It is not started with the three: one check of main would then stand before podman
@@ -2531,7 +2532,7 @@ export async function selfCheck(): Promise<number> {
       ok(realBare.every((r, k) => r.code === 2 && r.out === "" && r.err === `${startFlagsProblem(k === 0 ? [] : START_FLAGS.filter((f) => f !== START_FLAGS[k - 1]))}\n${USAGE}`), `suites.ts started for real, with no flag and with each one gone, says the flags and the usage on its error stream and exits 2 (${realBare.map((r) => r.code).join(", ")})`);
       const suitesText = readFileSync(join(import.meta.dir, "suites.ts"), "utf8");
       const lastLine = suitesText.trimEnd().split("\n").at(-1) ?? "";
-      ok(lastLine === "if (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));" && suitesText.split("import.meta.main").length === 2, `and its last line, read as text, is the one place the file asks whether it was started: it gives main the arguments after the file and the start's own flags, and exits on its answer, the arguments' half being what no start here can hold (found ${JSON.stringify(lastLine.slice(0, 140))}, and ${suitesText.split("import.meta.main").length - 1} place(s) that ask)`);
+      ok(lastLine === "if (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));" && suitesText.split("import.meta.main").length === 2, `and its last line, read as text, is the one place the file writes import.meta.main: it gives main the arguments after the file and the start's own flags, and exits on its answer, the arguments' half being what no start here can hold (found ${JSON.stringify(lastLine.slice(0, 140))}, and ${suitesText.split("import.meta.main").length - 1} place(s) that write it)`);
     });
 
     await section("podmanRunner on a stand-in podman: its arguments and environment, a rolling tail, and the kill at its limit (SMD-4998)", async () => {
