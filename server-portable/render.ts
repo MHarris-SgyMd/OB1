@@ -5022,14 +5022,16 @@ export const renderValidity = (o: Outcome<ValidityResult, ValidityCode>): Reply 
 function revalidatedLine(t: RevalidatedThought): string {
   const verdict = t.eligible ? "fit to act on" : `NOT fit to act on (${t.reasons.map(reasonWords).join("; ")})`;
   if (!t.found) return `- ${t.id}: ${verdict}.`;
-  // Review pass 2: with no fingerprint held, a move is said as a later event alone (an edit writes an event too); with
-  // the audit log unread, an unmoved fingerprint is said as no more than that.
-  const against = t.moved === null ? (t.auditUnread ? "nothing compared: no fingerprint held, and the audit log could not be read to compare a seq" : "no version held to compare")
-    : !t.moved ? (t.auditUnread ? "its fingerprint as held; an event since cannot be seen (the audit log could not be read)" : "at the version held")
+  // Review passes 2 and 3: each part said as compared or not, from `textMoved` and `seqMoved` (null: not compared); a seq
+  // not compared says why where the audit log is the cause; a move with no fingerprint held is a later event alone (an
+  // edit writes an event too).
+  const noSeq = t.auditUnread ? "no seq compared: the audit log could not be read" : "no seq held";
+  const against = t.moved === null ? (t.auditUnread ? `nothing compared: no fingerprint held, and ${noSeq}` : "nothing compared: no version held")
+    : !t.moved ? (t.textMoved === null ? "its seq as held (no fingerprint held)" : t.seqMoved === null ? `its fingerprint as held (${noSeq}, so an event since is not seen)` : "at the version held")
     : t.textMoved === true ? "moved since the version held: its fingerprint moved (an edit)"
     : t.textMoved === null ? "moved since the version held: a later event (no fingerprint held, so whether its text moved is not said)"
     : "moved since the version held: a later event, its fingerprint as held";
-  return `- ${t.id}: ${verdict}; ${against} (now seq ${t.now?.seq ?? "none"}).`;
+  return `- ${t.id}: ${verdict}; ${against} (now seq ${t.auditUnread ? "unread" : t.now?.seq ?? "none"}).`;
 }
 
 /**

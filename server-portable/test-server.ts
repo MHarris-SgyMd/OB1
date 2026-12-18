@@ -15485,8 +15485,8 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
   const capsStored = revalidated({ id: ID, fingerprint: FP }, thought("unchallenged", "none", "none", { fingerprint: FP.toUpperCase(), seq: 7 }));
   const lineOf = (t: object) => (say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [t] } } as never).content[0] as { text: string }).text.split("\n")[1];
   assert(blindSame.moved === false && blindSame.auditUnread && !nullNull.auditUnread && blindSeq.auditUnread && capsStored.textMoved === false && capsStored.moved === false
-      && lineOf({ ...blindSame, id: ID }) === `- ${ID}: fit to act on; its fingerprint as held; an event since cannot be seen (the audit log could not be read) (now seq none).`
-      && lineOf({ ...blindSeq, id: ID }) === `- ${ID}: fit to act on; nothing compared: no fingerprint held, and the audit log could not be read to compare a seq (now seq none).`,
+      && lineOf({ ...blindSame, id: ID }) === `- ${ID}: fit to act on; its fingerprint as held (no seq compared: the audit log could not be read, so an event since is not seen) (now seq unread).`
+      && lineOf({ ...blindSeq, id: ID }) === `- ${ID}: fit to act on; nothing compared: no fingerprint held, and no seq compared: the audit log could not be read (now seq unread).`,
     `with the audit log unread the answer says so (auditUnread), an unmoved fingerprint said as no more than that and a seq alone said as nothing compared; a key stored in capitals reads as held (${lineOf({ ...blindSame, id: ID })})`);
   // The input's own rules (review pass 1: held only by test-rest-sql, which no mutant run reached): a null seq taken,
   // a fingerprint trimmed and lower-cased and of 64 hex digits, an unknown key refused, the list 1 to 100.
@@ -15527,15 +15527,26 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
   const reply = say.renderRevalidate(good);
   const t43 = (reply.content[0] as { text: string }).text;
   assert(t43.startsWith("3 thought(s) revalidated against the versions held (up to 100 a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown.")
-      && t43.includes(`- ${A}: fit to act on; at the version held (now seq 4).`) && t43.includes(`- ${B}: NOT fit to act on (superseded); at the version held (now seq 9).`)
+      && t43.includes(`- ${A}: fit to act on; its seq as held (no fingerprint held) (now seq 4).`) && t43.includes(`- ${B}: NOT fit to act on (superseded); its fingerprint as held (no seq held, so an event since is not seen) (now seq 9).`)
       && t43.includes(`- ${A}: fit to act on; moved since the version held: a later event (no fingerprint held, so whether its text moved is not said) (now seq 4).`)
       && JSON.stringify(reply.structuredContent) === JSON.stringify(gv),
     `the reply says the rule, then each thought's verdict and where it stands against the version held; its value is the read's (${t43.split("\n")[1]})`);
   const ghostReply = say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [{ ...missing, id: B }, { ...edited, id: A }, { ...none, id: A }] } } as never);
   const gt = (ghostReply.content[0] as { text: string }).text;
   assert(gt.includes(`- ${B}: NOT fit to act on (not found).`) && gt.includes(`- ${A}: fit to act on; moved since the version held: its fingerprint moved (an edit) (now seq 7).`)
-      && gt.includes(`- ${A}: fit to act on; no version held to compare (now seq 7).`),
+      && gt.includes(`- ${A}: fit to act on; nothing compared: no version held (now seq 7).`),
     "an id that is no thought says why, alone; an edit says its text moved; nothing held says there was nothing to compare");
+  // Review pass 3: each part said as compared or not (seqMoved beside textMoved): a later event with the text as held, a
+  // seq alone as held, a fingerprint alone as held with no seq held.
+  const printSame = r({ fingerprint: FP });
+  const partsReply = say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [{ ...evented, id: A }, { ...seqOnly, id: B }, { ...printSame, id: ID }] } } as never);
+  const pt = (partsReply.content[0] as { text: string }).text;
+  assert(evented.seqMoved === true && seqOnly.seqMoved === false && printSame.seqMoved === null && printSame.textMoved === false && printSame.moved === false
+      && none.seqMoved === null && missing.seqMoved === null && blindSame.seqMoved === null && same7.seqMoved === false
+      && pt.includes(`- ${A}: fit to act on; moved since the version held: a later event, its fingerprint as held (now seq 7).`)
+      && pt.includes(`- ${B}: fit to act on; its seq as held (no fingerprint held) (now seq 7).`)
+      && pt.includes(`- ${ID}: fit to act on; its fingerprint as held (no seq held, so an event since is not seen) (now seq 7).`),
+    `seqMoved is null where no seq was compared; the reply says a later event with the text as held, a seq alone as held, and a fingerprint alone as held with no seq held (${pt.split("\n").slice(1).join(" | ")})`);
 }
 
 report();

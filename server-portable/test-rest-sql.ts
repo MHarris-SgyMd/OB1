@@ -5057,7 +5057,7 @@ console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): P
       && viaMcp.text.includes(`- ${steady}: fit to act on; at the version held (now seq `) && viaMcp.text.includes(`- ${edited}: fit to act on; moved since the version held: its fingerprint moved (an edit)`)
       && viaMcp.text.includes(`- ${tagged}: fit to act on; moved since the version held: a later event, its fingerprint as held`)
       && viaMcp.text.includes(`- ${replaced}: NOT fit to act on (superseded); at the version held`) && viaMcp.text.includes(`- ${falls}: NOT fit to act on (contested)`)
-      && viaMcp.text.includes(`- ${ghost}: NOT fit to act on (not found).`) && viaMcp.text.includes(`- ${steady}: fit to act on; no version held to compare`)
+      && viaMcp.text.includes(`- ${ghost}: NOT fit to act on (not found).`) && viaMcp.text.includes(`- ${steady}: fit to act on; nothing compared: no version held`)
       && !viaMcp.text.includes("[28b] revalidate:"),
     `the MCP door carries the same value, and its text says each thought's verdict and where it stands against the version held, quoting no thought (${viaMcp.text.split("\n").slice(1, 3).join(" | ")})`);
   // A capture-only key reads nothing; a fingerprint that is not 64 hex digits, and more than 100 thoughts, are the
