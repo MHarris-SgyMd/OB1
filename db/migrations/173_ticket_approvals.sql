@@ -72,8 +72,12 @@
 --      holding the server group can classify a key, and so make it an
 --      operator.) Which agent may approve what, under which rule, is
 --      SMD-5002's. A withdrawn declaration suspends the key's approvals (not
---      live, not_a_decider) and a later declaration revives every one still
---      open: withdraw_ticket_approval is what closes an approval for good.
+--      live, not_a_decider) and a later declaration of the same agent revives
+--      every one still open: withdraw_ticket_approval is what closes an
+--      approval for good. A declaration names the agent its label names when
+--      it runs: a key renamed since is declared, or withdrawn, by its new
+--      label (by the old one, a withdrawal finds nothing and a declaration
+--      makes and names another agent).
 --
 --   4. WHAT TEXT. The text approved is the brain's copy, not the caller's: a
 --      ticket board-sync has not copied is refused (NO_BOARD_COPY), as is a
@@ -89,8 +93,14 @@
 --      its agent holding at least one key not revoked (ob1_agent_keys,
 --      revoked_at null). Not live says why (`not_live`). The decider is the
 --      agent, not the credential, as 116's maker is: a rotated key's approvals
---      stand under the agent's new key; the agent's last key revoked voids
---      them all. Revoked means revoked_at, the database's veto (010,
+--      stand under the agent's new key; the agent's last key revoked
+--      suspends them all, as a withdrawn declaration does: a key not revoked
+--      again, by revoked_at cleared or a new key 010's resolve_agent files
+--      under the same name and agent, brings every one back. A row records the
+--      agent, not the key that approved, so a leaked key's approvals cannot be
+--      told from the agent's others: after a leak, withdraw the agent's
+--      approvals (withdraw_ticket_approval). Revoked means revoked_at, the
+--      database's veto (010,
 --      server-portable/agents.ts): a key taken out of MCP_ACCESS_KEYS alone
 --      stops authenticating and leaves its row unrevoked, so its agent's
 --      approvals stay live until they are withdrawn or the key is revoked in
@@ -371,7 +381,7 @@ BEGIN
   IF name IS NULL THEN
     RAISE EXCEPTION USING
       MESSAGE = format('%s needs a decider: no actor envelope names one', p_what),
-      HINT = 'Call it through the server, which passes the key as p_actor, or pass p_actor => ''{"name": "<key name>"}''.',
+      HINT = 'Call it through the server, which passes the key as p_actor, or pass p_actor => ''{"name": "<key name>", "scope": "write"}''.',
       ERRCODE = 'insufficient_privilege';
   END IF;
   IF length(name) > 200 THEN
@@ -528,7 +538,7 @@ BEGIN
   END IF;
   IF v_who.kind IS DISTINCT FROM 'operator' AND NOT v_who.declared THEN
     RETURN jsonb_build_object('outcome', 'refused', 'code', 'NOT_A_DECIDER',
-      'message', format('the key %s is not a decider: an operator key approves, or a key the operator named a decider (declare_approval_decider)', v_who.name));
+      'message', format('the key %s (agent %s, of kind %s) is not a decider: an operator key approves, or a key the operator named a decider (declare_approval_decider)', v_who.name, v_who.agent_id, COALESCE(v_who.kind, 'none')));
   END IF;
   -- The live rule's other half, at the write: an agent holding no key not
   -- revoked would write an approval not live from its first read.

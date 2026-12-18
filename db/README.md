@@ -3043,8 +3043,10 @@ not, and `matches_copy`; with no issue, the open approvals on every ticket, the
 newest first, at most 1000. Append-only but for closing a window, both tables, by
 trigger. Revoked means `ob1_agent_keys.revoked_at`: a key only taken out of
 `MCP_ACCESS_KEYS` leaves its agent's approvals live until they are withdrawn. A
-withdrawn declaration suspends its key's open approvals, and a later one revives
-them. The rules bind callers of the functions: a role holding the claims group
+withdrawn declaration, or the agent's last key revoked, suspends its open
+approvals, and a later declaration, or a key not revoked again, revives them; a
+row records the agent, not the key, so after a leaked key withdraw the agent's
+approvals. The rules bind callers of the functions: a role holding the claims group
 can write the table directly, as 116's group can its own. The claims group's
 grants on both tables are carried to every role holding INSERT on `work_claims`
 (140's and 158's carry), so a role granted before 173 needs no `--grant` again;

@@ -13940,10 +13940,15 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
     const byName = await approve({ name: "[157] op", agent_id: await idOf("[157] unclassified"), scope: "write" });
     const noScopeOut = await withdraw({ name: OP.name, agent_id: OP.agent_id });
     const keyless = await approve({ name: "[157] keyless", agent_id: await idOf("[157] keyless"), scope: "write" });
+    // A decider whose every key is revoked: refused as one with none, then its key restored for what follows.
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = now() WHERE key_hash = $1`, [hex("[157] [157] op2 1")]);
+    const revokedOut = await approve(OP2);
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = NULL WHERE key_hash = $1`, [hex("[157] [157] op2 1")]);
     assert(bot.code === "NOT_A_DECIDER" && cap.code === "READ_ONLY_KEY" && noScope.code === "READ_ONLY_KEY" && readScope.code === "READ_ONLY_KEY" && /states no write scope/.test(noScope.message ?? "")
         && nobody.code === "APPROVAL_UNATTRIBUTED" && byName.code === "NOT_A_DECIDER" && noScopeOut.code === "READ_ONLY_KEY"
-        && keyless.code === "NO_ACTIVE_KEY" && /holds no key that is not revoked/.test(keyless.message ?? "") && (await read("SMD-9101")).approvals.length === before,
-      `an undeclared agent key is not a decider; a capture-only key and an envelope stating no write scope are refused READ_ONLY_KEY, a withdrawal too; a key with no agent id is unattributed; an unclassified agent under an operator's name is not a decider; an operator whose agent holds no key not revoked is refused NO_ACTIVE_KEY; nothing written (${bot.code}, ${cap.code}, ${noScope.code}, ${readScope.code}, ${nobody.code}, ${byName.code}, ${noScopeOut.code}, ${keyless.code})`);
+        && keyless.code === "NO_ACTIVE_KEY" && /holds no key that is not revoked/.test(keyless.message ?? "") && revokedOut.code === "NO_ACTIVE_KEY"
+        && /\(agent [0-9a-f-]{36}, of kind none\) is not a decider/.test(byName.message ?? "") && (await read("SMD-9101")).approvals.length === before,
+      `an undeclared agent key is not a decider; a capture-only key and an envelope stating no write scope are refused READ_ONLY_KEY, a withdrawal too; a key with no agent id is unattributed; an unclassified agent under an operator's name is not a decider; an operator whose agent holds no key, or only revoked ones, is refused NO_ACTIVE_KEY; the by-name refusal names the agent and its kind; nothing written (${bot.code}, ${cap.code}, ${noScope.code}, ${readScope.code}, ${nobody.code}, ${byName.code}, ${noScopeOut.code}, ${keyless.code}, ${revokedOut.code})`);
 
     // No copy, another media type, a copy that is not JSON, one with no string title.
     const copies = await Promise.all(["SMD-9100", "SMD-9103", "SMD-9104", "SMD-9105"].map((issue) => approve(OP, { issue })));
@@ -13986,6 +13991,27 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
     assert(stillOp?.live === true && stillOp.matches_copy === false && afterEdit.copy?.description_sha256 === hex(edited.description) && afterEdit.copy?.title_sha256 === hex(A.title),
       `once the copy changes the approval is live and matches_copy is false; the read's copy carries the new description's hash (${stillOp?.matches_copy})`);
 
+    // What makes "the same approval again": each of the text, the policy, and the decider's declaration, kind and name,
+    // changed alone, writes a new approval replacing the last.
+    const reCopy = await approve(OP, { reasons: "re-read", policy: "docs only" });
+    const rePolicy = await approve(OP, { reasons: "re-read", policy: "docs and tests" });
+    const op2First = await approve(OP2);
+    await db.query(`SELECT declare_approval_decider('[157] op2')`);
+    const reDeclared = await approve(OP2);
+    await db.query(`UPDATE ob1_agents SET kind = 'agent' WHERE label = '[157] op2'`);
+    const reKind = await approve(OP2);
+    // Renamed with its kind left as the last approval stamped it, so the name is all that differs.
+    await db.query(`UPDATE ob1_agents SET label = '[157] op2 renamed' WHERE label = '[157] op2'`);
+    const reName = await approve({ ...OP2, name: "[157] op2 renamed" });
+    await db.query(`UPDATE ob1_agents SET label = '[157] op2', kind = 'operator' WHERE label = '[157] op2 renamed'`);
+    await db.query(`SELECT declare_approval_decider('[157] op2', false)`);
+    assert(reCopy.outcome === "approved" && reCopy.replaced === other.approval!.id && reCopy.approval!.description_sha256 === hex(edited.description)
+        && rePolicy.outcome === "approved" && rePolicy.replaced === reCopy.approval!.id && rePolicy.approval!.policy === "docs and tests"
+        && op2First.outcome === "approved" && reDeclared.replaced === op2First.approval!.id && reDeclared.approval!.decider.declared === true
+        && reKind.replaced === reDeclared.approval!.id && reKind.approval!.decider.kind === "agent"
+        && reName.replaced === reKind.approval!.id && reName.approval!.decider.name === "[157] op2 renamed",
+      `the same decider, policy and reasons once the copy changed approve the new text, replacing the old; the policy alone, the decider's declaration, its kind and its name each write a new approval (${reCopy.outcome}, ${rePolicy.outcome}, ${reDeclared.outcome}, ${reKind.outcome}, ${reName.outcome})`);
+
     // Withdrawals: an agent key closes its own alone, decider no longer or not; an operator key every open one on the
     // ticket; then nothing is left; a key with no agent id is refused.
     const op2Ok = await approve(OP2);
@@ -13995,7 +14021,7 @@ console.log("\n[157] Migration 173: ticket approvals — an operator key approve
     const unattributed = await withdraw(NOBODY);
     const open = (await read("SMD-9101")).approvals.filter((a) => a.closed_at === null);
     assert(op2Ok.outcome === "approved" && own.outcome === "withdrawn" && own.withdrawn!.length === 1 && own.withdrawn![0].id === botOk.approval!.id && own.withdrawn![0].withdrawn_by?.name === BOT.name
-        && all.outcome === "withdrawn" && JSON.stringify(all.withdrawn!.map((a) => a.id).sort()) === JSON.stringify([other.approval!.id, op2Ok.approval!.id].sort())
+        && all.outcome === "withdrawn" && JSON.stringify(all.withdrawn!.map((a) => a.id).sort()) === JSON.stringify([rePolicy.approval!.id, op2Ok.approval!.id].sort())
         && all.withdrawn!.every((a) => a.close_reason === "withdrawn" && a.withdrawn_by?.name === OP2.name)
         && none.outcome === "nothing_to_withdraw" && /holds no open approval by anyone/.test(none.message ?? "") && unattributed.code === "APPROVAL_UNATTRIBUTED" && open.length === 0,
       `an agent key withdraws its own alone; an operator key every open one, another operator's included, each naming who withdrew it; then nothing to withdraw; a key with no agent id refused (${own.withdrawn?.length}, ${all.withdrawn?.length}, ${none.outcome}, ${unattributed.code})`);
