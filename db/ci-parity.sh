@@ -462,6 +462,7 @@ free_rows() {
   nodb db                 test-cli.ts
   typecheck scripts
   nodb .                 scripts/check-unused.ts
+  nodb .                 scripts/check-copies.ts
   nodb .                 deploy/forwarder.ts --self-check
   nodb .                 scripts/agent-runner/bundle-check.ts --self-check
   nodb rest-client        test-client.ts
@@ -483,6 +484,7 @@ free_rows() {
   nodb .                 scripts/assemble-release.ts --self-check
   nodb .                 scripts/agent-runner/dry-run.ts --self-check
   nodb .                 scripts/agent-runner/start-flags-check.ts --self-check
+  nodb .                 scripts/agent-runner/install-packages-check.ts --self-check
   nodb .                 scripts/agent-runner/brief-check.ts --self-check
   nodb .                 scripts/agent-runner/claims-check.ts --self-check
   nodb .                 scripts/agent-runner/board-check.ts --self-check
