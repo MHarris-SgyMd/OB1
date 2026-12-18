@@ -507,4 +507,5 @@ export async function main(argv: readonly string[], execArgv: readonly string[],
   return run();
 }
 
+// Kept as written: run-check.ts reads this line as text, and that no other place here asks whether the file was started.
 if (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));
