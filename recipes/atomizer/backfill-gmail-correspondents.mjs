@@ -118,7 +118,7 @@ export const backfillExitCode = (run) => (run.errors ? 2 : 0);
 /** The run said: what was read and stated, and, live, what the core did with it. */
 export function report(run, dryRun) {
   const lines = [
-    `  thoughts read:        ${run.seen}`,
+    `  thoughts read:        ${run.seen} (holding a gmail key, whatever its value; every thought on a brain before has_metadata)`,
     `  gmail thoughts:       ${run.gmail}`,
     `  with correspondents:  ${run.stated}`,
     `  left out (self):      ${run.leftSelf}`,

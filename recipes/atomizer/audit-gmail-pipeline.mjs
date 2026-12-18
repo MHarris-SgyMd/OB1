@@ -223,7 +223,7 @@ const code = (v) => `\`${String(v).replace(/\s+/g, " ").replace(/`/g, "'")}\``;
 export function markdown(report) {
   const s = report.sections;
   const lines = [`# Gmail ingestion quality audit`, `\nGenerated ${report.generated_at}\n`, `## A. Scale\n`];
-  lines.push(`- Thoughts read (the Gmail ones and any naming one in re_atomized_from; every thought on a brain before has_metadata): **${s.scale.thoughts_read}**`);
+  lines.push(`- Thoughts read (those holding a gmail or re_atomized_from key, whatever its value; every thought on a brain before has_metadata): **${s.scale.thoughts_read}**`);
   lines.push(`- Gmail thoughts: **${s.scale.total_gmail_thoughts}**`);
   lines.push(`- Atomized: **${s.scale.atomized_thoughts}**`);
   lines.push(`- Whole-body: **${s.scale.whole_body_thoughts}**`);

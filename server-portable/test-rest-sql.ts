@@ -7653,7 +7653,14 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
       // An older brain's list_thoughts refuses the field it does not know as the REST app refuses any unknown field:
       // list_thought_ids given it answers that very refusal (review pass 1: a hand-made shape, at the field, passed
       // where a real older brain's refusal, unrecognized at no path, did not).
-      if (name === "list_thoughts" && "has_metadata" in input) { refusedFilter++; return writer.call("list_thought_ids", { limit: 1, has_metadata: input.has_metadata }); }
+      // Were list_thought_ids to take has_metadata one day, its answer is no refusal: the row fails by name, not loops
+      // over a page with no thoughts (review pass 2).
+      if (name === "list_thoughts" && "has_metadata" in input) {
+        refusedFilter++;
+        const a = await writer.call("list_thought_ids", { limit: 1, has_metadata: input.has_metadata });
+        if (a.ok) throw new Error("list_thought_ids took has_metadata: pick another operation that refuses it as unknown");
+        return a;
+      }
       return writer.call(name, input);
     } };
     const olderSaid: string[] = [];
@@ -7664,10 +7671,15 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
     const refusingKey = { call: async (name: string, input: Record<string, unknown>) => name === "list_thoughts" ? writer.call(name, { ...input, has_metadata: "two words" }) : writer.call(name, input) };
     const badKeySaid: string[] = [];
     const badKeyWalk = await (async () => { for await (const _ of walk40(refusingKey, { holding: ["gmail"] }, (l: string) => badKeySaid.push(l))) { /* read */ } return "finished"; })().catch((e: Error) => e.message);
+    // A root refusal naming the field for another reason (not "Unrecognized key") is no older brain either (review pass 2).
+    const rootOther = { call: async (name: string, input: Record<string, unknown>) => name === "list_thoughts" ? { status: 400, ok: false, headers: new Headers(), sent: true, body: { code: "REFUSED_INPUT", issues: [{ path: "", message: '"has_metadata" cannot be combined with this request' }] } } : writer.call(name, input) };
+    const rootOtherSaid: string[] = [];
+    const rootOtherWalk = await (async () => { for await (const _ of walk40(rootOther, { holding: ["gmail"] }, (l: string) => rootOtherSaid.push(l))) { /* read */ } return "finished"; })().catch((e: Error) => e.message);
     assert(refusedFilter === 1 && olderSaid.filter((l) => l.includes("takes no has_metadata")).length === 1
         && badKeyWalk.startsWith("list_thoughts: 400 REFUSED_INPUT (at has_metadata)") && badKeySaid.length === 0
+        && rootOtherWalk.startsWith("list_thoughts: 400 REFUSED_INPUT") && rootOtherSaid.length === 0
         && onOlder.gmail === onNewer.gmail && onOlder.stated === onNewer.stated && onOlder.seen > onNewer.seen,
-      `on a brain whose list_thoughts refuses has_metadata as a field it does not know (the REST app's own refusal), the walk reads every thought instead, said once, and the backfill finds the same Gmail thoughts and sets; on this brain it reads the Gmail ones alone; a refusal at has_metadata (a bad key on this brain) is thrown, not taken for an older brain (badKey: ${badKeyWalk.slice(0, 70)}; ${JSON.stringify({ refusedFilter, olderSaid: olderSaid.length, older: { gmail: onOlder.gmail, seen: onOlder.seen }, newer: { gmail: onNewer.gmail, seen: onNewer.seen } })})`);
+      `on a brain whose list_thoughts refuses has_metadata as a field it does not know (the REST app's own refusal), the walk reads every thought instead, said once, and the backfill finds the same Gmail thoughts and sets; on this brain it reads the Gmail ones alone; a refusal at has_metadata (a bad key on this brain), or at no path naming it for another reason, is thrown, not taken for an older brain (badKey: ${badKeyWalk.slice(0, 70)}; rootOther: ${rootOtherWalk.slice(0, 50)}; ${JSON.stringify({ refusedFilter, olderSaid: olderSaid.length, older: { gmail: onOlder.gmail, seen: onOlder.seen }, newer: { gmail: onNewer.gmail, seen: onNewer.seen } })})`);
 
     // The reserved keys are the core's; BRAIN_URL unset is refused, and one holding credentials or a query is refused
     // without them.

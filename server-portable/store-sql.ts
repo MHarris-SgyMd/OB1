@@ -628,7 +628,7 @@ export class SqlStore implements ThoughtStore {
       AND (${f.saidBy ?? null}::text IS NULL OR metadata @> jsonb_build_object('actor_kind', ${f.saidBy ?? null}::text))
       AND (${f.actor?.trim() || null}::text IS NULL OR metadata @> jsonb_build_object('actor_name', ${f.actor?.trim() || null}::text))
       AND (${trustIn}::text[] IS NULL OR metadata->>'trust' = ANY(${trustIn}::text[]))
-      AND (${f.hasMetadata ?? null}::text IS NULL OR (jsonb_typeof(metadata) = 'object' AND metadata ? ${f.hasMetadata ?? null}::text))
+      AND (${f.hasMetadata ?? null}::text IS NULL OR (metadata ? ${f.hasMetadata ?? null}::text AND (metadata -> ${f.hasMetadata ?? null}::text) IS NOT NULL))
       AND (${since}::timestamptz IS NULL OR created_at >= ${since}::timestamptz)`;
     // SMD-2995: a keyset on (created_at, id). Newest first is 001's index's
     // own order, `created_at DESC` with the undated first, ties by id; oldest

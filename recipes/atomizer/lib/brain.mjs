@@ -140,7 +140,9 @@ export async function value(brain, name, input) {
  * sends, and so never fell back).
  */
 export function unknownField(err, field) {
-  return err?.code === "REFUSED_INPUT" && (err.issues ?? []).some((i) => i?.path === "" && typeof i?.message === "string" && i.message.includes(`"${field}"`));
+  // The unrecognized-key wording too (review pass 2): a root refusal naming the field for another reason is no older brain.
+  return err?.code === "REFUSED_INPUT" && (err.issues ?? []).some((i) => i?.path === "" && typeof i?.message === "string"
+    && /^Unrecognized keys?:/.test(i.message) && i.message.includes(`"${field}"`));
 }
 
 /**
