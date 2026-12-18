@@ -42,7 +42,7 @@
  *   bun db/consolidate.ts --url … --list <status> [--key <judge key>] --after <cursor>   # the next page: the line a capped page printed, its --list and --key with its cursor (110, SMD-3249)
  *   bun db/consolidate.ts --url … --accept <proposal-id> [--direction newer|older] [--note "…"] [--force]   # --force: a text edited since judged (a pending row's or a stale one's), a lineage pair (070), or a WRITER flag (094)
  *   bun db/consolidate.ts --url … --reject <proposal-id> [--note "…"]
- *   bun db/consolidate.ts --url … --rejudge <proposal-id>   # a pending proposal set stale (173, SMD-4446): the next run judges its pair again under this pass, then replaces or settles it
+ *   bun db/consolidate.ts --url … --rejudge <proposal-id>   # a pending proposal set stale (174, SMD-4446): the next run judges its pair again under this pass, then replaces or settles it
  *   bun db/consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163, SMD-4446)
  *   bun db/consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
  *   bun db/consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (171, SMD-4446): --was its status as --parts showed it; --was-at, for an accepted or rejected part, its `decided at:` time
@@ -135,7 +135,7 @@
  * A pending proposal whose text moved under the verdict is set `stale` by
  * migration 063's rebuild_derived (a text edit, a supersession, a forget) and
  * its newer thought requeued under the key that judged it. --rejudge sets one
- * pending proposal stale on request, its texts unmoved (173, SMD-4446 PR 4):
+ * pending proposal stale on request, moved texts or not (174, SMD-4446 PR 4):
  * a pair that holds a proposal that is not stale is never a candidate, so a
  * pass that judges otherwise than the one that wrote the row, as decide
  * version 6 does in naming a pair's settled parts, reaches the pair no
@@ -420,7 +420,7 @@ export interface ConsolidateOptions {
   after?: string;
   accept?: string;
   reject?: string;
-  /** --rejudge <proposal id> (173, SMD-4446 PR 4): a pending proposal set stale, for the next run to judge its pair again. A request, not a decision: it takes no note. */
+  /** --rejudge <proposal id> (174, SMD-4446 PR 4): a pending proposal set stale, for the next run to judge its pair again. A request, not a decision: it takes no note. */
   rejudge?: string;
   /** A settled part's decision (SMD-4446 PR 3b-3): the part's id, and the read the decision is made on. */
   acceptPart?: string;
@@ -900,7 +900,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /** The worker key's name when it RESOLVED — the egress gate's `actor:` unit; the audit label above is not an actor (third review pass). */
   let keyName: string | undefined;
   // A run, or a decision: both write and are attributed (run()'s `writes`, the one rule). --status, --dry-run, --list, --parts and --stale only read.
-  // A --rejudge request writes and is attributed to nobody (173 records no one), so it resolves no key (review pass 1
+  // A --rejudge request writes and is attributed to nobody (174 records no one), so it resolves no key (review pass 1
   // of SMD-4446 PR 4: it was warned that proposals would carry no agent id, and refused under a key that did not resolve).
   if (writes && REJUDGE === undefined) {
     // A review is audited as the key's too, but sends no row to the provider, so it is not gated again.
@@ -1364,7 +1364,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /**
    * Why a stale row's pair was judged again, for the note of its settle (SMD-4446 PR 4). A text of this judgement
    * that is not the one the row was last judged at: a text moved. Both the same: the row was set stale on request,
-   * by --rejudge (173) or a rebuild's force. Until this cut every settle said a text had moved.
+   * by --rejudge (174) or a rebuild's force. Until this cut every settle said a text had moved.
    *
    * Review pass 1. The two texts are the ones this judgement was made of, the fingerprints the settle records, and
    * not the texts as the thought's first read found them: an edit between that read and the judge's call was
@@ -1414,7 +1414,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     /** Pairs of this thought the judge answered, this attempt (a retry after a pause starts again): whether its finish got past the provider. */
     let answered = 0;
     // 067: the stale rows on this thought — 063's rebuild set them stale when
-    // a text moved under the verdict, or 173's request did, and this pass replaces or settles each
+    // a text moved under the verdict, or 174's request did, and this pass replaces or settles each
     // (see the header). Read before the candidates so a stale pair the top-k
     // leaves out is judged anyway when it still meets the candidate rule.
     const stale = (await sql`

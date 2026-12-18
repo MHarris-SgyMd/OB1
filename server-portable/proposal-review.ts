@@ -2,7 +2,7 @@
 // db/consolidate.ts's --accept/--reject and the REST core's
 // review_supersession_proposal (store-sql.ts). 029's review function checks
 // what it checks (a text edited since judged, as a stale row's most often is,
-// 063, though one set stale on request is not, 173; the direction; a pointer
+// 063, though one set stale on request is not, 174; the direction; a pointer
 // already held or a loop); the checks it
 // does not make are this file's, read under its lock: an accept standing on a
 // lineage pair (070, SMD-2313) and one flagged WRITER (094, SMD-2707), each
@@ -123,7 +123,7 @@ async function writersOf(q: SQL, id: string, direction: "newer" | "older" | unde
     ({ name: text(r[`${side}_actor_name`]), kind: text(r[`${side}_actor_kind`]), trust: text(r[`${side}_trust`]), captureOnly: r[`${side}_capture_only`] === true });
   const older = w("older"), newer = w("newer");
   const flags = standingFlags({ verdict: String(r.verdict), sameCapturer: r.same_capturer === true, older: { writer: older, takes: r.older_takes === true }, newer: { writer: newer, takes: r.newer_takes === true } }, direction);
-  // A row goes stale when a text moved under its verdict (063), or on request at texts that have not moved (173): what
+  // A row goes stale when a text moved under its verdict (063), or on request at texts that have not moved (174): what
   // force waives is the move, 029's edit check, read from the texts and not from the status.
   const arr = (v: unknown): unknown[] => { const a = typeof v === "string" ? JSON.parse(v) : v; return Array.isArray(a) ? a : []; };
   return { flags, older, newer, edited: r.older_moved === true || r.newer_moved === true, status: String(r.proposal_status),

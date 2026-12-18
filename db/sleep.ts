@@ -1240,7 +1240,7 @@ async function poolOf(sql: SQL, pass: PassName, job: string, stalledUnder?: stri
   // pools nothing for a part, so its key reads none; nor does a claims-only read.
   //
   // So are the thoughts it would pool again for a stale proposal (SMD-4446 PR 4, review pass 1), in either mode:
-  // a proposal set stale on request (173) has no claim at all, and one a rebuild requeued under another judge's
+  // a proposal set stale on request (174) has no claim at all, and one a rebuild requeued under another judge's
   // key has none under this one. Unread, an idle brain read drained with such a proposal waiting, and no period
   // began for it. The pass's own read (staleToPoolSql), a judge-mode pass that reads the parts leaving the pairs
   // it leaves. One count over both reads, a thought that is in each counted once.

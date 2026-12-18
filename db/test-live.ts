@@ -18019,11 +18019,11 @@ if (want("16")) {
     const again = await consolidate();
     assert(again.code === 0 && !seen.some((p) => /atlas/.test(p.a) || /atlas/.test(p.b)) && (await proposals()).length === proposalsBefore + 1 && (await proposalRow(atlas!.id)).status === "rejected",
            "a second pass shows the settled pair to the judge no more and proposes nothing on it — 029's candidate rule, a rejected pair");
-    // 173 (SMD-4446 PR 4): --rejudge. The delta pair holds a pending proposal an earlier pass wrote under another
+    // 174 (SMD-4446 PR 4): --rejudge. The delta pair holds a pending proposal an earlier pass wrote under another
     // judge's key, at texts that have not moved: no run shows the pair to the judge. Asked for, the row is stale,
     // --status and --list stale place it, and the next run judges the pair again: the stub finds the two unrelated,
     // and the pass settles the row with a note saying the judgement was asked for, where every settle said a text
-    // had moved. A decided row and an id of no proposal are refused, and a brain short of 173 is told the file.
+    // had moved. A decided row and an id of no proposal are refused, and a brain short of 174 is told the file.
     {
       const deltaOld = await seed("Parking is assigned by the delta office.", 16, 12, ["delta"]);
       const deltaNew = await seed("The delta office moved to the third floor.", 16, 0, ["delta"]);
@@ -18174,7 +18174,7 @@ if (want("16")) {
       assert((await proposalRow(undirected.id)).status === "accepted" && ofAccepted.code === 1
           && ofAccepted.out.includes(`rejudge refused: the proposal is accepted: a decision stands, and only a pending proposal is judged again on request (--reject ${undirected.id} undoes the accept, and that rejection then holds the pair)`),
              `…and an accepted one is told what undoes an accept, and stays accepted (${ofAccepted.out.trim().slice(0, 220)})`);
-      // A brain short of 173 gets the file named, not a driver stack; an unrelated failure inside the request is shown as itself.
+      // A brain short of 174 gets the file named, not a driver stack; an unrelated failure inside the request is shown as itself.
       const rejudgeFile = (f: string) => f.endsWith("_rejudge_proposal.sql");
       await sql.unsafe(`CREATE OR REPLACE FUNCTION rejudge_supersession_proposal(p_id uuid) RETURNS jsonb LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'boom: an unrelated failure inside the request'; END $f$`);
       const rejudgeBoom = await consolidate("--rejudge", delta);
@@ -18182,10 +18182,10 @@ if (want("16")) {
       const rejudgeShort = await consolidate("--rejudge", delta);
       await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: rejudgeFile });
       const rejudgeBack = await consolidate("--rejudge", delta);
-      assert(rejudgeBoom.code !== 0 && /boom: an unrelated failure inside the request/.test(rejudgeBoom.out) && !/needs migration 173/.test(rejudgeBoom.out)
-          && rejudgeShort.code === 1 && /--rejudge needs migration 173 \(db\/migrations\/173_rejudge_proposal\.sql\): it is not applied on this brain \(cd db && bun migrate\.ts --url <url>\), or it is recorded and the function was dropped since \(cd db && bun migrate\.ts --url <url> --reapply runs every file again, with the server and every worker stopped\)/.test(rejudgeShort.out) && !/PostgresError/.test(rejudgeShort.out)
+      assert(rejudgeBoom.code !== 0 && /boom: an unrelated failure inside the request/.test(rejudgeBoom.out) && !/needs migration 174/.test(rejudgeBoom.out)
+          && rejudgeShort.code === 1 && /--rejudge needs migration 174 \(db\/migrations\/174_rejudge_proposal\.sql\): it is not applied on this brain \(cd db && bun migrate\.ts --url <url>\), or it is recorded and the function was dropped since \(cd db && bun migrate\.ts --url <url> --reapply runs every file again, with the server and every worker stopped\)/.test(rejudgeShort.out) && !/PostgresError/.test(rejudgeShort.out)
           && rejudgeBack.code === 1 && /rejudge refused: the proposal is rejected/.test(rejudgeBack.out),
-             `on a brain without 173 --rejudge names the file and both runs that bring the function, the plain one and the re-apply, an unrelated error inside it is shown as itself, and with the file back the request is answered (exit ${rejudgeShort.code}: ${rejudgeShort.out.trim().slice(0, 160)})`);
+             `on a brain without 174 --rejudge names the file and both runs that bring the function, the plain one and the re-apply, an unrelated error inside it is shown as itself, and with the file back the request is answered (exit ${rejudgeShort.code}: ${rejudgeShort.out.trim().slice(0, 160)})`);
       // The pair's thoughts go, and its proposal with them: the rows after this block count what they counted.
       await sql`DELETE FROM thoughts WHERE id IN (${deltaOld}::uuid, ${deltaNew}::uuid)`;
     }
