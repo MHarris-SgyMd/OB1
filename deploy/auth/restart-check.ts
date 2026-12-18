@@ -47,8 +47,13 @@
  * is asked the password all the same, and is on a grant of its own, which the
  * first one's revocation — sent while its consent page is up — leaves; and
  * prompt=none in that browser is answered login_required (review passes 4 and
- * 5). The first sign-in must leave the AS's session cookie in the browser; that
- * the session is live when the two later checks run is not checked (SMD-5511).
+ * 5). The AS asks gui the password, and answers its prompt=none, so whether or
+ * not a session is live, so those two checks have a positive control (SMD-5511):
+ * just before each, a client that isn't GUI-kind and holds no grant, asked with
+ * prompt=none in that browser, must be answered consent_required, which only a
+ * live session of the AS's gives (with none it is login_required). The mode
+ * registers that client, so it leaves one client in the store; and before the
+ * control, the first sign-in must have left the session cookie in the browser.
  * The first sign-in's two access tokens, which are for the REST core, name no
  * grant (SMD-4493). It prints one line saying so, or why not, and no token.
  *
@@ -208,6 +213,30 @@ async function registerPublic(name: string, grantTypes: string[]): Promise<strin
 /** A browser's cookies, as its next request's Cookie header. */
 const cookieHeader = (jar: Map<string, string>) => [...jar].map(([n, v]) => `${n}=${v}`).join("; ");
 
+/** Each cookie a response sets, kept in the browser's jar as a browser keeps it (a deleted one keeps its name with no value): their names and attributes, in the order set. */
+function keepCookies(jar: Map<string, string>, r: Response): { name: string; attrs: string[] }[] {
+  return r.headers.getSetCookie().map((line) => {
+    const [pair, ...attrs] = line.split(";").map((s) => s.trim());
+    const name = pair.slice(0, pair.indexOf("="));
+    jar.set(name, pair.slice(pair.indexOf("=") + 1));
+    return { name, attrs };
+  });
+}
+
+/**
+ * An authorization request with prompt=none from this browser, its own fields
+ * `ask` and a PKCE challenge: the answer's status, and where it was sent back to
+ * the request's redirect_uri (`back`, whose query names the error), or null
+ * where it was sent elsewhere or nowhere. The cookies it sets are kept.
+ */
+async function askSilently(jar: Map<string, string>, ask: { redirect_uri: string } & Record<string, string>): Promise<{ status: number; back: URL | null }> {
+  const query = new URLSearchParams({ response_type: "code", code_challenge: pkce().challenge, code_challenge_method: "S256", ...ask, prompt: "none" });
+  const r = await fetch(`${BASE}/authorize?${query}`, { redirect: "manual", headers: { cookie: cookieHeader(jar) } });
+  keepCookies(jar, r);
+  const location = r.headers.get("location") ?? "";
+  return { status: r.status, back: location.startsWith(ask.redirect_uri) ? new URL(location) : null };
+}
+
 type SignIn = {
   origin: string;
   password: string;
@@ -239,12 +268,8 @@ async function walkSignIn(w: SignIn & { steps: number; accept: readonly string[]
   let init: RequestInit = {};
   for (let step = 0; step < w.steps; step++) {
     const r = await fetch(url, { ...init, redirect: "manual", headers: { ...(init.headers as Record<string, string>), cookie: cookieHeader(w.jar) } });
-    for (const line of r.headers.getSetCookie()) {
-      const [pair, ...attrs] = line.split(";").map((s) => s.trim());
-      const name = pair.slice(0, pair.indexOf("="));
-      w.jar.set(name, pair.slice(pair.indexOf("=") + 1));
-      if (name === w.stopAt) return { verifier, prompts, attrs };
-    }
+    const stop = keepCookies(w.jar, r).find((c) => c.name === w.stopAt);
+    if (stop) return { verifier, prompts, attrs: stop.attrs };
     if (r.status >= 300 && r.status < 400) {
       const location = r.headers.get("location") ?? "";
       if (location.startsWith(w.ask.redirect_uri)) return { verifier, prompts, back: new URL(location) };
@@ -363,8 +388,17 @@ if (process.argv.includes("--register")) {
     const r = await fetch(`${BASE}/token/revocation`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: `Basic ${btoa(`gui:${guiSecret}`)}` }, body: new URLSearchParams({ token, token_type_hint: "refresh_token" }) });
     if (r.status !== 200) fail(`the revocation answered ${r.status}`);
   };
+  // The positive control of the two checks below of the AS's session in this browser, whose answers for gui are the same with no session at all (SMD-5511):
+  // a client that isn't GUI-kind and holds no grant, asked with prompt=none, is answered consent_required while a session is live (its sign-in passes on
+  // the session, and it has nothing granted) and login_required while none is. Registered before the first sign-in, so a refused registration fails first.
+  const control = await registerPublic("session-check", ["authorization_code"]);
+  const sessionLive = async (before: string) => {
+    const s = await askSilently(jar, { client_id: control, redirect_uri: CALLBACK, scope: "openid", state: "session-check", resource: `${origin}/mcp` });
+    const error = s.back?.searchParams.get("error") ?? null;
+    if (error !== "consent_required") fail(`just before ${before}, the AS held no live session in this browser: a client with no grant, asked with prompt=none, was answered ${s.back ? `error=${error}` : `${s.status} elsewhere`}, not consent_required, so that check would test no session`);
+  };
   const first = await exchange(await signIn({ prompt: "login consent" }));
-  // The second sign-in's password page and prompt=none below are checks of the AS's session in this one browser, so the first sign-in must have left its cookie in the jar, with a value (a deleted cookie keeps its name with none). A cookie set does not prove a live session (SMD-5511).
+  // The first sign-in must have left the AS's session cookie in the jar, with a value (a deleted cookie keeps its name with none): a sign-in made in a fresh browser fails here, before the control below says why at greater length.
   if (!jar.get(SESSION_COOKIE)) fail(`the first sign-in as gui left no session cookie of the AS's (${SESSION_COOKIE}) in the browser: the second sign-in and the prompt=none request below would test no session`);
   const second = await asGui("/token", { grant_type: "refresh_token", refresh_token: first.refresh_token, resource });
   if (second.status !== 200 || !second.body.access_token || !second.body.refresh_token) fail(`the refresh answered ${second.status} ${second.body.error ?? ""}`);
@@ -376,23 +410,24 @@ if (process.argv.includes("--register")) {
   }
   // The same browser again, prompt=login dropped from the request and a day's max_age asked: the AS asks gui the password all the same (review pass 4).
   // The first sign-in is revoked while this one's consent page is up, as the GUI's revoker may after an outage: this one is made all the same (review pass 5).
+  await sessionLive("the second sign-in");
   const again = await signIn({ prompt: "consent", max_age: "86400" }, () => revoke(second.body.refresh_token));
   if (again.prompts[0] !== "login") fail(`a sign-in as gui without prompt=login was let through on the AS's session, no password asked (${again.prompts.join(" → ") || "no page"})`);
   // One consent: the grant made at it holds what the request asks, or the AS asks again (review pass 5).
   if (again.prompts.join(" → ") !== "login → consent") fail(`the sign-in's pages were ${again.prompts.join(" → ")}, not the password then one consent: the grant made at the consent fell short of the request`);
   const next = await exchange(again);
-  // With the AS's session in this browser, prompt=none is answered login_required, as OpenID Connect has it, not let through (review pass 5; that the session is live is not checked: SMD-5511).
-  const silentQuery = new URLSearchParams({ client_id: "gui", response_type: "code", redirect_uri: redirect, scope: "openid offline_access brain:write", state: "gui-refresh-check", code_challenge: pkce().challenge, code_challenge_method: "S256", resource, prompt: "none" });
-  const silent = await fetch(`${BASE}/authorize?${silentQuery}`, { redirect: "manual", headers: { cookie: cookieHeader(jar) } });
-  const silentAt = silent.headers.get("location") ?? "";
-  if (!silentAt.startsWith(redirect) || new URL(silentAt).searchParams.get("error") !== "login_required") fail(`a gui authorization with prompt=none answered ${silent.status} ${silentAt.startsWith(redirect) ? `error=${new URL(silentAt).searchParams.get("error")}` : "elsewhere"}, not login_required`);
+  // With the AS's session live in this browser, prompt=none is answered login_required, as OpenID Connect has it, not let through (review pass 5).
+  await sessionLive("the prompt=none request as gui");
+  const silent = await askSilently(jar, { client_id: "gui", redirect_uri: redirect, scope: "openid offline_access brain:write", state: "gui-refresh-check", resource });
+  const silentError = silent.back?.searchParams.get("error") ?? null;
+  if (silentError !== "login_required") fail(`a gui authorization with prompt=none answered ${silent.status} ${silent.back ? `error=${silentError}` : "elsewhere"}, not login_required`);
   const after = await asGui("/token", { grant_type: "refresh_token", refresh_token: second.body.refresh_token, resource });
   if (after.status !== 400 || after.body.error !== "invalid_grant") fail(`a refresh with the revoked token answered ${after.status} ${after.body.error ?? ""}, not 400 invalid_grant`);
   // Each sign-in on a grant of its own: revoking the first ended its grant, not the next one's (review pass 4).
   const nextRefreshed = await asGui("/token", { grant_type: "refresh_token", refresh_token: next.refresh_token, resource });
   if (nextRefreshed.status !== 200 || !nextRefreshed.body.refresh_token) fail(`revoking one sign-in's refresh token ended the next one's too (${nextRefreshed.status} ${nextRefreshed.body.error ?? ""}): they shared a grant`);
   await revoke(nextRefreshed.body.refresh_token);
-  console.log("gui: the code gave a refresh token, the refresh rotated it, once revoked it is refused; a sign-in without prompt=login was asked the password, on a grant of its own; its first sign-in's two tokens, for the REST core, name no grant");
+  console.log("gui: the code gave a refresh token, the refresh rotated it, once revoked it is refused; a sign-in without prompt=login was asked the password, on a grant of its own, and prompt=none was login_required, the AS's session live before each; its first sign-in's two tokens, for the REST core, name no grant");
 } else if (process.argv.includes("--hold-grant")) {
   const password = process.env.OB1_AUTH_OPERATOR_PASSWORD ?? "";
   const origin = process.env.OB1_PUBLIC_ORIGIN ?? "";
