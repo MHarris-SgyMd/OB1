@@ -3,9 +3,8 @@
  * test-atomize.mjs — Sanity test for the atomize-text.mjs provider wiring.
  *
  * Runs a deliberately-compound synthetic paragraph through the atomizer and
- * prints the atoms. Useful to verify your provider of choice (OpenRouter,
- * Anthropic) is reachable before running any of the live
- * scripts.
+ * prints the atoms. Useful to verify your provider of choice (OpenRouter or
+ * Anthropic) is reachable before running any of the live scripts.
  *
  * Usage:
  *   # Default provider (openrouter, reads OPENROUTER_API_KEY from .env.local):

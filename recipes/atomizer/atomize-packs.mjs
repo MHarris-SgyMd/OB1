@@ -27,7 +27,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { assertKnownProvider, assertProviderReady, atomizeText } from "../_shared/atomize-text.mjs";
+import { assertKnownProvider, assertProviderReady, atomizeText, DEFAULT_PROVIDER } from "../_shared/atomize-text.mjs";
 import { loadEnv } from "./lib/env.mjs";
 
 // Load .env.local resolved relative to this script, not pwd. Lets users run
@@ -226,7 +226,7 @@ async function processInBatches(items, batchSize, fn) {
 // ── Provider config ─────────────────────────────────────────────────────────
 
 function resolveProviderConfig(opts) {
-  // Explicit CLI flag wins; otherwise atomize-text.mjs's default, 'openrouter'.
+  // Explicit CLI flag wins; otherwise atomize-text.mjs's DEFAULT_PROVIDER, 'openrouter'.
   const provider = opts.provider || null;
 
   const atomizeOpts = {
@@ -253,9 +253,8 @@ function resolveProviderConfig(opts) {
     }
   }
 
-  // Display name for logs. Default (no --provider flag) resolves to 'openrouter'
-  // in atomize-text.mjs since the codex path was removed.
-  const effective = provider || "openrouter";
+  // The provider a call will use, for the startup check and the logs.
+  const effective = provider || DEFAULT_PROVIDER;
   return { atomizeOpts, providerName: effective };
 }
 

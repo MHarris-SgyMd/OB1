@@ -1384,10 +1384,9 @@ function sharedDirs() {
 // CLI on untrusted text, and shutting it in rested on the CLI's undocumented
 // internals (the maintainer's decision of 2026-12-19). This keeps a spawn from
 // growing back anywhere under recipes/. It reads the code files under
-// recipes/: JavaScript and
-// TypeScript in each extension, Python, shell, and an extensionless script by
-// its #! line (dotfiles, PowerShell, .cmd and package.json scripts are not
-// read). Comments are blanked: a whole-line one, and a trailing one after white
+// recipes/: JavaScript and TypeScript in each extension, Python, shell, and
+// an extensionless script by its #! line (dotfiles, PowerShell, .cmd and
+// package.json scripts are not read). Comments are blanked: a whole-line one, and a trailing one after white
 // space that holds no quote, so a `#` or `//` inside a string keeps the code
 // after it. It looks for what a copy of the spawn carries:
 //   - a read of CLAUDE_CLI_PATH (`env.X`, `env["X"]`, a destructure from env,
@@ -1558,7 +1557,7 @@ function claudeSpawnLines(text: string, lang: SpawnLang, shapes = CLAUDE_SPAWN_S
   }
   return [...lines].sort((a, b) => a - b);
 }
-function checkOneClaudeSpawn() {
+function checkNoClaudeSpawn() {
   for (const [name, lang, probe] of CLAUDE_SPAWN_PROBES) {
     const shape = CLAUDE_SPAWN_SHAPES.filter((s) => s.name === name);
     if (shape.length === 0 || claudeSpawnLines(probe, lang, shape).length === 0) fail(SELF, `check 59's shape '${name}' no longer catches its probe: ${probe}`);
@@ -3320,7 +3319,7 @@ for (const d of dirs) {
 checkSqlGuards();
 await checkMigrationNumbers();
 checkShellHazards(dirs);
-checkOneClaudeSpawn();
+checkNoClaudeSpawn();
 checkCoreFunctions();
 checkCredentialCompares();
 checkThoughtWritesAround();

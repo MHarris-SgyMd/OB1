@@ -15,8 +15,8 @@
  * providers are APIs that only generate text. Two agent providers were
  * removed. `codex` shelled out with
  * `--dangerously-bypass-approvals-and-sandbox`, so a prompt-injection payload
- * could trigger tool calls on the host (SMD-1251). `claude-cli` ran
- * the `claude` agent CLI; shutting it in rested on the CLI's undocumented
+ * could trigger tool calls on the host (SMD-1251). `claude-cli` ran the
+ * `claude` agent CLI; shutting it in rested on the CLI's undocumented
  * internals, and with no tool it still read a file the text named as
  * `@path` (SMD-5449). A run naming either is refused, saying so.
  *
@@ -239,11 +239,12 @@ export function assertKnownProvider(provider = DEFAULT_PROVIDER) {
 /**
  * Every configuration error a run can know before its first call, in one
  * place: an unknown or removed provider and a missing key. atomizeText calls
- * it per call;
- * gmail-smart-pull's pull-gmail.mjs calls it ONCE at startup, because its
- * per-email catch falls back to a whole-email record and continues — a run
- * misconfigured this way would otherwise ingest the whole corpus un-atomized
- * with exit 0 and a stats field to show it. Throws with the remedy in the
+ * it per call. Each recipe calls it ONCE at startup too: gmail-smart-pull's
+ * pull-gmail.mjs because its per-email catch falls back to a whole-email
+ * record and continues — a run misconfigured this way would otherwise ingest
+ * the whole corpus un-atomized with exit 0 and a stats field to show it —
+ * and atomize-packs.mjs, on a live run, so the run stops before it reads a
+ * pack instead of failing once a memory. Throws with the remedy in the
  * message. The keys are the caller's to read: none is taken from the
  * environment here.
  */
