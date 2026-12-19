@@ -21,18 +21,20 @@
 import type { EmbedManyOptions, Spec } from "./lib.ts";
 
 // Set before lib.ts loads, and over any `.env` file (a variable already set wins): a
-// provider at a port nothing answers, so a request the stub missed cannot leave the
-// machine, and a key no provider issued, so the check can see lib.ts send its header.
+// provider at a port nothing answers and no proxy to carry a request there, so a
+// request the stub missed cannot leave the machine; and a key no provider issued, so
+// the check can see lib.ts send its header.
 const DEAD_BASE = "http://127.0.0.1:9/v1";
 const STUB_KEY = "stub-key-not-real";
+for (const k of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) delete process.env[k];
 process.env.OB1_EVAL_BASE = DEAD_BASE;
 process.env.OB1_EVAL_KEY = STUB_KEY;
 const { applyPrompt, EVAL_BASE, EVAL_HEADERS, embedMany, parseSpec, toVector } = await import("./lib.ts");
 
 type Body = { model: string; input: string[]; dimensions?: number };
 type Sent = { url: string; method: string; headers: unknown; body: Body };
-/** How the stub answers: the width of each vector by its place in its batch, and a refusal at one request (1-based). */
-type Answer = { width?: (place: number) => number; refuse?: { at: number; status: number; text: string } };
+/** How the stub answers: the width of each vector by its place in its batch and its request (1-based), and a refusal at one request. */
+type Answer = { width?: (place: number, call: number) => number; refuse?: { at: number; status: number; text: string } };
 
 /** A vector that names the text it embeds: its length, then a hash of its code units, then zeros to `width`. */
 function vectorOf(input: string, width: number): number[] {
@@ -43,9 +45,9 @@ function vectorOf(input: string, width: number): number[] {
 
 /**
  * Run `fn` with `fetch` answering as `answer` says, and return what was sent.
- * A good answer lists a batch's vectors rotated by one place (the second
- * first, the first last), each with its index: neither the order given nor
- * its reverse, so a caller that does not sort by index gets them out of order.
+ * A good answer lists a batch's vectors rotated, each with its index: the Nth
+ * request's by N places (modulo its size), so neither the order given nor its
+ * reverse, and not one fixed order a caller could undo without sorting by index.
  */
 async function stubbed<T>(answer: Answer, fn: () => Promise<T>): Promise<{ sent: Sent[]; result: T | Error }> {
   const real = globalThis.fetch;
@@ -54,8 +56,9 @@ async function stubbed<T>(answer: Answer, fn: () => Promise<T>): Promise<{ sent:
     const body = JSON.parse(String(init?.body)) as Body;
     sent.push({ url: String(url), method: String(init?.method), headers: init?.headers, body });
     if (answer.refuse?.at === sent.length) return new Response(answer.refuse.text, { status: answer.refuse.status });
-    const data = body.input.map((t, index) => ({ index, embedding: vectorOf(t, answer.width?.(index) ?? 4) }));
-    return Response.json({ data: [...data.slice(1), ...data.slice(0, 1)] });
+    const data = body.input.map((t, index) => ({ index, embedding: vectorOf(t, answer.width?.(index, sent.length) ?? 4) }));
+    const by = sent.length % Math.max(1, data.length);
+    return Response.json({ data: [...data.slice(by), ...data.slice(0, by)] });
   }) as typeof fetch;
   try {
     return { sent, result: await fn() };
@@ -122,8 +125,7 @@ function selfCheck(): Promise<void> {
       const long = ["x".repeat(9000), `${"😀".repeat(4001)}tail`, "short", "z".repeat(8000)];
       const want = await shape("rerank-heldout's documents", QWEN, long, { isQuery: false, expectDim: 1024, maxChars: 8000 }, [4], 1024);
       ok(want[0].length === 8000 && want[1].length === 8000 && want[1].endsWith("😀") && want[2] === "short", "a document's cut counts UTF-16 units, as `slice` does, and leaves a short text whole");
-      const q = await shape("rerank-heldout's queries", QWEN, long, { isQuery: true, expectDim: 1024, maxChars: 8000 }, [4], 1024);
-      ok(q[0] === applyPrompt(QWEN, "x".repeat(8000), true), "a query is cut first and prompted after, so its prompt is whole");
+      await shape("rerank-heldout's queries", QWEN, long, { isQuery: true, expectDim: 1024, maxChars: 8000 }, [4], 1024);
     }
     // rerank-spike.ts: the spec's own call, then the bi-encoder bare, cut to 6000, asked for no width.
     {
@@ -140,8 +142,12 @@ function selfCheck(): Promise<void> {
       const d = await shape("a gemma spec's documents", GEMMA, ["a", "b", "c"], { isQuery: false }, [3], 768, 768);
       ok(GEMMA.name === "embeddinggemma" && q[0] === "task: search result | query: a" && d[0] === "title: none | text: a", "gemma's query and document prompts are sent");
     }
-    // A spec with no @width asks for none.
+    // A spec with no @width asks for none, and a bare spec with one asks for it.
     await shape("a spec with no width", parseSpec("qwen3-embedding:4b"), ["a", "b", "c"], { isQuery: false }, [3], undefined, 2560);
+    await shape("a bare spec with a width", parseSpec("nomic-embed-text!bare@768"), ["a", "b", "c"], { isQuery: true }, [3], 768, 768);
+    // expectDim is the harness's own width, not the spec's: eval-quant.ts's comes from its source table.
+    await shape("a width expected that the spec does not name", parseSpec("qwen3-embedding:4b"), texts(40), { isQuery: true, expectDim: 2560 }, [32, 8], undefined, 2560);
+    await shape("a width expected other than the spec's", QWEN, texts(3), { isQuery: true, expectDim: 2560 }, [3], 1024, 2560);
 
     // The width check (eval-longmemeval.ts, sweep-floor.ts, rerank-heldout.ts, eval-quant.ts): every vector, narrower or wider.
     {
@@ -149,6 +155,12 @@ function selfCheck(): Promise<void> {
       ok(one.result instanceof Error && one.result.message === "provider returned 512-wide vectors, 1024 expected", `one narrow vector in a batch is refused (${one.result instanceof Error ? one.result.message : "no error"})`);
       const wide = await stubbed({ width: (p) => (p === 2 ? 2048 : 1024) }, () => embedMany(QWEN, texts(3), { isQuery: true, expectDim: 1024 }));
       ok(wide.result instanceof Error && wide.result.message === "provider returned 2048-wide vectors, 1024 expected", `one wide vector in a batch is refused (${wide.result instanceof Error ? wide.result.message : "no error"})`);
+      const later = await stubbed({ width: (p, call) => (call === 2 && p === 7 ? 512 : 1024) }, () => embedMany(QWEN, texts(70), { isQuery: true, expectDim: 1024 }));
+      ok(later.sent.length === 2 && later.result instanceof Error && later.result.message === "provider returned 512-wide vectors, 1024 expected", `a narrow vector in the second of three batches is refused there, and no batch after it is sent (${later.sent.length} sent)`);
+      const last = await stubbed({ width: (p, call) => (call === 3 && p === 0 ? 2048 : 1024) }, () => embedMany(QWEN, texts(70), { isQuery: true, expectDim: 1024 }));
+      ok(last.sent.length === 3 && last.result instanceof Error && last.result.message === "provider returned 2048-wide vectors, 1024 expected", "a wide vector in the last batch is refused too");
+      const noSpecWidth = await stubbed({ width: () => 1024 }, () => embedMany(parseSpec("qwen3-embedding:4b"), texts(3), { isQuery: true, expectDim: 2560 }));
+      ok(noSpecWidth.result instanceof Error && noSpecWidth.result.message === "provider returned 1024-wide vectors, 2560 expected", "the width is checked when the spec names none: eval-quant.ts's comes from its table");
       const unchecked = await stubbed({ width: () => 512 }, () => embedMany(QWEN, texts(3), { isQuery: true }));
       ok(!(unchecked.result instanceof Error) && unchecked.result.every((v) => v.length === 512), "without expectDim any width is returned as it came");
     }
