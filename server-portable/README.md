@@ -749,9 +749,13 @@ where the log holds none) and `auditUnread` (true where the server's role may no
 read the audit log: then every seq is null and a client gives the fingerprint
 alone). It is the version `validity` reads (165), from one read a page after the
 page's own, and only for a row whose text and metadata are still what the page
-returned: a row edited or stamped between the two reads carries `version: null`,
-as does every result when the read fails (the log says why, once a reason), so a
-client never holds a version newer than what it read. Over MCP the text says
+returned: a row whose text or metadata moved between the two reads carries
+`version: null`, as does every result when the read fails (the log says why, once
+a reason), so a client never holds the version of a text or metadata it did not
+read. A row written between them and back carries the newer seq, still the
+version of what it shows. A row whose metadata holds a number JavaScript cannot
+hold exactly (an integer past 2^53), or whose stored key is not 64 hex digits,
+carries none at every read; `revalidate` then checks it by id alone. Over MCP the text says
 `Version: fingerprint <64 hex digits>, seq <n>` under the id (after the `By:` line
 in `list_thoughts`), and the structured value carries the field. `plan_context`'s
 hits carry none (SMD-5233), nor do `search` and `search_thoughts_keyword`'s: the

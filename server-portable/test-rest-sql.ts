@@ -5171,6 +5171,18 @@ console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2):
   assert(same(capItem?.version, capValidity) && capItem?.version?.fingerprint !== textKey && capItem?.version?.fingerprint === v0.get(cap)?.fingerprint,
     `a stored key a raw write left behind is the version, as validity's, not the text's own (${JSON.stringify(capItem?.version)} ${JSON.stringify(capValidity)} text's ${textKey.slice(0, 12)})`);
 
+  // Review pass 1: metadata that is a JSON null reads {} on the page, as the store reads it, and carries its version;
+  // a stored key that is not 64 hex digits carries none (revalidate would refuse it, and the whole call), and
+  // revalidate by id alone still answers.
+  const nullMeta = String((await sql`INSERT INTO thoughts (content, metadata) VALUES ('[28c] version: metadata of null', 'null'::jsonb) RETURNING id`)[0].id);
+  const badKey = await ins("[28c] version: a key of no shape");
+  await sql`UPDATE thoughts SET content_fingerprint = 'not-a-fingerprint' WHERE id = ${badKey}::uuid`;
+  const nullFetched = await rest("GET", `/v1/thoughts/${nullMeta}`, undefined, KEYS.reader);
+  const badFetched = await rest("GET", `/v1/thoughts/${badKey}`, undefined, KEYS.reader);
+  const byIdAlone = await rest("POST", "/v1/revalidate", { thoughts: [{ id: badKey }] }, KEYS.reader);
+  assert(nullFetched.status === 200 && same(nullFetched.body.version as Ver, (await validityOf([nullMeta])).get(nullMeta)) && badFetched.status === 200 && badFetched.body.version === null && byIdAlone.status === 200,
+    `metadata of JSON null carries its version; a stored key of no fingerprint's shape carries none, and revalidate by id alone answers (${JSON.stringify(nullFetched.body.version)} ${JSON.stringify(badFetched.body.version)} ${byIdAlone.status})`);
+
   // The store's read itself: a row whose text or metadata is no longer the page's carries no version; one still as
   // read does. Then a role that may not read the audit log: every seq null and the read says so, the fingerprint as
   // validity gives it under that role.

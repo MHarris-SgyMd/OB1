@@ -2023,7 +2023,7 @@ export class SqlStore implements ThoughtStore {
   async thoughtVersions(rows: readonly VersionAsk[]): Promise<VersionsRead> {
     // SMD-3900 PR 2: the version as 165's thought_validity reads it, the stored key else the text's and the log's
     // highest seq, so what a hit carries is what revalidate compares. Only for a row whose text (by its SHA-256, as
-    // UTF-8) and metadata (as jsonb, a missing object read as {} as the store's rows read it) are still the read's:
+    // UTF-8) and metadata (as jsonb, a SQL NULL or a JSON null read as {}, as the store's rows read both) are still the read's:
     // the read that returned it and this one are two statements, and a version taken after an edit or a stamp
     // between them would let a client hold, as read, what it never saw.
     const asked = rows.filter((r) => UUID_RE.test(r.id));
@@ -2037,12 +2037,12 @@ export class SqlStore implements ThoughtStore {
                (SELECT max(a.seq) FROM thought_audit a WHERE a.thought_id = t.id) AS seq
           FROM unnest(${ids}::uuid[], ${texts}::text[], ${metas}::text[]) AS u(id, text_key, meta)
           JOIN thoughts t ON t.id = u.id
-         WHERE encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = u.text_key AND COALESCE(t.metadata, '{}'::jsonb) = u.meta::jsonb`
+         WHERE encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = u.text_key AND COALESCE(NULLIF(t.metadata, 'null'::jsonb), '{}'::jsonb) = u.meta::jsonb`
       : this.sql`
         SELECT t.id::text AS id, COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) AS fingerprint, NULL::bigint AS seq
           FROM unnest(${ids}::uuid[], ${texts}::text[], ${metas}::text[]) AS u(id, text_key, meta)
           JOIN thoughts t ON t.id = u.id
-         WHERE encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = u.text_key AND COALESCE(t.metadata, '{}'::jsonb) = u.meta::jsonb`;
+         WHERE encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = u.text_key AND COALESCE(NULLIF(t.metadata, 'null'::jsonb), '{}'::jsonb) = u.meta::jsonb`;
     let got: Record<string, unknown>[];
     let auditUnread = false;
     try {

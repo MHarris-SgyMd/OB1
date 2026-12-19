@@ -15637,6 +15637,10 @@ console.log("\n[44] The version on each hit (SMD-3900 PR 2): the core's read ask
       && same(versionLabel(read, B), { version: null }) && same(versionLabel(read, A.toUpperCase()), { version: { fingerprint: FP, seq: 7, auditUnread: false } })
       && same(versionLabel(unread, A), { version: { fingerprint: FP2, seq: null, auditUnread: true } }),
     `the store is asked for the page's rows as read, each id labelled with its version and the log's state, an id it did not give null, in any case; no rows ask nothing (${JSON.stringify(read)} ${JSON.stringify(unread)})`);
+  // Review pass 1: a stored key that is not 64 hex digits gives no version, which revalidate would refuse.
+  const badKey = await versionsOf(storeOf({ versions: { [A]: { fingerprint: "not-a-fingerprint", seq: 3 }, [B]: { fingerprint: FP2, seq: 4 } }, auditUnread: false }), [rowA, rowB]);
+  assert(same(versionLabel(badKey, A), { version: null }) && same(versionLabel(badKey, B), { version: { fingerprint: FP2, seq: 4, auditUnread: false } }),
+    `a stored key of no fingerprint's shape gives no version; a key in capitals is one (${JSON.stringify(badKey)})`);
 
   // A read that fails: every result null, said once a reason until a read succeeds; then said again.
   const realError = console.error, said: string[] = [];
@@ -15660,14 +15664,14 @@ console.log("\n[44] The version on each hit (SMD-3900 PR 2): the core's read ask
   assert(say.versionLine({ version: { fingerprint: FP, seq: 7, auditUnread: false } }) === `Version: fingerprint ${FP}, seq 7`
       && say.versionLine({ version: { fingerprint: FP2, seq: null, auditUnread: false } }) === `Version: fingerprint ${FP2}, seq null (no event in its log)`
       && say.versionLine({ version: { fingerprint: FP, seq: null, auditUnread: true } }) === `Version: fingerprint ${FP}, no seq (the audit log could not be read)`
-      && say.versionLine({ version: null }) === "Version: not read (read the thought again to hold one)" && say.versionLine({}) === null,
+      && say.versionLine({ version: null }) === "Version: none given (it moved as the page read it, or its version could not be read): revalidate checks it by id alone" && say.versionLine({}) === null,
     "the line gives the fingerprint whole and the seq, says a log with no event, an unread log with no seq, a version not read, and nothing where the result carries none");
 
   // Of no version's shape, read as not read: line and field alike.
   const bad = [{ fingerprint: "c".repeat(63), seq: 7, auditUnread: false }, { fingerprint: "g".repeat(64), seq: 7, auditUnread: false }, { fingerprint: FP, seq: -1, auditUnread: false },
     { fingerprint: FP, seq: 1.5, auditUnread: false }, { fingerprint: FP, seq: "7", auditUnread: false }, { fingerprint: FP, seq: 7, auditUnread: true }, { fingerprint: FP, seq: 7 }, { seq: 7, auditUnread: false }, "v", 7];
   const badLines = bad.map((v) => say.versionLine({ version: v }));
-  assert(badLines.every((l) => l === "Version: not read (read the thought again to hold one)"),
+  assert(badLines.every((l) => l === "Version: none given (it moved as the page read it, or its version could not be read): revalidate checks it by id alone"),
     `a version of no version's shape reads as not read: a fingerprint of 63 digits or not hex, a seq below none, fractional or a text, a seq beside an unread log, no log state, no fingerprint, not an object (${badLines.filter((l) => !l?.includes("not read")).join(" | ")})`);
 
   // The pages: list's line after the id and who wrote it, the content-then-ID adjacency kept; search's under the id;
@@ -15675,7 +15679,7 @@ console.log("\n[44] The version on each hit (SMD-3900 PR 2): the core's read ask
   const base = { content: "the lease runs a week", metadata: { type: "note" }, created_at: "2026-12-19T00:00:00.000Z", supersededBy: null };
   const listed = say.renderListThoughts({ ok: true, value: { thoughts: [{ ...base, id: A, version: { fingerprint: FP, seq: 7, auditUnread: false } }, { ...base, id: B, version: bad[0] }, { ...base, id: "39000000-0000-4000-8000-0000000000c3" }], sort: "newest", cursor: null } } as never);
   const lt = listed.content[0].text, lsc = (listed.structuredContent.thoughts ?? []) as Record<string, unknown>[];
-  assert(lt.includes(`   ID: ${A}\n   Version: fingerprint ${FP}, seq 7`) && lt.includes(`   ID: ${B}\n   Version: not read`) && (lt.match(/Version:/g) ?? []).length === 2
+  assert(lt.includes(`   ID: ${A}\n   Version: fingerprint ${FP}, seq 7`) && lt.includes(`   ID: ${B}\n   Version: none given`) && (lt.match(/Version:/g) ?? []).length === 2
       && same(lsc[0]?.version, { fingerprint: FP, seq: 7, auditUnread: false }) && lsc[1]?.version === null && lsc[2] !== undefined && !("version" in lsc[2]),
     `list_thoughts: the line after the id, a version of no shape said not read and null in the value, a result with none neither (${lt.split("\n").filter((l) => l.includes("Version") || l.includes("ID:")).join(" | ")})`);
   const NO_FACTS = { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false };

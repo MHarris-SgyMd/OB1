@@ -475,7 +475,7 @@ const versionField = (h: { version?: unknown }): { version?: HitVersion | null }
 export function versionLine(h: { version?: unknown }): string | null {
   const r = versionRead(h);
   if (r === undefined) return null;
-  if (r === null) return "Version: not read (read the thought again to hold one)";
+  if (r === null) return "Version: none given (it moved as the page read it, or its version could not be read): revalidate checks it by id alone";
   if (r.auditUnread) return `Version: fingerprint ${r.fingerprint}, no seq (the audit log could not be read)`;
   return `Version: fingerprint ${r.fingerprint}, seq ${r.seq === null ? "null (no event in its log)" : r.seq}`;
 }
