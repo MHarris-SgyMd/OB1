@@ -169,8 +169,11 @@ async function shape(sql: SQL): Promise<{ columns: string; functions: string }> 
  * One that reads the database takes the section's connection first.
  */
 
-/** A vector of the suite's width, 1 at `axis` and 0 elsewhere. */
-const vec = (axis: number) => oneHot(OPTS.dim, axis);
+/**
+ * A vector of the suite's width, 1 at `axis` and 0 elsewhere. Past the width it is the zero vector, as this suite's
+ * builder always gave it: [20bf], on migration 114, writes ten thoughts at width 8, the last two of them zero.
+ */
+const vec = (axis: number) => (axis < OPTS.dim ? oneHot(OPTS.dim, axis) : `[${new Array(OPTS.dim).fill(0).join(",")}]`);
 
 /** A vector of the suite's width, 1 at `axis`, 0.5 at the axis after it and 0 elsewhere. */
 const vec2 = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : i === axis + 1 ? 0.5 : 0)).join(",")}]`;
@@ -197,7 +200,7 @@ const agendaArities = async (sql: SQL) => (await sql`SELECT pronargs::int AS n F
 const thoughtWithFingerprint = async (sql: SQL, content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
 
 /** The fingerprint of a thought's content, computed now. */
-const fingerprintOf = async (sql: SQL, id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+const fingerprintOfContent = async (sql: SQL, id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
 
 /** A thought's stored fingerprint, or its content's when none is stored. */
 const storedFingerprintOf = async (sql: SQL, id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
@@ -253,9 +256,15 @@ const lockWaitOf = async (sql: SQL, pid: number, answered: Promise<unknown>): Pr
   return done ? "answered without waiting" : "never seen waiting";
 };
 
-/** A settled part of thought `o` that `n` updates, `statement` shown as `shown`, recorded under the pass key `key`; its id. */
-const settledPart = async (sql: SQL, key: string, o: string, n: string, statement: string, shown: string) =>
-  String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${key}, ${await fingerprintOf(sql, o)}, ${await fingerprintOf(sql, n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+/** A settled part of thought `o` that `n` updates, `statement` shown by `shownBy`, recorded under the pass key `key`; its id. */
+const settledPart = async (sql: SQL, key: string, o: string, n: string, statement: string, shownBy: string) =>
+  String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shownBy}, 'updates', 'made up for the upgrade', ${key}, ${await fingerprintOfContent(sql, o)}, ${await fingerprintOfContent(sql, n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+
+/** A new thought with only its content; its id. */
+const plainThought = async (sql: SQL, content: string) => String((await sql`INSERT INTO thoughts (content) VALUES (${content}) RETURNING id`)[0].id);
+
+/** A priority assertion's close_reason (null when none is recorded). */
+const closeReasonOf = async (sql: SQL, id: string) => ((await sql`SELECT close_reason FROM priority_assertions WHERE id = ${id}::uuid`)[0] as { close_reason: string | null }).close_reason;
 
 console.log("[1] Every migration applies onto a database that already holds data");
 {
@@ -5967,21 +5976,19 @@ console.log("\n[20ca] Migration 136: onto a populated brain at the file before i
   const sql = new SQL({ url: URL_, max: 1 });
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const OP = JSON.stringify({ name: "upgrade-op", via: "open-brain", scope: "write" });
-  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content) VALUES (${content}) RETURNING id`)[0].id);
   const entity = async (name: string) => String((await sql`INSERT INTO ob1_entities (entity_type, name, normalized_name) VALUES ('tool', ${name}, lower(${name})) RETURNING id`)[0].id);
   const put = async (kind: string, key: string, level: number) =>
     ((await sql`SELECT assert_priority(${kind}, ${key}, ${level}::int, NULL, NULL, NULL, NULL, NULL, false, (${OP}::text)::jsonb) AS r`)[0] as { r: { assertion: { id: string } } }).r.assertion.id;
-  const reason = async (id: string) => ((await sql`SELECT close_reason FROM priority_assertions WHERE id = ${id}::uuid`)[0] as { close_reason: string | null }).close_reason;
   const drift = async () => Number((await sql`SELECT count(*)::int AS n FROM ob1_priority_projection_drift()`)[0].n);
 
   // At 133: a thought deleted and an entity merged away, each leaving an open statement; a living thought's.
-  const doomed = await thought("upgrade 136: a note deleted at 133"), living = await thought("upgrade 136: a note that stays");
+  const doomed = await plainThought(sql, "upgrade 136: a note deleted at 133"), living = await plainThought(sql, "upgrade 136: a note that stays");
   const onDoomed = await put("thought", doomed, 4), onLiving = await put("thought", living, 2);
   const s133 = await entity("upgrade 136 survivor"), l133 = await entity("upgrade 136 loser");
   const onL133 = await put("entity", l133, 3);
   await sql`SELECT delete_thought(${doomed}::uuid, (${OP}::text)::jsonb)`;
   await sql`SELECT merge_entities(${s133}::uuid, ${l133}::uuid)`;
-  const at133 = [await reason(onDoomed), await reason(onL133)];
+  const at133 = [await closeReasonOf(sql, onDoomed), await closeReasonOf(sql, onL133)];
 
   // A role granted the extraction group before 136 (DELETE on ob1_entities), which the file grants what closing takes.
   await sql.unsafe(`CREATE ROLE ob1_upgrade_136_extraction NOLOGIN; GRANT DELETE ON ob1_entities TO ob1_upgrade_136_extraction`);
@@ -5994,22 +6001,22 @@ console.log("\n[20ca] Migration 136: onto a populated brain at the file before i
   const without = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the136 }).then(() => "applied", (e: Error) => e.message);
   await sql`ALTER FUNCTION ob1_priority_lock_key_away(text, text) RENAME TO ob1_priority_lock_key`;
   const made = async () => (await sql`SELECT to_regprocedure('ob1_close_orphan_priorities()') IS NOT NULL AS m`)[0].m as boolean;
-  assert(/^migration 136 needs 133 \(ob1_priority_lock_key\); this schema lacks it/.test(without) && !(await made()) && await reason(onDoomed) === null,
+  assert(/^migration 136 needs 133 \(ob1_priority_lock_key\); this schema lacks it/.test(without) && !(await made()) && await closeReasonOf(sql, onDoomed) === null,
     `without 133's ob1_priority_lock_key the file is refused by name; nothing made, nothing closed (${without.slice(0, 80)})`);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the136 });
-  assert(JSON.stringify(at133) === "[null,null]" && await reason(onDoomed) === "deleted" && await reason(onL133) === "deleted" && await reason(onLiving) === null && await drift() === 0,
+  assert(JSON.stringify(at133) === "[null,null]" && await closeReasonOf(sql, onDoomed) === "deleted" && await closeReasonOf(sql, onL133) === "deleted" && await closeReasonOf(sql, onLiving) === null && await drift() === 0,
     `applied: the statements a thought deleted and an entity merged away at 133 left open close as deleted; a living thought's stays open; no drift (at 133: ${JSON.stringify(at133)})`);
   assert(!closesBefore && await closes(), `the file grants a role holding DELETE on ob1_entities (the extraction group's) what closing takes`);
   await sql.unsafe(`DROP OWNED BY ob1_upgrade_136_extraction; DROP ROLE ob1_upgrade_136_extraction`);
 
   // After it: a delete_thought closes its thought's; a merge restates the loser's on the survivor.
-  const later = await thought("upgrade 136: a note deleted after"), onLater = await put("thought", later, 5);
+  const later = await plainThought(sql, "upgrade 136: a note deleted after"), onLater = await put("thought", later, 5);
   await sql`SELECT delete_thought(${later}::uuid, (${OP}::text)::jsonb)`;
   const s = await entity("upgrade 136 survivor two"), l = await entity("upgrade 136 loser two"), onL = await put("entity", l, 4);
   const merged = ((await sql`SELECT merge_entities(${s}::uuid, ${l}::uuid) AS r`)[0] as { r: { priorities_moved: number } }).r;
   const onS = (await sql`SELECT level FROM priority_assertions WHERE item_kind = 'entity' AND item_key = ${s} AND closed_at IS NULL`) as { level: number }[];
-  assert(await reason(onLater) === "deleted" && merged.priorities_moved === 1 && await reason(onL) === "replaced" && onS.length === 1 && onS[0].level === 4 && await drift() === 0,
+  assert(await closeReasonOf(sql, onLater) === "deleted" && merged.priorities_moved === 1 && await closeReasonOf(sql, onL) === "replaced" && onS.length === 1 && onS[0].level === 4 && await drift() === 0,
     `after it a delete_thought closes its thought's statement as deleted, and a merge restates the loser's on the survivor (${JSON.stringify(merged)})`);
 
   // A role holding the capture and server groups alone deletes as before, on Postgres's own privileges; the sweep closes
@@ -6021,7 +6028,7 @@ console.log("\n[20ca] Migration 136: onto a populated brain at the file before i
   const present136 = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server"])))) as { name: string; present: boolean }[])
     .filter((r) => r.present).map((r) => r.name));
   for (const st of grantStatements(ROLE, { groups: ["capture", "server"], present: present136 })) await sql.unsafe(st);
-  const byRole = await thought("upgrade 136: deleted by a role without the priority grants"), onByRole = await put("thought", byRole, 2);
+  const byRole = await plainThought(sql, "upgrade 136: deleted by a role without the priority grants"), onByRole = await put("thought", byRole, 2);
   let roleDelete = "";
   try {
     await sql.begin(async (tx) => {
@@ -6029,9 +6036,9 @@ console.log("\n[20ca] Migration 136: onto a populated brain at the file before i
       roleDelete = String(((await tx`SELECT delete_thought(${byRole}::uuid, (${OP}::text)::jsonb) AS r`)[0] as { r: { ok: boolean } }).r.ok);
     });
   } catch (e) { roleDelete = `raised: ${(e as Error).message.split("\n")[0]}`; }
-  const leftOpen = await reason(onByRole);
+  const leftOpen = await closeReasonOf(sql, onByRole);
   const swept = (await sql`SELECT * FROM ob1_close_orphan_priorities()`)[0] as { thoughts_closed: number };
-  assert(roleDelete === "true" && leftOpen === null && swept.thoughts_closed === 1 && await reason(onByRole) === "deleted",
+  assert(roleDelete === "true" && leftOpen === null && swept.thoughts_closed === 1 && await closeReasonOf(sql, onByRole) === "deleted",
     `a role without the priority grants deletes a thought as before, its statement left open; the sweep closes it (${roleDelete}, ${JSON.stringify(swept)})`);
   await sql.unsafe(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
 
@@ -6039,7 +6046,7 @@ console.log("\n[20ca] Migration 136: onto a populated brain at the file before i
   const closed = async () => Number((await sql`SELECT count(*)::int AS n FROM priority_assertions WHERE closed_at IS NOT NULL`)[0].n);
   const closedBefore = await closed();
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the136 });
-  assert(await closed() === closedBefore && await reason(onLiving) === null, `a re-apply is a no-op: nothing more closed (${closedBefore})`);
+  assert(await closed() === closedBefore && await closeReasonOf(sql, onLiving) === null, `a re-apply is a no-op: nothing more closed (${closedBefore})`);
   await sql.close();
 }
 
@@ -6164,7 +6171,6 @@ console.log("\n[20cc] Migration 138: onto a populated brain at the file before i
       await other.close();
     }
   };
-  const reasonOf = async (id: string) => ((await sql`SELECT close_reason FROM priority_assertions WHERE id = ${id}::uuid`)[0] as { close_reason: string | null }).close_reason;
 
   // A delete racing a set (review pass 1): the delete's trigger closes the key's statement on the thought, and the set,
   // having read it open, waits on its row lock. Once the delete commits, the statement is no longer open: the set
@@ -6174,7 +6180,7 @@ console.log("\n[20cc] Migration 138: onto a populated brain at the file before i
   const raced = String((await sql`INSERT INTO thoughts (content) VALUES ('upgrade 138: a note deleted under a set') RETURNING id`)[0].id);
   const onRaced = (await put("thought", raced, 2)).assertion!.id;
   const raceAnswer = await underDelete(raced, () => put("thought", raced, 4), "the set");
-  const racedReason = await reasonOf(onRaced);
+  const racedReason = await closeReasonOf(sql, onRaced);
   assert(raceAnswer.outcome === "asserted" && raceAnswer.replaced === null && JSON.stringify(raceAnswer.closed) === "[]" && racedReason === "deleted",
     `a set racing a delete that closed the key's statement replaces nothing and lists nothing: the statement is the delete's, closed as deleted (${raceAnswer.outcome}, replaced ${JSON.stringify(raceAnswer.replaced ?? null)?.slice(0, 40)}, ${racedReason})`);
 
@@ -6186,7 +6192,7 @@ console.log("\n[20cc] Migration 138: onto a populated brain at the file before i
   const onTicket98 = (await put("ticket", "SMD-9998", 3)).assertion!.id;
   await raw("thought", row98, 5);
   const restated = await underDelete(row98, () => put("ticket", "SMD-9998", 3), "the restatement");
-  const ticketReason = await reasonOf(onTicket98);
+  const ticketReason = await closeReasonOf(sql, onTicket98);
   assert(restated.outcome === "unchanged" && restated.assertion?.id === onTicket98 && ticketReason === null,
     `a restatement racing a delete that closed the key's other statement in the pool is unchanged: the one left open says the same, and stays (${restated.outcome}, ${ticketReason})`);
 
@@ -6208,7 +6214,7 @@ console.log("\n[20cc] Migration 138: onto a populated brain at the file before i
            maker_name, maker_agent_id, maker_kind, maker_trust, maker_scope, maker_source, tier, clock_timestamp()
       FROM priority_assertions WHERE id = ${first96}::uuid`;
   const restated96 = await underDelete(row96, () => put("ticket", "SMD-9996", 3), "the restatement of the newest");
-  const ticket96Reason = await reasonOf(onTicket96);
+  const ticket96Reason = await closeReasonOf(sql, onTicket96);
   assert(restated96.outcome === "unchanged" && restated96.assertion?.id === onTicket96 && ticket96Reason === null,
     `a restatement racing a delete of the key's older statement in the pool is unchanged too: every open one is locked before the count (${restated96.outcome}, ${ticket96Reason})`);
 
@@ -6302,23 +6308,21 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
   const OP = JSON.stringify({ name: "upgrade-op", via: "open-brain", scope: "write" });
   const BOT = JSON.stringify({ name: "upgrade-bot", via: "open-brain", scope: "write" });
   type Answer = { outcome: string; assertion: { id: string } | null };
-  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content) VALUES (${content}) RETURNING id`)[0].id);
   const extract = async (id: string, names: string[]) =>
     ((await sql`SELECT record_thought_entities(${id}::uuid, 'extract:upgrade', (${JSON.stringify(names.map((name) => ({ name, type: "tool", confidence: 0.9 })))}::text)::jsonb, '[]'::jsonb, NULL, NULL) AS r`)[0] as { r: { pruned_entities: number } }).r;
   const idOf = async (name: string) => String((await sql`SELECT id FROM ob1_entities WHERE entity_type = 'tool' AND normalized_name = normalize_entity_name(${name})`)[0]?.id ?? "");
   const put = async (kind: string, key: string, level: number, actor: string, ref: string | null = null) =>
     ((await sql`SELECT assert_priority(${kind}, ${key}, ${level}::int, NULL, NULL, ${ref ? "entity" : null}, ${ref}, NULL, false, (${actor}::text)::jsonb) AS r`)[0] as { r: Answer }).r;
-  const reasonOf = async (id: string) => ((await sql`SELECT close_reason FROM priority_assertions WHERE id = ${id}::uuid`)[0] as { close_reason: string | null }).close_reason;
   const exists = async (id: string) => Number((await sql`SELECT count(*)::int AS n FROM ob1_entities WHERE id = ${id}::uuid`)[0].n) === 1;
   const ent = async (name: string) => String((await sql`INSERT INTO ob1_entities (entity_type, name, normalized_name) VALUES ('tool', ${name}, ${name.toLowerCase()}) RETURNING id`)[0].id);
 
   // Before 141: the thought's next extraction names the entity no more, and the prune closes its statement as deleted.
-  const tBefore = await thought("upgrade 141: Halyard before it");
+  const tBefore = await plainThought(sql, "upgrade 141: Halyard before it");
   await extract(tBefore, ["Upgrade Halyard"]);
   const halyard = await idOf("Upgrade Halyard");
   const onHalyard = (await put("entity", halyard, 3, OP)).assertion!.id;
   const prunedBefore = await extract(tBefore, []);
-  const before141 = { pruned: prunedBefore.pruned_entities, gone: !(await exists(halyard)), reason: await reasonOf(onHalyard) };
+  const before141 = { pruned: prunedBefore.pruned_entities, gone: !(await exists(halyard)), reason: await closeReasonOf(sql, onHalyard) };
 
   // Without 136's ob1_priority_can_close: refused by name, nothing made.
   await sql`ALTER FUNCTION ob1_priority_can_close() RENAME TO ob1_priority_can_close_away`;
@@ -6330,13 +6334,13 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
 
   // Applied: the same prune spares an entity with an open statement.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the141 });
-  const tAfter = await thought("upgrade 141: Bowline at 141");
+  const tAfter = await plainThought(sql, "upgrade 141: Bowline at 141");
   await extract(tAfter, ["Upgrade Bowline"]);
   const bowline = await idOf("Upgrade Bowline");
   const onBowline = (await put("entity", bowline, 3, OP)).assertion!.id;
   const prunedAfter = await extract(tAfter, []);
   assert(before141.pruned === 1 && before141.gone && before141.reason === "deleted" && await made()
-         && prunedAfter.pruned_entities === 0 && await exists(bowline) && await reasonOf(onBowline) === null,
+         && prunedAfter.pruned_entities === 0 && await exists(bowline) && await closeReasonOf(sql, onBowline) === null,
     `applied: the prune spares the entity with an open statement, which stays open (before 141 it pruned one and closed its statement as deleted: ${JSON.stringify(before141)})`);
 
   // A merge beside a writer on an item whose due reference names the loser: the writer holds that item's priority lock,
@@ -6344,7 +6348,7 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
   // its own backend's pid, never by timing — and, once the writer commits, restates both to name the survivor.
   const S = await ent("Upgrade Survivor");
   const L = await ent("Upgrade Loser");
-  const due = await thought("upgrade 141: due when the loser is");
+  const due = await plainThought(sql, "upgrade 141: due when the loser is");
   const onDue = (await put("thought", due, 3, OP, L)).assertion!.id;
   const mergePid = Number((await sql`SELECT pg_backend_pid() AS p`)[0].p);
   const other = new SQL({ url: URL_, max: 1 });
@@ -6367,7 +6371,7 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
   }
   const answer = await merged;
   const openOnDue = (await sql`SELECT maker_name, due_ref_key FROM priority_assertions WHERE item_kind = 'thought' AND item_key = ${due} AND closed_at IS NULL ORDER BY maker_name`) as { maker_name: string; due_ref_key: string }[];
-  assert(answer.ok === true && answer.priority_refs_moved === 2 && await reasonOf(onDue) === "replaced" && await reasonOf(botId) === "replaced"
+  assert(answer.ok === true && answer.priority_refs_moved === 2 && await closeReasonOf(sql, onDue) === "replaced" && await closeReasonOf(sql, botId) === "replaced"
          && openOnDue.length === 2 && openOnDue.every((r) => r.due_ref_key === S),
     `a merge waits on the lock of an item whose due reference names the loser, then restates both statements there, the one written under the lock too, to name the survivor (${JSON.stringify(answer)})`);
 
@@ -6426,7 +6430,7 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
   // A re-apply is a no-op: the prune still spares the entity.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the141 });
   await sql`SELECT prune_orphan_entities()`;
-  assert(await exists(bowline) && await reasonOf(onBowline) === null,
+  assert(await exists(bowline) && await closeReasonOf(sql, onBowline) === null,
     `a re-apply is a no-op: prune_orphan_entities still spares the entity with an open statement`);
   await sql.close();
 }
@@ -6986,7 +6990,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   // A part beside the proposal on the same pair, accepted: no pointer written, the proposal still pending.
   const RECIPE = `{"deterministic": false, "model": "stub"}`;
   const record = async (statement: string, shown: string, word: string) =>
-    String(((await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, ${word}, 'the later note reports it done', ${KEY}, ${await fingerprintOf(sql, O)}, ${await fingerprintOf(sql, N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as { action: string; id: string }).id);
+    String(((await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, ${word}, 'the later note reports it done', ${KEY}, ${await fingerprintOfContent(sql, O)}, ${await fingerprintOfContent(sql, N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as { action: string; id: string }).id);
   const part = await record("ship the importer by Friday", "the importer shipped on Thursday", "implements");
   // The reviewer says the status it read: another is refused, the row's own is not.
   const misread = (await sql`SELECT review_settled_part(${part}::uuid, 'accept', 'right', '{"name": "upgrade-151-op"}'::jsonb, false, 'stale') AS r`)[0].r as { ok: boolean; error?: string; status?: string };
@@ -7063,7 +7067,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   await sql`UPDATE settled_parts SET status = 'stale' WHERE id = ${racedPart}::uuid`;
   let waitedOnRow = "", racedAgain: Written = { ok: false }, raced: Promise<Decided> = Promise.resolve({ ok: false });
   await other.begin(async (held) => {
-    racedAgain = (await held`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement judged again under a decision', 'other words', 'resolves', 'judged again', ${KEY}, ${await fingerprintOf(sql, O)}, ${await fingerprintOf(sql, N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written;
+    racedAgain = (await held`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement judged again under a decision', 'other words', 'resolves', 'judged again', ${KEY}, ${await fingerprintOfContent(sql, O)}, ${await fingerprintOfContent(sql, N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written;
     raced = (async () => (await third`SELECT review_settled_part(${racedPart}::uuid, 'accept', 'on what was read', '{"name": "upgrade-151-op"}'::jsonb, true, 'stale') AS r`)[0].r as Decided)();
     waitedOnRow = await lockWaitOf(sql, thirdPid, raced);
   });
@@ -7089,7 +7093,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   const stoodPart = await record("a statement that stands under a delete by hand", "words that show it", "updates");
   let stoodAnswer: Written = { ok: false }, waitedOnStands = "", deleting: Promise<number> = Promise.resolve(-1);
   await other.begin(async (held) => {
-    stoodAnswer = (await held`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement that stands under a delete by hand', 'other words', 'resolves', 'judged again', ${KEY}, ${await fingerprintOf(sql, O)}, ${await fingerprintOf(sql, N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written;
+    stoodAnswer = (await held`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement that stands under a delete by hand', 'other words', 'resolves', 'judged again', ${KEY}, ${await fingerprintOfContent(sql, O)}, ${await fingerprintOfContent(sql, N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written;
     deleting = (async () => (await third`DELETE FROM settled_parts WHERE id = ${stoodPart}::uuid RETURNING 1 AS gone`).length)();
     waitedOnStands = await lockWaitOf(sql, thirdPid, deleting);
   });
@@ -7104,7 +7108,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   // the lock, so it finds the part and sets it stale. Without the lock the rebuild could end first, and the part then
   // commit pending on a text no longer there with nothing queued to have the pair judged again (8 of 400 pairs,
   // review pass 3). A lock on the two thoughts' rows added nothing to that, and made the edit wait.
-  const [ofpHeld, nfpHeld] = [await fingerprintOf(sql, O), await fingerprintOf(sql, N)];
+  const [ofpHeld, nfpHeld] = [await fingerprintOfContent(sql, O), await fingerprintOfContent(sql, N)];
   const toO = moveTo(O, "upgrade 151: the plan was to ship the importer by Friday");
   let rowsUnderWrite = "", waitedOnWrite = "", heldPart = "", rebuildingO: Promise<{ ok: boolean; stale_parts: number }> = Promise.resolve({ ok: false, stale_parts: -1 });
   await other.begin(async (held) => {
@@ -7121,7 +7125,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   // judgement of the text as it stands, which the edit is not yet, is made at once. The edit then commits, and the
   // part stands pending at the old text, as one recorded a moment before the edit would: an accept of it is refused
   // by its side, and the rebuild that follows the edit sets it stale.
-  const [ofpWas, nfpWas] = [await fingerprintOf(sql, O), await fingerprintOf(sql, N)];
+  const [ofpWas, nfpWas] = [await fingerprintOfContent(sql, O), await fingerprintOfContent(sql, N)];
   const toN = moveTo(N, "upgrade 151: the importer shipped on Tuesday");
   let waitedOnEdit = "", writing: Promise<Written> = Promise.resolve({ ok: false });
   await other.begin(async (held) => {
@@ -7152,7 +7156,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   // it, with both thoughts' rows free to an edit; the newer text is edited meanwhile; the lock let go, the write reads
   // the text as the edit left it and is answered by its side. Read before the wait, the text would have been the old
   // one, and the judgement of it recorded.
-  const [ofpQ, nfpQ] = [await fingerprintOf(sql, O), await fingerprintOf(sql, N)];
+  const [ofpQ, nfpQ] = [await fingerprintOfContent(sql, O), await fingerprintOfContent(sql, N)];
   const toN4 = moveTo(N, "upgrade 151: the importer shipped on Saturday");
   let writeWaitedOn = "", thoughtsWhileWaiting = "", queued: Promise<Written> = Promise.resolve({ ok: true });
   await other.begin(async (held) => {
@@ -7168,7 +7172,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   // behind a first not yet committed, and a second decision, of another part, behind a first. Taken shared, each would
   // run beside its like: nothing above would see it (a rebuild, a delete and a decision of the other kind would still
   // wait), the writes would no longer be single file, and two decisions would rest on the row's lock alone.
-  const [ofpFile, nfpFile] = [await fingerprintOf(sql, O), await fingerprintOf(sql, N)];
+  const [ofpFile, nfpFile] = [await fingerprintOfContent(sql, O), await fingerprintOfContent(sql, N)];
   const fileA = await record("a statement decided first of two", "words that show it", "updates");
   const fileB = await record("a statement decided second of two", "words that show it", "updates");
   let secondWriteWaitedOn = "", secondDecisionWaitedOn = "", secondWrite: Promise<Written> = Promise.resolve({ ok: false }), secondDecision: Promise<Decided> = Promise.resolve({ ok: false });
@@ -7404,10 +7408,10 @@ console.log("\n[20cq] Migration 154: onto a populated brain at the file before i
   const undecided = await settledPart(sql, KEY, O, N, "the count stands at 40", "the count is 52 now");
   const decided = await settledPart(sql, KEY, O, N, "the review is open", "the review closed");
   await sql`SELECT review_settled_part(${decided}::uuid, 'accept')`;
-  const oJudged = await fingerprintOf(sql, O);
+  const oJudged = await fingerprintOfContent(sql, O);
   const movedText = "upgrade 154: the count was 40 in March; the review is open";
   await sql`UPDATE thoughts SET content = ${movedText}, content_fingerprint = content_fingerprint_of(${movedText}) WHERE id = ${O}::uuid`;
-  const oNow = await fingerprintOf(sql, O), nNow = await fingerprintOf(sql, N);
+  const oNow = await fingerprintOfContent(sql, O), nNow = await fingerprintOfContent(sql, N);
   const before = await parts();
   // The read before the file has no arm for a part's row: both rows read as standing, at a moved text stale. Each
   // part's own record is read, since the kind is the worst of the two (review pass 5: `stale` before and after said
@@ -8265,12 +8269,11 @@ console.log("\n[20dd] Migration 172: onto a populated brain at the file before i
     const SRC = JSON.stringify({ name: "upgrade-src", agent_id: await idOf("upgrade-src"), scope: "write" });
     type Over = { id: string; status: string; step: string } | null;
     type Ans = { outcome: string; override_finding?: Over };
-    const note = async (content: string) => String((await sql`INSERT INTO thoughts (content) VALUES (${content}) RETURNING id`)[0].id);
     const say = async (db: SQL, key: string, level: number, actor: string) =>
       (await db`SELECT assert_priority('thought', ${key}, ${level}::int, NULL, NULL, NULL, NULL, NULL, false, (${actor}::text)::jsonb) AS r`)[0].r as Ans;
     const overrides = async (key: string) => (await sql`SELECT id::text AS id, status FROM priority_findings WHERE kind = 'override' AND item_key = ${key} ORDER BY found_at`) as { id: string; status: string }[];
     // Before 172: the source states 3 on a note, an agent 2.
-    const before = await note("upgrade 172: a note an agent put below its source");
+    const before = await plainThought(sql, "upgrade 172: a note an agent put below its source");
     await say(sql, before, 3, SRC);
     const old = await say(sql, before, 2, BOT);
     const apply172 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the172 }).then(() => "applied", (e: Error) => e.message);
@@ -8302,7 +8305,7 @@ console.log("\n[20dd] Migration 172: onto a populated brain at the file before i
     // A transaction holding the scan's lock (as a running scan does): the agent's write does not wait for it, and opens
     // nothing; once it ends, the same call opens the finding.
     await sql`SET statement_timeout = '5s'`;
-    const heldT = await note("upgrade 172: a note stated on while the scan runs");
+    const heldT = await plainThought(sql, "upgrade 172: a note stated on while the scan runs");
     await say(sql, heldT, 3, SRC);
     let during = "" as Ans | string;
     let duringMs = -1;
@@ -8320,7 +8323,7 @@ console.log("\n[20dd] Migration 172: onto a populated brain at the file before i
 
     // A writer's step uncommitted, a scan started meanwhile: the scan waits for the writer's commit, then reads its
     // pending finding and keeps it (refreshed, not moot).
-    const raceT = await note("upgrade 172: a note stated on as a scan starts");
+    const raceT = await plainThought(sql, "upgrade 172: a note stated on as a scan starts");
     await say(sql, raceT, 3, SRC);
     const pidA = Number((await sqlA`SELECT pg_backend_pid() AS p`)[0].p);
     let scan: Promise<{ moot: number; found: number }> | null = null;
@@ -8675,7 +8678,7 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
   const O = await thoughtWithFingerprint(sql, "upgrade 171: the count stands at 40; the review is open; the rota is Ana's; the gate opens at nine; the door is red");
   const N = await thoughtWithFingerprint(sql, "upgrade 171: the count is 52 now; the review closed; the rota went to Cy; the gate opens at ten now; the door is blue");
   const part = async (statement: string, shown: string) =>
-    String(((await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fingerprintOf(sql, O)}, ${await fingerprintOf(sql, N)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+    String(((await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fingerprintOfContent(sql, O)}, ${await fingerprintOfContent(sql, N)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
   const OLD = "review_settled_part(uuid, text, text, jsonb, boolean, text)", SIG = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";
   const WHO = `{"name": "upgrade-171-op"}`;
   type Decided = { ok: boolean; error?: string; status?: string; was?: string; was_at?: string | null; reviewed_at?: string | null; forced?: boolean };
@@ -9535,10 +9538,10 @@ console.log("\n[24] --reapply on a brain holding rows a later migration's rule a
     const N = await thoughtWithFingerprint(sql, "reapply 24: the importer shipped on Thursday");
     await sql`SELECT ob1_record_derivation('relation', gen_random_uuid(), ARRAY[${O}::uuid, ${N}::uuid], ARRAY['x', 'y'], 'consolidate:stub@p24', '{"deterministic": false}'::jsonb)`;
     await sql`SELECT ob1_record_derivation('subject', gen_random_uuid(), ARRAY[${O}::uuid], ARRAY['x'], 'subject:stub@p24', '{"deterministic": true}'::jsonb)`;
-    await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'the importer ships on Friday', 'the importer shipped on Thursday', 'updates', 'the later note reports it done', 'consolidate:stub@p24', ${await fingerprintOf(sql, O)}, ${await fingerprintOf(sql, N)}, '{"deterministic": false}'::jsonb)`;
+    await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'the importer ships on Friday', 'the importer shipped on Thursday', 'updates', 'the later note reports it done', 'consolidate:stub@p24', ${await fingerprintOfContent(sql, O)}, ${await fingerprintOfContent(sql, N)}, '{"deterministic": false}'::jsonb)`;
     await sql`INSERT INTO query_log (kind, tool, arm, query) VALUES ('search', 'search', 'literal', 'reapply 24: a literal search')`;
     const S = await thoughtWithFingerprint(sql, "reapply 24: a session on two tickets");
-    await sql`SELECT record_thought_subjects(${S}::uuid, ARRAY['ticket:XYZ-1', 'ticket:XYZ-2']::text[], 'model', 'subject:stub@p24set', NULL::uuid, ${await fingerprintOf(sql, S)}::text, NULL::jsonb)`;
+    await sql`SELECT record_thought_subjects(${S}::uuid, ARRAY['ticket:XYZ-1', 'ticket:XYZ-2']::text[], 'model', 'subject:stub@p24set', NULL::uuid, ${await fingerprintOfContent(sql, S)}::text, NULL::jsonb)`;
     const rows = async () => JSON.stringify((await sql`
       SELECT (SELECT count(*)::int FROM derivations WHERE artifact_kind = 'relation') AS relation,
              (SELECT count(*)::int FROM derivations WHERE artifact_kind = 'subject' AND produced_by = 'subject:stub@p24') AS subject,
