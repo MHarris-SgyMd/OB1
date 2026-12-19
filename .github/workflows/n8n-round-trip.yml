@@ -14,19 +14,23 @@
 # Started by hand, and by nothing else: it is a measurement, and its figures
 # mean something only when someone reads them. No pull request's checks run it
 # and "Brain Checks passed" does not wait on it. It fails when a step fails or
-# a call does, and its summary then says that the figures are no timing. A
-# slow figure does not fail it: what the bar should be is the maintainer's,
-# and SMD-5507 adds the step that holds the built run path to it.
+# a call does; when a call failed its summary opens by saying so, and a step
+# that failed before the timing leaves no summary, only its log. A slow figure
+# does not fail it: what the bar should be is the maintainer's, and SMD-5507
+# adds the step that holds the built run path to it.
 #
 # The timings are on the run's summary page and in its `n8n-round-trip`
 # artifact (timings.json with every call's milliseconds, report.md,
 # facts.txt). A run says its own address, which runner it had and its CPU, how
 # long n8n's image took to pull and n8n to be healthy from its start, and how
-# long after each the timing began. Each p95 has its 95% interval beside it.
-# Run it more than once before reading a figure, and once with a long wait
-# (`settle_seconds`): on the Mac one timing run in six was slower than its
-# neighbours for a reason not found, and a recent start of n8n was not ruled
-# out.
+# long after n8n's start and after its being healthy the timing began. Each
+# one-at-a-time p95 has an interval beside it, which is the chance among that
+# round's calls alone: evals/README.md says how to read one. Run it at least
+# twice at the defaults, in separate jobs, and once with `settle_seconds` at
+# 1800: on the Mac one timing run in six was slower than its neighbours for a
+# reason not found, and a recent start of n8n was not ruled out. If n8n's
+# image is slow to pull or is refused, say so on the ticket and leave the
+# image as it is.
 name: n8n round trip
 
 on:
@@ -56,11 +60,14 @@ jobs:
   time:
     name: The n8n round trip, timed on this runner
     runs-on: ubuntu-24.04
-    # With these defaults the timing step took four minutes on a Mac's podman,
-    # every image already there (2026-12-19). The stack's build and the images'
-    # pulls come on top; the limit leaves room for them and for a slower runner,
-    # and a hung wait is cut off with its step named.
-    timeout-minutes: 30
+    # With these defaults the timing step took five to eight minutes on a busy
+    # Mac's podman, on a stack just made and every image already there
+    # (2026-12-19). The stack's build and the images' pulls come on top, and a
+    # wait of 1800 s adds half an hour: the limit, the most check 48 takes,
+    # leaves room for that run and no longer one, and a hung wait is cut off
+    # with its step named. facts.txt is written before the wait and kept
+    # whatever ends the job.
+    timeout-minutes: 60
     # The stack as shipped, as deploy-stack runs it: compose hands it the
     # background slots' defaults.
     env:
@@ -91,7 +98,7 @@ jobs:
         run: .github/ci/n8n-round-trip.sh
 
       - name: Keep the timings
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: n8n-round-trip

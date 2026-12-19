@@ -41,7 +41,8 @@
 # What was asked for and what passed are both printed: the report gives the
 # seconds from n8n's start and from its first being seen healthy to the
 # timing's start, and facts.txt the pull, the start to healthy, and the quiet
-# from the seed's end to the timing.
+# from the seed's end to the timing. facts.txt is written before the wait, so
+# a run cut off in a long one still says what it had.
 set -eo pipefail
 cd "$(dirname "$0")/../../deploy"
 if [ -z "${GITHUB_ACTIONS:-}" ] && { [ -z "${ROUND_TRIP_PROJECT:-}" ] || [ -z "${ROUND_TRIP_ENV_FILE:-}" ]; }; then
@@ -104,8 +105,9 @@ n8n_started=$(docker inspect -f '{{.State.StartedAt}}' "$n8n_container")
 started_epoch=$(epoch "$n8n_started")
 # When this up found n8n already running (a rehearsal's second run on one
 # stack), it returned at once and says nothing of when n8n was first healthy.
+# The stamp is the moment the wait counts from, so the two cannot disagree.
 if [ "$started_epoch" -ge "$((up_began - 1))" ]; then
-  n8n_healthy=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  n8n_healthy=$(host_bun -e 'console.log(new Date(Number(process.argv[1]) * 1000).toISOString())' "$healthy_epoch")
   start_to_healthy="$((healthy_epoch - started_epoch)) s"
 else
   n8n_healthy=""
@@ -150,10 +152,6 @@ if [ "$SEED" -gt 0 ]; then on_egress --rm -e ROUND_TRIP_SEED_KEY "$image" --no-i
 seeded_epoch=$(now)
 seed_seconds=$((seeded_epoch - t))
 
-left=$((healthy_epoch + SETTLE - $(now)))
-if [ "$left" -gt 0 ]; then echo "waiting $left s more, so the timing starts $SETTLE s after this script saw n8n healthy"; sleep "$left"; fi
-quiet_seconds=$(($(now) - seeded_epoch))
-
 if [ -n "${GITHUB_RUN_ID:-}" ]; then
   run="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT:-?}) at ${GITHUB_SHA:-?}"
 else
@@ -167,8 +165,12 @@ fi
   echo "n8n's image pull: $pull_seconds s"
   echo "n8n from its container's start to healthy: $start_to_healthy"
   echo "the workflows' load: $load_seconds s; the seed of $SEED thoughts: $seed_seconds s"
-  echo "the wait asked for, from healthy to the timing: $SETTLE s; from the seed's end to the timing: $quiet_seconds s"
+  echo "the wait asked for, from healthy to the timing: $SETTLE s"
 } | tee "$OUT/facts.txt"
+
+left=$((healthy_epoch + SETTLE - $(now)))
+if [ "$left" -gt 0 ]; then echo "waiting $left s more, so the timing starts $SETTLE s after this script saw n8n healthy"; sleep "$left"; fi
+echo "from the seed's end to the timing: $(($(now) - seeded_epoch)) s" | tee -a "$OUT/facts.txt"
 
 code=0
 on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" ${n8n_healthy:+--n8n-healthy "$n8n_healthy"} --settle-asked "$SETTLE" --run "$run" > "$OUT/timings.json" || code=$?

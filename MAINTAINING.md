@@ -562,19 +562,26 @@ n8n-round-trip.yml`; `--ref <branch>` times a branch's copy of the kit. No
 pull request's checks run it, and "Brain Checks passed" does not wait on it.
 
 - **A red run** is a failed step or a failed call, never a slow figure. When a
-  call failed, the summary opens by saying how many, and that timing is counted
-  on neither side of the bar.
+  call failed, the summary opens by saying how many, and that shape's turn is
+  counted on neither side of the bar. A step that failed before the timing
+  leaves no summary: read its log. If n8n's image is slow to pull or is
+  refused, say so on the ticket and leave the image as it is.
 - **A figure** is on the run's summary page and in its `n8n-round-trip`
-  artifact, which keeps every call's milliseconds. Each p95 has its 95%
-  interval beside it: one p95 of 300 calls near 100 ms does not say which side
-  of the bar the round trip is on.
+  artifact, which keeps every call's milliseconds. Each one-at-a-time p95 has
+  an interval beside it. The interval is the chance among that round's 300
+  calls alone; it says nothing of another round, run or runner, and the
+  rounds of one run have differed by far more. Read a run by its rounds side
+  by side.
 - **What a run says of itself:** its address, the runner's CPUs and image, how
-  long n8n's image took to pull and n8n to be healthy, and how long after each
-  the timing began. The row that reaches no n8n is the control: when it is
-  slow, the runner was.
-- **Run it more than once before reading a figure,** and once with a long
-  `settle_seconds`. `docs/brain-coordinator.md` has the 100 ms bar, and what
-  the bar should be is the maintainer's.
+  long n8n's image took to pull and n8n to be healthy from its start, how
+  long after n8n's start and after its being healthy the timing began, and
+  the runner's load before each shape. The row that reaches no n8n is a
+  control one way only: when it is slow the runner was, and when it is level
+  the runner is not thereby cleared.
+- **Run it at least twice at the defaults, in separate jobs, and once with
+  `settle_seconds` at 1800,** before reading a figure. The job's limit leaves
+  room for that wait and no longer one. `docs/brain-coordinator.md` has the
+  100 ms bar, and what the bar should be is the maintainer's.
 
 ---
 

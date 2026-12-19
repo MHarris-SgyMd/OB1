@@ -8268,86 +8268,139 @@ network, four shapes:
   coordinator's dispatch, which is not built. `two` is a one-step workflow
   once a run's input goes by reference (the maintainer's decision of
   2026-12-18).
-- **Each shape** is warmed with 30 calls, then timed over 300 one at a time,
-  then over 300 with 8 in flight. The bar is read against the one-at-a-time
-  p95.
-- **Two rounds.** The first times the four in the order above and the second
-  in the reverse, so `one` is timed first and last and `two` second and next
-  to last: SMD-5496 saw a shape differ from itself by where in a run it was
-  timed.
+- **Each shape has a turn:** warmed with 30 calls, then timed over 300 one at
+  a time, then over 300 with 8 in flight. The bar is read against the
+  one-at-a-time p95.
+- **Two rounds.** The first gives the four their turns in the order above and
+  the second in the reverse, so `one` is timed first and last and `two` second
+  and next to last: SMD-5496 saw a shape differ from itself by where in a run
+  it was timed. `core` and `hop-core` are timed in the middle, minutes from
+  `one`'s two turns.
 - **The wait.** The timing starts 120 s after n8n is healthy, the workflows'
   load and the seed inside that wait. The report gives the seconds from n8n's
   start and from its being healthy to the first call.
 - **The workflows** are loaded through `deploy/orchestration/provision.ts`,
   with all four of n8n's saving settings off in each workflow's own settings.
-- **`core` is the control.** It reaches no n8n and no hop. A run whose `core`
-  is slow was on a slow or busy machine, whatever its other rows say.
+- **`core` is a control, one way only.** It reaches no n8n and no hop. A run
+  whose `core` is slow was on a slow or busy machine, whatever its other rows
+  say. A level `core` beside an n8n row that moved clears neither the machine
+  nor n8n: it was timed minutes away, and it does none of n8n's work.
 
-**How to read a p95.** It is by nearest rank: of 300 calls, the 285th value.
-One such figure near 100 ms does not say which side of the bar the round trip
-is on. So each has its 95% interval beside it, the one the calls' own order
-gives whatever their distribution (of 300 calls, the 277th value to the
-293rd), and the report pools a shape's rounds into one p95 of 600 calls. The
-report says of each timing whether its p95 is under the bar, and whether its
-whole interval is under it or at or over it. `timings.json` keeps every call's
-milliseconds. SMD-5496's scripts are not in the repository; their p95 was by
-nearest rank too, with no interval.
+**How to read a p95.** It is by nearest rank: of 300 calls, the 285th value,
+kept to a tenth of a millisecond, and the report compares that tenth with 100.
+
+- **Its interval.** Beside each one-at-a-time p95 is the 95% interval the
+  calls' own order gives (of 300 calls, the 277th value to the 293rd, at most
+  2.5% left on each side). It is the chance among those 300 calls alone, and
+  it holds if they are independent draws of one stretch, which calls made one
+  after another are only roughly: in the four rehearsals below a call's time
+  went with the one before it, by a correlation of 0.16 to 0.81 over their 32
+  one-at-a-time timings.
+- **What the interval does not cover** is everything that differs between
+  rounds, runs and runners: the machine and its neighbours, how long n8n has
+  been up, where in the run the turn fell. In the four rehearsals below, a
+  shape's two rounds had intervals that did not overlap in 10 of 16 pairs. A
+  default run is two observations of each shape, not 600.
+- **So a run is read by its rounds side by side.** The report pools a shape's
+  rounds into one p95 only where their intervals overlap, and says so where
+  they do not. "The whole interval is under the bar" is a statement about one
+  turn.
+- **A shape is under the bar in a run** only when every one of its turns' p95
+  is. That is how SMD-5545's second pull request will count runs.
+- **A turn with a failed call,** a warming one too, is no timing: it is marked
+  in the table and counted on neither side.
+- `timings.json` keeps every call's milliseconds in the order the calls ended,
+  and every figure can be had again from them.
 
 **How to run it.** On a runner: Actions → "n8n round trip" → Run workflow, or
 `gh workflow run n8n-round-trip.yml` (`--ref <branch>` for a branch's copy of
 the kit). The run's summary page has the table, and its `n8n-round-trip`
 artifact the JSON. It is a measurement: it fails on a failed step or a failed
 call, and never for a slow figure. A run with a failed call says so at the top
-of its summary and counts that timing on neither side of the bar. Against a
-throwaway stack of your own, `.github/ci/n8n-round-trip.sh` takes the stack's
-project name and env file (`ROUND_TRIP_PROJECT`, `ROUND_TRIP_ENV_FILE`) and
-refuses to run without both, since the compose file's own project name is a
-deployed brain's.
+of its summary; a step that fails before the timing leaves no summary, only
+its log. Against a throwaway stack of your own, `.github/ci/n8n-round-trip.sh`
+takes the stack's project name and env file (`ROUND_TRIP_PROJECT`,
+`ROUND_TRIP_ENV_FILE`) and refuses to run without both, since the compose
+file's own project name is a deployed brain's.
 
 **No runner's figure yet.** A workflow can be started by hand only once it is
 on the default branch, so the first runs come after this kit merges; SMD-5545's
-second pull request writes them into `docs/brain-coordinator.md`. Run it more
-than once, and once with a long wait (`settle_seconds`), before reading a
-figure: two of SMD-5496's slower runs began 53 s and 91 s after a start of
-n8n, and a recent start was not ruled out as their cause.
+second pull request writes them into `docs/brain-coordinator.md`. Before a
+figure is read: at least two runs at the defaults, in separate jobs, and one
+with `settle_seconds` at 1800. Two of SMD-5496's slower runs began 53 s and
+91 s after a start of n8n, and a recent start was not ruled out as their
+cause; every run of this kit times an n8n started two to three minutes
+before, unless the wait is lengthened.
 
-**The rehearsal, on a Mac, 2026-12-19.** The script as it is committed, run
-twice at its defaults, each time on a throwaway stack made from nothing just
-before: n8n's first start, its key minted, the workflows created, fifty
-thoughts seeded. Podman's machine had 8 CPUs and 14.5 GB (engine 6.0.2,
-Compose 5.8.1; n8n 2.40.6 by digest; a stub model provider), and the Mac was
-doing other work throughout. No call of 9,600 timed failed. One at a time,
-p50 / p95 in milliseconds, with p95's interval:
+**Beside SMD-5496's table** (`docs/brain-coordinator.md`, "The round trip on
+the real path"), a runner's table from this kit differs in more than the
+machine:
+
+- four of its eight shapes, each timed twice a run, in two rounds of opposite
+  order;
+- a new n8n every run (a new volume, its key just minted, the workflows just
+  created), where SMD-5496's stack had run many scenes;
+- the load printed is the caller's container's own: on a runner the runner's,
+  and in a rehearsal on a Mac the podman machine's, not the Mac's, which is
+  what SMD-5496's columns are headed with;
+- the runner's stack is the one `.github/ci/full-stack-up.sh` brings up for
+  the full-stack jobs; SMD-5496 and the rehearsals below used the same
+  compose file with an env file of their own (the query log on in each);
+- the hop and the caller run the stack's own server image, its health check
+  off.
+
+Both took p95 by nearest rank; SMD-5496's had no interval.
+
+**The rehearsal, on a Mac, 2026-12-19.** The script and the kit as they are
+committed, run twice at the defaults, each time on a throwaway stack made from
+nothing just before: n8n's first start, its key minted, the workflows created,
+fifty thoughts seeded, the 120 s wait. Podman's machine had 8 CPUs and 14.5 GB
+(engine 6.0.2, Compose 5.8.1; n8n 2.40.6 by digest; a stub model provider).
+No call of 9,600 timed failed. One at a time, p50 / p95 in milliseconds, with
+p95's interval:
 
 | Shape | Run 1, round 1 | Run 1, round 2 | Run 2, round 1 | Run 2, round 2 |
 |---|---|---|---|---|
-| `one` | 82.1 / 137.9 (125.3 to 149.2) | 159.4 / 258.9 (241.3 to 293.7) | 82.0 / 144.8 (133.6 to 162.7) | 48.6 / 64.3 (62.5 to 70.4) |
-| `two` | 98.0 / 197.5 (178.5 to 231.8) | 231.5 / 434.9 (417.1 to 488.8) | 78.8 / 133.2 (119.6 to 157.6) | 59.4 / 87.4 (81.9 to 92.8) |
-| `core` | 9.6 / 19.2 (17.4 to 21.0) | 10.9 / 25.6 (23.5 to 31.4) | 1.6 / 3.4 (3.0 to 4.3) | 2.1 / 4.4 (4.1 to 5.4) |
-| `hop-core` | 10.7 / 20.7 (19.5 to 23.1) | 15.4 / 33.2 (30.3 to 39.5) | 2.2 / 5.0 (4.0 to 6.0) | 1.9 / 3.6 (3.1 to 4.2) |
+| `one` | 42.9 / 58.3 (55.2 to 64.0) | 42.7 / 55.9 (51.9 to 64.5) | 39.7 / 51.4 (49.1 to 59.0) | 38.9 / 49.7 (46.1 to 52.2) |
+| `two` | 49.4 / 75.3 (67.7 to 92.1) | 47.0 / 61.9 (58.5 to 66.6) | 42.8 / 61.5 (59.8 to 65.9) | 45.1 / 56.7 (54.0 to 68.0) |
+| `core` | 1.1 / 1.9 (1.8 to 2.7) | 2.0 / 3.0 (2.8 to 3.4) | 1.3 / 2.2 (2.0 to 2.7) | 1.3 / 2.3 (2.0 to 3.1) |
+| `hop-core` | 1.3 / 2.0 (1.8 to 3.0) | 2.5 / 3.9 (3.4 to 5.6) | 1.6 / 2.5 (2.4 to 2.7) | 1.5 / 3.5 (3.0 to 4.4) |
 
-- **These are a loaded Mac's figures, not a runner's,** and say nothing of the
-  bar on one. The Mac's one-minute load average was about 29 as the first run
-  ended and about 8 as the second did. The first run's `core` was six times
-  the second's, which is the control doing its work.
-- **What they show** is that the kit runs end to end on a stack just made, in
-  490 s and 310 s from the script's start, and that its figures move with the
-  machine: within the second run, as the load fell, `one` went from 144.8 to
-  64.3 ms at p95 and `two` from 133.2 to 87.4.
-- **The timing began** 143 s and 154 s after n8n's container started, and
-  121 s after it was healthy both times. n8n took 22 s and 33 s from its
-  start to healthy.
-- **Earlier the same day,** before the first review, the script ran twice on a
-  quieter machine against stacks whose n8n had already served a short run: one
-  brain call was 55 to 62 ms at p95 and two were 56 to 103. Those runs kept no
-  samples and timed the shapes in another order.
+- **These are a Mac's figures, not a runner's,** and say nothing of the bar on
+  one. They show the kit runs end to end on a stack just made, in 238 s and
+  231 s from the script's start.
+- **The loads.** The Mac's own one-minute load average was about 8 as each run
+  ended, read once by the rehearsal's harness. The report's load is the podman
+  machine's, and was between 1.3 and 5.8 through both runs.
+- **The timing began** 131 s after n8n's container started and 121 s after it
+  was healthy, both times. n8n took 10 s and 11 s from its start to healthy.
+- **A round moved within a run.** In the first run `two` was 75.3 ms at p95
+  and then 61.9, with intervals that do not overlap; the report said so and
+  did not pool them. Nothing read in the run says why.
+
+**Two earlier pairs of runs the same day** used earlier forms of the kit, and
+their figures are not this table's.
+
+- **While the Mac was busy** (its load about 29 as the first of the pair ended
+  and about 8 as the second did), on stacks made from nothing and with this
+  kit's shapes, order and counts: `one` was 137.9 and 258.9 ms at p95, then
+  144.8 and 64.3; `two` was 197.5 and 434.9, then 133.2 and 87.4.
+  - `core` was 9.6 and 10.9 ms at p50 in the first of them, against 1.1 to 2.1
+    in the other three fresh runs: the control saw the busy machine.
+  - In the second, `core` was level (1.6 and 2.1) while `one` fell from 144.8
+    to 64.3. The control did not see what moved n8n there, and the cause was
+    not found.
+- **Before the first review,** on stacks whose n8n had already served a short
+  run: one brain call was 55 to 62 ms at p95 and two were 56 to 103. Those runs
+  kept no samples and timed the shapes in another order.
 
 `n8n-round-trip.ts --self-check` (CI) needs no stack. It holds the percentiles
 and their interval, the two workflows' and the credentials' shape, the brain
 credential against provisioning's own pin and scope rules, what the hop sends
-and hands back, how an answer is judged, how a batch and a shape's turn count
-their calls and failures, the order of the rounds, the report's lines beside
-the bar, and the flags' refusals.
+and hands back, what each shape dials, how an answer is judged, how a batch, a
+shape's turn and the rounds count their calls and failures, the order of the
+rounds, the report's lines beside the bar, and the flags' refusals and
+defaults.
 
 ## The first templates: the import runner and the act tool (SMD-2212)
 
