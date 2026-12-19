@@ -11,8 +11,8 @@
  * WARNING: When using provider='claude-cli', this script must be run from a
  * STANDALONE terminal, NOT from within a Claude Code session. The claude
  * CLI fails with nested-detection / OAuth errors when called from inside
- * a Claude Code agent session. Workaround: pass --provider=openrouter or
- * --provider=anthropic (pure HTTP APIs, nest safely anywhere).
+ * a Claude Code agent session. Workaround: pass --provider openrouter or
+ * --provider anthropic (pure HTTP APIs, nest safely anywhere).
  *
  * Usage:
  *   node atomize-packs.mjs --source <name>              Process one source
@@ -35,7 +35,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { assertProviderReady, atomizeText } from "../_shared/atomize-text.mjs";
+import { assertProviderReady, assertProviderSignedIn, atomizeText } from "../_shared/atomize-text.mjs";
 import { loadEnv } from "./lib/env.mjs";
 
 // Load .env.local resolved relative to this script, not pwd. Lets users run
@@ -514,9 +514,11 @@ async function main() {
 
   if (!opts.dryRun && providerName === "claude-cli") {
     // What every call would refuse (a Claude Code session, a CLAUDE_CLI_ENV of
-    // values, no temporary directory) stops the run here, not once a memory.
+    // values, no temporary directory, a CLI not signed in as it is run) stops
+    // the run here, not once a memory.
     try {
       assertProviderReady({ provider: "claude-cli" });
+      await assertProviderSignedIn({ provider: "claude-cli" });
     } catch (err) {
       console.error(err.message);
       process.exit(1);

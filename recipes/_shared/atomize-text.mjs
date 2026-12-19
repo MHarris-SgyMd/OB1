@@ -41,7 +41,7 @@
  * Responses must contain a valid JSON array of non-empty strings.
  */
 
-import { checkClaudeCliReady, inClaudeCodeSession, spawnClaudeCli } from "./claude-cli.mjs";
+import { checkClaudeCliReady, checkClaudeCliSignedIn, inClaudeCodeSession, spawnClaudeCli } from "./claude-cli.mjs";
 
 /** The provider a caller that names none gets. */
 export const DEFAULT_PROVIDER = "openrouter";
@@ -278,6 +278,18 @@ export function assertProviderReady({ provider = DEFAULT_PROVIDER, anthropicApiK
     );
   }
   if (provider === "claude-cli") checkClaudeCliReady();
+}
+
+/**
+ * For claude-cli, that the CLI is signed in as the spawn runs it: none of the
+ * user's settings files or keys reach it, so a CLI that signed in through them
+ * would fail every call (claude-cli.mjs's checkClaudeCliSignedIn, no model
+ * call). The HTTP providers' keys are checked for presence by
+ * assertProviderReady and are not called here. A recipe calls it once at
+ * startup, after assertProviderReady, before its first call.
+ */
+export async function assertProviderSignedIn({ provider = DEFAULT_PROVIDER } = {}) {
+  if (provider === "claude-cli") await checkClaudeCliSignedIn();
 }
 
 /**

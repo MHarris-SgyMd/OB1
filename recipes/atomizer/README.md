@@ -87,16 +87,16 @@ Expected: the script prints 2–3 atoms it extracted from a deliberately compoun
 
 `claude -p` is an agent, so the shared spawn ([`claude-cli.mjs`](../_shared/claude-cli.mjs)) shuts it in (SMD-5449):
 
-- **No way to act.** `--tools ""` (no built-in tool), `--strict-mcp-config` (no MCP server), `--setting-sources ""` (none of your settings files, so none of their hooks, permission rules, `env`, `model` or CLAUDE.md; managed, policy, settings still apply) and `--no-session-persistence` (no transcript of the text under `~/.claude/projects`).
+- **No tools, settings or files.** `--tools ""` (no built-in tool), `--strict-mcp-config` (no MCP server), `--setting-sources ""` (none of your settings files, so none of their hooks, permission rules, `env`, `model` or CLAUDE.md; managed (policy) settings still apply), `--no-session-persistence` (no transcript of the text under `~/.claude/projects`) and `--restricted` with `CLAUDE_CODE_DISABLE_FILE_MENTIONS` set: with no tool the CLI would still read a file the text names as `@path` and send it to the model, so a memory could name any file you can read.
 - **A folder and an environment of its own.** It runs in a new empty temporary folder, removed after, with what the CLI needs to run, the locale, a proxy, `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN` (the whole list is `CHILD_ENV_KEYS` in `claude-cli.mjs`), and `CLAUDE_CODE_DISABLE_AUTO_MEMORY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set. It gets none of this recipe's keys, not `ANTHROPIC_API_KEY`, and no other variable the CLI reads from your shell (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK` and the like).
 - **Stopped with the recipe.** A Ctrl-C or SIGTERM stops the CLI and removes its folder.
 
-So the CLI must be signed in on its own:
+So the CLI must be signed in on its own; a live run checks that at startup (`claude auth status` with the environment the CLI runs in, no model call) and stops if it is not:
 
 1. Sign in with `claude auth login` (on macOS it keeps the sign-in in the keychain). Or make a token with `claude setup-token` and export it as `CLAUDE_CODE_OAUTH_TOKEN` in the terminal you run the recipe from. It is a long-lived secret: do not put it in a shell profile that every program reads.
 2. A CLI that signs in another way, by `ANTHROPIC_API_KEY` or a gateway's or cloud provider's variables, needs their names in `CLAUDE_CLI_ENV`, comma- or space-separated (`CLAUDE_CLI_ENV=ANTHROPIC_API_KEY`). It takes names, never values.
 3. Set `CLAUDE_CLI_PATH`, `CLAUDE_CLI_ENV` and `CLAUDE_CODE_OAUTH_TOKEN` in your shell, not in `.env.local`: the scripts read `.env.local` for their own keys and pass none of it on, and a value there reaches the CLI only when Bun has loaded the file itself (`bun`, run from this folder), never under `node`.
-4. Check it with the sanity test, which goes through the same shut-in spawn: `bun test-atomize.mjs --provider=claude-cli`. `claude auth status` in your shell is no check: it sees your keys and settings, which the spawn does not.
+4. Check it with the sanity test, which goes through the same shut-in spawn: `bun --no-env-file test-atomize.mjs --provider=claude-cli` (`--no-env-file` keeps Bun from loading `.env.local`, as `node` does). `claude auth status` in your shell is no check: it sees your keys and settings, which the spawn does not.
 
 The CLI must be run from a standalone terminal, not inside a Claude Code session. It is spawned without a shell, so `CLAUDE_CLI_PATH` is a bare executable path, absolute or relative to the folder you run from (no `~`, no `$VAR`, no flags); on Windows the `claude.exe` from Anthropic's native installer (`irm https://claude.ai/install.ps1 | iex`), since the npm install ships only a `.cmd` shim that cannot be run without a shell. The flags were measured on Claude Code 2.1.349; an older CLI that lacks one exits saying which, and to update it (`claude update`).
 
@@ -285,9 +285,9 @@ The Claude CLI refuses to run when it detects it's already inside a Claude Code 
 > [!NOTE]
 > Earlier versions of this recipe supported `--provider=codex` as the nested-Claude-Code workaround. That provider was removed after code review flagged it as a prompt-injection → local-code-execution primitive: the atomizer feeds arbitrary user-controlled email/memory text into a sandbox-bypassed agent. Use `openrouter` or `anthropic` instead.
 
-### `Claude CLI exited with code 1` with `--provider=claude-cli`
+### `the claude CLI is not signed in on its own`, or `Claude CLI exited with code 1`, with `--provider claude-cli`
 
-The CLI runs with none of your settings files and none of this recipe's keys (Setup, step 5), so it must be signed in on its own: `bun test-atomize.mjs --provider=claude-cli` from this folder goes through the same spawn and shows whether it is (`claude auth status` in your shell sees your keys and settings, which the spawn does not), and `claude auth login` signs it in. A CLI that worked through `ANTHROPIC_API_KEY`, `apiKeyHelper`, a settings file's `env` or a gateway's variables now needs `CLAUDE_CLI_ENV` naming each variable, set in your shell. `ATOMIZE_DEBUG=1` shows the CLI's own message. A message saying the CLI does not know a flag means it is older than the flags that shut it in: `claude update`.
+The CLI runs with none of your settings files and none of this recipe's keys (Setup, step 5), so it must be signed in on its own: a live run checks that at startup, and `bun --no-env-file test-atomize.mjs --provider=claude-cli` from this folder goes through the same spawn and shows whether it is (`claude auth status` in your shell sees your keys and settings, which the spawn does not), and `claude auth login` signs it in. A CLI that worked through `ANTHROPIC_API_KEY`, `apiKeyHelper`, a settings file's `env` or a gateway's variables now needs `CLAUDE_CLI_ENV` naming each variable, set in your shell. `ATOMIZE_DEBUG=1` shows the CLI's own message. A message saying the CLI does not know a flag means it is older than the flags that shut it in: `claude update`.
 
 ### `no JSON array found in LLM response`
 

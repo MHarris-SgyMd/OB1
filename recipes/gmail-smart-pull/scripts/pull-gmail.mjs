@@ -58,7 +58,7 @@ import { fileURLToPath } from "node:url";
 
 // The atomizer and the address parsers are shared with recipes/atomizer
 // (SMD-4723): this recipe kept its own copies until then.
-import { atomizeText, assertProviderReady, DEFAULT_ATOMIZE_PROMPT, KNOWN_PROVIDERS } from "../../_shared/atomize-text.mjs";
+import { atomizeText, assertProviderReady, assertProviderSignedIn, DEFAULT_ATOMIZE_PROMPT, KNOWN_PROVIDERS } from "../../_shared/atomize-text.mjs";
 import { parseRfc2822Address, normalizeEmail } from "../../_shared/email-address.mjs";
 // The Gmail reader is shared with recipes/email-history-import (SMD-4730).
 import {
@@ -610,6 +610,9 @@ async function main() {
         anthropicApiKey: process.env.ANTHROPIC_API_KEY,
         openrouterApiKey: process.env.OPENROUTER_API_KEY,
       });
+      // A claude-cli that is not signed in as the spawn runs it would fail
+      // every call the same way, each mail kept whole (SMD-5449).
+      await assertProviderSignedIn({ provider: args.atomizeProvider });
     } catch (err) {
       console.error(`${err.message}\n  (--atomize-provider / GMAIL_ATOMIZE_PROVIDER is '${args.atomizeProvider}'; pass --no-atomize to skip atomization)`);
       process.exit(1);
