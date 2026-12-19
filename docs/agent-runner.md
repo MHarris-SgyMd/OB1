@@ -407,7 +407,7 @@ Decided by the maintainer 2026-12-15 (SMD-5373): a run gets a log of its events,
 | `publishing` | at its publish, with no PR recorded: its branch or its PR may be on GitHub | `publishing` |
 | `published` | its draft PR is open, as last read | `published` |
 | `reworking` | its draft PR is open and a rework round is in course on it | `published` |
-| `stranded` | settled, its claim still held and no release owed: its hand-back hadn't begun | `stranded` |
+| `stranded` | settled, its claim still held, with no PR and no release owed: its hand-back hadn't begun | `stranded` |
 | `owed` | settled and not stranded, with steps still owed | `owed` |
 | `finished` | settled, with nothing owed | `finished` |
 | `round` | a rework round's own record, in course | `round` |
@@ -431,7 +431,7 @@ A claim is held while the record names it, something is at its token path, and t
 | `started` | the runner | none | the run's record was made, at its first step, `prepare` | run.ts `run` (record.ts `startRecord`) |
 | `round-started` | the runner | `n`: a number | a rework round's own record was made | nothing yet: SMD-5327 builds the round (record.ts `RoundOf`) |
 | `claim-recorded` | the runner | `claim`: an id | the record names the claim the run works under, just after it is made; the claim's token was written before it | run.ts `run` |
-| `stepped` | the runner | `to`: one of `work`, `review`, `gate`, `publish` | the run reached its next step: each in turn, and `publish` only after a gate that passed | run.ts `run`; for the step publish, live.ts `liveRunInner` and `settleEnd`, which writes it with the outcome in one write |
+| `stepped` | the runner | `to`: one of `work`, `review`, `gate`, `publish` | the run reached a later step: for a first run the next one, each in turn, and `publish` only after a gate that passed; a round's record takes any later step | run.ts `run`; for the step publish, live.ts `liveRunInner` and `settleEnd`, which writes it with the outcome in one write |
 | `session-began` | the runner | `role`: one of `worker`, `review` | a session's entry was written, just before the session starts | run.ts `run` |
 | `session-ended` | the runner | `role`: one of `worker`, `review` | a session ended, its turns and cost put in its entry | run.ts `run` |
 | `gate-read` | the runner | `pass`: yes or no | the gate's verdict on the run's commit | run.ts `run` and `ontoMain` |
@@ -462,11 +462,13 @@ The list holds what the runner does to a run and what a tick reads of it. Eleven
 
 **The transitions.** For each state, the events it takes and the states each can lead to. A row says that some run in that state takes the event, with some values of its fields: over half the rows hold only under a condition, on the event's fields (a step must be the next one) or on what the run holds (a settled run's token is deleted only once the claim's end is said). An event a state doesn't take is refused: the fold stops there and says which event, and in which state. Where an event leads to more than one state, its own fields and what the run holds decide. The machine holds what the code holds of a record's fields: the steps come in turn, a publish only after a gate that passed, a PR only at the publish, each state owes only what it can, a release comes off when the claim's end is said and is owed once, a hand-back begins with its release, and a first run is settled `published` only by its PR's end. It doesn't hold everything a run does: a list of events it takes is not thereby one a run could make. `released` and `finished` take almost nothing: step 0 settles a released run with nothing owed, and a finished one is read no further, but for its kept report, a token left beside it, and a rework round's entry ended or its push written after it.
 
-The table is the machine's, and some of its rows are made by no write in today's code. A round's rows have no writer at all yet (SMD-5327). Of a first run's, four transitions have none:
+The table is the machine's, and some of its rows are made by no write in today's code. Nothing makes a round's own record or its entry yet (SMD-5327): step 0's settling of a round that died is the one writer its rows have. Of a first run's, four transitions have none:
 
 * `publishing` to `stranded`: every settle of a run at its publish writes its hand-back with it, or owes nothing with its token gone. A record from before the record kept how a claim ended (2026-12-01) is folded through it, settled at its publish with its release landed and its token deleted, since the fold takes the token to be there until a tick sees none;
 * `owed` to `stranded`, and `finished` to `stranded`, each on a token seen: a settled record that owes no release and never said how its claim ended reads so when something is at its token path, as `classify` reads it;
 * `stranded` to `owed`, on a token seen gone or deleted: it needs a stranded run that owes a step and no release, and every settle and hand-back in today's code owes the release first or says how the claim ended.
+
+The two on a token seen need no write: a read alone makes them, when a file is put back at a token path or the path can't be read, and step 0 acts on that reading today (SMD-5554). In a log of real events they would be taken, and worth a look. The other two would show only in the fold of a record from before 2026-12-01.
 
 One write passes through a state its record never held: the live run's settle of a publish it could not begin writes the step `publish` and the outcome together (`live.ts` `settleEnd`), which the fold takes as two events, `stepped` and then `settled`, through `publishing`.
 

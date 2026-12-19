@@ -97,7 +97,7 @@ export const runMachine = setup({
      * A run at its publish settles owing no publish and saying nothing of a PR's end. One that says its claim is lost
      * (its token gone) owes no release: there is nothing to release with.
      */
-    settlesAtItsPublish: ({ event }) => event.type === "settled" && event.outcome !== "published" && !event.owes.includes("publish") && oneRelease(event.owes) && event.pr === undefined && (event.claim === undefined || !event.owes.includes("release")),
+    settlesAtItsPublish: ({ event }) => event.type === "settled" && event.outcome !== "published" && !event.owes.includes("publish") && oneRelease(event.owes) && event.pr === undefined && (event.claim === undefined || (event.claim === "lost" && !event.owes.includes("release"))),
     /**
      * A published run's settle may say its claim is lost and still owe the release: the brain's record of the claim
      * answers it after.
