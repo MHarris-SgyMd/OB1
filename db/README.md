@@ -389,7 +389,7 @@ guards against the accident (`plugins/README.md`).
 `bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and seventy-four (174) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and seventy-five (175) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -430,7 +430,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -843,7 +843,7 @@ CHECKs widened; `consolidation_candidates` yields the pair again;
 `record_supersession_proposal` replaces the stale row in place, back to
 pending, when the pass finds the conflict again; a pair the pass no longer
 finds in conflict is the pass's to settle since 067, below; a reviewer may
-decide a stale row sooner, accepting it with `p_force` or rejecting it —
+decide a stale row sooner, accepting it (with `p_force` where a text has moved) or rejecting it —
 `consolidate.ts --list stale`); the
 tags are marked and, since 150, requeued under the re-tag key
 `db/retag.ts` recorded (`ob1_config.retag_key`; with none recorded, marked
@@ -6648,6 +6648,67 @@ Needs 016, 151 and 166, refusing by name without 166's helpers, 151's table
 or a column of it the decision reads; a re-apply is a no-op. test-schema
 [155], test-upgrade [20dc].
 
+Migration 175 lets an operator ask for a pending proposal's pair to be judged
+again (SMD-4446 PR 4). A pair that holds a proposal is no candidate while the
+proposal is pending, accepted or rejected, and until this file a pending row
+went stale only when a text of its pair moved (`rebuild_derived`, or its
+`--force` for every derived row of a thought at once). So a pass that judges
+otherwise than the one that wrote a pending row never reached its pair:
+decide version 6 names a pair's settled parts, and the pending whole-thought
+proposals version 5 left held their pairs from it. The maintainer marked 32
+of those on the canary right about a part and wrong about the whole thought
+(2026-11-19), and they were left pending for this.
+
+`rejudge_supersession_proposal(id)` sets one pending row `stale`, under the
+supersession lock, and writes nothing else.
+
+- **The status alone moves.** The verdict, the reason, the confidence, the
+  judge key and both fingerprints stay as judged until the pass replaces or
+  settles the row. No reviewer is recorded, and a note is left as it is.
+- **Nothing is queued and no lineage row is marked.** Every run of the pass
+  pools the newer thought of each stale row under its own key (067), and a
+  claim queued under the row's key, as a rebuild queues one, would wait
+  under a key no pass may hold any more. The sleep scheduler counts such a
+  thought among consolidation's work, so a period begins for it on a brain
+  with nothing else to do. An idle scheduler finds it at its next whole read
+  of the work, not at a poll: every `--rescan` seconds (an hour by default),
+  or sooner once a vector arrives. The request shows in no claim, which is
+  all a poll between reads looks at (SMD-5534).
+- **A decided row is refused as a value,** `NOT_PENDING` with its status: a
+  person's decision, and the pass's own rejection too, which a text move
+  reopens. `NOT_FOUND` for an id of no proposal. A row already stale answers
+  `stands`, and nothing is written. A row that is pending under the locks
+  and is not the judgement the request found (its `judged_at` has moved)
+  answers `judged`: the pass replaced it while the call waited, which is the
+  judgement asked for.
+- **What follows is the pass's, unchanged:** the thought's pairs are judged
+  again; a conflict found again at the floor replaces the row in place,
+  pending under the pass's key; anything else settles it, rejected with the
+  pass's note, which says the judgement was asked for where no text of the
+  pair has moved since the row was judged. A decide-mode pass of version 6
+  records the pair's settled parts first.
+- **A stale row at the texts it was judged at is accepted without force:**
+  the accept reads the fingerprints, not the status.
+- **Who asked is not recorded.** The request decides nothing, and the
+  judgement that follows is recorded under the pass that makes it.
+- **The CLI refuses a pair the candidate rule no longer admits,** before
+  the request is made: the pass settles such a stale row with no judgement
+  of its texts, and its rejection is not reopened on request. It reads the
+  rule's terms for that one pair (a side superseded, a lineage pair, linked
+  tickets, no shared entity, the day rule, the similarity floor), not the
+  rule's function, which ranks every neighbour of the newer thought and
+  leaves out a pair whose proposal is pending. The migration's own function
+  asks nothing of the pair: the rule's floor is a run's flag.
+- **`consolidate.ts --rejudge <proposal id>` is its one caller.** No REST
+  operation or MCP tool makes the request, and the operator GUI has no
+  control for it.
+
+No grant changes: the function runs as its caller and updates one row of
+`supersession_proposals`, which the worker and server groups hold `UPDATE`
+on. Needs 029 and 063, refusing by name without the status CHECK that
+admits `stale`; a re-apply is a no-op. test-schema [159], test-upgrade
+[20df].
+
 ### `consolidate.ts`
 
 ```bash
@@ -6663,6 +6724,7 @@ bun consolidate.ts --url … --list [<status>|relations] --key <judge key>   # o
 bun consolidate.ts --url … --list <status> [--key <judge key>] --after <cursor>   # the next page: the line a capped page printed (110)
 bun consolidate.ts --url … --accept <id> [--direction newer|older] [--note "…"]
 bun consolidate.ts --url … --reject <id> [--note "…"]
+bun consolidate.ts --url … --rejudge <id>                  # a pending proposal set stale (175): the next run judges its pair again, then replaces or settles it
 bun consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163)
 bun consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
 bun consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (171): --was its status as --parts showed it, --was-at its `decided at:` time
@@ -6670,7 +6732,7 @@ bun consolidate.ts --url … --reject-part <part-id> --was <status> [--was-at <t
 bun consolidate.ts --url … --stale [DAYS]          # entities quiet for DAYS (90; at most 2000000, inside Postgres's timestamp range)
 #   --k N (3)  --min-sim F (0.6)  --min-confidence F (0.5)
 #   --workers N (2; at most 2147483647: a connection each and a spare, Bun's pool max of 2^31)  --batch N (1; at most 2147483647, claim_thoughts' int)  --ttl SECONDS (900)  --heartbeat SECONDS (60, or a third of the lease; at least 1, and the lease must cover two)  --timeout SECONDS (120, per model call — this flag, as extract-entities.ts's, not OB1_LLM_TIMEOUT; at most 9007199254740, a call signal's range)
-bun consolidate.ts --url … --accept <id> --force            # a thought edited since judged, a stale row, or a lineage pair (070)
+bun consolidate.ts --url … --accept <id> --force            # a thought edited since judged (pending or stale), or a lineage pair (070)
 ```
 
 **The cost, stated up front.** Up to `--k` calls to the metadata model per
@@ -6735,7 +6797,7 @@ an edit of `derived_from`) can still land between the guard and the decision, as
 it can just after. A reject says what it undid of an accept (not a pointer that
 was there before it, nor a capture-only pointer its lapse cleared) and when it
 replaces an earlier reject. Each check is refused by name
-(`REFUSED_EDITED_SINCE` — a stale row's text moved too — `REFUSED_LINEAGE_PAIR`,
+(`REFUSED_EDITED_SINCE` — as a stale row's text most often has — `REFUSED_LINEAGE_PAIR`,
 `REFUSED_WRITER`), and `force: true` waives those three on an accept, as
 `--force` does, and nothing else; a direction or force on a reject, and a note
 beginning with the pass's marker, are refused as the CLI refuses them. Any write
@@ -6748,9 +6810,22 @@ is frozen. A read or capture key does not see the tool. The review function runs
 as the caller, so the server's role needs the server group's `UPDATE` on
 `supersession_proposals` (Grants, below).
 
-**Stale rows (063, 067).** A pending proposal whose text moved under the
+**Stale rows (063, 067, 175).** A pending proposal whose text moved under the
 verdict is set `stale` by `rebuild_derived` (an edit, a supersession, a
-forget) and its newer thought requeued under the key that judged it. A stale
+forget) and its newer thought requeued under the key that judged it.
+`--rejudge <id>` sets one pending proposal stale on request, whether or not
+its texts have moved (175, above): the way a pass reaches a pair that an
+earlier pass's pending proposal holds. It queues nothing, calls no model and takes no
+`--note`; a decided proposal is refused, exit 1, and so is a pair the
+candidate rule no longer admits (the reason named, the row left pending):
+the pass would settle it with no judgement, below. The pair is read first,
+by the rule's own terms, with no write and no lock; the request is then one
+statement. Its line says where the row
+stands against the pass's pool, as `--list stale` does. A request that waits
+behind the pass's replacement of the row is told the pair was judged again,
+and writes nothing. The request resolves no worker key:
+it records nobody. `--list stale` gives `--force` on a stale row's
+accept only where a text has moved, as on a pending row's. A stale
 row is the next pass's work whatever key wrote it, but for one on a pair that
 holds an undecided settled part, which a judge-mode pass leaves to a
 decide-mode pass (below): every run re-pools each
@@ -6945,8 +7020,8 @@ stale, which is a rebuild's mark, or pending at a text that has moved.
   (`db/sleep.ts`), with the thoughts not yet in its pool: no claim row
   shows them until the pass's pool step has run. So a whole read begins a
   period for them, and a period does not end before the pass has pooled
-  them. It does not count a thought the same step pools again for a stale
-  proposal judged under another key (SMD-4561).
+  them. It counts the thoughts the same step pools again for a stale
+  proposal too, in either mode (SMD-4561's work, done with migration 175).
 
 A judge-mode pass names no part and removes none. A pair that holds an
 undecided part, pending or stale, whatever its texts, is a decide-mode
@@ -10245,7 +10320,8 @@ bun board-findings.ts --url … --cap 2     # the 24-hour ceiling this run appli
   since it was last asserted. A settle reopened before 091 left no time, and
   that finding reads by its state now, which can only understate the rate;
   `--report` names 091 on a brain without it;
-  **open** — a proposal pending, or stale (a text moved) and not settled
+  **open** — a proposal pending, or stale (a text moved, or a rejudge was
+  asked) and not settled
   since it was last asserted, waiting on a re-judge or a reviewer, or a
   relation standing; or **unanswered**, open past `--days` (30), counted
   from the post — a finding the judge asserts again late in the window

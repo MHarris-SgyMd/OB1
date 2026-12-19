@@ -4274,7 +4274,8 @@ supersede which"):
 reviewer: a person, or an agent's write key through the
 `review_supersession_proposal` tool (SMD-3338), the proposal recording
 the key (its kind too, once you classify it). One whose text moved under
-it (a stale row) is judged again by the next pass, which settles it
+it, or that an operator asked for with `consolidate.ts --rejudge <id>`
+(a stale row), is judged again by the next pass, which settles it
 unless the conflict still stands, when it waits for a reviewer again
 (067). `--list` shows the queue. `--accept <id>` or `--reject <id>`
 decides one, with `--note` giving your reason; the tool takes the same
