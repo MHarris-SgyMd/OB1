@@ -4,7 +4,7 @@
  *
  * Runs a deliberately-compound synthetic paragraph through the atomizer and
  * prints the atoms. Useful to verify your provider of choice (OpenRouter,
- * Anthropic, or claude-cli) is reachable before running any of the live
+ * or Anthropic) is reachable before running any of the live
  * scripts.
  *
  * Usage:
@@ -13,18 +13,15 @@
  *   # Force a specific provider:
  *   node test-atomize.mjs --provider=openrouter
  *   node test-atomize.mjs --provider=anthropic
- *   node test-atomize.mjs --provider=claude-cli  (standalone terminal only)
  *
  * Env (from recipes/atomizer/.env.local or process.env):
  *   OPENROUTER_API_KEY   required for --provider=openrouter (default)
  *   ANTHROPIC_API_KEY    required for --provider=anthropic
- *   CLAUDE_CLI_PATH      optional path to the `claude` binary, for --provider=claude-cli (from the shell)
- *   CLAUDE_CLI_ENV       optional: more variables to pass `claude`, by name (it gets none of this run's keys; from the shell)
  */
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assertProviderReady, assertProviderSignedIn, atomizeText } from "../_shared/atomize-text.mjs";
+import { atomizeText } from "../_shared/atomize-text.mjs";
 import { loadEnv } from "./lib/env.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -54,18 +51,6 @@ if (effectiveProvider === "anthropic") {
   atomizeOpts.openrouterApiKey = env.OPENROUTER_API_KEY;
   if (!atomizeOpts.openrouterApiKey) {
     console.error("--provider=openrouter requires OPENROUTER_API_KEY in .env.local or process env");
-    process.exit(1);
-  }
-}
-
-// claude-cli: the startup checks a live run makes, so a CLI that is not signed
-// in as it runs is told so here, not as a bare exit code.
-if (effectiveProvider === "claude-cli") {
-  try {
-    assertProviderReady({ provider: "claude-cli" });
-    await assertProviderSignedIn({ provider: "claude-cli" });
-  } catch (err) {
-    console.error(`[test] FAIL: ${err.message}`);
     process.exit(1);
   }
 }

@@ -7597,12 +7597,12 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
       refusedArg(() => raArgs([`--id=${r1}`, "--retry-kept"])), refusedArg(() => bfArgs(["--since=2026-04-20T10:00"])),
     ];
     const okArgs = [raArgs(["--all", "--limit=5", "--min-words=0", "--provider=anthropic", "--retry-kept"]), bfArgs(["--since=2026-04-20"]), bfArgs(["--since=2026-04-20T10:00:00Z", "--limit=3"])];
-    assert(flagWords.every((w) => w.length > 0) && flagWords[0].startsWith("--limit takes a whole number") && flagWords[3].includes("claude -p is an agent, and a mail's text is untrusted") && flagWords[6].startsWith("--since takes an ISO date")
+    assert(flagWords.every((w) => w.length > 0) && flagWords[0].startsWith("--limit takes a whole number") && flagWords[3].startsWith('--provider takes openrouter or anthropic, not "claude-cli"') && flagWords[6].startsWith("--since takes an ISO date")
         && okArgs[0].limit === 5 && okArgs[0].minWords === 0 && okArgs[0].provider === "anthropic" && okArgs[0].retryKept === true && okArgs[1].since === "2026-04-20" && okArgs[2].limit === 3
         && exitCodeOf({ failed: 0, left_out: 0, refused: 0 }) === 0 && exitCodeOf({ failed: 0, left_out: 1, refused: 0 }) === 2 && exitCodeOf({ failed: 0, left_out: 0, refused: 1 }) === 2
         && exitCodeOf({ failed: 0, left_out: 0, refused: 0, more: 4 }) === 3 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, more: 4 }) === 2 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, stopped: true }) === 1
         && backfillExitCode({ errors: 1 }) === 2 && backfillExitCode({ errors: 0 }) === 0,
-      `a count flag takes digits only, --since a real ISO date, the provider openrouter or anthropic (claude-cli refused for mail), and --id with --all is refused; --retry-kept goes with --all, a time carries its zone; the exit code is 0 when nothing is left, 1 on a setup fault, 2 when a target failed, was left out or was refused, 3 when more follow; the backfill exits 2 when a set was not recorded (${JSON.stringify(flagWords.map((w) => w.slice(0, 50)))})`);
+      `a count flag takes digits only, --since a real ISO date, the provider openrouter or anthropic (claude-cli refused, removed), and --id with --all is refused; --retry-kept goes with --all, a time carries its zone; the exit code is 0 when nothing is left, 1 on a setup fault, 2 when a target failed, was left out or was refused, 3 when more follow; the backfill exits 2 when a set was not recorded (${JSON.stringify(flagWords.map((w) => w.slice(0, 50)))})`);
 
     // The client: a route nothing serves says where to look; plain http to another host warns; a key no header carries is refused.
     const routeWords = [said("list_thoughts", { status: 404, body: { code: "NO_ROUTE" } }), said("list_thoughts", { status: 405, body: null })];

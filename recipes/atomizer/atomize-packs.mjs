@@ -8,12 +8,6 @@
  * JSON file whose memory array is either the top-level array, or nested
  * under `memories` or `safe_memories`.
  *
- * WARNING: When using provider='claude-cli', this script must be run from a
- * STANDALONE terminal, NOT from within a Claude Code session. The claude
- * CLI fails with nested-detection / OAuth errors when called from inside
- * a Claude Code agent session. Workaround: pass --provider openrouter or
- * --provider anthropic (pure HTTP APIs, nest safely anywhere).
- *
  * Usage:
  *   node atomize-packs.mjs --source <name>              Process one source
  *   node atomize-packs.mjs --all                        Process all sources
@@ -26,8 +20,6 @@
  * Env (loaded from recipes/atomizer/.env.local or process.env):
  *   OPENROUTER_API_KEY   Required when --provider openrouter (default)
  *   ANTHROPIC_API_KEY    Required when --provider anthropic
- *   CLAUDE_CLI_PATH      Optional path to `claude` binary (from the shell: under node .env.local does not reach it)
- *   CLAUDE_CLI_ENV       Optional: more variables to pass `claude`, by name (it gets none of this run's keys; from the shell)
  *   ATOMIZE_DEBUG_ERRORS Set to 1 to persist full memory text into atomization-errors.json
  */
 
@@ -35,7 +27,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { assertProviderReady, assertProviderSignedIn, atomizeText } from "../_shared/atomize-text.mjs";
+import { assertKnownProvider, atomizeText } from "../_shared/atomize-text.mjs";
 import { loadEnv } from "./lib/env.mjs";
 
 // Load .env.local resolved relative to this script, not pwd. Lets users run
@@ -480,7 +472,6 @@ Usage:
 Providers:
   openrouter   OpenRouter API, default (requires OPENROUTER_API_KEY)
   anthropic    Anthropic API direct (requires ANTHROPIC_API_KEY)
-  claude-cli   The local \`claude\` binary, run with no tools, settings or keys (requires standalone terminal)
 
 Known sources: ${KNOWN_SOURCES.join(", ")}
 
@@ -512,17 +503,13 @@ async function main() {
   console.log(`\natomize-packs — ${opts.dryRun ? "DRY RUN" : "LIVE"} mode, concurrency: ${opts.concurrency}, provider: ${providerName}`);
   console.log(`Sources: ${sources.join(", ")}\n`);
 
-  if (!opts.dryRun && providerName === "claude-cli") {
-    // What every call would refuse (a Claude Code session, a CLAUDE_CLI_ENV of
-    // values, no temporary directory, a CLI not signed in as it is run) stops
-    // the run here, not once a memory.
-    try {
-      assertProviderReady({ provider: "claude-cli" });
-      await assertProviderSignedIn({ provider: "claude-cli" });
-    } catch (err) {
-      console.error(err.message);
-      process.exit(1);
-    }
+  // A provider the shared atomizer does not know (a removed one: codex,
+  // claude-cli) stops the run here, not once a memory.
+  try {
+    assertKnownProvider(providerName);
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
   }
 
   const reports = [];

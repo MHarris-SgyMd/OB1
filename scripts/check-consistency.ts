@@ -711,12 +711,11 @@
  *      alone. Its probes: the file with the core's first rule dropped, a
  *      tagger that reads everything standard, and one that adds an email
  *      where none is, each fail
- *  59. the recipes spawn the Claude CLI in one place: no JavaScript,
- *      TypeScript, Python or shell file under recipes/ but
- *      recipes/_shared/claude-cli.mjs reads CLAUDE_CLI_PATH, calls a spawn
+ *  59. no recipe spawns the Claude CLI: no JavaScript, TypeScript, Python
+ *      or shell file under recipes/ reads CLAUDE_CLI_PATH, calls a spawn
  *      with `claude` first, opens an argv with it, hands an exec a command
  *      string that runs it, or (in shell, read by a tokenizer) runs it with a
- *      flag; and that file still holds its spawn line (SMD-1317). A
+ *      flag (SMD-1317 kept it to one spawn; SMD-5449 removed that). A
  *      heuristic: a name held in a variable set elsewhere, or a command
  *      assembled from parts, passes. Each shape's probes pin it, its
  *      non-probes what it passes, its file probes which files it reads and
@@ -1378,13 +1377,14 @@ function sharedDirs() {
   return CATEGORIES.map((c) => ({ dir: join(ROOT, c, "_shared"), rel: `${c}/_shared` })).filter((d) => existsSync(d.dir));
 }
 
-// ── 59: the recipes spawn the Claude CLI in one place, recipes/_shared/claude-cli.mjs (SMD-1317) ──
+// ── 59: no recipe spawns the Claude CLI (SMD-1317, SMD-5449) ──
 //
 // atomizer and gmail-smart-pull each carried a Claude CLI spawn, and SMD-1251's
-// fixes to it (no shell, the synchronous throw, the Windows hints, the
-// redaction) were each made twice; one copy also stripped a session variable
-// the other did not. The spawn now lives once, and this keeps a second from
-// growing back. It reads the code files under recipes/: JavaScript and
+// fixes to it were each made twice, so SMD-1317 kept the spawn in one place.
+// SMD-5449 then removed it: the recipes' `claude-cli` provider ran an agent
+// CLI on untrusted text, and shutting it in rested on the CLI's undocumented
+// internals (the maintainer's decision of 2026-12-19). This keeps a spawn from
+// growing back anywhere under recipes/. It reads the code files under recipes/: JavaScript and
 // TypeScript in each extension, Python, shell, and an extensionless script by
 // its #! line (dotfiles, PowerShell, .cmd and package.json scripts are not
 // read). Comments are blanked: a whole-line one, and a trailing one after white
@@ -1392,7 +1392,7 @@ function sharedDirs() {
 // after it. It looks for what a copy of the spawn carries:
 //   - a read of CLAUDE_CLI_PATH (`env.X`, `env["X"]`, a destructure from env,
 //     Python's environ and getenv, shell's `$X`); a string that only names it,
-//     a hint or an `export X=` that configures the shared spawn, passes;
+//     or an `export X=`, passes;
 //   - a spawn call (Node's, Bun's, Deno's, execa's, Python's exec and asyncio
 //     forms) with `claude` first;
 //   - an argv that opens with `claude` and a flag, a spread or a concatenation;
@@ -1406,12 +1406,7 @@ function sharedDirs() {
 //     heredoc's body is skipped.
 // A call, an argv and a command string may span lines. It is a heuristic, not
 // a proof: a spawn of a name held in a variable set elsewhere, or of a command
-// assembled from parts, passes it. Only the home may match, and the home must
-// still hold its spawn line, so the rule cannot pass because the spawn moved or
-// was renamed out from under it.
-const CLAUDE_SPAWN_HOME = "recipes/_shared/claude-cli.mjs";
-/** The home's spawn: the line that must stay there (its executable read by claudeExecutable(), SMD-5449). */
-const CLAUDE_SPAWN_HOME_LINE = /\bspawn\(\s*claudeExecutable\(\)\s*,/;
+// assembled from parts, passes it. No file is exempt.
 type SpawnLang = "js" | "py" | "sh";
 /** The language check 59 reads a file as, by its extension or an extensionless file's #! line; null for a file it does not read. */
 function spawnLang(rel: string, text: string): SpawnLang | null {
@@ -1536,7 +1531,7 @@ const CLAUDE_SPAWN_NON_PROBES: [SpawnLang, string][] = [
   ["sh", "export CLAUDE_CLI_PATH=/opt/claude/bin/claude"],
   ["sh", 'cat <<EOF\nUsage:\n  claude -p "prompt"\nEOF\necho done'],
   ["sh", 'echo "claude -p is not installed"'],
-  ["js", 'const { stdout } = await spawnClaudeCli(["-p"], timeoutMs, fullPrompt);'],
+  ["js", 'const { stdout } = await spawnClaudeCli(["-p"], buildCleanEnv(), timeoutMs, fullPrompt);'],
   ["js", 'const SOURCES = ["claude", "chatgpt", "perplexity"];'],
   ["js", 'const vendor = opts.vendor || "claude";'],
   ["js", 'anthropicModel = "claude-sonnet-4-5",'],
@@ -1588,16 +1583,13 @@ function checkOneClaudeSpawn() {
   const started = performance.now();
   const after = claudeSpawnLines(long, "sh");
   if (JSON.stringify(after) !== "[3]" || performance.now() - started > 1000) fail(SELF, `check 59's shell reader took ${Math.round(performance.now() - started)} ms over a long line of prefixes and found ${JSON.stringify(after)}, not [3]`);
-  let home = false;
   for (const file of textFilesUnder([{ dir: join(ROOT, "recipes"), rel: "recipes" }])) {
     const rel = relOf(file);
     const text = readFileSync(file, "utf8");
-    if (rel === CLAUDE_SPAWN_HOME) { home = CLAUDE_SPAWN_HOME_LINE.test(text); continue; }
     const lang = spawnLang(rel, text);
     if (!lang) continue;
-    for (const line of claudeSpawnLines(text, lang)) fail(`${rel}:${line}`, `spawns the Claude CLI, or reads the path it is spawned from — the recipes' one spawn is ${CLAUDE_SPAWN_HOME}: import spawnClaudeCli from it (check 59, SMD-1317)`);
+    for (const line of claudeSpawnLines(text, lang)) fail(`${rel}:${line}`, "spawns the Claude CLI, or reads the path it is spawned from — no recipe runs `claude`: the atomizer's providers are the HTTP APIs (check 59, SMD-5449)");
   }
-  if (!home) fail(CLAUDE_SPAWN_HOME, "no longer holds the recipes' Claude CLI spawn (`spawn(claudeExecutable(), …)`) — it moved or was renamed; point CLAUDE_SPAWN_HOME and CLAUDE_SPAWN_HOME_LINE at its new home (check 59, SMD-1317)");
 }
 
 // ── 7: vendored SQL never redefines or drops a function a migration owns ─────
