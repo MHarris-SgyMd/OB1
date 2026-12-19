@@ -274,7 +274,7 @@ import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
 import { consolidatePassKey, decidePair, movedWords, partAnswer, partHeldSql, partJudged, PARTS_MAX, partUndecidedSql, partWaitsSql, partWriteError, partWriteFault, PutBacks, refusedWords, repooled, settleAnswer, settleRefusal, unsettledWords, type DecideNote } from "../server-portable/consolidate-decide.ts";
 import { DecisionRefused, resolveDecideTier, type DecideTier, type JevConfig, type JevEnv } from "../server-portable/jev.ts";
-import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, isOut, probeChat, ProbeRefused, probeRefusal, probeTier, ProviderDown, ProviderOutage, JUDGE_REQUEST_FIELDS, requestShapeRefused, SUSPECT_WINDOW, timedOut, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, egressDescription, egressRefusal, fault, isOut, probeChat, ProbeRefused, probeRefusal, probeTier, ProviderDown, ProviderOutage, JUDGE_REQUEST_FIELDS, requestShapeRefused, SUSPECT_WINDOW, timedOut, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
 import { actorKindOf, judgedRecipe, CONSOLIDATE_PROMPT_VERSION, VERDICTS, judgePair, passSettledNote, proposalConfidence, proposalVerdict, relationConfidence, relationVerdict, JUDGE_LOGPROBS, DEFAULT_CANDIDATES, DEFAULT_MIN_CONFIDENCE, DEFAULT_MIN_SIMILARITY, PASS_SETTLED_PREFIX, type Judgement } from "../server-portable/consolidate.ts";
 import { actorPayload, PROPOSAL_STATUS_WORDS } from "../server-portable/store.ts";
 import { proposalRecipe } from "../server-portable/lineage.ts";
@@ -283,11 +283,11 @@ import { isPartSelectionWord, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS, pa
 import { PART_STATUSES, type PartStatus } from "../server-portable/part-listing.ts";
 import { isoTime } from "../server-portable/core/since.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
-import { passDoor, reportLost, sleepUnless, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { chatStartRefusal, claimEnds, claimSizes, cliEnds, cliSizes, passStart, PassStops, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
-import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
+import { passDoor, reportLost, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { chatStartRefusal, claimEnds, claimSizes, cliEnds, cliSizes, failedRows, FollowedPasses, followerStamper, leftInPool, passStart, PassStops, passWorkers, rateProgress, startIdentity, startProbe, startWait, stoppedForDatabase, workersBanner, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
+import type { PassStamper } from "./pass-stamp.ts";
 import { commandLine, optionReader, type Writer } from "./cli.ts";
-import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
+import { callFault, claimWorker, passRun, recordFailedAndStop, releaseFinished, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { databaseUrl, type SessionSettings } from "./connect.ts";
 import { cliSelection, counts, has084, linkedTickets, NO_102, partsFlags, partsSelection, partsStore, printCounts, printQueue, printStatus, relationsOff, repoolForParts, repoolStale, review, selectionFlags, ticketCallsSaved, type Counts, type ReviewContext } from "./consolidate-review.ts";
 // test-live.ts imports these two from consolidate.ts, where they were before SMD-4313.
@@ -828,7 +828,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       writer: { out, err },
       stamper,
     });
-    if (back === "answered") pollNow = true;
+    if (back === "answered") passes.pollNow = true;
     else if (back !== null) {
       configError = back.refused;
       refusedByTier = back.tier === true;
@@ -1059,15 +1059,6 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
 
   /** The run's stop and the state it sets, read here as the run goes (db/claim-run.ts's PassStops). */
   const stops = new PassStops({ detach, ttl: TTL, err, errAside: (l) => errAside(l), release: () => releaseAll(), once: false, hardFirst: true });
-  /**
-   * Aborted when the pass ends for a reason of its own — the provider's
-   * refusal, a worker's throw — so a worker waiting at the admit gate wakes to
-   * it, as one pausing on a provider error wakes on `halt`. `gate`, the signal
-   * the gate waits on, is the first stop, `halt` and this, made new with each
-   * pass (SMD-3379 PR 1b-1, review pass 1).
-   */
-  let passEnds = new AbortController();
-  let gate: AbortSignal = stops.onStop.signal;
   let done = 0;
   let failed = 0;
   /** Of `done`, the thoughts that asked the judge at least once: the outage wait's count, with `failed` (SMD-2636 PR 2). */
@@ -1182,25 +1173,13 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   const activeWorkers = new Set<string>();
   const started = Date.now();
   let total = 0;
-  const lastReport = { at: 0 };
-
-  function progress(force = false): void {
-    const now = Date.now();
-    if (!force && now - lastReport.at < 3000) return;
-    lastReport.at = now;
-    const elapsed = (now - started) / 1000;
-    const rate = done / Math.max(elapsed, 0.001);
-    const remaining = Math.max((LIMIT ? Math.min(LIMIT, total) : total) - done - failed, 0);
-    const eta = rate > 0 ? Math.round(remaining / rate) : null;
-    out(
-      `  ${done + failed}/${LIMIT ? Math.min(LIMIT, total) : total}  ${rate.toFixed(2)}/s  ` +
-        `${totals.pairs} pairs judged, ${totals.proposed} proposed` +
-        // Decide version 6 (SMD-4446): a long run records parts while it proposes no whole thought.
-        (jev ? `, ${totals.partsRecorded} settled part(s) recorded` : "") +
-        (failed ? `  ${failed} failed` : "") +
-        (eta !== null ? `  ~${eta}s left` : "")
-    );
-  }
+  /** The run's progress line (db/claim-run.ts's rateProgress). */
+  const progress = rateProgress({
+    out, limit: LIMIT, started, tally: () => ({ done, failed, total }),
+    counts: () => `${totals.pairs} pairs judged, ${totals.proposed} proposed` +
+      // Decide version 6 (SMD-4446): a long run records parts while it proposes no whole thought.
+      (jev ? `, ${totals.partsRecorded} settled part(s) recorded` : ""),
+  });
 
   /** A thought as read for judging: the text and 016's hash of it, taken together, so the proposal records what the judge saw. */
   /** `metadata_hash`, `md5(metadata::text)`, is read for the thought a worker claims (claimAfterWait), not for an older side. */
@@ -1598,7 +1577,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         // first stop that follows it (review passes 3 and 4).
         if (call?.aborted) throw new AbortedInHand();
         try {
-          through = await idleWhile(call, admitted(ADMIT, gate, asked.at));
+          through = await idleWhile(call, admitted(ADMIT, passes.gate, asked.at));
         } catch (e) {
           throw new AdmitThrow(e);
         }
@@ -2344,7 +2323,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         // whose tier probe was refused (SMD-2636 PR 3a).
         if ((e instanceof ProbeRefused && e.tier) || (jev && e instanceof ProviderError && /^(Decision|Info) request to /.test(e.message))) refusedByTier = true;
         stops.stopping = true;
-        passEnds.abort();
+        passes.ends.abort();
       },
       count: { providerStop: () => { providerStops++; }, failed: () => { failed++; }, lost: () => { lost++; }, vanished: () => { vanished++; } },
     };
@@ -2352,8 +2331,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // thought's processing does with an error, and its release, are below.
     await claimWorker<Row>({
       sql, job: JOB, prefix: "consolidate", n, ttlS: TTL, heartbeatS: HEARTBEAT, batch: BATCH, limit: LIMIT, follow: !!FOLLOW, admit: ADMIT,
-      gate: () => gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
-      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped, isolated: () => isolated, pollNow: () => { pollNow = true; },
+      gate: () => passes.gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
+      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped, isolated: () => isolated, pollNow: () => { passes.pollNow = true; },
       count: { lost: () => { lost++; }, vanished: () => { vanished++; }, beats: (k) => { beats += k; } },
       readRows: async (ids) => (await sql`
           SELECT id, content, created_at, content_fingerprint_of(content) AS fingerprint, metadata, (embedding IS NOT NULL) AS has_vector, md5(metadata::text) AS metadata_hash
@@ -2389,19 +2368,11 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
               // thought to the back of the queue, its proposals so far standing, and
               // the worker goes on with its next claim; a set-back the database
               // refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2).
-              if (e instanceof AbortedInHand) {
-                const back = await setBackAborted(faults, { id: b.thought_id, workerId, hb }, "judge call");
-                if (back === "stop") return "stop";
-                outcome = { outcome: "setBack", ...back };
-                continue;
-              }
-              // The database's and the provider's errors are read by claim-loop.ts's thoughtFault, for both engines (SMD-4308).
-              const turn = await thoughtFault(faults, { id: b.thought_id, workerId, attempt, streak, backFirst }, e);
-              if (turn.then === "stop") return "stop";
-              if (turn.then === "failed") {
-                outcome = { outcome: "failed", error: turn.error };
-                stopAfter = turn.stopAfter;
-              }
+              // Any other error, the database's or the provider's, is thoughtFault's
+              // (SMD-4308). claim-loop.ts's callFault takes both cases.
+              const turn = await callFault(faults, { id: b.thought_id, workerId, hb, attempt, streak, backFirst }, e, "judge call");
+              if (turn === "stop") return "stop";
+              if (turn !== null) ({ outcome, stopAfter } = turn);
             }
           }
           if (stops.hardStopped) return "stop";
@@ -2533,52 +2504,19 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /** Workers whose leases could not be returned as they ended, returned at the start of the next pass (SMD-2599). */
   const unreturned = new Unreturned((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`);
 
-  // A follower's heartbeat (db/pass-stamp.ts, SMD-2261): stamped after every
-  // pass and re-stamped while one runs. A one-shot run stamps nothing. A
-  // caller's stamper stands in for the row (sleep.ts's, SMD-1794).
-  const stamper = opts.stamper !== undefined ? (FOLLOW ? opts.stamper : null) : FOLLOW
-    ? passStamper({
-        sql, worker: "consolidate", job: JOB, intervalS: FOLLOW,
-        onError: (e) => err(`  heartbeat ${stampKey("consolidate", JOB)} not written: ${e.message.split("\n")[0]} — a role needs the worker grant group (INSERT, UPDATE on ob1_config); the follower goes on`),
-      })
-    : null;
-  // A pass that throws ends the run; its heartbeat says so first, as the
-  // worker's end. A pass is "failed" when a worker of it stopped on the
-  // provider still failing after its pauses — the provider down, not a
-  // document it cannot read (review pass 2: counting rows done against rows
-  // failed read a down judge as ok); a pass with work is "ok" otherwise, and a
-  // poll with nothing to do keeps the last pass's word.
-  let passOutcome: "ok" | "failed" = "ok";
-  const stampedPass = async () => {
-    const at = providerStops;
-    try {
-      const counted = await (stamper ? stamper.during(pass()) : pass());
-      if (providerStops > at) passOutcome = "failed";
-      else if (!lastPassIdle) passOutcome = "ok";
-      return counted;
-    } catch (e) {
-      // A database outage is no end under --follow: followedPass waits it out
-      // (SMD-2599), and an ended stamp would say so for every pass after it.
-      if (!(FOLLOW && databaseUnavailable(e))) await stamper?.end("failed");
-      throw e;
-    }
-  };
+  // A follower's heartbeat, and the passes it stamps and polls (db/claim-run.ts's followerStamper and FollowedPasses).
+  const stamper = followerStamper({ sql, worker: "consolidate", job: JOB, follow: FOLLOW, stamper: opts.stamper, err });
+  const passes = new FollowedPasses<Counts>({
+    stamper, own: opts.stamper === undefined, follow: FOLLOW, stops, sql, writer: { out, err }, pass, unreturned, outage, waitForProvider,
+    providerStops: () => providerStops, idle: () => lastPassIdle, admit: ADMIT, gateEachPass: !!ADMIT,
+    // The admit gate before the pass's pool, re-pool and counts (review pass 6). A stop while it waits ends the run
+    // with no pass: the summary's counts are read only for a summary.
+    atGate: async () => SUMMARY ? counts(ctx) : { pending: 0, claimed: 0, succeeded: 0, failed: 0, unpooled: 0, thoughts: 0, proposals: 0 },
+  });
 
   let firstPass = true;
+  /** A pass, after its own halt, the leases' return and the admit gate (FollowedPasses). */
   async function pass(): Promise<Counts> {
-    stops.halt = new AbortController();
-    if (ADMIT) {
-      passEnds = new AbortController();
-      gate = AbortSignal.any([stops.onStop.signal, stops.halt.signal, passEnds.signal]);
-    }
-    await unreturned.returnAll();
-    // After the leases a worker could not return, a small write and no new
-    // work (review pass 6): the admit gate before the pass's pool, re-pool and counts (SMD-3379 PR
-    // 1b). A stop while it waits ends the run with no pass: the summary's
-    // counts are read only for a summary.
-    if (ADMIT && !(await admitted(ADMIT, gate))) {
-      return SUMMARY ? counts(ctx) : { pending: 0, claimed: 0, succeeded: 0, failed: 0, unpooled: 0, thoughts: 0, proposals: 0 };
-    }
     // The pool rule, every pass, from migration 029's consolidation_pool (one
     // definition for this, --status and preflight). No trigger feeds it (see
     // the header), so a --follow poll re-runs the query — a scan of thoughts
@@ -2609,40 +2547,17 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     isolated = !!FOLLOW && outage.isolating();
     if (lastPassIdle) return before;
     if (!FOLLOW || added > 0 || before.pending > 0) printCounts(ctx, before, "before");
-    if (isolated) err(`  retrying the last outage's ${outage.suspected} suspect thought(s) one at a time${WORKERS > 1 ? `, one worker, before the pass goes back to ${WORKERS}` : ""}; one that errs again alone is blamed only on a one-token call made at once`);
-    // A worker that throws — a Writer that throws, a follower's database error
-    // that ends it (SMD-2636 PR 4) — stops the rest after the thought in hand, and
-    // the pass rejects with its error once they have stopped, not while they
-    // still hold rows and the client.
-    const ends = await Promise.allSettled(Array.from({ length: isolated ? 1 : WORKERS }, (_, i) => worker(i).catch((e: unknown) => {
+    // The workers (db/claim-run.ts's passWorkers): one that throws stops the rest after the thought in hand.
+    await passWorkers({ workers: WORKERS, isolated, suspected: outage.suspected, err }, worker, () => {
       stops.stopping = true;
-      passEnds.abort();
-      throw e;
-    })));
-    const thrown = ends.find((r): r is PromiseRejectedResult => r.status === "rejected");
-    if (thrown) throw thrown.reason;
+      passes.ends.abort();
+    });
     progress(true);
     // A stopping pass's count is read only for the summary (SMD-2752), as extract-entities.ts's.
     return stops.stopping && !SUMMARY ? before : counts(ctx);
   }
 
-  say(`\n  ${WORKERS} worker(s), ${BATCH} per claim, ${TTL} s leases renewed every ${HEARTBEAT} s, ${TIMEOUT_S} s per model call${LIMIT ? `, stopping after ${LIMIT}` : ""}${FOLLOW ? `, then polling every ${FOLLOW} s` : ""}\n`);
-
-  /** A pass a database outage does not end (followedPass, SMD-2599): the counts, or null when a stop ended its wait. */
-  const followed = () => followedPass({
-    pass: stampedPass,
-    // A worker found the provider not answering and ended the pass (SMD-2599): the heartbeat says so, and stays a
-    // running follower's while it probes, so preflight reads it alive, not stale (SMD-2261).
-    afterPass: async () => {
-      if (outage.reason === null || stops.stopping) return;
-      await stamper?.stamp("failed");
-      await (stamper ? stamper.during(waitForProvider(stops.onStop.signal)) : waitForProvider(stops.onStop.signal));
-    },
-    follow: !!FOLLOW,
-    check: () => sql`SELECT 1`,
-    wake: stops.onStop.signal,
-    writer: { out, err },
-  });
+  say(workersBanner({ workers: WORKERS, batch: BATCH, ttl: TTL, heartbeat: HEARTBEAT, timeoutS: TIMEOUT_S, limit: LIMIT, follow: FOLLOW }));
 
   // A verdict counted but not stored is lost to this key — its claim ends
   // succeeded — so the run says so first, not only in its summary (review pass 3).
@@ -2650,28 +2565,19 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   // 102 (SMD-3117): the same for a distinct, whose verdict is lost to the key as well (review pass 1) — said
   // beside relations' note too, so fixing the role does not reveal the migration only then (review pass 3).
   if (saidMissing) out(RELATIONS_OFF ? `  distinct: not stored either — ${NO_102}` : `  distinct: not stored this run — ${NO_102}; a pair judged unrelated at the floor now has its edge closed, as before 102, unless that edge is a distinct, and gets no new distinct until its claim is cleared`);
-  /** The provider answered after a wait: the next pass runs at once, not after an interval (re-embed's rule, SMD-2636 PR 2). */
-  let pollNow = false;
-  let after = await followed();
+  let after = await passes.followed();
   if (FOLLOW) {
-    await stamper?.stamp(passOutcome);
-    while (!stops.stopping && !limitReached()) {
-      if (!pollNow) await sleepUnless(FOLLOW * 1000, stops.onStop.signal);
-      pollNow = false;
-      if (stops.stopping) break;
+    after = await passes.poll(after, {
+      limitReached,
       // A follower sees a migration or a grant applied while it runs — 102's sentinel too (SMD-3117),
       // both read before either is said (review pass 3). And the parts' store, which a judge-mode pass asks for
       // before it reads which pairs it leaves: asked again by this poll's first reader (judgeReadsParts).
-      storesNow(await relationsOff(ctx).catch(() => RELATIONS_OFF), await readHas102().catch(() => HAS_102), "from this poll on");
-      judgeParts = null;
-      after = await followed();
-      await stamper?.stamp(passOutcome);
-    }
-    // The follower ends — a signal, its --limit, or the provider refusing the
-    // request itself — and the row says so: its age then warns, as it should.
-    // The provider's refusal is named on its own row, as extract's is (SMD-3214).
-    if (configError && opts.stamper === undefined) stamper?.refused?.("provider");
-    await stamper?.end(configError ? "failed" : "stopped");
+      beforePass: async () => {
+        storesNow(await relationsOff(ctx).catch(() => RELATIONS_OFF), await readHas102().catch(() => HAS_102), "from this poll on");
+        judgeParts = null;
+      },
+    });
+    await passes.end(configError);
   }
 
   // Leases a worker could not return as it ended, returned before the run
@@ -2799,29 +2705,15 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   if (leftPairs.size > 0) {
     out(`  left to decide mode: ${leftPairs.size} pair(s), each holding an undecided settled part — a judge-mode pass asks for no part, so it neither judges such a pair nor settles its stale proposal; --status says what each such part and proposal waits for`);
   }
-  if (after === null) {
-    // A follower stopped while it waited for the database: the counts
-    // cannot be read, and are not guessed (SMD-2599).
-    if (SUMMARY) err(`\n  stopped while the database was not answering: the pool's counts and the queue are not read — --status reads them once it answers`);
-    if (configError) err(`\n  The provider refused the request itself: ${configError.slice(0, 300)}`);
-    return configError ? 2 : stops.hardStopped ? 130 : 0;
-  }
+  if (after === null) return stoppedForDatabase({ err, summary: SUMMARY, unread: "the queue", configError, hardStopped: stops.hardStopped });
   // The summary's queries are the run's report, not a pass the scheduler
   // drives: it waits for them at a wake (SMD-2752).
   if (SUMMARY) {
     printCounts(ctx, after, "after");
     await printQueue(ctx, { statusOnly: STATUS_ONLY, dryRun: DRY_RUN, has102: HAS_102 });
-    if (after.failed > 0) {
-      err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}) — fix the cause and re-run with --retry-failed:`);
-      await printFailures(sql, JOB, err);
-    }
+    if (after.failed > 0) await failedRows({ sql, job: JOB, err }, after.failed);
   }
-  if (after.claimed > 0 && !stops.stopping) {
-    err(`\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within ${TTL} s of the holder's last heartbeat; --status names each holder, and a dead one's rows return at once with SELECT release_claims_for_worker(job, worker_id).`);
-  }
-  if (after.pending > 0 && !stops.stopping && !limitReached()) {
-    err(`\n  ${after.pending} row(s) are still pending: every worker stopped before the pool was empty. Re-run.`);
-  }
+  leftInPool(after, { err, ttl: TTL, stopping: stops.stopping, limitReached, holders: true });
   if (configError) {
     err(
       `\n  The provider refused the request itself: ${configError.slice(0, 300)}\n` +
