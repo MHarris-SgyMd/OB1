@@ -2506,6 +2506,69 @@ fail). It warns: a brain holding an older body starts today. Its remedy is 169,
 or the migrator's re-run from a tree that holds 169 where the ledger records it.
 Before 053, 079 or 134 it skips, naming what is missing.
 
+### Ticket approvals (SMD-5000)
+
+An approval is a decider's word that the agent runner may take a ticket, bound to the
+ticket's text and the key that gave it (migration 174, SMD-5000 PR 1a). The brain hashes
+the ticket's title and description as board-sync last copied them (sha256 of each as
+UTF-8, a null description as the empty string) and stamps the decider from the calling
+key, never from an argument. The runner (SMD-5000 PR 2) takes a ticket only with a live
+approval whose hashes match the ticket's text in Linear, so an edit voids it. Three tools
+reach it, each over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `approve_ticket` | `POST /v1/approvals/{ticket}` | write | `{outcome: approved\|unchanged, approval, replaced, copy}` |
+| `withdraw_ticket_approval` | `DELETE /v1/approvals/{ticket}` | write | `{outcome: withdrawn\|nothing_to_withdraw, withdrawn}` |
+| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`; without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
+
+- **Who may approve.** A key with write scope that is of operator kind, or one the
+  operator named a decider (`declare_approval_decider`, by psql). The write scope is
+  stated in the envelope the server sends (`itemEnvelope`), since the actor's own
+  envelope states one for a capture key alone and 174 refuses any but write; a key
+  without it is refused before the store, as a key whose agent id the registry cannot
+  give is (`APPROVAL_UNATTRIBUTED`, retryable while the registry is away).
+- **Pinning.** `title_sha256` and `description_sha256` (either or both, any case) pin the
+  text the decider read; the approval is refused if the brain's copy differs. A pin is a
+  hash the decider computed: one copied from the brain's own answer always passes. Without
+  one, the copy's `linearUpdatedAt` (in `ticket_approvals`' copy, and in each approval as it
+  was when approved) against the ticket's `updatedAt` in Linear says whether board-sync has
+  copied the latest edit.
+- **The same approval again** (the same text, policy and reasons, by the same decider with
+  its name, kind and declaration as they were) is `unchanged` and writes nothing; anything
+  else replaces the decider's open approval. So the call is not idempotent: made again
+  without pins after board-sync copies an edit, it approves the new text.
+- **Withdrawing.** An operator key closes every open approval on the ticket, any other key
+  its own. A closed approval stays in the ticket's history.
+- **Reading.** One ticket's read holds its open approvals and its newest 100 closed ones;
+  the listing pages every ticket's open approvals 1000 at a time, the newest first, read on
+  with `before_seq` set to `nextBeforeSeq`. Each approval says whether it is `live` (open,
+  its agent a decider now and holding a key not revoked), why not (`notLive`), and whether
+  its hashes match the brain's copy now (`matchesCopy`). A withdrawn declaration, or an
+  agent's last key revoked, suspends its approvals until it is declared again or holds a
+  key again.
+
+Their refusals:
+
+| Code | Status | When |
+| --- | --- | --- |
+| `WRITE_SCOPE_REQUIRED` | 403 | A key without write scope reaching a writer through a caller of the core's own; a read key is refused `FORBIDDEN` by the manifest before the core. Asked before the store. |
+| `APPROVAL_UNATTRIBUTED` | 503 | The key's agent id is not to hand: the registry is away (retryable), misconfigured, or knows no agent for the key (`registry_unknown`). |
+| `REFUSED_NOT_A_DECIDER` | 403 | The key is neither of operator kind nor a declared decider; `kind` and `agentId` say what it is. |
+| `REFUSED_NO_ACTIVE_KEY` | 403 | The key's agent holds no key that is not revoked, so its approval would not be live. |
+| `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
+| `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
+| `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
+
+A NUL in the ticket, `policy` or `reasons` is refused `REFUSED_INPUT` (400) by the
+operation's schema, naming the field, before the database reads it (as capture's is).
+
+Each writer is one statement in its own READ COMMITTED transaction holding the ticket's
+lock (174's rule). A role without the claims group's grants on `ticket_approvals` and
+`approval_deciders` has the approval calls fail, naming the table, and nothing else; 174
+carries them to every role holding the claims group. Preflight's `approvals` row checks
+the functions and the grants.
+
 ### Validity (SMD-3887)
 
 A thought's state on three axes, read from the records the brain keeps (migration 149,
