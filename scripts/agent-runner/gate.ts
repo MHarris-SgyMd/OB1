@@ -32,7 +32,7 @@ import { FRAGMENT } from "../changes-index.ts";
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
 import { refusedPart, shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
-import { fileCapProblem, parseTree, type Tree } from "./size.ts";
+import { COMMITS_CAP, LISTING_CAP, fileCapProblem, parseTree, type Tree } from "./size.ts";
 import { hostNameIn, hostPathsIn, scrubHost, scrubHostName, type HostPath } from "./text.ts";
 
 /**
@@ -84,9 +84,11 @@ export type GateInput = {
    * record passes and a deleted one fails. Absent, the gate is the first run's, byte for byte.
    *
    * The gate checks for itself that it is the newest `main` the branch brought in (review pass 4, replacing pass 3's
-   * `ciMerge` from the caller): a full commit id, in the branch's history, and every merge in `ciBase..branch` of two
-   * parents, its second in `ciBase`'s history. Anything else fails every read against it, with nothing diffed. An older
-   * `main` with only direct commits (no merge) between it and the branch's still passes.
+   * `ciMerge` from the caller): a full commit id, in the branch's history, in the bare repository's `refs/heads/main`
+   * (review pass 5: the round's own merge, or any commit of the branch, is not), every merge in `ciBase..branch` of two
+   * parents, its second in `ciBase`'s history, and those merges listed within size.ts's bounds. Anything else fails
+   * every read against it, with nothing diffed. An older `main` with only direct commits (no merge) between it and the
+   * branch's still passes.
    *
    * Open for PR 2c: step 7's own merge of a newer `main` (above the round's base) is not yet accepted by the gate, whose
    * commits over the base must hold no merge. PR 2c decides how the gate treats it, for instance by exempting a merge
@@ -592,8 +594,9 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
  * fails the gate's reads as any other read does. `ciBase` must be a full commit id and in the branch's history (the
  * round merged it): one that isn't is a read that failed, never a diff against whatever it names, since a change
  * against a commit off the branch's history would name files the branch never touched and could hold a record the
- * branch doesn't (review pass 1). Nothing the branch holds above it may bring in a newer one (`newerMainIn`, review
- * pass 4).
+ * branch doesn't (review pass 1). It must be in `main` too, as the bare repository holds it: a commit of the branch's
+ * own would pass every other check and drop from the line a check the first run added (review pass 5). Nothing the
+ * branch holds above it may bring in a newer one (`newerMainIn`, review pass 4).
  */
 function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net: DiffEntry[]; unread: string[] } {
   if (!OBJECT_ID.test(ciBase)) return { tree: null, net: [], unread: [`main's commit ${JSON.stringify(shown(ciBase, 80))}: not a full commit id`] };
@@ -606,6 +609,14 @@ function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net
   const anc = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, input.branch]);
   if (anc.code !== 0) {
     unread.push(anc.code === 1 ? `the branch's change against main ${shown(ciBase, 12)}: main is not in the branch's history, so the round didn't merge it` : `whether main ${shown(ciBase, 12)} is in the branch's history: ${shown(anc.stderr) || `exit ${anc.code}`}`);
+    return { tree, net: [], unread };
+  }
+  // It must be main's: in the bare repository's `refs/heads/main`, which ensureBareRepo fetches every run and the sweep
+  // keeps (live-run.ts BARE_REFS_KEPT). The round's own merge, or any commit of the branch, is in the branch's history
+  // with no merge above it, and would read the first run's changes as main's (review pass 5).
+  const onMain = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, "refs/heads/main"]);
+  if (onMain.code !== 0) {
+    unread.push(onMain.code === 1 ? `main ${shown(ciBase, 12)} is not in the bare repository's main, so it is no main the round merged: the round's own merge or a commit of the branch would read the branch's changes as main's` : `whether ${shown(ciBase, 12)} is in the bare repository's main: ${shown(onMain.stderr) || `exit ${onMain.code}`}`);
     return { tree, net: [], unread };
   }
   // A main older than one the branch brought in reads nothing against it (review pass 4).
@@ -624,13 +635,18 @@ function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net
  * it would read that newer `main`'s own changes as the branch's; so is a merge with `main` as its first parent, or of
  * three parents or more, which the runner never makes. `main`'s own merges (its pull requests) above an older `main`
  * are refused alike, their second parents not in it. What this can't see is an older `main` whose commits up to the
- * branch's are no merge at all (commits made on `main` directly): it would pass. Any read that fails is a reason too.
+ * branch's are no merge at all (commits made on `main` directly): it would pass. Any read that fails is a reason too,
+ * and so is a listing past size.ts's bounds (more than COMMITS_CAP merges, or LISTING_CAP bytes; review pass 5).
  */
 function newerMainIn(input: GateInput, ciBase: string): string | null {
   const git = input.deps.git;
-  const listed = git(["-C", input.bareRepo, "rev-list", "--merges", "--parents", "--end-of-options", `${ciBase}..${input.branch}`]);
+  // Bounded as size.ts bounds the branch's own commit listing (review pass 5): a cut listing is a read that failed.
+  const listed = git(["-C", input.bareRepo, "rev-list", "--merges", "--parents", `--max-count=${COMMITS_CAP + 1}`, "--end-of-options", `${ciBase}..${input.branch}`], { maxBytes: LISTING_CAP });
+  if (listed.overflow) return `the merges in the branch's history above main ${shown(ciBase, 12)}: the listing ran past ${LISTING_CAP} bytes, so it was cut`;
   if (listed.code !== 0) return `the merges in the branch's history above main ${shown(ciBase, 12)}: ${shown(listed.stderr) || `exit ${listed.code}`}`;
-  for (const line of listed.stdout.split("\n").filter((l) => l !== "")) {
+  const lines = listed.stdout.split("\n").filter((l) => l !== "");
+  if (lines.length > COMMITS_CAP) return `the merges in the branch's history above main ${shown(ciBase, 12)}: more than ${COMMITS_CAP}, past what the gate reads`;
+  for (const line of lines) {
     // `rev-list --parents` names each commit, then its parents.
     const [id, ...parents] = line.split(" ");
     if (![id, ...parents].every((x) => OBJECT_ID.test(x)) || parents.length < 2) return `the merges in the branch's history above main ${shown(ciBase, 12)}: a line the gate couldn't read (${shown(line, 80)})`;

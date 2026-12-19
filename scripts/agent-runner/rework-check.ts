@@ -164,10 +164,15 @@ export async function selfCheck(): Promise<number> {
     // SMD-5327 PR 2b review pass 4 (the maintainer's call, replacing pass 3's): the label vouches up to its add's own
     // time (12:00). Its entry, written again at 13:00, may hold a change Linear folded in, a re-add or not, so the
     // maintainer's feedback made or edited from 12:00 to 13:00 holds the ticket, never vouched for.
-    const FOLDED = "written after agent-rework's add, in a change Linear folded into that add: add agent-rework again to vouch for it";
+    const FOLDED = "where Linear may have folded in another change: take agent-rework off and add it again a few minutes after your last change to the ticket, so Linear writes a new entry; a re-add folded into the same entry keeps the hold";
     const rewritten = ticket("SMD-1", { history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-14T12:00:00Z", ["L-rework"], MAINTAINER, { updatedAt: "2026-12-14T13:00:00Z" })] });
     const between = selectRework([rewritten], facts({ feedback: pr([item(), item({ at: "2026-12-14T12:30:00Z", body: "and the docs" })]) }), RULES)[0];
-    ok(!between.take && between.reasons.some((r) => r.includes(`1 piece(s) of the maintainer's feedback ${FOLDED}`)) && between.feedback === null, `a comment made after the add (12:00) and before its entry's last write (13:00) holds the ticket (${JSON.stringify(between.reasons)})`);
+    ok(!between.take && between.reasons.some((r) => r.includes("1 piece(s) of the maintainer's feedback made or edited after agent-rework's add (2026-12-14T12:00:00.000Z) and by its entry's latest write (2026-12-14T13:00:00.000Z), ") && r.endsWith(FOLDED)) && between.feedback === null, `a comment made after the add (12:00) and before its entry's last write (13:00) holds the ticket, the reason naming both times and how to get out: a new entry, since a re-add folded into the same one keeps the hold (review pass 5; ${JSON.stringify(between.reasons)})`);
+    // Review pass 5: the span's end is inclusive; only what the window would count holds (made after `since`, with a
+    // body).
+    ok(has(reasons(rewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T13:00:00Z", body: "at the write" })]) })), FOLDED), "a comment made exactly at the entry's latest write holds the ticket: the span's end is in it");
+    ok(reasons(rewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T09:00:00Z", editedAt: "2026-12-14T12:30:00Z" })]) })).length === 0, "a comment made before the window's start (the PR's opening, 10:00) and edited in the span holds nothing: it is no round's, so its edits void nothing");
+    ok(reasons(rewritten, facts({ feedback: pr([item(), item({ kind: "review", body: "", reviewState: "APPROVED", at: "2026-12-14T12:30:00Z" })]) })).length === 0, "an approving review with an empty body in the span holds nothing, as the window counts no empty-bodied review");
     ok(has(reasons(rewritten, facts({ feedback: pr([item({ editedAt: "2026-12-14T12:30:00Z" })]) })), FOLDED), "and so does an edit made there");
     const after = reasons(rewritten, facts({ feedback: pr([item({ editedAt: "2026-12-14T13:30:00Z" })]) }));
     ok(has(after, "edited 1 piece(s) of feedback after agent-rework") && !has(after, FOLDED), "an edit after that last write voids the label, as any edit after the add, and is no fold");
@@ -319,6 +324,9 @@ export async function selfCheck(): Promise<number> {
     // keycaps pass; select.ts's board check still refuses them in a first run's title.
     ok(["Fix the \u{26A0}\u{FE0F} banner", "a \u{1F468}\u{200D}\u{1F4BB} task", "step 1\u{FE0F}\u{20E3}"].every((title) => reasons(ticket("SMD-1", { title })).length === 0), "a title with an ordinary emoji or a keycap is taken, as the brief takes it");
     ok(has(reasons(ticket("SMD-1", { title: "Fix\u{200D}it" })), "don't show") && has(reasons(ticket("SMD-1", { title: "step 1\u{FE0F}" })), "don't show"), "a joiner after a letter, or a selector after a digit with no keycap, still holds it");
+    // Review pass 5: hiddenIn lets a tab and line breaks through, for a description; a title holding one is held, as
+    // select.ts's board check holds a first run's.
+    ok(["Fix\tit", "Fix\nit", "Fix\rit"].every((title) => has(reasons(ticket("SMD-1", { title })), "don't show")), "a title with a tab, a newline or a carriage return holds it");
   });
 
   await section("the order", () => {

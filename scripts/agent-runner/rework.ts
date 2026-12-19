@@ -211,10 +211,15 @@ export function pairOrderReasons(t: Ticket, pair: "ready" | "handed-back", ids: 
   return readyAt >= reworkAt ? ["agent-ready was added after agent-rework (the ticket handed back and put back since), so agent-rework asks for nothing since: the maintainer adds agent-rework again"] : [];
 }
 
+/** A tab or line break, which a title can't show as it is written (select.ts's board check refuses them, in HIDDEN_TEXT). */
+const TITLE_BREAK = /[\t\n\r]/;
+
 /**
  * The board checks for a rework ticket: In Progress, assigned to no one and delegated to no agent, every blocker
  * settled, a title with nothing hidden as the brief reads it (text.ts `hiddenIn`, where ordinary emoji pass, so the
- * brief's allowance reaches a round's title; SMD-5327 PR 2b review pass 4). A round's step 8 reads it too.
+ * brief's allowance reaches a round's title; SMD-5327 PR 2b review pass 4) and no tab or line break, which `hiddenIn`
+ * lets through for a description but select.ts's board check refuses in a title (review pass 5). A round's step 8
+ * reads it too.
  */
 export function reworkBoardReasons(t: Ticket): string[] {
   const out: string[] = [];
@@ -224,7 +229,7 @@ export function reworkBoardReasons(t: Ticket): string[] {
   if (!t.blockersComplete) out.push("it has more relations than the dry run reads, so an open blocker could be among the rest");
   const open = t.blockers.filter((b) => !SETTLED_STATE_TYPES.includes(b.stateType));
   if (open.length) out.push(`blocked by ${open.map((b) => b.identifier).join(", ")}`);
-  if (hiddenIn(t.title) !== null) out.push("its title holds characters that don't show, so what it says can't be seen whole");
+  if (hiddenIn(t.title) !== null || TITLE_BREAK.test(t.title)) out.push("its title holds characters that don't show, so what it says can't be seen whole");
   return out;
 }
 
@@ -238,8 +243,11 @@ export function reworkBoardReasons(t: Ticket): string[] {
  *
  * `foldedTo` (`lastAddWrittenOf`, `labelAt` when absent) is the latest write of the label's add entries. Linear folds
  * later changes into an add's entry, a re-add or an unrelated one alike, so any of the maintainer's feedback made or
- * edited after the add and up to that write holds the ticket, never vouched for: the maintainer adds the label again
- * (SMD-5327 PR 2b review pass 4, the maintainer's call, replacing pass 3's window to that write).
+ * edited after the add and up to that write holds the ticket, never vouched for (SMD-5327 PR 2b review pass 4, the
+ * maintainer's call, replacing pass 3's window to that write). Only feedback the window would count does: made after
+ * `since`, with a body (review pass 5). The reason names both times and the way out: the label taken off and added
+ * again a few minutes after the maintainer's last change, so Linear writes a new entry; a re-add folded into the same
+ * entry keeps the hold.
  */
 export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, labelAt: number, foldedTo: number = labelAt): { items: FeedbackItem[]; reasons: string[] } {
   const reasons: string[] = [];
@@ -267,10 +275,14 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   // though its verdict counted above (PR 2 review pass 4).
   const mine = pr.items.filter((i) => same(i.author, login) && !bot(i.author) && !i.hidden && i.reviewState !== "PENDING" && i.reviewState !== "DISMISSED" && i.at !== null);
   if (mine.some((i) => !Number.isFinite(time(i.at as string)) || (i.editedAt !== null && !Number.isFinite(time(i.editedAt))))) return { items: [], reasons: [...reasons, "the maintainer's feedback holds a time the read can't place"] };
-  // Made or edited in the span Linear folded into the add's entry: whether the add came after it can't be told.
+  // Made or edited in the span Linear folded into the add's entry: whether the add came after it can't be told. Only
+  // what the window would count holds: an item made after `since`, with a body (review pass 5).
   const folded = (ms: number): boolean => ms > labelAt && ms <= foldedTo;
-  const inFold = mine.filter((i) => folded(time(i.at as string)) || (i.editedAt !== null && folded(time(i.editedAt))));
-  if (inFold.length) reasons.push(`${inFold.length} piece(s) of the maintainer's feedback written after agent-rework's add, in a change Linear folded into that add: add agent-rework again to vouch for it`);
+  const inFold = mine
+    .filter((i) => time(i.at as string) > since)
+    .filter((i) => i.body.trim() !== "")
+    .filter((i) => folded(time(i.at as string)) || (i.editedAt !== null && folded(time(i.editedAt))));
+  if (inFold.length) reasons.push(`${inFold.length} piece(s) of the maintainer's feedback made or edited after agent-rework's add (${new Date(labelAt).toISOString()}) and by its entry's latest write (${new Date(foldedTo).toISOString()}), where Linear may have folded in another change: take agent-rework off and add it again a few minutes after your last change to the ticket, so Linear writes a new entry; a re-add folded into the same entry keeps the hold`);
   const inWindow = mine.filter((i) => time(i.at as string) > since && time(i.at as string) <= labelAt);
   // An edit voids the label only where the label vouched: the window's feedback (review pass 1). A comment written
   // after the add, or before the last round read its feedback, is no round's, so its edits void nothing.

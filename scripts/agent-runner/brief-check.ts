@@ -321,6 +321,15 @@ export async function selfCheck(): Promise<number> {
       ok(keycaps.every((body) => feedbackProblem([{ ...ITEMS[0], body }]) === null), "the three keycaps pass: 1️⃣, #️⃣ and *️⃣");
       const loneSelector: [string, string][] = [["step 1\u{FE0F} first", "<U+FE0F>"], ["1\u{FE0F}", "<U+FE0F>"], ["A\u{FE0F}\u{20E3}", "<U+FE0F>"], ["1\u{FE0F}\u{FE0F}\u{20E3}", "<U+FE0F>"]];
       ok(loneSelector.every(([body, h]) => feedbackProblem([{ ...ITEMS[0], body }])?.includes(`R1 holds ${h} in its text`) === true), "a selector after a digit with no U+20E3 next is still refused, and so is one after a letter before U+20E3, or a second one");
+      // Review pass 5: a joiner passes only inside a whole RGI emoji sequence. The reviewer's probe: 16 green circles, a
+      // joiner after each 1 bit, spelling 16 bits no reader sees; and a joiner after an emoji that no emoji follows.
+      const bits = "1011001110001111";
+      const spelled = [...bits].map((b) => `\u{1F7E2}${b === "1" ? "\u{200D}" : ""}`).join("");
+      const dangling: string[] = [spelled, "\u{1F600}\u{200D}abc", "\u{1F600}\u{200D}\n", "\u{2122}\u{200D}x", "\u{1F7E2}\u{200D}\u{1F7E2}", "\u{1F7E2}\u{200D}"];
+      ok(dangling.every((body) => feedbackProblem([{ ...ITEMS[0], body }])?.includes("R1 holds <U+200D> in its text") === true) && ticketProblem(cleanTicket({ title: spelled }))?.includes("<U+200D>") === true, "a joiner between two emoji that make no sequence, or after an emoji (or ™) that no emoji follows, is refused: the reviewer's 16-bit probe among them, in feedback and a ticket alike");
+      const rgi = ["1\u{FE0F}\u{20E3}", "#\u{FE0F}\u{20E3}", "*\u{FE0F}\u{20E3}", "\u{26A0}\u{FE0F}", "\u{A9}\u{FE0F}", "\u{1F468}\u{200D}\u{1F4BB}", "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}", "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", "\u{2764}\u{FE0F}\u{200D}\u{1F525}", "\u{1F7E2}\u{1F7E2}"];
+      ok(rgi.every((body) => feedbackProblem([{ ...ITEMS[0], body: `see ${body} here` }]) === null), "every RGI emoji passes: the keycaps, ⚠️, ©️, 👨‍💻, 👩🏽‍💻, 🏳️‍🌈, England's tag flag, ❤️‍🔥, and two emoji side by side");
+      ok(feedbackProblem([{ ...ITEMS[0], body: "\u{1F3F4}\u{E0067}\u{E007F}" }])?.includes("<U+E0067>") === true, "a tag sequence that is no RGI flag is refused at its first tag character");
     });
 
     section("feedbackSection labels each item, says its kind and place, and fences its text as data (SMD-5327 PR 2b)", () => {

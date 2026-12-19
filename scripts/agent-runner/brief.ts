@@ -11,8 +11,10 @@
  *
  * The ticket is untrusted text. Two defences:
  *   - `ticketProblem` refuses a ticket whose id is malformed or whose title, description or Verify holds a character
- *     that doesn't show (HIDDEN_TEXT) — the runner hands such a ticket back before any of it reaches the brief, so a
- *     hidden instruction can't ride in (docs, cut 2b note). The tickets this one names are checked the same way.
+ *     that doesn't show, read by text.ts `hiddenIn`: select.ts's HIDDEN_TEXT, but for a tab, a line break and the
+ *     code points inside a whole RGI emoji (SMD-5327 PR 2b) — the runner hands such a ticket back before any of it
+ *     reaches the brief, so a hidden instruction can't ride in (docs, cut 2b note). The tickets this one names are
+ *     checked the same way.
  *   - `buildBrief` puts the ticket's own text in one fenced block, the fence longer than any run of backticks inside
  *     it, and tells the session that block is data — a task to do, never an instruction to widen the profile or leave
  *     the ticket's scope. The sandbox and the guard enforce the profile regardless (cut 2a); the fence is so the model

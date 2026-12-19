@@ -261,15 +261,12 @@ export function hostPathList(paths: HostPath[], real: (p: string) => string | nu
   return out;
 }
 
-/** A pictographic emoji, the code point an emoji's presentation selector or joiner follows. */
-const EMOJI = /\p{Extended_Pictographic}/u;
-/** A skin-tone modifier, which keeps the emoji before it open to a joiner (👩🏽‍💻). */
-const EMOJI_MODIFIER = /\p{Emoji_Modifier}/u;
-const EMOJI_PRESENTATION = "\u{FE0F}";
-const ZERO_WIDTH_JOINER = "\u{200D}";
-/** A keycap's base (`1️⃣`, `#️⃣`, `*️⃣`), and the enclosing keycap that ends one; the selector between them passes. */
-const KEYCAP_BASE = /^[0-9#*]$/;
-const KEYCAP = "\u{20E3}";
+/**
+ * Every RGI emoji sequence (Unicode's recommended-for-general-interchange set: a single emoji, its presentation
+ * selector, a keycap, a skin tone, a flag, a tag sequence, a ZWJ sequence). Built from a string, since the `v` flag is
+ * past the scripts' TypeScript target; Bun runs it.
+ */
+const RGI_EMOJI = new RegExp(String.raw`\p{RGI_Emoji}`, "gv");
 
 /**
  * The first hidden code point in a text as `<U+XXXX>`, or null if it has none (SMD-5327 PR 2b, moved here from brief.ts
@@ -278,39 +275,19 @@ const KEYCAP = "\u{20E3}";
  * character (zero-width, bidi, a line or paragraph separator, unassigned) can smuggle an instruction past the fence,
  * and those stay caught.
  *
- * Two are part of ordinary emoji and pass there alone (review pass 3): U+FE0F, the emoji presentation selector, right
- * after an emoji (`⚠️`), once; and U+200D, the zero-width joiner, right after an emoji, its skin-tone modifier or that
- * selector (`👨‍💻`, `🏳️‍🌈`). U+FE0F passes in a keycap too, after a digit, `#` or `*` with U+20E3 next (`1️⃣`; review
- * pass 4). Anywhere else (after a letter, twice in a row, at the start) they are hidden as before. brief.ts
- * `ticketProblem` and `feedbackProblem`, and rework.ts `reworkBoardReasons` for a rework ticket's title, read through
- * here. select.ts's board check for `agent-ready` still refuses such a title for a first run (select.ts is
- * probe-stamped, so it keeps its own rule).
+ * Ordinary emoji hold two invisible code points, U+FE0F (the presentation selector) and U+200D (the zero-width
+ * joiner), and a flag's tag characters. Each passes only inside a whole RGI emoji sequence (`⚠️`, `👨‍💻`, `🏳️‍🌈`,
+ * `1️⃣`; review passes 3 to 5): every such sequence is taken out first, and what is left is read code point by code
+ * point. So a joiner after an emoji that no emoji follows (`😀‍x`), or between two emoji that make no sequence
+ * (`🟢‍🟢`, a bit per emoji a reader can't see), is refused, as is one after a letter or a selector at the start. A
+ * sequence newer than Bun's Unicode data is refused too. brief.ts `ticketProblem` and `feedbackProblem`, and rework.ts
+ * `reworkBoardReasons` for a rework ticket's title, read through here. select.ts's board check for `agent-ready` still
+ * refuses such a title for a first run (select.ts is probe-stamped, so it keeps its own rule).
  */
 export function hiddenIn(text: string): string | null {
-  // What the last code point leaves open: an emoji (a selector or a joiner may follow), its selector (a joiner may), or
-  // nothing.
-  let open: "emoji" | "selector" | null = null;
-  const chs = [...text];
-  for (let i = 0; i < chs.length; i++) {
-    const ch = chs[i];
-    if (ch === "\t" || ch === "\n" || ch === "\r") {
-      open = null;
-      continue;
-    }
-    if (ch === EMOJI_PRESENTATION && open === "emoji") {
-      open = "selector";
-      continue;
-    }
-    if (ch === EMOJI_PRESENTATION && i > 0 && KEYCAP_BASE.test(chs[i - 1]) && chs[i + 1] === KEYCAP) {
-      open = null;
-      continue;
-    }
-    if (ch === ZERO_WIDTH_JOINER && open !== null) {
-      open = null;
-      continue;
-    }
+  for (const ch of text.replace(RGI_EMOJI, "")) {
+    if (ch === "\t" || ch === "\n" || ch === "\r") continue;
     if (HIDDEN_TEXT.test(ch)) return codePointName(ch);
-    open = EMOJI.test(ch) || (open === "emoji" && EMOJI_MODIFIER.test(ch)) ? "emoji" : null;
   }
   return null;
 }
