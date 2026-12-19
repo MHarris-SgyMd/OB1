@@ -2599,6 +2599,99 @@ REST and MCP alike:
   164's function or a helper under it missing, or closed to the server's role. Where a
   table is closed to the role as well, the row says both.
 
+### Support records (SMD-3896)
+
+What a derived thought rests on: each source at the version read, how it bears on the
+thought, and which sets of sources suffice (migration 173, `docs/support-records.md`). An
+argument writes it and two tools read it, over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `capture_thought`'s `support` | `POST /v1/thoughts`, in the body | capture (refused a capture-only key) | the capture's value with `support`: record_support's answer, or null when none was sent |
+| `update_thought`'s `support` | `PATCH /v1/thoughts/{id}`, in the body | write | the edit's value with `support`; `supportOnly` when it came alone |
+| `thought_support` | `GET /v1/thoughts/{id}/support` | read | `{found, thoughtId, origin, state, coverage, thoughtMoved, entries, sets, facetId, writer, recipe, writtenAt}`; `{found: false}` for no thought, with `forgotten: true` for a forgotten one |
+| `thought_dependents` | `GET /v1/thoughts/{id}/dependents?limit=` | read | `{dependents: [{thoughtId, origin, relation, set, facetId}], truncated}` |
+
+- **The argument** is `{entries: [{source_id, source_fingerprint?, relation, set?}],
+  coverage, fingerprint?, recipe?}`, the record `record_support` takes. The schema holds
+  173's shape, so a malformed record is refused before the thought is written
+  (`REFUSED_INPUT`, 400; an error over MCP): 1 to 200 entries, a relation of the five, a
+  set 1 to 200 for every relation but `contradicts`, which is in none, a source at most
+  once in a set, coverage `complete` or `unknown`, a recipe exactly `{model,
+  prompt_version}`, no other key. A source is named by its thought id or by the
+  `client_key` it keeps, as `derived_from` is; a name that is neither goes on as given,
+  and `record_support` refuses it `SOURCE_NOT_FOUND`. The once-in-a-set rule is asked
+  again on the names, before anything is written (review pass 2): one thought named by
+  its id and by its `client_key` in one set is refused `REFUSED_INPUT` too, the entry's
+  path in `issues`.
+- **It is written after the thought, in a write of its own** (the maintainer,
+  2026-12-18): the capture stays one statement, and `record_support`'s locks are never
+  taken inside it. The store sets `ob1.actor` to the key's envelope with its scope, so the
+  record's writer is the key (name, agent id, kind, trust, scope).
+- **Its answer is a value beside the write that stands.** Written: `{ok, unchanged:
+  false, facetId, replacedFacetId, entries, sets, state, fallen, thoughtMoved}`;
+  unchanged (the same record again): `{ok, unchanged: true, facetId, state, fallen,
+  thoughtMoved}`. `state` is the record's as `thought_support` reads it at once; `fallen`
+  each source in a set that has already fallen, a superseded one with its successor
+  (`supersededBy`): a source already superseded is accepted, and said (design record
+  row 11). Refused: `{ok: false, error}` with what 173 named — `BAD_RECORD` (`reason`),
+  `SELF_REFERENCE`, `THOUGHT_NOT_FOUND`, `FORGOTTEN` (`forgottenAt`), `THOUGHT_MOVED`
+  (`fingerprint`, `now`), `SOURCE_NOT_FOUND` (`sources`, each with `forgotten`),
+  `SOURCE_MOVED` (`sources`, each with `fingerprint` and `now`) or `CONCURRENT_RECORD`;
+  `THOUGHT_NOT_FOUND` and `FORGOTTEN` beside a capture or an edit mean the thought was
+  deleted or forgotten between the two writes. A write with no answer the server reads —
+  the store down, a brain before 173, a role without the `support` group, an answer the
+  server does not read — is the server's own `{ok: false, error: "UNAVAILABLE", retryable,
+  reason}`, `reason` one of the server's words (the error itself goes to its log).
+  `store_fault` is retryable: the record was not written, and can be sent again with
+  `update_thought`'s `support` alone. The other three wait on an operator, `retryable`
+  false, and the record sent again meanwhile fails the same way: `no_record_support`
+  (migration 173 is not applied), `no_support_grant` (the server's role lacks the
+  `support` grant group: `bun migrate.ts --grant <role> --groups support`, preflight's
+  `support` row) and `answer_unread` (the server does not read the brain's answer, so the
+  two are of different versions; the brain answered, so the record may stand, and
+  `thought_support` reads it once the two are of one version). The thought stands either
+  way and the tool answers; a record refused can be sent again, mended, with
+  `update_thought`'s `support` alone. MCP's value leaves out the fingerprints and 173's
+  reason, which its text says.
+- **A capture-only key** is refused the argument, `REFUSED_SUPPORT_SCOPE` (403), before
+  any model call, nothing written: its answers would say whether a thought exists (the
+  maintainer, 2026-12-18). Its `derived_from` stays open to it, trimmed as before.
+- **On a capture** it is written on the thought the capture lands on, a new one or one
+  that held the text already; not when a `client_key` matches a thought holding other
+  text, which writes nothing.
+- **On an edit** it is written after the edit; with a change of text, a `fingerprint`
+  given must be the new text's (else `THOUGHT_MOVED`). Alone, it is an update of the
+  record and not of the thought: no embedding and no `update_thought` call,
+  `if_unchanged_since` read against the thought as it stands, and a thought
+  `record_support` does not find, never there or forgotten, `NOT_FOUND`, as an edit's.
+  Alone, a write with no answer the server reads fails the call (nothing else was
+  written). A record cannot be withdrawn here (SMD-5523); `support: null` is refused.
+- **The two writes are two transactions, so a record with no `fingerprint` names the
+  version the call wrote or read**, and an edit landing between them is refused
+  `THOUGHT_MOVED` rather than recorded over (review pass 1): a capture's or a change
+  of text's own text (hashed beside the record's write, `content_fingerprint_of`:
+  `update_thought`'s answer carries no fingerprint, and a read there would see the
+  other edit), the version read just before an edit that leaves the text, or for
+  `support` alone with `if_unchanged_since` the version that check read. Alone without
+  it, `record_support` reads the thought as it stands.
+- **A record written cites its sources** in the opt-in query log, `<writer>/support`
+  (SMD-1719), as a fresh row's `derived_from` does; an unchanged one cites none.
+- **The reads are one level deep.** `thought_support` is `support_of`: a record judged
+  (supported, unsupported or none), a thought known only through `derived_from` listed and
+  not judged (state unknown), each entry's source state. `thought_dependents` is
+  `support_dependents`, asked for one row past `limit` (1 to 1999, default 500) so
+  `truncated` says whether more stand: the cap is one under 173's own clamp of 2000, so
+  that row is always one the brain gives. Neither is a refusal: an id that is no thought
+  answers `thought_support` found false and `thought_dependents` no rows.
+- A role without the `support` grant group, holding the capture group, has
+  `update_thought` with `support` alone fail, naming the table; a capture or an edit with
+  `support` answers, the thought written and its `support` `UNAVAILABLE`
+  (`no_support_grant`). `thought_support` and `thought_dependents` still answer: the
+  capture group holds every table they read. Nothing else fails. Preflight's `support` row
+  checks the functions and the view, and the grant: before 173 a skip, a function or the
+  view missing where 173 stands a failure.
+
 ## Where a tool's logic lives (SMD-2283)
 
 A tool is three pieces, so that the REST core (SMD-2284) calls the same logic the

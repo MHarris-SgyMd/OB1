@@ -75,13 +75,15 @@ export type SearchLogArgs = { query: string; limit: number; threshold: number; r
  * wins for an id named twice. Returns the rows so a caller can batch them with
  * its own.
  */
-export function citeRows(writer: string, pointers: { derived_from?: string[]; supersedes?: string }): ActionRow[] {
+export function citeRows(writer: string, pointers: { derived_from?: string[]; supersedes?: string; support?: string[] }): ActionRow[] {
   const rows = new Map<string, string>();
   for (const id of pointers.derived_from ?? []) rows.set(id.toLowerCase(), `${writer}/derived_from`);
   if (pointers.supersedes) {
     const id = pointers.supersedes.toLowerCase();
     if (!rows.has(id)) rows.set(id, `${writer}/supersedes`);
   }
+  // A support record's sources (SMD-3896 PR 2): each a cite once, under `support`, an id named twice (in two sets) once.
+  for (const id of pointers.support ?? []) if (!rows.has(id.toLowerCase())) rows.set(id.toLowerCase(), `${writer}/support`);
   return [...rows].map(([targetId, tool]) => ({ tool, targetId }));
 }
 
@@ -131,7 +133,8 @@ export function createContext(deps: CoreDeps): Ctx {
   // `fetch`, `update_thought`, `delete_thought` — says the caller opened or
   // touched the target (034's click-through). `<writer>/<pointer>` —
   // `capture_thought/derived_from`, `capture_thought/supersedes`,
-  // `update_thought/supersedes` — says the writer named the target as a source
+  // `update_thought/supersedes`, and since SMD-3896 PR 2 `<writer>/support` for
+  // a support record's sources — says the writer named the target as a source
   // and the database accepted the pointer (SMD-1719's cite). evals/utilization.ts
   // splits cited from opened on the `/` alone, so a new writer that cites names
   // itself the same way and is counted without a code change there.
