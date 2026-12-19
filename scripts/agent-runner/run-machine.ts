@@ -4,8 +4,9 @@
  *
  * The machine says which states a run can be in and, for each, the events it takes and where they lead. It is used as
  * a pure function: `transition(machine, snapshot, event)` gives the next snapshot and runs nothing. No actor is made
- * and no timer set, and XState's snapshot never leaves this file: `project` gives the state in the runner's own shape
- * (run-events.ts `RunState`), so nothing kept later depends on XState's.
+ * and no timer set. `project` gives the state in the runner's own shape (run-events.ts `RunState`), never XState's
+ * snapshot, so nothing kept later depends on XState's. `take` and `stateOf` work on snapshots, for the walk and the
+ * self-check alone.
  *
  * A run's course is five states the events drive: `unclaimed`, in course (`claimed`), `publishing`, `published` and
  * `settled`, with a rework round's own record in a sixth (`round`). Three of them split by what the record holds
@@ -55,7 +56,6 @@ export const runMachine = setup({
     claimRecorded: ({ context }) => context.claim !== null,
     claimEndSaid: ({ context }) => context.claimEnd !== null,
     atGate: ({ context }) => context.step === "gate",
-    prRecorded: ({ context }) => context.pr !== null,
     /**
      * The publish comes only for a commit that passed its gate (live.ts: a run with no outcome and something to
      * publish). The verdict is read at the gate alone, so a run with one that passed is at its gate.
@@ -93,6 +93,10 @@ export const runMachine = setup({
     owesForARound: ({ event }) => event.type === "step-owed" && event.kind !== "publish" && event.kind !== "release",
     /** An owed step of this kind is there to come off; a release comes off by `claim-ended` alone. */
     takesOffAnOwedStep: ({ context, event }) => (event.type === "step-landed" || event.type === "step-dropped") && event.kind !== "release" && context.owed.includes(event.kind),
+    /** A hand-back begins with its release: the writes that owe one after a settle put the release first (live.ts `handBackAhead`, reconcile.ts `handBackSteps`). */
+    beginsItsHandBack: ({ event }) => event.type === "step-owed" && event.kind === "release",
+    /** A round that died after its published run settled has its push written a `maybe` (reconcile.ts `settleRound`); nothing settles a push on a settled record. */
+    aPushLeftUnknown: ({ context, event }) => event.type === "round-pushed" && event.landed === "maybe" && context.pr !== null,
     /** How a claim ended is said, apart from a settle, by the write that takes its owed release off. Only a record that names a claim owes one. */
     owesItsRelease: ({ context }) => context.owed.includes("release"),
     ofTheRoundInCourse: ({ context, event }) => (event.type === "round-head-written" || event.type === "round-ended") && event.n === context.rework,
@@ -222,13 +226,16 @@ export const runMachine = setup({
         "token-deleted": { guard: "claimEndSaid", target: ".judge", actions: "deleteToken" },
         "round-ended": { guard: "ofTheRoundInCourse", actions: "endRound" },
         // A round that died is settled by step 0 after its published run was: its push is written a `maybe` then.
-        "round-pushed": { guard: "prRecorded", actions: "noted" },
+        "round-pushed": { guard: "aPushLeftUnknown", actions: "noted" },
       },
       states: {
         judge: { always: [{ guard: "handBackNotBegun", target: "stranded" }, { guard: "owesSomething", target: "owed" }, { target: "finished" }] },
         stranded: {
           on: {
-            "step-owed": { guard: "owesAfterSettling", target: "judge", actions: "owe" },
+            "step-owed": { guard: "beginsItsHandBack", target: "judge", actions: "owe" },
+            // A run() that threw after its outcome was written, its record then unwritable, is released from memory
+            // and its token deleted (live.ts), as one that threw before its outcome is.
+            "token-deleted": { target: "judge", actions: "deleteToken" },
           },
         },
         owed: {

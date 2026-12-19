@@ -6,13 +6,13 @@
  * names. It also makes the design page's table of transitions from it: for each state and event, the states the event
  * can lead to.
  *
- * The machine keeps a few fields beside its state, and what a run owes has no bound, so the walk takes states apart
+ * The machine keeps a few fields beside its state, and what a run owes has no bound, so the walk tells states apart
  * only as far as the machine's own conditions do (`nodeKey`): the state's name; the step; whether the gate passed;
  * whether a claim is recorded, whether something is at its token path, whether the record says how it ended, and
  * whether a PR is recorded; whether a release or a publish is owed, and how many other steps, counted to two; and the
- * rework round in course. Two states alike in all of these take the same events, to states alike in them, with two
- * exceptions the self-check leaves out when it holds this: taking an owed step off asks for a step of that very kind,
- * and a count past two is kept as two.
+ * rework round in course. Two states alike in all of these take the same events, to states alike in them, but for
+ * two things: taking an owed step off asks for a step of that very kind, so the self-check compares that among states
+ * that owe the same steps; and a count past two is kept as two.
  *
  * Only the self-check loads this file (run-machine-check.ts), through install.ts `loadPackaged`: no tick walks the
  * graph. It imports a package, so the consistency checker's check 66 lists it.
@@ -22,8 +22,12 @@ import { getAdjacencyMap } from "xstate/graph";
 import type { RunEvent, RunState, RunStateName } from "./run-events.ts";
 import { runMachine, stateOf, type RunSnapshot } from "./run-machine.ts";
 
-/** A walk of the machine: each state it met, by its key and name, with the one such state the walk stood in, and each event a state took, with where it led. */
-export type RunGraph = { nodes: { key: string; name: RunStateName; state: RunState }[]; edges: { from: string; event: RunEvent; to: string }[] };
+/**
+ * A walk of the machine: each state it met, by its key and name, with the one such state the walk stood in; and each
+ * event a state took, with where it led, by key and as the very state the event gave, which may be another of that key
+ * than the one the walk stood in.
+ */
+export type RunGraph = { nodes: { key: string; name: RunStateName; state: RunState }[]; edges: { from: string; event: RunEvent; to: string; gave: RunState }[] };
 
 /** What tells two states of the walk apart: no more than the machine's conditions read. */
 export function nodeKey(snapshot: RunSnapshot): string {
@@ -45,7 +49,7 @@ export function walkRunMachine(events: readonly RunEvent[], limit = 1_000_000): 
     const from = node.state as RunSnapshot;
     nodes.push({ key, name: stateOf(from).name, state: stateOf(from) });
     for (const t of Object.values(node.transitions) as { event: RunEvent; state: RunSnapshot }[]) {
-      if (from.can(t.event)) edges.push({ from: key, event: t.event, to: nodeKey(t.state) });
+      if (from.can(t.event)) edges.push({ from: key, event: t.event, to: nodeKey(t.state), gave: stateOf(t.state) });
     }
   }
   return { nodes, edges };

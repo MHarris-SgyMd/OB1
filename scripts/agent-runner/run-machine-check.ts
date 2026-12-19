@@ -20,8 +20,9 @@
  * The machine imports a package, so it is loaded through install.ts `loadPackaged`, which loads nothing for a start
  * without the runner's three flags: without `--no-install` Bun would ask the registry for a package it couldn't find.
  * Started without them, as every other self-check is, this starts itself again with them and gives that child's
- * exit. From any checkout but the runner's install the loader checks nothing and loads the checkout's own
- * `scripts/node_modules`, which `bun install --frozen-lockfile` in `scripts/` puts there.
+ * exit. The loader is given a made-up state directory, so it checks nothing, from the install too, and loads the
+ * checkout's own `scripts/node_modules`, which `bun install --frozen-lockfile` in `scripts/` puts there. What it has
+ * of the runner's way of loading is the flags and the path.
  *
  *   bun scripts/agent-runner/run-machine-check.ts --self-check
  *   bun scripts/agent-runner/run-machine-check.ts --tables
@@ -43,6 +44,8 @@ type Graph = typeof import("./run-machine-graph.ts");
 /** The repository this file is in, by its whole path: what the loader loads from. */
 const HERE = resolve(import.meta.dir, "..", "..");
 const DESIGN_PAGE = "docs/agent-runner.md";
+/** Set for the one start this check makes of itself, so that start never makes another. */
+const RESTARTED = "RUN_MACHINE_CHECK_RESTARTED";
 
 /** The machine and its walk, loaded as the runner loads a file that imports a package. The state directory is made up, so nothing is checked and git is never asked. */
 async function load(): Promise<{ ok: true; machine: Machine; graph: Graph } | { ok: false; problem: string }> {
@@ -139,7 +142,7 @@ const REFUSED_BESIDE: readonly { name: string; when: (r: RunRecord) => boolean }
   { name: "settled `published` with no PR", when: (r) => !isRound(r) && r.outcome === "published" && r.pr === null },
   { name: "a claim recorded lost on a round's record", when: (r) => isRound(r) && r.claimLost !== undefined },
   { name: "a settle's own word of the claim's end that is neither lost nor gone", when: (r) => r.outcome !== null && r.pr !== null && r.owed.some((o) => o.kind === "release") && (r.claimEnd === "released" || r.claimEnd === "ended") },
-  { name: "a release owed twice", when: (r) => r.owed.filter((o) => o.kind === "release").length > 1 },
+  { name: "a release owed twice (step 0's settle of a run that died would write one over a record from 2026-12-01 that owed its release with no outcome)", when: (r) => r.owed.filter((o) => o.kind === "release").length > 1 },
 ];
 
 /** Every combination of the fields `classify` reads, by `classify` and by the machine, against the reasons given. */
@@ -182,7 +185,8 @@ const TO_PUBLISHED: readonly (readonly [RunEvent, RunStateName])[] = [...TO_GATE
  */
 const COURSES: readonly Course[] = [
   { name: "a work failure the live run hands back: its outcome first (run.ts), then its hand-back written ahead, each step coming off as it lands", steps: [...TO_WORK, [{ type: "session-ended", role: "worker" }, "running"], [{ type: "settled", outcome: "work-failure", owes: [] }, "stranded"], ...owe(HAND_BACK, "owed"), [{ type: "claim-ended", how: "released" }, "owed"], [{ type: "token-deleted" }, "owed"], ...land(["move", "label", "comment"], "owed", "finished")], leaves: { name: "finished", step: "work", outcome: "work-failure", claim: "c1", token: "none", claimEnd: "released", claimLost: false, pr: null, prEnd: null, owed: [], gate: null, workerSession: true, rework: null } },
-  { name: "an environment failure before the worker: the stranded run owes a comment before its release, and is stranded until the release is owed", steps: [[{ type: "started" }, "unclaimed"], [{ type: "claim-recorded", claim: "c1" }, "running"], [{ type: "settled", outcome: "env-failure", owes: [] }, "stranded"], [{ type: "step-owed", kind: "comment" }, "stranded"], [{ type: "step-owed", kind: "release" }, "owed"], [{ type: "claim-ended", how: "released" }, "owed"], [{ type: "step-landed", kind: "comment" }, "finished"]] },
+  { name: "an environment failure before the worker: run.ts writes the outcome, and the run is stranded until the live run's hand-back, which begins with its release", steps: [[{ type: "started" }, "unclaimed"], [{ type: "claim-recorded", claim: "c1" }, "running"], [{ type: "settled", outcome: "env-failure", owes: [] }, "stranded"], ...owe(["release", "move", "comment"], "owed"), [{ type: "claim-ended", how: "released" }, "owed"], [{ type: "token-deleted" }, "owed"], ...land(["move", "comment"], "owed", "finished")] },
+  { name: "a run() that threw after its outcome was written, its record then unwritable: released from memory and its token deleted by the live run, with nothing in the record to say so", steps: [...TO_WORK, [{ type: "session-ended", role: "worker" }, "running"], [{ type: "settled", outcome: "work-failure", owes: [] }, "stranded"], [{ type: "token-deleted" }, "finished"]] },
   { name: "a pass not asked to publish: settled at its gate with its hand-back in the same write (live.ts settleEnd)", steps: [...TO_GATE, [{ type: "settled", outcome: "passed", owes: [...HAND_BACK] }, "owed"], [{ type: "claim-ended", how: "released" }, "owed"], [{ type: "token-deleted" }, "owed"], ...land(["move", "label", "comment"], "owed", "finished")] },
   { name: "published, read open by a tick, CI said, then found merged: settled with its release, its branch's deletion and its comment owed", steps: [...TO_PUBLISHED, [{ type: "token-seen", at: "file" }, "published"], [{ type: "pr-read", state: "open" }, "published"], [{ type: "ticket-read", state: "open" }, "published"], [{ type: "renewal-answered", answer: "held" }, "published"], [{ type: "claim-renewed" }, "published"], [{ type: "ci-said", passed: true }, "published"], [{ type: "step-owed", kind: "comment" }, "published"], [{ type: "step-landed", kind: "comment" }, "published"], [{ type: "bound-passed", bound: "lease" }, "published"], [{ type: "pr-read", state: "merged" }, "published"], [{ type: "settled", outcome: "published", owes: ["release", "branch", "comment"], pr: "merged" }, "owed"], [{ type: "claim-ended", how: "released" }, "owed"], [{ type: "token-deleted" }, "owed"], ...land(["branch", "comment"], "owed", "finished"), [{ type: "bound-passed", bound: "report-read" }, "finished"], [{ type: "pr-read", state: "merged" }, "finished"]], leaves: { name: "finished", step: "publish", outcome: "published", claim: "c1", token: "none", claimEnd: "released", claimLost: false, pr: 7, prEnd: "merged", owed: [], gate: true, workerSession: true, rework: null } },
   { name: "a publish left owed, its try stopped; a later tick finds the App's PR on GitHub, and the owed publish comes off", steps: [...TO_GATE, [{ type: "stepped", to: "publish" }, "publishing"], [{ type: "branch-pushed", landed: "maybe" }, "publishing"], [{ type: "publish-stopped", at: "push" }, "publishing"], [{ type: "step-owed", kind: "publish" }, "publishing"], [{ type: "token-seen", at: "file" }, "publishing"], [{ type: "pr-read", state: "unread" }, "publishing"], [{ type: "renewal-answered", answer: "held" }, "publishing"], [{ type: "claim-renewed" }, "publishing"], [{ type: "pr-read", state: "open" }, "publishing"], [{ type: "pr-opened", pr: 7 }, "published"], [{ type: "step-landed", kind: "publish" }, "published"], [{ type: "step-owed", kind: "comment" }, "published"], [{ type: "step-owed", kind: "move" }, "published"]], leaves: { name: "published", step: "publish", outcome: null, claim: "c1", token: "file", claimEnd: null, claimLost: false, pr: 7, prEnd: null, owed: ["comment", "move"], gate: true, workerSession: true, rework: null } },
@@ -192,13 +196,13 @@ const COURSES: readonly Course[] = [
   { name: "a run with no outcome whose token is gone: released, then settled with nothing owed", steps: [...TO_WORK, [{ type: "token-seen", at: "none" }, "released"], [{ type: "settled", outcome: "work-failure", owes: [] }, "finished"]] },
   { name: "a run() that threw with its record unwritable: released from memory and its token deleted by the live run, then settled by step 0 with nothing owed", steps: [...TO_WORK, [{ type: "token-deleted" }, "released"], [{ type: "token-seen", at: "none" }, "released"], [{ type: "settled", outcome: "work-failure", owes: [] }, "finished"]], leaves: { name: "finished", step: "work", outcome: "work-failure", claim: "c1", token: "none", claimEnd: null, claimLost: false, pr: null, prEnd: null, owed: [], gate: null, workerSession: true, rework: null } },
   { name: "a record from before `claimEnd` was kept (2026-12-01): settled at its publish with nothing written ahead, its release landed and its token deleted, and nothing in it to say so", steps: [...TO_GATE, [{ type: "stepped", to: "publish" }, "publishing"], [{ type: "settled", outcome: "work-failure", owes: [] }, "stranded"], [{ type: "token-seen", at: "none" }, "finished"]] },
-  { name: "a round that died after its published run's PR merged with the round's push unread: its entry ended and its push written a maybe on the settled record", steps: [...TO_PUBLISHED, [{ type: "round-began", n: 1 }, "reworking"], [{ type: "round-head-written", n: 1 }, "reworking"], [{ type: "pr-read", state: "merged" }, "reworking"], [{ type: "settled", outcome: "published", owes: ["release", "branch", "comment"], pr: "merged" }, "owed"], [{ type: "round-pushed", n: 1, landed: "maybe" }, "owed"], [{ type: "round-ended", n: 1 }, "owed"], [{ type: "claim-ended", how: "released" }, "owed"], ...land(["branch", "comment"], "owed", "finished"), [{ type: "round-pushed", n: 1, landed: "no" }, "finished"]] },
+  { name: "a round that died after its published run's PR merged with the round's push unread: its entry ended and its push written a maybe on the settled record", steps: [...TO_PUBLISHED, [{ type: "round-began", n: 1 }, "reworking"], [{ type: "round-head-written", n: 1 }, "reworking"], [{ type: "pr-read", state: "merged" }, "reworking"], [{ type: "settled", outcome: "published", owes: ["release", "branch", "comment"], pr: "merged" }, "owed"], [{ type: "round-pushed", n: 1, landed: "maybe" }, "owed"], [{ type: "round-ended", n: 1 }, "owed"], [{ type: "claim-ended", how: "released" }, "owed"], ...land(["branch", "comment"], "owed", "finished")] },
   { name: "a token that is no plain file still counts as held", steps: [...TO_WORK, [{ type: "token-seen", at: "none" }, "released"], [{ type: "token-seen", at: "odd" }, "running"]] },
   { name: "a record that never named its claim: settled no-op", steps: [[{ type: "started" }, "unclaimed"], [{ type: "settled", outcome: "no-op", owes: [] }, "finished"]] },
   { name: "a run made without a claim (run.ts's own check; a live run before the claim's id was kept): through its steps to a failed gate, settled by run.ts with nothing owed", steps: [[{ type: "started" }, "unclaimed"], [{ type: "stepped", to: "work" }, "unclaimed"], [{ type: "session-began", role: "worker" }, "unclaimed"], [{ type: "session-ended", role: "worker" }, "unclaimed"], [{ type: "stepped", to: "review" }, "unclaimed"], [{ type: "session-began", role: "review" }, "unclaimed"], [{ type: "session-ended", role: "review" }, "unclaimed"], [{ type: "stepped", to: "gate" }, "unclaimed"], [{ type: "gate-read", pass: false }, "unclaimed"], [{ type: "settled", outcome: "work-failure", owes: [] }, "finished"]], leaves: { name: "finished", step: "gate", outcome: "work-failure", claim: null, token: "none", claimEnd: null, claimLost: false, pr: null, prEnd: null, owed: [], gate: false, workerSession: true, rework: null } },
   { name: "a published run whose token is gone when its PR is found closed: the settle says the claim is lost and still owes its release, until the brain's row answers", steps: [...TO_PUBLISHED, [{ type: "token-seen", at: "none" }, "published"], [{ type: "pr-read", state: "closed" }, "published"], [{ type: "settled", outcome: "published", owes: ["release", "branch", "label", "comment"], pr: "closed", claim: "lost" }, "owed"], [{ type: "claim-ended", how: "ended" }, "owed"], ...land(["branch"], "owed", "owed"), [{ type: "step-dropped", kind: "label" }, "owed"], [{ type: "step-dropped", kind: "comment" }, "finished"]] },
   { name: "a published run whose claim the brain has no more, found while its PR can't be read: recorded lost, then taken once the PR is read, the settle saying the claim is gone and owing no release", steps: [...TO_PUBLISHED, [{ type: "pr-read", state: "unread" }, "published"], [{ type: "renewal-answered", answer: "taken" }, "published"], [{ type: "claim-lost", closed: false }, "published"], [{ type: "pr-read", state: "open" }, "published"], [{ type: "settled", outcome: "handed-over", owes: ["label", "comment"], pr: "taken", claim: "gone" }, "owed"], [{ type: "token-deleted" }, "owed"], ...land(["label", "comment"], "owed", "finished")] },
-  { name: "a run settled in course whose token a person then deletes: no longer stranded, it owes what is left, and a ticket read or a report's read changes nothing", steps: [...TO_WORK, [{ type: "settled", outcome: "work-failure", owes: [] }, "stranded"], [{ type: "step-owed", kind: "comment" }, "stranded"], [{ type: "token-seen", at: "none" }, "owed"], [{ type: "ticket-read", state: "open" }, "owed"], [{ type: "pr-read", state: "none" }, "owed"], [{ type: "bound-passed", bound: "report-read" }, "owed"], [{ type: "step-landed", kind: "comment" }, "finished"]] },
+  { name: "a run step 0 settled whose token a person then deletes: the release is answered `lost` from what the brain lists, and what was still owed of its hand-back is dropped; a ticket read or a report's read on the way changes nothing", steps: [...TO_WORK, [{ type: "settled", outcome: "work-failure", owes: [...HAND_BACK] }, "owed"], [{ type: "token-seen", at: "none" }, "owed"], [{ type: "ticket-read", state: "open" }, "owed"], [{ type: "pr-read", state: "none" }, "owed"], [{ type: "bound-passed", bound: "report-read" }, "owed"], [{ type: "claim-ended", how: "lost" }, "owed"], [{ type: "step-dropped", kind: "move" }, "owed"], [{ type: "step-dropped", kind: "label" }, "owed"], [{ type: "step-dropped", kind: "comment" }, "finished"]] },
   { name: "a settled record whose token is seen again after its delete failed stays finished: the record says how the claim ended", steps: [...TO_WORK, [{ type: "settled", outcome: "work-failure", owes: ["release"] }, "owed"], [{ type: "claim-ended", how: "released" }, "finished"], [{ type: "token-seen", at: "file" }, "finished"], [{ type: "token-deleted" }, "finished"]] },
   { name: "published, a rework round, published again; a second round in course when the PR merges, its entry ended after; of two comments owed, CI's and the merge's, one lands", steps: [...TO_PUBLISHED, [{ type: "round-began", n: 1 }, "reworking"], [{ type: "round-head-written", n: 1 }, "reworking"], [{ type: "round-pushed", n: 1, landed: "yes" }, "reworking"], [{ type: "round-ended", n: 1 }, "published"], [{ type: "ci-said", passed: false }, "published"], [{ type: "step-owed", kind: "comment" }, "published"], [{ type: "step-owed", kind: "label" }, "published"], [{ type: "round-began", n: 2 }, "reworking"], [{ type: "round-head-written", n: 2 }, "reworking"], [{ type: "pr-read", state: "merged" }, "reworking"], [{ type: "round-pushed", n: 2, landed: "yes" }, "reworking"], [{ type: "step-dropped", kind: "label" }, "reworking"], [{ type: "settled", outcome: "published", owes: ["release", "branch", "comment"], pr: "merged" }, "owed"], [{ type: "round-ended", n: 2 }, "owed"], [{ type: "step-landed", kind: "comment" }, "owed"]], leaves: { name: "owed", step: "publish", outcome: "published", claim: "c1", token: "file", claimEnd: null, claimLost: false, pr: 7, prEnd: "merged", owed: ["release", "branch", "comment"], gate: true, workerSession: true, rework: null } },
   { name: "a round that died with its push unknown: its entry ended, the push settled from the PR after", steps: [...TO_PUBLISHED, [{ type: "round-began", n: 1 }, "reworking"], [{ type: "round-head-written", n: 1 }, "reworking"], [{ type: "round-pushed", n: 1, landed: "maybe" }, "reworking"], [{ type: "round-ended", n: 1 }, "published"], [{ type: "round-pushed", n: 1, landed: "no" }, "published"]] },
@@ -258,6 +262,8 @@ const REFUSED: readonly { name: string; before: readonly RunEvent[]; event: RunE
   { name: "how a claim ended, said a second time", before: [...TO_WORK.map((s) => s[0]), { type: "settled", outcome: "work-failure", owes: ["release", "comment"] }, { type: "claim-ended", how: "released" }], event: { type: "claim-ended", how: "lost" }, in: "owed" },
   { name: "a release owed once the record says how the claim ended", before: [...TO_GATE.map((s) => s[0]), { type: "stepped", to: "publish" }, { type: "token-seen", at: "none" }, { type: "settled", outcome: "handed-over", owes: ["label"], claim: "lost" }], event: { type: "step-owed", kind: "release" }, in: "owed" },
   { name: "a round's push written on a settled run that has no PR", before: [...TO_WORK.map((s) => s[0]), { type: "settled", outcome: "work-failure", owes: ["release"] }], event: { type: "round-pushed", n: 1, landed: "maybe" }, in: "owed" },
+  { name: "a hand-back begun with a step other than its release", before: [...TO_WORK.map((s) => s[0]), { type: "settled", outcome: "work-failure", owes: [] }], event: { type: "step-owed", kind: "comment" }, in: "stranded" },
+  { name: "a round's push settled on a record that is itself settled", before: [...TO_PUBLISHED.map((s) => s[0]), { type: "round-began", n: 1 }, { type: "settled", outcome: "published", owes: ["release"], pr: "merged" }], event: { type: "round-pushed", n: 1, landed: "no" }, in: "owed" },
   { name: "a publish owed after settling", before: [...TO_WORK.map((s) => s[0]), { type: "settled", outcome: "work-failure", owes: ["release"] }], event: { type: "step-owed", kind: "publish" }, in: "owed" },
   { name: "a token deleted before the record says how the claim ended", before: [...TO_WORK.map((s) => s[0]), { type: "settled", outcome: "work-failure", owes: ["release"] }], event: { type: "token-deleted" }, in: "owed" },
   { name: "a step owed by a finished run", before: [{ type: "started" }, { type: "settled", outcome: "no-op", owes: [] }], event: { type: "step-owed", kind: "comment" }, in: "finished" },
@@ -437,6 +443,29 @@ export async function selfCheck(): Promise<number> {
   const tookText = fielded.filter((e) => eventProblem(e) === null).map((e) => JSON.stringify(e).slice(0, 100));
   const withFields = new Set(fielded.map((e) => e.type)).size;
   ok(tookText.length === 0 && withFields === RUN_EVENTS.filter((e) => e.fields.length > 0).length, `no field of any event takes a sentence: each field of each sample, given one, makes the value no event (${fielded.length} values over the ${withFields} events that have a field)${tookText.length ? `; taken: ${tookText.slice(0, 2).join("; ")}` : ""}`);
+  // Where the code makes each event today is written by hand: what can be held of it is that each function, type or
+  // constant it names is declared in the file it names it of.
+  const whereNamed = (RUN_EVENTS as readonly RunEventSpec[]).flatMap((e) => {
+    const found: { event: string; file: string; name: string }[] = [];
+    let file = "";
+    for (const m of e.where.matchAll(/([a-z-]+\.ts)|`([A-Za-z_][A-Za-z0-9_]*)`/g)) {
+      if (m[1] !== undefined) file = m[1];
+      else if (file !== "") found.push({ event: e.type, file, name: m[2] });
+    }
+    return found;
+  });
+  const sources = new Map<string, string>();
+  const undeclared = whereNamed.filter((w) => {
+    if (!sources.has(w.file)) {
+      try {
+        sources.set(w.file, readFileSync(join(import.meta.dir, w.file), "utf8"));
+      } catch {
+        sources.set(w.file, "");
+      }
+    }
+    return !new RegExp(`\\b(?:function|const|type)\\s+${w.name}\\b`).test(sources.get(w.file) ?? "");
+  }).map((w) => `${w.event}: ${w.file} declares no ${w.name}`);
+  ok(undeclared.length === 0 && whereNamed.length > 50, `each function, type or constant an event's "where" names is declared in the file it names it of (${whereNamed.length} names in ${sources.size} files); that the function makes the event's write or read is the author's reading${undeclared.length ? `; not ${undeclared.slice(0, 4).join("; ")}` : ""}`);
   const names = Object.values(STATE_NAMES);
   const listed = RUN_STATES.map((s) => s.name as RunStateName);
   // Asked of the machine itself: a state added to it and to no list is a state with no name.
@@ -574,11 +603,14 @@ export async function selfCheck(): Promise<number> {
   const deadEnds = listed.filter((n) => !leaving.has(n));
   ok(deadEnds.join(" ") === "round-finished", `the one state no event leads to another from is round-finished; finished has one, to stranded (${deadEnds.join(", ") || "none"})`);
   // No state the walk stands in is one the list names: a reason the machine holds on one route and not on another is none.
-  const named = walk.nodes.filter((n) => n.name !== "new").map((n) => ({ n, reason: IMPOSSIBLE_RECORDS.find((x) => isImpossible(x, { round: n.name.startsWith("round"), settled: n.state.outcome !== null, owed: n.state.owed, claimed: n.state.claim !== null, token: n.state.token, claimEnded: n.state.claimEnd !== null, pr: n.state.pr !== null, step: n.state.step })) })).filter((x) => x.reason !== undefined);
-  ok(named.length === 0, `no state the walk reaches is one the list names impossible, by any route (${walk.nodes.length} states, ${IMPOSSIBLE_RECORDS.length} reasons)${named.length ? `: ${named.length} are, the first ${named[0].n.key} (${named[0].reason?.name})` : ""}`);
+  // Each state an event gave is asked, not one for each key: two states alike by the key can owe other steps, and a
+  // reason reads which.
+  const gave = [...walk.nodes.map((n) => n.state), ...walk.edges.map((e) => e.gave)].filter((st) => st.name !== "new");
+  const named = gave.map((st) => ({ st, reason: IMPOSSIBLE_RECORDS.find((x) => isImpossible(x, { round: st.name.startsWith("round"), settled: st.outcome !== null, owed: st.owed, claimed: st.claim !== null, token: st.token, claimEnded: st.claimEnd !== null, pr: st.pr !== null, step: st.step })) })).filter((x) => x.reason !== undefined);
+  ok(named.length === 0, `no state the walk reaches is one the list names impossible, by any route it walks: each state an event gave is asked (${gave.length} states, ${IMPOSSIBLE_RECORDS.length} reasons)${named.length ? `: ${named.length} are, the first ${JSON.stringify(named[0].st).slice(0, 240)} (${named[0].reason?.name})` : ""}`);
   // What tells the walk's states apart is enough: of states met on the courses, the refused lists and the random
-  // records, any two alike by the key take the same events, to states alike by it. Two events are left out, as the
-  // walk's own words say: a step coming off asks for one of that very kind.
+  // records, any two alike by the key take the same events, to states alike by it. A step coming off asks for one of
+  // that very kind, which the key doesn't hold: those two events are compared among states that owe the same steps.
   const met = new Map<string, Map<string, ReturnType<typeof startSnapshot>>>();
   const meet = (events: readonly RunEvent[]): void => {
     let s = startSnapshot();
@@ -599,19 +631,40 @@ export async function selfCheck(): Promise<number> {
     const { r, token } = randomRecord(again);
     meet(impliedEvents(r, token));
   }
-  const compared = SAMPLES.filter((e) => e.type !== "step-landed" && e.type !== "step-dropped");
   const apart: string[] = [];
   let pairs = 0;
+  let owingAlike = 0;
   for (const [key, alike] of met) {
     if (alike.size < 2) continue;
     pairs += alike.size - 1;
-    for (const e of compared) {
-      const to = new Set([...alike.values()].map((s) => { const n = take(s, e); return n === null ? "refused" : loaded.graph.nodeKey(n); }));
-      if (to.size > 1 && apart.length < 3) apart.push(`${key} on ${JSON.stringify(e)}: ${[...to].join(" | ").slice(0, 200)}`);
-      else if (to.size > 1) apart.push("");
+    const all = [...alike.values()];
+    const byOwed = new Map<string, typeof all>();
+    for (const st of all) byOwed.set([...stateOf(st).owed].sort().join(","), [...(byOwed.get([...stateOf(st).owed].sort().join(",")) ?? []), st]);
+    owingAlike += [...byOwed.values()].reduce((a, g) => a + g.length - 1, 0);
+    for (const e of SAMPLES) {
+      for (const group of e.type === "step-landed" || e.type === "step-dropped" ? [...byOwed.values()] : [all]) {
+        const to = new Set(group.map((st) => { const n = take(st, e); return n === null ? "refused" : loaded.graph.nodeKey(n); }));
+        if (to.size > 1 && apart.length < 3) apart.push(`${key} on ${JSON.stringify(e)}: ${[...to].join(" | ").slice(0, 200)}`);
+        else if (to.size > 1) apart.push("");
+      }
     }
   }
-  ok(apart.length === 0 && pairs > 50, `what tells the walk's states apart is all the machine's conditions read: of ${met.size} such states met on the courses, the refused lists and 3,000 of the random records, ${pairs} pairs alike by it take each of ${compared.length} sample events alike${apart.length ? `: ${apart.length} differ, among them ${apart.filter(Boolean).join("; ")}` : ""}`);
+  // And whether a step comes off at all rests on the state's name and what it owes, whatever else the run holds.
+  const byNameAndOwed = new Map<string, ReturnType<typeof startSnapshot>[]>();
+  for (const alike of met.values()) for (const st of alike.values()) {
+    const k = `${stateOf(st).name} owing ${[...stateOf(st).owed].sort().join(",") || "nothing"}`;
+    byNameAndOwed.set(k, [...(byNameAndOwed.get(k) ?? []), st]);
+  }
+  for (const [k, group] of byNameAndOwed) {
+    if (group.length < 2) continue;
+    for (const e of SAMPLES) {
+      if (e.type !== "step-landed" && e.type !== "step-dropped") continue;
+      const taken = new Set(group.map((st) => take(st, e) !== null));
+      if (taken.size > 1 && apart.length < 3) apart.push(`${k} on ${JSON.stringify(e)}: taken by some and not by others`);
+      else if (taken.size > 1) apart.push("");
+    }
+  }
+  ok(apart.length === 0 && pairs > 50 && owingAlike > 20, `what tells the walk's states apart is what the machine's conditions read, as far as a sample shows: of ${met.size} such states met on the courses, the refused lists and 3,000 of the random records (of the walk's ${walk.nodes.length}), ${pairs} pairs alike by it take each of the ${SAMPLES.length} sample events alike, a step coming off compared among the ${owingAlike} pairs that also owe the same steps, and taken or not alike by every state of one name that owes the same${apart.length ? `: ${apart.length} differ, among them ${apart.filter(Boolean).join("; ")}` : ""}`);
   // The walk tells states apart only as far as it says the machine's conditions read (run-machine-graph.ts `nodeKey`).
   // Were it to leave one out, it would miss what the left-out field allows: each step of each course, written by hand,
   // must be one it found.
@@ -635,7 +688,7 @@ export async function selfCheck(): Promise<number> {
     const there = tableIn(page, name);
     const lines = made[name].split("\n");
     const at = there === null ? -1 : lines.findIndex((line, k) => line !== there.split("\n")[k]);
-    ok(there === made[name], `${DESIGN_PAGE}'s table of ${name === "impossible" ? "the combinations no run reaches" : `the ${name}`} is the one made from the ${name === "transitions" ? "walk" : "list"} (${lines.length - 2} rows)${there === null ? ": its markers aren't there, once each" : there === made[name] ? "" : `: it differs${at >= 0 ? ` at line ${at + 1} of the table (its heading is line 1), made as ${lines[at].slice(0, 160)}` : ", the page's being longer"}; \`--tables\` prints them`}`);
+    ok(there === made[name], `${DESIGN_PAGE}'s table of ${name === "impossible" ? "the combinations no run reaches" : `the ${name}`} is the one made from the ${name === "transitions" ? "walk" : "list"} (${lines.length - 2} rows)${there === null ? `: its two markers aren't each there once (${page.split(MARK(name).start).length - 1} of its start, ${page.split(MARK(name).end).length - 1} of its end)` : there === made[name] ? "" : `: it differs${at >= 0 ? ` at line ${at + 1} of the table (its heading is line 1), made as ${lines[at].slice(0, 160)}` : ", the page's being longer"}; \`bun scripts/agent-runner/run-machine-check.ts --tables\` prints the four, each between its markers, to put in the page's place of them`}`);
   }
   return done();
 }
@@ -660,8 +713,14 @@ if (import.meta.main) {
   }
   // The machine loads only in a process started with the runner's flags (install.ts loadPackaged): started without
   // them, this starts itself again with them, and gives that child's exit.
-  if (startFlagsProblem(process.execArgv) !== null) {
-    const child = Bun.spawnSync([process.execPath, ...START_FLAGS, import.meta.path, ...process.argv.slice(2)], { stdio: ["ignore", "inherit", "inherit"] });
+  const unflagged = startFlagsProblem(process.execArgv);
+  if (unflagged !== null) {
+    // Once only: a start that the restart itself made and that still lacks the flags says so, and starts nothing more.
+    if (process.env[RESTARTED] === "1") {
+      console.error(`run-machine-check.ts started itself again with the runner's flags, and the start it made still reads as one without them: ${unflagged}`);
+      process.exit(2);
+    }
+    const child = Bun.spawnSync([process.execPath, ...START_FLAGS, import.meta.path, ...process.argv.slice(2)], { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, [RESTARTED]: "1" } });
     process.exit(child.exitCode ?? 1);
   }
   process.exit(tablesAsked ? await printTables() : await selfCheck());
