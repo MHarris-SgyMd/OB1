@@ -21,6 +21,7 @@ import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
 } from "./record.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import { GITHUB_MAIN_REF } from "./github.ts";
 import { COMMITS_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, fileCapProblem, parseTree, sizeProblem } from "./size.ts";
 import { hostNameSpellings, type HostPath } from "./text.ts";
 
@@ -345,7 +346,7 @@ export async function selfCheck(): Promise<number> {
       await ok(() => readsFail(flipped, `brings in ${firstHead.slice(0, 9)}`) && JSON.stringify(flipped.ciCheckFiles) === "[]", "a merge with main as its first parent, the head second, is refused (review pass 4)");
       // Review pass 5: ciBase must be in main. The round's own merge passes every other check (in the branch's history,
       // no merge above it), and would read the first run's changes as main's, dropping its check from the line.
-      const NOT_MAIN = "is not in the bare repository's main, so it is no main the round merged";
+      const NOT_MAIN = "is in neither main the bare repository holds";
       const ownMerge = merged({ ciBase: merge });
       await ok(() => readsFail(ownMerge, NOT_MAIN) && ownMerge.checks.find((c) => c.name === want.check)?.pass === false && JSON.stringify(ownMerge.ciCheckFiles) === "[]", `the round's own merge as main is refused: the gate's reads fail, nothing diffed against it (${failed(ownMerge)})`);
       // The reviewer's probe: a round over that merge that edits the record, with the merge named as main.
@@ -357,7 +358,26 @@ export async function selfCheck(): Promise<number> {
       const overMergeFresh = gate(input({ base: merge, branch: "agent/smd-9-over-merge", ciBase: newer }));
       await ok(() => readsFail(overMerge, NOT_MAIN) && JSON.stringify(overMerge.ciCheckFiles) === "[]" && overMergeFresh.pass && JSON.stringify(overMergeFresh.ciCheckFiles) === JSON.stringify(["scripts/check-new.ts"]), `a round over its merge that edits the record, with that merge named as main, is refused; with the main it merged, it passes and names the first run's check (${failed(overMergeFresh)})`);
       const mainFails = merged({ ciBase: newer, deps: deps({ git: (args) => (args.includes("refs/heads/main") ? { code: 128, stdout: "", stderr: "fatal: no main here" } : git(args, fixture)) }) });
-      await ok(() => readsFail(mainFails, "is in the bare repository's main: fatal: no main here") && JSON.stringify(mainFails.ciCheckFiles) === "[]", "a read of main that fails fails the gate's reads, nothing diffed");
+      await ok(() => readsFail(mainFails, "refs/heads/main unread: fatal: no main here") && readsFail(mainFails, `${GITHUB_MAIN_REF} unread`) && JSON.stringify(mainFails.ciCheckFiles) === "[]", "a read of main that fails, with no GitHub main kept, fails the gate's reads, nothing diffed");
+      // Review pass 6, the lagging checkout: the bare repository's main is the main checkout's origin/main, copied with
+      // no network, at M0 (base); GitHub's main, M1 (newer), is kept under GITHUB_MAIN_REF by the runner's fetch; the
+      // round merged M1.
+      const asGitHubMain = (commit: string | null): void => void git(["-C", bare, "update-ref", ...(commit === null ? ["-d", GITHUB_MAIN_REF] : [GITHUB_MAIN_REF, commit])], fixture);
+      asMain(base);
+      const lagging = merged({ ciBase: newer });
+      asGitHubMain(newer);
+      const caughtUp = merged({ ciBase: newer });
+      const ownOverGitHub = merged({ ciBase: merge });
+      const githubFails = merged({ ciBase: newer, deps: deps({ git: (args) => (args.includes(GITHUB_MAIN_REF) ? { code: 128, stdout: "", stderr: "fatal: no ref here" } : git(args, fixture)) }) });
+      asGitHubMain(base);
+      const neither = merged({ ciBase: newer });
+      asGitHubMain(null);
+      asMain(newer2);
+      await ok(() => readsFail(lagging, NOT_MAIN) && readsFail(lagging, `not in refs/heads/main`) && readsFail(lagging, `${GITHUB_MAIN_REF} unread`), `(the probe) with the checkout's main at M0 and no GitHub main kept, the round that merged GitHub's M1 fails its reads, as at review pass 5 (${failed(lagging)})`);
+      await ok(() => caughtUp.pass && JSON.stringify(caughtUp.ciCheckFiles) === JSON.stringify(["scripts/check-new.ts"]), `with GitHub's M1 kept as ${GITHUB_MAIN_REF}, the round that merged it passes with ciBase M1, though the checkout's main lags at M0 (${failed(caughtUp)})`);
+      await ok(() => readsFail(ownOverGitHub, NOT_MAIN) && readsFail(ownOverGitHub, `not in ${GITHUB_MAIN_REF}`) && JSON.stringify(ownOverGitHub.ciCheckFiles) === "[]", "the round's own merge as main is still refused, in neither main");
+      await ok(() => readsFail(githubFails, `${GITHUB_MAIN_REF} unread: fatal: no ref here`) && readsFail(githubFails, "not in refs/heads/main"), "a read of GitHub's main that fails is that alternative failing, and with the checkout's main lagging, the reads fail");
+      await ok(() => readsFail(neither, `not in ${GITHUB_MAIN_REF}`) && readsFail(neither, "not in refs/heads/main") && JSON.stringify(neither.ciCheckFiles) === "[]", "with neither ref holding ciBase (both at M0), the round that merged M1 fails its reads, nothing diffed");
       // Review pass 5: newerMainIn's reads, each failing, injected. Merge-base on a merge's second parent (its last
       // argument ciBase) failing; the listing failing, cut past its bytes, past its count, or holding a line it can't read.
       const isNewerCheck = (args: string[]) => args.includes("--is-ancestor") && args[args.length - 1] === newer;

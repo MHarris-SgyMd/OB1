@@ -38,6 +38,7 @@ import { GIT_SAFE, NOT_JSON, SAFE_REQUEST, TIME_LIMITS, gitEnv, jsonOf, type Fet
 import type { GitHubClient } from "./publish.ts";
 import type { PublishedGitHub } from "./reconcile.ts";
 import { shownText } from "./guard.ts";
+import { ROUND_GIT } from "./round.ts";
 
 /** The App's private key, beside the runner's other secrets. Not in dry-run.ts's KEY_FILES: it is several lines, and only the publish and `setup.ts check-github-app` read it. */
 export const APP_KEY_FILE = "github-app.pem";
@@ -380,10 +381,21 @@ export function deleteCommand(opts: { bareRepo: string; remote: string; branch: 
 const MAIN_BRANCH = "main";
 
 /**
- * The fetch of `main` as GitHub has it now (SMD-5306), into the bare repository's FETCH_HEAD alone: no ref is written,
- * so the bare repository keeps `main` and the runner's `agent/` branches alone (live-run.ts sweepBareRepo), and only
- * objects are added. As pushCommand's push: the token in the environment, GIT_SAFE, hooks off, no tags, no
- * submodules, and no maintenance or commit-graph write started by it.
+ * Where the bare repository keeps `main` as GitHub had it when the runner last fetched it (SMD-5327 PR 2b review pass
+ * 6; the maintainer's call, 2026-12-18): `appClient` `fetchMain` writes it once FETCH_HEAD is read, and the sweep keeps
+ * it (live-run.ts BARE_REFS_KEPT). The bare repository's `refs/heads/main` is the main checkout's `origin/main`,
+ * copied with no network (live-run.ts ensureBareRepo), which lags GitHub until that checkout fetches; a round merges
+ * GitHub's `main`, so the gate (gate.ts `againstMain`) proves a round's `main` by this ref or by that one. Outside
+ * `refs/heads/`, so no clone of `main` (clone.ts CLONE_MAIN) and no branch listing takes it.
+ */
+export const GITHUB_MAIN_REF = "refs/runner/github-main";
+
+/**
+ * The fetch of `main` as GitHub has it now (SMD-5306), into the bare repository's FETCH_HEAD: the fetch writes no ref,
+ * and only objects are added. `appClient` `fetchMain` then writes the commit under GITHUB_MAIN_REF, one ref the sweep
+ * keeps beside `main` and the runner's `agent/` branches (live-run.ts sweepBareRepo; review pass 6). As pushCommand's
+ * push: the token in the environment, GIT_SAFE, hooks off, no tags, no submodules, and no maintenance or commit-graph
+ * write started by it.
  */
 export function fetchMainCommand(opts: { bareRepo: string; remote: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
   return {
@@ -646,7 +658,18 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
     },
     async fetchMain() {
       const r = await fetchHead(MAIN_BRANCH, (token) => fetchMainCommand({ bareRepo: d.bareRepo, remote, token, home: d.home }));
-      return r.ok ? r : { ok: false, detail: r.detail };
+      if (!r.ok) return { ok: false, detail: r.detail };
+      // Kept under a ref the sweep keeps, so the gate can prove a round's main by it (review pass 6). The runner's git
+      // flags (round.ts ROUND_GIT: no hook, no auto gc or maintenance), and --no-deref, so a symbolic ref planted under
+      // that name is replaced, never written through to the ref it names. A write that fails is a fetch that failed:
+      // step 7 keeps the gated commit on the run's base (run.ts ontoMain), as for any other.
+      let kept: GitOut;
+      try {
+        kept = await d.git([...ROUND_GIT, "-C", d.bareRepo, "update-ref", "--no-deref", GITHUB_MAIN_REF, r.sha], gitEnv(d.home));
+      } catch (e) {
+        return { ok: false, detail: `keeping the fetched main as ${GITHUB_MAIN_REF} threw: ${errSaid(e)}` };
+      }
+      return kept.code === 0 ? r : { ok: false, detail: `keeping the fetched main ${r.sha.slice(0, 12)} as ${GITHUB_MAIN_REF} failed: ${said(kept.stderr, 160) || `exit ${kept.code}`}` };
     },
     async fetchCommit(sha) {
       if (!COMMIT_ID.test(sha)) return { ok: false, final: true, detail: "refusing to fetch: the commit to fetch isn't a full commit id" };

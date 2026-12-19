@@ -30,6 +30,7 @@
 
 import { FRAGMENT } from "../changes-index.ts";
 import { HIDDEN_TEXT, mentionsTicket } from "./select.ts";
+import { GITHUB_MAIN_REF } from "./github.ts";
 import { refusedPart, shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
 import { COMMITS_CAP, LISTING_CAP, fileCapProblem, parseTree, type Tree } from "./size.ts";
@@ -84,11 +85,14 @@ export type GateInput = {
    * record passes and a deleted one fails. Absent, the gate is the first run's, byte for byte.
    *
    * The gate checks for itself that it is the newest `main` the branch brought in (review pass 4, replacing pass 3's
-   * `ciMerge` from the caller): a full commit id, in the branch's history, in the bare repository's `refs/heads/main`
+   * `ciMerge` from the caller): a full commit id, in the branch's history, in `main` as the bare repository holds it
    * (review pass 5: the round's own merge, or any commit of the branch, is not), every merge in `ciBase..branch` of two
-   * parents, its second in `ciBase`'s history, and those merges listed within size.ts's bounds. Anything else fails
-   * every read against it, with nothing diffed. An older `main` with only direct commits (no merge) between it and the
-   * branch's still passes.
+   * parents, its second in `ciBase`'s history, and those merges listed within size.ts's bounds. The bare repository
+   * holds `main` twice (review pass 6): `refs/heads/main`, the main checkout's `origin/main` copied with no network
+   * (live-run.ts ensureBareRepo), which lags GitHub until that checkout fetches; and GITHUB_MAIN_REF, GitHub's `main`
+   * as the runner last fetched it (github.ts `appClient` `fetchMain`), which is the `main` a round merges. Either
+   * holding `ciBase` will do. Anything else fails every read against it, with nothing diffed. An older `main` with
+   * only direct commits (no merge) between it and the branch's still passes.
    *
    * Open for PR 2c: step 7's own merge of a newer `main` (above the round's base) is not yet accepted by the gate, whose
    * commits over the base must hold no merge. PR 2c decides how the gate treats it, for instance by exempting a merge
@@ -595,8 +599,10 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
  * round merged it): one that isn't is a read that failed, never a diff against whatever it names, since a change
  * against a commit off the branch's history would name files the branch never touched and could hold a record the
  * branch doesn't (review pass 1). It must be in `main` too, as the bare repository holds it: a commit of the branch's
- * own would pass every other check and drop from the line a check the first run added (review pass 5). Nothing the
- * branch holds above it may bring in a newer one (`newerMainIn`, review pass 4).
+ * own would pass every other check and drop from the line a check the first run added (review pass 5). That is
+ * GITHUB_MAIN_REF, GitHub's `main` as the runner last fetched it, or else `refs/heads/main`, the main checkout's
+ * `origin/main`, which can lag GitHub's (review pass 6); a ref missing fails its alternative, and both failing is a read
+ * that failed. Nothing the branch holds above it may bring in a newer one (`newerMainIn`, review pass 4).
  */
 function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net: DiffEntry[]; unread: string[] } {
   if (!OBJECT_ID.test(ciBase)) return { tree: null, net: [], unread: [`main's commit ${JSON.stringify(shown(ciBase, 80))}: not a full commit id`] };
@@ -611,12 +617,19 @@ function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net
     unread.push(anc.code === 1 ? `the branch's change against main ${shown(ciBase, 12)}: main is not in the branch's history, so the round didn't merge it` : `whether main ${shown(ciBase, 12)} is in the branch's history: ${shown(anc.stderr) || `exit ${anc.code}`}`);
     return { tree, net: [], unread };
   }
-  // It must be main's: in the bare repository's `refs/heads/main`, which ensureBareRepo fetches every run and the sweep
-  // keeps (live-run.ts BARE_REFS_KEPT). The round's own merge, or any commit of the branch, is in the branch's history
-  // with no merge above it, and would read the first run's changes as main's (review pass 5).
-  const onMain = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, "refs/heads/main"]);
-  if (onMain.code !== 0) {
-    unread.push(onMain.code === 1 ? `main ${shown(ciBase, 12)} is not in the bare repository's main, so it is no main the round merged: the round's own merge or a commit of the branch would read the branch's changes as main's` : `whether ${shown(ciBase, 12)} is in the bare repository's main: ${shown(onMain.stderr) || `exit ${onMain.code}`}`);
+  // It must be main's (review pass 5): the round's own merge, or any commit of the branch, is in the branch's history
+  // with no merge above it, and would read the first run's changes as main's. Main is GitHub's as the runner last
+  // fetched it (GITHUB_MAIN_REF), or the bare repository's `refs/heads/main`, which ensureBareRepo copies every run from
+  // the main checkout's origin/main and which can lag GitHub's (review pass 6). The sweep keeps both (live-run.ts
+  // BARE_REFS_KEPT). Exit 0: in it; 1: not; anything else (a ref missing among it): that alternative fails too.
+  const inRef = (ref: string): { ok: boolean; said: string } => {
+    const r = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, ref]);
+    return { ok: r.code === 0, said: r.code === 1 ? `not in ${ref}` : `${ref} unread: ${shown(r.stderr) || `exit ${r.code}`}` };
+  };
+  const onGitHub = inRef(GITHUB_MAIN_REF);
+  const onMain = onGitHub.ok ? onGitHub : inRef("refs/heads/main");
+  if (!onMain.ok) {
+    unread.push(`main ${shown(ciBase, 12)} is in neither main the bare repository holds (${onGitHub.said}; ${onMain.said}), so it is no main the round merged: the round's own merge or a commit of the branch would read the branch's changes as main's`);
     return { tree, net: [], unread };
   }
   // A main older than one the branch brought in reads nothing against it (review pass 4).

@@ -344,7 +344,7 @@ export async function selfCheck(): Promise<number> {
   // emoji the brief took passes; a joiner no emoji follows, or a line break, is a hand-over.
   await ok(async () => {
     const titled = (title: string) => roundWorld({ briefed: { ...BRIEFED, title }, reworkNodes: [reworkNode({ title })], text: { identifier: "SMD-9", title, description: BRIEFED.description } }).check();
-    const emoji = await titled("Fix the \u{26A0}\u{FE0F} banner for \u{1F468}\u{200D}\u{1F4BB} 1\u{FE0F}\u{20E3}");
+    const emoji = await titled("Fix the \u{1F6A7} banner for \u{1F468}\u{200D}\u{1F4BB} 1\u{FE0F}\u{20E3}");
     const joiner = await titled("Fix the \u{1F7E2}\u{200D} banner");
     const broken = await titled("Fix the\nbanner");
     return emoji.ok && !joiner.ok && "acted" in joiner && joiner.reason.includes("its title holds characters that don't show") && !broken.ok && "acted" in broken && broken.reason.includes("its title holds characters that don't show");

@@ -438,7 +438,7 @@ export function prLinkComment(ticket: string, pr: { number: number; url: string 
 export type GitHubClient = {
   /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. A failure says `final` when no retry mends it, and `unsent` when it stopped before the push ran (no token, say), so nothing can have reached GitHub. A final one says `workflow` when GitHub refused it for a workflow file the App may not write (github.ts `WORKFLOW_REFUSAL`, SMD-5306). */
   pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true }>;
-  /** Fetch `main` as GitHub has it now into the bare repository, writing no ref, and give its commit (SMD-5306): run.ts reads its workflows against the gated commit's before the suites. Optional, so a stub needn't stand in for it; the App's client has it. Its `detail` carries no token, as the push's. */
+  /** Fetch `main` as GitHub has it now into the bare repository, keep it there as github.ts GITHUB_MAIN_REF (its one ref write, SMD-5327 PR 2b review pass 6; a failed write is a failed fetch), and give its commit (SMD-5306): run.ts reads its workflows against the gated commit's before the suites. Optional, so a stub needn't stand in for it; the App's client has it. Its `detail` carries no token, as the push's. */
   fetchMain?: () => Promise<{ ok: true; sha: string } | { ok: false; detail: string }>;
   /**
    * Open a draft PR on this repo from the pushed branch, returning its number and URL. Must be idempotent: if a PR already

@@ -467,8 +467,13 @@ export function gitRunner(home: string): GitRun {
   };
 }
 
-/** The refs the runner's bare repository may hold: `main`, and the run branches it imports (record.ts branchFor's `agent/` prefix). Any other is deleted at each run (sweepBareRepo). */
-export const BARE_REFS_KEPT = /^refs\/heads\/(main|agent\/.+)$/;
+/**
+ * The refs the runner's bare repository may hold: `main`, the run branches it imports (record.ts branchFor's `agent/`
+ * prefix), and `main` as GitHub had it when the runner last fetched it (github.ts GITHUB_MAIN_REF, written by
+ * `appClient` `fetchMain`; SMD-5327 PR 2b review pass 6), which a round's gate proves its `main` by. Any other is
+ * deleted at each run (sweepBareRepo).
+ */
+export const BARE_REFS_KEPT = /^refs\/(heads\/(main|agent\/.+)|runner\/github-main)$/;
 
 /** The refs in a `git for-each-ref --format=%(refname)` listing that the bare repository may not hold (BARE_REFS_KEPT). A ref name holds no white space, so a line is a name. */
 export function strayRefs(listing: string): string[] {
@@ -506,14 +511,14 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
 }
 
 /**
- * Delete every ref of the bare repository but `main` and the runner's own `agent/` branches, then the objects only the
- * deleted refs reached. Anything else that wrote a ref (a `refs/replace/` or a note) goes the same way. A bare
- * repository made before SMD-4574 was a `clone --bare` of the main checkout, holding its every branch, the maintainer's
- * unpushed work among them, and its tags. Such a repository, told by the RUNNER_MADE file it lacks, keeps no ref at
- * all: its `main` was the checkout's local main, which may have carried unpushed commits, and an `agent/` branch there
- * may be the checkout's. The fetch after the sweep makes `main` again from the checkout's `origin/main` (a run's bundle
- * is kept beside its record), and its `remote.origin` is removed, so no fetch there can bring the checkout's branches
- * back.
+ * Delete every ref of the bare repository but `main`, the runner's own `agent/` branches and GitHub's `main` as the
+ * runner last fetched it (BARE_REFS_KEPT), then the objects only the deleted refs reached. Anything else that wrote a
+ * ref (a `refs/replace/` or a note) goes the same way. A bare repository made before SMD-4574 was a `clone --bare` of
+ * the main checkout, holding its every branch, the maintainer's unpushed work among them, and its tags. Such a
+ * repository, told by the RUNNER_MADE file it lacks, keeps no ref at all: its `main` was the checkout's local main,
+ * which may have carried unpushed commits, and an `agent/` branch there may be the checkout's. The fetch after the
+ * sweep makes `main` again from the checkout's `origin/main` (a run's bundle is kept beside its record), and its
+ * `remote.origin` is removed, so no fetch there can bring the checkout's branches back.
  *
  * A marker (RUNNER_MADE, SWEEP_PENDING) that is there but no plain file (a link, a directory) is refused first, before
  * any ref is read: the runner writes its markers as plain files alone (SMD-4773).
@@ -591,7 +596,7 @@ function writeMark(path: string, text: string): string | null {
 /**
  * Provision the runner's bare repository and read the base the run builds on. First run: an empty bare repository,
  * HEAD at main, marked RUNNER_MADE. Every run: refuse a bare repository whose config holds a key outside github.ts's
- * allowlist, delete any ref but `main` and the run branches (sweepBareRepo), then fetch the checkout's `origin/main`
+ * allowlist, delete any ref but those BARE_REFS_KEPT names (sweepBareRepo), then fetch the checkout's `origin/main`
  * into `main` (a local path, no network), so the base is its current `origin/main` and no other branch of the checkout
  * comes in. With `sweep` false, as `--plan` calls it, it makes no bare repository and sweeps none: it refuses instead,
  * so its one write is the fetch. The caller holds lockBareRepo. Returns the base commit and how many refs the sweep

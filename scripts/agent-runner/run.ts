@@ -102,8 +102,8 @@ export type RunDeps = {
    */
   hostNames: string[];
   /**
-   * `main` as GitHub has it now, fetched into the bare repository with no ref written (SMD-5306; github.ts
-   * `fetchMain`): read once the gate has passed, so a commit whose workflow files differ from `main`'s is put on `main`
+   * `main` as GitHub has it now, fetched into the bare repository and kept there as github.ts GITHUB_MAIN_REF alone
+   * (SMD-5306, SMD-5327 PR 2b review pass 6; github.ts `fetchMain`): read once the gate has passed, so a commit whose workflow files differ from `main`'s is put on `main`
    * and gated again (`ontoMain`) before the suites run and the publish pushes it. Given only to a run asked to publish
    * (live-run.ts); without it the gated commit is published as it is.
    */

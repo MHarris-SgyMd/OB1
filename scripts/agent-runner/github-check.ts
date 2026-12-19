@@ -37,7 +37,7 @@ import { fixtureGit } from "./fixture-git.ts";
 import { branchFor } from "./record.ts";
 import { gitRunner, LOCAL_GIT } from "./live-run.ts";
 import { checkGithubApp } from "./setup.ts";
-import { BAD_CONFIG, INSTALLATION_TOKEN, PEM_SHAPE, said, repoConfigProblems, PUSH_BRANCH, TOKEN_PERMISSIONS, appClient, appJwt, deleteCommand, deleteOutcome, fetchCommitCommand, pushRoundCommand, installationRepos, installationToken, prReads, pushCommand, pushOutcome, realGitSpawn, scrubToken, type App, type GitSpawn } from "./github.ts";
+import { BAD_CONFIG, GITHUB_MAIN_REF, INSTALLATION_TOKEN, PEM_SHAPE, said, repoConfigProblems, PUSH_BRANCH, TOKEN_PERMISSIONS, appClient, appJwt, deleteCommand, deleteOutcome, fetchCommitCommand, pushRoundCommand, installationRepos, installationToken, prReads, pushCommand, pushOutcome, realGitSpawn, scrubToken, type App, type GitSpawn } from "./github.ts";
 
 const NOW = Date.parse("2026-11-24T12:00:00Z");
 /** A token in GitHub's stateless form (`ghs_<app id>_<JWT>`, about 520 characters, with `_`, `.` and `-`), which GitHub has minted since 2026. */
@@ -381,7 +381,7 @@ export async function selfCheck(): Promise<number> {
       ok(!thrown.ok && thrown.unsent === undefined && thrown.detail.includes("threw"), "a push that throws once started isn't said unsent: it may have landed");
     });
 
-    await section("fetchMain: main as GitHub has it, fetched with no ref written and no hook run, its commit given; a failure said, never a throw (SMD-5306)", async () => {
+    await section("fetchMain: main as GitHub has it, fetched with no hook run, kept as GITHUB_MAIN_REF alone, its commit given; a failure said, never a throw (SMD-5306, SMD-5327 PR 2b review pass 6)", async () => {
       // "GitHub": main a commit past the source's, which changes a workflow file.
       const gh = join(root, "gh-main.git");
       sh(["clone", "-q", "--bare", work, gh]);
@@ -404,12 +404,25 @@ export async function selfCheck(): Promise<number> {
       const before = seen.length;
       const r = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
       ok(r.ok && r.sha === ghMain, `GitHub's main is given (${JSON.stringify(r)})`);
-      ok(sh(["for-each-ref", "--format=%(refname) %(objectname)"], local) === refsBefore && Bun.spawnSync([git, "-C", local, "cat-file", "-e", `${ghMain}^{commit}`]).exitCode === 0, "its commit is in the bare repository, and no ref there changed");
-      ok(!existsSync(ran), "no hook of the repository's ran");
+      const refsAfter = sh(["for-each-ref", "--format=%(refname) %(objectname)"], local);
+      ok(refsAfter.split("\n").filter((l) => !l.startsWith(`${GITHUB_MAIN_REF} `)).join("\n") === refsBefore && refsAfter.includes(`${GITHUB_MAIN_REF} ${ghMain}`) && Bun.spawnSync([git, "-C", local, "cat-file", "-e", `${ghMain}^{commit}`]).exitCode === 0, "its commit is in the bare repository, kept as GITHUB_MAIN_REF, and no other ref there changed (review pass 6)");
+      ok(!existsSync(ran), "no hook of the repository's ran, at the fetch or the ref's write");
+      const writes = seen.slice(before).filter((x) => x.argv.includes("update-ref"));
+      ok(writes.length === 1 && LOCAL_GIT.every((a, i) => writes[0].argv[i] === a) && writes[0].argv.includes("--no-deref") && writes[0].argv.slice(-2).join(" ") === `${GITHUB_MAIN_REF} ${ghMain}`, "the ref is written once, with the runner's git flags, not through a symbolic ref, at the commit FETCH_HEAD named");
       const fetches = seen.slice(before).filter((x) => x.argv.includes("fetch"));
       ok(fetches.length === 1 && !fetches[0].argv.join(" ").includes(TOKEN) && fetches[0].env.GIT_CONFIG_VALUE_0.includes(Buffer.from(`x-access-token:${TOKEN}`).toString("base64")), "the token went in git's environment alone");
       ok(["--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "core.hooksPath=/dev/null", "protocol.allow=never", "credential.helper="].every((a) => fetches[0].argv.includes(a)) && fetches[0].argv.at(-1) === "refs/heads/main" && !fetches[0].argv.some((a) => a.includes(":")), "no tags, no submodules, no maintenance, hooks off, https only, and main alone with no destination");
       ok(mints(route.sent) === 1 && revoked(route.sent).join() === TOKEN, "one token was minted, and revoked once it was done");
+      // A symbolic ref planted under the name, naming main: replaced, never written through.
+      const mainBefore = sh(["rev-parse", "refs/heads/main"], local);
+      sh(["symbolic-ref", GITHUB_MAIN_REF, "refs/heads/main"], local);
+      const planted = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      ok(planted.ok && sh(["rev-parse", "refs/heads/main"], local) === mainBefore && Bun.spawnSync([git, "-C", local, "symbolic-ref", "-q", GITHUB_MAIN_REF]).exitCode === 1 && sh(["rev-parse", GITHUB_MAIN_REF], local) === ghMain, "a symbolic ref planted under the name is replaced by the commit, and main, which it named, is left as it was");
+      // A ref write that fails, or throws, is a fetch that failed (run.ts ontoMain keeps the gated commit for it).
+      const refFails = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: async (argv, env) => (argv.includes("update-ref") ? { code: 128, stdout: "", stderr: "fatal: cannot lock ref" } : localGit(argv, env)), bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      ok(!refFails.ok && refFails.detail.includes(`as ${GITHUB_MAIN_REF} failed: fatal: cannot lock ref`), `a ref write that fails fails the fetch, saying so (${JSON.stringify(refFails)})`);
+      const refThrows = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: async (argv, env) => { if (argv.includes("update-ref")) throw new Error("the disk is full"); return localGit(argv, env); }, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      ok(!refThrows.ok && refThrows.detail.includes("threw: the disk is full"), "a ref write that throws fails the fetch, said, not thrown");
       const noToken = await appClient({ app: APP, pem: PEM, fetch: stubFetch(() => json({ message: "This installation has been suspended" }, 403)).fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
       ok(!noToken.ok, "no token: not read, and said so");
       const gone = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: join(root, "no-such-gh.git"), now: () => NOW }).fetchMain!();

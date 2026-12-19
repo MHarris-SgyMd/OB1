@@ -342,8 +342,56 @@ function feedbackBlock(item: FeedbackItem): string {
 }
 
 /**
+ * The Markdown GitHub reads and never shows, in a feedback item's text (SMD-5327 PR 2b review pass 6), or null: an HTML
+ * comment (`<!--`), a link reference definition (`[label]: …` opening a line, past any indent, block quote or list
+ * marker, read over-wide; a footnote's definition, `[^1]: …`, among them, which GitHub drops when nothing cites it), and a link's or
+ * image's title (`[x](url "title")`, `'title'` or `(title)`, shown only on hover). An agent posting under the
+ * maintainer's login could hide an instruction in any of them that the maintainer, reading the rendered PR, never sees.
+ * Each is looked for anywhere, a code span or block included, where it shows: refusing `<!--` in code too is simpler
+ * than parsing Markdown, and the maintainer can write it otherwise.
+ */
+export function unrenderedIn(text: string): string | null {
+  if (text.includes("<!--")) return "an HTML comment (`<!--`)";
+  // A line's start, any indent (a nested list's item can sit deep), then any run of block-quote and list markers; then
+  // a label, which may hold an escaped bracket or a line break, and its colon. Read over-wide: four spaces or more at
+  // the top is a code block, which shows, and a line inside a paragraph is no definition, but both are refused.
+  if (/^[ \t]*(?:(?:>|[-*+]|\d{1,9}[.)])[ \t]*)*\[(?:\\.|[^\]\\])*\]:/m.test(text)) return "a link reference definition (`[label]: …`)";
+  return linkTitleIn(text) ? "a link or image title (`[x](url \"title\")`)" : null;
+}
+
+/**
+ * Whether a link or image in the text has a title: after a `](`, the destination as CommonMark reads it (`<…>`, or a
+ * run with no white space whose parentheses balance, a backslash escaping the next character), then white space, then
+ * a title's opening `"`, `'` or `(`. Read over-wide, never under: an escaped `\](` is read as a link too.
+ */
+function linkTitleIn(text: string): boolean {
+  const space = (c: string | undefined): boolean => c !== undefined && /\s/.test(c);
+  for (let at = text.indexOf("]("); at >= 0; at = text.indexOf("](", at + 1)) {
+    let i = at + 2;
+    while (space(text[i])) i++;
+    if (text[i] === "<") {
+      const close = text.indexOf(">", i);
+      if (close < 0) continue;
+      i = close + 1;
+    } else {
+      for (let depth = 0; i < text.length && !space(text[i]); i++) {
+        if (text[i] === "\\") i++;
+        else if (text[i] === "(") depth++;
+        else if (text[i] === ")" && depth-- === 0) break;
+      }
+    }
+    const end = i;
+    while (space(text[i])) i++;
+    if (i > end && /["'(]/.test(text[i] ?? "")) return true;
+  }
+  return false;
+}
+
+/**
  * Why the feedback can't be briefed, or null (SMD-5327 PR 2b): an item whose text, or a line comment's file, holds a
- * character that doesn't show, as `ticketProblem` refuses a ticket so. The round ends before any of it reaches a brief.
+ * character that doesn't show, as `ticketProblem` refuses a ticket so; or whose text holds Markdown GitHub doesn't
+ * render (`unrenderedIn`, review pass 6). A file's name is shown as it is, never rendered, so only the text is read for
+ * Markdown. The round ends before any of it reaches a brief.
  */
 export function feedbackProblem(items: FeedbackItem[]): string | null {
   for (const [i, item] of items.entries()) {
@@ -351,6 +399,8 @@ export function feedbackProblem(items: FeedbackItem[]): string | null {
     if (h) return `the maintainer's feedback R${i + 1} holds ${h} in its text, a character that doesn't show`;
     const p = item.path === undefined ? null : hiddenIn(item.path);
     if (p) return `the maintainer's feedback R${i + 1} holds ${p} in its file's name, a character that doesn't show`;
+    const u = unrenderedIn(item.body);
+    if (u) return `the maintainer's feedback R${i + 1} holds ${u} in its text, Markdown GitHub doesn't show, so the maintainer may not have seen what it says`;
   }
   return null;
 }
