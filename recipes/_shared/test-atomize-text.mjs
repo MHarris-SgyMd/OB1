@@ -177,7 +177,11 @@ console.log("\n[8a] pull-gmail.mjs still runs as the entry script (this suite im
   const scratch = mkdtempSync(join(tmpdir(), "pull-gmail-"));
   try {
     const env = { ...process.env, GMAIL_STATE_DIR: join(scratch, "state"), GMAIL_OUTPUT_DIR: join(scratch, "out"), GMAIL_TOKEN_PATH: join(scratch, "token.json") };
-    for (const k of ["GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_ATOMIZE_PROVIDER", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"]) delete env[k];
+    for (const k of ["GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_ATOMIZE_PROVIDER"]) delete env[k];
+    // The keys are set empty, not deleted: an env file (recipes/atomizer/.env.local, or one Bun loads from the working
+    // directory) fills only a name that is absent, so a developer's real key would otherwise turn "no key" into a live call.
+    env.ANTHROPIC_API_KEY = "";
+    env.OPENROUTER_API_KEY = "";
     const dry = (extra) => {
       const r = Bun.spawnSync([process.execPath, entry, "--dry-run", "--limit=1"], { env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe" });
       return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };

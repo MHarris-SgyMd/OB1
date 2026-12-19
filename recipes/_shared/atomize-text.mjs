@@ -224,8 +224,8 @@ export const KNOWN_PROVIDERS = new Set(["openrouter", "anthropic"]);
 
 /**
  * Throw unless this module knows the provider: a removed one (codex,
- * claude-cli) is named as removed, with what to use. atomize-packs.mjs calls
- * it for a dry run, which needs no key; assertProviderReady calls it first.
+ * claude-cli) is named as removed, with what to use. It checks no key:
+ * atomize-packs.mjs calls it for a dry run; assertProviderReady calls it first.
  */
 export function assertKnownProvider(provider = DEFAULT_PROVIDER) {
   if (!KNOWN_PROVIDERS.has(provider)) {

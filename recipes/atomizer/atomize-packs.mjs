@@ -503,7 +503,9 @@ async function main() {
   // What every call would refuse stops the run here, not once a memory: a
   // provider the shared atomizer does not know (a removed one: codex,
   // claude-cli) and, for a live run, a missing key, the default provider's
-  // too, which resolveProviderConfig does not require. A dry run makes no call.
+  // too, which resolveProviderConfig does not require. A dry run makes no call,
+  // so only the name is checked here (a provider named with --provider still
+  // needs its key: resolveProviderConfig requires it, dry run or not).
   try {
     if (opts.dryRun) assertKnownProvider(providerName);
     else assertProviderReady({ provider: providerName, anthropicApiKey: atomizeOpts.anthropicApiKey, openrouterApiKey: atomizeOpts.openrouterApiKey });
