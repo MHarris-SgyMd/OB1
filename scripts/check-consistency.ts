@@ -12339,7 +12339,10 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "server-portable/tools.json": names("the generated note's sentence"),
   },
   ".github/ci/typecheck.sh": {},
-  ".github/ci/full-stack-up.sh": {},
+  ".github/ci/full-stack-up.sh": {
+    ".github/ci/n8n-round-trip.sh": names("two messages say which script mints the keys it reads; it opens no file of it, and n8n-round-trip.yml alone runs it, a workflow started by hand that holds no gated job (SMD-5545)"),
+    ".github/workflows/n8n-round-trip.yml": reads("the round trip's workflow runs it to bring its stack up (SMD-5545); it is started by hand, holds no gated job, and no pull request's checks run it"),
+  },
   ".github/ci/auth-settings.sh": {},
   ".github/ci/held-cases.sh": {},
   ".github/ci/legs.sh": {},

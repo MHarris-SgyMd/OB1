@@ -1,0 +1,103 @@
+# The n8n round trip, timed on a GitHub-hosted runner (SMD-5545).
+#
+# docs/brain-coordinator.md sets a bar for the run path its step 2 builds: a
+# one-step workflow's round trip under 100 ms at p95, held by a CI step. Every
+# figure behind that bar was taken on one Mac (2026-10-28 against a stub,
+# 2026-12-18 on the real REST core, SMD-5496), and CI had never started a real
+# n8n: its orchestration steps run against a fake one. This brings the compose
+# stack up as the full-stack jobs do, starts the `orchestration` profile's n8n
+# at its pinned digest beside it, and times four shapes on the stack's own
+# network: the caller straight to the REST core, the same through a hop, and
+# one and two brain calls through n8n. evals/n8n-round-trip.ts has the shapes
+# and .github/ci/n8n-round-trip.sh the steps.
+#
+# Started by hand, and by nothing else: it is a measurement, and its figures
+# mean something only when someone reads them. No pull request's checks run it and "Brain Checks passed" does
+# not wait on it. It fails when a step fails or a timed call does. A slow
+# figure does not fail it: what the bar should be is the maintainer's, and
+# SMD-5507 adds the step that holds the built run path to it.
+#
+# The timings are on the run's summary page and in its `n8n-round-trip`
+# artifact (timings.json, report.md, facts.txt). A run says which runner it
+# had, how long n8n took to be healthy, and how long after n8n's start the
+# timing began. Run it more than once before reading a figure: on the Mac one
+# timing run in six was slower than its neighbours for a reason not found.
+name: n8n round trip
+
+on:
+  workflow_dispatch:
+    inputs:
+      calls:
+        description: "Timed calls a shape, one at a time and again eight at a time"
+        required: false
+        default: "300"
+      rounds:
+        description: "Times each shape is timed (the second round in the reverse order)"
+        required: false
+        default: "2"
+      settle_seconds:
+        description: "Seconds from n8n healthy to the timing's start, at least"
+        required: false
+        default: "120"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  time:
+    name: The n8n round trip, timed on this runner
+    runs-on: ubuntu-24.04
+    # With these defaults the timing step took four minutes on a Mac's podman,
+    # every image already there (2026-12-19). The stack's build and the images'
+    # pulls come on top; the limit leaves room for them and for a slower runner,
+    # and a hung wait is cut off with its step named.
+    timeout-minutes: 30
+    # The stack as shipped, as deploy-stack runs it: compose hands it the
+    # background slots' defaults.
+    env:
+      OB1_BACKGROUND_SLOTS: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Bun on the runner, for provision.ts and the kit's --load and --report;
+      # the hop and the caller run in the stack's own image. Neither script
+      # needs a package installed: their imports are the repository's own files
+      # and Bun's built-ins.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.3"
+
+      - name: Bring up the compose stack
+        run: .github/ci/full-stack-up.sh
+
+      # The form's values go through the environment, never into the script's
+      # text, and the script takes digits alone.
+      - name: Time the n8n round trip
+        env:
+          ROUND_TRIP_CALLS: ${{ inputs.calls }}
+          ROUND_TRIP_ROUNDS: ${{ inputs.rounds }}
+          ROUND_TRIP_SETTLE_SECONDS: ${{ inputs.settle_seconds }}
+        run: .github/ci/n8n-round-trip.sh
+
+      - name: Keep the timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: n8n-round-trip
+          path: ${{ runner.temp }}/n8n-round-trip/
+          if-no-files-found: warn
+
+      - name: Logs on failure
+        if: failure()
+        working-directory: deploy
+        run: |
+          docker compose -f compose.yaml --profile orchestration ps -a || true
+          docker compose -f compose.yaml --profile orchestration logs --no-color --tail 200 n8n api || true
+          echo "--- provider stub (the runner's listener on :11434) ---"
+          cat /tmp/provider-stub.log 2>/dev/null || echo "(no stub log)"

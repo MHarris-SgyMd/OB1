@@ -8243,6 +8243,74 @@ also failed C1–C3 on 23-second captures. The cause was another session's
 jobs on the host's Ollama (a direct capture then took 18.6 s, then timed out
 on embeddings), not the seal: the re-run above has the host quiet.
 
+## The n8n round trip, timed where CI runs (SMD-5545)
+
+`docs/brain-coordinator.md` sets a bar for the run path its step 2 builds: a
+one-step workflow's round trip under 100 ms at p95. SMD-5496 timed that round
+trip on one Mac, with scripts kept outside the repository, and its record says
+the bar is not shown to hold and that nothing was timed on a CI runner.
+`n8n-round-trip.ts` is the smallest part of those scripts that times the
+shapes below, and `.github/workflows/n8n-round-trip.yml` runs it on a
+GitHub-hosted runner when someone starts it.
+
+**What it times.** A caller in a container of its own on the stack's `egress`
+network, four shapes, each warmed with 30 calls, then 300 one at a time, then
+300 with 8 in flight:
+
+| Shape | What it is |
+|---|---|
+| `core` | caller → REST core |
+| `hop-core` | caller → hop → REST core |
+| `one` | caller → hop → n8n: trigger → one brain call → answer |
+| `two` | caller → hop → n8n: trigger → two brain calls → answer |
+
+The brain call is `GET /v1/thoughts?limit=1` with a read key. The hop stands
+in for the coordinator's dispatch, which is not built. `two` is a one-step
+workflow once a run's input goes by reference (the maintainer's decision of
+2026-12-18). A second round times the four in the reverse order, since
+SMD-5496 saw a shape differ from itself by where in a run it was timed. The
+workflows are loaded through `deploy/orchestration/provision.ts`, with all
+four of n8n's saving settings off in each workflow's own settings.
+
+**How to run it.** On a runner: Actions → "n8n round trip" → Run workflow, or
+`gh workflow run n8n-round-trip.yml` (`--ref <branch>` for a branch's copy of
+the kit). The run's summary page has the table, and its `n8n-round-trip`
+artifact the JSON. It is a measurement: it fails on a failed step or a failed
+timed call, and never for a slow figure. Against a throwaway stack of your
+own, `.github/ci/n8n-round-trip.sh` takes the stack's project name and env
+file (`ROUND_TRIP_PROJECT`, `ROUND_TRIP_ENV_FILE`) and refuses to run without
+both, since the compose file's own project name is a deployed brain's.
+
+**No runner's figure yet.** A workflow can be started by hand only once it is
+on the default branch, so the first runs come after this kit merges; SMD-5545's
+second pull request writes them into `docs/brain-coordinator.md`.
+
+**The rehearsal, on a Mac, 2026-12-19.** The script as written, twice at its
+defaults, each on a throwaway stack of its own under podman (machine 6.0.2,
+8 CPUs and 14.5 GB given to it; Compose 5.8.1; n8n 2.40.6 by digest; a stub
+model provider). No timed call of 9,600 failed. One at a time, p50 / p95 in
+milliseconds, round 1 and round 2:
+
+| Shape | First run | Second run |
+|---|---|---|
+| `core` | 1.7 / 3.2 and 1.5 / 2.8 | 1.4 / 2.9 and 1.1 / 1.9 |
+| `hop-core` | 1.7 / 2.8 and 1.8 / 4.4 | 1.5 / 2.6 and 1.4 / 2.0 |
+| `one` | 48.2 / 62.3 and 45.9 / 60.0 | 41.6 / 55.3 and 40.8 / 54.9 |
+| `two` | 67.6 / 96.4 and 56.2 / 103.4 | 44.8 / 56.0 and 44.7 / 57.8 |
+
+The first run's brain held 55 thoughts and the second's 50. The timing began
+177 s and 163 s after n8n's start, 120 s after it was healthy. The Mac's
+one-minute load average was about 9 after the first run and about 6 after the
+second; the machine was doing other work throughout. These are not a runner's
+figures and say nothing of the bar on one. They show the kit runs end to end,
+and that `two` differed between two runs on one machine by more than `one`
+did (p95 96 and 103 against 56 and 58), as SMD-5496's sixth timing run did.
+
+`n8n-round-trip.ts --self-check` (CI) holds the percentiles, the two
+workflows' and the credentials' shape, the brain credential against
+provisioning's own pin and scope rules, the order of the rounds, the report's
+lines beside the bar, and the flags' refusals.
+
 ## The first templates: the import runner and the act tool (SMD-2212)
 
 Since SMD-2212, `--up n8n` also loads the profile's own templates as they

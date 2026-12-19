@@ -550,6 +550,22 @@ of a job that does not watch, nor one with every file and few folders.
 Compare that line, and `opened F of N tracked files` in it, with an earlier
 run's.
 
+**A workflow started by hand: the n8n round trip (SMD-5545).**
+`.github/workflows/n8n-round-trip.yml`, "n8n round trip", is a measurement and
+not a check. It brings up the compose stack as the full-stack jobs do, starts
+the `orchestration` profile's n8n beside it, and times four shapes on the
+stack's own network: the caller straight to the REST core, the same through a
+hop, and one and two brain calls through n8n (`evals/n8n-round-trip.ts` has
+them, `.github/ci/n8n-round-trip.sh` the steps). Start it from the Actions
+page or with `gh workflow run n8n-round-trip.yml`; `--ref <branch>` times a
+branch's copy of the kit. No pull request's checks run it, and "Brain Checks
+passed" does not wait on it. It fails when a step fails or a timed call does,
+never for a slow figure: `docs/brain-coordinator.md` has the 100 ms bar, and
+what the bar should be is the maintainer's. The figures are on the run's
+summary page and in its `n8n-round-trip` artifact, with the runner's size, how
+long n8n took to be healthy and how long after n8n's start the timing began.
+Run it more than once before reading a figure.
+
 ---
 
 ## Review passes: what caught a finding is written at the catch
