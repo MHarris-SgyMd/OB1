@@ -67,7 +67,7 @@
 import { SQL } from "bun";
 import { BOUNDS_IN_FORCE_SQL } from "../db/plan-config.mjs";
 import { applyMigrations, assertThrowawayDatabase, requireDatabaseUrl, resetSchema, seededRandom } from "../db/test-support.ts";
-import { cosine, parseSpec } from "./lib.ts";
+import { cosine, parseSpec, toVector } from "./lib.ts";
 import { corpusPaths, embedRealCorpus, sample, REAL_LABELS, REAL_TIERS, type EmbeddedItem } from "./eval-corpus.ts";
 import { tiersAt } from "./synth-corpus.ts";
 
@@ -113,14 +113,13 @@ const FILTERS: Filter[] = REAL_LABELS.map(labelFilter).concat(TIERS.map((t) => t
 
 // ── Load Postgres the way the server would ──────────────────────────────────
 
-const lit = (v: number[]) => `[${v.join(",")}]`;
 console.log(`  loading Postgres via upsert_thought (whole vector + ${DOCS.reduce((n, d) => n + d.windows.length, 0)} windows)`);
 await resetSchema(DB_URL, { dim: DIM, model: spec.name, only: (f) => f < "014" });
 let sql = new SQL({ url: DB_URL, max: 1 });
 for (const d of DOCS) {
   const payload = { metadata: { ref: d.id, labels: d.labels, tiers: d.tiers } };
-  const chunks = d.windows.map((w, i) => ({ content: d.windowText[i], embedding: lit(w) }));
-  await sql`SELECT upsert_thought(${d.text}, ${payload}::jsonb, ${lit(d.whole)}::vector, ${chunks}::jsonb)`;
+  const chunks = d.windows.map((w, i) => ({ content: d.windowText[i], embedding: toVector(w) }));
+  await sql`SELECT upsert_thought(${d.text}, ${payload}::jsonb, ${toVector(d.whole)}::vector, ${chunks}::jsonb)`;
 }
 await sql.unsafe("VACUUM ANALYZE thoughts");
 await sql.unsafe("VACUUM ANALYZE thought_chunks");
@@ -173,7 +172,7 @@ if (!EVAL.length || !OTHER.length || !OWN.length) {
 // ── The arms ────────────────────────────────────────────────────────────────
 
 async function search(q: number[], filter: Record<string, unknown>): Promise<string[]> {
-  const rows = await sql`SELECT metadata->>'ref' AS ref FROM match_thoughts(${lit(q)}::vector, -1.0, ${K}, ${filter}::jsonb)`;
+  const rows = await sql`SELECT metadata->>'ref' AS ref FROM match_thoughts(${toVector(q)}::vector, -1.0, ${K}, ${filter}::jsonb)`;
   return rows.map((r: { ref: string }) => String(r.ref));
 }
 

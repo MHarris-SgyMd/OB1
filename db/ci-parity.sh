@@ -503,6 +503,7 @@ free_rows() {
   nodb .                 deploy/test-forwarding-sh.ts
   nodb server-portable    test-auth.ts
   nodb server-portable    test-jobs.ts
+  nodb evals              eval-lib.ts --self-check
   nodb evals              eval-thought-kinds.ts --self-check
   nodb evals              eval-calibration.ts --self-check
   nodb evals              eval-write-path.ts --self-check
