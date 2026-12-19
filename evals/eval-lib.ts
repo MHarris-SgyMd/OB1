@@ -20,13 +20,14 @@
 
 import type { EmbedManyOptions, Spec } from "./lib.ts";
 
-// Set before lib.ts loads, and over any `.env` file (a variable already set wins): a
-// provider at a port nothing answers and no proxy to carry a request there, so a
-// request the stub missed cannot leave the machine; and a key no provider issued, so
-// the check can see lib.ts send its header.
+// Set before lib.ts loads, and over any `.env` file (a variable already set wins, the
+// empty string included, so lib.ts's loadEnv cannot fill a proxy back in): a provider at
+// a port nothing answers and no proxy to carry a request there, so a request the stub
+// missed cannot leave the machine; and a key no provider issued, so the check can see
+// lib.ts send its header.
 const DEAD_BASE = "http://127.0.0.1:9/v1";
 const STUB_KEY = "stub-key-not-real";
-for (const k of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) delete process.env[k];
+for (const k of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]) process.env[k] = "";
 process.env.OB1_EVAL_BASE = DEAD_BASE;
 process.env.OB1_EVAL_KEY = STUB_KEY;
 const { applyPrompt, EVAL_BASE, EVAL_HEADERS, embedMany, parseSpec, toVector } = await import("./lib.ts");
