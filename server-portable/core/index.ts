@@ -23,6 +23,8 @@ import * as items from "./items.ts";
 import * as deliverables from "./deliverables.ts";
 import * as approvals from "./approvals.ts";
 import * as validityRead from "./validity.ts";
+import * as revalidateRead from "./revalidate.ts";
+import * as supportRead from "./support.ts";
 import * as agendaRead from "./agenda.ts";
 import * as reviewRead from "./review.ts";
 import * as planRead from "./plan.ts";
@@ -127,6 +129,9 @@ export function createCore(deps: CoreDeps) {
     withdrawTicketApproval: bind(ctx, approvals.withdrawTicketApproval),
     ticketApprovals: bind(ctx, approvals.ticketApprovals),
     validity: bind(ctx, validityRead.validity),
+    revalidate: bind(ctx, revalidateRead.revalidate),
+    thoughtSupport: bind(ctx, supportRead.thoughtSupport),
+    thoughtDependents: bind(ctx, supportRead.thoughtDependents),
     agenda: bind(ctx, agendaRead.agenda),
     planContext: bind(ctx, planRead.planContext),
     /**

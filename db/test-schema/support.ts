@@ -78,6 +78,10 @@ export const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).s
 
 /** The parts that have opened in this process, and those that have ended, by file name (partBrain, partEnds). */
 const started = new Set<string>(), ended = new Set<string>();
+/** Files outside the parts that partBrain() refused, so partEnds() adds no second row for one. */
+const refusedFiles = new Set<string>();
+/** Whether a file is a part: directly in db/test-schema/. */
+const isPartFile = (path: string): boolean => dirname(path) === join(HERE, "test-schema");
 /**
  * The suite's files beside this one that have not opened in this process: every `.ts` file in db/test-schema/ but
  * support.ts, a declaration file, a dotfile (Finder's, an editor's) and anything not a file. Each is a part, which
@@ -99,9 +103,10 @@ function newBrain(): PGlite {
  * one, so no part reads what another part's sections left in theirs. A file that fails to apply is a failed row, named,
  * and the rest still apply, as in [1]: a part run alone, with no [1], fails on that row rather than throwing here
  * (whether its sections then reach the tally depends on what they call). A file that applies adds no row, so a run's
- * total is the one-file suite's.
+ * total is the one-file suite's. Not exported: a part takes its database from partBrain(), and db/test-schema.ts holds
+ * no section, so a section put there again, on a freshBrain() of its own, fails the db typecheck.
  */
-export async function freshBrain(): Promise<PGlite> {
+async function freshBrain(): Promise<PGlite> {
   const db = newBrain();
   for (const f of files) {
     try {
@@ -117,23 +122,39 @@ export async function freshBrain(): Promise<PGlite> {
  * `const db = await partBrain(import.meta.url)`. Every migration applied once (freshBrain), or, for part 1, whose [1]
  * applies them and asserts each, an empty database (`{ migrated: false }`). It prints the part's name, so a log shows
  * which file the sections after it are in. suiteEnds() fails a row for a part that never opened, and for one that
- * opened and did not end.
+ * opened and did not end. A file not directly in db/test-schema/ that calls it fails a row: db/test-schema.ts holds no
+ * section.
  */
 export async function partBrain(url: string, { migrated = true } = {}): Promise<PGlite> {
-  const name = basename(fileURLToPath(url));
-  started.add(name);
-  console.log(`\n── db/test-schema/${name}, on a database of its own ──`);
+  const path = fileURLToPath(url), name = basename(path), inParts = isPartFile(path);
+  // A file outside the parts is no part: one failed row, and suiteEnds() does not hold it to partEnds() as well.
+  if (inParts) started.add(name);
+  else {
+    refusedFiles.add(path);
+    assert(false, `${path} opened a database with partBrain(), which only a part directly in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
+  }
+  console.log(`\n── ${inParts ? `db/test-schema/${name}` : path}, on a database of its own ──`);
   return migrated ? await freshBrain() : newBrain();
 }
 /**
  * A part's last statement, `await partEnds(db, import.meta)`: mark the part ended, close its database, and when the
  * part runs alone, report its tally as its own variant, `part N, width W`, which sets the exit code; imported by the
- * entry, the entry reports.
+ * entry, the entry reports. A file outside the parts closes its database, fails a row (one partBrain() refused
+ * already has its row) and marks no part ended, so the entry's suiteEnds() still holds every part. It reports only
+ * when it is run alone and is not the entry, so its failed row sets the exit code; the entry reports in suiteEnds().
  */
 export async function partEnds(db: PGlite, meta: ImportMeta): Promise<void> {
-  ended.add(basename(fileURLToPath(meta.url)));
+  const path = fileURLToPath(meta.url), name = basename(path);
   await db.close();
-  if (meta.main) tally.report(`part ${basename(fileURLToPath(meta.url)).replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`);
+  if (!isPartFile(path)) {
+    if (!refusedFiles.has(path)) {
+      assert(false, `${path} called partEnds(), which only a part directly in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
+    }
+    if (meta.main && path !== join(HERE, "test-schema.ts")) tally.report(`outside the parts, width ${EMBEDDING_DIM}`);
+    return;
+  }
+  ended.add(name);
+  if (meta.main) tally.report(`part ${name.replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`);
 }
 /**
  * The entry's last statement, `suiteEnds(\`width ${EMBEDDING_DIM}\`)`: a failed row for each part that did not open

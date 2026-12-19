@@ -476,6 +476,8 @@ SMD-3340 set out to measure SMD-3116's settling labels on the canary, and then t
 4. If the spike passes, the label is built beside SMD-2540's, and applied only when a thought is read.
 5. **SMD-4446 builds rows 8 to 11** (amended 2026-11-19). It also records the parts of version 5's 32 proposals marked part: their pairs are put to the writer. The candidate rule does not offer those pairs (Terms, the pass), so how they are reached is the build's to settle (SMD-3285).
 
+   The build's PR 4 settles it with a request, and not with SMD-3285's pairs mode (amended 2026-12-17): `consolidate.ts --rejudge <proposal id>` sets a pending proposal stale (migration 175), and the next pass judges its pair again, as it does for any stale row (migrations 063 and 067). Version 6 then records the pair's parts. The whole-thought row is replaced, pending under version 6's key, where the writer says a thought falls whole; otherwise the pass settles it, rejected with the pass's own note, which a later text move reopens. No rule had to be made for the rows: that is what the pass does with every stale proposal. SMD-3285's pairs mode stays what its ticket says, a dump that stores nothing. The canary's 32 are asked for once it runs the cut; until then they stay pending.
+
    Beside it, SMD-4441 measures a local check for the parts the writer names, and SMD-4442 the quote check's rule for a part. After it, SMD-3665's PR 4 produces row 12's closes.
 
 ## Not decided here
@@ -492,7 +494,7 @@ SMD-3340 set out to measure SMD-3116's settling labels on the canary, and then t
 - **The quote check's rule for a part,** which SMD-4442 measures.
 - **What the screen leaves out** (row 11): the pairs the tier does not call outdates at the floor. SMD-4417's gold set is to measure it.
 - **The pending whole-thought proposals beyond version 5's 41:** what a reviewer does with one that is right about a part, and what becomes of its row. On the canary they are the 476 under versions 1, 3 and 4 (2026-11-19; SMD-3288 has the 336 under versions 1 and 3) and those version 5 has made since.
-- **For SMD-4446 to settle:** whether one pair may hold a whole-thought proposal and parts, whether a rejected part holds its pair as a rejected proposal does, whether a part is shown with its word or only its group, and what becomes of the 32's whole-thought rows once their parts are proposed.
+- **For SMD-4446 to settle:** whether one pair may hold a whole-thought proposal and parts, whether a rejected part holds its pair as a rejected proposal does, whether a part is shown with its word or only its group, and what becomes of the 32's whole-thought rows once their parts are proposed. The last is settled by the build's PR 4 (The path, step 5): the pass replaces or settles each row, as it does any stale proposal.
 
 ## Related
 

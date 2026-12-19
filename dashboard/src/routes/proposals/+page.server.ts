@@ -133,7 +133,7 @@ function refusedWords(code: string | undefined, facts: Record<string, unknown>, 
 	const stays = facts.status === 'rejected' ? 'Left as it is, it stays rejected, the expected decision' : 'Rejecting it is the expected decision';
 	switch (code) {
 		case 'NOT_FOUND': return 'No such proposal: it may have gone with one of its thoughts. The list below is current.';
-		case 'REFUSED_EDITED_SINCE': return 'A thought was edited since this pair was judged (a stale proposal’s was), so the verdict is about a text that is gone. Read both; accept anyway if it still holds, or reject it.';
+		case 'REFUSED_EDITED_SINCE': return 'A thought was edited since this pair was judged (as a stale proposal’s most often was), so the verdict is about a text that is gone. Read both; accept anyway if it still holds, or reject it.';
 		// What its force also waives (review pass 2): a WRITER flag the row carries, as the CLI's refusal says.
 		case 'REFUSED_LINEAGE_PAIR': return `One side derives from the other (a lineage pair): accepting writes the pointer while the derivation still names its input, which search then treats as superseded. ${stays}; accept anyway only if that is what you mean${Array.isArray(facts.flags) && facts.flags.length ? ' — it also accepts over the proposal’s WRITER flag (a capture-only or lower-trust side standing)' : ''}.`;
 		case 'REFUSED_WRITER': {
