@@ -82,7 +82,14 @@ compose() { docker compose ${ROUND_TRIP_PROJECT:+-p "$ROUND_TRIP_PROJECT"} --env
 # file it is given. On a runner the working directory holds deploy/.env, which
 # Bun would otherwise put into the environment of every run here.
 host_bun() { bun --no-install --no-env-file "$@"; }
-epoch() { host_bun -e 'console.log(Math.floor(Date.parse(process.argv[1]) / 1000))' "$1"; }
+# A time as seconds since 1970, or a refusal: a start the engine printed in a form
+# that does not parse must not read as a start long ago.
+epoch() {
+  local seconds
+  seconds=$(host_bun -e 'console.log(Math.floor(Date.parse(process.argv[1]) / 1000))' "$1")
+  case "$seconds" in '' | *[!0-9]*) echo "not a time: \"$1\"" >&2; return 1 ;; esac
+  echo "$seconds"
+}
 now() { date +%s; }
 
 # The trigger key is this run's own, a credential to its n8n while it runs:
@@ -156,8 +163,8 @@ if [ "$SEED" -gt 0 ]; then on_egress --rm -e ROUND_TRIP_SEED_KEY "$image" --no-i
 seeded_epoch=$(now)
 seed_seconds=$((seeded_epoch - t))
 
-if [ -n "${GITHUB_RUN_ID:-}" ]; then
-  run="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT:-?}) at ${GITHUB_SHA:-?}"
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+  run="${GITHUB_SERVER_URL:-?}/${GITHUB_REPOSITORY:-?}/actions/runs/${GITHUB_RUN_ID:-?} (attempt ${GITHUB_RUN_ATTEMPT:-?}) at ${GITHUB_SHA:-?}"
 else
   run="a rehearsal off a runner, against the compose project $ROUND_TRIP_PROJECT"
 fi
@@ -166,7 +173,7 @@ fi
   echo "runner: $(getconf _NPROCESSORS_ONLN 2> /dev/null || echo "?") CPUs ($(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev/null || true)), $(awk '/^MemTotal:/ { printf "%.1f GB", $2 / 1048576 }' /proc/meminfo 2> /dev/null || echo "memory not read"), $(uname -sr); image ${ImageOS:-not a hosted runner} ${ImageVersion:-}"
   echo "engine: $(docker version --format '{{.Server.Version}}' 2> /dev/null || echo "not read"), compose $(docker compose version --short 2> /dev/null || echo "not read")"
   echo "n8n image: $(docker inspect -f '{{.Config.Image}}' "$n8n_container")"
-  echo "n8n's image pull: $pull_seconds s"
+  echo "n8n's image pull, a second or two when the image is already held: $pull_seconds s"
   echo "n8n from its container's start to healthy: $start_to_healthy"
   echo "the workflows' load: $load_seconds s; the seed of $SEED thoughts: $seed_seconds s"
   echo "the wait asked for, from healthy to the timing: $SETTLE s"
@@ -174,7 +181,20 @@ fi
 
 left=$((healthy_epoch + SETTLE - $(now)))
 if [ "$left" -gt 0 ]; then echo "waiting $left s more, so the timing starts $SETTLE s after this script saw n8n healthy"; sleep "$left"; fi
-echo "from the seed's end to the timing: $(($(now) - seeded_epoch)) s" | tee -a "$OUT/facts.txt"
+# n8n's start again, now: its service restarts unless stopped, and a start
+# during the wait would make the seconds since its start, and since healthy,
+# those of a container that is gone.
+restarts=$(docker inspect -f '{{.RestartCount}}' "$n8n_container")
+started_now=$(docker inspect -f '{{.State.StartedAt}}' "$n8n_container")
+if [ "$started_now" != "$n8n_started" ]; then
+  echo "n8n started again during the wait, at $started_now: when it was healthy after that was not seen" | tee -a "$OUT/facts.txt"
+  n8n_started=$started_now
+  n8n_healthy=""
+fi
+{
+  echo "n8n's restarts by its engine's count, as the timing began: $restarts"
+  echo "from the seed's end to the timing: $(($(now) - seeded_epoch)) s"
+} | tee -a "$OUT/facts.txt"
 
 code=0
 on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" ${n8n_healthy:+--n8n-healthy "$n8n_healthy"} --settle-asked "$SETTLE" --run "$run" > "$OUT/timings.json" || code=$?

@@ -14,10 +14,13 @@
 # Started by hand, and by nothing else: it is a measurement, and its figures
 # mean something only when someone reads them. No pull request's checks run it
 # and "Brain Checks passed" does not wait on it. It fails when a step fails or
-# a call does; when a call failed its summary opens by saying so, and a step
-# that failed before the timing leaves no summary, only its log. A slow figure
-# does not fail it: what the bar should be is the maintainer's, and SMD-5507
-# adds the step that holds the built run path to it.
+# a call does; when a call failed its summary opens by saying the run is red,
+# and a step that failed before the timing leaves no summary, only its log.
+# Nor does an n8n that takes calls and never answers: each call waits two
+# minutes, so the timing step's limit ends the run first. A slow figure does
+# not fail it: what the bar should be is the maintainer's, and SMD-5507 adds
+# the step that holds the built run path to it. What this times stands in for
+# part of that path: no run is opened or closed and nothing is admitted.
 #
 # The timings are on the run's summary page and in its `n8n-round-trip`
 # artifact (timings.json with every call's milliseconds, report.md,

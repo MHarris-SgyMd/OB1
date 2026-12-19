@@ -42,24 +42,32 @@
  *   two       caller → hop → n8n: trigger → two brain calls → answer
  *   core      caller → REST core
  *   hop-core  caller → hop → REST core
- * `two` is a one-step workflow once a run's input goes by reference (the maintainer's decision of 2026-12-18):
- * a fetch of the input, then the step. An odd round times the four in that order and an even round in the
- * reverse, so with two rounds `one` is timed first and last and `two` second and next to last: SMD-5496 saw
- * a shape differ from itself by where in a run it was timed. It reads ROUND_TRIP_READ_KEY, and asks the REST
- * core how many thoughts the brain holds (GET /v1/stats). It prints the timings as JSON on stdout, each
- * timing's own milliseconds among them, and a line a timing on stderr. It exits 1 if any call failed, a
- * warming one too, or answered otherwise than with a list of thoughts: a figure beside failures is no timing.
+ * `two` stands in for a one-step workflow once a workflow run's input goes by reference (the maintainer's
+ * decision of 2026-12-18): a fetch of the input, which is not built, then the step. An odd round times the four
+ * in that order and an even round in the reverse, so with two rounds `one` is timed first and last and `two`
+ * second and next to last: SMD-5496 saw a shape differ from itself by where in a run it was timed. It reads
+ * ROUND_TRIP_READ_KEY, and asks the REST core how many thoughts the brain holds (GET /v1/stats). It prints the
+ * timings as JSON on stdout, each turn's own milliseconds among them, and a line a turn on stderr. It exits 1
+ * if any call failed, a warming one too, or answered otherwise than with a list of thoughts: such a run is red,
+ * and is counted for neither shape.
  *
- * A p95 here is by nearest rank: of 300 calls, the 285th value. Beside it goes the 95% interval that the
- * calls' own order gives, with at most 2.5% left on each side: of 300 calls, the 277th value to the 293rd. That
- * interval is the chance among those calls alone, and holds if they are independent draws of one stretch,
- * which calls one after another are only roughly. It says nothing of another round, another run or another
- * runner, and the rounds of one run have differed by far more than it. So a run is read by its rounds side by
- * side: the report pools a shape's rounds only where their intervals overlap, and says so where they do not.
+ * What is timed is a stand-in for part of the path the bar is set for. The record's path has the REST core
+ * check the caller, open a run, ask the coordinator, which admits it, and check and close the run; here no run
+ * is opened or closed and nothing is admitted. So a figure over the bar here is over it on the built path, and
+ * a figure under it here does not show the built path under it. The bar is read against the one-at-a-time p95,
+ * as SMD-5496 read it; the record does not say one at a time. The record's step "fails above 100 ms", so a
+ * p95 of 100.0 is at the bar and not over it.
  *
- * --report prints a timings file as Markdown: what ran, a table, and for `one` and `two` each one-at-a-time
- * p95 with its interval beside the 100 ms. A shape's turn with a failed call is marked and counted on neither
- * side. It says which side of the bar each timing fell and decides nothing about the bar.
+ * A p95 here is by nearest rank over one turn's calls, each made when the last had ended: of 300 calls, the
+ * 285th value. Beside it goes the 95% interval from the calls' ranks, with at most 2.5% left on each side: of
+ * 300 sorted, the 277th value to the 293rd. That interval allows only for which calls were drawn, as if each
+ * were independent of the last, which they are not. It says nothing of another turn, another run or another
+ * runner, and the turns of one run have differed by far more than it. So a run is read by its turns side by
+ * side, and no figure here pools them.
+ *
+ * --report prints a timings file as Markdown: what ran, a table, and for `one` and `two` each turn's
+ * one-at-a-time p95 with its interval beside the 100 ms. A turn with a failed call is marked and not counted,
+ * and a run with one is said to be red. It says where each turn fell and decides nothing about the bar.
  *
  * --self-check needs no stack: the percentiles and their interval, the two workflows' and the credentials'
  * shape, what the hop sends and hands back, what each shape dials, how an answer is judged, how a batch, a
@@ -285,7 +293,7 @@ async function timeShape(call: Call, o: { warm: number; calls: number; atATime: 
   return { warm, oneAtATime, atATime };
 }
 
-/** Every failed call of a run, the warming ones too: a run with any is no timing, and the caller exits 1 on it. */
+/** Every failed call of a run, the warming ones too: a run with any is red, and the caller exits 1 on it. */
 const failuresIn = (timings: Timing[]) => timings.reduce((sum, x) => sum + x.warmFailed + x.oneAtATime.failed + x.atATime.failed, 0);
 
 /** What each shape dials. The caller holds the read key and no trigger key: only the hop can start a workflow. */
@@ -374,7 +382,7 @@ async function time(o: TimeOptions): Promise<void> {
   out.runner.loadAtEnd = loadAverage();
   console.log(JSON.stringify(out));
   const failed = failuresIn(out.timings);
-  if (failed) { console.error(`${failed} call(s) failed: the figures above are no timing`); process.exit(1); }
+  if (failed) { console.error(`${failed} call(s) failed: this run is red, and is counted for neither shape`); process.exit(1); }
 }
 
 // ── The report ──────────────────────────────────────────────────────────────
@@ -385,43 +393,52 @@ const isFigure = (x: unknown): x is number => typeof x === "number" && Number.is
 const isTiming = (x: Timing) => x.warmFailed === 0 && x.oneAtATime.failed === 0 && x.atATime.failed === 0 && isFigure(x.oneAtATime.p95);
 /** p95's interval as text. A file from before the interval was kept has none to give; a null upper end is one the calls were too few to bound. */
 const interval = (s: { p95Low?: number | null; p95High?: number | null }) => (!isFigure(s.p95Low) ? "not given" : `${s.p95Low} to ${isFigure(s.p95High) ? s.p95High : s.p95High === null ? "over the largest" : "not given"}`);
-/** Whether two intervals share no value. One whose upper end is not known shares with every interval above its lower end. */
-const apart = (a: Summary, b: Summary) => (isFigure(a.p95High) && isFigure(b.p95Low) && a.p95High < b.p95Low) || (isFigure(b.p95High) && isFigure(a.p95Low) && b.p95High < a.p95Low);
 
 function report(t: Timings): string {
   const failures = failuresIn(t.timings);
   const cells = (x: Timing, s: Summary) => (isTiming(x) ? [s.n, s.p50, s.p95] : [s.n, "no timing", "no timing"]);
+  const figure = (x: Timing, v: number) => (isTiming(x) ? v : "no timing");
+  const n8n = [
+    ...(t.n8nStarted ? [`its container started ${t.secondsSinceN8nStarted} s before the timing began`] : []),
+    ...(t.n8nHealthy ? [`it was first seen healthy ${t.secondsSinceN8nHealthy} s before the timing began`] : []),
+    ...(t.settleAsked == null ? [] : [`the wait asked for after healthy was ${t.settleAsked} s`]),
+  ];
+  const ranks = percentileRanks(t.calls, 95);
   const lines = [
-    `### The n8n round trip on this runner (${t.ticket})`,
+    `### The n8n round trip (${t.ticket})`,
     "",
-    ...(failures ? [`**${failures} call(s) failed. A shape's turn with a failed call, a warming one too, is no timing: it is marked below and counted on neither side of the bar.**`, ""] : []),
+    ...(failures ? [`**${failures} call(s) failed, so this run is red: count it for neither shape.** A turn with a failed call, a warming one too, is no timing and is marked below.`, ""] : []),
     ...(t.run ? [`- The run: ${t.run}.`] : []),
     `- Timed at ${t.at}: ${t.rounds} round(s), each shape warmed with ${t.warm} calls, then ${t.calls} one at a time, then ${t.calls} with ${t.atATime} in flight.`,
-    `- The runner, as the caller's container saw it: ${t.runner.cpus} CPUs (${t.runner.cpuModel ?? "model not given"}), ${t.runner.memoryGb} GB; load average ${t.runner.loadAtStart} at the start, ${t.runner.loadAtEnd} at the end.`,
-    `- n8n: ${t.n8nStarted ? `its container started ${t.secondsSinceN8nStarted} s before the timing began` : "its start was not given"}${t.n8nHealthy ? `, and it was first seen healthy ${t.secondsSinceN8nHealthy} s before` : ""}${t.settleAsked == null ? "" : `; the wait asked for after healthy was ${t.settleAsked} s`}.`,
+    `- The machine, as the caller's container saw it: ${t.runner.cpus} CPUs (${t.runner.cpuModel ?? "model not given"}), ${t.runner.memoryGb} GiB; load average ${t.runner.loadAtStart} at the start, ${t.runner.loadAtEnd} at the end.`,
+    `- n8n: ${n8n.join("; ") || "nothing was given of its start"}.`,
     `- The brain: ${t.thoughts == null ? "its count of thoughts was not read" : `${t.thoughts} thoughts as the timing began`}.`,
     "",
     `| Round | Shape | One at a time: calls | p50 | p95 | p95's interval | max | ${t.atATime} at a time: calls | p50 | p95 | a second | Failed | Load before |`,
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ...t.timings.map((x) => `| ${x.round} | ${x.what} | ${cells(x, x.oneAtATime).join(" | ")} | ${isTiming(x) ? interval(x.oneAtATime) : "no timing"} | ${isFigure(x.oneAtATime.max) ? x.oneAtATime.max : "none"} | ${cells(x, x.atATime).join(" | ")} | ${x.atATime.perSecond} | ${x.warmFailed + x.oneAtATime.failed + x.atATime.failed} | ${x.loadBefore} |`),
+    ...t.timings.map((x) => `| ${x.round} | ${x.what} | ${cells(x, x.oneAtATime).join(" | ")} | ${isTiming(x) ? interval(x.oneAtATime) : "no timing"} | ${figure(x, x.oneAtATime.max)} | ${cells(x, x.atATime).join(" | ")} | ${figure(x, x.atATime.perSecond)} | ${x.warmFailed + x.oneAtATime.failed + x.atATime.failed} | ${x.loadBefore} |`),
     "",
-    "Times are in milliseconds, to a tenth. \"Calls\" are the calls answered, and \"a second\" is how many were answered a second. \"Load before\" is the load average as a shape's timed calls began, which the kernel refreshes every five seconds, so short turns can share a reading. A p95 is by nearest rank. Its interval is the 95% interval the calls' own order gives if they are independent draws of one stretch: the chance among those calls alone. It says nothing of another round, another run or another runner.",
+    "A row is one shape's turn. Times are in milliseconds, to a tenth. \"Calls\" are the timed calls answered, and \"a second\" is how many were answered a second. \"Failed\" counts a turn's failed calls, the warming ones too, which no other column counts. \"Load before\" is the load average as a turn's timed calls began: the kernel refreshes it every five seconds, and after the first turn it holds this kit's own earlier calls.",
+    "",
+    `A p95 is by nearest rank over a turn's calls, each made when the last had ended. Its interval is from the calls' ranks (${ranks.high === null ? `from rank ${ranks.low} of ${t.calls} sorted, with too few calls to bound it above` : `ranks ${ranks.low} to ${ranks.high} of ${t.calls} sorted`}). It allows only for which calls were drawn, as if each were independent of the last, which they are not. It says nothing of another turn, another run or another runner.`,
+    "",
+    "What is timed stands in for part of the path the bar is set for: no run is opened or closed and nothing is admitted. A figure over the bar here is over it on that path; a figure under it here does not show that path under it.",
     "",
   ];
   for (const shape of ["one", "two"] as const) {
     const all = t.timings.filter((x) => x.shape === shape);
     const good = all.filter(isTiming).map((x) => x.oneAtATime);
-    const under = good.filter((s) => s.p95 < BAR_MS).length;
-    const whollyUnder = good.filter((s) => isFigure(s.p95High) && s.p95High < BAR_MS).length;
-    const whollyOver = good.filter((s) => isFigure(s.p95Low) && s.p95Low >= BAR_MS).length;
-    const moved = good.some((a, i) => good.slice(i + 1).some((b) => apart(a, b)));
-    const pooled = good.length > 1 && !moved && good.every((s) => Array.isArray(s.samples)) ? summarise(good.flatMap((s) => s.samples), 1, []) : null;
     const left = all.length - good.length;
+    const atOrUnder = good.filter((s) => s.p95 <= BAR_MS).length;
+    const known = good.filter((s) => isFigure(s.p95Low));
+    const whollyAtOrUnder = known.filter((s) => isFigure(s.p95High) && s.p95High <= BAR_MS).length;
+    const whollyOver = known.filter((s) => s.p95Low > BAR_MS).length;
     lines.push(
-      `- **${shape === "one" ? "One brain call" : "Two brain calls"}, one at a time:** ` +
-      (good.length ? `p95 ${good.map((s) => `${s.p95} (${interval(s)})`).join(", ")} ms. Under the ${BAR_MS} ms bar in ${under} of ${good.length} timing(s); the whole interval is under it in ${whollyUnder} and at or over it in ${whollyOver}.` : "no timing.") +
-      (moved ? " The rounds' intervals do not overlap, so they are not pooled: the rounds differ by more than chance among independent calls would give, and nothing here says why." : pooled ? ` The ${good.length} timings pooled, ${pooled.n} calls: p95 ${pooled.p95} (${interval(pooled)}).` : "") +
-      (left ? ` ${left} more ${left === 1 ? "was no timing and is" : "were no timing and are"} not counted.` : ""),
+      `- **A workflow with ${shape === "one" ? "one brain call" : "two brain calls"} (\`${shape}\`), the caller's calls one at a time:** ` +
+      (good.length === 0 ? `no turn of ${all.length} was a timing.` :
+        `p95 ${good.map((s) => `${s.p95} (${interval(s)})`).join(", ")} ms over ${good.length} turn(s). At or under the ${BAR_MS} ms bar in ${atOrUnder}` +
+        (known.length === good.length ? `; the whole interval at or under it in ${whollyAtOrUnder}, wholly over it in ${whollyOver}, across it in ${known.length - whollyAtOrUnder - whollyOver}.` : ".") +
+        (left ? ` ${left} more turn(s) had a failed call or no p95 and ${left === 1 ? "is" : "are"} not counted.` : "")),
     );
   }
   return lines.join("\n") + "\n";
@@ -611,7 +628,7 @@ async function selfCheck(): Promise<void> {
   const twoRounds = [...orderOf(1), ...orderOf(2)];
   expect("over two rounds neither n8n shape is timed twice back to back: one is first and last, two second and next to last", twoRounds.indexOf("one") === 0 && twoRounds.lastIndexOf("one") === 7 && twoRounds.indexOf("two") === 1 && twoRounds.lastIndexOf("two") === 6);
 
-  // The report. A crafted run: 300 samples a timing, 284 of them 40 ms and 16 at the timing's p95.
+  // The report. A crafted run: 300 samples a turn, 284 of them 40 ms and 16 at the turn's p95.
   const sum = (p95: number, o: Partial<Summary> = {}): Summary => ({ n: 300, p50: 40, p95, p95Low: p95 - 5, p95High: p95 + 7, p99: p95 + 9, max: p95 + 20, perSecond: 20, failed: 0, firstFailure: null, samples: Array.from({ length: 300 }, (_, i) => (i < 284 ? 40 : p95)), ...o });
   const crafted: Timings = {
     ticket: "SMD-5545", at: "2026-12-19T00:00:00.000Z", calls: 300, warm: 30, atATime: 8, rounds: 2, run: "https://example.test/runs/1 (attempt 1)", thoughts: 50,
@@ -621,53 +638,60 @@ async function selfCheck(): Promise<void> {
   };
   const withTwo = (f: (x: Timing) => Timing, base: Timings = crafted): Timings => ({ ...base, timings: base.timings.map((x) => (x.shape === "two" ? f(x) : x)) });
   const asRead = (t: Timings) => JSON.parse(JSON.stringify(t)) as Timings;
+  const lineOf = (text: string, shape: "one" | "two") => text.split("\n").find((l) => l.includes(`(\`${shape}\`)`)) ?? "";
+  const ONE = "- **A workflow with one brain call (`one`), the caller's calls one at a time:** ";
+  const TWO = "- **A workflow with two brain calls (`two`), the caller's calls one at a time:** ";
   const text = report(crafted);
-  expect("the report has a row a timing, in the order timed", text.split("\n").filter((l) => /^\| [12] \|/.test(l)).length === 8 && text.indexOf("| 1 | caller → hop → n8n: trigger → one brain call") < text.indexOf("| 1 | caller → REST core") && text.indexOf("| 2 | caller → REST core") < text.indexOf("| 2 | caller → hop → n8n: trigger → two brain calls"));
+  expect("the report has a row a turn, in the order timed", text.split("\n").filter((l) => /^\| [12] \|/.test(l)).length === 8 && text.indexOf("| 1 | caller → hop → n8n: trigger → one brain call") < text.indexOf("| 1 | caller → REST core") && text.indexOf("| 2 | caller → REST core") < text.indexOf("| 2 | caller → hop → n8n: trigger → two brain calls"));
   expect("a row gives the calls answered, p50, p95, its interval and the max, then the same with eight in flight, the calls a second, the failures and the load before", text.includes("| 1 | caller → hop → n8n: trigger → two brain calls → answer | 300 | 40 | 99.9 | 94.9 to 106.9 | 119.9 | 300 | 200 | 300 | 41.5 | 0 | 0.1 0.4 0.3 |") && text.includes("| Round | Shape | One at a time: calls | p50 | p95 | p95's interval | max | 8 at a time: calls | p50 | p95 | a second | Failed | Load before |"));
-  expect("the report says what was timed: the rounds, the warming calls, the calls, and how many were in flight", text.includes("- Timed at 2026-12-19T00:00:00.000Z: 2 round(s), each shape warmed with 30 calls, then 300 one at a time, then 300 with 8 in flight."));
-  expect("the report says the run, the runner as the caller saw it with its CPU and its load at each end, n8n's start, when it was healthy, the wait asked for and the brain's thoughts", text.includes("- The run: https://example.test/runs/1 (attempt 1).") && text.includes("- The runner, as the caller's container saw it: 4 CPUs (A Test CPU), 15.6 GB; load average 0.5 0.4 0.3 at the start, 1.5 1.0 0.6 at the end.") && text.includes("its container started 180 s before the timing began, and it was first seen healthy 150 s before; the wait asked for after healthy was 120 s.") && text.includes("- The brain: 50 thoughts as the timing began."));
-  expect("the report says what its interval is and is not", text.includes("A p95 is by nearest rank. Its interval is the 95% interval the calls' own order gives if they are independent draws of one stretch: the chance among those calls alone. It says nothing of another round, another run or another runner."));
+  expect("the report is headed for what it is, on a runner or off one, and says what was timed: the rounds, the warming calls, the calls, and how many were in flight", text.startsWith("### The n8n round trip (SMD-5545)\n") && text.includes("- Timed at 2026-12-19T00:00:00.000Z: 2 round(s), each shape warmed with 30 calls, then 300 one at a time, then 300 with 8 in flight."));
+  expect("the report says the run, the machine as the caller saw it with its CPU and its load at each end, n8n's start, when it was healthy, the wait asked for and the brain's thoughts", text.includes("- The run: https://example.test/runs/1 (attempt 1).") && text.includes("- The machine, as the caller's container saw it: 4 CPUs (A Test CPU), 15.6 GiB; load average 0.5 0.4 0.3 at the start, 1.5 1.0 0.6 at the end.") && text.includes("- n8n: its container started 180 s before the timing began; it was first seen healthy 150 s before the timing began; the wait asked for after healthy was 120 s.") && text.includes("- The brain: 50 thoughts as the timing began."));
+  expect("the report says what a p95 and its interval are, by the ranks of this run's own count of calls, and what the interval does not say", text.includes("A p95 is by nearest rank over a turn's calls, each made when the last had ended. Its interval is from the calls' ranks (ranks 277 to 293 of 300 sorted). It allows only for which calls were drawn, as if each were independent of the last, which they are not. It says nothing of another turn, another run or another runner.") && report({ ...crafted, calls: 20 }).includes("(from rank 17 of 20 sorted, with too few calls to bound it above)") && report({ ...crafted, calls: 600 }).includes("(ranks 559 to 581 of 600 sorted)"));
+  expect("the report says that what is timed stands in for part of the bar's path, and which way a figure can be read", text.includes("What is timed stands in for part of the path the bar is set for: no run is opened or closed and nothing is admitted. A figure over the bar here is over it on that path; a figure under it here does not show that path under it."));
+  expect("the report says what its columns count, the failures' column among them", text.includes("\"Failed\" counts a turn's failed calls, the warming ones too, which no other column counts.") && text.includes("after the first turn it holds this kit's own earlier calls."));
   const bare = report({ ...crafted, run: null, thoughts: null, n8nStarted: null, n8nHealthy: null, secondsSinceN8nStarted: null, secondsSinceN8nHealthy: null, settleAsked: null });
-  expect("what a run was not given, the report says was not given, and leaves the rest out", bare.includes("its count of thoughts was not read") && bare.includes("- n8n: its start was not given.") && !bare.includes("The run:") && !bare.includes("healthy"));
-  expect("the report puts each one-at-a-time p95 beside the bar: 99.9 is under it and 100 is not", text.includes("**One brain call, one at a time:** p95 60 (55 to 67), 60 (55 to 67) ms. Under the 100 ms bar in 2 of 2 timing(s); the whole interval is under it in 2 and at or over it in 0.") && text.includes("**Two brain calls, one at a time:** p95 99.9 (94.9 to 106.9), 100 (95 to 107) ms. Under the 100 ms bar in 1 of 2 timing(s); the whole interval is under it in 0 and at or over it in 0."));
-  expect("an interval wholly at or over the bar is counted as such, and one whose upper end is not known as neither", report(withTwo((x) => ({ ...x, oneAtATime: sum(120, { p95Low: x.round === 1 ? 100 : 99.9, p95High: x.round === 1 ? 140 : null }) }))).includes("p95 120 (100 to 140), 120 (99.9 to over the largest) ms. Under the 100 ms bar in 0 of 2 timing(s); the whole interval is under it in 0 and at or over it in 1."));
-  expect("an interval that ends on the bar is not wholly under it, and one that ends a tenth short is", report(withTwo((x) => ({ ...x, oneAtATime: sum(90, { p95Low: 80, p95High: x.round === 1 ? 100 : 99.9 }) }))).includes("p95 90 (80 to 100), 90 (80 to 99.9) ms. Under the 100 ms bar in 2 of 2 timing(s); the whole interval is under it in 1 and at or over it in 0."));
-  expect("rounds whose intervals overlap are pooled into one p95 of all their calls, with its own interval", text.includes("The 2 timings pooled, 600 calls: p95 60 (40 to 60).") && text.includes("The 2 timings pooled, 600 calls: p95 99.9 (40 to 99.9)."));
-  const movedApart = report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(140, { p95Low: 130, p95High: 160 }) : sum(64, { p95Low: 62, p95High: 70 }) })));
-  expect("rounds whose intervals do not overlap are said to have moved, and are not pooled", movedApart.includes("**Two brain calls, one at a time:** p95 140 (130 to 160), 64 (62 to 70) ms. Under the 100 ms bar in 1 of 2 timing(s); the whole interval is under it in 1 and at or over it in 1. The rounds' intervals do not overlap, so they are not pooled: the rounds differ by more than chance among independent calls would give, and nothing here says why.") && !movedApart.split("\n").find((l) => l.includes("Two brain calls"))!.includes("pooled, ") && movedApart.includes("**One brain call, one at a time:**") && movedApart.split("\n").find((l) => l.includes("One brain call"))!.includes("The 2 timings pooled, 600 calls"));
-  expect("intervals that touch are not apart, and one with no known upper end is apart only from one wholly under it", report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(90, { p95Low: 80, p95High: 95 }) : sum(96, { p95Low: 95, p95High: 99 }) }))).includes("pooled, 600 calls: p95 9") && report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(90, { p95Low: 80, p95High: null }) : sum(96, { p95Low: 95, p95High: 99 }) }))).includes("pooled, 600 calls") && report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(90, { p95Low: 80, p95High: null }) : sum(60, { p95Low: 55, p95High: 67 }) }))).includes("Two brain calls, one at a time:** p95 90 (80 to over the largest), 60 (55 to 67) ms. Under the 100 ms bar in 2 of 2 timing(s); the whole interval is under it in 1 and at or over it in 0. The rounds' intervals do not overlap"));
+  expect("what a run was not given, the report says was not given, and leaves the rest out", bare.includes("its count of thoughts was not read") && bare.includes("- n8n: nothing was given of its start.") && !bare.includes("The run:") && !bare.includes("healthy"));
+  expect("each of n8n's three facts stands by itself: healthy with no start given, and a wait alone", report({ ...crafted, n8nStarted: null, secondsSinceN8nStarted: null }).includes("- n8n: it was first seen healthy 150 s before the timing began; the wait asked for after healthy was 120 s.") && report({ ...crafted, n8nStarted: null, n8nHealthy: null }).includes("- n8n: the wait asked for after healthy was 120 s."));
+  expect("a wait of 0 and a brain of 0 thoughts are said, not left out", report({ ...crafted, settleAsked: 0, thoughts: 0 }).includes("the wait asked for after healthy was 0 s.") && report({ ...crafted, settleAsked: 0, thoughts: 0 }).includes("- The brain: 0 thoughts as the timing began."));
+  expect("the report puts each turn's one-at-a-time p95 beside the bar, which a p95 of 100 is at and not over", lineOf(text, "one") === `${ONE}p95 60 (55 to 67), 60 (55 to 67) ms over 2 turn(s). At or under the 100 ms bar in 2; the whole interval at or under it in 2, wholly over it in 0, across it in 0.` && lineOf(text, "two") === `${TWO}p95 99.9 (94.9 to 106.9), 100 (95 to 107) ms over 2 turn(s). At or under the 100 ms bar in 2; the whole interval at or under it in 0, wholly over it in 0, across it in 2.`);
+  expect("a p95 of 100.1 is over the bar", lineOf(report(withTwo((x) => ({ ...x, oneAtATime: sum(100.1, { p95Low: 90, p95High: 120 }) }))), "two") === `${TWO}p95 100.1 (90 to 120), 100.1 (90 to 120) ms over 2 turn(s). At or under the 100 ms bar in 0; the whole interval at or under it in 0, wholly over it in 0, across it in 2.`);
+  expect("an interval that ends on the bar is wholly at or under it; one that begins on it is across it; one that begins a tenth over is wholly over", lineOf(report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(90, { p95Low: 80, p95High: 100 }) : sum(105, { p95Low: 100, p95High: 110 }) }))), "two").endsWith("At or under the 100 ms bar in 1; the whole interval at or under it in 1, wholly over it in 0, across it in 1.") && lineOf(report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(90, { p95Low: 80, p95High: 100.1 }) : sum(105, { p95Low: 100.1, p95High: 110 }) }))), "two").endsWith("At or under the 100 ms bar in 1; the whole interval at or under it in 0, wholly over it in 1, across it in 1."));
+  expect("an interval whose upper end the calls were too few to bound is across the bar unless it begins over it", lineOf(report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(90, { p95Low: 80, p95High: null }) : sum(120, { p95Low: 100.1, p95High: null }) }))), "two") === `${TWO}p95 90 (80 to over the largest), 120 (100.1 to over the largest) ms over 2 turn(s). At or under the 100 ms bar in 1; the whole interval at or under it in 0, wholly over it in 1, across it in 1.`);
+  expect("no figure pools the turns, and nothing is said of how they compare", !text.includes("pooled") && !text.includes("overlap") && !text.includes("600 calls"));
   const three: Timings = { ...crafted, rounds: 3, timings: [...crafted.timings, ...crafted.timings.filter((x) => x.round === 1).map((x) => ({ ...x, round: 3 }))] };
-  const ends = [{ p95Low: 80, p95High: 95 }, { p95Low: 90, p95High: 105 }, { p95Low: 100, p95High: 120 }];
-  expect("of three rounds, the first and the third apart are enough for the rounds to have moved, though each overlaps the second", report(withTwo((x) => ({ ...x, oneAtATime: sum(90 + 10 * (x.round - 1), ends[x.round - 1]) }), three)).includes("p95 90 (80 to 95), 100 (90 to 105), 110 (100 to 120) ms. Under the 100 ms bar in 1 of 3 timing(s); the whole interval is under it in 1 and at or over it in 1. The rounds' intervals do not overlap") && report(three).includes("The 3 timings pooled, 900 calls"));
   const oneRound = report({ ...crafted, rounds: 1, timings: crafted.timings.filter((x) => x.round === 1) });
-  expect("one round has nothing to pool and nothing to have moved from", oneRound.includes("**Two brain calls, one at a time:** p95 99.9 (94.9 to 106.9) ms. Under the 100 ms bar in 1 of 1 timing(s); the whole interval is under it in 0 and at or over it in 0.\n") && !oneRound.includes("pooled") && !oneRound.includes("do not overlap"));
-  expect("with no failed call the report has no line about failures", !text.includes("failed.") && !text.includes("no timing"));
+  expect("one round is one turn a shape and three rounds are three", lineOf(oneRound, "two") === `${TWO}p95 99.9 (94.9 to 106.9) ms over 1 turn(s). At or under the 100 ms bar in 1; the whole interval at or under it in 0, wholly over it in 0, across it in 1.` && lineOf(report(three), "two").includes("ms over 3 turn(s). At or under the 100 ms bar in 3;"));
+  expect("with no failed call the report has no line about failures", !text.includes("failed, so") && !text.includes("no timing") && !text.includes("this run is red"));
   // A run with failed calls, as JSON gives it back: a p95 that was not a number is null. Round 1 of two has none answered; round 2 has some.
   const sad = report(asRead(withTwo((x) => (x.round === 1 ? { ...x, oneAtATime: sum(NaN, { n: 0, p50: NaN, p95Low: NaN, p95High: null, max: NaN, failed: 300, samples: [] }) } : { ...x, warmFailed: 2, oneAtATime: sum(12, { n: 10, failed: 290 }), atATime: sum(300, { p50: 200, perSecond: 41.5, failed: 5 }) }))));
-  expect("a turn whose calls all failed, or some did, is no timing: marked in its row and counted on neither side", sad.includes("| 1 | caller → hop → n8n: trigger → two brain calls → answer | 0 | no timing | no timing | no timing | none | 300 | no timing | no timing | 41.5 | 300 | 0.1 0.4 0.3 |") && sad.includes("| 2 | caller → hop → n8n: trigger → two brain calls → answer | 10 | no timing | no timing | no timing | 32 | 300 | no timing | no timing | 41.5 | 297 | 0.2 0.4 0.3 |") && sad.includes("**Two brain calls, one at a time:** no timing. 2 more were no timing and are not counted.") && !sad.includes("Two brain calls, one at a time:** p95"));
-  expect("the report opens by saying how many calls failed, the warming ones among them", sad.includes("**597 call(s) failed. A shape's turn with a failed call, a warming one too, is no timing") && sad.indexOf("**597 call(s) failed") < sad.indexOf("- Timed at"));
-  expect("a turn that failed takes nothing from the other shape's count", sad.includes("**One brain call, one at a time:** p95 60 (55 to 67), 60 (55 to 67) ms. Under the 100 ms bar in 2 of 2 timing(s)"));
-  // One round of a shape good and one failed: the good one alone is counted, and nothing of the failed one is pooled or listed.
+  expect("a turn whose calls all failed, or some did, is no timing: its row keeps the calls answered and the failures and marks the rest", sad.includes("| 1 | caller → hop → n8n: trigger → two brain calls → answer | 0 | no timing | no timing | no timing | no timing | 300 | no timing | no timing | no timing | 300 | 0.1 0.4 0.3 |") && sad.includes("| 2 | caller → hop → n8n: trigger → two brain calls → answer | 10 | no timing | no timing | no timing | no timing | 300 | no timing | no timing | no timing | 297 | 0.2 0.4 0.3 |") && lineOf(sad, "two") === `${TWO}no turn of 2 was a timing.`);
+  expect("a run with a failed call opens by saying how many, the warming ones among them, and that it is red and counted for neither shape", sad.includes("**597 call(s) failed, so this run is red: count it for neither shape.** A turn with a failed call, a warming one too, is no timing and is marked below.") && sad.indexOf("**597 call(s) failed") < sad.indexOf("- Timed at"));
+  expect("the other shape's turns are still shown for what they are", lineOf(sad, "one") === lineOf(text, "one"));
+  // One round of a shape good and one failed: the good one alone is listed and counted.
   const mixed = report(asRead(withTwo((x) => (x.round === 1 ? { ...x, oneAtATime: sum(12, { n: 10, p95Low: 5, p95High: 20, failed: 290 }) } : { ...x, oneAtATime: sum(120, { p95Low: 110, p95High: 130 }) }))));
-  expect("a shape with one failed round and one good round is counted on its good round alone", mixed.includes("**Two brain calls, one at a time:** p95 120 (110 to 130) ms. Under the 100 ms bar in 0 of 1 timing(s); the whole interval is under it in 0 and at or over it in 1. 1 more was no timing and is not counted.") && !mixed.split("\n").find((l) => l.includes("Two brain calls"))!.includes("pooled"));
+  expect("a shape with one failed turn and one good turn lists and counts the good one alone, and says one is left out", lineOf(mixed, "two") === `${TWO}p95 120 (110 to 130) ms over 1 turn(s). At or under the 100 ms bar in 0; the whole interval at or under it in 0, wholly over it in 1, across it in 0. 1 more turn(s) had a failed call or no p95 and is not counted.`);
   // Only the warming calls failed, or only the calls in flight together: the turn's figures stand in the JSON, and it is still no timing.
   const warmOnly = report(asRead(withTwo((x) => (x.round === 2 ? { ...x, warmFailed: 3 } : x))));
   const flightOnly = report(asRead(withTwo((x) => (x.round === 2 ? { ...x, atATime: sum(300, { p50: 200, perSecond: 41.5, failed: 1 }) } : x))));
-  expect("a turn whose warming calls alone failed is no timing, and so is one whose calls in flight together alone failed", warmOnly.includes("| 2 | caller → hop → n8n: trigger → two brain calls → answer | 300 | no timing | no timing | no timing | 120 | 300 | no timing | no timing | 41.5 | 3 | 0.2 0.4 0.3 |") && warmOnly.includes("**Two brain calls, one at a time:** p95 99.9 (94.9 to 106.9) ms. Under the 100 ms bar in 1 of 1 timing(s); the whole interval is under it in 0 and at or over it in 0. 1 more was no timing and is not counted.") && warmOnly.includes("**3 call(s) failed.") && flightOnly.includes("Under the 100 ms bar in 1 of 1 timing(s); the whole interval is under it in 0 and at or over it in 0. 1 more was no timing and is not counted.") && flightOnly.includes("**1 call(s) failed."));
+  const lone = `${TWO}p95 99.9 (94.9 to 106.9) ms over 1 turn(s). At or under the 100 ms bar in 1; the whole interval at or under it in 0, wholly over it in 0, across it in 1. 1 more turn(s) had a failed call or no p95 and is not counted.`;
+  expect("a turn whose warming calls alone failed is no timing, and so is one whose calls in flight together alone failed", warmOnly.includes("| 2 | caller → hop → n8n: trigger → two brain calls → answer | 300 | no timing | no timing | no timing | no timing | 300 | no timing | no timing | no timing | 3 | 0.2 0.4 0.3 |") && lineOf(warmOnly, "two") === lone && warmOnly.includes("**3 call(s) failed, so this run is red") && lineOf(flightOnly, "two") === lone && flightOnly.includes("**1 call(s) failed, so this run is red"));
   const empty = report(asRead(withTwo((x) => ({ ...x, oneAtATime: sum(NaN, { n: 0, samples: [] }) }))));
-  expect("a batch with no p95 is no timing even with no failed call", empty.includes("**Two brain calls, one at a time:** no timing. 2 more were no timing and are not counted.") && !empty.includes("call(s) failed") && empty.includes("| 0 | no timing | no timing | no timing |"));
+  expect("a batch with no p95 is no timing even with no failed call, and the run is not thereby red", lineOf(empty, "two") === `${TWO}no turn of 2 was a timing.` && !empty.includes("call(s) failed") && empty.includes("| 0 | no timing | no timing | no timing | no timing |"));
+  const twoLeft = report(asRead(withTwo((x) => (x.round === 3 ? x : { ...x, warmFailed: 1 }), three)));
+  expect("two turns left out are said in the plural", lineOf(twoLeft, "two").endsWith("ms over 1 turn(s). At or under the 100 ms bar in 1; the whole interval at or under it in 0, wholly over it in 0, across it in 1. 2 more turn(s) had a failed call or no p95 and are not counted."));
   // A file from before the samples, the interval and the newer facts were kept.
   const old = asRead(crafted) as any;
   for (const x of old.timings) for (const s of [x.oneAtATime, x.atATime]) { delete s.samples; delete s.p95Low; delete s.p95High; }
   delete old.runner.cpuModel; delete old.settleAsked; delete old.run; delete old.n8nHealthy; delete old.secondsSinceN8nHealthy;
   const aged = report(old as Timings);
-  expect("an older file is read without a word it does not bear: no interval given, nothing pooled, no undefined", aged.includes("| 300 | 40 | 99.9 | not given | 119.9 |") && aged.includes("p95 99.9 (not given), 100 (not given) ms. Under the 100 ms bar in 1 of 2 timing(s); the whole interval is under it in 0 and at or over it in 0.\n") && !aged.includes("pooled") && !aged.includes("undefined") && !aged.includes("over the largest") && aged.includes("4 CPUs (model not given)") && !aged.includes("the wait asked for"));
+  expect("an older file is read without a word it does not bear: no interval given or counted, no undefined", aged.includes("| 300 | 40 | 99.9 | not given | 119.9 |") && lineOf(aged, "two") === `${TWO}p95 99.9 (not given), 100 (not given) ms over 2 turn(s). At or under the 100 ms bar in 2.` && !aged.includes("undefined") && !aged.includes("over the largest") && !aged.includes("whole interval") && aged.includes("4 CPUs (model not given)") && !aged.includes("the wait asked for"));
 
   // The flags.
   const refused = (argv: string[]) => { const p = parseArgs(argv); return "refused" in p ? p.refused : ""; };
   expect("no mode, two modes, an unknown flag, a flag of another mode and a missing value are each refused", refused([]) === "no mode named" && refused(["--hop", "--time"]) === "one mode at a time, not --hop and --time" && refused(["--time", "--nope"]) !== "" && refused(["--hop", "--calls", "3"]) !== "" && refused(["--time", "--calls"]) !== "" && refused(["--time", "--calls", "--warm"]) !== "");
   expect("--load needs its env file, --seed its count, --report one file, and a flag given twice is refused", refused(["--load"]) !== "" && refused(["--seed"]) !== "" && refused(["--time", "--thoughts", "5"]) !== "" && refused(["--report"]) !== "" && refused(["--report", "a", "b"]) !== "" && refused(["--time", "--calls", "3", "--calls", "4"]) !== "" && refused(["--time", "stray"]) !== "");
   expect("a time that is no time is refused, for n8n's start and for when it was healthy", refused(["--time", "--n8n-started", "yesterday"]) === '--n8n-started must be a time, got "yesterday"' && refused(["--time", "--n8n-healthy", "soon"]) !== "" && refused(["--time", "--n8n-started", "2026-12-19T00:04:25.078136778Z", "--n8n-healthy", "2026-12-19T00:04:36Z"]) === "");
+  expect("each mode's own arguments are taken: a report's one file, a load's env file and n8n, a seed's count, a hop and a self-check alone", refused(["--report", "timings.json"]) === "" && refused(["--load", "--env-file", "x", "--n8n", "http://127.0.0.1:5678"]) === "" && refused(["--seed", "--thoughts", "5"]) === "" && refused(["--hop"]) === "" && refused(["--self-check"]) === "" && refused(["--time"]) === "");
   const good = parseArgs(["--time", "--calls", "5", "--at-a-time", "2", "--run", "a run"]);
   expect("a mode's own flags are taken", !("refused" in good) && good.mode === "--time" && good.flags["--calls"] === "5" && good.flags["--at-a-time"] === "2" && good.flags["--run"] === "a run");
   const isRefused = (v: number | { refused: string }) => typeof v !== "number";

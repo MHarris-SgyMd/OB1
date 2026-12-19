@@ -561,27 +561,32 @@ read a figure). Start it from the Actions page or with `gh workflow run
 n8n-round-trip.yml`; `--ref <branch>` times a branch's copy of the kit. No
 pull request's checks run it, and "Brain Checks passed" does not wait on it.
 
+- **What it times is a stand-in for part of the bar's path.** No run is opened
+  or closed and nothing is admitted. A figure over the 100 ms bar here is over
+  it on the built path; a figure under it here does not show that path under
+  it.
 - **A red run** is a failed step or a failed call, never a slow figure. When a
-  call failed, the summary opens by saying how many, and that shape's turn is
-  counted on neither side of the bar. A step that failed before the timing
-  leaves no summary: read its log. If n8n's image is slow to pull or is
-  refused, say so on the ticket and leave the image as it is.
+  call failed, the summary opens by saying how many, and the run is counted
+  for neither shape. A step that failed before the timing leaves no summary:
+  read its log. If n8n's image is slow to pull or is refused, say so on the
+  ticket and leave the image as it is.
 - **A figure** is on the run's summary page and in its `n8n-round-trip`
   artifact, which keeps every call's milliseconds. Each one-at-a-time p95 has
-  an interval beside it. The interval is the chance among that round's 300
-  calls alone; it says nothing of another round, run or runner, and the
-  rounds of one run have differed by far more. Read a run by its rounds side
-  by side.
-- **What a run says of itself:** its address, the runner's CPUs and image, how
-  long n8n's image took to pull and n8n to be healthy from its start, how
+  an interval beside it, which allows only for which 300 calls one turn drew.
+  It says nothing of another turn, run or runner, and the two turns of a
+  shape in one run have differed by far more. Read a run by its turns side by
+  side; no figure pools them.
+- **What a run says of itself:** its address, the machine's CPUs and image,
+  how long n8n's image took to pull and n8n to be healthy from its start, how
   long after n8n's start and after its being healthy the timing began, and
-  the runner's load before each shape. The row that reaches no n8n is a
-  control one way only: when it is slow the runner was, and when it is level
-  the runner is not thereby cleared.
-- **Run it at least twice at the defaults, in separate jobs, and once with
-  `settle_seconds` at 1800,** before reading a figure. The job's limit leaves
-  room for that wait and no longer one. `docs/brain-coordinator.md` has the
-  100 ms bar, and what the bar should be is the maintainer's.
+  the load before each turn. The row that reaches no n8n is a control one way
+  only: when it is slow the machine was, and when it is level the machine is
+  not thereby cleared.
+- **Run it at least twice at the defaults, each a dispatch of its own, and
+  once with `settle_seconds` at 1800,** before reading a figure. The timing
+  step's limit leaves room for that wait and no longer one.
+  `docs/brain-coordinator.md` has the bar, and what the bar should be is the
+  maintainer's.
 
 ---
 
