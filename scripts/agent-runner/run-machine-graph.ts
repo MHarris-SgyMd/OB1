@@ -1,0 +1,52 @@
+/**
+ * run-machine-graph.ts — the run's machine walked as a graph, with `xstate/graph` (SMD-5374; run-machine.ts).
+ *
+ * The self-check asks two things of the walk: that every state of the machine is reached from its start, and that
+ * each but the finished ones has a way on to a finished one. It also makes the design page's table of transitions
+ * from it: for each state and event, the states the event can lead to.
+ *
+ * The machine keeps a few fields beside its state, and what a run owes has no bound, so the walk takes states apart
+ * only as far as the machine's own conditions do (`nodeKey`): the state's name; the step while the run is in course,
+ * where alone a condition reads it; whether a claim is recorded, whether something is at its token path, whether the
+ * record says how it ended, and whether a PR is recorded; whether a release or a publish is owed, and how many other
+ * steps, counted to two; and the rework round in course. Two states alike in all of these take the same events to
+ * states alike in them, but for one condition: taking an owed step off asks for a step of that very kind, and the
+ * walk follows the one such step its own events put there.
+ *
+ * Only the self-check loads this file (run-machine-check.ts), through install.ts `loadPackaged`: no tick walks the
+ * graph. It imports a package, so the consistency checker's check 66 lists it.
+ */
+
+import { getAdjacencyMap } from "xstate/graph";
+import type { RunEvent, RunStateName } from "./run-events.ts";
+import { runMachine, stateOf, type RunSnapshot } from "./run-machine.ts";
+
+/** A walk of the machine: each state it met, by its key and name, and each event a state took, with where it led. */
+export type RunGraph = { nodes: { key: string; name: RunStateName }[]; edges: { from: string; event: RunEvent; to: string }[] };
+
+/** What tells two states of the walk apart: no more than the machine's conditions read. */
+export function nodeKey(snapshot: RunSnapshot): string {
+  const s = stateOf(snapshot);
+  const others = s.owed.filter((k) => k !== "release" && k !== "publish").length;
+  const inCourse = s.name === "unclaimed" || s.name === "running" || s.name === "released" || s.name === "round";
+  return JSON.stringify([s.name, inCourse ? s.step : null, s.claim !== null, s.token !== "none", s.claimEnd !== null, s.pr !== null, s.owed.includes("release"), s.owed.includes("publish"), Math.min(others, 2), s.rework]);
+}
+
+/**
+ * The machine walked from its start with the events given, each tried in every state met. An event a state doesn't
+ * take is no edge. `limit` bounds the states met: a walk that reaches it throws, as XState's does, rather than give a
+ * part of the graph for the whole.
+ */
+export function walkRunMachine(events: readonly RunEvent[], limit = 20_000): RunGraph {
+  const map = getAdjacencyMap(runMachine, { events: [...events], serializeState: (s) => nodeKey(s as RunSnapshot), limit });
+  const nodes: RunGraph["nodes"] = [];
+  const edges: RunGraph["edges"] = [];
+  for (const [key, node] of Object.entries(map)) {
+    const from = node.state as RunSnapshot;
+    nodes.push({ key, name: stateOf(from).name });
+    for (const t of Object.values(node.transitions) as { event: RunEvent; state: RunSnapshot }[]) {
+      if (from.can(t.event)) edges.push({ from: key, event: t.event, to: nodeKey(t.state) });
+    }
+  }
+  return { nodes, edges };
+}
