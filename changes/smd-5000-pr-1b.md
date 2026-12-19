@@ -35,6 +35,8 @@ PR 1b of SMD-5000. PR 1a (OB1 PR 1147, migration 174) added the record; this giv
 - The listing only grows (an approval on a finished ticket stays open), so each tick follows `truncated` and `nextBeforeSeq` to the end; a replace between pages can drop a ticket for a tick, so the `agent-ready` mirror is removed only after that ticket's own read.
 - It counts `live` approvals alone, says whether a declared decider counts or only an operator, and refuses an approval whose `decider.agentId` is its own key's (`GET /v1/whoami`): a key declared by mistake must not approve its own work.
 
+**Follow-ups.** SMD-5563: a NUL in `claim_work`'s or `list_claims`' ticket is the same 500 this PR's pass 4 closed for its own operations, and 88 of 118 string arguments carry no NUL refinement; audit them. SMD-5564: MCP tools accept arguments their schema does not name, where REST refuses them, so a misspelt pin or filter is dropped silently.
+
 | Pass | Finding | Caught | Fix |
 |---|---|---|---|
 | 1 | 174's `READ_ONLY_KEY` was said to the caller as `WRITE_SCOPE_REQUIRED`, though the core sends a write key alone: a write key would be told it has no write scope for an envelope the store built without one. | cold-read | A fault naming the lost scope, for approve and withdraw; rows for both. |
