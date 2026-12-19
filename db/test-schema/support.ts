@@ -78,7 +78,7 @@ export const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).s
 
 /** The parts that have opened in this process, and those that have ended, by file name (partBrain, partEnds). */
 const started = new Set<string>(), ended = new Set<string>();
-/** Files outside db/test-schema/ partBrain() refused, so partEnds() adds no second row for one. */
+/** Files outside the parts that partBrain() refused, so partEnds() adds no second row for one. */
 const refusedFiles = new Set<string>();
 /** Whether a file is a part: directly in db/test-schema/. */
 const isPartFile = (path: string): boolean => dirname(path) === join(HERE, "test-schema");
@@ -139,9 +139,9 @@ export async function partBrain(url: string, { migrated = true } = {}): Promise<
 /**
  * A part's last statement, `await partEnds(db, import.meta)`: mark the part ended, close its database, and when the
  * part runs alone, report its tally as its own variant, `part N, width W`, which sets the exit code; imported by the
- * entry, the entry reports. A file outside the parts closes its database and fails a row (one partBrain() refused
- * already has its row), and marks itself no part ended: the entry's suiteEnds() still holds every part. It reports
- * only when it is run alone and is not the entry, so its failed row sets the exit code; the entry reports in suiteEnds().
+ * entry, the entry reports. A file outside the parts closes its database, fails a row (one partBrain() refused
+ * already has its row) and marks no part ended, so the entry's suiteEnds() still holds every part. It reports only
+ * when it is run alone and is not the entry, so its failed row sets the exit code; the entry reports in suiteEnds().
  */
 export async function partEnds(db: PGlite, meta: ImportMeta): Promise<void> {
   const path = fileURLToPath(meta.url), name = basename(path);
