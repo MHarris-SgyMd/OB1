@@ -184,7 +184,7 @@ const aclOf = async (sql: SQL, sig: string) => String((await sql`SELECT proacl::
 /** How many forms of match_thoughts the schema holds. */
 const matchThoughtsForms = async (sql: SQL) => Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'match_thoughts'`)[0].c);
 
-/** The ids match_thoughts answers for a metadata `kind`, sorted, as one string. */
+/** The ids of the first ten rows match_thoughts answers near axis 0 for a metadata `kind`, sorted, as one string. */
 const idsOfKind = async (sql: SQL, kind: string) => JSON.stringify((await sql`SELECT id FROM match_thoughts(${vec(0)}::vector, -1.0, 10, ${{ kind }}::jsonb)`).map((r: { id: string }) => r.id).sort());
 
 /** The ten-argument agenda's body ("" when there is none). */
@@ -238,7 +238,10 @@ const agentOf = async (sql: SQL, seed: string, label: string, scope: string) => 
 /** A hash of every priority assertion, in order. */
 const assertionsHash = async (sql: SQL) => String((await sql`SELECT md5(string_agg(a::text, '|' ORDER BY a.seq)) AS h FROM priority_assertions a`)[0].h);
 
-/** The lock a session (by its backend pid) is seen waiting on while `answered` is pending, read from `sql`; or why none was seen. */
+/**
+ * The wait event (`advisory`, `tuple`, …) of the lock a session, by its backend pid, is seen waiting on while `answered`
+ * is pending, read from `sql` every 20 ms for at most 600 reads; or why none was seen.
+ */
 const lockWaitOf = async (sql: SQL, pid: number, answered: Promise<unknown>): Promise<string> => {
   let done = false;
   void answered.then(() => { done = true; }, () => { done = true; });

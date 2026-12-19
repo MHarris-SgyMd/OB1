@@ -2163,7 +2163,7 @@ export function buffersOf(plan: string, node?: RegExp): number {
  * A vector `dim` wide, 1 at `axis` and 0 elsewhere, in pgvector's text form.
  * test-schema's and test-live's `unit` and test-upgrade's `vec` each wrote one
  * (SMD-4305). An axis outside the width gives the zero vector, as test-upgrade's
- * did: its [114] writes ten thoughts at width 8.
+ * did: its [20bf], on migration 114, writes ten thoughts at width 8.
  */
 export const oneHot = (dim: number, axis: number) => `[${Array.from({ length: dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
 
