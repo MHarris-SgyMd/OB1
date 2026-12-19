@@ -2529,7 +2529,10 @@ reach it, each over REST and MCP alike:
   without it is refused before the store, as a key whose agent id the registry cannot
   give is (`APPROVAL_UNATTRIBUTED`, retryable while the registry is away).
 - **Pinning.** `title_sha256` and `description_sha256` (either or both, any case) pin the
-  text the decider read; the approval is refused if the brain's copy differs.
+  text the decider read; the approval is refused if the brain's copy differs. A pin is a
+  hash the decider computed: one copied from the brain's own answer always passes. Without
+  one, the copy's `linearUpdatedAt` (shown in every approval and read) against the ticket's
+  `updatedAt` in Linear says whether board-sync has copied the latest edit.
 - **The same approval again** (the same text, policy and reasons, by the same decider) is
   `unchanged` and writes nothing; anything else replaces the decider's open approval.
 - **Withdrawing.** An operator key closes every open approval on the ticket, any other key
@@ -2550,7 +2553,7 @@ Their refusals:
 | `APPROVAL_UNATTRIBUTED` | 503 | The key's agent id is not to hand: the registry is away (retryable), misconfigured, or knows no agent for the key (`registry_unknown`). |
 | `REFUSED_NOT_A_DECIDER` | 403 | The key is neither of operator kind nor a declared decider; `kind` and `agentId` say what it is. |
 | `REFUSED_NO_ACTIVE_KEY` | 403 | The key's agent holds no key that is not revoked, so its approval would not be live. |
-| `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (retryable: board-sync has not copied it), or `media_type`, `not_json` or `shape` for a malformed copy. |
+| `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
 | `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
 | `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`), the database's words in the MCP text; a cursor given with a ticket among them. |
 

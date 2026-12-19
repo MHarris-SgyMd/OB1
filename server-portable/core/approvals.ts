@@ -60,7 +60,8 @@ export async function approveTicket(ctx: Ctx, principal: Principal, input: Input
     case "NO_ACTIVE_KEY": return refuse({ code: "REFUSED_NO_ACTIVE_KEY", retryable: false, key: principal.name });
     case "NO_BOARD_COPY": {
       const problem = a.problem ?? "no_copy";
-      return refuse({ code: "APPROVAL_NO_BOARD_COPY", retryable: problem === "no_copy", ticket, problem });
+      // Never retryable: no_copy is also a ticket outside the boards board-sync reads, which no retry copies (review pass 2).
+      return refuse({ code: "APPROVAL_NO_BOARD_COPY", retryable: false, ticket, problem });
     }
     case "TEXT_DIFFERS":
       if (a.differs && a.copy) return refuse({ code: "APPROVAL_TEXT_DIFFERS", retryable: false, ticket, differs: a.differs, copy: a.copy });

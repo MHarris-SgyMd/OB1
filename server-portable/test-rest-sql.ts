@@ -7833,11 +7833,11 @@ console.log("\n[42] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
     const differsMcp = await mcp("approve_ticket", { ticket: T, title_sha256: hex("another title") });
     assert(differs.status === 409 && differs.body.code === "APPROVAL_TEXT_DIFFERS" && same(differs.body.differs, ["title"]) && (differs.body.copy as { titleSha256?: string } | undefined)?.titleSha256 === hex(issue.title)
         && differsMcp.isError && /the title you pinned is not SMD-99421's text as board-sync copied it at/.test(differsMcp.text)
-        && noCopy.status === 422 && noCopy.body.code === "APPROVAL_NO_BOARD_COPY" && noCopy.body.problem === "no_copy" && noCopy.body.retryable === true
+        && noCopy.status === 422 && noCopy.body.code === "APPROVAL_NO_BOARD_COPY" && noCopy.body.problem === "no_copy" && noCopy.body.retryable === false
         && badKey.status === 400 && badKey.body.code === "REFUSED_APPROVAL_INPUT" && badKey.body.problem === "ticket"
         && agent.status === 403 && agent.body.code === "REFUSED_NOT_A_DECIDER" && agent.body.kind === "agent"
         && reader.status === 403 && reader.body.code === "FORBIDDEN" && readerOut.status === 403 && readerOut.body.code === "FORBIDDEN",
-      `a pin the copy does not match is 409 naming the title and giving the copy's hash, said over MCP; no copy 422 and retryable; a malformed key 400; an agent key 403 with its kind; a read key refused both writers (${[differs, noCopy, badKey, agent, reader, readerOut].map((a) => `${a.status} ${a.body.code}`).join(", ")})`);
+      `a pin the copy does not match is 409 naming the title and giving the copy's hash, said over MCP; no copy 422, not retryable; a malformed key 400; an agent key 403 with its kind; a read key refused both writers (${[differs, noCopy, badKey, agent, reader, readerOut].map((a) => `${a.status} ${a.body.code}`).join(", ")})`);
 
     // The read of one ticket, alike over both doors: the operator's approval live and matching the copy.
     const [read, readMcp] = await Promise.all([rest("GET", `/v1/approvals?ticket=${T}`), mcp("ticket_approvals", { ticket: T })]);

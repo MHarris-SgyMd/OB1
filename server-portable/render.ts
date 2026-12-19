@@ -4773,7 +4773,8 @@ export const renderVerifyDeliverable = (o: Outcome<VerifyDeliverableResult, Veri
 const approvalLine = (a: Approval) =>
   `${a.ticket} approved by ${oneLine(snipText(a.decider.name, 80))}${a.decider.declared ? " (a declared decider)" : a.decider.kind === "operator" ? " (operator)" : ""} at ${a.approvedAt}`
   + `${a.policy ? ` under ${quoted(a.policy, 80)}` : ""}${a.reasons ? `: ${quoted(a.reasons, 160)}` : ""}`
-  + ` (title ${a.titleSha256.slice(0, 12)}…, description ${a.descriptionSha256.slice(0, 12)}…, as copied ${a.textCopiedAt})`;
+  + ` (title ${a.titleSha256.slice(0, 12)}…, description ${a.descriptionSha256.slice(0, 12)}…, as copied ${a.textCopiedAt}`
+  + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${oneLine(snipText(a.linearUpdatedAt, 40))}` : ""})`;
 const approvalState = (a: Approval) =>
   a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
   : a.live === undefined ? "open"
@@ -4789,7 +4790,7 @@ const approvalRefusal = (r: Refusal) =>
     ? `Refused: ${oneLine(snipText(r.key, 80))} (of kind ${r.kind ?? "none"}) is not a decider. An operator key approves, or a key the operator named a decider (declare_approval_decider, by psql).`
   : r.code === "REFUSED_NO_ACTIVE_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))}'s agent holds no key that is not revoked, so its approval would not be live.`
   : r.code === "APPROVAL_NO_BOARD_COPY"
-    ? r.problem === "no_copy" ? `Refused: the brain holds no copy of ${oneLine(snipText(r.ticket, 40))}'s text yet. Board-sync copies a ticket of the boards it reads within a pass or two; approve it once it has.`
+    ? r.problem === "no_copy" ? `Refused: the brain holds no copy of ${oneLine(snipText(r.ticket, 40))}'s text. Board-sync copies a ticket of the boards it reads within a pass or two, so approve it once it has; a ticket on another board is never copied, and cannot be approved.`
     : `Refused: the brain's copy of ${oneLine(snipText(r.ticket, 40))} is not one an approval can read (${r.problem}); board-sync's next copy of the ticket replaces it.`
   : r.code === "APPROVAL_TEXT_DIFFERS"
     ? `Refused: the ${r.differs.join(" and the ")} you pinned ${r.differs.length > 1 ? "are" : "is"} not ${oneLine(snipText(r.ticket, 40))}'s text as board-sync copied it at ${r.copy.copiedAt}. `
@@ -4799,7 +4800,8 @@ const approvalRefusal = (r: Refusal) =>
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
   `${v.outcome === "unchanged" ? "Already approved, unchanged" : v.replaced ? `Approved, replacing your earlier approval ${v.replaced}` : "Approved"}: ${approvalLine(v.approval)}. `
-  + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it.",
+  + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it, "
+  + "and so does one made before board-sync copied it: if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it.",
   approvalRefusal, AS_JSON);
 
 export const renderWithdrawTicketApproval = (o: Outcome<WithdrawTicketApprovalResult, WithdrawTicketApprovalCode>): Reply => render(o, (v) =>

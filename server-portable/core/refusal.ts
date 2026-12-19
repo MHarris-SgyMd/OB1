@@ -143,7 +143,7 @@ export type Refusal =
   | { code: "APPROVAL_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" | "registry_unknown" } // …the registry cannot answer until an operator acts, or knows no agent for the key (registry_unknown)
   | { code: "REFUSED_NOT_A_DECIDER"; retryable: false; key: string; kind: string | null; agentId: string | null } // the key is neither of operator kind nor a decider the operator named (declare_approval_decider)
   | { code: "REFUSED_NO_ACTIVE_KEY"; retryable: false; key: string } // the key's agent holds no key that is not revoked, so its approval would not be live
-  | { code: "APPROVAL_NO_BOARD_COPY"; retryable: boolean; ticket: string; problem: "no_copy" | "media_type" | "not_json" | "shape" } // the brain holds no readable copy of the ticket's text; retryable while board-sync has not copied it (no_copy)
+  | { code: "APPROVAL_NO_BOARD_COPY"; retryable: false; ticket: string; problem: "no_copy" | "media_type" | "not_json" | "shape" } // the brain holds no readable copy of the ticket's text: not copied yet, or never (no_copy: a board board-sync does not read), or a malformed copy
   | { code: "APPROVAL_TEXT_DIFFERS"; retryable: false; ticket: string; differs: ("title" | "description")[]; copy: { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null } } // a pinned hash the brain's copy does not match
   | { code: "REFUSED_APPROVAL_INPUT"; retryable: false; problem: "ticket" | "policy" | "reasons" | "pin" | "cursor" | "other"; message: string } // an argument 174 refused (SQLSTATE 22023); message: the database's words
   // The agenda (123, SMD-3669): holder mine reads work_claims, which a role without the claims group may not.
