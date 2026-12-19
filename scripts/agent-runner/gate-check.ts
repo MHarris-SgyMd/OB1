@@ -378,6 +378,22 @@ export async function selfCheck(): Promise<number> {
       await ok(() => readsFail(ownOverGitHub, NOT_MAIN) && readsFail(ownOverGitHub, `not in ${GITHUB_MAIN_REF}`) && JSON.stringify(ownOverGitHub.ciCheckFiles) === "[]", "the round's own merge as main is still refused, in neither main");
       await ok(() => readsFail(githubFails, `${GITHUB_MAIN_REF} unread: fatal: no ref here`) && readsFail(githubFails, "not in refs/heads/main"), "a read of GitHub's main that fails is that alternative failing, and with the checkout's main lagging, the reads fail");
       await ok(() => readsFail(neither, `not in ${GITHUB_MAIN_REF}`) && readsFail(neither, "not in refs/heads/main") && JSON.stringify(neither.ciCheckFiles) === "[]", "with neither ref holding ciBase (both at M0), the round that merged M1 fails its reads, nothing diffed");
+      // Review pass 7: a symbolic ref planted at either name would steer the ancestry read to the ref it names. The
+      // reviewer's probe: ciBase the round's own merge, GitHub's main a symbolic ref to the round's branch.
+      const symref = (ref: string, target: string | null): void => void git(["-C", bare, ...(target === null ? ["update-ref", "--no-deref", "-d", ref] : ["symbolic-ref", ref, target])], fixture);
+      asMain(base);
+      symref(GITHUB_MAIN_REF, "refs/heads/agent/smd-9-merged");
+      const steered = merged({ ciBase: merge });
+      const steeredFresh = merged({ ciBase: newer });
+      symref(GITHUB_MAIN_REF, null);
+      symref("refs/heads/main", "refs/heads/agent/smd-9-merged");
+      const steeredMain = merged({ ciBase: merge });
+      symref("refs/heads/main", null);
+      asMain(newer2);
+      const SYMREF = "is a symbolic ref (to refs/heads/agent/smd-9-merged), which the runner never writes";
+      await ok(() => readsFail(steered, NOT_MAIN) && readsFail(steered, `${GITHUB_MAIN_REF} ${SYMREF}`) && readsFail(steered, "not in refs/heads/main") && JSON.stringify(steered.ciCheckFiles) === "[]", `(the probe) with GitHub's main a symbolic ref to the round's branch, the round's own merge as ciBase is still refused (review pass 7: ${failed(steered)})`);
+      await ok(() => readsFail(steeredFresh, `${GITHUB_MAIN_REF} ${SYMREF}`) && JSON.stringify(steeredFresh.ciCheckFiles) === "[]", "the symbolic ref is refused whatever ciBase is: with the checkout's main lagging, the main the round merged fails its reads too");
+      await ok(() => readsFail(steeredMain, `refs/heads/main ${SYMREF}`) && readsFail(steeredMain, `${GITHUB_MAIN_REF} unread`) && JSON.stringify(steeredMain.ciCheckFiles) === "[]", "a symbolic ref at refs/heads/main is refused alike");
       // Review pass 5: newerMainIn's reads, each failing, injected. Merge-base on a merge's second parent (its last
       // argument ciBase) failing; the listing failing, cut past its bytes, past its count, or holding a line it can't read.
       const isNewerCheck = (args: string[]) => args.includes("--is-ancestor") && args[args.length - 1] === newer;

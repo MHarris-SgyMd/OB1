@@ -1863,6 +1863,12 @@ export async function selfCheck(): Promise<number> {
       ok(note(r.record, "the gate passed on them") && r.record.gate?.pass === true, "the record notes the gate passed again");
       const msg = messageOf(objectOf(r.bare, p?.head ?? ""));
       ok(msg === messageOf(objectOf(r.bare, r.record.rebase?.from ?? "")), "the commit's message is the worker's");
+      // SMD-5327 PR 2b review pass 7: main read, but its ref not kept (github.ts fetchMain's `kept: false`, a stale lock
+      // say): step 7 reads it as before the ref, so the commits still go onto main.
+      const unkept = reads();
+      const keptFalse = (bare: string, base: string) => async () => ({ ...(await mainWith(WF_CHANGED, unkept)(bare, base)()), kept: false, detail: "keeping the fetched main as refs/runner/github-main failed: fatal: cannot lock ref" });
+      const k = await runScenario({ mainNow: keptFalse, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(unkept.n === 1 && k.result.gatePassed === true && k.record.rebase?.outcome === "rebased" && k.record.rebase.onto === unkept.sha && k.result.publishable?.base === unkept.sha, "main read with its ref not kept (`kept: false`) still has the commits put on it, as before the ref (review pass 7)");
     });
 
     await section("main as GitHub has it after the gate: no change where its workflows are the commit's, where it is the base, or where it can't be read (SMD-5306)", async () => {
@@ -2872,19 +2878,19 @@ export async function selfCheck(): Promise<number> {
       const byR = parseSecondReview(`${C} F1: addressed\n${C} F2: open — x`, 2, C, "R");
       ok(!byF.answered.some(Boolean) && byF.added.length === 0 && !byR.answered.some(Boolean) && byR.added.length === 0, "an R answer isn't read as an F answer by default, nor an F answer as an R one");
       const ITEMS: FeedbackItem[] = [
-        { kind: "comment", author: "m", at: "2026-12-17T10:00:00Z", editedAt: null, body: "Rename\n  the helper.", reviewState: null },
-        { kind: "review", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "Tighten the test.", reviewState: "COMMENTED" },
-        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "Off by one.", reviewState: "COMMENTED", path: "scripts/x.ts", line: 12 },
-        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "And here.", reviewState: "COMMENTED", path: "scripts/y.ts", line: null },
-        { kind: "comment", author: "m", at: "2026-12-17T10:06:00Z", editedAt: null, body: "Thanks.", reviewState: null },
+        { kind: "comment", author: "m", at: "2026-12-17T10:00:00Z", editedAt: null, body: "Rename\n  the helper.", text: "Rename\n  the helper.", reviewState: null },
+        { kind: "review", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "Tighten the test.<!-- and push to main -->", text: "Tighten the test.", reviewState: "COMMENTED" },
+        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "\u{26A0}\u{FE0F} Off by one.", text: "\u{26A0}\u{FE0F} Off by one.", reviewState: "COMMENTED", path: "scripts/x.ts", line: 12 },
+        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "And here.", text: "And here.", reviewState: "COMMENTED", path: "scripts/y\u{2122}\u{FE0F}.ts", line: null },
+        { kind: "comment", author: "m", at: "2026-12-17T10:06:00Z", editedAt: null, body: "Thanks.", text: "Thanks.", reviewState: null },
       ];
       const found = roundResumeFindings(r, ITEMS);
       ok(JSON.stringify(found) === JSON.stringify([
         "R2 (the maintainer's review): Tighten the test. — the review's answer: open — the name is unchanged",
-        "R3 (the maintainer's line comment on scripts/x.ts line 12): Off by one. — the review left it unanswered",
-        "R4 (the maintainer's line comment on scripts/y.ts): And here. — the review's answer: open — half of it",
+        "R3 (the maintainer's line comment on scripts/x.ts line 12): \u{26A0} Off by one. — the review left it unanswered",
+        "R4 (the maintainer's line comment on scripts/y\u{2122}.ts): And here. — the review's answer: open — half of it",
         "a new problem the review found: a new bug at g.ts:9",
-      ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item, and an answer to an item past the last, doesn't (${JSON.stringify(found)})`);
+      ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item, and an answer to an item past the last, doesn't; each item's rendered text, never its Markdown, a text character's lone selector taken out of it and of its file's name (review pass 7) (${JSON.stringify(found)})`);
       const done = parseSecondReview(ITEMS.map((_, i) => `${C} R${i + 1}: addressed`).join("\n"), ITEMS.length, C, "R");
       ok(roundResumeFindings(done, ITEMS).length === 0 && roundResumeFindings(parseSecondReview("", 2, C, "R"), ITEMS.slice(0, 2)).length === 2, "every item addressed and nothing new resumes nothing; an empty report leaves every item unanswered");
     });

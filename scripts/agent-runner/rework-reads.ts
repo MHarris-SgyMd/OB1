@@ -158,20 +158,22 @@ export const FEEDBACK_PAGE = 100;
  * One PR's feedback: its number, state, opening, head and author; its comments, and its reviews, each with its line
  * comments. `lastEditedAt` is on all three kinds (confirmed by introspection, 2026-12-15); REST gives a review none.
  * Whether a comment is hidden (`isMinimized`), and which line comments sit in a resolved thread (`reviewThreads`, by
- * their ids): both are withdrawn (review pass 1).
+ * their ids): both are withdrawn (review pass 1). Each kind's `bodyText` too, the text GitHub renders from its body, which
+ * is what a round's model reads (SMD-5327 PR 2b review pass 7, the maintainer's call (a)): `bodyText` is on the Comment
+ * interface, which IssueComment, PullRequestReview and PullRequestReviewComment all implement.
  */
 export const FEEDBACK_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       number state createdAt headRefName headRefOid
       author { __typename login }
-      comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { author { __typename login } createdAt lastEditedAt isMinimized body } }
+      comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { author { __typename login } createdAt lastEditedAt isMinimized body bodyText } }
       reviewThreads(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { isResolved comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { id } } } }
       reviews(first: ${FEEDBACK_PAGE}) {
         pageInfo { hasNextPage }
         nodes {
-          author { __typename login } state submittedAt lastEditedAt isMinimized body
-          comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { id author { __typename login } lastEditedAt isMinimized body path line } }
+          author { __typename login } state submittedAt lastEditedAt isMinimized body bodyText
+          comments(first: ${FEEDBACK_PAGE}) { pageInfo { hasNextPage } nodes { id author { __typename login } lastEditedAt isMinimized body bodyText path line } }
         }
       }
     }
@@ -182,6 +184,12 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
 const strOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
+/**
+ * A node's `bodyText` (review pass 7): the text, or null when GitHub gave none (absent or null), which brief.ts
+ * `feedbackProblem` refuses for an item whose body isn't empty, never falling back to the body; any other shape is unread.
+ */
+const textOk = (v: unknown): boolean => v === undefined || v === null || typeof v === "string";
+const textOf = (v: unknown): string | null => (typeof v === "string" ? v : null);
 /**
  * An author's login as REST names it: a Bot's with `[bot]` (GraphQL drops it), so a user whose login is the App's slug
  * is never taken for the App (review pass 8); a deleted account (GitHub's ghost, an author of null) answers "", which
@@ -236,28 +244,28 @@ export function mapFeedback(body: unknown): PrFeedback | { unread: string } {
   }
   for (const c of comments.nodes) {
     const who = isObj(c) ? loginOf(c.author) : null;
-    if (!isObj(c) || who === null || !str(c.createdAt) || !strOrNull(c.lastEditedAt) || typeof c.isMinimized !== "boolean" || !str(c.body)) return odd;
+    if (!isObj(c) || who === null || !str(c.createdAt) || !strOrNull(c.lastEditedAt) || typeof c.isMinimized !== "boolean" || !str(c.body) || !textOk(c.bodyText)) return odd;
     if (c.isMinimized) continue;
-    items.push({ kind: "comment", author: who, at: c.createdAt, editedAt: c.lastEditedAt, body: c.body, reviewState: null });
+    items.push({ kind: "comment", author: who, at: c.createdAt, editedAt: c.lastEditedAt, body: c.body, text: textOf(c.bodyText), reviewState: null });
   }
   for (const r of reviews.nodes) {
     const who = isObj(r) ? loginOf(r.author) : null;
     const lines = isObj(r) ? connection(r.comments) : null;
-    if (!isObj(r) || who === null || !lines || !str(r.state) || !strOrNull(r.submittedAt) || !strOrNull(r.lastEditedAt) || typeof r.isMinimized !== "boolean" || !str(r.body)) return odd;
+    if (!isObj(r) || who === null || !lines || !str(r.state) || !strOrNull(r.submittedAt) || !strOrNull(r.lastEditedAt) || typeof r.isMinimized !== "boolean" || !str(r.body) || !textOk(r.bodyText)) return odd;
     // A review the maintainer hid is no feedback, and its line comments go with it, as a dismissed one's do (review pass
     // 3). Its verdict still counts, as step 0's REST read, which has no hidden flag, counts it: it is kept, marked
     // `hidden`, for rework.ts feedbackFor's latest-verdict check alone (review pass 4).
     const hidden = r.isMinimized;
-    items.push({ kind: "review", author: who, at: r.submittedAt, editedAt: r.lastEditedAt, body: r.body, reviewState: r.state, ...(hidden ? { hidden: true } : {}) });
+    items.push({ kind: "review", author: who, at: r.submittedAt, editedAt: r.lastEditedAt, body: r.body, text: textOf(r.bodyText), reviewState: r.state, ...(hidden ? { hidden: true } : {}) });
     // A hidden review's line comments are none of the feedback, so more of them than the read takes holds nothing (review
     // pass 8).
     if (!hidden) more ||= lines.more;
     for (const l of lines.nodes) {
       const by = isObj(l) ? loginOf(l.author) : null;
-      if (!isObj(l) || by === null || !str(l.id) || !strOrNull(l.lastEditedAt) || typeof l.isMinimized !== "boolean" || !str(l.body) || !str(l.path) || !(l.line === null || typeof l.line === "number")) return odd;
+      if (!isObj(l) || by === null || !str(l.id) || !strOrNull(l.lastEditedAt) || typeof l.isMinimized !== "boolean" || !str(l.body) || !textOk(l.bodyText) || !str(l.path) || !(l.line === null || typeof l.line === "number")) return odd;
       if (hidden || l.isMinimized || resolved.has(l.id)) continue;
       // Timed by its review's submission, and withdrawn with it (rework.ts FeedbackItem).
-      items.push({ kind: "line", author: by, at: r.submittedAt, editedAt: l.lastEditedAt, body: l.body, reviewState: r.state, path: l.path, line: l.line });
+      items.push({ kind: "line", author: by, at: r.submittedAt, editedAt: l.lastEditedAt, body: l.body, text: textOf(l.bodyText), reviewState: r.state, path: l.path, line: l.line });
     }
   }
   return { number: p.number, author, head: p.headRefName, headSha: p.headRefOid, open: p.state === "OPEN", createdAt: p.createdAt, items, complete: !more };

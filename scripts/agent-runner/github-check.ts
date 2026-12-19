@@ -403,7 +403,7 @@ export async function selfCheck(): Promise<number> {
       const route = stubFetch((m, u) => tokenRoute(m, u) ?? json({ message: "unrouted" }, 404));
       const before = seen.length;
       const r = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
-      ok(r.ok && r.sha === ghMain, `GitHub's main is given (${JSON.stringify(r)})`);
+      ok(r.ok && r.sha === ghMain && r.kept === true && r.detail === undefined, `GitHub's main is given, its ref kept (${JSON.stringify(r)})`);
       const refsAfter = sh(["for-each-ref", "--format=%(refname) %(objectname)"], local);
       ok(refsAfter.split("\n").filter((l) => !l.startsWith(`${GITHUB_MAIN_REF} `)).join("\n") === refsBefore && refsAfter.includes(`${GITHUB_MAIN_REF} ${ghMain}`) && Bun.spawnSync([git, "-C", local, "cat-file", "-e", `${ghMain}^{commit}`]).exitCode === 0, "its commit is in the bare repository, kept as GITHUB_MAIN_REF, and no other ref there changed (review pass 6)");
       ok(!existsSync(ran), "no hook of the repository's ran, at the fetch or the ref's write");
@@ -418,11 +418,18 @@ export async function selfCheck(): Promise<number> {
       sh(["symbolic-ref", GITHUB_MAIN_REF, "refs/heads/main"], local);
       const planted = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
       ok(planted.ok && sh(["rev-parse", "refs/heads/main"], local) === mainBefore && Bun.spawnSync([git, "-C", local, "symbolic-ref", "-q", GITHUB_MAIN_REF]).exitCode === 1 && sh(["rev-parse", GITHUB_MAIN_REF], local) === ghMain, "a symbolic ref planted under the name is replaced by the commit, and main, which it named, is left as it was");
-      // A ref write that fails, or throws, is a fetch that failed (run.ts ontoMain keeps the gated commit for it).
+      // A ref write that fails, or throws, still gives the fetched commit, marked `kept: false` with why (review pass 7):
+      // a first run's step 7 reads it as before the ref (run.ts ontoMain), and a round (PR 2c) takes it as a stop.
       const refFails = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: async (argv, env) => (argv.includes("update-ref") ? { code: 128, stdout: "", stderr: "fatal: cannot lock ref" } : localGit(argv, env)), bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
-      ok(!refFails.ok && refFails.detail.includes(`as ${GITHUB_MAIN_REF} failed: fatal: cannot lock ref`), `a ref write that fails fails the fetch, saying so (${JSON.stringify(refFails)})`);
+      ok(refFails.ok && refFails.sha === ghMain && refFails.kept === false && (refFails.detail ?? "").includes(`as ${GITHUB_MAIN_REF} failed: fatal: cannot lock ref`), `a ref write that fails gives main's commit, marked not kept, saying why (review pass 7: ${JSON.stringify(refFails)})`);
       const refThrows = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: async (argv, env) => { if (argv.includes("update-ref")) throw new Error("the disk is full"); return localGit(argv, env); }, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
-      ok(!refThrows.ok && refThrows.detail.includes("threw: the disk is full"), "a ref write that throws fails the fetch, said, not thrown");
+      ok(refThrows.ok && refThrows.sha === ghMain && refThrows.kept === false && (refThrows.detail ?? "").includes("threw: the disk is full"), "a ref write that throws gives main's commit too, not kept, said, not thrown");
+      // A stale lock on the ref, on real git: the commit given, not kept, and the ref as it was.
+      sh(["update-ref", GITHUB_MAIN_REF, mainBefore], local);
+      writeFileSync(join(local, `${GITHUB_MAIN_REF}.lock`), "");
+      const locked = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      rmSync(join(local, `${GITHUB_MAIN_REF}.lock`), { force: true });
+      ok(locked.ok && locked.sha === ghMain && locked.kept === false && (locked.detail ?? "").includes(GITHUB_MAIN_REF) && sh(["rev-parse", GITHUB_MAIN_REF], local) === mainBefore, `a stale .lock on the ref (real git): main's commit given, marked not kept, the ref left where it was (${JSON.stringify(locked)})`);
       const noToken = await appClient({ app: APP, pem: PEM, fetch: stubFetch(() => json({ message: "This installation has been suspended" }, 403)).fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
       ok(!noToken.ok, "no token: not read, and said so");
       const gone = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: join(root, "no-such-gh.git"), now: () => NOW }).fetchMain!();

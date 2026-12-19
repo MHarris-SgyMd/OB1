@@ -475,9 +475,21 @@ export function gitRunner(home: string): GitRun {
  */
 export const BARE_REFS_KEPT = /^refs\/(heads\/(main|agent\/.+)|runner\/github-main)$/;
 
-/** The refs in a `git for-each-ref --format=%(refname)` listing that the bare repository may not hold (BARE_REFS_KEPT). A ref name holds no white space, so a line is a name. */
+/** The refs a `git for-each-ref` listing (STRAY_FORMAT) names: a ref name holds no white space, so a line is a name, then, for a symbolic ref, the ref it names. */
+export const STRAY_FORMAT = "--format=%(refname) %(symref)";
+const refsOf = (listing: string): { name: string; symref: string }[] =>
+  listing.split("\n").filter((l) => l.trim() !== "").map((l) => {
+    const at = l.indexOf(" ");
+    return at < 0 ? { name: l, symref: "" } : { name: l.slice(0, at), symref: l.slice(at + 1).trim() };
+  });
+
+/**
+ * The refs in a `git for-each-ref` listing (STRAY_FORMAT) that the bare repository may not hold: a name BARE_REFS_KEPT
+ * doesn't keep, and a symbolic ref at a name it keeps, which the runner never writes and which would steer a read of
+ * that name to the ref it names (SMD-5327 PR 2b review pass 7; gate.ts `againstMain` refuses one too).
+ */
 export function strayRefs(listing: string): string[] {
-  return listing.split("\n").filter((r) => r !== "" && !BARE_REFS_KEPT.test(r));
+  return refsOf(listing).filter((r) => r.symref !== "" || !BARE_REFS_KEPT.test(r.name)).map((r) => r.name);
 }
 
 /** The file in the bare repository that says a sweep began and has not finished: the next run finishes it, refs deleted or not (sweepBareRepo). */
@@ -512,7 +524,8 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
 
 /**
  * Delete every ref of the bare repository but `main`, the runner's own `agent/` branches and GitHub's `main` as the
- * runner last fetched it (BARE_REFS_KEPT), then the objects only the deleted refs reached. Anything else that wrote a
+ * runner last fetched it (BARE_REFS_KEPT), and a symbolic ref at any of those names (strayRefs, review pass 7), then
+ * the objects only the deleted refs reached. Anything else that wrote a
  * ref (a `refs/replace/` or a note) goes the same way. A bare repository made before SMD-4574 was a `clone --bare` of
  * the main checkout, holding its every branch, the maintainer's unpushed work among them, and its tags. Such a
  * repository, told by the RUNNER_MADE file it lacks, keeps no ref at all: its `main` was the checkout's local main,
@@ -544,9 +557,9 @@ export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now =
   if (odd.length) return { ok: false, problem: `the bare repo's ${odd.join(" and ")} is not a plain file: the runner writes its markers as plain files alone, so it was tampered with` };
   const made = madeAt === "file" ? "runner" : "clone";
   const strays = (): string[] | string => {
-    const refs = git(["-C", bareRepo, "for-each-ref", "--format=%(refname)"]);
+    const refs = git(["-C", bareRepo, "for-each-ref", STRAY_FORMAT]);
     if (refs.code !== 0) return `listing the bare repo's refs failed: ${refs.stderr.trim()}`;
-    return made === "clone" ? refs.stdout.split("\n").filter((r) => r !== "") : strayRefs(refs.stdout);
+    return made === "clone" ? refsOf(refs.stdout).map((r) => r.name) : strayRefs(refs.stdout);
   };
   const found = strays();
   if (typeof found === "string") return { ok: false, problem: found };

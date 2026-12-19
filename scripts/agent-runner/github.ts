@@ -661,15 +661,17 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
       if (!r.ok) return { ok: false, detail: r.detail };
       // Kept under a ref the sweep keeps, so the gate can prove a round's main by it (review pass 6). The runner's git
       // flags (round.ts ROUND_GIT: no hook, no auto gc or maintenance), and --no-deref, so a symbolic ref planted under
-      // that name is replaced, never written through to the ref it names. A write that fails is a fetch that failed:
-      // step 7 keeps the gated commit on the run's base (run.ts ontoMain), as for any other.
+      // that name is replaced, never written through to the ref it names. A write that fails (a stale `.lock`, say) still
+      // gives the commit FETCH_HEAD named, marked `kept: false` with why (review pass 7): a first run's step 7 reads it as
+      // it did before the ref (run.ts ontoMain), so a workflow main changed still moves the commit onto main; a round
+      // (PR 2c) takes `kept: false` as a stop, since its gate can't prove that main by the ref.
       let kept: GitOut;
       try {
         kept = await d.git([...ROUND_GIT, "-C", d.bareRepo, "update-ref", "--no-deref", GITHUB_MAIN_REF, r.sha], gitEnv(d.home));
       } catch (e) {
-        return { ok: false, detail: `keeping the fetched main as ${GITHUB_MAIN_REF} threw: ${errSaid(e)}` };
+        return { ok: true, sha: r.sha, kept: false, detail: `keeping the fetched main as ${GITHUB_MAIN_REF} threw: ${errSaid(e)}` };
       }
-      return kept.code === 0 ? r : { ok: false, detail: `keeping the fetched main ${r.sha.slice(0, 12)} as ${GITHUB_MAIN_REF} failed: ${said(kept.stderr, 160) || `exit ${kept.code}`}` };
+      return kept.code === 0 ? { ok: true, sha: r.sha, kept: true } : { ok: true, sha: r.sha, kept: false, detail: `keeping the fetched main ${r.sha.slice(0, 12)} as ${GITHUB_MAIN_REF} failed: ${said(kept.stderr, 160) || `exit ${kept.code}`}` };
     },
     async fetchCommit(sha) {
       if (!COMMIT_ID.test(sha)) return { ok: false, final: true, detail: "refusing to fetch: the commit to fetch isn't a full commit id" };

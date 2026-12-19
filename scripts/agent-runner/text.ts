@@ -273,9 +273,24 @@ const RGI_EMOJI = new RegExp(String.raw`\p{RGI_Emoji}`, "gv");
  * character shows the same with the selector or without it in many renderers, so the selector is a bit no reader can
  * be sure to see (SMD-5327 PR 2b review pass 6). A character shown as an emoji by default (`\p{Emoji_Presentation}`)
  * takes no selector in RGI, and a keycap, a ZWJ sequence or a tag sequence is three code points or more, so none of
- * those is this.
+ * those is this. `withoutTextSelectors` takes that selector out of what the model reads (review pass 7, the
+ * maintainer's call (a), replacing pass 6's refusal).
  */
 const TEXT_BASE_SELECTED = /^\P{Emoji_Presentation}\u{FE0F}$/u;
+
+/**
+ * A text with U+FE0F taken out wherever it follows a character shown as text by default as a whole RGI emoji of two
+ * code points (TEXT_BASE_SELECTED: `⚠️` becomes `⚠`, `™️` becomes `™`), and nowhere else: a keycap, a ZWJ sequence
+ * (`❤️‍🔥`, `🏳️‍🌈`) and a tag sequence keep theirs, each matched whole by RGI_EMOJI first (SMD-5327 PR 2b review pass 7,
+ * the maintainer's call (a)). Such a selector may change nothing a reader sees, so it could carry a bit no reader can
+ * be sure of; taken out, the model reads what any reader sees. brief.ts applies it to every outside text a model reads:
+ * the ticket's title, description and Verify items, and the feedback's text and file names. A text with no U+FE0F is
+ * returned as it is, so a first run's brief is unchanged.
+ */
+export function withoutTextSelectors(text: string): string {
+  if (!text.includes("\u{FE0F}")) return text;
+  return text.replace(RGI_EMOJI, (seq) => (TEXT_BASE_SELECTED.test(seq) ? seq.slice(0, -1) : seq));
+}
 
 /**
  * Code points that show nothing and that HIDDEN_TEXT (select.ts, probe-stamped) lets through (review pass 6): U+1D159
@@ -296,16 +311,16 @@ const HIDDEN_BESIDES = /[\u{1D159}\u{16FE4}\p{Cs}]/u;
  * review passes 3 to 5): every such sequence is taken out first, and what is left is read code point by code point.
  * So a joiner after an emoji that no emoji follows (`😀‍x`), or between two emoji that make no sequence (`🟢‍🟢`, a bit
  * per emoji a reader can't see), is refused, as is one after a letter or a selector at the start. A sequence newer
- * than Bun's Unicode data is refused too. One RGI form is left in, its selector refused (review pass 6): a character
- * shown as text by default with U+FE0F alone (`©️`, `™️`, `↔️`, and so `⚠️` and `❤️` too), where the selector may
- * change nothing a reader sees (TEXT_BASE_SELECTED). The selector passes only in a keycap, a ZWJ sequence or a tag
- * sequence; a character shown as an emoji by default takes none. U+1D159, U+16FE4 and a lone surrogate, which show
+ * than Bun's Unicode data is refused too. A character shown as text by default with U+FE0F alone (`©️`, `™️`, `⚠️`,
+ * `❤️`) passes, as the RGI emoji it is: pass 6 refused its selector, which may change nothing a reader sees, and pass 7
+ * reverted that for `withoutTextSelectors`, which takes the selector out of what the model reads instead (the
+ * maintainer's call (a)). U+1D159, U+16FE4 and a lone surrogate, which show
  * nothing, are refused besides HIDDEN_TEXT (HIDDEN_BESIDES). brief.ts `ticketProblem` and `feedbackProblem`, and
  * rework.ts `reworkBoardReasons` for a rework ticket's title, read through here. select.ts's board check for
  * `agent-ready` still refuses such a title for a first run (select.ts is probe-stamped, so it keeps its own rule).
  */
 export function hiddenIn(text: string): string | null {
-  for (const ch of text.replace(RGI_EMOJI, (seq) => (TEXT_BASE_SELECTED.test(seq) ? seq : ""))) {
+  for (const ch of text.replace(RGI_EMOJI, "")) {
     if (ch === "\t" || ch === "\n" || ch === "\r") continue;
     if (HIDDEN_TEXT.test(ch) || HIDDEN_BESIDES.test(ch)) return codePointName(ch);
   }

@@ -347,8 +347,10 @@ export async function selfCheck(): Promise<number> {
     const emoji = await titled("Fix the \u{1F6A7} banner for \u{1F468}\u{200D}\u{1F4BB} 1\u{FE0F}\u{20E3}");
     const joiner = await titled("Fix the \u{1F7E2}\u{200D} banner");
     const broken = await titled("Fix the\nbanner");
-    return emoji.ok && !joiner.ok && "acted" in joiner && joiner.reason.includes("its title holds characters that don't show") && !broken.ok && "acted" in broken && broken.reason.includes("its title holds characters that don't show");
-  }, "end to end: a title with ordinary emoji and a keycap passes step 8; one with a joiner no emoji follows, or a newline, is `acted`");
+    // Review pass 7 (the maintainer's call (a)): a text character's selector alone passes again; the brief takes it out.
+    const selected = await titled("Fix the \u{26A0}\u{FE0F} banner");
+    return emoji.ok && selected.ok && !joiner.ok && "acted" in joiner && joiner.reason.includes("its title holds characters that don't show") && !broken.ok && "acted" in broken && broken.reason.includes("its title holds characters that don't show");
+  }, "end to end: a title with ordinary emoji, a keycap or a text character's selector alone (⚠️, review pass 7) passes step 8; one with a joiner no emoji follows, or a newline, is `acted`");
   // Review pass 3: step 8 reads who still requests changes, as step 0 does (github.ts changesRequested).
   await ok(async () => {
     const r = await roundWorld({ reviews: { ok: true, by: ["someone"] } }).check();

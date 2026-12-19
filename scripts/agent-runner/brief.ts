@@ -27,7 +27,7 @@
 import { fragmentFor } from "./gate.ts";
 import { passedOver, type IsOwn } from "./near.ts";
 import { TICKET_ID, neighbourWords, type NeighboursRead } from "./select.ts";
-import { hiddenIn } from "./text.ts";
+import { hiddenIn, withoutTextSelectors } from "./text.ts";
 import type { FeedbackItem } from "./rework.ts";
 
 /** The ticket the brief is for: its id, its title, description and Verify items, and the ids it names (parsed by the runner). */
@@ -334,73 +334,102 @@ function feedbackKind(item: FeedbackItem): string {
   return "a comment on a line of the diff";
 }
 
-/** One feedback item as data: for a line comment its file and line first, then its text. Fenced by the caller. */
+/**
+ * One feedback item as data: for a line comment its file and line first, then its text. Fenced by the caller. The text
+ * is GitHub's rendered text (`FeedbackItem.text`, `bodyText`), never the Markdown (SMD-5327 PR 2b review pass 7, the
+ * maintainer's call (a)): what the maintainer saw on the PR, so nothing GitHub hides (an HTML comment, a tag, a link's
+ * destination or title, an image's alt) reaches the model. A text character's lone U+FE0F is taken out of it and of
+ * the file's name (text.ts `withoutTextSelectors`, review pass 7). `feedbackProblem` refuses an item with no text first.
+ */
 function feedbackBlock(item: FeedbackItem): string {
-  if (item.kind !== "line") return item.body;
+  const text = withoutTextSelectors(item.text ?? "");
+  if (item.kind !== "line") return text;
   const where = typeof item.line === "number" ? `line ${item.line}` : "a line the diff has since changed (outdated)";
-  return [`File: ${item.path ?? "(not given)"}`, `Line: ${where}`, "", item.body].join("\n");
+  return [`File: ${withoutTextSelectors(item.path ?? "(not given)")}`, `Line: ${where}`, "", text].join("\n");
 }
 
 /**
- * The Markdown GitHub reads and never shows, in a feedback item's text (SMD-5327 PR 2b review pass 6), or null: an HTML
- * comment (`<!--`), a link reference definition (`[label]: …` opening a line, past any indent, block quote or list
- * marker, read over-wide; a footnote's definition, `[^1]: …`, among them, which GitHub drops when nothing cites it), and a link's or
- * image's title (`[x](url "title")`, `'title'` or `(title)`, shown only on hover). An agent posting under the
- * maintainer's login could hide an instruction in any of them that the maintainer, reading the rendered PR, never sees.
- * Each is looked for anywhere, a code span or block included, where it shows: refusing `<!--` in code too is simpler
- * than parsing Markdown, and the maintainer can write it otherwise.
+ * A fence GitHub's page draws in the browser from its source (SMD-5327 PR 2b review pass 7): a Mermaid diagram, a
+ * GeoJSON or TopoJSON map, an STL model, or math. `bodyText` keeps such a block as its source, so text in it the drawing
+ * never shows (a Mermaid comment, a map's property, TeX's `%` or `\phantom`) would reach the model unseen. A fence
+ * opening a line past any indent, block quote or list marker, its info string's first word one of those, in any case:
+ * read over-wide, so such a fence quoted inside a longer one is refused too.
  */
-export function unrenderedIn(text: string): string | null {
-  if (text.includes("<!--")) return "an HTML comment (`<!--`)";
-  // A line's start, any indent (a nested list's item can sit deep), then any run of block-quote and list markers; then
-  // a label, which may hold an escaped bracket or a line break, and its colon. Read over-wide: four spaces or more at
-  // the top is a code block, which shows, and a line inside a paragraph is no definition, but both are refused.
-  if (/^[ \t]*(?:(?:>|[-*+]|\d{1,9}[.)])[ \t]*)*\[(?:\\.|[^\]\\])*\]:/m.test(text)) return "a link reference definition (`[label]: …`)";
-  return linkTitleIn(text) ? "a link or image title (`[x](url \"title\")`)" : null;
-}
+const RENDERED_FENCE = /^[ \t]*(?:(?:>|[-*+]|\d{1,9}[.)])[ \t]*)*(?:`{3,}|~{3,})[ \t]*(mermaid|geojson|topojson|stl|math)(?![A-Za-z0-9_])/im;
 
 /**
- * Whether a link or image in the text has a title: after a `](`, the destination as CommonMark reads it (`<…>`, or a
- * run with no white space whose parentheses balance, a backslash escaping the next character), then white space, then
- * a title's opening `"`, `'` or `(`. Read over-wide, never under: an escaped `\](` is read as a link too.
+ * A Markdown text with what GitHub shows as code taken out, for `browserRenderedIn`'s math search, since GitHub draws no
+ * math in code (review pass 7). Only what is surely code goes: a fenced block that opens a line with at most three
+ * spaces before it, no container marker, and an info string holding no backtick, and that a fence of its kind and at
+ * least its length closes; and a code span, a run of backticks no backslash comes before, closed by a run of exactly
+ * that length on the same line. A text holding raw HTML (`<` then a letter, `/`, `!` or `?`) keeps its code: an HTML
+ * block or a tag's attribute can hold backticks or fence lines that are no code, so nothing is taken out. What is left
+ * in is read for math, so a misreading here refuses more, never less.
  */
-function linkTitleIn(text: string): boolean {
-  const space = (c: string | undefined): boolean => c !== undefined && /\s/.test(c);
-  for (let at = text.indexOf("]("); at >= 0; at = text.indexOf("](", at + 1)) {
-    let i = at + 2;
-    while (space(text[i])) i++;
-    if (text[i] === "<") {
-      const close = text.indexOf(">", i);
-      if (close < 0) continue;
-      i = close + 1;
-    } else {
-      for (let depth = 0; i < text.length && !space(text[i]); i++) {
-        if (text[i] === "\\") i++;
-        else if (text[i] === "(") depth++;
-        else if (text[i] === ")" && depth-- === 0) break;
+function withoutCode(text: string): string {
+  if (/<[A-Za-z/!?]/.test(text)) return text;
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(lines[i]);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+      const close = new RegExp(`^ {0,3}${open[1][0] === "`" ? "`" : "~"}{${open[1].length},}[ \\t]*$`);
+      const end = lines.findIndex((l, j) => j > i && close.test(l));
+      if (end > i) {
+        i = end;
+        continue;
       }
     }
-    const end = i;
-    while (space(text[i])) i++;
-    if (i > end && /["'(]/.test(text[i] ?? "")) return true;
+    kept.push(lines[i].replace(/(?<![\\`])(`+)(?!`)(.*?)(?<!`)\1(?!`)/g, ""));
   }
-  return false;
+  return kept.join("\n");
 }
 
 /**
- * Why the feedback can't be briefed, or null (SMD-5327 PR 2b): an item whose text, or a line comment's file, holds a
- * character that doesn't show, as `ticketProblem` refuses a ticket so; or whose text holds Markdown GitHub doesn't
- * render (`unrenderedIn`, review pass 6). A file's name is shown as it is, never rendered, so only the text is read for
- * Markdown. The round ends before any of it reaches a brief.
+ * What GitHub's page draws in the browser from source, in a feedback item's Markdown, or null (SMD-5327 PR 2b review
+ * pass 7, the maintainer's call (a)). `bodyText` keeps such content as its source, so what the drawing hides would reach
+ * the model while the maintainer never saw it. Refused: a Mermaid, GeoJSON, TopoJSON, STL or math fence
+ * (RENDERED_FENCE); display math (`$$`, and the `` $`…`$ `` form, which reads as it once its code span is out); and
+ * inline math (`$…$`, the `$` after it no space, the one closing it after no space, no blank line between) that holds a
+ * backslash or a `%`, TeX's commands (`\phantom`, `\color` …) and its comment. Inline math with neither shows every
+ * character it holds, so it passes, as a price with a `$` does. Math is looked for outside code (`withoutCode`): a
+ * template literal's `${a}\n${b}` in a code span or block shows as it is.
+ */
+export function browserRenderedIn(body: string): string | null {
+  const fence = RENDERED_FENCE.exec(body);
+  if (fence) return `a \`${fence[1].toLowerCase()}\` fence, which the page draws from its source`;
+  const prose = withoutCode(body);
+  if (prose.includes("$$")) return "display math (`$$`), which the page draws from its source";
+  const dollars = [...prose.matchAll(/\$/g)].map((m) => m.index);
+  for (let k = 0; k + 1 < dollars.length; k++) {
+    const [from, to] = [dollars[k], dollars[k + 1]];
+    const inner = prose.slice(from + 1, to);
+    if (inner === "" || /^\s/.test(inner) || /\s$/.test(inner) || /\n[ \t]*\n/.test(inner)) continue;
+    if (/[\\%]/.test(inner)) return "inline math (`$…$`) holding a TeX command or comment, which the page draws from its source";
+  }
+  return null;
+}
+
+/**
+ * Why the feedback can't be briefed, or null (SMD-5327 PR 2b). A model reads an item's rendered text alone
+ * (`feedbackBlock`; review pass 7, the maintainer's call (a)), so an item is refused: whose body isn't empty while
+ * GitHub gave no rendered text for it (`text` absent, null or blank: the read is incomplete, and the body is never read
+ * in its place); whose text or body, or a line comment's file, holds a character that doesn't show, as `ticketProblem`
+ * refuses a ticket so; or whose body holds what the page draws in the browser from source (`browserRenderedIn`).
+ * The round ends before any of it reaches a brief.
  */
 export function feedbackProblem(items: FeedbackItem[]): string | null {
   for (const [i, item] of items.entries()) {
-    const h = hiddenIn(item.body);
-    if (h) return `the maintainer's feedback R${i + 1} holds ${h} in its text, a character that doesn't show`;
+    const label = `the maintainer's feedback R${i + 1}`;
+    if (item.body.trim() !== "" && (typeof item.text !== "string" || item.text.trim() === "")) return `${label} has no text as GitHub renders it (bodyText) though its Markdown isn't empty, so the read is incomplete`;
+    const h = hiddenIn(item.text ?? "");
+    if (h) return `${label} holds ${h} in its text, a character that doesn't show`;
+    const m = hiddenIn(item.body);
+    if (m) return `${label} holds ${m} in its Markdown, a character that doesn't show`;
     const p = item.path === undefined ? null : hiddenIn(item.path);
-    if (p) return `the maintainer's feedback R${i + 1} holds ${p} in its file's name, a character that doesn't show`;
-    const u = unrenderedIn(item.body);
-    if (u) return `the maintainer's feedback R${i + 1} holds ${u} in its text, Markdown GitHub doesn't show, so the maintainer may not have seen what it says`;
+    if (p) return `${label} holds ${p} in its file's name, a character that doesn't show`;
+    const r = browserRenderedIn(item.body);
+    if (r) return `${label} holds ${r}, so the maintainer may not have seen all it says`;
   }
   return null;
 }
@@ -419,17 +448,20 @@ export function feedbackSection(items: FeedbackItem[]): string[] {
   ];
 }
 
-/** The ticket's fields as one text block, to be fenced as data inside a brief (the worker's or the review's). */
+/**
+ * The ticket's fields as one text block, to be fenced as data inside a brief (the worker's or the review's), a text
+ * character's lone U+FE0F taken out of each (text.ts `withoutTextSelectors`; SMD-5327 PR 2b review pass 7).
+ */
 function ticketBlock(ticket: BriefTicket): string {
   return [
     `Ticket: ${ticket.identifier}`,
-    `Title: ${ticket.title}`,
+    `Title: ${withoutTextSelectors(ticket.title)}`,
     "",
     "Description:",
-    ticket.description,
+    withoutTextSelectors(ticket.description),
     "",
     "Verify (how the work will be checked):",
-    ...(ticket.verify.length ? ticket.verify.map((v, i) => `${i + 1}. ${v}`) : ["(none given)"]),
+    ...(ticket.verify.length ? ticket.verify.map((v, i) => `${i + 1}. ${withoutTextSelectors(v)}`) : ["(none given)"]),
     ...(ticket.named.length
       ? ["", `Other tickets this one names, by id only — their contents are not provided and are not vouched for: ${ticket.named.join(", ")}`]
       : []),

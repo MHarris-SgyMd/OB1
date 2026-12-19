@@ -601,8 +601,8 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
  * branch doesn't (review pass 1). It must be in `main` too, as the bare repository holds it: a commit of the branch's
  * own would pass every other check and drop from the line a check the first run added (review pass 5). That is
  * GITHUB_MAIN_REF, GitHub's `main` as the runner last fetched it, or else `refs/heads/main`, the main checkout's
- * `origin/main`, which can lag GitHub's (review pass 6); a ref missing fails its alternative, and both failing is a read
- * that failed. Nothing the branch holds above it may bring in a newer one (`newerMainIn`, review pass 4).
+ * `origin/main`, which can lag GitHub's (review pass 6); a ref missing, or a symbolic ref at its name (review pass 7),
+ * fails its alternative, and both failing is a read that failed. Nothing the branch holds above it may bring in a newer one (`newerMainIn`, review pass 4).
  */
 function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net: DiffEntry[]; unread: string[] } {
   if (!OBJECT_ID.test(ciBase)) return { tree: null, net: [], unread: [`main's commit ${JSON.stringify(shown(ciBase, 80))}: not a full commit id`] };
@@ -621,9 +621,18 @@ function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net
   // with no merge above it, and would read the first run's changes as main's. Main is GitHub's as the runner last
   // fetched it (GITHUB_MAIN_REF), or the bare repository's `refs/heads/main`, which ensureBareRepo copies every run from
   // the main checkout's origin/main and which can lag GitHub's (review pass 6). The sweep keeps both (live-run.ts
-  // BARE_REFS_KEPT). Exit 0: in it; 1: not; anything else (a ref missing among it): that alternative fails too.
+  // BARE_REFS_KEPT). Exit 0: in it; 1: not; anything else (a ref missing among it): that alternative fails too. The
+  // runner writes neither as a symbolic ref, and one planted there would steer the read to any ref it names, the
+  // round's own branch among them (review pass 7): `symbolic-ref -q` must exit 1, and the ancestry is read against the
+  // commit id the ref resolves to, never the name.
   const inRef = (ref: string): { ok: boolean; said: string } => {
-    const r = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, ref]);
+    const sym = input.deps.git(["-C", input.bareRepo, "symbolic-ref", "-q", ref]);
+    if (sym.code === 0) return { ok: false, said: `${ref} is a symbolic ref (to ${shown(sym.stdout.trim(), 80)}), which the runner never writes` };
+    if (sym.code !== 1) return { ok: false, said: `${ref} unread: ${shown(sym.stderr) || `exit ${sym.code}`}` };
+    const at = input.deps.git(["-C", input.bareRepo, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
+    const id = at.stdout.trim();
+    if (at.code !== 0 || !OBJECT_ID.test(id)) return { ok: false, said: `${ref} unread: ${shown(at.stderr) || `exit ${at.code}`}` };
+    const r = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, id]);
     return { ok: r.code === 0, said: r.code === 1 ? `not in ${ref}` : `${ref} unread: ${shown(r.stderr) || `exit ${r.code}`}` };
   };
   const onGitHub = inRef(GITHUB_MAIN_REF);

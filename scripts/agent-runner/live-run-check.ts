@@ -358,6 +358,7 @@ export async function selfCheck(): Promise<number> {
   console.log("the refs the bare repo may hold");
   await ok(() => JSON.stringify(strayRefs(`refs/heads/main\nrefs/heads/agent/smd-9-x\nrefs/heads/agent/smd-12-a-b\n${GITHUB_MAIN_REF}\n`)) === "[]", "main, the runner's agent/ branches and GitHub's main as the runner fetched it are kept (SMD-5327 PR 2b review pass 6)");
   await ok(() => JSON.stringify(strayRefs("refs/runner/github-mainx\nrefs/runner/github-main/x\nrefs/runner/other\nrefs/heads/runner/github-main\nrefs/runner\n")) === JSON.stringify(["refs/runner/github-mainx", "refs/runner/github-main/x", "refs/runner/other", "refs/heads/runner/github-main", "refs/runner"]), "any other name under refs/runner/, or one only like GitHub's main's, is a stray");
+  await ok(() => JSON.stringify(strayRefs(`refs/heads/main \n${GITHUB_MAIN_REF} refs/heads/agent/smd-9-x\nrefs/heads/agent/smd-9-x \nrefs/heads/agent/smd-9-y refs/heads/main\n`)) === JSON.stringify([GITHUB_MAIN_REF, "refs/heads/agent/smd-9-y"]) && JSON.stringify(strayRefs("refs/heads/main refs/heads/agent/smd-9-x\n")) === JSON.stringify(["refs/heads/main"]), "a symbolic ref at a kept name, as for-each-ref lists it with %(symref), is a stray: GitHub's main, an agent/ branch or main itself (SMD-5327 PR 2b review pass 7)");
   await ok(() => JSON.stringify(strayRefs("refs/heads/main\nrefs/heads/private-wip\nrefs/tags/v1\nrefs/replace/abc\nrefs/notes/commits\nrefs/remotes/origin/HEAD\nrefs/heads/mainx\nrefs/heads/agent\nrefs/heads/x/agent/y\nrefs/heads/main/x\n")) === JSON.stringify(["refs/heads/private-wip", "refs/tags/v1", "refs/replace/abc", "refs/notes/commits", "refs/remotes/origin/HEAD", "refs/heads/mainx", "refs/heads/agent", "refs/heads/x/agent/y", "refs/heads/main/x"]), "every other ref is a stray: a branch, a tag, a replace ref, a note, a remote, and a name that only starts or ends like a kept one");
 
   // A real main checkout: a remote with main, the checkout cloned from it, then a branch of unpushed work in the
@@ -493,6 +494,18 @@ export async function selfCheck(): Promise<number> {
       return r.ok && r.swept === 1 && r.base === originMain && holds(fresh, githubMain) && must(["-C", fresh, "rev-parse", GITHUB_MAIN_REF]) === githubMain
         && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/agent/smd-9-x", "refs/heads/agent/smd-9-z", "refs/heads/main", GITHUB_MAIN_REF]);
     }, "the sweep keeps GitHub's main as the runner fetched it, and the commit only it reaches, deleting the stray beside it; main is still the checkout's origin/main");
+    // Review pass 7: a symbolic ref planted at a kept name is a stray: --plan refuses, naming it, and the sweep deletes
+    // the symbolic ref itself, never the ref it names.
+    const agentAt = must(["-C", fresh, "rev-parse", "refs/heads/agent/smd-9-x"]);
+    // The commit the ref held stays reachable (a branch of its own), so the sweep's check after its prune reads clean.
+    must(["-C", fresh, "update-ref", "refs/heads/agent/smd-9-gh", githubMain]);
+    must(["-C", fresh, "symbolic-ref", GITHUB_MAIN_REF, "refs/heads/agent/smd-9-x"]);
+    await ok(() => {
+      const plan = sweepBareRepo(git, fresh, false);
+      const r = ensureBareRepo(git, fresh, checkout);
+      return !plan.ok && plan.problem.includes(`1 stray ref(s), ${GITHUB_MAIN_REF}`) && r.ok && r.swept === 1 && git(["-C", fresh, "rev-parse", "-q", "--verify", GITHUB_MAIN_REF]).code !== 0 && must(["-C", fresh, "rev-parse", "refs/heads/agent/smd-9-x"]) === agentAt
+        && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/agent/smd-9-gh", "refs/heads/agent/smd-9-x", "refs/heads/agent/smd-9-z", "refs/heads/main"]);
+    }, "a symbolic ref at GitHub's main's name is a stray: --plan refuses naming it, and the sweep deletes it, leaving the branch it named (review pass 7)");
 
     // An object written in the sweep's own start second: git prunes what is not past the date it is given, so the date
     // must be a second before the start's, or this object goes. A stray branch makes the sweep due.

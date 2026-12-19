@@ -33,7 +33,7 @@ import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets }
 import { branchFor, bundleFile, clonePath, CLAUDE_CODE_CAP, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type ReviewCounts, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, scrubPaths, type HostPath } from "./text.ts";
+import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, scrubPaths, withoutTextSelectors, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
 import type { FeedbackItem } from "./rework.ts";
@@ -105,9 +105,10 @@ export type RunDeps = {
    * `main` as GitHub has it now, fetched into the bare repository and kept there as github.ts GITHUB_MAIN_REF alone
    * (SMD-5306, SMD-5327 PR 2b review pass 6; github.ts `fetchMain`): read once the gate has passed, so a commit whose workflow files differ from `main`'s is put on `main`
    * and gated again (`ontoMain`) before the suites run and the publish pushes it. Given only to a run asked to publish
-   * (live-run.ts); without it the gated commit is published as it is.
+   * (live-run.ts); without it the gated commit is published as it is. `kept: false` (the ref's write failed; review
+   * pass 7) changes nothing here: step 7 reads the commit as it did before the ref.
    */
-  mainNow?: () => Promise<{ ok: true; sha: string } | { ok: false; detail: string }>;
+  mainNow?: () => Promise<{ ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string }>;
   /** The clock, for the run id and the record's timestamps; the self-check pins it. */
   now: () => Date;
 };
@@ -627,19 +628,22 @@ export function parseSecondReview(report: string, count: number, code: string, l
  * 2026-12-17): each feedback item the review answered open, or left unanswered, with the maintainer's words and the
  * review's, and each new problem it listed. `parsed` is `parseSecondReview` of the review's report, read with the label
  * `R` over `items`. One finding a line (the resume brief lists them so, and the second read labels them F1, F2 …), so an
- * item's text is folded onto one line. None when every item was addressed and nothing new was found.
+ * item's text is folded onto one line. The text is GitHub's rendered text (`FeedbackItem.text`), never its Markdown,
+ * as the brief carries it (brief.ts feedbackBlock; review pass 7, the maintainer's call (a)): brief.ts
+ * `feedbackProblem` has refused an item without one. None when every item was addressed and nothing new was found.
  *
  * The caller first checks the review produced a report: its answer code on some line. A review that took its way out,
  * or wrote no report, reads here as every item unanswered and would resume the worker on all of them, where a first
  * run sends a review with no report to a person (review pass 1).
  */
 export function roundResumeFindings(parsed: ReturnType<typeof parseSecondReview>, items: FeedbackItem[]): string[] {
-  const line = (t: string): string => t.replace(/\s+/g, " ").trim();
+  // The text a model reads, a text character's lone U+FE0F taken out (text.ts withoutTextSelectors; review pass 7).
+  const line = (t: string): string => withoutTextSelectors(t).replace(/\s+/g, " ").trim();
   const where = (item: FeedbackItem): string => (item.kind === "line" ? ` on ${line(item.path ?? "a file not given")}${typeof item.line === "number" ? ` line ${item.line}` : ""}` : "");
   const open = items.flatMap((item, i) => {
     if (parsed.addressed[i] === true) return [];
     const said = parsed.answered[i] === true ? `the review's answer: ${line(parsed.answers[i] ?? "")}` : "the review left it unanswered";
-    return [`R${i + 1} (the maintainer's ${item.kind === "comment" ? "comment" : item.kind === "review" ? "review" : "line comment"}${where(item)}): ${line(item.body)} — ${said}`];
+    return [`R${i + 1} (the maintainer's ${item.kind === "comment" ? "comment" : item.kind === "review" ? "review" : "line comment"}${where(item)}): ${line(item.text ?? "")} — ${said}`];
   });
   return [...open, ...parsed.added.map((a) => `a new problem the review found: ${line(a)}`)];
 }

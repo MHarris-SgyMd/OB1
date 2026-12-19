@@ -322,8 +322,8 @@ export async function selfCheck(): Promise<number> {
     ok(has(reasons(ticket("SMD-1", { title: "x" + String.fromCodePoint(0x200b) })), "don't show"), "a title with a hidden character holds it");
     // SMD-5327 PR 2b review pass 4: the title is read as the brief reads text (text.ts hiddenIn), so ordinary emoji and
     // keycaps pass; select.ts's board check still refuses them in a first run's title.
-    ok(["Fix the \u{1F6A7} banner", "a \u{1F468}\u{200D}\u{1F4BB} task", "step 1\u{FE0F}\u{20E3}"].every((title) => reasons(ticket("SMD-1", { title })).length === 0), "a title with an ordinary emoji or a keycap is taken, as the brief takes it");
-    ok(has(reasons(ticket("SMD-1", { title: "Fix\u{200D}it" })), "don't show") && has(reasons(ticket("SMD-1", { title: "step 1\u{FE0F}" })), "don't show") && has(reasons(ticket("SMD-1", { title: "Fix the \u{26A0}\u{FE0F} banner" })), "don't show"), "a joiner after a letter, a selector after a digit with no keycap, or a text character's selector alone (⚠️, review pass 6), still holds it");
+    ok(["Fix the \u{1F6A7} banner", "a \u{1F468}\u{200D}\u{1F4BB} task", "step 1\u{FE0F}\u{20E3}", "Fix the \u{26A0}\u{FE0F} banner"].every((title) => reasons(ticket("SMD-1", { title })).length === 0), "a title with an ordinary emoji, a keycap or a text character's selector alone (⚠️: review pass 7, the maintainer's call (a), reverting pass 6's refusal) is taken, as the brief takes it");
+    ok(has(reasons(ticket("SMD-1", { title: "Fix\u{200D}it" })), "don't show") && has(reasons(ticket("SMD-1", { title: "step 1\u{FE0F}" })), "don't show"), "a joiner after a letter, or a selector after a digit with no keycap, still holds it");
     // Review pass 5: hiddenIn lets a tab and line breaks through, for a description; a title holding one is held, as
     // select.ts's board check holds a first run's.
     ok(["Fix\tit", "Fix\nit", "Fix\rit"].every((title) => has(reasons(ticket("SMD-1", { title })), "don't show")), "a title with a tab, a newline or a carriage return holds it");

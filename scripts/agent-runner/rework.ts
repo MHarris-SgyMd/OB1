@@ -104,7 +104,19 @@ export type FeedbackItem = {
   at: string | null;
   /** When it was last edited (GraphQL `lastEditedAt`), or null when never. */
   editedAt: string | null;
+  /**
+   * Its Markdown as written (GraphQL `body`): what the window, the empty-body test and FEEDBACK_BOUNDS count, and what
+   * brief.ts `feedbackProblem` reads for content a browser renders from source. No model reads it.
+   */
   body: string;
+  /**
+   * The text GitHub renders from it (GraphQL `bodyText`), what a round's model reads (brief.ts `feedbackSection`, run.ts
+   * `roundResumeFindings`; SMD-5327 PR 2b review pass 7, the maintainer's call (a)): what the maintainer saw on the PR,
+   * with no HTML comment, tag, link destination or title in it. Null or absent when GitHub gave none, which
+   * `feedbackProblem` refuses for an item whose body isn't empty: the read is incomplete, and the body is never read in
+   * its place.
+   */
+  text?: string | null;
   /**
    * A review's state (`COMMENTED`, `APPROVED`, `CHANGES_REQUESTED`, `DISMISSED`, `PENDING`), and for a line comment its
    * review's, so a dismissed review's line comments are withdrawn with it (review pass 5); null for a PR comment.
