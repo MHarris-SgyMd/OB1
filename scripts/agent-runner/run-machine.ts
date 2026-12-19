@@ -15,8 +15,10 @@
  *     `finished`;
  *   - a settled round: `round-owed` while a step is, else `round-finished`.
  * A claim is held while the record names it, something is at its token path, and the record doesn't say how it ended.
- * An event a state doesn't take is refused, and `project` says which and where: that is how a list of events no run
- * could make is told from one a run could.
+ * An event a state doesn't take is refused, and `project` says which and where. The conditions hold what the code
+ * holds of a record's fields: the steps in turn, a publish only after a passed gate, a PR only at the publish, what
+ * each state can owe, a release coming off when the claim's end is said. They don't hold everything a run does: a
+ * list of events the machine takes is not thereby one a run could make.
  *
  * This file imports a package, so it is one of the files the consistency checker's check 66 lists: it is loaded
  * through install.ts `loadPackaged` alone, never imported by a file the list doesn't name, and it is no command. Its
@@ -40,6 +42,9 @@ const without = (owed: readonly OwedKind[], kind: OwedKind): OwedKind[] => {
 
 const held = (c: Kept): boolean => c.claim !== null && c.token !== "none" && c.claimEnd === null;
 
+/** A settle owes its release once at most. */
+const oneRelease = (owes: readonly OwedKind[]): boolean => owes.filter((k) => k === "release").length <= 1;
+
 export const runMachine = setup({
   types: { context: {} as Kept, events: {} as RunEvent },
   guards: {
@@ -50,37 +55,46 @@ export const runMachine = setup({
     claimRecorded: ({ context }) => context.claim !== null,
     claimEndSaid: ({ context }) => context.claimEnd !== null,
     atGate: ({ context }) => context.step === "gate",
-    toPublish: ({ event }) => event.type === "stepped" && event.to === "publish",
-    /** A step later than the one the run is at; `publish` is taken before this is asked. */
-    toLaterStep: ({ context, event }) => event.type === "stepped" && STEPS.indexOf(event.to) > STEPS.indexOf(context.step),
-    /** A run made without a claim goes through run() alone, which ends at the gate: a later step, never `publish`. */
-    toLaterStepWithNoClaim: ({ context, event }) => event.type === "stepped" && event.to !== "publish" && STEPS.indexOf(event.to) > STEPS.indexOf(context.step),
+    prRecorded: ({ context }) => context.pr !== null,
+    /**
+     * The publish comes only for a commit that passed its gate (live.ts: a run with no outcome and something to
+     * publish). The verdict is read at the gate alone, so a run with one that passed is at its gate.
+     */
+    toPublish: ({ context, event }) => event.type === "stepped" && event.to === "publish" && context.gate === true,
+    /**
+     * The step after the one the run is at, short of `publish`: run() writes each in turn. A run made without a claim
+     * goes through run() alone, which ends at the gate, so this is all it takes.
+     */
+    toNextStep: ({ context, event }) => event.type === "stepped" && event.to !== "publish" && STEPS.indexOf(event.to) === STEPS.indexOf(context.step) + 1,
     /** The claim's id is written just after the record is made, before any later step. */
     atItsFirstStep: ({ context }) => context.step === "prepare",
-    /** A round has no publish step apart: any later step. */
+    /** A round's steps have no writer yet (SMD-5327): any later step, its push's among them. */
     toLaterStepOfRound: ({ context, event }) => event.type === "stepped" && STEPS.indexOf(event.to) > STEPS.indexOf(context.step),
     /** A session's entry is written at its own step or after: the worker's from `work`, the review's from `review`. */
     sessionAtItsStep: ({ context, event }) => (event.type === "session-began" || event.type === "session-ended") && STEPS.indexOf(context.step) >= STEPS.indexOf(event.role === "worker" ? "work" : "review"),
-    /** A record that names no claim settles with nothing owed. */
-    settlesOwingNothing: ({ event }) => event.type === "settled" && event.owes.length === 0 && event.pr === undefined && event.claim === undefined,
+    /** A record that names no claim settles with nothing owed. Only a PR's end is settled `published`. */
+    settlesOwingNothing: ({ event }) => event.type === "settled" && event.outcome !== "published" && event.owes.length === 0 && event.pr === undefined && event.claim === undefined,
     /** A run in course settles owing no publish, and says nothing of a PR's end or of its claim's: its outcome alone (run.ts), or with its hand-back. */
-    settlesInCourse: ({ event }) => event.type === "settled" && !event.owes.includes("publish") && event.pr === undefined && event.claim === undefined,
+    settlesInCourse: ({ event }) => event.type === "settled" && event.outcome !== "published" && !event.owes.includes("publish") && oneRelease(event.owes) && event.pr === undefined && event.claim === undefined,
     /**
-     * A run at its publish settles owing no publish and saying nothing of a PR's end, and its hand-back comes in the
-     * same write: while its claim is held, it owes its release. One that says its claim is lost (its token gone) owes
-     * no release: there is nothing to release with.
+     * A run at its publish settles owing no publish and saying nothing of a PR's end. One that says its claim is lost
+     * (its token gone) owes no release: there is nothing to release with.
      */
-    settlesAtItsPublish: ({ context, event }) => event.type === "settled" && !event.owes.includes("publish") && event.pr === undefined && (event.claim === undefined ? !held(context) || event.owes.includes("release") : !event.owes.includes("release")),
-    settlesWithItsPr: ({ event }) => event.type === "settled" && !event.owes.includes("publish"),
+    settlesAtItsPublish: ({ event }) => event.type === "settled" && event.outcome !== "published" && !event.owes.includes("publish") && oneRelease(event.owes) && event.pr === undefined && (event.claim === undefined || !event.owes.includes("release")),
+    /** A published run's settle may say its claim is lost and still owe the release: the brain's record of the claim answers it after. */
+    settlesWithItsPr: ({ event }) => event.type === "settled" && !event.owes.includes("publish") && oneRelease(event.owes),
     /** A round settles owing neither a release nor a publish: it has no claim and no PR of its own. */
     settlesARound: ({ event }) => event.type === "settled" && !event.owes.includes("publish") && !event.owes.includes("release") && event.pr === undefined && event.claim === undefined,
     owesItsPublish: ({ event }) => event.type === "step-owed" && event.kind === "publish",
     /** What an open PR can owe: its link's comment and CI's, the move to In Progress, CI's label. */
     owesForAnOpenPr: ({ event }) => event.type === "step-owed" && (event.kind === "comment" || event.kind === "move" || event.kind === "label"),
-    owesAfterSettling: ({ event }) => event.type === "step-owed" && event.kind !== "publish",
+    /** After its outcome a run owes no publish; and a release once, and not once the record says how the claim ended. */
+    owesAfterSettling: ({ context, event }) => event.type === "step-owed" && event.kind !== "publish" && (event.kind !== "release" || (context.claimEnd === null && !context.owed.includes("release"))),
     owesForARound: ({ event }) => event.type === "step-owed" && event.kind !== "publish" && event.kind !== "release",
     /** An owed step of this kind is there to come off; a release comes off by `claim-ended` alone. */
     takesOffAnOwedStep: ({ context, event }) => (event.type === "step-landed" || event.type === "step-dropped") && event.kind !== "release" && context.owed.includes(event.kind),
+    /** How a claim ended is said, apart from a settle, by the write that takes its owed release off. Only a record that names a claim owes one. */
+    owesItsRelease: ({ context }) => context.owed.includes("release"),
     ofTheRoundInCourse: ({ context, event }) => (event.type === "round-head-written" || event.type === "round-ended") && event.n === context.rework,
   },
   actions: {
@@ -121,7 +135,7 @@ export const runMachine = setup({
         "claim-recorded": { guard: "atItsFirstStep", target: "claimed", actions: "recordClaim" },
         // A run made without a claim (run.ts takes one: its self-check's runs, and every live run before the claim's
         // id was kept in the record) goes on through its steps, and settles with nothing owed.
-        stepped: { guard: "toLaterStepWithNoClaim", actions: "step" },
+        stepped: { guard: "toNextStep", actions: "step" },
         "session-began": { guard: "sessionAtItsStep", actions: "noteSession" },
         "session-ended": { guard: "sessionAtItsStep", actions: "noted" },
         "gate-read": { guard: "atGate", actions: "readGate" },
@@ -140,11 +154,13 @@ export const runMachine = setup({
             settled: { guard: "settlesInCourse", target: "#run.settled", actions: "settle" },
             stepped: [
               { guard: "toPublish", target: "#run.publishing", actions: "step" },
-              { guard: "toLaterStep", actions: "step" },
+              { guard: "toNextStep", actions: "step" },
             ],
             "session-began": { guard: "sessionAtItsStep", actions: "noteSession" },
             "session-ended": { guard: "sessionAtItsStep", actions: "noted" },
             "gate-read": { guard: "atGate", actions: "readGate" },
+            // A run() that threw with its record unwritable is released from memory, and its token deleted (live.ts).
+            "token-deleted": { target: "judge", actions: "deleteToken" },
           },
         },
         released: {
@@ -205,6 +221,8 @@ export const runMachine = setup({
         "token-seen": { guard: "claimRecorded", target: ".judge", actions: "seeToken" },
         "token-deleted": { guard: "claimEndSaid", target: ".judge", actions: "deleteToken" },
         "round-ended": { guard: "ofTheRoundInCourse", actions: "endRound" },
+        // A round that died is settled by step 0 after its published run was: its push is written a `maybe` then.
+        "round-pushed": { guard: "prRecorded", actions: "noted" },
       },
       states: {
         judge: { always: [{ guard: "handBackNotBegun", target: "stranded" }, { guard: "owesSomething", target: "owed" }, { target: "finished" }] },
@@ -218,7 +236,7 @@ export const runMachine = setup({
             "step-owed": { guard: "owesAfterSettling", target: "judge", actions: "owe" },
             "step-landed": { guard: "takesOffAnOwedStep", target: "judge", actions: "takeOff" },
             "step-dropped": { guard: "takesOffAnOwedStep", target: "judge", actions: "takeOff" },
-            "claim-ended": { guard: "claimRecorded", target: "judge", actions: "endClaim" },
+            "claim-ended": { guard: "owesItsRelease", target: "judge", actions: "endClaim" },
             "pr-read": { actions: "noted" },
             "ticket-read": { actions: "noted" },
             "bound-passed": { actions: "noted" },
@@ -284,12 +302,30 @@ export const STATE_NAMES: Readonly<Record<string, RunStateName>> = {
   '{"round":{"settled":"finished"}}': "round-finished",
 };
 
-/** A snapshot as the runner's own state. Throws on a value the list of names lacks, which the self-check holds can't be. */
+/**
+ * A snapshot as the runner's own state, in a new object each time, its list of owed steps a copy: a caller that
+ * changes what it was given changes nothing here. Throws on a value the list of names lacks, which the self-check
+ * holds can't be.
+ */
 export function stateOf(snapshot: RunSnapshot): RunState {
   const name = STATE_NAMES[JSON.stringify(snapshot.value)];
   if (name === undefined) throw new Error(`the machine rests in a state with no name: ${JSON.stringify(snapshot.value)}`);
   const c = snapshot.context;
   return { name, step: c.step, outcome: c.outcome, claim: c.claim, token: c.token, claimEnd: c.claimEnd, claimLost: c.claimLost, pr: c.pr, prEnd: c.prEnd, owed: [...c.owed], gate: c.gate, workerSession: c.workerSession, rework: c.rework };
+}
+
+/** A state node of the machine, as far as this file reads one. */
+type Node = { key: string; states: Record<string, Node>; always?: readonly unknown[] };
+
+/**
+ * Every state the machine can rest in, read from the machine itself, each as XState's value for it written as JSON
+ * (`STATE_NAMES`' keys): a state with no state inside it, but for the ones a run only passes through (`judge`, which
+ * leaves at once by a transition no event drives).
+ */
+export function restingStates(node: Node = runMachine.root as unknown as Node, path: readonly string[] = []): string[] {
+  const inside = Object.values(node.states);
+  if (inside.length === 0) return node.always?.length ? [] : [JSON.stringify(path.reduceRight<unknown>((inner, key) => (inner === null ? key : { [key]: inner }), null))];
+  return inside.flatMap((n) => restingStates(n, [...path, n.key]));
 }
 
 /** The machine before any event. */

@@ -52,29 +52,31 @@ export type EventField = { name: string; optional?: true } & ({ is: "id" } | { i
 export type RunEventSpec = { type: string; by: "runner" | "tick"; what: string; where: string; fields: readonly EventField[] };
 
 /**
- * Every event of a run. `by` is `runner` for an act of the runner's own (each is a write to the record today) and
- * `tick` for what a tick read of the world. Each event stands for one write or one read: a settle's outcome and the
- * steps written ahead with it are one event, as they are one write.
+ * Every event of a run. `by` is `runner` for an act of the runner's own and `tick` for what a tick read of the
+ * world. A runner's event is a change to the record today, but for the token's delete, which is a file's. A settle's
+ * outcome and the steps written ahead with it are one event, as they are one write, since between the two the run
+ * would be in a state no record was in. Other writes are several events: a hand-back begun after run()'s outcome owes
+ * its steps in one write and is an event a step; the publish's first write is the PR and its link's comment.
  */
 export const RUN_EVENTS = [
   { type: "started", by: "runner", what: "the run's record was made, at its first step, `prepare`", where: "run.ts `run` (record.ts `startRecord`)", fields: [] },
   { type: "round-started", by: "runner", what: "a rework round's own record was made", where: "nothing yet: SMD-5327 builds the round (record.ts `RoundOf`)", fields: [{ name: "n", is: "number" }] },
   { type: "claim-recorded", by: "runner", what: "the record names the claim the run works under, just after it is made; the claim's token was written before it", where: "run.ts `run`", fields: [{ name: "claim", is: "id" }] },
-  { type: "stepped", by: "runner", what: "the run reached a later step", where: "run.ts `run` and `finish`; live.ts `liveRunInner` and `settleEnd` and publish.ts `publish` for `publish`", fields: [{ name: "to", is: "one", of: RUN_STEPS }] },
+  { type: "stepped", by: "runner", what: "the run reached its next step: each in turn, and `publish` only after a gate that passed", where: "run.ts `run`; live.ts `liveRunInner` and `settleEnd` for `publish`", fields: [{ name: "to", is: "one", of: RUN_STEPS }] },
   { type: "session-began", by: "runner", what: "a session's entry was written, just before the session starts", where: "run.ts `run`", fields: [{ name: "role", is: "one", of: ROLES }] },
   { type: "session-ended", by: "runner", what: "a session ended, its turns and cost put in its entry", where: "run.ts `run`", fields: [{ name: "role", is: "one", of: ROLES }] },
   { type: "gate-read", by: "runner", what: "the gate's verdict on the run's commit", where: "run.ts `run` and `ontoMain`", fields: [{ name: "pass", is: "yes-no" }] },
   { type: "branch-pushed", by: "runner", what: "the run's branch reached GitHub, or may have, with no PR from it confirmed", where: "live.ts `liveRunInner`; reconcile.ts `retryPublish`", fields: [{ name: "landed", is: "one", of: ["yes", "maybe"] }] },
   { type: "publish-stopped", by: "runner", what: "a try of the publish stopped short of its PR, and the publish stays owed", where: "live.ts `liveRunInner`; reconcile.ts `retryPublish`", fields: [{ name: "at", is: "one", of: ["precheck", "renew", "push", "pr", "error"] }] },
-  { type: "pr-opened", by: "runner", what: "the record names the run's draft PR: the publish opened it, or step 0 found the App's PR from the run's branch on GitHub", where: "publish.ts `publish`; reconcile.ts `adopt` and `retryPublish`", fields: [{ name: "pr", is: "number" }] },
-  { type: "settled", by: "runner", what: "the record got its outcome, with the steps written ahead in the same write, for a published run how its PR ended, and how its claim ended when the settle itself found that (its token gone, or the brain with no such claim)", where: "run.ts `finish`; live.ts `settleEnd` and `liveRunInner`; reconcile.ts `settle`, `settleRound`, `retryPublish` and `readAndSettle`", fields: [{ name: "outcome", is: "one", of: OUTCOMES }, { name: "owes", is: "some", of: OWED_KINDS }, { name: "pr", optional: true, is: "one", of: PR_ENDS }, { name: "claim", optional: true, is: "one", of: CLAIM_ENDS }] },
-  { type: "step-owed", by: "runner", what: "a step was written as owed, apart from a settle", where: "live.ts `liveRunInner` (a hand-back begun after run()'s outcome, an owed publish, a PR's link and move); publish.ts `publish`; reconcile.ts `settle`, `adopt`, `oweMove` and `readAndSettle`", fields: [{ name: "kind", is: "one", of: OWED_KINDS }] },
-  { type: "step-landed", by: "runner", what: "an owed step landed and came off the record; a release never does so, since `claim-ended` takes it off", where: "live.ts `doHandBack` and `liveRunInner`; publish.ts `publish`; reconcile.ts `retryOwed` and `retryPublish`", fields: [{ name: "kind", is: "one", of: OWED_KINDS }] },
+  { type: "pr-opened", by: "runner", what: "the record names the run's draft PR: the publish opened it, or step 0 found the App's PR from the run's branch on GitHub", where: "publish.ts `publish`, or live.ts `liveRunInner` when that write failed; reconcile.ts `adopt` and `retryPublish`", fields: [{ name: "pr", is: "number" }] },
+  { type: "settled", by: "runner", what: "the record got its outcome, with the steps written ahead in the same write, for a published run how its PR ended, and how its claim ended when the settle itself found that (`lost`: its token gone; `gone`: the brain with no such claim)", where: "run.ts `finish`; live.ts `settleEnd` and `liveRunInner`; reconcile.ts `settle`, `settleRound`, `retryPublish` and `readAndSettle`", fields: [{ name: "outcome", is: "one", of: OUTCOMES }, { name: "owes", is: "some", of: OWED_KINDS }, { name: "pr", optional: true, is: "one", of: PR_ENDS }, { name: "claim", optional: true, is: "one", of: ["lost", "gone"] }] },
+  { type: "step-owed", by: "runner", what: "a step was written as owed, apart from a settle", where: "live.ts `liveRunInner` (a hand-back begun after run()'s outcome, an owed publish, a PR's link and move); publish.ts `publish`; reconcile.ts `settle`, `adopt`, `oweMove`, `retryPublish` and `readAndSettle`", fields: [{ name: "kind", is: "one", of: OWED_KINDS }] },
+  { type: "step-landed", by: "runner", what: "an owed step landed and came off the record; a release never does so, since `claim-ended` takes it off", where: "live.ts `doHandBack` and `liveRunInner`; publish.ts `publish`; reconcile.ts `retryOwed`, `retryPublish`, and `adopt` and `reconcile` for a publish done once its PR is recorded", fields: [{ name: "kind", is: "one", of: OWED_KINDS }] },
   { type: "step-dropped", by: "runner", what: "an owed step was taken off the record undone: the ticket, the claim or the PR as they stand no longer want it", where: "live.ts `doHandBack`; reconcile.ts `retryOwed` and `readAndSettle`", fields: [{ name: "kind", is: "one", of: OWED_KINDS }] },
-  { type: "claim-ended", by: "runner", what: "the record says how the run's claim ended (`claimEnd`), and an owed release comes off with it", where: "live.ts `doHandBack`; reconcile.ts `retryOwed`, `retryPublish` and `readAndSettle`", fields: [{ name: "how", is: "one", of: CLAIM_ENDS }] },
+  { type: "claim-ended", by: "runner", what: "the answer to an owed release: the record says how the run's claim ended (`claimEnd`), and the release comes off in the same write", where: "live.ts `doHandBack`; reconcile.ts `retryOwed`", fields: [{ name: "how", is: "one", of: CLAIM_ENDS }] },
   { type: "claim-lost", by: "runner", what: "a renewal said the claim is no longer the runner's, kept in the record (`claimLost`); the claim is renewed no more", where: "reconcile.ts `keepHeld` and `readAndSettle`", fields: [{ name: "closed", is: "yes-no" }] },
   { type: "claim-renewed", by: "runner", what: "the claim was renewed, and the lease's new end kept when the brain gave it", where: "publish.ts `publish`; reconcile.ts `keepHeld` and `readAndSettle`", fields: [] },
-  { type: "token-deleted", by: "runner", what: "the runner deleted the claim's token, once the record said how the claim ended", where: "live.ts `doHandBack`; reconcile.ts `reconcile`, `retryOwed` and `readAndSettle`", fields: [] },
+  { type: "token-deleted", by: "runner", what: "the runner deleted the claim's token: once the record said how the claim ended, or, for a run() that threw with its record unwritable, after releasing the claim from memory", where: "live.ts `doHandBack`, `liveRunInner` and `settleRelease`; reconcile.ts `reconcile`, `retryOwed` and `readAndSettle`", fields: [] },
   { type: "ci-said", by: "runner", what: "CI's result on the head the runner last pushed was kept in the record, its comment owed", where: "reconcile.ts `readAndSettle`", fields: [{ name: "passed", is: "yes-no" }] },
   { type: "round-began", by: "runner", what: "a rework round's entry was added to its published run's record", where: "nothing yet: SMD-5327 builds the round (record.ts `ReworkRound`)", fields: [{ name: "n", is: "number" }] },
   { type: "round-head-written", by: "runner", what: "the head a round would push was written to its entry, before the push", where: "nothing yet: SMD-5327 builds the round", fields: [{ name: "n", is: "number" }] },
@@ -82,7 +84,7 @@ export const RUN_EVENTS = [
   { type: "round-ended", by: "runner", what: "a round's entry in its published run's record ended", where: "reconcile.ts `settleRound`", fields: [{ name: "n", is: "number" }] },
   { type: "token-seen", by: "tick", what: "what is at the claim's token path", where: "reconcile.ts `reconcile` (claims.ts `tokenState`)", fields: [{ name: "at", is: "one", of: TOKEN_AT }] },
   { type: "pr-read", by: "tick", what: "the run's PR as GitHub has it, or that its branch has none, or that GitHub didn't answer", where: "reconcile.ts `adopt` and `readAndSettle`; report.ts for a kept report", fields: [{ name: "state", is: "one", of: ["open", "merged", "closed", "none", "unread"] }] },
-  { type: "renewal-answered", by: "tick", what: "what the brain answered a renewal of the claim", where: "reconcile.ts `renewalOf`", fields: [{ name: "answer", is: "one", of: ["held", "retry", "taken"] }] },
+  { type: "renewal-answered", by: "tick", what: "what the brain answered a renewal of the claim", where: "publish.ts `renewVerdict`; reconcile.ts `renewalOf`", fields: [{ name: "answer", is: "one", of: ["held", "retry", "taken"] }] },
   { type: "ticket-read", by: "tick", what: "the ticket as Linear has it", where: "reconcile.ts `readAndSettle`, `retryPublish`, `handBackWrite` and `retryOwed` (board.ts `ticketNow`)", fields: [{ name: "state", is: "one", of: ["open", "closed", "gone", "unread"] }] },
   { type: "bound-passed", by: "tick", what: "the clock, or a count, passed one of the runner's bounds", where: "reconcile.ts `retryPublish` (`PUBLISH_TRIES`, `PUBLISH_STALL_HOURS`), `readAndSettle` (the lease's end), `reportReadDue` and `settleRoundPush`", fields: [{ name: "bound", is: "one", of: ["publish-tries", "publish-stall", "lease", "report-read", "round-push"] }] },
 ] as const satisfies readonly RunEventSpec[];
@@ -99,7 +101,7 @@ export type RunEvent =
   | { type: "branch-pushed"; landed: "yes" | "maybe" }
   | { type: "publish-stopped"; at: "precheck" | "renew" | "push" | "pr" | "error" }
   | { type: "pr-opened"; pr: number }
-  | { type: "settled"; outcome: Outcome; owes: OwedKind[]; pr?: PrEnd; claim?: ClaimEnd }
+  | { type: "settled"; outcome: Outcome; owes: OwedKind[]; pr?: PrEnd; claim?: "lost" | "gone" }
   | { type: "step-owed"; kind: OwedKind }
   | { type: "step-landed"; kind: OwedKind }
   | { type: "step-dropped"; kind: OwedKind }
@@ -121,12 +123,17 @@ export type RunEvent =
 void (null as unknown as RunEvent["type"] satisfies (typeof RUN_EVENTS)[number]["type"]);
 void (null as unknown as (typeof RUN_EVENTS)[number]["type"] satisfies RunEvent["type"]);
 
-/** An id as an event carries one: the brain's for a claim, short and of letters, digits, `.`, `_` and `-` alone, so no sentence fits. */
-const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+/**
+ * An id as an event carries one, the brain's for a claim: at most 64 of letters, digits, `.`, `_` and `-`, so nothing
+ * with a space in it. A pattern can't tell a made id from words run together with hyphens: what keeps a model's text
+ * out is that the runner puts only the brain's own id there.
+ */
+const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /**
  * Why a value is no event of the list, or null when it is one: a name the list has, each of its fields there and of its
- * kind, and no field beside them. So a field of free text can't ride on an event, whatever made it.
+ * kind, and no field of its own beside them. So no event has a field for free text, and a value given one is no
+ * event. Read of a value as JSON gives it: a field that is inherited, or doesn't list, is not looked for.
  */
 export function eventProblem(e: unknown): string | null {
   if (typeof e !== "object" || e === null || Array.isArray(e)) return "it is no object";
@@ -153,8 +160,9 @@ export function eventProblem(e: unknown): string | null {
 
 /**
  * Every state of a run. `reads` is the kind step 0 gives a record in that state today (reconcile.ts `classify`), or
- * null for the one state no record is in. Two states can read as one kind: `classify` can't tell a published run with
- * a rework round in course from one without, or a round still running from one that settled owing.
+ * null for the one state no record is in. Three pairs of states read as one kind each: `classify` can't tell a
+ * published run with a rework round in course from one without, or a round still running from one that settled
+ * owing, and it reads a round settled with nothing owed as it reads a first run so, `finished`.
  */
 export const RUN_STATES = [
   { name: "new", reads: null, what: "before its first event: there is no record yet" },
@@ -180,9 +188,10 @@ export const FINISHED_STATES: readonly RunStateName[] = ["finished", "round-fini
 export const kindOfState = (name: RunStateName): Kind | null => RUN_STATES.find((s) => s.name === name)?.reads ?? null;
 
 /**
- * A run's state in the runner's own shape, never XState's snapshot: the state's name, and the fields of the record
- * step 0 chooses by. `token` is `none` while no claim is recorded; `rework` is the round in course on a published
- * run's PR, by its number.
+ * A run's state in the runner's own shape, never XState's snapshot: the state's name, the fields of the record
+ * step 0 chooses by, and what was last seen at the claim's token path. `token` is `none` while no claim is recorded,
+ * `file` from the claim's recording until a tick sees otherwise, and `none` once the runner deletes it; `rework` is
+ * the round in course on a published run's PR, by its number.
  */
 export type RunState = {
   name: RunStateName;
@@ -205,17 +214,17 @@ export type Projection = { ok: true; state: RunState } | { ok: false; at: number
 
 /**
  * The events a record's fields imply, in an order a run could have made them, with `token` what is at its claim's
- * token path. They are made up: a record doesn't say in what order its fields were written, and two records alike in
- * every field `classify` reads give the same events. They are for the comparison with `classify` alone, until the
- * events are written as they happen (stage 3).
+ * token path. They are made up: a record doesn't say in what order its fields were written, so the events depend on
+ * its fields alone, the ones `classify` reads and five more (its sessions, its gate's verdict, its rounds, a claim
+ * recorded lost, and how its PR ended). They are for the comparison with `classify` alone, until the events are
+ * written as they happen (stage 3). The record is one of the runner's shape, as step 0 tests it before it reads one
+ * (reconcile.ts `reconcile`): a list that isn't there is read as empty, where `classify` would throw.
  *
  * The order: the record's making and its claim; its steps in turn up to the one it reached, its sessions and its
  * gate's verdict at theirs; at its publish, a publish still owed, then its PR, the rounds on it and a claim recorded
- * lost; what it owes with no outcome; then its outcome with what it owes, and how its claim ended. What is at the
- * token path is said before the outcome of a run at its publish, whose settles read it first, and after the outcome
- * of one settled in course, and last for a run with no outcome. A record that says how its claim ended and owes no
- * release owed one until its answer said so, so the made-up settle owes one; one that still owes its release had its
- * claim's end written by the settle itself.
+ * lost; what it owes with no outcome; then its outcome with what it owes, what is at the token path, and how its
+ * claim ended. A record that says how its claim ended and owes no release owed one until its answer said so, so the
+ * made-up settle owes one; one that still owes its release had its claim's end written by the settle itself.
  */
 export function impliedEvents(r: RunRecord, token: TokenAt): RunEvent[] {
   const events: RunEvent[] = [];
@@ -265,14 +274,11 @@ export function impliedEvents(r: RunRecord, token: TokenAt): RunEvent[] {
   }
   if (r.claimLost !== undefined) events.push({ type: "claim-lost", closed: r.claimLost?.closed === true });
   if (!settled) for (const kind of owed) if (kind !== "publish") events.push({ type: "step-owed", kind });
-  const seen: RunEvent[] = r.claimId !== null || token !== "none" ? [{ type: "token-seen", at: token }] : [];
-  const atPublish = r.step === "publish";
-  if (!settled || atPublish) events.push(...seen);
   if (settled) {
     const release: OwedKind[] = r.claimEnd !== undefined && !bySettle ? ["release"] : [];
-    events.push({ type: "settled", outcome: r.outcome as Outcome, owes: [...release, ...owed], ...(r.prEnd === undefined ? {} : { pr: r.prEnd?.state }), ...(bySettle ? { claim: r.claimEnd } : {}) });
+    events.push({ type: "settled", outcome: r.outcome as Outcome, owes: [...release, ...owed], ...(r.prEnd === undefined ? {} : { pr: r.prEnd?.state }), ...(bySettle ? { claim: r.claimEnd as "lost" | "gone" } : {}) });
   }
-  if (settled && !atPublish) events.push(...seen);
+  if (r.claimId !== null || token !== "none") events.push({ type: "token-seen", at: token });
   if (r.claimEnd !== undefined && !bySettle) events.push({ type: "claim-ended", how: r.claimEnd });
   return events;
 }
@@ -292,17 +298,17 @@ export type RecordFacts = { round: boolean; settled: boolean; owed: readonly Owe
 export const IMPOSSIBLE_RECORDS: readonly { name: string; of: "any" | "round" | "first"; when: (f: RecordFacts) => boolean; why: string }[] = [
   { name: "a step no run writes", of: "any", when: (f) => !(["prepare", ...RUN_STEPS] as Step[]).includes(f.step), why: "A record is made at `prepare`, and a run writes `work`, `review`, `gate` and `publish` after it. `lock`, `gates`, `select` and `claim` come before the record is made, and nothing writes `end`." },
   { name: "a round with a claim, a token or a PR of its own", of: "round", when: (f) => f.claimed || f.pr || f.claimEnded || f.token !== "none", why: "A rework round's own record keeps its `claimId` and its `pr` null (record.ts `RoundOf`): the published run's record holds both, so step 0 reads no token path for it and nothing writes how a claim of its ended." },
-  { name: "a round that owes a release or a publish", of: "round", when: (f) => f.owed.includes("release") || f.owed.includes("publish"), why: "A round releases nothing and opens no PR: the published run's record goes on holding the claim, and the PR is already open." },
+  { name: "a round that owes a release or a publish", of: "round", when: (f) => f.owed.includes("release") || f.owed.includes("publish"), why: "A round releases nothing and opens no PR: the published run's record goes on holding the claim, and the PR is already open (the design page, \"Responding to review\": nothing writes a round's record yet)." },
   { name: "no claim, and a token", of: "first", when: (f) => !f.claimed && f.token !== "none", why: "Step 0 reads the token path of the claim a record names: for a record that names none it reads no path, and gives `classify` `none`." },
   { name: "no claim, and at its publish", of: "first", when: (f) => !f.claimed && f.step === "publish", why: "A run whose record names no claim went through run() alone, which ends at the gate: one whose write of the claim's id failed, one of run.ts's own check, or a live run from before the id was kept in the record (2026-11-29). The publish is the live run's, started with the claim's id and its token." },
-  { name: "no claim, and steps owed", of: "first", when: (f) => !f.claimed && f.owed.length > 0, why: "A record that names no claim is never handed back: the live run finds a record by its claim (live.ts `recordOfClaim`), step 0 settles such a record `no-op` with nothing owed, and steps were first written as owed after the claim's id was kept in the record." },
-  { name: "no claim, and how a claim ended", of: "first", when: (f) => !f.claimed && f.claimEnded, why: "How a claim ended is written when its release is answered, and a record that names no claim owes none." },
+  { name: "no claim, and steps owed", of: "first", when: (f) => !f.claimed && f.owed.length > 0, why: "A record that names no claim is never handed back: the live run finds a record by its claim (live.ts `recordOfClaim`), and step 0 settles such a record `no-op` with nothing owed. Steps were first written as owed on 2026-12-01, two days after the claim's id was first kept in the record (`git log -S` on each write)." },
+  { name: "no claim, and how a claim ended", of: "first", when: (f) => !f.claimed && f.claimEnded, why: "How a claim ended is written when an owed release is answered, or by a settle of a run at or past its publish; a record that names no claim owes no release and never reaches its publish." },
   { name: "a PR before the publish", of: "first", when: (f) => f.pr && f.step !== "publish", why: "The PR's number is written with the step `publish`, in one write (publish.ts `publish`), or by step 0 on a record already at it (reconcile.ts `adopt`), and no run writes a later step." },
-  { name: "settled at its publish, its claim held and no release owed", of: "first", when: (f) => f.settled && f.claimed && f.step === "publish" && !f.pr && f.token !== "none" && !f.claimEnded && !f.owed.includes("release"), why: "A run at its publish is settled with its hand-back in the same write (live.ts `settleEnd`, reconcile.ts `retryPublish`): it owes its release from then, unless its token was gone. The release comes off when the record says how the claim ended. `classify` would read such a record as one whose hand-back hadn't begun, which is a run settled in course by run.ts alone." },
-  { name: "how a claim ended beside its release still owed, with no PR", of: "first", when: (f) => f.settled && f.claimed && f.claimEnded && f.owed.includes("release") && !f.pr, why: "A release comes off the record in the write that says how the claim ended. One settle alone writes the claim's end and still owes the release: a published run's whose token is gone when its PR is found merged or closed (reconcile.ts `readAndSettle`), which the brain's row on the ticket then answers." },
+  { name: "how a claim ended beside its release still owed, with no PR", of: "first", when: (f) => f.settled && f.claimed && f.claimEnded && f.owed.includes("release") && !f.pr, why: "A release comes off the record in the write that says how the claim ended. One settle alone writes the claim's end and still owes the release: that of a published run whose token is gone when its PR is found merged or closed (reconcile.ts `readAndSettle`). The release is answered after, from what the brain lists of the ticket's claims." },
   { name: "a settled run that owes its publish", of: "first", when: (f) => f.settled && f.owed.includes("publish"), why: "A publish is owed only while the run may still be published. Each settle of such a run takes it off in the same write (reconcile.ts `retryPublish`), and step 0 takes it off a record that names its PR before it reads the record's kind." },
-  { name: "a release owed with no outcome", of: "first", when: (f) => !f.settled && f.owed.includes("release"), why: "A release is owed by a settle or a hand-back, and each is written with the run's outcome or after it." },
+  { name: "a release owed with no outcome", of: "first", when: (f) => !f.settled && f.owed.includes("release"), why: "A release is owed by a settle or a hand-back, and each is written with the run's outcome or after it. For a day (2026-12-01 to 12-02) a pass not asked to publish kept no outcome and owed what of its hand-back hadn't landed; step 0 has settled each such record at every tick since." },
   { name: "how a claim ended, with no outcome", of: "first", when: (f) => !f.settled && f.claimEnded, why: "`claimEnd` is written when an owed release is answered, or by a settle that finds the token gone, and both come with the run's outcome or after it. A run with no outcome whose claim is no longer held is one whose token is gone." },
   { name: "a publish owed before the publish", of: "first", when: (f) => !f.settled && f.owed.includes("publish") && f.step !== "publish", why: "The publish is written as owed by a try of it that stopped short, and the step `publish` is written before the first try." },
-  { name: "steps owed while in course", of: "first", when: (f) => !f.settled && !f.pr && f.owed.some((k) => k !== "publish"), why: "Before its PR is open a run with no outcome owes nothing but its publish: every other step is owed by a settle, a hand-back, or an open PR (its link's comment, its move to In Progress, CI's comment and label)." },
+  { name: "steps owed with no outcome and no PR", of: "first", when: (f) => !f.settled && !f.pr && f.owed.some((k) => k !== "publish"), why: "Before its PR is recorded a run with no outcome owes nothing but its publish: every other step is owed by a settle, a hand-back, or an open PR, whose link's comment is written with its number (publish.ts `publish`, live.ts `liveRunInner`). Until 2026-12-03 the live run could owe the link with no number, when publish.ts's own write failed; step 0 still guards for that (reconcile.ts `adopt`), and has settled or published each such record since." },
+  { name: "an open PR that owes a branch's deletion or a capture", of: "first", when: (f) => !f.settled && f.pr && f.owed.some((k) => k === "branch" || k === "capture"), why: "An open PR owes its link's comment, its move to In Progress, CI's comment and label, and a publish its record hasn't yet taken off. A branch's deletion is owed by the settle of a PR that merged or closed (reconcile.ts `readAndSettle`), and nothing writes a capture." },
 ];
