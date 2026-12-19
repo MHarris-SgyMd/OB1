@@ -16100,13 +16100,16 @@ console.log("\n[45] The version on each hit (SMD-3900 PR 2): the core's read ask
 
   // The read: the page's rows go to the store as read, once; each id's version carries the log's state; an id the
   // store did not give (moved between the reads, or gone) labels null; no rows asks nothing.
-  let asked: unknown[] = [], calls = 0;
-  const storeOf = (answer: unknown) => ({ thoughtVersions: async (rows: unknown[]) => { calls++; asked = rows; if (answer instanceof Error) throw answer; return answer; } }) as never;
+  const asks: unknown[][] = [];
+  let calls = 0;
+  const storeOf = (answer: unknown) => ({ thoughtVersions: async (rows: unknown[]) => { calls++; asks.push(rows); if (answer instanceof Error) throw answer; return answer; } }) as never;
   const read = await versionsOf(storeOf({ versions: { [A]: { fingerprint: FP, seq: 7 } }, auditUnread: false }), [rowA, rowB]);
   const unread = await versionsOf(storeOf({ versions: { [A]: { fingerprint: FP2, seq: null } }, auditUnread: true }), [rowA]);
   const callsBefore = calls;
   const none = await versionsOf(storeOf({ versions: {}, auditUnread: false }), []);
-  assert(same(asked, [rowA]) && calls === callsBefore && same(none, {}) && same(versionLabel(read, A), { version: { fingerprint: FP, seq: 7, auditUnread: false } })
+  // Review pass 3: each call's rows, the page's two first (it read the last call's alone, so a read that sent the first
+  // row only passed).
+  assert(same(asks[0], [rowA, rowB]) && same(asks[1], [rowA]) && asks.length === 2 && calls === callsBefore && same(none, {}) && same(versionLabel(read, A), { version: { fingerprint: FP, seq: 7, auditUnread: false } })
       && same(versionLabel(read, B), { version: null }) && same(versionLabel(read, A.toUpperCase()), { version: { fingerprint: FP, seq: 7, auditUnread: false } })
       && same(versionLabel(unread, A), { version: { fingerprint: FP2, seq: null, auditUnread: true } }),
     `the store is asked for the page's rows as read, each id labelled with its version and the log's state, an id it did not give null, in any case; no rows ask nothing (${JSON.stringify(read)} ${JSON.stringify(unread)})`);
@@ -16124,9 +16127,11 @@ console.log("\n[45] The version on each hit (SMD-3900 PR 2): the core's read ask
   const wholeRead = revalidated({ id: A, fingerprint: FP, seq: null, auditUnread: false }, nowAt(9));
   const { SPECS } = await import("./core/schemas.ts");
   const { z } = await import("zod");
-  const takes = z.object(SPECS.revalidate.inputSchema).safeParse({ thoughts: [{ id: A, fingerprint: FP, seq: null, auditUnread: true }] });
-  assert(takes.success && wholeUnread.moved === false && wholeUnread.seqMoved === null && wholeUnread.held.seq === null && wholeRead.moved === true && wholeRead.seqMoved === true,
-    `revalidate takes a hit's version whole; auditUnread true leaves its seq uncompared, false compares it (${takes.success} ${wholeUnread.moved}/${wholeUnread.seqMoved} ${wholeRead.moved}/${wholeRead.seqMoved})`);
+  const parse = (t: Record<string, unknown>) => z.object(SPECS.revalidate.inputSchema).safeParse({ thoughts: [{ id: A, fingerprint: FP, ...t }] }).success;
+  // Review pass 3: a number beside auditUnread true is refused, so `held` echoes what was given; null and none pass.
+  const takes = [parse({ seq: null, auditUnread: true }), parse({ auditUnread: true }), parse({ seq: 7, auditUnread: false }), parse({ seq: 7, auditUnread: true }), parse({ seq: 0, auditUnread: true })];
+  assert(same(takes, [true, true, true, false, false]) && wholeUnread.moved === false && wholeUnread.seqMoved === null && wholeRead.moved === true && wholeRead.seqMoved === true,
+    `revalidate takes a hit's version whole; auditUnread true leaves its seq uncompared and refuses a number beside it, false compares the seq (${takes.join(",")} ${wholeUnread.moved}/${wholeUnread.seqMoved} ${wholeRead.moved}/${wholeRead.seqMoved})`);
 
   // A read that fails: every result null, said once a reason until a read succeeds; then said again.
   const realError = console.error, said: string[] = [];

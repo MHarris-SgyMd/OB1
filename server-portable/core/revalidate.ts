@@ -63,7 +63,8 @@ export type RevalidateCode = never;
 /** One held version against the thought as read now. */
 export function revalidated(held: { id: string; fingerprint?: string; seq?: number | null; auditUnread?: boolean }, t: ValidityThought): RevalidatedThought {
   const { eligible, reasons, othersMoved } = eligibilityOf(t);
-  // A seq read under an unread log says nothing: held as none.
+  // A seq read under an unread log says nothing: held as none. The input refuses a number beside it (review pass 3), so
+  // what `held` echoes, null, is what was given.
   const seqHeld = held.auditUnread === true ? undefined : held.seq;
   const fingerprint = held.fingerprint ?? null, seq = seqHeld ?? null;
   const auditUnread = t.unread.includes("audit");

@@ -5199,8 +5199,13 @@ console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2):
   // Review pass 2: a hit's version given whole, `{id, ...version}`, is taken.
   const whole = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, ...refetched }] }, KEYS.reader);
   const w0 = ((whole.body.thoughts ?? []) as R[])[0];
-  assert(whole.status === 200 && w0?.moved === false && w0.textMoved === false,
-    `revalidate takes a hit's version whole, its auditUnread among the keys, and answers it unmoved (${whole.status} ${w0?.moved}/${w0?.textMoved})`);
+  // Review pass 3: and an unread log's version, its seq null beside auditUnread true, answers on the fingerprint
+  // alone though this log reads; a number beside it is refused.
+  const unreadWhole = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: refetched.fingerprint, seq: null, auditUnread: true }] }, KEYS.reader);
+  const u0 = ((unreadWhole.body.thoughts ?? []) as (R & { seqMoved: boolean | null })[])[0];
+  const numberUnread = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: refetched.fingerprint, seq: 3, auditUnread: true }] }, KEYS.reader);
+  assert(whole.status === 200 && w0?.moved === false && w0.textMoved === false && unreadWhole.status === 200 && u0?.moved === false && u0.seqMoved === null && numberUnread.status === 400,
+    `revalidate takes a hit's version whole, its auditUnread among the keys, and answers it unmoved; one read under an unread log answers on its fingerprint alone; a number beside auditUnread true is refused 400 (${whole.status} ${w0?.moved}/${w0?.textMoved} ${unreadWhole.status} ${u0?.moved}/${u0?.seqMoved} ${numberUnread.status})`);
 
   // A raw write of the text leaves the stored key behind (018): the version is the stored key, as validity's is, and
   // not the text's own. (A raw insert stores none, so the key is stored first, as the capture function stores it.)
