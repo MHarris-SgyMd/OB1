@@ -20,14 +20,14 @@ import { decideCalls, type EgressSubject } from "../egress.ts";
 import { UUID_RE, type ActorStamp, type Citation, type ForgetEvidence, type ForgetResult, type RecaptureLabel, type ThoughtStore } from "../store.ts";
 import { canRead, type Principal } from "../auth.ts";
 import { citeRows, type Ctx } from "./context.ts";
-import type { SupportFault, SupportRecordInput, SupportWrite } from "../support.ts";
+import { supportUnavailable, type SupportRecordInput, type SupportWrite } from "../support.ts";
 import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, SOURCE_RE, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { isoTime } from "./since.ts";
 import { PASS_SETTLED_PREFIX } from "../consolidate.ts";
 import type { Reviewer } from "../proposal-review.ts";
 import type { PartWriterFlag } from "../part-review.ts";
-import { faultCode, missingFunction, readFailedLine, sqlState } from "../sqlstate.ts";
+import { faultCode, readFailedLine, sqlState } from "../sqlstate.ts";
 import { isRecord } from "../is-record.ts";
 
 // A caller-set metadata key (SMD-2014): lower-case, starts with a letter, 2-40
@@ -882,6 +882,9 @@ function supportTwice(record: SupportRecordInput): Extract<Refusal, { code: "REF
   return null;
 }
 
+/** The tool a support record is written beside, which names its cites (`<writer>/support`). */
+type SupportWriter = "capture_thought" | "update_thought" | "capture_deliverable";
+
 /**
  * A thought's support record (SMD-3896 PR 2, migration 173), written after the thought's own write in a short write of
  * its own (the maintainer, 2026-12-18): a capture stays one statement, and record_support's locks (the supersession
@@ -893,7 +896,7 @@ function supportTwice(record: SupportRecordInput): Extract<Refusal, { code: "REF
  * and cites nothing, as a re-capture's derived_from cites nothing. A raise is the caller's: supportAlone's, where the
  * record is the whole call. Beside a write that landed, writeSupport below turns it into a value.
  */
-async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, record: SupportRecordInput, writer: "capture_thought" | "update_thought", textWritten?: string) {
+async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, record: SupportRecordInput, writer: SupportWriter, textWritten?: string) {
   const support = await (await ctx.store()).recordSupport({ thought, record, actor: actorOf(ctx, principal), scope: writerScope(principal), ...(textWritten !== undefined ? { textWritten } : {}) });
   const cites = support.ok && !support.unchanged ? citeRows(writer, { support: record.entries.map((e) => e.source_id) }) : [];
   return { support, cites };
@@ -905,26 +908,19 @@ async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, 
  * server does not read — is the value UNAVAILABLE, not the call's fault. Unturned, it answered a committed capture
  * STORE_UNAVAILABLE and a committed edit FAILED, skipping the edit's log rows, and a client retrying the edit with the
  * same if_unchanged_since was refused a stale read of its own write. The reason is one of the server's words
- * (SupportFault); the error itself goes to the server's log, as other faults beside a write do. Retryable for a fault
- * of the store's alone (review pass 2): a brain without 173, a role without the group and an answer this server does
- * not read each stay until an operator acts, and the record sent again meanwhile fails the same way.
+ * (SupportFault, turned by supportUnavailable); the error itself goes to the server's log, as other faults beside a
+ * write do. Retryable for a fault of the store's alone (review pass 2): a brain without 173, a role without the group
+ * and an answer this server does not read each stay until an operator acts, and the record sent again meanwhile fails
+ * the same way. capture_deliverable writes its record through here too, after the deliverable is recorded (SMD-3896
+ * PR 3).
  */
-async function writeSupport(ctx: Ctx, principal: Principal, thought: string, record: SupportRecordInput, writer: "capture_thought" | "update_thought", textWritten?: string): Promise<{ support: SupportWrite; cites: ReturnType<typeof citeRows> }> {
+export async function writeSupport(ctx: Ctx, principal: Principal, thought: string, record: SupportRecordInput, writer: SupportWriter, textWritten?: string): Promise<{ support: SupportWrite; cites: ReturnType<typeof citeRows> }> {
   try {
     return await recordSupportOf(ctx, principal, thought, record, writer, textWritten);
   } catch (e) {
     console.error(readFailedLine(`${writer}: the support record of thought ${thought} was not written, the thought's own write standing`, e));
-    const reason = supportFault(e);
-    return { support: { ok: false, error: "UNAVAILABLE", retryable: reason === "store_fault", reason }, cites: [] };
+    return { support: supportUnavailable(e), cites: [] };
   }
-}
-
-/** Why a support write raised, as the server's word for it: never the database's text, which may quote the record. */
-function supportFault(e: unknown): SupportFault {
-  if (String((e as Error)?.message ?? "").startsWith("record_support answered")) return "answer_unread";
-  if (missingFunction(e, "record_support")) return "no_record_support";
-  if (sqlState(e) === "42501") return "no_support_grant";
-  return "store_fault";
 }
 
 /** The keys of a thought's stamp, which the server writes and a caller's metadata cannot (050, 073). */

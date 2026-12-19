@@ -2520,10 +2520,10 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
  * how to send the record again without the thought, or what an operator must do first. Empty when the call sent no
  * record.
  */
-function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone"): string {
+function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone" | "deliverable"): string {
   if (!s) return "";
   if (!s.ok) {
-    const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : "Nothing was written.";
+    const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : after === "deliverable" ? "The deliverable stands, recorded." : "Nothing was written.";
     const again = s.error === "UNAVAILABLE" ? ` ${SUPPORT_FAULT_NEXT[s.reason]}` : "";
     // An answer this server does not read came after the brain's write (review pass 2): the record may stand.
     const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" ? "Support record unconfirmed" : "Support record not written";
@@ -4855,11 +4855,17 @@ const captureNote = (c: CaptureSummary | null) =>
   : c?.noVector === "provider_down" ? " Its thought was saved without a vector: the embedding provider did not answer; it is embedded once it does."
   : "";
 
-export const renderCaptureDeliverable = (o: Outcome<CaptureDeliverableResult, CaptureDeliverableCode>): Reply => render(o, (v) =>
-  v.outcome === "captured"
+/**
+ * capture_deliverable's reply: the deliverable, then its support record's write in capture_thought's words (SMD-3896
+ * PR 3). Its value is the result as REST gives it, `support` included: the record is the server's own (the spec's
+ * id), so no answer to it quotes a caller's text.
+ */
+export const renderCaptureDeliverable = (o: Outcome<CaptureDeliverableResult, CaptureDeliverableCode>): Reply => render(o, (v) => {
+  const said = v.outcome === "captured"
     ? `Recorded ${deliverableLine(v.deliverable)}. Another key verifies it (verify_deliverable).${captureNote(v.capture)}`
-    : `That deliverable is recorded already — ${deliverableLine(v.deliverable)} — so ${v.capture === null ? "nothing was written" : "nothing was recorded; this call's capture landed on its thought"}.`,
-  deliverableRefusal, AS_JSON);
+    : `That deliverable is recorded already — ${deliverableLine(v.deliverable)} — so ${v.capture === null ? "nothing was captured or recorded" : "nothing was recorded; this call's capture landed on its thought"}.`;
+  return `${said}\n\n${supportLine(v.support, "deliverable")}`;
+}, deliverableRefusal, AS_JSON);
 
 export const renderVerifyDeliverable = (o: Outcome<VerifyDeliverableResult, VerifyDeliverableCode>): Reply => render(o, (v) =>
   `Set it ${v.to} (it was ${v.from}): ${deliverableLine(v.deliverable)}${v.deliverable.verification ? `; ${verificationLine(v.deliverable.verification)}` : ""}.`,

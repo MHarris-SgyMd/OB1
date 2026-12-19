@@ -9,6 +9,7 @@
 
 import { isoTimestamp } from "./store.ts";
 import { isRecord } from "./is-record.ts";
+import { missingFunction, sqlState } from "./sqlstate.ts";
 
 /** How a source bears on the thought it supports (173's validator). */
 export const SUPPORT_RELATIONS = ["supports", "assumes", "summarises", "contradicts", "derived_from"] as const;
@@ -74,6 +75,24 @@ export type SupportWrite =
  * (before 173), a role without the support grant group, or any other fault of the store's, its log saying which.
  */
 export type SupportFault = "answer_unread" | "no_record_support" | "no_support_grant" | "store_fault";
+
+/** Why a support write raised, as the server's word for it: never the database's text, which may quote the record. */
+function supportFault(e: unknown): SupportFault {
+  if (String((e as Error)?.message ?? "").startsWith("record_support answered")) return "answer_unread";
+  if (missingFunction(e, "record_support")) return "no_record_support";
+  if (sqlState(e) === "42501") return "no_support_grant";
+  return "store_fault";
+}
+
+/**
+ * A support write that raised beside a write that landed, as the value UNAVAILABLE (review pass 1): its reason a word
+ * of the server's, retryable for a store's fault alone (review pass 2). The server's writeSupport and the db/ workers'
+ * writes (SMD-3896 PR 3) turn a raise into this; each says the error itself in its own log.
+ */
+export function supportUnavailable(e: unknown): Extract<SupportWrite, { error: "UNAVAILABLE" }> {
+  const reason = supportFault(e);
+  return { ok: false, error: "UNAVAILABLE", retryable: reason === "store_fault", reason };
+}
 
 /** Who wrote a record, as record_support stamped it from the key (a raw writer's is what it said: each field held to its type). */
 type SupportWriter = { name?: string; agentId?: string; kind?: string; trust?: string; scope?: string };
@@ -144,6 +163,20 @@ export function normaliseSupportWrite(r: unknown, what: string): SupportWrite {
     }
   }
   throw new Error(`${what} answered a refusal this server does not read`);
+}
+
+/**
+ * A support write as a db/ worker's log line says it (SMD-3896 PR 3): written (replacing a record or not) or unchanged,
+ * with the state it reads; or not written, with record_support's code, and a shape's rule beside BAD_RECORD or the
+ * sources beside SOURCE_NOT_FOUND and SOURCE_MOVED. A reply's words are render.ts's.
+ */
+export function supportSaid(s: SupportWrite): string {
+  if (s.ok) {
+    const fallen = s.fallen.length ? `, ${s.fallen.length} of its sources fallen already` : "";
+    return `${s.unchanged ? "unchanged" : s.replacedFacetId ? `written, replacing ${s.replacedFacetId}` : "written"} (${s.facetId}); it reads ${s.state}${fallen}${s.thoughtMoved ? "; the thought's text moved while it was written" : ""}`;
+  }
+  const detail = s.error === "BAD_RECORD" ? `: ${s.reason}` : s.error === "SOURCE_NOT_FOUND" || s.error === "SOURCE_MOVED" ? `: ${s.sources.map((x) => x.sourceId).join(", ")}` : s.error === "UNAVAILABLE" ? `: ${s.reason}` : "";
+  return `not written (${s.error}${detail})`;
 }
 
 /** A record's writer, each field kept where it is a string: a raw writer's object is what it said (173's header). */

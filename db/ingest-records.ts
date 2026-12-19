@@ -96,7 +96,9 @@ import { priorityWritersProblem } from "./priority-writers.ts";
 import { LINEAR_SYSTEM, linearAdapter, renderIssue, SAMPLE_ISSUE, WATERMARK_KEY } from "./ingest-linear.ts";
 import { markdownAdapter, markdownFiles } from "./ingest-markdown.ts";
 import { ItemsRefusal, parseItems, PIPELINE_META_KEYS, RESERVED_SYSTEMS, SAMPLE_ITEM, SAMPLE_LINE } from "./ingest-items.ts";
-import { IdentityHeld, identityHash, recordStructure, runName as structureRunName, type Structure, type StructureResult } from "./ingest-structure.ts";
+import { IdentityHeld, identityHash, partSupport, recordStructure, runName as structureRunName, type Structure, type StructureResult } from "./ingest-structure.ts";
+import { recordSupportOn } from "../server-portable/store-sql.ts";
+import { supportSaid, supportUnavailable, type SupportWrite } from "../server-portable/support.ts";
 import { commandLine } from "./cli.ts";
 import { databaseUrl, openSql } from "./connect.ts";
 
@@ -494,6 +496,13 @@ export type RecordResult = {
   priority?: PriorityStated;
   /** For `held`: the thought that holds the identity. */
   heldBy?: string;
+  /**
+   * For a part whose row stands deriving from its parent (SMD-3896 PR 3): its support record's write, after the
+   * record's transaction (partSupport); a raise is the value UNAVAILABLE, the row standing, and `supportFault` the
+   * error's first line, for the run to say.
+   */
+  support?: SupportWrite;
+  supportFault?: string;
 };
 
 /**
@@ -540,16 +549,28 @@ export type RecordResult = {
  * With `priorities` (the caller has asked that the brain has 116's writers and
  * the role may run them), a record's priority is stated in the same
  * transaction once its row stands (SMD-3666); without it, none is.
+ *
+ * A part (`derivedFrom`) whose row stands deriving from its parent — inserted,
+ * updated, patched or unchanged — gets its support record (SMD-3896 PR 3,
+ * partSupport) once the record's transaction has committed, in a short
+ * transaction of its own as the run's actor: record_support takes the
+ * supersession advisory lock before the rows, and inside the record's
+ * transaction it would come after the row's lock, the reverse of a thought
+ * write's order. The same record again writes nothing. `support` false (a
+ * brain before 173, the caller has asked) writes none.
  */
-export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), actor: IngestActor = INGEST_ACTOR, priorities = false): Promise<RecordResult> {
+export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), actor: IngestActor = INGEST_ACTOR, priorities = false, support = true): Promise<RecordResult> {
   const meta = { ...doc.meta, source: doc.source };
   for (const k of ACTOR_KEYS) delete (meta as Record<string, unknown>)[k];
   const created = doc.createdAt ?? null;
   const wmKey = doc.watermark?.key ?? null;
   const wmValue = doc.watermark?.value ?? null;
   const asOf = doc.watermark?.asOf ?? null;
+  /** The parent's row this part was written deriving from, read inside the transaction. */
+  let parent = null as string | null;
+  let r: RecordResult;
   try {
-    return await sql.begin(async (tx) => {
+    r = await sql.begin(async (tx): Promise<RecordResult> => {
       await tx`SELECT set_config('ob1.actor', ${JSON.stringify(actorPayload(actor))}, true)`;
       // A record the brain forgot (139, SMD-1723): the whole record, not its
       // text alone (the maintainer, review pass 8), so an edited record — a
@@ -588,6 +609,7 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
       if (doc.derivedFrom) {
         const [p] = (await tx`SELECT source_thought(${doc.derivedFrom.system}, ${doc.derivedFrom.key})::text AS t`) as { t: string | null }[];
         if (p?.t) derivedFrom = [p.t];
+        parent = p?.t ?? null;
       }
       // `old` is read before the write so RETURNING can say whether the text
       // moved — an UPDATE's RETURNING sees only the new row. The two actor
@@ -667,6 +689,13 @@ export async function upsertRecord(sql: SQL, doc: Doc, run: string = runName(), 
     // as a held record is, rather than ending the run (review pass 4: every later run ended there too).
     if ((e as { errno?: string }).errno === "OB005") return { outcome: "forgotten" };
     throw e;
+  }
+  // After the commit, never inside the record's transaction (above).
+  if (!support || parent === null || !["inserted", "updated", "patched", "unchanged"].includes(r.outcome)) return r;
+  try {
+    return { ...r, support: await recordSupportOn(sql, { thought: doc.id, record: partSupport(parent), actor, scope: "write", textWritten: doc.content }) };
+  } catch (e) {
+    return { ...r, support: supportUnavailable(e), supportFault: (e as Error).message.split("\n")[0] };
   }
 }
 
@@ -1026,12 +1055,27 @@ async function main(): Promise<void> {
   const priorities = docsWithPriority > 0 && priorityProblem === null;
   if (priorityProblem) console.error(`  priority: ${docsWithPriority} record(s) state or clear a priority, and none is: ${priorityProblem}`);
   const priorityTally = new Map<string, number>();
+  // The derived parts' support records (SMD-3896 PR 3) are 173's: asked once, as the priorities' writers are.
+  const derivedParts = docs.filter((d) => d.derivedFrom).length;
+  const supports = derivedParts > 0 && ((await sql`SELECT to_regprocedure('record_support(uuid, jsonb)') IS NOT NULL AS ok`)[0] as { ok: boolean }).ok;
+  if (derivedParts > 0 && !supports) console.error(`  support: ${derivedParts} record(s) are derived parts, and none gets a support record: migration 173 is not applied (cd db && bun migrate.ts --url …)`);
+  const supportTally = new Map<string, number>();
   /** Why an item wrote nothing, in the emitter's terms (held names the holder inline). */
   const ITEM_OUTCOME_WHY = { skipped: "another row already holds this text", stale: "the row carries a newer watermark, or the same one written after this view was taken", forgotten: "its text was forgotten (forget_thought)" } as const;
   try {
     for (const doc of docs) {
-      const r = await upsertRecord(sql, doc, run, actor, priorities);
+      const r = await upsertRecord(sql, doc, run, actor, priorities, supports);
       tally[r.outcome]++;
+      if (r.support) {
+        const k = r.support.ok ? (r.support.unchanged ? "unchanged" : "written") : `not written ${r.support.error === "UNAVAILABLE" ? r.support.reason : r.support.error}`;
+        const n = (supportTally.get(k) ?? 0) + 1;
+        supportTally.set(k, n);
+        // A refusal is the record's own, said each time; a fault (a role without the support group, say) is every
+        // part's alike, said once and counted.
+        if (!r.support.ok && (r.support.error !== "UNAVAILABLE" || n === 1)) {
+          console.error(`  support: ${name(doc)}'s support record was ${supportSaid(r.support)}${r.supportFault ? `: ${r.supportFault}` : ""}; its row stands${r.support.error === "UNAVAILABLE" ? " (said once; the count below has every part it met)" : ""}`);
+        }
+      }
       if (r.priority) {
         priorityTally.set(r.priority, (priorityTally.get(r.priority) ?? 0) + 1);
         if (r.priority.startsWith("refused")) console.error(`  priority: ${name(doc)}'s priority ${r.priority} on ${doc.priority!.kind} ${doc.priority!.key}`);
@@ -1064,6 +1108,7 @@ async function main(): Promise<void> {
     console.log(`  structure (${structure.records} record(s), run ${run}): canonical inserted ${structure.canonical.inserted ?? 0} updated ${structure.canonical.updated ?? 0} unchanged ${structure.canonical.unchanged ?? 0}; links added ${structure.links.added} closed ${structure.links.closed} kept ${structure.links.kept} dropped ${structure.links.dropped}; structured mentions ${structure.mentions}`);
   }
   if (priorityTally.size) console.log(`  priorities (SMD-3666, as ${actor.name}): ${[...priorityTally].map(([k, n]) => `${k} ${n}`).join(", ")}`);
+  if (supportTally.size) console.log(`  support records of the derived parts (SMD-3896, as ${actor.name}): ${[...supportTally].map(([k, n]) => `${k} ${n}`).join(", ")}`);
   console.log(`  next: bun db/reembed.ts --url … — embed the new rows (vectors + chunks) through the claim path.`);
 }
 

@@ -1,6 +1,6 @@
 # Support records: what a derived thought rests on, and which sources suffice (SMD-3896)
 
-A design record. **The maintainer decided its four choices on 2026-12-17**, before it was built (rows 1 to 4), a fifth the same day, which a review of the first pull request raised (row 11), a sixth on 2026-12-18, which its third review raised (row 9), and four more on 2026-12-18 for the second pull request (rows 12 to 15). Rows 5 to 8 and 10 are the shapes the first pull request chose inside them. Migration 173 builds rows 1, 2 and 5 to 11 in SQL; the second pull request builds rows 3 and 12 to 15, the write argument and the reads; row 4 is the split into pull requests. "Order" maps the rest to the pull requests that build it.
+A design record. **The maintainer decided its four choices on 2026-12-17**, before it was built (rows 1 to 4), a fifth the same day, which a review of the first pull request raised (row 11), a sixth on 2026-12-18, which its third review raised (row 9), four more on 2026-12-18 for the second pull request (rows 12 to 15), and two on 2026-12-19 for the third (rows 16 and 17). Rows 5 to 8 and 10 are the shapes the first pull request chose inside them. Migration 173 builds rows 1, 2 and 5 to 11 in SQL; the second pull request builds rows 3 and 12 to 15, the write argument and the reads; the third builds rows 16 and 17, the writers; row 4 is the split into pull requests. "Order" maps each piece to its pull request.
 
 ## Terms
 
@@ -43,6 +43,8 @@ Measured on stable, read-only, 2026-12-17: 412 of 5,660 thoughts carry `derived_
 | 13 | **A capture-only key's `support` is refused by scope** (`REFUSED_SUPPORT_SCOPE`), as `client_key` is, before any model call and with nothing written: `record_support`'s refusals (`SOURCE_NOT_FOUND`, `SOURCE_MOVED`…) would tell such a key whether a thought exists. Its `derived_from` stays open, trimmed as before. | decided by the maintainer (2026-12-18) |
 | 14 | **The write argument is named `support`**, on `capture_thought` and `update_thought`: `{entries: [{source_id, source_fingerprint?, relation, set?}], coverage, fingerprint?, recipe?}`, the record `record_support` takes. SMD-1733 later adds stance beside it. | decided by the maintainer (2026-12-18) |
 | 15 | **No withdrawal yet.** `record_support` needs 1 to 200 entries, so it cannot withdraw a record; `support: null` is refused. A way to clear one needs a SQL function of its own: SMD-5523. | decided by the maintainer (2026-12-18) |
+| 16 | **The third pull request covers the thought writers that run**: `db/bio-profile.ts` (a model-written summary of a person), board-sync's and the importer's dated ticket sections, `capture_deliverable`, and the session-summary skill's instructions. The ticket also named consolidation proposals and page sections: consolidation writes no thoughts (its proposals, relations and settled parts are rows of their own), and page sections are not thoughts, with no page generator on main. | decided by the maintainer (2026-12-19) |
+| 17 | **The session-capture hook stays on `derived_from`.** It holds a capture-only key, which row 13 refuses `support`, and its `derived_from` means "consulted" (the ids it saw in the transcript, at most 60), which row 9 reads unknown. | decided by the maintainer (2026-12-19) |
 
 ## The shape (migration 173)
 
@@ -62,10 +64,26 @@ Measured on stable, read-only, 2026-12-17: 412 of 5,660 thoughts carry `derived_
 - **`thought_support`** (`GET /v1/thoughts/{id}/support`) is `support_of`, and **`thought_dependents`** (`GET /v1/thoughts/{id}/dependents`) is `support_dependents`, asked for one row past its limit so `truncated` says whether more stand. Its limit is 1 to 1999, one under 173's clamp of 2000, so that row is always one the brain gives. Both are read scope. Neither refuses an id that is no thought: `thought_support` answers found false, `thought_dependents` no rows.
 - **Preflight's `support` row** checks the three functions, the view and the server role's `support` group.
 
+## The writers (SMD-3896 PR 3)
+
+Rows 16 and 17. Each writer sends its record after the thought's own write, in a short write of its own (row 12): never inside a transaction that already holds a thought's row.
+
+| Writer | Relation | Sets | Coverage | Recipe | Where |
+|---|---|---|---|---|---|
+| `db/bio-profile.ts`, a person's profile | `summarises` each source the model was given this run; `assumes` a source the previous profile carries that this run did not send | one set, every entry: the profile rests on all of them, so a source superseded or gone makes it read unsupported, the sign to run it again | `complete` when the entries are exactly this run's sources and all fit; else `unknown`, the first 200 kept, this run's first | `{model, prompt_version}`, `BIO_PROFILE_PROMPT_VERSION` bumped by hand when what the model is asked changes | the store's `recordSupport` as the worker key, once the profile's write has committed; a refusal or a fault is said and the profile stands |
+| A ticket's dated section (SMD-2059), by board-sync | `derived_from` the ticket's row | set 1 | `complete` | none | the store's `recordSupport` as board-sync, once the section's row stands (captured, edited, patched or as it was); on a brain before 173 none, said once |
+| The same section, by the importer (`db/ingest-records.ts`) | as board-sync's | set 1 | `complete` | none | after the record's own transaction has committed, as the run's actor (`recordSupportOn`, the store's transaction): inside it, the advisory lock would come after the row's |
+| `capture_deliverable` | `derived_from` the spec | set 1 | `unknown`: the spec is what the output was built against, not all it rests on | none | `capture_thought`'s own path (`writeSupport`: `UNAVAILABLE`, the cites), once the deliverable is recorded or found recorded; the reply's `support` |
+| The session-summary skill (`skills/session-summary`) | `summarises`, or `supports` or `assumes` where truer, each thought the agent read or built on | as the agent judges: one set when all are needed, a set of its own for a source that suffices alone | `unknown` unless it knows these are all its sources | none | `capture_thought`'s `support`, when its key can read; `derived_from` as before |
+
+The same record again writes nothing, so a dated section visited unchanged answers `unchanged`; a ticket whose text moved writes its sections' records again, naming the row's new version. `capture_deliverable` is open to write keys alone, so a key that cannot read never meets a record's refusal (row 13).
+
 ## Not here
 
 - **Withdrawing a record:** SMD-5523 (row 15).
-- **The writers**: summaries, consolidation proposals and generated page sections: PR 3.
+- **Consolidation** writes no thoughts: its proposals, relations and settled parts are rows of their own (row 16).
+- **Page sections** are not thoughts, and no page generator exists on main (row 16).
+- **The session-capture hook** (`recipes/session-capture-hook`) stays on `derived_from`: a capture-only key, its ids "consulted" (row 17).
 - **Validity's supported state** read from these records ([claim-validity.md](claim-validity.md) reads citations today): SMD-5471.
 - **Forget and support records**: SMD-5472. A forgotten source falls in a support record: its entry stays, an id and not the text, and reads `forgotten`. But it vanishes from a `derived_from` reading, because `forget_thought` (139) strips its id from other thoughts' `derived_from`: `[A, B]` with A forgotten lists B alone, and `[X]` with X forgotten reads origin none. Forget's `irreproducible[]` lists those `derived_from` thoughts, but not the thoughts whose support records name the source.
 - **Foreign sources** (SMD-3272 is not built). Every source is a local thought id.
@@ -78,7 +96,7 @@ Measured on stable, read-only, 2026-12-17: 412 of 5,660 thoughts carry `derived_
 |---|---|---|
 | SMD-3896 PR 1 | Rows 1, 2 and 5 to 11 in SQL (migration 173), the `support` grant group and this record | — |
 | SMD-3896 PR 2 | The write argument on capture and `update_thought`, the reads over MCP and REST, and preflight's row for the group (built: "The server") | PR 1 |
-| SMD-3896 PR 3 | The writers: summaries, consolidation proposals, page sections | PR 2 |
+| SMD-3896 PR 3 | The thought writers that run: bio-profile, the dated sections' two writers, `capture_deliverable` and the session-summary skill (built: "The writers") | PR 2 |
 
 ## Related
 

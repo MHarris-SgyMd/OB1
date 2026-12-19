@@ -2437,7 +2437,7 @@ it, each over REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `capture_deliverable` | `POST /v1/deliverables` | write | `{outcome: captured\|unchanged, deliverable, event, capture}`; `capture` null when nothing was captured |
+| `capture_deliverable` | `POST /v1/deliverables` | write | `{outcome: captured\|unchanged, deliverable, event, capture, support}`; `capture` null when nothing was captured; `support` the support record's write (SMD-3896 PR 3) |
 | `verify_deliverable` | `POST /v1/deliverables/{id}/verifications` | write | `{outcome: changed, deliverable, event, from, to}` |
 | `deliverable_history` | `GET /v1/deliverables/{id}` | read | `{deliverable, events}`; `deliverable` null when its thought was deleted |
 
@@ -2463,6 +2463,18 @@ it, each over REST and MCP alike:
   `SPEC_NOT_FOUND` names it (`left`), and a failed record leaves it for the same call to
   record again. A text is matched by the thought's fingerprint, which ignores letter case
   and runs of white space: two checkpoints that differ only there name one deliverable.
+- **Its support record** (SMD-3896 PR 3, `docs/support-records.md`). Once the
+  deliverable is recorded, or found recorded already, its thought's support record is
+  written: the spec, relation `derived_from`, in set 1, coverage `unknown` — the spec is
+  what the output was built against, not all it rests on. It goes through
+  `capture_thought`'s own path: a short write of its own after the deliverable's, as the
+  key, its fingerprint the deliverable's text, the spec cited `capture_deliverable/support`
+  in the query log when written. `support` in the reply is that write's answer as
+  `capture_thought`'s `support` gives it (written, unchanged, a refusal, or `UNAVAILABLE`
+  with its reason), the same value through both doors, and MCP's text one line after the
+  deliverable's. The deliverable stands whichever it is, and the same
+  call again writes a record that did not land (or answers `unchanged`). Only a write key
+  calls it, so a key that cannot read never meets a record's refusal.
 - **What remains for SMD-4248:**
   - another key capturing the same text while this call's model calls run has its row
     merged into by this call's capture, before this call is refused;

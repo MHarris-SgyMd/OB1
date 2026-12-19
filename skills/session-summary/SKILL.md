@@ -9,7 +9,7 @@ description: |
   when a PR is merged or a task is closed, or when the conversation is about
   to end and a decision or a shipped change has not been written down.
 author: Michael Harris
-version: 1.1.0
+version: 1.2.0
 ---
 
 # Session Summary
@@ -59,11 +59,24 @@ brain and nothing decided), or when the user has said not to capture.
      does not know refuses the capture, so pass only ids you saw printed.
    - `source` — the harness: `claude-code`, `codex`, `cursor`, or the client's
      name in that shape (lower-case, digits, hyphens).
+   - `support` — when your key can read (a capture-only key is refused it),
+     the summary's support record: how each source bears on it. One entry per
+     thought from step 1 that you actually read or built on, with
+     `source_id` the id, `relation` `summarises` (or `supports` where the
+     source is evidence for what you concluded, `assumes` where you took it
+     as given without checking it), and `set` a number. Put sources in one
+     set when the summary needs all of them; give a source a set of its own
+     when it would stand on that source alone. `coverage` is `unknown`
+     unless you know these are all its sources. Leave out `fingerprint` and
+     each `source_fingerprint`: the brain stamps the versions it holds. The
+     reply says whether the record was written; refused, the summary stands
+     and `derived_from` still names its sources.
    If a summary for this session already exists (you captured one earlier and
    the session went on), pass its id as `supersedes` instead of writing a
    second one.
-4. **Confirm** in one line: the id, how many sources it names, and that it
-   supersedes an earlier summary if it does. Do not paraphrase the summary back.
+4. **Confirm** in one line: the id, how many sources it names, whether its
+   support record was written, and that it supersedes an earlier summary if
+   it does. Do not paraphrase the summary back.
 
 ## Output
 
@@ -79,6 +92,14 @@ search result marks a superseded hit.
 - **Provenance is the point.** A summary without `derived_from` is a note; with
   it, it is a record of how the brain was used, which is what a later
   consolidation pass and the memory-utilization report read.
+- **`support` says how, `derived_from` says which.** `derived_from` alone
+  reads as "consulted": `thought_support` lists those sources and judges
+  nothing. A support record says which sources suffice, so the summary reads
+  supported while one whole set stands, and unsupported once every set has
+  lost a source to a newer version, a delete or a forget
+  ([docs/support-records.md](../../docs/support-records.md)). Name only the
+  sources you used: a source you name in a set and did not need makes the
+  summary fall with it.
 - **The hook and the skill coexist.** When both run, the session has two
   summaries: the agent's considered one and the hook's mechanical one, each
   naming the same sources. That is fine — they are different kinds of thought,
@@ -94,6 +115,7 @@ search result marks a superseded hit.
   so it cannot replace yours. Pass the hook's id as `supersedes` only when you
   are sure of it.
 - **A capture-scoped key cannot run this skill** — it has no search. The skill
-  runs under the session's own key; the hook runs under its capture key.
+  runs under the session's own key; the hook runs under its capture key, and
+  sends `derived_from` alone: a capture-only key is refused `support`.
 - **Other clients.** Cursor, Windsurf or a ChatGPT connector with the write
   tools can use this skill as written; set `source` to the client's name.

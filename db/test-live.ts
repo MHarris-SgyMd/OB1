@@ -74,7 +74,7 @@ import { reachabilityReport, readHnswGraph, reachableFromEntry, type HnswElement
 import { corpusIngested, docOf, docsOf, INGEST_ACTOR, ingestActor, recordId, recordStructure, runName, stampTier, upsertRecord, type Doc } from "./ingest-records.ts";
 import { identityHash, readForgottenIdentities } from "./ingest-structure.ts";
 import { labelNames, linearAdapter, renderIssue, SAMPLE_ISSUE, type LinearIssue } from "./ingest-linear.ts";
-import { ACTOR_NAME as SYNC_ACTOR, closedClaimsStep, formatClosedClaims, groupTicketRows, priorityStep, readTicketRows, rowColumns, syncIssue, triggerGate, triggerPasses, type BrainRow, type Writer } from "./sync-linear.ts";
+import { ACTOR_NAME as SYNC_ACTOR, closedClaimsStep, formatClosedClaims, groupTicketRows, priorityStep, readTicketRows, rowColumns, sectionSupport, syncIssue, triggerGate, triggerPasses, type BrainRow, type Writer } from "./sync-linear.ts";
 import type { Ingested } from "./ingest-contract.ts";
 import { priorityWritersProblem } from "./priority-writers.ts";
 import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
@@ -24225,6 +24225,7 @@ function syncHarness(unitIndex: number) {
   const store = new SqlStore(URL_!, { max: 1 });
   const calls: string[] = [];
   const brainRow = async (rows: Promise<unknown[]>) => ((await rows)[0] as BrainRow | undefined) ?? null;
+  const actor = { name: SYNC_ACTOR, via: "test-live" };
   const writer: Writer = {
     store,
     cfg: resolveEmbedConfig({ OB1_LLM_LOCAL: "1", OB1_EGRESS_POLICY: "off" }),
@@ -24233,10 +24234,12 @@ function syncHarness(unitIndex: number) {
     fingerprintOf: async (t) => (await sql`SELECT content_fingerprint_of(${t}) AS f`)[0].f as string,
     holderOf: (fp) => brainRow(sql`SELECT ${rowColumns(sql)} FROM thoughts WHERE content_fingerprint = ${fp} LIMIT 1`),
     holderOfIdentity: (system, key) => brainRow(sql`SELECT ${rowColumns(sql)} FROM thoughts WHERE id = source_thought(${system}, ${key})`),
-    actor: { name: SYNC_ACTOR, via: "test-live" },
+    actor,
     dryRun: false,
     log: () => {},
     structure: async (id, s) => { await sql.begin(async (tx) => { await recordStructure(tx, id, s, "test-live@sync", { take: true }); }); },
+    // The dated sections' support records (SMD-3896 PR 3), as the pass's main wires them on a brain with 173.
+    support: sectionSupport(store, actor),
   };
   // A dump built NOW, by the brain's clock — `fetchedAt` is compared with the
   // row's updated_at, and the container's clock is the one that stamps it.
@@ -25595,60 +25598,124 @@ if (want("22")) {
 }
 
 if (want("23")) {
-  console.log("\n[23] a ticket's dated sections are thoughts of their own — derived_from the ticket, type observation, one row per section from either writer, and both writers converge on them (SMD-2059)");
-  const { store, calls, dbNow, sync } = syncHarness(9);
-  const holderOf = async (identifier: string) => (await sql`SELECT thought_id::text AS t FROM thought_sources WHERE system = 'linear' AND identity = ${identifier}`)[0]?.t as string | undefined;
-  const partsOf = async (identifier: string) => (await sql`SELECT count(*)::int AS c FROM thoughts WHERE metadata->>'ticket' = ${identifier}`)[0].c as number;
-  const ids: string[] = [];
+  console.log("\n[23] a ticket's dated sections are thoughts of their own — derived_from the ticket, type observation, one row per section from either writer, and both writers converge on them (SMD-2059); each section's support record names its head, derived_from in set 1, complete, written by either writer after its write as that writer, the same record again unchanged, the importer's after its record's transaction has committed (SMD-3896 PR 3)");
+  // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
+  await (async () => {
+    const { store, calls, dbNow, sync } = syncHarness(9);
+    /** A section's support records, the standing one first: its writer, its entries and coverage, and how many there are in all. */
+    type SupportFacet = { standing: boolean; writer: string | null; scope: string | null; coverage: string; entries: { source_id: string; relation: string; set: number | null }[]; fingerprint: string };
+    const supportsOf = async (id: string) => (await sql`SELECT valid_until IS NULL AND superseded_by IS NULL AS standing, payload->'writer'->>'name' AS writer, payload->'writer'->>'scope' AS scope, payload->>'coverage' AS coverage,
+                                                              payload->'entries' AS entries, payload->>'fingerprint' AS fingerprint
+                                                         FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support' ORDER BY (valid_until IS NULL) DESC, created_at DESC`) as SupportFacet[];
+    const fpOf = async (id: string) => (await sql`SELECT content_fingerprint AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f as string;
+    /** The standing record names the head alone, derived_from in set 1, complete, written by `writer` with write scope stated, for the section's text now. */
+    const namesHead = async (id: string, head: string, writer: string) => {
+      const [r] = await supportsOf(id);
+      return r?.standing === true && r.writer === writer && r.scope === "write" && r.coverage === "complete" && r.fingerprint === (await fpOf(id))
+        && r.entries.length === 1 && r.entries[0].source_id === head && r.entries[0].relation === "derived_from" && r.entries[0].set === 1;
+    };
+    const holderOf = async (identifier: string) => (await sql`SELECT thought_id::text AS t FROM thought_sources WHERE system = 'linear' AND identity = ${identifier}`)[0]?.t as string | undefined;
+    const partsOf = async (identifier: string) => (await sql`SELECT count(*)::int AS c FROM thoughts WHERE metadata->>'ticket' = ${identifier}`)[0].c as number;
+    const ids: string[] = [];
 
-  const issue: LinearIssue = { ...SAMPLE_ISSUE, identifier: "SMD-90030", title: "Sectioned", description: "## Problem\n\nThe plan.\n\n## Update 2026-09-19 (board audit)\n\nStill open; see <issue id=\"a\" href=\"h\">SMD-90031</issue>.", project: null, labels: { nodes: [] }, updatedAt: "2026-09-22T01:00:00.000Z" };
-  const partKey = "SMD-90030#update-2026-09-19-board-audit";
-  const partId = recordId("linear", partKey);
-  const partText = linearAdapter.map(issue).derived![0].text;
+    const issue: LinearIssue = { ...SAMPLE_ISSUE, identifier: "SMD-90030", title: "Sectioned", description: "## Problem\n\nThe plan.\n\n## Update 2026-09-19 (board audit)\n\nStill open; see <issue id=\"a\" href=\"h\">SMD-90031</issue>.", project: null, labels: { nodes: [] }, updatedAt: "2026-09-22T01:00:00.000Z" };
+    const partKey = "SMD-90030#update-2026-09-19-board-audit";
+    const partId = recordId("linear", partKey);
+    const partText = linearAdapter.map(issue).derived![0].text;
 
-  // Order A: the dump first. The ticket and its section, two rows, the section derived_from the ticket.
-  const family = docsOf(corpusIngested(dumpOf(issue, await dbNow())));
-  assert(family.length === 2 && family[1].id === partId && family[1].derivedFrom?.key === "SMD-90030", `the dump yields the ticket and one part on its own id (${family.map((d) => d.id.slice(0, 8)).join(",")})`);
-  const written: string[] = [];
-  for (const d of family) { written.push((await upsertRecord(sql, d, "test-live@sections")).outcome); ids.push(d.id); }
-  assert(written.join(",") === "inserted,inserted", `both insert (${written.join(",")})`);
-  const partRow = (await sql`SELECT content, metadata, derived_from, created_at::text AS c FROM thoughts WHERE id = ${partId}::uuid`)[0];
-  assert(JSON.stringify(partRow.derived_from) === JSON.stringify([family[0].id]) && partRow.metadata.type === "observation" && partRow.metadata.ticket === "SMD-90030" && partRow.metadata.issue === undefined && partRow.metadata.observed_at === "2026-09-19" && /^2026-09-19/.test(partRow.c), `the part is derived_from the ticket's row, an observation dated by its heading, naming the ticket under \`ticket\` (${JSON.stringify(partRow.metadata)})`);
-  assert(partRow.content === partText && /^SMD-90030 — Sectioned · Update 2026-09-19/.test(partRow.content) && !/<issue/.test(partRow.content), "…its text is the ticket's identifier and title, the heading, the body with markup stripped");
-  assert((await sql`SELECT content FROM thoughts WHERE id = ${family[0].id}::uuid`)[0].content === renderIssue(issue), "…and the ticket's own text is unchanged — the section is still inside it");
-  const links = (await sql`SELECT payload->>'relation' AS r, payload->>'target' AS t FROM thought_facets WHERE thought_id = ${partId}::uuid AND kind = 'link' ORDER BY 1`).map((l: { r: string; t: string }) => `${l.r}=${l.t}`).join(",");
-  assert(links === "child_of=SMD-90030,references=SMD-90031" && (await holderOf(partKey)) === partId, `the part's links: child_of the ticket, references its autolink; the identity is the part's row's (${links})`);
-  const trace = (await sql`SELECT thought_id::text AS t, depth FROM trace_provenance(${partId}::uuid)`).map((r: { t: string; depth: number }) => `${r.depth}:${r.t === family[0].id ? "ticket" : r.t === partId ? "part" : r.t}`).join(" ");
-  assert(trace === "0:part 1:ticket", `trace_provenance walks the part to its ticket (${trace})`);
-  // The sync over both: nothing to write, no model call, the part read unchanged.
-  const sA = await sync(issue);
-  assert(sA.outcome === "unchanged" && calls.length === 0 && sA.derived?.unchanged === 1 && sA.derived.captured === 0 && (await partsOf("SMD-90030")) === 1, `the sync reads the ticket and its section unchanged with no model call, one part row (${sA.outcome}; ${JSON.stringify(sA.derived)}; calls ${calls.join(",") || "none"})`);
-  // The section is edited in Linear: the ticket's text moves and so does the part's; each is one edit.
-  const edited: LinearIssue = { ...issue, description: issue.description!.replace("Still open", "Now closed"), updatedAt: "2026-09-22T02:00:00.000Z" };
-  const sE = await sync(edited);
-  assert(sE.outcome === "updated" && sE.derived?.updated === 1 && calls.join(",") === "embed,tags,embed,tags" && (await partsOf("SMD-90030")) === 1, `an edited section: the ticket and the part are each edited once, on their own rows — no second part row (${sE.outcome}; ${JSON.stringify(sE.derived)}; ${calls.join(",")})`);
-  assert(/Now closed/.test((await sql`SELECT content FROM thoughts WHERE id = ${partId}::uuid`)[0].content), "…the part's row carries the new text");
-  const fresh = docsOf(corpusIngested(dumpOf(edited, await dbNow())));
-  assert((await upsertRecord(sql, fresh[1], "test-live@sections2")).outcome === "unchanged", "a dump rebuilt after the edit finds the part unchanged");
+    // Order A: the dump first. The ticket and its section, two rows, the section derived_from the ticket.
+    const family = docsOf(corpusIngested(dumpOf(issue, await dbNow())));
+    assert(family.length === 2 && family[1].id === partId && family[1].derivedFrom?.key === "SMD-90030", `the dump yields the ticket and one part on its own id (${family.map((d) => d.id.slice(0, 8)).join(",")})`);
+    const written: string[] = [];
+    const supported: string[] = [];
+    for (const d of family) { const r = await upsertRecord(sql, d, "test-live@sections"); written.push(r.outcome); supported.push(r.support ? (r.support.ok ? (r.support.unchanged ? "unchanged" : "written") : r.support.error) : "none"); ids.push(d.id); }
+    assert(written.join(",") === "inserted,inserted", `both insert (${written.join(",")})`);
+    assert(supported.join(",") === "none,written" && await namesHead(partId, family[0].id, INGEST_ACTOR.name) && (await supportsOf(partId)).length === 1 && (await supportsOf(family[0].id)).length === 0,
+      `the importer writes the part's support record — its head derived_from in set 1, complete, for the part's text, written as the importer — and none for the ticket's own row (${supported.join(",")}; ${JSON.stringify(await supportsOf(partId))})`);
+    const partRow = (await sql`SELECT content, metadata, derived_from, created_at::text AS c FROM thoughts WHERE id = ${partId}::uuid`)[0];
+    assert(JSON.stringify(partRow.derived_from) === JSON.stringify([family[0].id]) && partRow.metadata.type === "observation" && partRow.metadata.ticket === "SMD-90030" && partRow.metadata.issue === undefined && partRow.metadata.observed_at === "2026-09-19" && /^2026-09-19/.test(partRow.c), `the part is derived_from the ticket's row, an observation dated by its heading, naming the ticket under \`ticket\` (${JSON.stringify(partRow.metadata)})`);
+    assert(partRow.content === partText && /^SMD-90030 — Sectioned · Update 2026-09-19/.test(partRow.content) && !/<issue/.test(partRow.content), "…its text is the ticket's identifier and title, the heading, the body with markup stripped");
+    assert((await sql`SELECT content FROM thoughts WHERE id = ${family[0].id}::uuid`)[0].content === renderIssue(issue), "…and the ticket's own text is unchanged — the section is still inside it");
+    const links = (await sql`SELECT payload->>'relation' AS r, payload->>'target' AS t FROM thought_facets WHERE thought_id = ${partId}::uuid AND kind = 'link' ORDER BY 1`).map((l: { r: string; t: string }) => `${l.r}=${l.t}`).join(",");
+    assert(links === "child_of=SMD-90030,references=SMD-90031" && (await holderOf(partKey)) === partId, `the part's links: child_of the ticket, references its autolink; the identity is the part's row's (${links})`);
+    const trace = (await sql`SELECT thought_id::text AS t, depth FROM trace_provenance(${partId}::uuid)`).map((r: { t: string; depth: number }) => `${r.depth}:${r.t === family[0].id ? "ticket" : r.t === partId ? "part" : r.t}`).join(" ");
+    assert(trace === "0:part 1:ticket", `trace_provenance walks the part to its ticket (${trace})`);
+    // The sync over both: nothing to write, no model call, the part read unchanged.
+    const sA = await sync(issue);
+    assert(sA.outcome === "unchanged" && calls.length === 0 && sA.derived?.unchanged === 1 && sA.derived.captured === 0 && (await partsOf("SMD-90030")) === 1, `the sync reads the ticket and its section unchanged with no model call, one part row (${sA.outcome}; ${JSON.stringify(sA.derived)}; calls ${calls.join(",") || "none"})`);
+    assert((await supportsOf(partId)).length === 1 && await namesHead(partId, family[0].id, INGEST_ACTOR.name),
+      `…and its support record, sent again by the sync, answers unchanged: no second record, the importer's standing (${JSON.stringify(await supportsOf(partId))})`);
+    // The section is edited in Linear: the ticket's text moves and so does the part's; each is one edit.
+    const edited: LinearIssue = { ...issue, description: issue.description!.replace("Still open", "Now closed"), updatedAt: "2026-09-22T02:00:00.000Z" };
+    const sE = await sync(edited);
+    assert(sE.outcome === "updated" && sE.derived?.updated === 1 && calls.join(",") === "embed,tags,embed,tags" && (await partsOf("SMD-90030")) === 1, `an edited section: the ticket and the part are each edited once, on their own rows — no second part row (${sE.outcome}; ${JSON.stringify(sE.derived)}; ${calls.join(",")})`);
+    assert(/Now closed/.test((await sql`SELECT content FROM thoughts WHERE id = ${partId}::uuid`)[0].content), "…the part's row carries the new text");
+    const editedSupports = await supportsOf(partId);
+    assert(editedSupports.length === 2 && !editedSupports[1].standing && await namesHead(partId, family[0].id, SYNC_ACTOR),
+      `…and the sync writes its support record for the new text, as the sync, the importer's closed (${JSON.stringify(editedSupports.map((r) => [r.standing, r.writer]))})`);
+    const fresh = docsOf(corpusIngested(dumpOf(edited, await dbNow())));
+    const freshPart = await upsertRecord(sql, fresh[1], "test-live@sections2");
+    assert(freshPart.outcome === "unchanged", "a dump rebuilt after the edit finds the part unchanged");
+    assert(freshPart.support?.ok === true && freshPart.support.unchanged === true && (await supportsOf(partId)).length === 2,
+      `…and its support record, sent again by the importer, answers unchanged, writing nothing (${JSON.stringify(freshPart.support)})`);
 
-  // Order B: the sync first.
-  const issueB: LinearIssue = { ...issue, identifier: "SMD-90040", title: "Sync first", description: "## Update 2026-09-20 (In Review)\n\nMerged.", updatedAt: "2026-09-22T03:00:00.000Z" };
-  const sB = await sync(issueB);
-  const headB = await holderOf("SMD-90040");
-  const partB = await holderOf("SMD-90040#update-2026-09-20-in-review");
-  assert(sB.outcome === "captured" && sB.derived?.captured === 1 && calls.join(",") === "embed,tags,embed,tags" && typeof headB === "string" && typeof partB === "string" && partB !== headB, `the sync captures the ticket and its section, each with a vector and tags (${sB.outcome}; ${JSON.stringify(sB.derived)})`);
-  ids.push(headB!, partB!);
-  const partBRow = (await sql`SELECT metadata, derived_from FROM thoughts WHERE id = ${partB}::uuid`)[0];
-  assert(JSON.stringify(partBRow.derived_from) === JSON.stringify([headB]) && partBRow.metadata.type === "observation" && partBRow.metadata.source === "linear" && partBRow.metadata.issue === undefined, `…the part derived_from the sync's ticket row, an observation, no row claim (${JSON.stringify(partBRow.derived_from)})`);
-  const famB = docsOf(corpusIngested(dumpOf(issueB, await dbNow())));
-  const heldB: string[] = [];
-  for (const d of famB) heldB.push((await upsertRecord(sql, d, "test-live@sections3")).outcome);
-  assert(heldB.join(",") === "held,held" && (await sql`SELECT count(*)::int AS c FROM thoughts WHERE id IN (${famB[0].id}::uuid, ${famB[1].id}::uuid)`)[0].c === 0, `the dump for that ticket is held for the ticket AND its part, no row on either dump id (${heldB.join(",")})`);
-  const sB2 = await sync(issueB);
-  assert(sB2.outcome === "unchanged" && sB2.derived?.unchanged === 1 && calls.length === 0, `and the sync again reads both unchanged (${sB2.outcome}; ${JSON.stringify(sB2.derived)})`);
+    // The importer writes the record after the part's own transaction has committed, never inside it (record_support
+    // takes the supersession advisory lock before the rows, the reverse of a thought write's order): with that lock held
+    // by another session, the part's row is there for every session to read while its record waits on the lock.
+    const lockIssue: LinearIssue = { ...issue, identifier: "SMD-90050", title: "Lock order", description: "## Update 2026-09-21 (lock)\n\nWaits.", updatedAt: "2026-09-22T04:00:00.000Z" };
+    const lockFamily = docsOf(corpusIngested(dumpOf(lockIssue, await dbNow())));
+    ids.push(lockFamily[0].id, lockFamily[1].id);
+    await upsertRecord(sql, lockFamily[0], "test-live@sections4");
+    const holder = new SQL({ url: URL_, max: 1 });
+    let committedFirst = false;
+    let pending = null as ReturnType<typeof upsertRecord> | null;
+    try {
+      // The lock is let go as this transaction ends, and the record is written then.
+      await holder.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
+        pending = upsertRecord(sql, lockFamily[1], "test-live@sections4");
+        // At the call: a write waiting on the lock, not a fixed pause.
+        for (let i = 0; i < 200; i++) {
+          if (((await tx`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`)[0].n as number) > 0) break;
+          await Bun.sleep(25);
+        }
+        committedFirst = ((await tx`SELECT count(*)::int AS n FROM thoughts WHERE id = ${lockFamily[1].id}::uuid`)[0].n as number) === 1;
+      });
+    } finally {
+      await holder.close();
+    }
+    const lockedResult = pending ? await pending : null;
+    assert(committedFirst && lockedResult?.outcome === "inserted" && lockedResult.support?.ok === true && await namesHead(lockFamily[1].id, lockFamily[0].id, INGEST_ACTOR.name),
+      `the importer's part row is committed, read by another session, while its support record waits on the supersession lock; written once the lock is let go, as the importer (${committedFirst}; ${JSON.stringify(lockedResult?.support)})`);
 
-  await store.close();
-  for (const id of ids) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    // Order B: the sync first.
+    const issueB: LinearIssue = { ...issue, identifier: "SMD-90040", title: "Sync first", description: "## Update 2026-09-20 (In Review)\n\nMerged.", updatedAt: "2026-09-22T03:00:00.000Z" };
+    const sB = await sync(issueB);
+    const headB = await holderOf("SMD-90040");
+    const partB = await holderOf("SMD-90040#update-2026-09-20-in-review");
+    assert(sB.outcome === "captured" && sB.derived?.captured === 1 && calls.join(",") === "embed,tags,embed,tags" && typeof headB === "string" && typeof partB === "string" && partB !== headB, `the sync captures the ticket and its section, each with a vector and tags (${sB.outcome}; ${JSON.stringify(sB.derived)})`);
+    ids.push(headB!, partB!);
+    const partBRow = (await sql`SELECT metadata, derived_from FROM thoughts WHERE id = ${partB}::uuid`)[0];
+    assert(JSON.stringify(partBRow.derived_from) === JSON.stringify([headB]) && partBRow.metadata.type === "observation" && partBRow.metadata.source === "linear" && partBRow.metadata.issue === undefined, `…the part derived_from the sync's ticket row, an observation, no row claim (${JSON.stringify(partBRow.derived_from)})`);
+    assert(await namesHead(partB!, headB!, SYNC_ACTOR) && (await supportsOf(partB!)).length === 1 && (await supportsOf(headB!)).length === 0,
+      `…and its support record names the sync's ticket row, derived_from in set 1, complete, written as the sync; the ticket's row has none (${JSON.stringify(await supportsOf(partB!))})`);
+    const famB = docsOf(corpusIngested(dumpOf(issueB, await dbNow())));
+    const heldB: string[] = [];
+    for (const d of famB) heldB.push((await upsertRecord(sql, d, "test-live@sections3")).outcome);
+    assert(heldB.join(",") === "held,held" && (await sql`SELECT count(*)::int AS c FROM thoughts WHERE id IN (${famB[0].id}::uuid, ${famB[1].id}::uuid)`)[0].c === 0, `the dump for that ticket is held for the ticket AND its part, no row on either dump id (${heldB.join(",")})`);
+    const sB2 = await sync(issueB);
+    assert(sB2.outcome === "unchanged" && sB2.derived?.unchanged === 1 && calls.length === 0, `and the sync again reads both unchanged (${sB2.outcome}; ${JSON.stringify(sB2.derived)})`);
+    assert((await supportsOf(partB!)).length === 1 && await namesHead(partB!, headB!, SYNC_ACTOR), "…its support record, sent again, unchanged: no second record");
+    // A section standing with no record (written before SMD-3896 PR 3; here its record closed raw, 173's one admitted
+    // change) gains one on the sync's next visit, unchanged as the section is.
+    await sql`UPDATE thought_facets SET valid_until = now() WHERE thought_id = ${partB!}::uuid AND kind = 'support' AND valid_until IS NULL`;
+    const sB3 = await sync(issueB);
+    assert(sB3.derived?.unchanged === 1 && calls.length === 0 && (await supportsOf(partB!)).length === 2 && await namesHead(partB!, headB!, SYNC_ACTOR),
+      `…and a section with no standing record gains one on the sync's next visit, the section unchanged and no model call (${JSON.stringify(sB3.derived)}; ${JSON.stringify((await supportsOf(partB!)).map((r) => r.standing))})`);
+
+    await store.close();
+    for (const id of ids) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+  })();
 }
 
 if (want("23b")) {
@@ -40876,7 +40943,7 @@ if (want("51")) {
 }
 
 if (want("52")) {
-  console.log("\n[52] db/bio-profile.ts on a real Postgres (SMD-3319): a subject's person notes, decisions and recent journals reach the model and nothing restricted does; the profile is written once and rewritten in place, through the core's write functions, with its vector and sources; consolidation_log gets a row where the table exists; the default egress refuses the synthesis");
+  console.log("\n[52] db/bio-profile.ts on a real Postgres (SMD-3319): a subject's person notes, decisions and recent journals reach the model and nothing restricted does; the profile is written once and rewritten in place, through the core's write functions, with its vector and sources; consolidation_log gets a row where the table exists; the default egress refuses the synthesis; its support record summarises the sources the model was given in one set, complete, with the model and prompt version, a carried source assumed and coverage unknown, past 200 sources the first 200 and unknown, and a record the brain cannot take said beside a profile that stands (SMD-3896 PR 3)");
   // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
   await (async () => {
     // integrations/consolidation-workers/bio's stopgap port (decided 2026-12-03), driven as deployed: `bun
@@ -40884,7 +40951,7 @@ if (want("52")) {
     // each naming the subject; [51] left schemas/enhanced-thoughts' columns, so the column's tier is read too.
     const sql = new SQL({ url: URL_, max: 2 });
     const scratch = mkdtempSync(join(tmpdir(), "ob1-live-3319-bio-"));
-    const { buildUserPrompt, escapeEnveloped, GENERATED_BY } = await import("./bio-profile.ts");
+    const { BIO_PROFILE_PROMPT_VERSION, buildUserPrompt, escapeEnveloped, GENERATED_BY } = await import("./bio-profile.ts");
     const NAME = "Zora Quell";
     let chatPrompts: string[] = [];
     let chatReqs = 0;
@@ -40932,6 +40999,14 @@ if (want("52")) {
         tier ? [content, JSON.stringify(metadata), tier] : [content, JSON.stringify(metadata)])) as { id: string }[];
       return r.id;
     };
+    /** A profile's standing support record (SMD-3896 PR 3): its writer, coverage, recipe and entries, and the fingerprint it names. */
+    type Support = { writer: string | null; scope: string | null; coverage: string; recipe: { model: string; prompt_version: string } | null; entries: { source_id: string; relation: string; set: number | null }[]; fingerprint: string; current: string };
+    const supportOf = async (id: string) => ((await sql`SELECT f.payload->'writer'->>'name' AS writer, f.payload->'writer'->>'scope' AS scope, f.payload->>'coverage' AS coverage, f.payload->'recipe' AS recipe, f.payload->'entries' AS entries,
+                                                              f.payload->>'fingerprint' AS fingerprint, t.content_fingerprint AS current
+                                                         FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
+                                                        WHERE f.thought_id = ${id}::uuid AND f.kind = 'support' AND f.valid_until IS NULL AND f.superseded_by IS NULL`) as Support[])[0];
+    /** The ids a record names under a relation, sorted. */
+    const named = (r: Support | undefined, relation: string) => (r?.entries ?? []).filter((e) => e.relation === relation).map((e) => e.source_id).sort().join();
     const profileRows = async () => (await sql`SELECT id::text AS id, content, metadata, derived_from, embedding IS NOT NULL AS embedded, metadata->>'trust' AS trust
                                                 FROM thoughts WHERE metadata->>'generated_by' = ${GENERATED_BY} AND metadata->>'subject' = ${NAME}`) as
       { id: string; content: string; metadata: Record<string, unknown>; derived_from: string[] | null; embedded: boolean; trust: string | null }[];
@@ -41030,6 +41105,14 @@ if (want("52")) {
       const [audit] = (await sql`SELECT origin, actor_name FROM thought_audit WHERE thought_id = ${p1.id}::uuid AND action = 'capture'`) as { origin: string | null; actor_name: string | null }[];
       assert(audit?.origin === "db/bio-profile.ts" && audit?.actor_name === "bio-profile", `…its audit row names this script as the door and, with no worker key, bio-profile as the actor (${JSON.stringify(audit)})`);
       if (!hadLog) assert(!/consolidation_log/.test(first.stdout + first.stderr), "…and with no consolidation_log table on this brain, none is written or mentioned");
+      // Its support record (SMD-3896 PR 3): every source the model was given, summarised, in one set, complete; the
+      // model and the prompt's version; written as the run's actor, for the profile's text.
+      const s1 = await supportOf(p1.id);
+      const model1 = /model=(\S+)/.exec(first.stdout)?.[1];
+      assert(s1 !== undefined && named(s1, "summarises") === sorted(kept) && s1.entries.length === kept.length && s1.entries.every((e) => e.set === 1) && s1.coverage === "complete"
+             && model1 !== undefined && s1.recipe?.model === model1 && s1.recipe.prompt_version === BIO_PROFILE_PROMPT_VERSION && s1.writer === "bio-profile" && s1.scope === "write" && s1.fingerprint === s1.current
+             && /its support record was written \([0-9a-f-]{36}\); it reads supported/.test(first.stdout),
+        `…and its support record: the ${kept.length} sources the model was given, summarised, in set 1, complete; the recipe the model and prompt version ${BIO_PROFILE_PROMPT_VERSION}; written as bio-profile for the profile's text, and the run says so (${JSON.stringify({ ...s1, entries: s1?.entries.length })})`);
 
       // ── Again: rewritten in place, the previous profile in the prompt, consolidation_log where it exists ──
       if (!hadLog) await sql.unsafe("CREATE TABLE public.consolidation_log (id BIGSERIAL PRIMARY KEY, operation TEXT NOT NULL, survivor_id UUID, loser_id UUID, details JSONB NOT NULL DEFAULT '{}'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT now())");
@@ -41119,6 +41202,9 @@ if (want("52")) {
       assert(refined.code === 0 && (chatPrompts[0] ?? "").includes(`<previous_profile>\n${PROFILE_4}`) && !(chatPrompts[0] ?? "").includes(String(textOf.get(ids.journal))) &&
              p5?.content === PROFILE_5 && (p5.derived_from ?? []).includes(ids.journal),
         `a refinement's derived_from keeps a source the previous profile carries that this run no longer reads (review pass 4; exit ${refined.code}, ${p5?.derived_from?.length} derived)`);
+      const s5 = await supportOf(p5.id);
+      assert(named(s5, "assumes") === ids.journal && named(s5, "summarises") === sorted((p5.derived_from ?? []).filter((i) => i !== ids.journal)) && s5?.entries.every((e) => e.set === 1) && s5?.coverage === "unknown",
+        `…and its support record assumes that carried source, in the same set, the sources the model read summarised, and its coverage is unknown (SMD-3896 PR 3; ${JSON.stringify(s5?.entries.map((e) => e.relation))}, ${s5?.coverage})`);
       await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${ids.journal}::uuid`;
       chatReqs = 0; chatPrompts = [];
       const aged = await bio(local, "--name", NAME, "--dry-run");
@@ -41182,6 +41268,34 @@ if (want("52")) {
       const shared = await bio({ OB1_EGRESS_ALLOW: "source:bio-profile,marker:zqshare" }, "--name", QUINN, "--dry-run");
       assert(shared.code === 1 && chatReqs === 0 && new RegExp(`of the sources it was written from on the box \\([^)]*${longQuinn}`).test(shared.stderr),
         `a source whose allow marker lies past what a prompt carries of it keeps the profile on the box, as it is kept as a source (review pass 6; exit ${shared.code}: ${shared.stderr.trim().slice(-220)})`);
+
+      // A profile carrying more sources than a support record holds (SMD-3896 PR 3): the record keeps 200 — the run's
+      // own sources first, then the carried in derived_from's order — and says its coverage is unknown.
+      const wide = (await sql.unsafe(
+        `INSERT INTO thoughts (content, metadata, content_fingerprint)
+         SELECT 'zqbio filler wide ' || n, '{}'::jsonb, content_fingerprint_of('zqbio filler wide ' || n) FROM generate_series(1, 250) n RETURNING id::text AS id`)) as { id: string }[];
+      const [beforeWide] = await quinnRows();
+      await sql`UPDATE thoughts SET derived_from = ${JSON.stringify([...wide.map((f) => f.id), ...(beforeWide?.derived_from ?? [])])}::text::jsonb WHERE id = ${rival}::uuid`;
+      answer = "Canonical Profile: Quinn Ashe sells honey and keeps a ledger of two hundred and fifty jars.";
+      const widened = await bio(local, "--name", QUINN);
+      const sWide = await supportOf(rival);
+      const readQ = [lone, longQuinn, capNote].sort().join();
+      assert(widened.code === 0 && sWide?.entries.length === 200 && named(sWide, "summarises") === readQ && sWide.entries.slice(0, 3).every((e) => e.relation === "summarises")
+             && sWide.entries.slice(3).every((e, i) => e.relation === "assumes" && e.source_id === wide[i].id) && sWide.coverage === "unknown",
+        `a profile carrying 253 sources: its support record holds 200, this run's 3 summarised first, then the first 197 carried, assumed, coverage unknown (exit ${widened.code}: ${sWide?.entries.length} entries, ${sWide?.coverage}; ${widened.stderr.trim().slice(-160)})`);
+      // A support write the brain cannot take (record_support renamed away for the run, a brain before 173): the run
+      // says so and the profile stands, rewritten, exit 0.
+      answer = "Canonical Profile: Quinn Ashe sells honey; the support record is not taken.";
+      await sql.unsafe(`ALTER FUNCTION record_support(uuid, jsonb) RENAME TO record_support_away`);
+      let untaken: Awaited<ReturnType<typeof bio>>;
+      try {
+        untaken = await bio(local, "--name", QUINN);
+      } finally {
+        await sql.unsafe(`ALTER FUNCTION record_support_away(uuid, jsonb) RENAME TO record_support`);
+      }
+      assert(untaken.code === 0 && (await quinnRows())[0]?.content === answer && /its support record was not written \(UNAVAILABLE: no_record_support\): .*; the profile stands/.test(untaken.stderr)
+             && (await supportOf(rival))?.fingerprint !== (await supportOf(rival))?.current,
+        `a support record the brain cannot take is said, the profile written and standing, the run exiting 0; the record standing still names the text before (exit ${untaken.code}: ${untaken.stderr.trim().slice(-200)})`);
 
       // Past the cap on the sources a profile carries, it is rewritten from the run's sources alone, and records the
       // forgets it left behind, so the next run sends it (review passes 5, 6).
