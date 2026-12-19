@@ -47,8 +47,8 @@
 import { SQL } from "bun";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
-import { EVAL_BASE, EVAL_HEADERS, embedMany, parseSpec, toVector, type Spec } from "./lib.ts";
-import type { LmeQuestion } from "./lib.ts";
+import { EVAL_BASE, EVAL_HEADERS, embedMany, parseSpec, toVector } from "./lib.ts";
+import type { LmeQuestion, Spec } from "./lib.ts";
 type Question = Pick<LmeQuestion, "question_id" | "question_type" | "question" | "answer_session_ids" | "haystack_session_ids" | "question_date">;
 
 loadEnv();

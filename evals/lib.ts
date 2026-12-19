@@ -127,7 +127,9 @@ export async function embedMany(spec: Spec, texts: readonly string[], opts: Embe
   const { isQuery, batch = 32, expectDim, maxChars } = opts;
   const out: number[][] = [];
   for (let i = 0; i < texts.length; i += batch) {
-    const slice = texts.slice(i, i + batch).map((t) => applyPrompt(spec, maxChars === undefined ? t : t.slice(0, maxChars), isQuery));
+    const slice = texts
+      .slice(i, i + batch)
+      .map((t) => applyPrompt(spec, maxChars === undefined ? t : t.slice(0, maxChars), isQuery));
     const r = await fetch(`${EVAL_BASE}/embeddings`, {
       method: "POST",
       headers: EVAL_HEADERS,
@@ -136,7 +138,10 @@ export async function embedMany(spec: Spec, texts: readonly string[], opts: Embe
     if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
     const data = (await r.json()) as { data: { index: number; embedding: number[] }[] };
     const sorted = [...data.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
-    if (expectDim !== undefined) for (const v of sorted) if (v.length !== expectDim) throw new Error(`provider returned ${v.length}-wide vectors, ${expectDim} expected`);
+    if (expectDim !== undefined) {
+      const wrong = sorted.find((v) => v.length !== expectDim);
+      if (wrong) throw new Error(`provider returned ${wrong.length}-wide vectors, ${expectDim} expected`);
+    }
     out.push(...sorted);
   }
   return out;
