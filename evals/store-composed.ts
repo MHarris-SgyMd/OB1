@@ -72,6 +72,7 @@ import { seededRandom } from "../db/test-support.ts";
 // eval-corpus.ts first: through lib.ts it loads the `.env` files, and
 // store-backends.ts reads OB1_STORE_PG_IMAGE and OB1_STORE_QDRANT_IMAGE when it loads.
 import { corpusPaths, embedRealCorpus, realFilters, sample, REAL_TIERS } from "./eval-corpus.ts";
+import { toVector } from "./lib.ts";
 import {
   tiersAt, synthPoints, synthQueries, synthContent, synthArms, UNFILTERED, type FilterShare,
 } from "./synth-corpus.ts";
@@ -185,8 +186,6 @@ function syntheticCorpus(n: number, dim: number): Corpus {
 
 // ── the composed match: stage 1 (coarse ANN) + stage 2 (exact rerank/fuse in PG) ─
 
-const litOf = (v: number[]) => `[${v.join(",")}]`;
-
 /** A coarse ANN store the composed match drives: search + an effort (ef/nprobes) knob. */
 type CoarseStore = { search(v: number[], n: number, f: Filter): Promise<string[]>; setEffort(ef: number): Promise<void> };
 const setEffort = (s: CoarseStore, ef: number) => s.setEffort(ef);
@@ -262,7 +261,7 @@ async function composed(
   const cand = dedupTopK(await coarse.search(q.vec, kprime, filter), kprime);
   const t1 = nowMs() - t0;
   const t0b = nowMs();
-  const rows = await pg.raw(rerankSql(cand, litOf(q.vec), filter, q, fuse));
+  const rows = await pg.raw(rerankSql(cand, toVector(q.vec), filter, q, fuse));
   const t2 = nowMs() - t0b;
   return { refs: rows.map((r: { ref: string }) => String(r.ref)), t1, t2 };
 }
@@ -270,7 +269,7 @@ async function composed(
 /** The single-store Postgres hybrid: vector top-N ⋈ keyword over docs, RRF-fused,
  *  over the WHOLE table (store-compare.ts's pgHybridOneStatement). The incumbent-hybrid comparator. */
 async function pgHybrid(pg: PgEngine, q: Query): Promise<string[]> {
-  const lit = litOf(q.vec);
+  const lit = toVector(q.vec);
   const kw = esc(q.kw);
   const rows = await pg.raw(`
     WITH vec AS (
@@ -300,7 +299,7 @@ async function pgHybrid(pg: PgEngine, q: Query): Promise<string[]> {
  * a full scan; seqscan is still on), like the cosine oracle.
  */
 async function recencyOracle(pg: PgEngine, q: Query, w: number, hl: number): Promise<string[]> {
-  const lit = litOf(q.vec);
+  const lit = toVector(q.vec);
   const rows = await pg.raw(`
     SELECT g.ref FROM (
       SELECT p.ref, MIN(p.embedding <=> '${lit}'::vector) AS d

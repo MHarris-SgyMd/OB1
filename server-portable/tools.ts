@@ -59,6 +59,11 @@ export const TOOLS = [
   { name: "deliverable_history", scope: "read" },
   // The validity read (SMD-3887 PR 2b, migration 149): a thought's state on three axes, labels only.
   { name: "validity", scope: "read" },
+  // The revalidation read (SMD-3900 PR 1): ids at the versions a client read them, moved or not, fit to act on or why not.
+  { name: "revalidate", scope: "read" },
+  // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, one level deep.
+  { name: "thought_support", scope: "read" },
+  { name: "thought_dependents", scope: "read" },
   // The agenda (SMD-3669, migration 123): a read over every kind of open item, ranked by effective priority.
   { name: "agenda", scope: "read" },
   // plan_context (SMD-2684): what the brain holds for a request, in one read — knowledge, board, tools and gaps.

@@ -14,6 +14,7 @@ import { ENTITY_LIST_ORDERS, ENTITY_MIN_MENTIONS_MAX, PART_SELECTION_WORDS, PROP
 import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kinds.ts";
 import { VERIFY_STATUSES } from "../deliverables.ts";
 import { VALIDITY_CAP, VALIDITY_PARTS } from "../validity.ts";
+import { DEPENDENTS_DEFAULT, DEPENDENTS_MAX, SUPPORT_COVERAGE, SUPPORT_ENTRIES_MAX, SUPPORT_RELATIONS } from "../support.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
 import { MENTION_LIMITS, MENTION_ROLES, MENTION_SOURCE_RE, MENTION_TYPES, mentionNameLength } from "../mentions.ts";
 import { isoTime } from "./since.ts";
@@ -110,6 +111,50 @@ const WELL_FORMED = (v: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD
 const EVIDENCE_TEXT = (max: number) => z.string().min(1).max(max).refine(NO_NUL, "may not hold a NUL character").refine((v) => v.trim() !== "", "may not be blank").refine(WELL_FORMED, "may not hold a lone surrogate");
 /** An agenda scope (SMD-3669): a non-blank string with no NUL and no lone surrogate, each refused here, before 123's jsonb. */
 const AGENDA_SCOPE = z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").refine((v) => v.trim() !== "", "may not be blank").refine(WELL_FORMED, "may not hold a lone surrogate");
+
+// A support record (SMD-3896 PR 2, migration 173): the shape 173's validator holds, held here first, so a malformed
+// record is refused before the thought is written (REFUSED_INPUT over REST, an error over MCP) and never meets the
+// write as BAD_RECORD. The once-in-a-set rule is asked again once the sources are named (writes.ts supportTwice, review
+// pass 2): an id and a client_key can name one thought. Every rule is the validator's: 1 to 200 entries; a source by
+// a thought id; a relation of the five; a set a whole number 1 to 200, null or absent for contradicts alone, which is
+// in no set; a source at most once in a set (the id in any case); coverage complete or unknown; a recipe exactly
+// {model, prompt_version}; no other key. A text is non-blank, holds no NUL and no lone surrogate (jsonb refuses both,
+// a fault), and is at most 200 characters, past which no fingerprint or model name runs.
+const SUPPORT_TEXT = z.string().max(200).refine((v) => v.trim() !== "", "may not be blank").refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate");
+const SUPPORT_ENTRY = z.object({
+  source_id: UUID_ARG.describe("The source's thought id"),
+  source_fingerprint: SUPPORT_TEXT.optional()
+    .describe("The source's fingerprint as you read it, the version the record rests on: validity gives each thought's as `version.fingerprint` (fetch and thought_support show none). Omitted, the source's text now is recorded. Refused (SOURCE_MOVED, in the reply's `support`) when the source's text has moved since"),
+  relation: z.enum(SUPPORT_RELATIONS).describe("How the source bears on the thought: supports, assumes, summarises, contradicts or derived_from"),
+  set: z.number().int().min(1).max(SUPPORT_ENTRIES_MAX).nullable().optional()
+    .describe("The set the source belongs to, 1 to 200: every source in a set is needed, and any one whole set suffices. Required for every relation but contradicts, which is in no set: null or omitted"),
+}).strict();
+const SUPPORT_INPUT = z.object({
+  entries: z.array(SUPPORT_ENTRY).min(1).max(SUPPORT_ENTRIES_MAX).superRefine((entries, ctx) => {
+    const seen = new Set<string>();
+    entries.forEach((e, i) => {
+      const contradicts = e.relation === "contradicts";
+      if (contradicts && e.set != null) ctx.addIssue({ code: "custom", path: [i, "set"], message: "a contradicting source belongs to no set: null or omitted" });
+      if (!contradicts && e.set == null) ctx.addIssue({ code: "custom", path: [i, "set"], message: "a source that is not contradicts belongs to a set: a whole number 1 to 200" });
+      const key = `${e.source_id.toLowerCase()}/${e.set ?? "none"}`;
+      if (seen.has(key)) ctx.addIssue({ code: "custom", path: [i, "source_id"], message: `a source is named once in a set: entry ${i} names it again in ${e.set == null ? "no set" : `set ${e.set}`}` });
+      seen.add(key);
+    });
+  }).describe("The sources, 1 to 200 entries"),
+  coverage: z.enum(SUPPORT_COVERAGE).describe("complete: these are all the thought's sources; unknown: there may be others"),
+  fingerprint: SUPPORT_TEXT.optional()
+    .describe("The thought's fingerprint the record was written against (validity's `version.fingerprint`). Omitted, the version this call wrote or read: the text a capture or a change of text wrote, the text an edit that leaves it read just before, or, for `support` alone with if_unchanged_since, the version that check read; alone without it, the text as it stands. Refused (THOUGHT_MOVED, in the reply's `support`) when it is not the thought's text now: given on an edit that changes the text, it must be the new text's; omitted, an edit landing between this call's write and the record's is refused so, not recorded over"),
+  recipe: z.object({ model: SUPPORT_TEXT, prompt_version: SUPPORT_TEXT }).strict().optional()
+    .describe("Where a model wrote the record: the model and its prompt's version"),
+}).strict();
+/** What the `support` argument does, said once for capture_thought and update_thought. */
+const SUPPORT_TEXT_WHAT =
+  "The thought's support record (SMD-3896): the thoughts it rests on, each at the version you read, how each bears on it, and which sets of them suffice. " +
+  "It replaces the record that stands, if any; the same record again writes nothing. It is written after the thought, in a write of its own: " +
+  "the reply's `support` says what it did — written, replaced or unchanged, the record's state now (supported: a set stands; unsupported: none does; none: no set), each source in a set that has already fallen (a superseded one with its successor), and whether the thought's text moved meanwhile — " +
+  "or why it was not written: BAD_RECORD, SELF_REFERENCE, THOUGHT_NOT_FOUND and FORGOTTEN (the thought deleted or forgotten between the two writes), THOUGHT_MOVED, SOURCE_NOT_FOUND, SOURCE_MOVED, CONCURRENT_RECORD, and UNAVAILABLE (no answer this server reads: the write failed or was refused before the brain answered, or the brain's answer is not one this server reads), whose `reason` says what next: store_fault is retryable, the record sent again with update_thought's `support` alone; the other three wait on an operator, retryable false — no_record_support (migration 173 is not applied), no_support_grant (the server's role lacks the support grant group) and answer_unread (the server does not read the brain's answer: the two are of different versions; the record may stand). The thought stands either way, and a record refused can be sent again, mended, with update_thought's `support` alone. " +
+  "A source already superseded is accepted, and said. A source names a thought by its id, or by the client_key it keeps, as derived_from does; a name that is neither is refused SOURCE_NOT_FOUND; one thought named twice in a set, by either, is refused REFUSED_INPUT (400; an error over MCP) before anything is written. The writer is your key, stamped by the brain. " +
+  "Refused for a capture-only key (REFUSED_SUPPORT_SCOPE): its answers would say whether a thought exists. thought_support reads the record back.";
 
 // A read's own priority weights (SMD-4193): 122's names and ranges, each refused here by name before the database, which
 // checks them again by the same rule (cap against unblocks_many_at, which needs both values, there alone). Held to
@@ -485,7 +530,7 @@ export const SPECS = {
   list_supersession_proposals: {
     title: "List Supersession Proposals",
     description:
-      "List the pairs of thoughts the consolidation pass (db/consolidate.ts) judged one to OUTDATE the other — a later state of the same thing, a decision and its reversal, a value and its update — or to DUPLICATE it, with its verdict on which is current. Nothing is applied until a reviewer accepts a proposal — review_supersession_proposal with a write key, or `cd db && bun consolidate.ts --url $DATABASE_URL --accept <proposal id>` — which sets `supersedes` on the current thought so search labels the other as superseded. Pending by default; `status` lists accepted, rejected or stale ones (stale: a text moved under a pending verdict, and the next pass re-judges the pair, a decide-mode pass alone where the pair holds an undecided settled part — migration 063), or all. A proposal standing on a LINEAGE PAIR — one side's `derived_from` names the other, a page and its evidence — is tagged: such a pair is never proposed since migration 066 and a standing one is a reviewer's to reject; `lineage: true` lists those alone (migration 070). Each proposal names the pass that judged it — its judge key, which carries the model (or the decider and the writer), the prompt version and the decide version — and `judge_key` lists one pass's alone (migration 109). Most confident first; the reply says how many follow (`remaining`) and, while more do, carries a cursor: pass it as `after`, with the same filters (one made under others is refused, naming its own), for the next page, until no cursor is given (null) (migration 110). A walk lists each row once while its status, judge key, confidence and judged_at hold; a row that joins the selection or moves in it during the walk — a new proposal, a decision, a stale mark, a re-judge (063) — is listed if its place is past the cursor and missed if behind it, and one that leaves it is not listed after. An accepted or rejected proposal names who decided it — the key, and its kind then or the registry's now (migration 114) — and each side names who wrote it (`By:` with its trust, and whether its text is a capture-only key's), an ingested side carries the ingested notice before its text, and each names the thought superseding it and the capture-only pointers an accept making it stand would clear; a proposal whose side to stand is a capture-only key's text or of a recorded trust below the other's is flagged WRITER, and that accept takes force (--force at the CLI) — on an undirected verdict, the flagged direction's (migration 094).",
+      "List the pairs of thoughts the consolidation pass (db/consolidate.ts) judged one to OUTDATE the other — a later state of the same thing, a decision and its reversal, a value and its update — or to DUPLICATE it, with its verdict on which is current. Nothing is applied until a reviewer accepts a proposal — review_supersession_proposal with a write key, or `cd db && bun consolidate.ts --url $DATABASE_URL --accept <proposal id>` — which sets `supersedes` on the current thought so search labels the other as superseded. Pending by default; `status` lists accepted, rejected or stale ones (stale: a text moved under a pending verdict, or an operator asked for the pair to be judged again, and the next pass re-judges the pair, a decide-mode pass alone where the pair holds an undecided settled part — migrations 063 and 175), or all. A proposal standing on a LINEAGE PAIR — one side's `derived_from` names the other, a page and its evidence — is tagged: such a pair is never proposed since migration 066 and a standing one is a reviewer's to reject; `lineage: true` lists those alone (migration 070). Each proposal names the pass that judged it — its judge key, which carries the model (or the decider and the writer), the prompt version and the decide version — and `judge_key` lists one pass's alone (migration 109). Most confident first; the reply says how many follow (`remaining`) and, while more do, carries a cursor: pass it as `after`, with the same filters (one made under others is refused, naming its own), for the next page, until no cursor is given (null) (migration 110). A walk lists each row once while its status, judge key, confidence and judged_at hold; a row that joins the selection or moves in it during the walk — a new proposal, a decision, a stale mark, a re-judge (063) — is listed if its place is past the cursor and missed if behind it, and one that leaves it is not listed after. An accepted or rejected proposal names who decided it — the key, and its kind then or the registry's now (migration 114) — and each side names who wrote it (`By:` with its trust, and whether its text is a capture-only key's), an ingested side carries the ingested notice before its text, and each names the thought superseding it and the capture-only pointers an accept making it stand would clear; a proposal whose side to stand is a capture-only key's text or of a recorded trust below the other's is flagged WRITER, and that accept takes force (--force at the CLI) — on an undirected verdict, the flagged direction's (migration 094).",
     annotations: {
       readOnlyHint: true,
     },
@@ -657,12 +702,15 @@ export const SPECS = {
       // every brain names the thought by that one id (migration 112).
       client_key: z.string().optional()
         .describe("An idempotency key you choose for this thought — a UUID, by convention its id on the brain the write was first made on, when you copy a write to another brain. If a thought already has that id or keeps that key, the capture returns it and writes nothing (no model calls); otherwise the key is kept as metadata.client_key, one thought per key. update_thought's, delete_thought's and forget_thought's `id`, a capture's `supersedes` and `derived_from` and an edit's `supersedes` then accept the key wherever they take an id: the thought with that id, else the one keeping that key; a forget takes every thought the name is (reads such as fetch take ids alone). A key is set once: a thought keeps the first it was given. A copied edit should not carry the first brain's `if_unchanged_since`, which this brain's own updated_at never matches. A key that can read only: a capture-only key is refused it."),
+      // SMD-3896 PR 2 (migration 173): the support record, written after the thought (the maintainer, 2026-12-18).
+      support: SUPPORT_INPUT.optional()
+        .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
     },
   },
   update_thought: {
     title: "Update Thought",
     description:
-      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit.",
+      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit.",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -689,6 +737,10 @@ export const SPECS = {
       // store-level operation with no client asking for it yet.
       supersedes: z.string().nullable().optional()
         .describe("The id of a prior thought this one REPLACES (a corrected or updated version), as capture_thought's `supersedes`; search will label the older thought as superseded. Pass null to clear a pointer recorded wrongly. Omit to leave it as it is."),
+      // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by
+      // the schema (the maintainer, 2026-12-18; SMD-5523).
+      support: SUPPORT_INPUT.optional()
+        .describe(`${SUPPORT_TEXT_WHAT} Written after the edit, or alone: then the thought is not written, if_unchanged_since is checked against its updated_at, an id that is no thought is refused NOT_FOUND, and a write with no answer this server reads fails the call, as nothing else was written. With a change of text, a \`fingerprint\` given must be the new text's. A record cannot be withdrawn here.`),
     },
   },
   delete_thought: {
@@ -837,7 +889,7 @@ export const SPECS = {
   review_supersession_proposal: {
     title: "Review Supersession Proposal",
     description:
-      "Accept or reject a proposal list_supersession_proposals listed, by its id. Accept sets `supersedes` on the side the verdict names as current (or `direction`), so search labels the other as superseded; it may also clear a capture-only key's pointer onto the side that stands, and the reply names each one. Reject records the decision and, on an accepted row, clears the pointer the accept wrote — but not a capture-only pointer the accept cleared, which stays cleared (thought_changes shows it). An accept is refused, each by name, when a text was edited since the pair was judged (a stale proposal's was), when one side's derived_from names the other (a lineage pair, which the expected decision is to reject), or when the proposal is flagged WRITER (the side to stand is a capture-only key's text, or of a lower trust than the other): read both sides first, and pass `force: true` if the accept still holds — force waives those three and nothing else. Refused too: an undirected verdict with no `direction`, an accepted proposal (reject it first to undo), a side to stand that already supersedes a third thought, a pointer that would close a loop. The proposal records your key as who decided, and each pointer written or cleared is in the audit trail under it. Requires a write key.",
+      "Accept or reject a proposal list_supersession_proposals listed, by its id. Accept sets `supersedes` on the side the verdict names as current (or `direction`), so search labels the other as superseded; it may also clear a capture-only key's pointer onto the side that stands, and the reply names each one. Reject records the decision and, on an accepted row, clears the pointer the accept wrote — but not a capture-only pointer the accept cleared, which stays cleared (thought_changes shows it). An accept is refused, each by name, when a text was edited since the pair was judged (as a stale proposal's most often was), when one side's derived_from names the other (a lineage pair, which the expected decision is to reject), or when the proposal is flagged WRITER (the side to stand is a capture-only key's text, or of a lower trust than the other): read both sides first, and pass `force: true` if the accept still holds — force waives those three and nothing else. Refused too: an undirected verdict with no `direction`, an accepted proposal (reject it first to undo), a side to stand that already supersedes a third thought, a pointer that would close a loop. The proposal records your key as who decided, and each pointer written or cleared is in the audit trail under it. Requires a write key.",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -1329,6 +1381,53 @@ export const SPECS = {
     annotations: { readOnlyHint: true },
     inputSchema: {
       ids: z.array(UUID_ARG).min(1).max(VALIDITY_CAP).describe(`The thoughts' ids, up to ${VALIDITY_CAP} (a repeat counted), in the order the answer keeps`),
+    },
+  },
+  revalidate: {
+    title: "Revalidate Thoughts",
+    description:
+      "The check before acting on what you read (SMD-3900): give the thoughts you read at the versions you read them, and for each the brain answers whether it is still at that version and whether it is fit to act on now, and why not. " +
+      "Context read before a correction, a supersession or a challenge may be stale: read it again here before a consequential step. The brain keeps no record of what you read, so the versions are yours to hold: each thought's `version` from validity, its fingerprint and seq given beside the id. " +
+      "Each thought answers `now` (its version: its content fingerprint and its newest audit seq), `moved` (a part you held differs from now: an edit, or any later event on the thought), `textMoved` (the fingerprint you held differs; the fingerprint folds case and spacing, so an edit of those alone reads unmoved, and it is the stored key, which a write outside the brain's own functions can leave behind), each null where you held no such part, the seq's also where the audit log could not be read (then `auditUnread` is true: an event since cannot be seen), and `seqMoved` likewise for the seq alone, so you know which parts `moved` rests on. A seq of null held means read at no event: where validity's `unread` named `audit` when you read it, its seq was null for that cause, so give no seq. " +
+      "Each also answers `eligible`, with `reasons` and `othersMoved`. A thought is fit to act on when its validity reads unchallenged or supported, its freshness current, legacy or none, and no axis unknown (validity's own read gives each axis and its records); a view stale only through another thought's edit or removal is not counted, and `othersMoved` lists those thoughts. " +
+      "Reasons, each that holds: superseded, contested or unresolved (validity; a pending supersession proposal leaves out the side it would supersede, and its review alone leaves out neither side), stale or requested (freshness: a view made on its own text predates an edit of it, or a re-derivation was asked; a pending proposal's view is derived again only when an operator asks the pass to judge the pair again (a rebuild, or a re-judge), so an edit of either side's own text puts that side out until then; a view stale only because another thought's text moved or it was removed, as a pending proposal's or a relation's once the other side is edited, is not counted, so an edit of the side that falls leaves the standing side in; requested counts whoever's text moved, so once an operator's rebuild or re-judge, or a forget, marks the shared view, the other thought is out again until it is derived again), unknown on any axis (a record that could have counted was not readable), and not_found or forgotten for an id that is no thought (not_found too where the forget ledger could not be read). The review axis alone leaves nothing out. " +
+      "A thought superseded since you read it answers unmoved and not eligible, superseded: the pointer is the newer thought's event. " +
+      `Up to ${VALIDITY_CAP} thoughts a call, answered in the order given; a repeat is answered again, against the version it holds. ` +
+      `Refused, by the input's own rule (REFUSED_INPUT over REST, 400): an empty list or more than ${VALIDITY_CAP}; an id that is no uuid; a fingerprint that is not 64 hex digits; a seq that is no whole number from 0; and any other key, validity's \`version\` object among them: give its fingerprint and seq as the thought's own.`,
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      thoughts: z.array(z.object({
+        id: UUID_ARG.describe("The thought's id"),
+        fingerprint: z.string().trim().toLowerCase().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").optional().describe("The content fingerprint you read it at (validity's `version.fingerprint`)"),
+        seq: z.number().int().min(0).nullable().optional().describe("The audit seq you read it at (validity's `version.seq`); null: read at no event, as validity gives a thought whose log holds none"),
+      }).strict()).min(1).max(VALIDITY_CAP).describe(`The thoughts you read, each with the version you read it at, up to ${VALIDITY_CAP}, in the order the answer keeps`),
+    },
+  },
+  // Support records (SMD-3896 PR 2, migration 173): a thought's support, and what rests on a thought, each one level deep.
+  thought_support: {
+    title: "Thought Support",
+    description:
+      "Read what one thought rests on, one level deep. `origin` says where from: `support`, its support record (written by a capture's or an edit's `support` argument); `derived_from`, the ids it was captured from, where it has no record; or `none`. " +
+      "Each entry is a source, how it bears on the thought (`relation`), its `set` (null: in no set) and its `sourceState` now: standing; moved (its text changed since the record named it), which still counts; superseded_here (on this thought's own supersedes chain, its content living on here), which counts too; superseded (by another thought), forgotten or gone, which fall. " +
+      "A record is judged: `state` supported (a whole set stands), unsupported (sets exist and none stands) or none (a record with no set); each set says whether it stands. A thought known only through derived_from is listed, not judged: its entries each a derived_from relation in no set, `state` unknown, `coverage` unknown. A thought with neither reads `state` none. " +
+      "`coverage` is the record's: complete (these are all its sources) or unknown. `thoughtMoved` says the thought's text has changed since its record was written (null without a record). `facetId`, `writer` (the key that wrote the record), `recipe` (where a model wrote it) and `writtenAt` are the record's, null without one. " +
+      "It reads each source's own row and supersession, never the source's own record, so a cycle (A on B, B on A) reads once each way. An id that is no thought answers found false, `forgotten` true where the brain forgot it.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      id: UUID_ARG.describe("The thought's id"),
+    },
+  },
+  thought_dependents: {
+    title: "Thought Dependents",
+    description:
+      "Read what rests on one thought, one level deep: each thought whose support record names it as a source (`origin` support, with the entry's `relation`, its `set` — null for contradicts — and the record's `facetId`, one row per entry), and each thought whose derived_from names it and that has no record (`origin` derived_from, `relation` derived_from, `set` and `facetId` null). " +
+      `Ordered by thought id, then set; \`limit\` rows, 1 to ${DEPENDENTS_MAX} (default ${DEPENDENTS_DEFAULT}), and \`truncated\` true when more stand beyond them. ` +
+      "A derived_from id is found as stored: every writer of the brain's stores it lower-case, and one a raw write stored in upper case is not found here (thought_support reads it). " +
+      `Refused: a limit over ${DEPENDENTS_MAX}, by the input's own rule (REFUSED_INPUT over REST, 400).`,
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      id: UUID_ARG.describe("The source thought's id"),
+      limit: z.number().int().min(1).max(DEPENDENTS_MAX).optional().default(DEPENDENTS_DEFAULT).describe(`Rows to give, 1 to ${DEPENDENTS_MAX} (default ${DEPENDENTS_DEFAULT})`),
     },
   },
   item_history: {
