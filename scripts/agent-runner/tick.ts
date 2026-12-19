@@ -32,8 +32,8 @@
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { RUNNER_DIR, START_FLAGS, dryRun, spawner, startFlagsProblem, type DryRun, type SpawnImpl } from "./dry-run.ts";
-import { SAFE_REQUEST, TIME_LIMITS, readBoard, type Config, type Fetch } from "./facts.ts";
+import { RUNNER_DIR, START_FLAGS, dryRun, spawner, startFlagsProblem, type Deps, type DryRun, type SpawnImpl } from "./dry-run.ts";
+import { SAFE_REQUEST, TIME_LIMITS, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
 import { isRateLimited, type Gql } from "../../db/linear-api.ts";
 import { takenFirst } from "./select.ts";
 import { linearDown, linearRefused } from "./board.ts";
@@ -56,6 +56,14 @@ const USAGE = "bun --no-env-file --config=/dev/null --no-install scripts/agent-r
 const clockOf = (io: TickIo): Date => (io.now ? io.now() : new Date());
 /** One of the tick's lines, for launchd's log: the time, then `tick:`. */
 const lineOf = (io: TickIo, m: string): string => `${clockOf(io).toISOString()} tick: ${m}`;
+
+/**
+ * The selection's deps (dry-run.ts `dryRun`) as the tick gives them: its readers and keys, and the runner's records, so
+ * its own claims next door hold nothing (SMD-5415, near.ts).
+ */
+export function selectionDeps(a: { gql: Deps["gql"]; run: Runner; fetch: Fetch; brainKey: string | null; githubToken: string | null; state: string; runnerDir: string }): Deps {
+  return { gql: a.gql, run: a.run, fetch: a.fetch, keys: { brain: a.brainKey, github: a.githubToken }, own: { state: a.state, runnerDir: a.runnerDir } };
+}
 
 /**
  * The tick's candidates, in order: the ticket the selection takes, then each skipped for that alone (select.ts
@@ -197,7 +205,7 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   // the main checkout's git): a person's to look at, never counted as an outage (review pass 1).
   let picked: DryRun;
   try {
-    picked = await dryRun(cfg, { gql, run: gitRun, fetch: safeFetch, keys: { brain: brainKey, github: githubToken } });
+    picked = await dryRun(cfg, selectionDeps({ gql, run: gitRun, fetch: safeFetch, brainKey, githubToken, state, runnerDir: io.runnerDir }));
   } catch (e) {
     return fail(`the selection failed, GitHub and Linear having answered: ${mask((e as Error).message)}`);
   }

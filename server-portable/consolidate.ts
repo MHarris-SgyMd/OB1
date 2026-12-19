@@ -674,6 +674,14 @@ export function consolidateKey(model: string): string {
  */
 export const PASS_SETTLED_PREFIX = "settled by the pass:";
 
+/**
+ * Why a proposal is stale, as the lines that count the stale ones say it (--status, db/rebuild.ts --status,
+ * preflight's proposals row): 063's rebuild found a text moved, or an operator asked for the pair to be judged again
+ * (175's rejudge_supersession_proposal, SMD-4446 PR 4). One spelling: until 175 each of the three typed the first
+ * cause alone, which a row set stale on request made untrue.
+ */
+export const STALE_WHY = "a text moved under the verdict, or a rejudge was asked";
+
 /** The pass's note on a row it settles: the marker, why, and the key that judged. */
 export function passSettledNote(why: string, key: string): string {
   return `${PASS_SETTLED_PREFIX} ${why} at ${key}`;

@@ -6,7 +6,10 @@
  * code (db/worker-bootstrap.ts, SMD-2636). What was left moves out a piece at
  * a time, by SMD-5387's pull requests: the first moved the numbers here, and
  * the CLI's door to db/lease.ts's passDoor, beside the signal handlers it
- * installs; the second, the run's start (below the numbers).
+ * installs; the second, the run's start (below the numbers); the third, the
+ * run's stop (below the start); the fourth, the passes (below the stop): the
+ * follower's row, the passes it stamps and polls, the workers and their banner
+ * line, the progress line and the summary's closing lines.
  *
  * The numbers every claim pass reads: --workers, --batch, --ttl, --heartbeat
  * and --timeout, then the lease pair, --limit and --follow. run() reads them
@@ -24,17 +27,20 @@
  * engine's own; re-tag gives none, its calls keep the configured timeout).
  *
  * Like claim-loop.ts, this module is engine code: no exit, no console call, no
- * argv read and no listener, which test-engines' census holds over the whole
- * file. A refusal of the numbers is returned in words for the caller to say:
- * run() returns it, and the CLI prints it and exits 2. On the command line,
- * only the lease pair is returned so: a value that is malformed or breaks its
- * flag's rule (`--workers 0`, `--limit 0`, past a bound) is refused by the
- * scanner the CLI hands in (cli.ts's commandLine), which exits itself, as it
- * always has. The start's refusals are said through the run's writer.
+ * argv read and no process listener, which test-engines' census holds over the
+ * whole file. A refusal of the numbers is returned in words for the caller to
+ * say: run() returns it, and the CLI prints it and exits 2. On the command
+ * line, only the lease pair is returned so: a value that is malformed or
+ * breaks its flag's rule (`--workers 0`, `--limit 0`, past a bound) is refused
+ * by the scanner the CLI hands in (cli.ts's commandLine), which exits itself,
+ * as it always has. The start's refusals are said through the run's writer.
  */
 
-import { leaseRefusal, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS, type Admit } from "./lease.ts";
-import { lookupOutage, MAX_CALL_TIMEOUT_S, probeAtStart, regateMessage, throughOutage, waitAtStart, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
+import type { SQL } from "bun";
+import { admitted, leaseRefusal, DEFAULT_HEARTBEAT_S, DEFAULT_TTL_S, heartbeatFor, MAX_BATCH, MAX_WORKERS, sleepUnless, type Admit, type PassStop } from "./lease.ts";
+import { databaseUnavailable, followedPass, lookupOutage, MAX_CALL_TIMEOUT_S, probeAtStart, regateMessage, throughOutage, waitAtStart, workerIdentity, type FollowerRefusal, type Probe, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
+import { printFailures } from "./claim-loop.ts";
+import { passStamper, stampKey, type MalformedBlock, type PassStamper, type StampingWorker } from "./pass-stamp.ts";
 import type { CommandLine, optionReader, Writer } from "./cli.ts";
 
 // ── The numbers, from run()'s options ───────────────────────────────────────
@@ -315,4 +321,365 @@ export async function startWait(start: PassStart, o: {
   if (waited === null) return start.stoppedWaiting();
   if (waited !== "up") return start.refused(waited.refused.kind, waited.refused.line);
   return null;
+}
+
+// ── The stop ─────────────────────────────────────────────────────────────────
+
+/**
+ * A run's stop (db/lease.ts's PassStop), and the state it sets, which the engine reads as its run goes. The run
+ * hands `stop` to its caller (onPass), where the CLI installs its signal handlers: before that a signal ends the
+ * CLI at once. A first stop lets each worker finish the thought in hand and claim no more. One while already
+ * stopping — a second, or the first after a refusal or a throw stopped the workers — is the hard stop: every
+ * worker's leases released at once (`release`, the engine's), the CLI exiting 130 when that settles. A caller's
+ * signal is a first stop in words that promise no second (`abort`, through `hearCaller`). After the run has returned
+ * (`detach`, run()'s), there is no pass to stop, and the caller's listener is gone.
+ *
+ * Where the engines differ, they pass the difference: `once`, whether a second hard call returns the first one's
+ * release rather than releasing again (extraction's and re-tag's do; consolidation's releases again); and
+ * `hardFirst`, whether the hard stop aborts `onHardStop` before `onStop` (consolidation's and re-tag's) or after
+ * (extraction's). Each is as the engine's copy had it.
+ */
+export class PassStops {
+  /**
+   * A stop was asked for, or the engine ends the run on its own (a refusal, a throw, a reason of its own): each
+   * worker finishes the thought in hand and claims no more.
+   */
+  stopping = false;
+  /**
+   * Set by the hard stop alone, which has returned every worker's leases: a worker writes and releases nothing
+   * more — the thought in hand is the pool's again, and may already be another worker's.
+   */
+  get hardStopped(): boolean {
+    return this.hard;
+  }
+  private hard = false;
+  /**
+   * The pass's own wake, a new one for each pass (FollowedPasses makes it, so an abort ends one pass's waits and not
+   * every later pass's): a worker pausing on the provider, or waiting at the admit gate, wakes on it. The stop, first
+   * or hard, aborts the pass's current one; so does, under --follow, another worker's provider outage, which ends the
+   * pass after the thought in hand (SMD-2599); and so do re-tag's refusals and throws. For those, the other engines
+   * abort FollowedPasses' `ends` alone, which wakes a worker at the admit gate but not one pausing on the provider:
+   * that one sleeps its pause out.
+   */
+  halt = new AbortController();
+  /**
+   * Aborted by the first stop (the hard stop finds it aborted, or aborts it): a follower's sleep between polls and
+   * its wait for the provider, the admit gate, and the calls waiting for a model-call slot wake on it, so none holds
+   * run() on a stopping pass (SMD-2401); the sleeps through db/lease.ts's sleepUnless, which keeps nothing per sleep.
+   * A transient pause wakes on `halt`, which the first stop aborts too.
+   */
+  readonly onStop = new AbortController();
+  /** Aborted by the hard stop: the model call in hand, and any window or retry after it (SMD-1794). */
+  readonly onHardStop = new AbortController();
+  /** The hard stop's release, returned again to a second hard call where `once`. */
+  private hardRelease: Promise<unknown> | null = null;
+
+  constructor(private readonly o: {
+    /** Aborted when the run returns. */
+    detach: AbortSignal;
+    /** The lease, as the second signal's line names it. */
+    ttl: number;
+    err: (line: string) => void;
+    /** A line said beside the run, where a writer that throws does not end it (the engine's errAside). */
+    errAside: (line: string) => void;
+    /** Every worker's leases released, for the hard stop; `how` is the stop's (a scheduler's cut). */
+    release: (how?: { cut?: boolean }) => Promise<unknown>;
+    once: boolean;
+    hardFirst: boolean;
+  }) {}
+
+  /** The pass's stop, which the run hands its caller. */
+  readonly stop: PassStop = (how) => {
+    if (this.o.detach.aborted) return null;
+    if (this.stopping) {
+      if (this.o.once && this.hardRelease) return this.hardRelease;
+      this.hard = true;
+      if (this.o.hardFirst) {
+        this.onHardStop.abort();
+        this.onStop.abort();
+      } else {
+        this.onStop.abort();
+        this.onHardStop.abort();
+      }
+      this.halt.abort();
+      // The state set and the release started before the line is written: a writer that throws neither keeps the
+      // leases nor leaves the workers writing.
+      const release = this.o.release(how);
+      if (this.o.once) this.hardRelease = release;
+      this.o.err(`\n  second signal — exiting now; leases not returned in time expire within ${this.o.ttl} s`);
+      return release;
+    }
+    this.stopping = true;
+    this.onStop.abort();
+    this.halt.abort();
+    this.o.err("\n  stopping after the current thought; unfinished claims go back to the pool (again to exit now)");
+    return null;
+  };
+
+  /** A caller's signal: a first stop, in words that promise no second. */
+  readonly abort = (): void => {
+    if (this.stopping) return;
+    this.stopping = true;
+    this.onStop.abort();
+    this.halt.abort();
+    this.o.errAside("\n  stopping after the current thought; unfinished claims go back to the pool");
+  };
+
+  /** The caller's signal heard as `abort` until the run returns. */
+  hearCaller(signal: AbortSignal | undefined): void {
+    signal?.addEventListener("abort", this.abort, { once: true, signal: this.o.detach });
+  }
+}
+
+// ── The pass ─────────────────────────────────────────────────────────────────
+
+/**
+ * A follower's heartbeat (db/pass-stamp.ts, SMD-2261): stamped after every pass and re-stamped while one runs. A
+ * one-shot run stamps nothing. A caller's stamper stands in for the engine's row (the sleep scheduler's, SMD-1794).
+ * `onError` hears the row's first failed write, and the first after a write succeeds again (passStamper's); by
+ * default it blames the role, and says the follower goes on.
+ */
+export function followerStamper(o: {
+  sql: SQL;
+  worker: StampingWorker;
+  job: string;
+  follow: number;
+  /** run()'s option: the caller's stamper, or null for none; undefined, the engine's own row. */
+  stamper: PassStamper | null | undefined;
+  err: Writer["err"];
+  onError?: (e: Error) => void;
+}): PassStamper | null {
+  if (o.stamper !== undefined) return o.follow ? o.stamper : null;
+  if (!o.follow) return null;
+  return passStamper({
+    sql: o.sql, worker: o.worker, job: o.job, intervalS: o.follow,
+    onError: o.onError ?? ((e) => o.err(`  heartbeat ${stampKey(o.worker, o.job)} not written: ${e.message.split("\n")[0]} — a role needs the worker grant group (INSERT, UPDATE on ob1_config); the follower goes on`)),
+  });
+}
+
+/**
+ * A run's passes. Each is stamped on the follower's row; under --follow, one a database outage ended runs again once
+ * the database answers (followedPass, SMD-2599). A pass in which a worker found the provider not answering is followed
+ * by the engine's wait for it. Under --follow, the passes poll until the run stops or reaches its --limit. Each pass
+ * makes its own `halt` (PassStops') and, where `gateEachPass`, its own `ends` and `gate`, so that one pass's abort
+ * does not end every later pass's waits. It then returns the leases a worker could not return as it ended, a small
+ * write and no new work, and takes the admit gate (SMD-3379 PR 1b) before its own writes. The engine's pass, its
+ * counts and its wait for the provider are its own.
+ */
+export class FollowedPasses<C> {
+  /**
+   * The word stamped after a pass: "failed" when a worker of it stopped on the provider still failing after its
+   * pauses — the provider down, not a thought it cannot read (consolidate.ts's review pass 2: counting rows done
+   * against rows failed read a down judge as ok); "ok" for one with work otherwise; an idle poll keeps the last word.
+   */
+  outcome: "ok" | "failed" = "ok";
+  /** The provider answered after a wait: the next poll runs at once (re-embed's rule, SMD-2636 PR 2). */
+  pollNow = false;
+  /**
+   * Aborted when the pass ends for a reason of its own — the provider's refusal, a worker's throw — so a worker
+   * waiting at the admit gate wakes to it, as one pausing on a provider error wakes on `halt`.
+   */
+  ends = new AbortController();
+  /**
+   * What the admit gate waits on: the first stop, `halt` and `ends`, made new with each pass where `gateEachPass`
+   * (SMD-3379 PR 1b-1, review pass 1); else the first stop alone.
+   */
+  gate: AbortSignal;
+
+  constructor(private readonly o: {
+    /** followerStamper's. */
+    stamper: PassStamper | null;
+    /** Whether the row is the engine's own: run()'s `stamper` option was not given (followerStamper's undefined). */
+    own: boolean;
+    follow: number;
+    stops: PassStops;
+    sql: SQL;
+    writer: Writer;
+    /** The engine's pass, which returns its counts. */
+    pass: () => Promise<C>;
+    /** The leases workers could not return as they ended, returned as each pass begins (SMD-2599). */
+    unreturned: { returnAll: () => Promise<unknown> };
+    /** How many workers have stopped on the provider; the count only rises. */
+    providerStops: () => number;
+    /** Whether the last pass found nothing to do. */
+    idle: () => boolean;
+    /** The run's provider outage: `reason` is set when a worker finds the provider not answering. */
+    outage: { reason: string | null };
+    /** The engine's wait for its provider after such a pass. */
+    waitForProvider: (wake: AbortSignal) => Promise<void>;
+    /** The last judged block, stamped with each pass (extraction's, SMD-2266); none, a stamp without one. */
+    block?: () => MalformedBlock | null;
+    /** The scheduler's admit gate (SMD-3379 PR 1b), when it drives the pass. */
+    admit: Admit | undefined;
+    /** Whether each pass makes its own `ends` and `gate`: re-tag's always, the others' under the admit gate. */
+    gateEachPass: boolean;
+    /** What the pass returns when a stop ends its wait at the admit gate: the run ends with no pass. */
+    atGate: () => Promise<C>;
+  }) {
+    this.gate = o.gateEachPass ? AbortSignal.any([o.stops.onStop.signal, o.stops.halt.signal, this.ends.signal]) : o.stops.onStop.signal;
+  }
+
+  /** The pass in the row's `during`, setting `outcome`. One that throws ends the run, the row ended failed first. */
+  private async stamped(): Promise<C> {
+    const { stamper } = this.o;
+    const at = this.o.providerStops();
+    const run = async (): Promise<C> => {
+      const { stops } = this.o;
+      stops.halt = new AbortController();
+      if (this.o.gateEachPass) {
+        this.ends = new AbortController();
+        this.gate = AbortSignal.any([stops.onStop.signal, stops.halt.signal, this.ends.signal]);
+      }
+      await this.o.unreturned.returnAll();
+      if (this.o.admit && !(await admitted(this.o.admit, this.gate))) return this.o.atGate();
+      return this.o.pass();
+    };
+    try {
+      const counted = await (stamper ? stamper.during(run()) : run());
+      if (this.o.providerStops() > at) this.outcome = "failed";
+      else if (!this.o.idle()) this.outcome = "ok";
+      return counted;
+    } catch (e) {
+      // A database outage is no end under --follow: followedPass waits it out (SMD-2599), and an ended stamp would
+      // say so for every pass after it.
+      if (!(this.o.follow && databaseUnavailable(e))) await stamper?.end("failed");
+      throw e;
+    }
+  }
+
+  /** A pass a database outage does not end (followedPass, SMD-2599): its counts, or null when a stop ended its wait. */
+  followed(): Promise<C | null> {
+    const { stamper, stops } = this.o;
+    return followedPass({
+      pass: () => this.stamped(),
+      // A worker found the provider not answering and ended the pass (SMD-2599): the row says so, and stays a
+      // running follower's while the engine probes, so preflight reads it alive, not stale (SMD-2261).
+      afterPass: async () => {
+        if (this.o.outage.reason === null || stops.stopping) return;
+        await stamper?.stamp("failed", this.o.block?.());
+        await (stamper ? stamper.during(this.o.waitForProvider(stops.onStop.signal)) : this.o.waitForProvider(stops.onStop.signal));
+      },
+      follow: !!this.o.follow,
+      check: () => this.o.sql`SELECT 1`,
+      wake: stops.onStop.signal,
+      writer: this.o.writer,
+    });
+  }
+
+  /**
+   * A follower's polls after its first pass, whose counts are `first`: each pass stamped, the first's included, until
+   * the run stops or reaches its --limit. Returns the last pass's counts, or null when a stop ended its wait for the
+   * database. `beforePass` runs before each poll's pass; `afterPass` after each pass, the first's included, before its
+   * stamp.
+   */
+  async poll(first: C | null, o: { limitReached: () => boolean; beforePass?: () => Promise<void>; afterPass?: () => void }): Promise<C | null> {
+    const { stamper, stops } = this.o;
+    let after = first;
+    o.afterPass?.();
+    await stamper?.stamp(this.outcome, this.o.block?.());
+    while (!stops.stopping && !o.limitReached()) {
+      if (!this.pollNow) await sleepUnless(this.o.follow * 1000, stops.onStop.signal);
+      this.pollNow = false;
+      if (stops.stopping) break;
+      await o.beforePass?.();
+      after = await this.followed();
+      o.afterPass?.();
+      await stamper?.stamp(this.outcome, this.o.block?.());
+    }
+    return after;
+  }
+
+  /**
+   * The follower ends — a signal, its --limit, or the provider refusing the request itself (`configError`) — and its
+   * row says so: its age then warns, as it should. The provider's refusal is named on the engine's own row (SMD-3214);
+   * a caller's row, which a driven pass stamps through, names its own.
+   */
+  async end(configError: string | null): Promise<void> {
+    const { stamper } = this.o;
+    if (configError && this.o.own) stamper?.refused?.("provider");
+    await stamper?.end(configError ? "failed" : "stopped", this.o.block?.());
+  }
+}
+
+/**
+ * The banner's line of the run's workers: how many, the rows a claim takes, the lease and its heartbeat, the model
+ * call's timeout where the engine sets one (re-tag's calls keep the configured one, and its line names none), then
+ * --limit and --follow.
+ */
+export function workersBanner(o: { workers: number; batch: number; ttl: number; heartbeat: number; timeoutS?: number; limit: number; follow: number }): string {
+  return `\n  ${o.workers} worker(s), ${o.batch} per claim, ${o.ttl} s leases renewed every ${o.heartbeat} s${o.timeoutS === undefined ? "" : `, ${o.timeoutS} s per model call`}${o.limit ? `, stopping after ${o.limit}` : ""}${o.follow ? `, then polling every ${o.follow} s` : ""}\n`;
+}
+
+/**
+ * The pass's workers: every one, or a single one while the pass retries the last outage's suspects (`isolated`,
+ * SMD-2641), which it says. A worker that throws — a Writer that throws, a follower's database error that ends it
+ * (SMD-2636 PR 4) — stops the rest after the thought in hand (`stop`, the engine's). The pass then rejects with its
+ * error once they have all ended, not while they still hold rows and the client.
+ */
+export async function passWorkers(o: { workers: number; isolated: boolean; suspected: number; err: Writer["err"] }, worker: (n: number) => Promise<void>, stop: () => void): Promise<void> {
+  if (o.isolated) o.err(`  retrying the last outage's ${o.suspected} suspect thought(s) one at a time${o.workers > 1 ? `, one worker, before the pass goes back to ${o.workers}` : ""}; one that errs again alone is blamed only on a one-token call made at once`);
+  const ends = await Promise.allSettled(Array.from({ length: o.isolated ? 1 : o.workers }, (_, i) => worker(i).catch((e: unknown) => {
+    stop();
+    throw e;
+  })));
+  const thrown = ends.find((r): r is PromiseRejectedResult => r.status === "rejected");
+  if (thrown) throw thrown.reason;
+}
+
+/**
+ * The run's progress line, at most every 3 s and at a pass's end (`force`): the thoughts finished of those it takes,
+ * the rate, the engine's own counts (`counts`), the failures and the time left at that rate. Consolidation's and
+ * extraction's; re-tag says its own, without a rate.
+ */
+export function rateProgress(o: {
+  out: Writer["out"];
+  limit: number;
+  /** When the run began, Date.now()'s. */
+  started: number;
+  /** The thoughts done and failed so far, and the pool's size as the passes have read it. */
+  tally: () => { done: number; failed: number; total: number };
+  counts: () => string;
+}): (force?: boolean) => void {
+  const last = { at: 0 };
+  return (force = false) => {
+    const now = Date.now();
+    if (!force && now - last.at < 3000) return;
+    last.at = now;
+    const { done, failed, total } = o.tally();
+    const of = o.limit ? Math.min(o.limit, total) : total;
+    const rate = done / Math.max((now - o.started) / 1000, 0.001);
+    const eta = rate > 0 ? Math.round(Math.max(of - done - failed, 0) / rate) : null;
+    o.out(`  ${done + failed}/${of}  ${rate.toFixed(2)}/s  ` + o.counts() + (failed ? `  ${failed} failed` : "") + (eta !== null ? `  ~${eta}s left` : ""));
+  };
+}
+
+/**
+ * A follower stopped while it waited for the database (SMD-2599): the counts cannot be read, and are not guessed.
+ * `unread` names what else the summary reads ("the queue"). Returns the run's exit code: 2 on the provider's refusal,
+ * else 130 after a hard stop, else 0.
+ */
+export function stoppedForDatabase(o: { err: Writer["err"]; summary: boolean; unread?: string; configError: string | null; hardStopped: boolean }): number {
+  if (o.summary) o.err(`\n  stopped while the database was not answering: the pool's counts${o.unread ? ` and ${o.unread}` : ""} are not read — --status reads them once it answers`);
+  if (o.configError) o.err(`\n  The provider refused the request itself: ${o.configError.slice(0, 300)}`);
+  return o.configError ? 2 : o.hardStopped ? 130 : 0;
+}
+
+/** The failed rows, the newest ten, under their remedy (claim-loop.ts's printFailures). */
+export async function failedRows(o: { sql: SQL; job: string; err: Writer["err"] }, failed: number): Promise<void> {
+  o.err(`\n  failed rows (${Math.min(failed, 10)} of ${failed}) — fix the cause and re-run with --retry-failed:`);
+  await printFailures(o.sql, o.job, o.err);
+}
+
+/**
+ * What a run leaves in the pool: rows still leased, unless it stopped, and rows still pending, unless it stopped or
+ * reached its --limit. `holders` adds how a holder is found and a dead one's rows returned (consolidation's and
+ * extraction's).
+ */
+export function leftInPool(after: { claimed: number; pending: number }, o: { err: Writer["err"]; ttl: number; stopping: boolean; limitReached: () => boolean; holders: boolean }): void {
+  if (after.claimed > 0 && !o.stopping) {
+    o.err(`\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within ${o.ttl} s of the holder's last heartbeat${o.holders ? "; --status names each holder, and a dead one's rows return at once with SELECT release_claims_for_worker(job, worker_id)" : ""}.`);
+  }
+  if (after.pending > 0 && !o.stopping && !o.limitReached()) {
+    o.err(`\n  ${after.pending} row(s) are still pending: every worker stopped before the pool was empty. Re-run.`);
+  }
 }

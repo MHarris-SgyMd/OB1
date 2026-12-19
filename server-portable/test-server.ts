@@ -10124,17 +10124,15 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   const say = await import("./render.ts");
   const text = (r: { content: { text: string }[] }) => r.content[0].text;
 
-  // The operation's own words and its schema. The description carries the cost and the least time (the maintainer's word: the cost in the tool's own description), and, before it says what an order does, that no MCP server holds a stream yet (SMD-4347 turns them on; until SMD-4493's PR 3b it said that nothing applies an order); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 160 cleans it; neither holds a NUL or a lone surrogate.
+  // The operation's own words and its schema. The description carries the cost and the least time (the maintainer's word: the cost in the tool's own description), and no longer that no MCP server holds a stream yet, which it said until SMD-4347's last pull request turned them on (and until SMD-4493's PR 3b, that nothing applies an order); the name is taken as given, 1 to 512 characters, and the reason is not blank once cleaned as 160 cleans it; neither holds a NUL or a lone surrogate.
   const spec = SPECS.end_listen_streams;
   const input = z.object(spec.inputSchema).strict();
   const taken = (name: unknown, reason: unknown = "why") => input.safeParse({ name, reason }).success;
   const c = (...codes: number[]) => String.fromCharCode(...codes);
   const asGiven = input.safeParse({ name: "  Büro laptop\t", reason: " why " });
   const blankReasons = [" ", "\t\n", c(0x200b), c(0xad), c(0x2060), c(0xfeff), c(1), c(0x7f), c(0x85), ` ${c(0x200b)} ${c(0x1f)}`];
-  assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && !/applies an order yet|next change|recorded and ends nothing/.test(spec.description)
+  assert(/THE COST: the caller's live streams go with the dead ones/.test(spec.description) && /refused for 20 minutes after the last/.test(spec.description) && !/applies an order yet|next change|recorded and ends nothing/.test(spec.description) && /[Nn]o (MCP )?servers? holds? [a-z ]{0,20}yet|holds a (listen )?stream yet|SMD-4347 turns them on|until one does, an order is recorded and has nothing to end/.exec(spec.description) === null
       && /the MCP server ends the streams that name opened before the order at its next pass/.test(spec.description) && /an order it cannot read waits for the pass that reads it/.test(spec.description)
-      && spec.description.indexOf("No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end.") > 0
-      && spec.description.indexOf("No MCP server holds a listen stream yet") < spec.description.indexOf("the MCP server ends the streams that name opened before the order")
       && /exactly as keyed `\/health` shows it under `listen`/.test(spec.description) && /Operator only/.test(spec.description) && /512 characters at most/.test(spec.description)
       && /to keep a caller out, revoke its key/.test(spec.description) && /at its next pass, within about a minute, each with a closing frame, and gives their places back/.test(spec.description)
       && /a client that reopens five times in an hour may then wait about six hours for a new list of tools \(Claude Code's documentation\), its calls going on meanwhile/.test(spec.description) && spec.annotations.openWorldHint === false
@@ -10143,7 +10141,7 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
       && taken("n".repeat(512)) && !taken("n".repeat(513)) && !taken("") && taken(" ") && !taken(`a${c(0)}b`) && !taken(`a${c(0xd800)}b`) && !taken(`a${c(0xdc00)}`) && taken(`a${c(0xd83d, 0xde00)}b`)
       && taken("x", "r".repeat(500)) && !taken("x", "r".repeat(501)) && !taken("x", "") && !taken("x", `why${c(0)}`) && !taken("x", `why${c(0xd800)}`) && blankReasons.every((r) => !taken("x", r)) && taken("x", `${c(0x200b)}why`)
       && !input.safeParse({ name: "x", reason: "why", force: true }).success,
-    `end_listen_streams' spec: its description says that it is an operator's alone, the cost, the six hours a client may wait and that its calls go on, the 20 minutes, the minute to the next pass and its closing frame, the name as keyed /health shows it and its 512 characters, what keeps a caller out, that the streams ended are those opened before the order, that an order unread waits, and, before what an order does, that no MCP server holds a stream yet; not read-only, not idempotent, not destructive, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
+    `end_listen_streams' spec: its description says that it is an operator's alone, the cost, the six hours a client may wait and that its calls go on, the 20 minutes, the minute to the next pass and its closing frame, the name as keyed /health shows it and its 512 characters, what keeps a caller out, that the streams ended are those opened before the order, that an order unread waits, and none of the words of the sentence that said no MCP server holds a stream yet (the old sentence's own words: a new sentence of its sense is not this row's to find; ${JSON.stringify(/[Nn]o (MCP )?servers? holds? [a-z ]{0,20}yet|holds a (listen )?stream yet|SMD-4347 turns them on|until one does, an order is recorded and has nothing to end/.exec(spec.description)?.[0] ?? "none found")}); not read-only, not idempotent, not destructive, not open-world; the name is taken as given, white space and all, 1 to 512 characters, no NUL and no lone surrogate; the reason at most 500, no NUL, no lone surrogate, and not blank once cleaned (${blankReasons.map((r) => taken("x", r)).join(",")}); no other argument`);
   assert(REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED === 503 && REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON === 409 && REFUSAL_STATUS.REFUSED_NOT_OPERATOR === 403
       && ROUTES.end_listen_streams.method === "POST" && ROUTES.end_listen_streams.path === "/v1/listen-streams/orders" && ROUTES.end_listen_streams.ok === 200,
     `the route is POST /v1/listen-streams/orders, answering 200; the registry away is a 503, an order too soon a 409, a key that is no operator's a 403 (${REFUSAL_STATUS.LISTEN_ORDER_UNATTRIBUTED}/${REFUSAL_STATUS.LISTEN_ORDER_TOO_SOON})`);
@@ -10211,12 +10209,12 @@ console.log("\n[36f-2] An operator's order that ends one caller's listen streams
   // A name with what JSON escapes: a quote, a backslash, a line's end. The text has it as JSON writes it.
   const tricky = 'a"b\\c\nd';
   const escaped = text(valueOf(tricky, "op", "gone"));
-  assert(text(rMade) === `Ordered (order ${ID}): the listen streams held under " Laptop" that were opened before this order. No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end. A server that holds them ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z.`
+  assert(text(rMade) === `Ordered (order ${ID}): the listen streams held under " Laptop" that were opened before this order. The MCP server ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until 2026-11-30T20:41:13.755Z.`
       && rMade.isError !== true && sv.order.id === ID && sv.order.caller === null && sv.order.orderedBy === "op-key" && sv.order.orderedAt === "2026-11-30T20:21:13.755Z" && sv.leastSeconds === 1200 && sv.againAt === "2026-11-30T20:41:13.755Z"
       && !JSON.stringify(rMade).includes("its client is gone") && !JSON.stringify(plain).includes("gone")
       && (plain.structuredContent as Value).order.caller === "oauth:op+gui" && (plain.structuredContent as Value).order.orderedBy === "claude-code@laptop"
-      && (odd.structuredContent as Value).order.caller === null && (odd.structuredContent as Value).order.orderedBy === null && text(odd).includes(`held under ${JSON.stringify(longName)} that were opened before this order. No MCP server`) && umlaut.order.caller === null
-      && escaped.includes(`held under ${JSON.stringify(tricky)} that were opened before this order. No MCP server`) && !escaped.includes("\n")
+      && (odd.structuredContent as Value).order.caller === null && (odd.structuredContent as Value).order.orderedBy === null && text(odd).includes(`held under ${JSON.stringify(longName)} that were opened before this order. The MCP server ends`) && umlaut.order.caller === null
+      && escaped.includes(`held under ${JSON.stringify(tricky)} that were opened before this order. The MCP server ends`) && !escaped.includes("\n")
       && rAgent.isError === true && text(rAgent).includes("This key, op-key, is classified agent") && text(rAgent).startsWith("Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
       && rSoon.isError === true && text(rSoon) === `Refused: an order on this name (${ID}) was made at 2026-11-30T20:21:13.755Z, and the least time between two is 1200 seconds, since each order has every live client of the caller open its stream again. The next may be made after 2026-11-30T20:41:13.755Z.`
       && (rSoon.structuredContent as Record<string, unknown>).orderId === ID && (rSoon.structuredContent as Record<string, unknown>).againAt === "2026-11-30T20:41:13.755Z"
@@ -11915,9 +11913,9 @@ console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517
   assert(said(tieA) === "SMD-1>SMD-2:relates_to@SMD-9:blocks" && said(tieB) === said(tieA), `a tie in the ticket between's relation goes to the relation's order, whatever the input order (${said(tieA)} | ${said(tieB)})`);
 }
 
-console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's board (SMD-4517 PR 2): one read for the listed tickets, grouped by row, its claims live or lapsed, a guard for a neighbour with none; under the agenda's ceiling, or what is left of plan_context's deadline; out of time or failed, every row's note null and said once; the order the agenda's, with the note or without; the nearest first, a lapsed claim first among the equally near; the words, the waiting state, the budget's cut");
+console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's board (SMD-4517 PR 2): one read for the listed tickets, grouped by row, its claims live or lapsed, a guard for a neighbour with none; under the agenda's ceiling, or what is left of plan_context's deadline; out of time or failed, every row's note null and said once; the order the agenda's, with the note or without; one link away alone (SMD-5415), one holding a lapsed claim first; the words, the waiting state, the budget's cut");
 {
-  const { neighboursOf, withNeighbours, NEIGHBOURS_CEILING_MS } = await import("./core/neighbours.ts");
+  const { neighboursOf, withNeighbours, groupNeighbours, NEIGHBOURS_CEILING_MS } = await import("./core/neighbours.ts");
   const { agenda: agendaRead } = await import("./core/agenda.ts");
   const { boardOf, budgetPlan, TICKET_LABELS, BOARD_SHOWN } = await import("./core/plan.ts");
   const say = await import("./render.ts");
@@ -11946,9 +11944,9 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   const read = await neighboursOf(nStore(answer) as never, ["SMD-1", "SMD-5", "SMD-1", "SMD-9"], { timeoutMs: 500 });
   const readAsk = asks.splice(0);
   assert(readAsk.length === 1 && JSON.stringify(readAsk[0]) === JSON.stringify({ keys: ["SMD-1", "SMD-5", "SMD-9"], opts: { timeoutMs: 500 } }) && read.failed === null && read.waitingUnread === null
-      && said(read.by.get("SMD-1")) === "SMD-4:blocked_by[lapsed] SMD-3:relates_to@SMD-2[live]" && said(read.by.get("SMD-5")) === "SMD-6:original[live PR 2,live PR 3,live PR 4]" && !read.by.has("SMD-9")
+      && said(read.by.get("SMD-1")) === "SMD-4:blocked_by[lapsed]" && said(read.by.get("SMD-5")) === "SMD-6:original[live PR 2,live PR 3,live PR 4]" && !read.by.has("SMD-9")
       && read.by.get("SMD-5")?.[0].claims[0].waiting?.state === "maintainer" && read.by.get("SMD-1")?.[0].claims[0].expiresAt === UNTIL && !JSON.stringify([...read.by.values()]).includes("\"id\""),
-    `one read of the distinct keys under the deadline; each claimed neighbour under its row, the nearest first, its claims live or lapsed, their pieces and waiting state, a neighbour with no claim dropped, no claim id (${said(read.by.get("SMD-1"))} | ${said(read.by.get("SMD-5"))})`);
+    `one read of the distinct keys under the deadline; each claimed neighbour one link away under its row, its claims live or lapsed, their pieces and waiting state; one two links away through a settled ticket left out (SMD-5415), and a neighbour with no claim; no claim id (${said(read.by.get("SMD-1"))} | ${said(read.by.get("SMD-5"))})`);
   // No keys, nothing asked; no time left, nothing asked and said as the deadline; a cancelled statement the deadline too, unlogged; any
   // other failure, and a 57014 with no deadline of ours, failed and logged once each.
   const logged: string[] = [], realError = console.error;
@@ -11966,7 +11964,7 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
       && logged.length === 2 && logged[0].startsWith("neighbours: the claimed neighbours read failed (42501): permission denied") && logged[1].startsWith("neighbours: the claimed neighbours read failed (57014)"),
     `no keys asks nothing; no time left asks nothing and is the deadline; a cancelled statement the deadline, unlogged; any other failure, or a cancel no deadline of ours made, failed and logged (${shortAsks.length} asked; ${logged.map((l) => l.slice(0, 60)).join(" | ")})`);
   const rows = [{ kind: "ticket", key: "SMD-1" }, { kind: "item", key: "an item" }, { kind: "ticket", key: "SMD-9" }];
-  assert(JSON.stringify(withNeighbours(rows, read).map((r) => said(r.claimedNeighbours))) === JSON.stringify(["SMD-4:blocked_by[lapsed] SMD-3:relates_to@SMD-2[live]", "", ""])
+  assert(JSON.stringify(withNeighbours(rows, read).map((r) => said(r.claimedNeighbours))) === JSON.stringify(["SMD-4:blocked_by[lapsed]", "", ""])
       && withNeighbours(rows, broken).every((r) => r.claimedNeighbours === null),
     "a ticket's note from the read, an open item's and a ticket with none empty; a read that did not answer leaves every row's null");
 
@@ -11992,16 +11990,16 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   const agItems = ag.ok ? ag.value.items : [];
   assert(agAsks.length === 1 && JSON.stringify(agAsks[0]) === JSON.stringify({ keys: ["SMD-1", "SMD-5", "SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS } })
       && order(ag) === `1:SMD-1:4 2:SMD-5:3 3:${ITEM}:3 4:SMD-9:2` && agFailed?.ok && order(agFailed) === order(ag)
-      && said(agItems[0]?.claimedNeighbours) === "SMD-4:blocked_by[lapsed] SMD-3:relates_to@SMD-2[live]" && said(agItems[2]?.claimedNeighbours) === "" && said(agItems[3]?.claimedNeighbours) === ""
+      && said(agItems[0]?.claimedNeighbours) === "SMD-4:blocked_by[lapsed]" && said(agItems[2]?.claimedNeighbours) === "" && said(agItems[3]?.claimedNeighbours) === ""
       && ag.ok && ag.value.neighboursUnread === null && agFailed.value.neighboursUnread === "failed" && agFailed.value.items.every((i) => i.claimedNeighbours === null),
     `the agenda asks the read for its tickets alone under its ceiling; the list, ranks and order are the store's with the note or without; a failed read every row's note null and said why (${order(ag)} | ${JSON.stringify(agAsks[0]?.opts)})`);
   const agText = ag.ok ? text(say.renderAgenda(ag)) : "";
   const agFailedText = agFailed?.ok ? text(say.renderAgenda(agFailed)) : "";
-  assert(agText.includes(`1. ticket SMD-1 ("Todo") "SMD-1" — 4: urgent (4) [claimed neighbours: SMD-4, which is blocked by this ticket, a lapsed claim by "claude-code", never released; SMD-3, which relates to SMD-2 (settled), which relates to this ticket, claimed by "claude-code" until ${UNTIL}: check before starting, a lapsed claim may be work paused elsewhere]`)
+  assert(agText.includes(`1. ticket SMD-1 ("Todo") "SMD-1" — 4: urgent (4) [claimed neighbour: SMD-4, which is blocked by this ticket, a lapsed claim by "claude-code", never released: check before starting, a lapsed claim may be work paused elsewhere]`)
       && agText.includes(`2. ticket SMD-5 ("Todo") "SMD-5" — 3: high (3) [claimed neighbour: SMD-6, which is the original this ticket duplicates, claimed by "claude-code" (piece "PR 2") until ${UNTIL}, waiting on the maintainer and claimed by "claude-code" (piece "PR 3") until ${UNTIL} and 1 more claim: check before starting]`)
       && /\n4\. ticket SMD-9 \("Todo"\) "SMD-9" — 2: medium \(2\)\n/.test(agText) && !agText.includes("Claimed neighbours were not read") && !agText.includes("waiting states could not be read")
       && agFailedText.split("Claimed neighbours were not read (the read failed; the server's log says why): no row says whether a ticket near it is under a claim.").length === 2 && !agFailedText.includes("claimed neighbour"),
-    `a row's claimed neighbours in words: how each stands to it, at two links through the settled ticket, its claims live until their lease ends or lapsed, a piece and a waiting state, the claims past two counted; a row with none says nothing; a failed read said once (${agText.match(/1\. .*/)?.[0]?.slice(0, 160)})`);
+    `a row's claimed neighbours in words: how each stands to it, none two links away (SMD-5415), its claims live until their lease ends or lapsed, a piece and a waiting state, the claims past two counted; a row with none says nothing; a failed read said once (${agText.match(/1\. .*/)?.[0]?.slice(0, 160)})`);
   // The claims' waiting state not read: said once beside a note holding a live claim, never without a note.
   const unreadWaiting = await agendaRead(ctxWith({ ...answer, waitingUnread: "before_158" }) as never, P, I);
   const unreadNone = await agendaRead(ctxWith({ neighbours: [], claims: [], waitingUnread: "ungranted" }) as never, P, I);
@@ -12128,32 +12126,49 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
         && !loFlagged.includes("waiting states could not be read"),
       `a waiting state not read beside lapsed claims alone is no flag on the agenda, no entry on the board and no line, nor in the words for a value that flags one (${loAg.ok ? loAg.value.neighboursWaitingUnread : "refused"} ${JSON.stringify(loBoard.notes)})`);
   }
-  // Review pass 3, the maintainer's call: the nearest first, a neighbour holding a lapsed claim first only among the
-  // equally near; those counted past the ones said say how many hold a lapsed claim; the waiting line and the board's
-  // entry judged on the claims said, after the budget.
+  // Review pass 3, the maintainer's call: a neighbour holding a lapsed claim first among the equally near, and since
+  // SMD-5415 the note's are all one link away (the nearest-first order is claimed_neighbours', held in [37d]; two
+  // values built from its grouping hold the far case here); those counted past the ones said say how many hold a
+  // lapsed claim; the waiting line and the board's entry judged on the claims said, after the budget.
   {
     const { claimsUnread } = await import("./core/neighbours.ts");
-    // A live claim on the ticket's parent, one link away, and a lapsed one two links away: the parent first.
-    const parentLapsedFar = { neighbours: [one("SMD-100", "SMD-70", "parent"), two("SMD-100", "SMD-71", "relates_to", "SMD-72", "relates_to")],
-      claims: [claim("SMD-70"), claim("SMD-71", "lapsed")], waitingUnread: null };
-    const nearRead = await neighboursOf(nStore(parentLapsedFar) as never, ["SMD-100"]);
-    const board4 = await boardOf(boardStore(parentLapsedFar) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+    // A live claim on the ticket's parent and two lapsed ones, all one link away (SMD-5415: the note holds none
+    // further): the lapsed ones first; the board keeps one and counts the rest, saying how many hold a lapsed claim.
+    const parentTwoLapsed = { neighbours: [one("SMD-100", "SMD-70", "parent"), one("SMD-100", "SMD-71", "relates_to"), one("SMD-100", "SMD-72", "relates_to")],
+      claims: [claim("SMD-70"), claim("SMD-71", "lapsed"), claim("SMD-72", "lapsed")], waitingUnread: null };
+    const nearRead = await neighboursOf(nStore(parentTwoLapsed) as never, ["SMD-100"]);
+    const board4 = await boardOf(boardStore(parentTwoLapsed) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
     asks.splice(0);
     const cut4 = budgetPlan({ ...planValue, board: board4.board, notes: board4.notes, gaps: board4.gaps } as never);
     const line4 = text(say.renderPlanContext({ ok: true, value: cut4 } as never)).split("\n").find((l) => l.startsWith("1. ticket SMD-100 ")) ?? "";
-    assert(said(nearRead.by.get("SMD-100")) === "SMD-70:parent[live] SMD-71:relates_to@SMD-72[lapsed]" && cut4.board.available && cut4.board.ticketMore?.["SMD-100"]?.neighboursLapsed === 1
-        && line4.endsWith(`[claimed neighbours: SMD-70, which is the parent of this ticket, claimed by "claude-code" until ${UNTIL}; and 1 more, with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]`),
-      `a live claim on the parent one link away comes before a lapsed one two links away; the board keeps the parent and says the one it counts holds a lapsed claim, with the hint (${line4.slice(-190)})`);
-    // The agenda's three said live and near; of the two counted, two links away, one lapsed or both.
+    assert(said(nearRead.by.get("SMD-100")) === "SMD-71:relates_to[lapsed] SMD-72:relates_to[lapsed] SMD-70:parent[live]" && cut4.board.available && cut4.board.ticketMore?.["SMD-100"]?.neighboursLapsed === 1
+        && line4.endsWith(`[claimed neighbours: SMD-71, which relates to this ticket, a lapsed claim by "claude-code", never released; and 2 more, 1 with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]`),
+      `of three equally near, the two holding a lapsed claim come first; the board keeps one and says how many of the two it counts hold a lapsed claim, with the hint (${line4.slice(-190)})`);
+    // The budget and the words for a value that holds a neighbour two links away, as claimed_neighbours' grouping
+    // (groupNeighbours) gives one: the note's read gives none since SMD-5415, so a lapsed claim counted behind a live
+    // one said no longer comes from it (review pass 1 of SMD-5415 PR 2). The board keeps the parent, live and one link
+    // away, and counts the lapsed one two links away, which brings the hint.
+    const parentLapsedFar = { neighbours: [one("SMD-100", "SMD-70", "parent"), two("SMD-100", "SMD-71", "relates_to", "SMD-72", "relates_to")], claims: [claim("SMD-70"), claim("SMD-71", "lapsed")] };
+    const b4 = board4.board as unknown as { tickets: Record<string, unknown>[] };
+    const farBoard = { ...b4, tickets: b4.tickets.map((x, i) => (i === 0 ? { ...x, claimedNeighbours: groupNeighbours(parentLapsedFar as never).get("SMD-100") ?? [] } : x)) };
+    const cutFar = budgetPlan({ ...planValue, board: farBoard, notes: [], gaps: board4.gaps } as never);
+    const lineFar = text(say.renderPlanContext({ ok: true, value: cutFar } as never)).split("\n").find((l) => l.startsWith("1. ticket SMD-100 ")) ?? "";
+    assert(cutFar.board.available && cutFar.board.ticketMore?.["SMD-100"]?.neighboursLapsed === 1
+        && lineFar.endsWith(`[claimed neighbours: SMD-70, which is the parent of this ticket, claimed by "claude-code" until ${UNTIL}; and 1 more, with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]`),
+      `for a value with a neighbour two links away, the board keeps the live one on the parent and says the one it counts holds a lapsed claim, with the hint (${lineFar.slice(-190)})`);
+    // The agenda's words for a value whose three said are live and one link away, and whose two counted, two links
+    // away, hold no lapsed claim, one, or two: built from claimed_neighbours' grouping, as above (review pass 1 of
+    // SMD-5415 PR 2), since the note's read gives none two links away.
     const counted = (lapsedFar: number) => ({ neighbours: [one("SMD-1", "SMD-80", "relates_to"), one("SMD-1", "SMD-81", "relates_to"), one("SMD-1", "SMD-82", "relates_to"),
         two("SMD-1", "SMD-83", "relates_to", "SMD-89", "relates_to"), two("SMD-1", "SMD-84", "relates_to", "SMD-89", "relates_to")],
-      claims: [claim("SMD-80"), claim("SMD-81"), claim("SMD-82"), claim("SMD-83", lapsedFar > 0 ? "lapsed" : "live"), claim("SMD-84", lapsedFar > 1 ? "lapsed" : "live")], waitingUnread: null });
-    const lineOf = async (a: ReturnType<typeof counted>) => {
-      const ag = await agendaRead(ctxWith(a) as never, P, I);
-      return ag.ok ? text(say.renderAgenda(ag)).split("\n").find((l) => l.startsWith("1. ")) ?? "" : "";
+      claims: [claim("SMD-80"), claim("SMD-81"), claim("SMD-82"), claim("SMD-83", lapsedFar > 0 ? "lapsed" : "live"), claim("SMD-84", lapsedFar > 1 ? "lapsed" : "live")] });
+    const agValue = ag.ok ? ag.value : null;
+    const lineOf = (a: ReturnType<typeof counted>) => {
+      if (agValue === null) return "";
+      const value = { ...agValue, items: agValue.items.map((x, i) => (i === 0 ? { ...x, claimedNeighbours: groupNeighbours(a as never).get("SMD-1") ?? [] } : x)) };
+      return text(say.renderAgenda({ ok: true, value } as never)).split("\n").find((l) => l.startsWith("1. ")) ?? "";
     };
-    const [none0, one1, both2] = [await lineOf(counted(0)), await lineOf(counted(1)), await lineOf(counted(2))];
-    asks.splice(0);
+    const [none0, one1, both2] = [lineOf(counted(0)), lineOf(counted(1)), lineOf(counted(2))];
     assert(none0.endsWith("; and 2 more: check before starting]") && one1.endsWith("; and 2 more, 1 with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]")
         && both2.endsWith("; and 2 more, each with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]"),
       `those counted past the three said say how many hold a lapsed claim, and bring the hint (${one1.slice(-110)} | ${both2.slice(-110)})`);
@@ -12173,7 +12188,7 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
       `the board's waiting entry judged after the budget: a live claim cut behind a lapsed one takes the entry and the line with it; a live claim kept keeps both (${JSON.stringify(m5.after)} | ${JSON.stringify(l5.after)})`);
     // The agenda's words: three lapsed neighbours said, the live one counted: the value flags the waiting state (its
     // claims hold a live one), the words say no line (none said).
-    const lapsedSaid = { neighbours: [one("SMD-1", "SMD-85", "relates_to"), one("SMD-1", "SMD-86", "relates_to"), one("SMD-1", "SMD-87", "relates_to"), two("SMD-1", "SMD-88", "relates_to", "SMD-89", "relates_to")],
+    const lapsedSaid = { neighbours: [one("SMD-1", "SMD-85", "relates_to"), one("SMD-1", "SMD-86", "relates_to"), one("SMD-1", "SMD-87", "relates_to"), one("SMD-1", "SMD-88", "relates_to")],
       claims: [claim("SMD-85", "lapsed"), claim("SMD-86", "lapsed"), claim("SMD-87", "lapsed"), claim("SMD-88")], waitingUnread: "before_158" };
     const lsAg = await agendaRead(ctxWith(lapsedSaid) as never, P, I);
     asks.splice(0);
@@ -12248,6 +12263,26 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   assert(got.ok && got.value.ticket === "SMD-9" && JSON.stringify(gotAsk) === JSON.stringify([{ keys: ["SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS, known: true } }])
       && keys === "SMD-12:blocks[lapsed] SMD-11:relates_to@SMD-10[live PR 2]" && got.value.waitingRead === true && !("waitingUnread" in got.value) && !JSON.stringify(got.value).includes("\"id\""),
     `the ticket read as claim_work reads one and asked once under the agenda's ceiling; its neighbours alone, the nearest first, a released claim not listed, waitingRead true, no claim id (${keys})`);
+  // SMD-5415: the agenda's and plan_context's note, over the same answer, leaves out SMD-11, two links away through the
+  // settled SMD-10, which the operation lists for the agent runner.
+  {
+    const { neighboursOf } = await import("./core/neighbours.ts");
+    const note = await neighboursOf((await ctxOf(answer).store()) as never, ["SMD-9"]);
+    asks.splice(0);
+    const noteKeys = (note.by.get("SMD-9") ?? []).map((n) => `${n.key}${n.via ? `@${n.via.key}` : ""}`).join(" ");
+    assert(noteKeys === "SMD-12" && keys.includes("SMD-11:relates_to@SMD-10"),
+      `the note leaves out the neighbour two links away through a settled ticket, which claimed_neighbours lists (SMD-5415; note ${noteKeys} | operation ${keys})`);
+    // The operation's order, the nearest first (SMD-4517's review pass 3, the maintainer's call): a live claim on the
+    // parent, one link away, ahead of a lapsed one two links away. Held here since the note gives none two links away
+    // (review pass 1 of SMD-5415 PR 2).
+    const parentFar = { neighbours: [two("SMD-9", "SMD-71", "relates_to", "SMD-72", "relates_to"), one("SMD-9", "SMD-70", "parent")],
+      claims: [claim("SMD-71", "lapsed"), claim("SMD-70")], waitingUnread: null, known: ["SMD-9"] };
+    const ordered = await neighboursOp(ctxOf(parentFar) as never, P, { ticket: "SMD-9" } as never);
+    asks.splice(0);
+    const orderKeys = ordered.ok ? ordered.value.neighbours.map((n) => `${n.key}${n.via ? `@${n.via.key}` : ""}[${n.claims.map((c) => c.state).join(",")}]`).join(" ") : "refused";
+    assert(orderKeys === "SMD-70[live] SMD-71@SMD-72[lapsed]",
+      `claimed_neighbours lists a live claim on the parent, one link away, ahead of a lapsed one two links away that the read listed first (${orderKeys})`);
+  }
   // Review pass 1: a ticket that is no key is refused, never answered "none", and nothing is asked; 115's marks and
   // white space are read away as claim_work reads them; a read past the ceiling fails the call.
   const { claimTicketKey } = await import("./core/neighbours.ts");

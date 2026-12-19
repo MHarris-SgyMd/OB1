@@ -2,13 +2,14 @@
   "name": "ob1-scripts",
   "private": true,
   "type": "module",
-  "comment": "One run-time package, xstate, for the agent runner alone (SMD-5376): pinned exactly, installed into the runner's install from this file and bun.lock by setup.ts checkout, and imported only where the consistency checker's RUNNER_PACKAGES says (its check 66). The rest are tools: @types/bun, typescript and @types/node are pinned at server-portable's versions, which check 18 holds across the type-checked directories (SMD-1870), and oxlint is the linter check-unused.ts runs (SMD-5379). Dependabot does not move these: bump one by hand, then run bun install here.",
+  "comment": "One run-time package, xstate, for the agent runner alone (SMD-5376): pinned exactly, installed into the runner's install from this file and bun.lock by setup.ts checkout, and imported only where the consistency checker's RUNNER_PACKAGES says (its check 66). The rest are tools: @types/bun, typescript and @types/node are pinned at server-portable's versions, which check 18 holds across the type-checked directories (SMD-1870), oxlint is the linter check-unused.ts runs (SMD-5379), and jscpd the copy finder check-copies.ts runs (SMD-5386). Dependabot does not move these: bump one by hand, then run bun install here.",
   "dependencies": {
     "xstate": "5.33.5"
   },
   "devDependencies": {
     "@types/bun": "1.4.0",
     "@types/node": "26.6.2",
+    "jscpd": "5.4.3",
     "oxlint": "1.98.0",
     "typescript": "5.9.3"
   }

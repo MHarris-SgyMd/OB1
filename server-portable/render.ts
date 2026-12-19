@@ -3059,7 +3059,7 @@ export function renderEndListenStreams(o: Outcome<ListenEndOrdered, ListenEndCod
     // The name whole and as JSON writes it: in quotes, with a quote, a backslash and the C0 control characters
     // escaped. White space and case count in it, and a snip would hide a space typed by mistake (512 characters at
     // most, by the schema). A zero-width character is not escaped, and stays unseen here.
-    `Ordered (order ${v.order.id}): the listen streams held under ${JSON.stringify(v.order.name)} that were opened before this order. No MCP server holds a listen stream yet (SMD-4347 turns them on): until one does, an order is recorded and has nothing to end. A server that holds them ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until ${v.againAt}.`,
+    `Ordered (order ${v.order.id}): the listen streams held under ${JSON.stringify(v.order.name)} that were opened before this order. The MCP server ends those streams at its next pass, within about a minute. The order was made; what it ends is the MCP server's to say, in its log, a \`listen_end\` line whose \`end\` is \`ordered\` for each stream. A name that holds no stream ends none, and an order the server cannot read waits for the pass that reads it. Each live client of that caller opens its stream again, and one that reopens five times in an hour may wait about six hours for a new list of tools, so the next order on this name is refused until ${v.againAt}.`,
   (r) => r.code === "REFUSED_NOT_OPERATOR" && r.unidentified
       ? `Refused: only a key the operator classified \`operator\` may order a caller's listen streams ended, known by its agent id, and this call (${snipText(r.key, 80)}) reached the brain with none; call with the operator's own key.`
     : r.code === "REFUSED_NOT_OPERATOR" ? notOperatorText(r, "Refused: only a key the operator classified `operator` may order a caller's listen streams ended.")
@@ -3316,7 +3316,7 @@ export function renderReviewProposal(o: Outcome<ProposalReview, ProposalReviewCo
       // The id quoted, bounded, on one line: a non-uuid one is the caller's own text (review pass 1).
       case "NOT_FOUND": return `No proposal with id ${JSON.stringify(snipText(r.id, 80))}, or a thought it names is gone — list_supersession_proposals gives the proposal ids (not the thoughts').`;
       case "REFUSED_EDITED_SINCE":
-        return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the pair was judged (a stale proposal's has), so the verdict is about a text that is gone. Read both (fetch takes their ids) and ${force}, or reject it.`;
+        return `Refused: the ${r.olderEdited && r.newerEdited ? "older and newer thoughts have" : r.olderEdited ? "older thought has" : "newer thought has"} been edited since the pair was judged (as a stale proposal's most often has), so the verdict is about a text that is gone. Read both (fetch takes their ids) and ${force}, or reject it.`;
       // Force is no remedy here, only a choice to write the harm (review pass 2): said so.
       case "REFUSED_LINEAGE_PAIR":
         return `Refused: one side's derived_from names the other — a derivation and its input, a pair the pass never proposes since 066; accepting archives the input while the derivation still names it. ${r.status === "rejected" ? "Left as it is, it stays rejected, the expected decision" : "Rejecting it is the expected decision"}. force: true writes the pointer anyway, and the derivation then names an input search treats as superseded — only if that is what you mean (with a direction on an undirected verdict)${r.flags.length ? `; it also accepts over its WRITER flag: ${r.flags.map(standingFlagText).join("; ")}` : ""}.`;
@@ -4349,7 +4349,8 @@ const saidClaims = (ns: readonly AgendaNeighbour[] | null | undefined): Neighbou
   (ns ?? []).slice(0, NEIGHBOURS_SAID).flatMap((n) => n.claims.slice(0, NEIGHBOUR_CLAIMS_SAID));
 /**
  * A row's claimed neighbours as one note (SMD-4517 PR 2): each neighbour, how it stands to this ticket (at two links,
- * through the settled ticket between), and its first NEIGHBOUR_CLAIMS_SAID claims, the rest counted; the first
+ * through the settled ticket between, for a value that holds one: since SMD-5415 the read leaves those out of the note,
+ * core/neighbours.ts neighboursOf), and its first NEIGHBOUR_CLAIMS_SAID claims, the rest counted; the first
  * NEIGHBOURS_SAID neighbours said and the rest counted, with `more` the ones a reply's budget already left out and
  * `moreLapsed` how many of those hold a lapsed claim. Those counted say how many hold a lapsed claim (the maintainer's
  * call, review pass 3), and any lapsed claim, said or counted, brings the paused-work hint. Keys are ticket keys (the
