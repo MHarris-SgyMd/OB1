@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { createAssert } from "../../db/test-support.ts";
 import { assertProviderReady, atomizeText, DEFAULT_PROVIDER, KNOWN_PROVIDERS } from "./atomize-text.mjs";
-import { buildCleanEnv, CHILD_ENV_FIXED, CHILD_ENV_KEYS, checkClaudeCliSignedIn, KILL_GRACE_MS, liveSpawns, SHUT_IN_ARGS, spawnClaudeCli, STRIP_KEYS } from "./claude-cli.mjs";
+import { AUTH_STATUS_ARGS, buildCleanEnv, CHILD_ENV_FIXED, CHILD_ENV_KEYS, checkClaudeCliSignedIn, KILL_GRACE_MS, liveSpawns, SHUT_IN_ARGS, SIGN_IN_TIMEOUT_MS, spawnClaudeCli, STRIP_KEYS } from "./claude-cli.mjs";
 import { normalizeEmail, parseAddress, parseRfc2822Address } from "./email-address.mjs";
 import * as resolver from "../atomizer/lib/entity-resolver.mjs";
 import { atomizeEmail } from "../gmail-smart-pull/scripts/pull-gmail.mjs";
@@ -200,8 +200,12 @@ console.log('["x","y"]');`);
   const echoing = fake("claude-echoes", `const t = await Bun.stdin.text(); console.error(t); process.exit(1);`);
   // One killed by a signal before it answers; and two answering `claude auth status`, signed in (recording what it got) and not.
   const selfKilled = fake("claude-self-killed", `process.kill(process.pid, "SIGKILL");`);
-  const signedIn = fake("claude-signed-in", `require("node:fs").writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd() })); process.exit(process.argv[2] === "auth" ? 0 : 2);`);
-  const signedOut = fake("claude-signed-out", `process.exit(process.argv[2] === "auth" ? 1 : 2);`);
+  const signedIn = fake("claude-signed-in", `require("node:fs").writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env, cwd: process.cwd() })); process.exit(process.argv.includes("auth") ? 0 : 2);`);
+  // Not signed in: \`auth status\` exits 1; a -p call it should never get is noted in calls.log.
+  const callsLog = join(dir, "calls.log");
+  const signedOut = fake("claude-signed-out", `if (!process.argv.includes("auth")) require("node:fs").appendFileSync(${JSON.stringify(callsLog)}, process.argv.slice(2).join(" ") + "\\n"); process.exit(process.argv.includes("auth") ? 1 : 2);`);
+  // \`auth status\` that never answers, and one a signal ends.
+  const authHangs = fake("claude-auth-hangs", `setTimeout(() => {}, 60_000);`);
   // One that warns of an unknown option and answers anyway, and one that answers, then fails with that line.
   const warnsOk = fake("claude-warns", `console.error("error: unknown option '--tools'"); console.log('["x"]');`);
   const saidThenFailed = fake("claude-said-failed", `console.log('["x"]'); console.error("error: unknown option '--tools'"); process.exit(1);`);
@@ -525,9 +529,15 @@ console.log('["x","y"]');`);
     rmSync(record, { force: true });
     const signedInOk = await withEnv({ BRAIN_KEY: "brain-key-value", CLAUDE_CLI_PATH: signedIn }, () => checkClaudeCliSignedIn().then(() => null, (e) => e));
     const authSeen = await readRecord(1_000);
-    assert(signedInOk === null && JSON.stringify(authSeen?.argv) === '["auth","status"]' && !("BRAIN_KEY" in (authSeen?.env ?? { BRAIN_KEY: 1 })) && authSeen.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS === "1" && /claude-cli-/.test(authSeen.cwd) && !existsSync(authSeen.cwd), "a CLI signed in as the spawn runs it passes: `auth status` in the same environment and an empty folder, removed after");
+    assert(signedInOk === null && JSON.stringify(authSeen?.argv) === '["--setting-sources","","--restricted","auth","status"]' && !("BRAIN_KEY" in (authSeen?.env ?? { BRAIN_KEY: 1 })) && authSeen.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS === "1" && /claude-cli-/.test(authSeen.cwd) && !existsSync(authSeen.cwd), "a CLI signed in as the spawn runs it passes: `auth status` in the same environment and an empty folder, removed after");
     const signedOutErr = await withEnv({ CLAUDE_CLI_PATH: signedOut }, () => checkClaudeCliSignedIn().then(() => null, (e) => e));
     assert(/^the claude CLI is not signed in on its own \(`claude auth status` exited 1/.test(signedOutErr?.message ?? "") && signedOutErr.message.includes("claude auth login") && signedOutErr.safeToLog === true, "a CLI that finds no sign-in shut in is refused, with how to sign it in");
+    assert(JSON.stringify(AUTH_STATUS_ARGS) === '["--setting-sources","","--restricted","auth","status"]' && SIGN_IN_TIMEOUT_MS === 10_000 && KILL_GRACE_MS === 5_000, "the check asks `auth status` with the settings files left out and reads restricted, before the subcommand, within 10 s; the kill's grace is 5 s");
+    const hangStart = performance.now();
+    const hungCheck = await withEnv({ CLAUDE_CLI_PATH: authHangs }, () => checkClaudeCliSignedIn(1_000).then(() => null, (e) => e));
+    assert(/^the claude-cli sign-in check: `claude auth status` did not answer in 1s/.test(hungCheck?.message ?? "") && hungCheck.safeToLog === true && performance.now() - hangStart < 3_000, "an `auth status` that never answers is named as the sign-in check, at its timeout");
+    const killedCheck = await withEnv({ CLAUDE_CLI_PATH: selfKilled }, () => checkClaudeCliSignedIn().then(() => null, (e) => e));
+    assert(/exited on a signal/.test(killedCheck?.message ?? "") && killedCheck.safeToLog === true, "an `auth status` a signal ends is not taken for a sign-in");
 
     // Each recipe runs that check at startup, before its first call.
     const noSessionEnv = { ...process.env, CLAUDE_CLI_PATH: signedOut, GMAIL_ATOMIZE_PROVIDER: "claude-cli", GMAIL_STATE_DIR: join(dir, "gstate"), GMAIL_OUTPUT_DIR: join(dir, "gout"), GMAIL_TOKEN_PATH: join(dir, "token.json") };
@@ -535,9 +545,15 @@ console.log('["x","y"]');`);
     const gmailRun = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "gmail-smart-pull", "scripts", "pull-gmail.mjs"), "--dry-run", "--limit=1"], { env: noSessionEnv, stdout: "pipe", stderr: "pipe" });
     const gmailOut = gmailRun.stdout.toString() + gmailRun.stderr.toString();
     assert(gmailRun.exitCode === 1 && gmailOut.includes("not signed in on its own") && !gmailOut.includes("Missing Gmail OAuth"), "pull-gmail with a claude-cli that is not signed in stops at startup, before Gmail");
-    const packsRun = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "atomize-packs.mjs"), "--source", "instagram", "--provider", "claude-cli", "--data-dir", join(dir, "packs")], { env: noSessionEnv, stdout: "pipe", stderr: "pipe" });
+    // atomize-packs over a real pack with a compound memory: it stops before any -p call, the pack as it was.
+    const packDir = join(dir, "real-packs", "standard", "instagram");
+    mkdirSync(packDir, { recursive: true });
+    const packText = JSON.stringify([{ memoryId: "m1", text: "The figures are in. The launch moved to May. Dana leads the review." }]);
+    writeFileSync(join(packDir, "pack.json"), packText);
+    rmSync(callsLog, { force: true });
+    const packsRun = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "atomize-packs.mjs"), "--source", "instagram", "--provider", "claude-cli", "--data-dir", join(dir, "real-packs")], { env: noSessionEnv, stdout: "pipe", stderr: "pipe" });
     const packsOut = packsRun.stdout.toString() + packsRun.stderr.toString();
-    assert(packsRun.exitCode === 1 && packsOut.includes("not signed in on its own") && !existsSync(join(dir, "packs")), "atomize-packs with a claude-cli that is not signed in stops at startup, before a pack");
+    assert(packsRun.exitCode === 1 && packsOut.includes("not signed in on its own") && !existsSync(callsLog) && readFileSync(join(packDir, "pack.json"), "utf8") === packText, "atomize-packs with a claude-cli that is not signed in stops at startup: no -p call, the pack as it was");
     // And inside a Claude Code session, where every call would refuse, before the sign-in check is reached.
     const inSession = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "atomize-packs.mjs"), "--source", "instagram", "--provider", "claude-cli", "--data-dir", join(dir, "packs")], { env: { ...noSessionEnv, CLAUDE_CLI_PATH: signedIn, CLAUDECODE: "1" }, stdout: "pipe", stderr: "pipe" });
     const inSessionOut = inSession.stdout.toString() + inSession.stderr.toString();

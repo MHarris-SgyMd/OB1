@@ -256,8 +256,10 @@ export function liveSpawns() {
  * CLIs too. Not SIGHUP: a recipe started under nohup ignores it, and a
  * listener would undo that (review pass 3); a terminal's hangup reaches the
  * CLI itself, in the same session. A recipe that inherited an ignored SIGINT
- * or SIGTERM (a background job of a script) is ended by it while a CLI runs,
- * as neither Bun nor Node says whether a signal was ignored.
+ * or SIGTERM (a background job of a script) is ended by it at any time once a
+ * spawn has run, the startup check's included: removing the listener puts
+ * back the default, not the ignore, and neither Bun nor Node says whether a
+ * signal was ignored (review pass 5).
  */
 const END_SIGNALS = ["SIGINT", "SIGTERM"];
 let exitHooked = false;
@@ -491,20 +493,38 @@ export async function spawnClaudeCli(args, timeoutMs = 180_000, stdinData = null
 }
 
 /**
+ * `claude auth status` as the calls see it: the settings files left out and
+ * reads restricted, given before the subcommand, which refuses them after it.
+ * Measured on 2.1.349: plain, a settings file's apiKeyHelper counts as a
+ * sign-in (exit 0) the calls never see; with these, it does not (exit 1),
+ * while a key in the environment still does (exit 0) (review pass 5).
+ */
+export const AUTH_STATUS_ARGS = Object.freeze(["--setting-sources", "", "--restricted", "auth", "status"]);
+
+/** How long the sign-in check waits for `claude auth status`. */
+export const SIGN_IN_TIMEOUT_MS = 10_000;
+
+/**
  * Throw unless the CLI, shut in as spawnClaudeCli runs it, is signed in:
- * `claude auth status` in the same environment and folder, which exits 1
+ * AUTH_STATUS_ARGS in the same environment and an empty folder, which exits 1
  * when it finds no sign-in (measured on 2.1.349) and makes no model call. A
  * CLI that signed in through ANTHROPIC_API_KEY, a settings file or a
- * gateway's variables is not, unless CLAUDE_CLI_ENV names them; without this
- * a recipe would fail every call (review pass 4). It runs without
- * `--setting-sources ""`, which `auth status` does not take, so a settings
- * file's apiKeyHelper still counts here and not in the run.
+ * gateway's variables is not, unless CLAUDE_CLI_ENV names the variables;
+ * without this a recipe would fail every call (review pass 4).
  */
-export async function checkClaudeCliSignedIn(timeoutMs = 30_000) {
-  const { code } = await runShutIn(["auth", "status"], timeoutMs, null);
+export async function checkClaudeCliSignedIn(timeoutMs = SIGN_IN_TIMEOUT_MS) {
+  let code;
+  try {
+    ({ code } = await runShutIn([...AUTH_STATUS_ARGS], timeoutMs, null));
+  } catch (err) {
+    if (!/^Claude CLI timed out/.test(err.message)) throw err;
+    const e = new Error(`the claude-cli sign-in check: \`claude auth status\` did not answer in ${timeoutMs / 1000}s — run it yourself to see why`);
+    e.safeToLog = true;
+    throw e;
+  }
   if (code === 0) return;
   const e = new Error(
-    `the claude CLI is not signed in on its own (\`claude auth status\` exited ${code ?? "on a signal"} with the environment it runs in): ` +
+    `the claude CLI is not signed in on its own (\`claude auth status\` exited ${code ?? "on a signal"} with the environment and settings it runs with): ` +
     "it gets none of your settings files or keys (SMD-5449). Sign it in with `claude auth login`, or name the variables it signs in with in CLAUDE_CLI_ENV " +
     "(a CLI too old for `claude auth status` says the same: `claude update`)",
   );
