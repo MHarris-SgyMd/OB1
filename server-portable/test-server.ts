@@ -16088,7 +16088,7 @@ console.log("\n[44] Support records over the contract (SMD-3896 PR 2, migration 
     "thought_support and thought_dependents are reads, at GET /v1/thoughts/{id}/support and /v1/thoughts/{id}/dependents");
 }
 
-console.log("\n[45] Ticket approvals in the core and the words (SMD-5000 PR 1b, migration 174): 174's jsonb read into the contract's names, a shape not 174's thrown unprinted; approve_ticket refusing a key without write scope and one whose registry is away before the store, sending the pins lower-cased and the caller's key, and turning each of 174's refusals into its code — NOT_A_DECIDER with the kind, NO_ACTIVE_KEY, NO_BOARD_COPY never retryable, TEXT_DIFFERS with the copy, APPROVAL_UNATTRIBUTED as registry_unknown, READ_ONLY_KEY a fault (the envelope lost its scope) — and a malformed argument into REFUSED_APPROVAL_INPUT; the read refusing a cursor with a ticket before the store; the words of each");
+console.log("\n[45] Ticket approvals in the core and the words (SMD-5000 PR 1b, migration 174): 174's jsonb read into the contract's names, a shape not 174's thrown unprinted; a 22023 named by its argument, the raises about the server's own envelope told apart; approve_ticket refusing a key without write scope, and either writer one whose registry is away, before the store; approve_ticket sending the pins lower-cased and the caller's key, and turning each of 174's refusals into its code — NOT_A_DECIDER with the kind, NO_ACTIVE_KEY, NO_BOARD_COPY never retryable, TEXT_DIFFERS with the copy (a fault without it), APPROVAL_UNATTRIBUTED as registry_unknown, READ_ONLY_KEY a fault (the envelope lost its scope) — and a malformed argument into REFUSED_APPROVAL_INPUT; the withdrawal's APPROVAL_UNATTRIBUTED and READ_ONLY_KEY alike; a refusal naming the ticket as 174 cleans it; the read refusing a cursor with a ticket before the store; approve_ticket's description on pins, the copy's lag and idempotence; the words of each");
 {
   const { approveTicket, withdrawTicketApproval, ticketApprovals } = await import("./core/approvals.ts");
   const { normaliseApproval, normaliseApproveAnswer, normaliseApprovalsRead, ApprovalInputRefused, approvalProblemOf, APPROVAL_SERVER_RAISE } = await import("./approvals.ts");
@@ -16147,7 +16147,7 @@ console.log("\n[45] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
   const awayOut = await caught(withdrawTicketApproval(core({}) as never, { name: "op", scope: "write", agentUnresolved: "misconfigured" } as never, { ticket: "SMD-1" } as never));
   assert(!capture.ok && capture.refusal.code === "WRITE_SCOPE_REQUIRED" && !away.ok && away.refusal.code === "APPROVAL_UNATTRIBUTED" && away.refusal.retryable === true
       && !awayOut.ok && awayOut.refusal.code === "APPROVAL_UNATTRIBUTED" && awayOut.refusal.retryable === false && asked.length === before,
-    `a key without write scope, and one whose registry is away or misconfigured, are refused before the store is asked (${[capture, away, awayOut].map((o) => (o.ok ? "ok" : `${o.refusal.code}/${o.refusal.retryable}`)).join(", ")})`);
+    `a key without write scope is refused WRITE_SCOPE_REQUIRED, and one whose registry is away (retryable) or, withdrawing, misconfigured (not) APPROVAL_UNATTRIBUTED, before the store is asked (${[capture, away, awayOut].map((o) => (o.ok ? "ok" : `${o.refusal.code}/${o.refusal.retryable}`)).join(", ")})`);
   const codes = await Promise.all([
     caught(approveTicket(core(refused("NOT_A_DECIDER", { kind: "agent", agent_id: "a9" })) as never, P, { ticket: " smd-7 " } as never)),
     caught(approveTicket(core(refused("NO_ACTIVE_KEY")) as never, P, { ticket: "SMD-7" } as never)),
@@ -16163,7 +16163,7 @@ console.log("\n[45] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
       && nk?.code === "REFUSED_NO_ACTIVE_KEY" && nc?.code === "APPROVAL_NO_BOARD_COPY" && nc.ticket === "SMD-7" && nc.problem === "no_copy" && nc.retryable === false
       && ns?.problem === "shape" && ns.retryable === false && td?.code === "APPROVAL_TEXT_DIFFERS" && JSON.stringify(td.differs) === '["description"]' && (td.copy as { titleSha256?: string })?.titleSha256 === H
       && ua?.code === "APPROVAL_UNATTRIBUTED" && ua.cause === "registry_unknown" && /^threw: approve_ticket answered READ_ONLY_KEY for a write key/.test(String(ro?.code)) && bi?.code === "REFUSED_APPROVAL_INPUT" && bi.problem === "ticket",
-    `each of 174's refusals becomes its code: NOT_A_DECIDER with the kind and agent id, NO_ACTIVE_KEY, NO_BOARD_COPY never retryable (no copy may be a board board-sync never reads) and naming the ticket upper-cased, TEXT_DIFFERS with which and the copy, APPROVAL_UNATTRIBUTED as registry_unknown, READ_ONLY_KEY a fault (every key the core sends has write scope: the envelope lost it), a malformed argument naming it (${codes.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")})`);
+    `each of 174's refusals becomes its code: NOT_A_DECIDER with the key, its kind and agent id, NO_ACTIVE_KEY, NO_BOARD_COPY never retryable (no copy may be a board board-sync never reads) and naming the ticket, TEXT_DIFFERS with which and the copy, APPROVAL_UNATTRIBUTED as registry_unknown, READ_ONLY_KEY a fault (every key the core sends has write scope: the envelope lost it), a malformed argument naming it (${codes.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")})`);
   // The withdrawal's store refusals, and a ticket the refusal names as 174 read it (control characters and marks cleaned).
   const wref = (code: string) => ({ outcome: "refused", code, message: `174 said ${code}`, withdrawn: [] });
   const [wUnknown, wLost] = await Promise.all([
@@ -16174,7 +16174,7 @@ console.log("\n[45] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
   assert(!wUnknown.ok && wUnknown.refusal.code === "APPROVAL_UNATTRIBUTED" && (wUnknown.refusal as { cause?: string }).cause === "registry_unknown"
       && !wLost.ok && /^threw: withdraw_ticket_approval answered READ_ONLY_KEY for a write key/.test(wLost.refusal.code)
       && !marked.ok && (marked.refusal as { ticket?: string }).ticket === "SMD-7",
-    `a withdrawal's APPROVAL_UNATTRIBUTED is registry_unknown and its READ_ONLY_KEY a fault; a refusal names the ticket as 174 read it, a control character and a zero-width space cleaned (${[wUnknown, wLost, marked].map((o) => (o.ok ? "ok" : `${o.refusal.code}/${(o.refusal as { ticket?: string }).ticket ?? ""}`)).join(", ")})`);
+    `a withdrawal's APPROVAL_UNATTRIBUTED is registry_unknown and its READ_ONLY_KEY a fault; a refusal names the ticket as 174 read it, a control character and a zero-width space cleaned and the key upper-cased (${[wUnknown, wLost, marked].map((o) => (o.ok ? "ok" : `${o.refusal.code}/${(o.refusal as { ticket?: string }).ticket ?? ""}`)).join(", ")})`);
   const unread = await approveTicket(core(refused("TEXT_DIFFERS")) as never, P, { ticket: "SMD-7" } as never).then(() => "", (e: Error) => e.message);
   const beforeRead = asked.length;
   const cursorWithTicket = await ticketApprovals(core({}) as never, P, { ticket: "SMD-7", before_seq: 3 } as never);
@@ -16183,8 +16183,8 @@ console.log("\n[45] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
     `a TEXT_DIFFERS without its facts is a fault, never a refusal missing them; a cursor with a ticket is refused before the store (${unread})`);
 
   // The words: what each says and asks, a reason quoted on one line.
-  const approvedText = text(say.renderApproveTicket(approved) as never);
-  const ndText = text(say.renderApproveTicket(codes[0] as never) as never), ncText = text(say.renderApproveTicket(codes[2] as never) as never), tdText = text(say.renderApproveTicket(codes[4] as never) as never);
+  const approvedText = text(say.renderApproveTicket(approved));
+  const ndText = text(say.renderApproveTicket(codes[0] as never)), ncText = text(say.renderApproveTicket(codes[2] as never)), tdText = text(say.renderApproveTicket(codes[4] as never));
   // The model told what a pin must be and that the copy lags Linear: the description, and each approval's Linear time.
   const { SPECS } = await import("./core/schemas.ts");
   const desc = SPECS.approve_ticket.description;

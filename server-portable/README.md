@@ -2536,7 +2536,8 @@ reach it, each over REST and MCP alike:
   copied the latest edit.
 - **The same approval again** (the same text, policy and reasons, by the same decider with
   its name, kind and declaration as they were) is `unchanged` and writes nothing; anything
-  else replaces the decider's open approval.
+  else replaces the decider's open approval. So the call is not idempotent: made again
+  without pins after board-sync copies an edit, it approves the new text.
 - **Withdrawing.** An operator key closes every open approval on the ticket, any other key
   its own. A closed approval stays in the ticket's history.
 - **Reading.** One ticket's read holds its open approvals and its newest 100 closed ones;
@@ -2558,6 +2559,9 @@ Their refusals:
 | `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
 | `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
 | `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
+
+A NUL in the ticket, `policy` or `reasons` is refused `REFUSED_INPUT` (400) by the
+operation's schema, naming the field, before the database reads it (as capture's is).
 
 Each writer is one statement in its own READ COMMITTED transaction holding the ticket's
 lock (174's rule). A role without the claims group's grants on `ticket_approvals` and

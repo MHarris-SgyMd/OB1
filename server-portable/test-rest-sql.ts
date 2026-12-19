@@ -8119,10 +8119,10 @@ console.log("\n[42] Support records through both doors (SMD-3896 PR 2, migration
   }
 }
 
-console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migration 174): an operator key approves a ticket's text as board-sync copied it over REST, the same over MCP unchanged; a pin the copy does not match is APPROVAL_TEXT_DIFFERS 409 naming the title, a ticket with no copy APPROVAL_NO_BOARD_COPY 422, not retryable, a malformed key REFUSED_APPROVAL_INPUT 400, an agent key REFUSED_NOT_A_DECIDER 403 with its kind, a read key refused the writers; the read of one ticket live and matching its copy, alike over both doors; the listing with no cursor while it fits, a cursor with a ticket refused; an agent the operator declared a decider approves, withdraws its own, and the operator every open one");
+console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migration 174): an operator key approves a ticket's text as board-sync copied it over REST, the same over MCP unchanged; a pin the copy does not match is APPROVAL_TEXT_DIFFERS 409 naming the title, a ticket with no copy APPROVAL_NO_BOARD_COPY 422, not retryable, a malformed key REFUSED_APPROVAL_INPUT 400, an agent key REFUSED_NOT_A_DECIDER 403 with its kind, a read key refused the writers; a NUL in any text argument REFUSED_INPUT 400 over both doors, never Postgres's words; the read of one ticket live and matching its copy, alike over both doors, and once board-sync copies an edit live but no longer matching, said so; the listing with no cursor while it fits, a cursor with a ticket refused; an agent the operator declared a decider approves, reads not live while its declaration is withdrawn, withdraws its own, and the operator every open one");
 {
   const hex = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
-  type Ap = { ticket: string; titleSha256: string; descriptionSha256: string; decider: { name: string; kind: string | null; declared: boolean }; live?: boolean; matchesCopy?: boolean | null; closedAt: string | null; closeReason: string | null };
+  type Ap = { ticket: string; titleSha256: string; descriptionSha256: string; decider: { name: string; kind: string | null; declared: boolean }; live?: boolean; matchesCopy?: boolean | null; closedAt: string | null };
   const T = "SMD-99421", NONE = "SMD-99422";
   const issue = { identifier: T, title: "[43] Approve the café's queue", description: "## Problem\n\nIt waits.\n", updatedAt: "2026-12-18T10:00:00.000Z" };
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
@@ -8208,12 +8208,12 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
     await rest("POST", `/v1/approvals/${T}`, { policy: "[43] again" }, KEYS.rival);
     const allOut = await rest("DELETE", `/v1/approvals/${T}`);
     const none = await rest("DELETE", `/v1/approvals/${T}`);
-    const closed = ((await rest("GET", `/v1/approvals?ticket=${T}`)).body.approvals as Ap[]).filter((a) => a.closedAt === null);
+    const stillOpen = ((await rest("GET", `/v1/approvals?ticket=${T}`)).body.approvals as Ap[]).filter((a) => a.closedAt === null);
     assert(declared.status === 200 && (declared.body.approval as Ap).decider.declared === true && (declared.body.approval as Ap).decider.kind === "agent"
         && !ownOut.isError && ownOut.sc.outcome === "withdrawn" && (ownOut.sc.withdrawn as Ap[]).length === 1 && ownOut.text.startsWith("Withdrew 1 approval;")
         && allOut.status === 200 && allOut.body.outcome === "withdrawn" && (allOut.body.withdrawn as Ap[]).length === 2
-        && none.status === 200 && none.body.outcome === "nothing_to_withdraw" && closed.length === 0,
-      `a declared agent approves; it withdraws its own over MCP; the operator withdraws every open one, its own and the agent's; then nothing (${declared.status}, ${ownOut.sc.outcome}, ${allOut.body.outcome} ${(allOut.body.withdrawn as Ap[] | undefined)?.length}, ${none.body.outcome})`);
+        && none.status === 200 && none.body.outcome === "nothing_to_withdraw" && stillOpen.length === 0,
+      `a declared agent approves; it withdraws its own over MCP; the operator withdraws every open one, its own and the agent's; then nothing, none left open (${declared.status}, ${ownOut.sc.outcome}, ${allOut.body.outcome} ${(allOut.body.withdrawn as Ap[] | undefined)?.length}, ${none.body.outcome})`);
   } finally {
     await sql`SELECT declare_approval_decider('rival', false)`;
   }

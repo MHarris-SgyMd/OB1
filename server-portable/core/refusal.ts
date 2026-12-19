@@ -147,8 +147,8 @@ export type Refusal =
   | { code: "NOT_A_DELIVERABLE"; retryable: false; id: string; deleted: boolean } // no deliverable was recorded on the thought, or its thought was deleted (deleted: its events stay as history)
   | { code: "ILLEGAL_TRANSITION"; retryable: false; id: string; from: string; to: string } // the status does not move from → to (unverified → verified or corrected, verified → corrected, corrected → verified)
   | { code: "VERIFY_NOT_YOURS"; retryable: false; id: string; as: "recorder" | "author" } // a move to verified by the key that recorded the deliverable, or a key the brain records as writing its thought
-  // Ticket approvals (174, SMD-5000 PR 1b): approve_ticket's and withdraw_ticket_approval's refusals. WRITE_SCOPE_REQUIRED
-  // above answers a key without write scope, asked before the store.
+  // Ticket approvals (174, SMD-5000 PR 1b): the two writers' refusals, and ticket_approvals' REFUSED_APPROVAL_INPUT.
+  // WRITE_SCOPE_REQUIRED above answers a key without write scope, asked before the store.
   | { code: "APPROVAL_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // this key's agent id is not to hand while the registry may answer: an approval names an agent, never a name
   | { code: "APPROVAL_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" | "registry_unknown" } // …the registry cannot answer until an operator acts, or knows no agent for the key (registry_unknown)
   | { code: "REFUSED_NOT_A_DECIDER"; retryable: false; key: string; kind: string | null; agentId: string | null } // the key is neither of operator kind nor a decider the operator named (declare_approval_decider)

@@ -1,6 +1,6 @@
 // Ticket approvals (SMD-5000 PR 1b): migration 174's answers as the store's values. The database decides every rule —
 // who is a decider, which text was approved, whether an approval is live — and these readers hold its jsonb to the
-// shapes the server shows, an answer that is not one refused by name, never printed. In a file of its own, as
+// shapes the server shows, an answer in any other shape a fault naming the call, never printed. In a file of its own, as
 // deliverables.ts is, so the store's long file gains only its re-exports.
 //
 // Snake case in, camel case out (title_sha256 → titleSha256, not_live → notLive), as every value the server shows.
@@ -98,6 +98,7 @@ const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const time = (v: unknown): string | null => (v === null || v === undefined ? null : isoTimestamp(v as string | Date));
 const seqOf = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : null);
 const bad = (what: string, thing: string): never => { throw new Error(`${what} answered ${thing} this server cannot read`); };
+const noEnvelope = (what: string): never => { throw new Error(`${what} answered no envelope this server reads`); };
 
 /** One approval from 174's ob1_approval_json, with the read's three fields where it carries them. */
 export function normaliseApproval(r: unknown, what: string): Approval {
@@ -149,7 +150,7 @@ export function normaliseApproveAnswer(r: unknown, what: string): ApproveAnswer 
   const outcome = o?.outcome;
   if (!o || (outcome !== "approved" && outcome !== "unchanged" && outcome !== "refused") || (o.code != null && !CODES.has(o.code as string))
       || ((outcome === "refused") !== (typeof o.code === "string")) || (outcome !== "refused" && o.approval == null)) {
-    return bad(what, "no envelope");
+    return noEnvelope(what);
   }
   const copy = copyOf(o.copy, what);
   if (copy && "problem" in copy) return bad(what, "a copy problem on a writer's answer");
@@ -171,7 +172,7 @@ export function normaliseWithdrawAnswer(r: unknown, what: string): WithdrawAnswe
   const outcome = o?.outcome;
   if (!o || (outcome !== "withdrawn" && outcome !== "nothing_to_withdraw" && outcome !== "refused") || (o.code != null && !CODES.has(o.code as string))
       || ((outcome === "refused") !== (typeof o.code === "string")) || (outcome !== "refused" && !Array.isArray(o.withdrawn))) {
-    return bad(what, "no envelope");
+    return noEnvelope(what);
   }
   return {
     outcome, code: (o.code ?? null) as ApprovalRefusalCode | null, message: text(o.message),
@@ -182,7 +183,7 @@ export function normaliseWithdrawAnswer(r: unknown, what: string): WithdrawAnswe
 /** ticket_approvals' jsonb as the store's ApprovalsRead: one ticket's read, or a page of the listing. */
 export function normaliseApprovalsRead(r: unknown, what: string): ApprovalsRead {
   const o = obj(r);
-  if (!o || !Array.isArray(o.approvals)) return bad(what, "no read");
+  if (!o || !Array.isArray(o.approvals)) return bad(what, "a read");
   const approvals = (o.approvals as unknown[]).map((a) => normaliseApproval(a, what));
   if (typeof o.issue === "string") {
     const copy = copyOf(o.copy, what);

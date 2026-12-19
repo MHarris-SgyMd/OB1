@@ -1,12 +1,13 @@
 // Ticket approvals (SMD-5000 PR 1b): migration 174's calls as operations of the core, so the REST core and the MCP
 // server answer them alike. The database decides every rule — who is a decider, the text approved (board-sync's copy,
 // hashed), the same approval again, what is live — and this file asks the two things the server knows first (the key's
-// scope, and whether its agent id is to hand), sends the envelope with the write scope stated, and turns 174's answers
-// into values and refusals.
+// scope, and whether its agent id is to hand), has the store send the envelope with the write scope stated, and turns
+// 174's answers into values and refusals.
 //
 // The write scope is stated in the envelope because the server's own envelope states a scope for a capture key alone,
-// and 174 refuses any but write (READ_ONLY_KEY); a key without it is refused here, before the store (review pass 5 of
-// PR 1a). The read takes no actor: any key with the read tool reads every approval, reasons included.
+// and 174 refuses any but write (READ_ONLY_KEY: review pass 5 of PR 1a). A key without it is refused here, before the
+// store, though over REST and MCP the manifest refuses a read key FORBIDDEN first (review pass 3). The read takes no
+// actor: any key with the read tool reads every approval, reasons included.
 
 import type { Principal } from "../auth.ts";
 import { ApprovalInputRefused, type Approval, type ApprovalCopy, type ApprovalsRead } from "../approvals.ts";
@@ -82,7 +83,7 @@ export async function withdrawTicketApproval(ctx: Ctx, principal: Principal, inp
 }
 
 export async function ticketApprovals(ctx: Ctx, _principal: Principal, input: Input<"ticket_approvals">): Promise<Outcome<TicketApprovalsResult, TicketApprovalsCode>> {
-  // The cursor pages the listing alone: said here, before the store, in the words 174 would raise.
+  // The cursor pages the listing alone: said here, before the store, in 174's words with the argument by its API name.
   if (input.ticket !== undefined && input.before_seq !== undefined) {
     return refuse({ code: "REFUSED_APPROVAL_INPUT", retryable: false, problem: "cursor", message: "before_seq pages the listing across tickets; a ticket's own read takes none" });
   }

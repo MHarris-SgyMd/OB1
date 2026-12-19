@@ -4034,8 +4034,8 @@ export interface ThoughtStore {
   /**
    * Ticket approvals (SMD-5000 PR 1b, migration 174): approve_ticket and withdraw_ticket_approval, one statement each,
    * the actor as the decider's envelope with the write scope stated (174 refuses any other, READ_ONLY_KEY), and
-   * ticket_approvals, which takes no actor. The database decides every rule and answers refusals as values; a raise
-   * (22023, a malformed argument) is ApprovalInputRefused, any other the store's fault. A database before 174 throws.
+   * ticket_approvals, which takes no actor. The database decides every rule and answers refusals as values; a malformed
+   * argument's raise (22023) is ApprovalInputRefused, any other raise the store's fault. A database before 174 throws.
    */
   approveTicket(opts: { ticket: string; policy?: string; reasons?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<ApproveAnswer>;
   withdrawTicketApproval(opts: { ticket: string; actor?: Actor }): Promise<WithdrawAnswer>;

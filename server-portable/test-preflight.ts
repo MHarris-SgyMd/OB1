@@ -4294,7 +4294,7 @@ else {
       await claims.unsafe("GRANT UPDATE ON ticket_approvals TO ob1_pf_capture");
       try { insertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON ticket_approvals FROM ob1_pf_capture"); }
       assert(/!  approvals\s+the server's role holds no ticket_approvals INSERT: approve_ticket fails naming the table, and nothing else does/.test(insertOnly.out),
-             `…and with UPDATE granted, INSERT alone missing breaks approve_ticket alone, the withdrawal named working (${insertOnly.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 160)})`);
+             `…and with UPDATE granted, INSERT alone missing breaks approve_ticket alone, the withdrawal not named failing (${insertOnly.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 160)})`);
       // 173's support group (SMD-3896 PR 2): soft too — the role reads every table and the view (its setup's SELECT ON
       // ALL TABLES), so the writes it lacks are named and the support write alone fails; the reads hold. thought_facets'
       // UPDATE is the capture group's too, so not "nothing else fails" (review pass 3): every delete fails.

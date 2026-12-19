@@ -4869,7 +4869,8 @@ export const renderVerifyDeliverable = (o: Outcome<VerifyDeliverableResult, Veri
 
 // ── Ticket approvals (SMD-5000 PR 1b, migration 174) ───────────────────────────
 // The value is the answer's JSON (AS_JSON): a runner reads the hashes and live flags from it. The text names each
-// approval by its ticket, decider and time, quotes no reason past one line, and says what a refusal asks of the caller.
+// approval by its ticket, decider and time, and the Linear time its copy held, quoting the reasons and that time on
+// one line, and says what a refusal asks of the caller.
 const approvalLine = (a: Approval) =>
   `${a.ticket} approved by ${oneLine(snipText(a.decider.name, 80))}${a.decider.declared ? " (a declared decider)" : a.decider.kind === "operator" ? " (operator)" : ""} at ${a.approvedAt}`
   + `${a.policy ? ` under ${quoted(a.policy, 80)}` : ""}${a.reasons ? `: ${quoted(a.reasons, 160)}` : ""}`
