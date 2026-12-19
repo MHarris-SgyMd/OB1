@@ -79,4 +79,4 @@ await import("./test-schema/part-6.ts");
 // main (SMD-3614), where db/README.md quoted it and a [doc] check held it to
 // the run's (SMD-1805). suiteEnds first fails a row for any part that did not
 // run to its end (SMD-4732).
-suiteEnds(`width ${EMBEDDING_DIM}`);
+await suiteEnds(`width ${EMBEDDING_DIM}`);

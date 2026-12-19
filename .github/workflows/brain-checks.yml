@@ -1139,6 +1139,21 @@ jobs:
     env:
       OB1_TEST_COUNTS: /tmp/ob1-test-counts/counts.jsonl
     steps:
+      # The stack's PostgreSQL 16, which the schema suite and the replay gate
+      # run on beside PGlite (SMD-5549): two servers, one a width, since a
+      # role is a server's and each run creates and drops its own. Started in
+      # the background first, as db-live's is (SMD-3474), so the pull overlaps
+      # the checkout and the install; "Wait for PostgreSQL 16" waits for both.
+      - name: Start PostgreSQL 16 in the background
+        run: |
+          pull() { local try; for try in 1 2 3; do docker pull -q "$IMAGE" && return 0; echo "pull try $try failed"; [ "$try" = 3 ] || sleep $((try * 3)); done; return 1; }
+          (set +e
+           pull && docker run -d --name postgres -p 5432:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE" \
+             && docker run -d --name postgres-768 -p 5433:5432 -e POSTGRES_PASSWORD=ob1test -e POSTGRES_DB=ob1test "$IMAGE"
+           rc=$?; echo "$rc" > "$RUNNER_TEMP/postgres-start.rc.part"; mv "$RUNNER_TEMP/postgres-start.rc.part" "$RUNNER_TEMP/postgres-start.rc") > "$RUNNER_TEMP/postgres-start.log" 2>&1 < /dev/null &
+        env:
+          IMAGE: pgvector/pgvector:0.8.6-pg16
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -1156,6 +1171,31 @@ jobs:
         id: install
         working-directory: db
         run: bun install --frozen-lockfile
+
+      - name: Wait for PostgreSQL 16
+        run: |
+          started() {
+            local deadline=$((SECONDS + 180))
+            until [ -s "$RUNNER_TEMP/postgres-start.rc" ]; do
+              [ "$SECONDS" -lt "$deadline" ] || { echo "PostgreSQL 16's pull and start did not end within 180 s:" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
+              sleep 0.2
+            done
+            [ "$(cat "$RUNNER_TEMP/postgres-start.rc")" = 0 ] || { echo "PostgreSQL 16's pull or start failed (exit $(cat "$RUNNER_TEMP/postgres-start.rc")):" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
+            failed=$(grep -c '^pull try [0-9] failed' "$RUNNER_TEMP/postgres-start.log" || true)
+            if [ "$failed" -gt 0 ]; then echo "::warning::pgvector's pull took $((failed + 1)) tries"; cat "$RUNNER_TEMP/postgres-start.log"; fi
+          }
+          ready() {
+            local deadline=$((SECONDS + 60)) why
+            until docker exec "$1" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; do
+              if [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = false ]; then why="exited"
+              elif [ "$SECONDS" -ge "$deadline" ]; then why="did not accept a TCP connection within 60 s"
+              else sleep 0.2; continue; fi
+              echo "PostgreSQL in container $1 $why" >&2; docker logs "$1" 2>&1 | tail -20 >&2; exit 1
+            done
+          }
+          started
+          ready postgres
+          ready postgres-768
 
       # PGlite is real PostgreSQL 17 + pgvector in WASM, so this needs no service
       # container: the migrations are applied and asserted against a real planner.
@@ -1176,12 +1216,31 @@ jobs:
       # cancel still prints nothing). The limit, 480 s, leaves room in the
       # job's 10 minutes for the install before it and the steps after. Before
       # SMD-4722 it was 15 minutes, so the job's own limit always came first.
-      - name: Apply migrations and assert the schema, at the default width and at 768
+      # On PostgreSQL 16 (SMD-5549) the same suite runs at both widths beside
+      # PGlite's two runs, each on a server of its own (OB1_SCHEMA_ENGINE,
+      # db/suite-database.ts): a database a part, created and dropped by the
+      # run, and the roles it made dropped at its end. Four legs on four cores:
+      # a server run is a client process and its server, and spends most of its
+      # time waiting on the server.
+      - name: Apply migrations and assert the schema, at the default width and at 768, on PGlite and on PostgreSQL 16
         working-directory: db
         run: |
           bash ../.github/ci/legs.sh start db-schema 480 test-schema-default -- bun test-schema.ts
           OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bash ../.github/ci/legs.sh start db-schema 480 test-schema-768 -- bun test-schema.ts
+          OB1_SCHEMA_ENGINE=postgres DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5432/ob1test bash ../.github/ci/legs.sh start db-schema 480 test-schema-pg16-default -- bun test-schema.ts
+          OB1_SCHEMA_ENGINE=postgres DATABASE_URL=postgres://postgres:ob1test@127.0.0.1:5433/ob1test OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bash ../.github/ci/legs.sh start db-schema 480 test-schema-pg16-768 -- bun test-schema.ts
           bash ../.github/ci/legs.sh collect db-schema "Schema migrations"
+
+      # The replay gate on PostgreSQL 16 (SMD-5549), after the schema's runs,
+      # on the default width's server: replay-gate runs it on PGlite. A few
+      # seconds; its own database, created and dropped.
+      - name: The replay gate on PostgreSQL 16
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: db
+        run: bun test-replay.ts
+        env:
+          OB1_SCHEMA_ENGINE: postgres
+          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
 
       # The board sync's pure rules and write decisions — the rendering the
       # hand captures are recognised by, the plan from a census, which call
@@ -1245,6 +1304,15 @@ jobs:
           retention-days: 7
 
       # portable-server's "The job's reads" has why (SMD-2435).
+      - name: PostgreSQL 16's logs, and their removal
+        if: always()
+        run: |
+          for _ in $(seq 50); do [ -s "$RUNNER_TEMP/postgres-start.rc" ] && break; sleep 0.2; done
+          for c in postgres postgres-768; do
+            echo "::group::$c's log"; docker logs "$c" 2>&1 || true; echo "::endgroup::"
+            docker rm -f "$c" > /dev/null 2>&1 || true
+          done
+
       - name: The job's reads
         if: ${{ !cancelled() && steps.reads-mark.outcome == 'success' }}
         run: bash .github/ci/reads.sh list db-schema

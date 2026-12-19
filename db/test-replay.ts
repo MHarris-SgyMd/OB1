@@ -27,16 +27,15 @@
  * self-contained rather than a git-revert.
  *
  *   bun db/test-replay.ts
+ *   ./with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun test-replay.ts   (on PostgreSQL 16, SMD-5549)
  */
 
-import { PGlite } from "@electric-sql/pglite";
-import { vector } from "@electric-sql/pglite/vector";
-import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { migrationValues, substituteMigration, DEFAULT_TRGM_INDEX } from "./config.mjs";
 import { createAssert, seededRandom } from "./test-support.ts";
+import { closeEngine, engineName, engineVariant, openBrain } from "./suite-database.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const { assert, report } = createAssert();
@@ -51,8 +50,10 @@ const fixture: Fixture = JSON.parse(readFileSync(join(HERE, "..", "evals", "fixt
 const { dim, recallFloor, thoughts, queries } = fixture;
 
 // Schema at the fixture's width (not the shipped default), so the committed
-// vectors bind. Everything else is the real migration set.
-const db = new PGlite({ extensions: { vector, pg_trgm } });
+// vectors bind. Everything else is the real migration set, on the engine
+// OB1_SCHEMA_ENGINE names (suite-database.ts; SMD-5549).
+console.log(`On ${engineName()}`);
+const db = await openBrain();
 const MIGRATIONS = join(HERE, "migrations");
 const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
 for (const f of files) {
@@ -97,4 +98,5 @@ const randomMean = randomSum / queries.length;
 assert(randomMean < recallFloor, `an unrelated ranking fails the floor (${randomMean.toFixed(3)} < ${recallFloor}) — a scrambling regression would score like this`);
 
 await db.close();
-report();
+await closeEngine();
+report(engineVariant());

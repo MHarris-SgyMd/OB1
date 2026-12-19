@@ -7,9 +7,7 @@
  * support.ts has the helpers the sections share.
  */
 
-import { PGlite } from "@electric-sql/pglite";
-import { vector } from "@electric-sql/pglite/vector";
-import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
+import { openBrain } from "../suite-database.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import {
   DEFAULT_TRGM_INDEX, EMBEDDING_DIM, EMBEDDING_MODEL, QUERY_LOG, migrationValues, substituteMigration,
@@ -4598,7 +4596,7 @@ console.log("\n[40] Every schemas/*.sql applies to a migrated brain with no Supa
   assert(JSON.stringify(probeHits) === JSON.stringify(["service_role@2", "rls@4", "rls@5", "supabase-api-role@7", "supabase-api-role@10", "rls@12"]),
     `the scan reads past a literal's -- to the statement after it, skips a body's comment, reads a body's EXECUTE string, finds a policy's TO on its own line, keeps its parity through an E'\\'' string, and follows a TO and an ENABLE ROW LEVEL across a line break (${probeHits.join(", ")})`);
 
-  const cdb = new PGlite({ extensions: { vector, pg_trgm } });
+  const cdb = await openBrain();
   for (const f of files) await cdb.exec(subst(readFileSync(join(MIGRATIONS, f), "utf8")));
   const roles = (await cdb.query<{ c: number }>(`SELECT count(*)::int AS c FROM pg_roles WHERE rolname IN ('authenticated', 'anon', 'service_role')`)).rows[0].c;
   assert(roles === 0, "no Supabase role exists in this database");
@@ -4690,8 +4688,14 @@ console.log("\n[40] Every schemas/*.sql applies to a migrated brain with no Supa
   const fnOids = async (names: string[]) => (await cdb.query<{ o: number }>(`SELECT to_regprocedure('public.' || n)::oid AS o FROM unnest($1::text[]) AS u(n)`, [names])).rows.map((r) => r.o);
   const listedFns = grantedFunctions(["community"]);
   const listedOids = new Set(await fnOids(listedFns));
+  // The files' functions, not an extension's: on the stack's server 096 creates pg_stat_statements, whose
+  // pg_stat_statements, pg_stat_statements_info and pg_stat_statements_reset the extension itself holds from PUBLIC,
+  // and PGlite offers no pg_stat_statements, so this read met them only on PostgreSQL 16 (SMD-5549).
   const definersWithoutPublic = (await cdb.query<{ sig: string; oid: number }>(
-    `SELECT p.oid::regprocedure::text AS sig, p.oid FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND NOT has_function_privilege('ob1_community', p.oid, 'EXECUTE') ORDER BY 1`)).rows;
+    `SELECT p.oid::regprocedure::text AS sig, p.oid FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace AND NOT has_function_privilege('ob1_community', p.oid, 'EXECUTE')
+       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+     ORDER BY 1`)).rows;
   // Every group's: since 118 one core function is held from PUBLIC too, granted by closedclaims (SMD-3600); since 144
   // forget_thought and ob1_forget_leftovers, granted by the server group (SMD-1723).
   // Since 166 two more are held from PUBLIC and granted to no group: 166's helpers, which only the migrator, their owner, runs (SMD-4742).
