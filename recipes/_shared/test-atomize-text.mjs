@@ -1,32 +1,29 @@
 #!/usr/bin/env bun
 /**
- * test-atomize-text.mjs — the shared atomizer, its Claude CLI spawn and its
- * address parser (SMD-4723, SMD-1317), with no network and no real CLI.
+ * test-atomize-text.mjs — the shared atomizer and its address parser
+ * (SMD-4723, SMD-1317), with no network.
  *
- * fetch is stubbed, so a cell reads the request each provider would send; the
- * CLI is a Bun script written to a temporary directory and named by
- * CLAUDE_CLI_PATH, so a cell reads the argv, stdin and environment it got.
- * gmail-smart-pull's own call (atomizeEmail) is imported and held here too:
+ * fetch is stubbed, so a cell reads the request each provider would send.
+ * The removed providers (codex, SMD-1251; claude-cli, SMD-5449) are refused,
+ * by the module and at each recipe's startup. gmail-smart-pull's own call
+ * (atomizeEmail) is imported and held here too:
  * the email goes inside <INPUT>…</INPUT> with any closing tag in it escaped,
  * and a failed call's error carries no email or model text unless ATOMIZE_DEBUG=1.
  *
  * Run: bun recipes/_shared/test-atomize-text.mjs
  */
 
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssert } from "../../db/test-support.ts";
-import { assertProviderReady, atomizeText, DEFAULT_PROVIDER, KNOWN_PROVIDERS } from "./atomize-text.mjs";
-import { buildCleanEnv, spawnClaudeCli, STRIP_KEYS } from "./claude-cli.mjs";
+import { assertKnownProvider, assertProviderReady, atomizeText, DEFAULT_PROVIDER, KNOWN_PROVIDERS } from "./atomize-text.mjs";
 import { normalizeEmail, parseAddress, parseRfc2822Address } from "./email-address.mjs";
 import * as resolver from "../atomizer/lib/entity-resolver.mjs";
 import { atomizeEmail } from "../gmail-smart-pull/scripts/pull-gmail.mjs";
 
 const { assert, report } = createAssert();
 
-/** The variables a Claude Code session sets, cleared so the claude-cli provider is allowed. */
-const NO_SESSION = { CLAUDECODE: undefined, CLAUDE_CODE_SESSION_ID: undefined, CLAUDE_CODE_ENTRYPOINT: undefined };
 /**
  * Text no error may carry unless ATOMIZE_DEBUG=1: it stands for an email's
  * words. One identifier, so a JSON parser that quotes only the token it failed
@@ -148,82 +145,26 @@ for (const [provider, reply] of [["anthropic", anthropicReply], ["openrouter", o
 console.log("\n[5] assertProviderReady refuses before any call, and reads no key from the environment");
 {
   const refuses = (opts) => { try { assertProviderReady(opts); return null; } catch (e) { return e.message; } };
-  assert([...KNOWN_PROVIDERS].join() === "openrouter,anthropic,claude-cli", "three providers, openrouter first");
+  assert([...KNOWN_PROVIDERS].join() === "openrouter,anthropic", "two providers, both HTTP APIs, openrouter first");
   assert(/unknown provider 'codex'.*removed for security reasons/.test(refuses({ provider: "codex" }) ?? ""), "codex is refused, and the message says why it went");
   const keyless = await withEnv({ ANTHROPIC_API_KEY: "in-env", OPENROUTER_API_KEY: "in-env" }, () =>
     [refuses({ provider: "anthropic" }), refuses({ provider: "openrouter" }), refuses({})]);
   assert(/requires ANTHROPIC_API_KEY/.test(keyless[0] ?? "") && /requires OPENROUTER_API_KEY/.test(keyless[1] ?? ""), "an HTTP provider with no key passed is refused, the environment's notwithstanding");
   assert(/requires OPENROUTER_API_KEY/.test(keyless[2] ?? ""), "naming no provider checks the default's key");
   assert(refuses({ provider: "anthropic", anthropicApiKey: "k" }) === null && refuses({ provider: "openrouter", openrouterApiKey: "k" }) === null, "a key passed is enough");
-  const nested = await withEnv({ ...NO_SESSION, CLAUDECODE: "1" }, () => refuses({ provider: "claude-cli" }));
-  const alone = await withEnv(NO_SESSION, () => refuses({ provider: "claude-cli" }));
-  assert(/inside a Claude Code session/.test(nested ?? ""), "claude-cli inside a Claude Code session is refused");
-  assert(alone === null, "claude-cli outside one is allowed");
+  const removed = refuses({ provider: "claude-cli", anthropicApiKey: "k", openrouterApiKey: "k" });
+  assert(/unknown provider 'claude-cli'\. Supported: openrouter, anthropic\. \(The 'codex' and 'claude-cli' providers were removed/.test(removed ?? ""), "claude-cli is refused as removed, naming the providers to use");
+  const known = (p) => { try { assertKnownProvider(p); return null; } catch (e) { return e.message; } };
+  assert(/claude-cli' providers were removed/.test(known("claude-cli") ?? "") && known("openrouter") === null && known("anthropic") === null && known() === null, "assertKnownProvider refuses a removed provider and passes the two, and the default");
   // atomizeText runs the same check itself, before any request: it is atomizer's only guard.
   const before = async (opts, env = {}) => withEnv({ ANTHROPIC_API_KEY: "in-env", OPENROUTER_API_KEY: "in-env", ...env }, () =>
     withFetch(() => anthropicReply('["a"]'), () => atomizeText("one thought", opts)));
   const codex = await before({ provider: "codex", openrouterApiKey: "k" });
   const keyless2 = await before({ provider: "anthropic" });
-  const inside = await before({ provider: "claude-cli" }, { ...NO_SESSION, CLAUDECODE: "1" });
+  const cli = await before({ provider: "claude-cli", anthropicApiKey: "k" });
   assert(/unknown provider 'codex'/.test(codex.error?.message ?? "") && codex.calls.length === 0, "atomizeText refuses an unknown provider, and sends nothing");
   assert(/requires ANTHROPIC_API_KEY/.test(keyless2.error?.message ?? "") && keyless2.calls.length === 0, "atomizeText refuses an HTTP provider with no key passed, and sends nothing");
-  assert(/inside a Claude Code session/.test(inside.error?.message ?? ""), "atomizeText refuses claude-cli inside a Claude Code session");
-}
-
-// A fake `claude`: a Bun script that records its argv, stdin and environment.
-const dir = mkdtempSync(join(tmpdir(), "atomize-text-"));
-try {
-  const record = join(dir, "record.json");
-  const fake = (name, body) => {
-    const path = join(dir, name);
-    writeFileSync(path, `#!${process.execPath}\n${body}\n`);
-    chmodSync(path, 0o755);
-    return path;
-  };
-  const ok = fake("claude-ok", `const stdin = await Bun.stdin.text();
-require("node:fs").writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv: process.argv.slice(2), stdin, env: process.env }));
-console.log('["x","y"]');`);
-  const failing = fake("claude-fails", `console.log(${JSON.stringify(`echo of the prompt: ${SECRET}`)}); console.error("Not logged in"); process.exit(3);`);
-
-  console.log("\n[6] claude-cli: argv without a shell, the prompt fenced on stdin, the session's variables stripped");
-  {
-    // The session variables that do not refuse the provider are set, so the child's environment shows whether this call strips them.
-    const quiet = { CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES: "set", CLAUDE_CODE_ENABLE_ASK_USER_QUESTION_TOOL: "set", CLAUDE_AGENT_SDK_VERSION: "set" };
-    const value = await withEnv({ ...NO_SESSION, ...quiet, CLAUDE_CLI_PATH: ok }, () => atomizeEmail(EMAIL, "claude-cli"));
-    const got = JSON.parse(readFileSync(record, "utf8"));
-    assert(Object.keys(quiet).every((k) => !(k in got.env)), "the CLI the atomizer starts sees none of them: it is given the cleaned environment");
-    assert(JSON.stringify(value) === '["x","y"]', "the CLI's atoms come back");
-    assert(JSON.stringify(got.argv) === '["-p"]', "the CLI is given -p and nothing else: the prompt is not on its command line");
-    // stdin is the prompt, which names the tags itself, then the fenced email.
-    const at = got.stdin.indexOf("\n\n<INPUT>\n");
-    const fenced = at < 0 ? "" : got.stdin.slice(at);
-    assert(at > 0 && got.stdin.slice(0, at).includes("EMAIL-SPECIFIC GUIDANCE"), "stdin opens with the recipe's prompt");
-    assert(fenced.endsWith("\n</INPUT>\n\nOUTPUT (JSON array of atomic thoughts):") && count(fenced, "</INPUT>") === 1 && count(fenced, "[INPUT_END_LITERAL]") === 2, "then the fenced email, its </INPUT> escaped");
-    const session = Object.fromEntries([...STRIP_KEYS].map((k) => [k, "set"]));
-    // spawnClaudeCli with buildCleanEnv(), with every STRIP_KEYS name set (the provider would refuse three of them).
-    const child = await withEnv({ ...session, CLAUDE_CLI_PATH: ok }, async () => {
-      await spawnClaudeCli(["-p"], buildCleanEnv(), 30_000, "hello");
-      return JSON.parse(readFileSync(record, "utf8")).env;
-    });
-    assert([...STRIP_KEYS].every((k) => !(k in child)), "the child sees none of the session variables");
-    const UNION = ["CLAUDECODE", "CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES", "CLAUDE_CODE_ENABLE_ASK_USER_QUESTION_TOOL", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_SESSION_ID"];
-    assert(STRIP_KEYS.size === UNION.length && UNION.every((k) => STRIP_KEYS.has(k)), "STRIP_KEYS is the union of the two lists, each of its six names, CLAUDE_CODE_SESSION_ID among them");
-  }
-
-  console.log("\n[7] claude-cli failures: an exit withholds the CLI's output unless ATOMIZE_DEBUG=1; a spawn error is safe to log");
-  {
-    const run = (debug) => withEnv({ ...NO_SESSION, CLAUDE_CLI_PATH: failing, ATOMIZE_DEBUG: debug }, () =>
-      atomizeEmail(EMAIL, "claude-cli").then(() => null, (e) => e));
-    const quiet = await run(undefined);
-    const loud = await run("1");
-    assert(/Claude CLI exited with code 3/.test(quiet?.message ?? "") && !quiet.message.includes(SECRET) && quiet.safeToLog === false, "an exit gives byte counts, no output, and is not safe to log whole");
-    assert((loud?.message ?? "").includes(SECRET) && loud.message.includes("Not logged in") && loud.safeToLog === true, "with ATOMIZE_DEBUG=1 it quotes both streams, marked safe so the caller does not cut them");
-    const missing = await withEnv({ ...NO_SESSION, CLAUDE_CLI_PATH: join(dir, "no-such-claude") }, () =>
-      atomizeEmail(EMAIL, "claude-cli").then(() => null, (e) => e));
-    assert(/Claude CLI spawn error/.test(missing?.message ?? "") && missing.message.includes("CLAUDE_CLI_PATH names a file that does not exist") && missing.safeToLog === true, "a missing executable names the variable to fix, and is safe to log");
-  }
-} finally {
-  rmSync(dir, { recursive: true, force: true });
+  assert(/claude-cli' providers were removed/.test(cli.error?.message ?? "") && cli.calls.length === 0, "atomizeText refuses claude-cli as removed, and sends nothing");
 }
 
 console.log("\n[8a] pull-gmail.mjs still runs as the entry script (this suite imports it, which runs nothing), and its startup check passes the key it reads");
@@ -236,7 +177,11 @@ console.log("\n[8a] pull-gmail.mjs still runs as the entry script (this suite im
   const scratch = mkdtempSync(join(tmpdir(), "pull-gmail-"));
   try {
     const env = { ...process.env, GMAIL_STATE_DIR: join(scratch, "state"), GMAIL_OUTPUT_DIR: join(scratch, "out"), GMAIL_TOKEN_PATH: join(scratch, "token.json") };
-    for (const k of ["GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_ATOMIZE_PROVIDER", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"]) delete env[k];
+    for (const k of ["GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_ATOMIZE_PROVIDER"]) delete env[k];
+    // The keys are set empty, not deleted: an env file (recipes/atomizer/.env.local, or one Bun loads from the working
+    // directory) fills only a name that is absent, so a developer's real key would otherwise turn "no key" into a live call.
+    env.ANTHROPIC_API_KEY = "";
+    env.OPENROUTER_API_KEY = "";
     const dry = (extra) => {
       const r = Bun.spawnSync([process.execPath, entry, "--dry-run", "--limit=1"], { env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe" });
       return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
@@ -245,6 +190,25 @@ console.log("\n[8a] pull-gmail.mjs still runs as the entry script (this suite im
     const keyless = dry({});
     assert(keyed.code === 1 && keyed.out.includes("Missing Gmail OAuth credentials") && !keyed.out.includes("requires ANTHROPIC_API_KEY"), "with ANTHROPIC_API_KEY set, a dry run gets past the atomizer check to the missing OAuth client");
     assert(keyless.code === 1 && keyless.out.includes("requires ANTHROPIC_API_KEY") && !keyless.out.includes("Missing Gmail OAuth"), "without it, the dry run stops at the atomizer check");
+    // claude-cli, removed (SMD-5449), is refused at each recipe's startup, before Gmail or a pack, saying what to use.
+    const cliGmail = dry({ GMAIL_ATOMIZE_PROVIDER: "claude-cli" });
+    assert(cliGmail.code === 1 && cliGmail.out.includes("'codex' and 'claude-cli' providers were removed") && cliGmail.out.includes("Supported: openrouter, anthropic") && !cliGmail.out.includes("Missing Gmail OAuth"), "pull-gmail with claude-cli stops at startup: the provider was removed, the two to use named");
+    const packDir = join(scratch, "packs", "standard", "instagram");
+    mkdirSync(packDir, { recursive: true });
+    const packText = JSON.stringify([{ memoryId: "m1", text: "The figures are in. The launch moved to May. Dana leads the review." }]);
+    writeFileSync(join(packDir, "pack.json"), packText);
+    const atomizePacks = (...extra) => {
+      const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "atomize-packs.mjs"), "--source", "instagram", "--data-dir", join(scratch, "packs"), ...extra], { env, stdout: "pipe", stderr: "pipe" });
+      return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
+    };
+    const packsRun = atomizePacks("--provider", "claude-cli");
+    assert(packsRun.code === 1 && packsRun.out.includes("'codex' and 'claude-cli' providers were removed") && readFileSync(join(packDir, "pack.json"), "utf8") === packText && !existsSync(join(packDir, "atomization-errors.json")), "atomize-packs with claude-cli stops at startup, the pack as it was and no error file");
+    // And a live run with the default provider and no key: one check at startup, not a failure a memory.
+    const noKey = atomizePacks();
+    assert(noKey.code === 1 && noKey.out.includes("requires OPENROUTER_API_KEY") && readFileSync(join(packDir, "pack.json"), "utf8") === packText && !existsSync(join(packDir, "atomization-errors.json")), "atomize-packs with no provider named and no key stops at startup, the pack as it was");
+    const sanity = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "test-atomize.mjs"), "--provider=claude-cli"], { env, stdout: "pipe", stderr: "pipe" });
+    const sanityOut = sanity.stdout.toString() + sanity.stderr.toString();
+    assert(sanity.exitCode === 1 && sanityOut.includes("'codex' and 'claude-cli' providers were removed"), "the sanity test with claude-cli fails saying it was removed");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
