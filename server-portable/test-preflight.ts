@@ -4289,6 +4289,12 @@ else {
       assert(/!  approvals\s+the server's role holds no ticket_approvals INSERT, ticket_approvals UPDATE: approve_ticket and withdraw_ticket_approval fail naming the table, and nothing else does/.test(missingBoth.out)
              && /--grant <role> --groups claims \(db\/README\.md/.test(missingBoth.out.split("\n").filter((l) => /approvals|--groups claims/.test(l)).join("\n")),
              `…and the approval writes it lacks are a warning naming each, the two writers alone failing for it (${missingBoth.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 220)})`);
+      // With UPDATE granted, INSERT alone missing breaks approve_ticket alone: a withdrawal only closes (review pass 1).
+      let insertOnly: { out: string };
+      await claims.unsafe("GRANT UPDATE ON ticket_approvals TO ob1_pf_capture");
+      try { insertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON ticket_approvals FROM ob1_pf_capture"); }
+      assert(/!  approvals\s+the server's role holds no ticket_approvals INSERT: approve_ticket fails naming the table, and nothing else does/.test(insertOnly.out),
+             `…and with UPDATE granted, INSERT alone missing breaks approve_ticket alone, the withdrawal named working (${insertOnly.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 160)})`);
       // 149's validity read (SMD-3887 PR 2b): a table it reads that the role may not SELECT is named, the axes resting on
       // it read unknown — not a failure; with every table readable, ok.
       const validityLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+validity\s/.test(l))?.trim() ?? "(no validity row)";

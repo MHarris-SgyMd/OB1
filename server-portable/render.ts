@@ -4789,10 +4789,10 @@ const approvalRefusal = (r: Refusal) =>
     ? `Refused: ${oneLine(snipText(r.key, 80))} (of kind ${r.kind ?? "none"}) is not a decider. An operator key approves, or a key the operator named a decider (declare_approval_decider, by psql).`
   : r.code === "REFUSED_NO_ACTIVE_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))}'s agent holds no key that is not revoked, so its approval would not be live.`
   : r.code === "APPROVAL_NO_BOARD_COPY"
-    ? r.problem === "no_copy" ? `Refused: the brain holds no copy of ${r.ticket}'s text yet. Board-sync copies a ticket of the boards it reads within a pass or two; approve it once it has.`
-    : `Refused: the brain's copy of ${r.ticket} is not one an approval can read (${r.problem}); board-sync's next copy of the ticket replaces it.`
+    ? r.problem === "no_copy" ? `Refused: the brain holds no copy of ${oneLine(snipText(r.ticket, 40))}'s text yet. Board-sync copies a ticket of the boards it reads within a pass or two; approve it once it has.`
+    : `Refused: the brain's copy of ${oneLine(snipText(r.ticket, 40))} is not one an approval can read (${r.problem}); board-sync's next copy of the ticket replaces it.`
   : r.code === "APPROVAL_TEXT_DIFFERS"
-    ? `Refused: the ${r.differs.join(" and the ")} you pinned ${r.differs.length > 1 ? "are" : "is"} not ${r.ticket}'s text as board-sync copied it at ${r.copy.copiedAt}. `
+    ? `Refused: the ${r.differs.join(" and the ")} you pinned ${r.differs.length > 1 ? "are" : "is"} not ${oneLine(snipText(r.ticket, 40))}'s text as board-sync copied it at ${r.copy.copiedAt}. `
       + "Read the ticket again, or wait for board-sync to copy the edit you read, then approve."
   : r.code === "REFUSED_APPROVAL_INPUT" ? `Refused: ${oneLine(snipText(r.message, 300))}`
   : `Refused (${r.code}).`;

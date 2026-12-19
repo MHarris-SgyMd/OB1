@@ -2552,7 +2552,7 @@ Their refusals:
 | `REFUSED_NO_ACTIVE_KEY` | 403 | The key's agent holds no key that is not revoked, so its approval would not be live. |
 | `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (retryable: board-sync has not copied it), or `media_type`, `not_json` or `shape` for a malformed copy. |
 | `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
-| `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`), the database's words in `message`; a cursor given with a ticket among them. |
+| `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`), the database's words in the MCP text; a cursor given with a ticket among them. |
 
 Each writer is one statement in its own READ COMMITTED transaction holding the ticket's
 lock (174's rule). A role without the claims group's grants on `ticket_approvals` and

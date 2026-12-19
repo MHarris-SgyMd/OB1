@@ -15530,8 +15530,19 @@ console.log("\n[43] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
   assert(nd?.code === "REFUSED_NOT_A_DECIDER" && nd.kind === "agent" && nd.agentId === "a9" && nd.key === "op"
       && nk?.code === "REFUSED_NO_ACTIVE_KEY" && nc?.code === "APPROVAL_NO_BOARD_COPY" && nc.ticket === "SMD-7" && nc.problem === "no_copy" && nc.retryable === true
       && ns?.problem === "shape" && ns.retryable === false && td?.code === "APPROVAL_TEXT_DIFFERS" && JSON.stringify(td.differs) === '["description"]' && (td.copy as { titleSha256?: string })?.titleSha256 === H
-      && ua?.code === "APPROVAL_UNATTRIBUTED" && ua.cause === "registry_unknown" && ro?.code === "WRITE_SCOPE_REQUIRED" && bi?.code === "REFUSED_APPROVAL_INPUT" && bi.problem === "ticket",
-    `each of 174's refusals becomes its code: NOT_A_DECIDER with the kind and agent id, NO_ACTIVE_KEY, NO_BOARD_COPY retryable for no copy alone and naming the ticket upper-cased, TEXT_DIFFERS with which and the copy, APPROVAL_UNATTRIBUTED as registry_unknown, READ_ONLY_KEY as WRITE_SCOPE_REQUIRED, a malformed argument naming it (${codes.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")})`);
+      && ua?.code === "APPROVAL_UNATTRIBUTED" && ua.cause === "registry_unknown" && /^threw: approve_ticket answered READ_ONLY_KEY for a write key/.test(String(ro?.code)) && bi?.code === "REFUSED_APPROVAL_INPUT" && bi.problem === "ticket",
+    `each of 174's refusals becomes its code: NOT_A_DECIDER with the kind and agent id, NO_ACTIVE_KEY, NO_BOARD_COPY retryable for no copy alone and naming the ticket upper-cased, TEXT_DIFFERS with which and the copy, APPROVAL_UNATTRIBUTED as registry_unknown, READ_ONLY_KEY a fault (every key the core sends has write scope: the envelope lost it), a malformed argument naming it (${codes.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")})`);
+  // The withdrawal's store refusals, and a ticket the refusal names as 174 read it (control characters and marks cleaned).
+  const wref = (code: string) => ({ outcome: "refused", code, message: `174 said ${code}`, withdrawn: [] });
+  const [wUnknown, wLost] = await Promise.all([
+    caught(withdrawTicketApproval(core(wref("APPROVAL_UNATTRIBUTED")) as never, P, { ticket: "SMD-7" } as never)),
+    caught(withdrawTicketApproval(core(wref("READ_ONLY_KEY")) as never, P, { ticket: "SMD-7" } as never)),
+  ]);
+  const marked = await caught(approveTicket(core(refused("NO_BOARD_COPY", { problem: "no_copy" })) as never, P, { ticket: "\u0007smd-\u200B7 " } as never));
+  assert(!wUnknown.ok && wUnknown.refusal.code === "APPROVAL_UNATTRIBUTED" && (wUnknown.refusal as { cause?: string }).cause === "registry_unknown"
+      && !wLost.ok && /^threw: withdraw_ticket_approval answered READ_ONLY_KEY for a write key/.test(wLost.refusal.code)
+      && !marked.ok && (marked.refusal as { ticket?: string }).ticket === "SMD-7",
+    `a withdrawal's APPROVAL_UNATTRIBUTED is registry_unknown and its READ_ONLY_KEY a fault; a refusal names the ticket as 174 read it, a control character and a zero-width space cleaned (${[wUnknown, wLost, marked].map((o) => (o.ok ? "ok" : `${o.refusal.code}/${(o.refusal as { ticket?: string }).ticket ?? ""}`)).join(", ")})`);
   const unread = await approveTicket(core(refused("TEXT_DIFFERS")) as never, P, { ticket: "SMD-7" } as never).then(() => "", (e: Error) => e.message);
   const beforeRead = asked.length;
   const cursorWithTicket = await ticketApprovals(core({}) as never, P, { ticket: "SMD-7", before_seq: 3 } as never);

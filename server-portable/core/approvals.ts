@@ -23,8 +23,17 @@ export type WithdrawTicketApprovalCode = "WRITE_SCOPE_REQUIRED" | "APPROVAL_UNAT
 export type TicketApprovalsResult = ApprovalsRead;
 export type TicketApprovalsCode = "REFUSED_APPROVAL_INPUT";
 
-/** A ticket key as a refusal names it when 174 answered none: the caller's own, trimmed and upper-cased as 174 normalises it. */
-const ticketOf = (s: string) => s.trim().toUpperCase();
+/**
+ * A ticket key as a refusal names it when 174 answered none: the caller's own, cleaned as 174's ob1_work_claim_text
+ * cleans it (a control character a space, the soft hyphen, zero-width space, word joiner and byte-order mark deleted,
+ * white space folded and trimmed) and upper-cased, so the refusal names the ticket 174 read (review pass 1).
+ */
+const ticketOf = (s: string) => s.replace(/\p{Cc}/gu, " ").replace(/[\u00AD\u200B\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim().toUpperCase();
+/**
+ * 174 answers READ_ONLY_KEY only when the envelope states no write scope, and every key reaching the store has it: the
+ * envelope the store built lost it. A fault, never a caller told it has no write scope (review pass 1).
+ */
+const lostScope = (what: string) => { throw new Error(`${what} answered READ_ONLY_KEY for a write key: the envelope the store sent states no write scope`); };
 const writeScopeRequired = (principal: Principal) => refuse({ code: "WRITE_SCOPE_REQUIRED", retryable: false, key: principal.name });
 const inputRefused = (e: ApprovalInputRefused) => refuse({ code: "REFUSED_APPROVAL_INPUT", retryable: false, problem: e.problem, message: e.message });
 /** 174 found no agent for the key: the registry knows none by its name, and the server holds none (registry_unknown). */
@@ -46,7 +55,7 @@ export async function approveTicket(ctx: Ctx, principal: Principal, input: Input
   const ticket = ticketOf(input.ticket);
   switch (a.code) {
     case "APPROVAL_UNATTRIBUTED": return unattributed();
-    case "READ_ONLY_KEY": return writeScopeRequired(principal);
+    case "READ_ONLY_KEY": return lostScope("approve_ticket");
     case "NOT_A_DECIDER": return refuse({ code: "REFUSED_NOT_A_DECIDER", retryable: false, key: principal.name, kind: a.kind, agentId: a.agentId });
     case "NO_ACTIVE_KEY": return refuse({ code: "REFUSED_NO_ACTIVE_KEY", retryable: false, key: principal.name });
     case "NO_BOARD_COPY": {
@@ -67,7 +76,7 @@ export async function withdrawTicketApproval(ctx: Ctx, principal: Principal, inp
   if (a instanceof ApprovalInputRefused) return inputRefused(a);
   if (a.outcome === "withdrawn" || a.outcome === "nothing_to_withdraw") return ok({ outcome: a.outcome, withdrawn: a.withdrawn });
   if (a.code === "APPROVAL_UNATTRIBUTED") return unattributed();
-  if (a.code === "READ_ONLY_KEY") return writeScopeRequired(principal);
+  if (a.code === "READ_ONLY_KEY") return lostScope("withdraw_ticket_approval");
   throw new Error("withdraw_ticket_approval answered an outcome this server does not read");
 }
 

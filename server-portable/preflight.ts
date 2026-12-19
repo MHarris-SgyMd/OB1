@@ -3912,8 +3912,11 @@ if (configFailed) {
             add("approvals", "fail", `migration 174's ${ap.missing.join(", ")} missing under 174's signature; the approval tools call them`,
                 ledgerRemedy("174", "Apply db/migrations/174_ticket_approvals.sql."));
           } else if (ap.ungranted?.length) {
-            const reads = ap.ungranted.some((g) => g.endsWith(" SELECT"));
-            add("approvals", "warn", `the server's role holds no ${ap.ungranted.join(", ")}: ${reads ? "every approval tool fails" : "approve_ticket and withdraw_ticket_approval fail"} naming the table, and nothing else does`,
+            // What each grant breaks: a SELECT every tool (each reads the tables); UPDATE both writers (an approval
+            // closes the one it replaces, a withdrawal closes); INSERT approve_ticket alone (review pass 1).
+            const fails = ap.ungranted.some((g) => g.endsWith(" SELECT")) ? "every approval tool fails"
+              : ap.ungranted.some((g) => g.endsWith(" UPDATE")) ? "approve_ticket and withdraw_ticket_approval fail" : "approve_ticket fails";
+            add("approvals", "warn", `the server's role holds no ${ap.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,
                 "Grant the claims group (SMD-5000): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
           } else {
             add("approvals", "ok", "approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders");
