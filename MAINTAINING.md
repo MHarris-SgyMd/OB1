@@ -562,14 +562,15 @@ n8n-round-trip.yml`; `--ref <branch>` times a branch's copy of the kit. No
 pull request's checks run it, and "Brain Checks passed" does not wait on it.
 
 - **What it times is a stand-in for part of the bar's path.** No run is opened
-  or closed and nothing is admitted. A figure over the 100 ms bar here is over
-  it on the built path; a figure under it here does not show that path under
-  it.
-- **A red run** is a failed step or a failed call, never a slow figure. When a
-  call failed, the summary opens by saying how many, and the run is counted
-  for neither shape. A step that failed before the timing leaves no summary:
-  read its log. If n8n's image is slow to pull or is refused, say so on the
-  ticket and leave the image as it is.
+  or closed and nothing is admitted. The built path has more to do, so a
+  figure over the 100 ms bar here is taken as over it there; a figure under
+  it here does not show that path under it.
+- **A red run** is one with a failed call, a warming one too: its summary
+  opens by saying how many, and it is counted for neither shape. The job
+  fails for that or for a failed step, never for a slow figure. A step that
+  failed before the timing leaves no summary: read its log. If n8n's image is
+  slow to pull or is refused, say so on the ticket and leave the image as it
+  is.
 - **A figure** is on the run's summary page and in its `n8n-round-trip`
   artifact, which keeps every call's milliseconds. Each one-at-a-time p95 has
   an interval beside it, which allows only for which 300 calls one turn drew.

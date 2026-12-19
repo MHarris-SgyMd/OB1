@@ -53,8 +53,8 @@
  *
  * What is timed is a stand-in for part of the path the bar is set for. The record's path has the REST core
  * check the caller, open a run, ask the coordinator, which admits it, and check and close the run; here no run
- * is opened or closed and nothing is admitted. So a figure over the bar here is over it on the built path, and
- * a figure under it here does not show the built path under it. The bar is read against the one-at-a-time p95,
+ * is opened or closed and nothing is admitted. The built path has more to do, so a figure over the bar here is
+ * taken as over it there, and a figure under it here does not show the built path under it. The bar is read against the one-at-a-time p95,
  * as SMD-5496 read it; the record does not say one at a time. The record's step "fails above 100 ms", so a
  * p95 of 100.0 is at the bar and not over it.
  *
@@ -240,7 +240,7 @@ type Summary = {
   /** The ends of p95's 95% interval; the upper is null when the calls are too few to bound it. */
   p95Low: number; p95High: number | null;
   p99: number; max: number; perSecond: number; failed: number; firstFailure: string | null;
-  /** Each answered call's milliseconds to a hundredth, in the order the calls ended. Every figure above is taken from these, so each can be had again from the file. */
+  /** Each answered call's milliseconds to a hundredth, in the order the calls ended. Every figure above but `perSecond` is taken from these, so each can be had again from the file; `perSecond` is from the batch's own seconds, which are not kept. */
   samples: number[];
 };
 function summarise(ms: number[], wallMs: number, failures: string[]): Summary {
@@ -422,7 +422,7 @@ function report(t: Timings): string {
     "",
     `A p95 is by nearest rank over a turn's calls, each made when the last had ended. Its interval is from the calls' ranks (${ranks.high === null ? `from rank ${ranks.low} of ${t.calls} sorted, with too few calls to bound it above` : `ranks ${ranks.low} to ${ranks.high} of ${t.calls} sorted`}). It allows only for which calls were drawn, as if each were independent of the last, which they are not. It says nothing of another turn, another run or another runner.`,
     "",
-    "What is timed stands in for part of the path the bar is set for: no run is opened or closed and nothing is admitted. A figure over the bar here is over it on that path; a figure under it here does not show that path under it.",
+    "What is timed stands in for part of the path the bar is set for: no run is opened or closed and nothing is admitted. That path has more to do, so a figure over the bar here is taken as over it there; a figure under it here does not show that path under it.",
     "",
   ];
   for (const shape of ["one", "two"] as const) {
@@ -597,7 +597,7 @@ async function selfCheck(): Promise<void> {
   const turn = await timeShape(fake(7), { warm: 7, calls: 21, atATime: 3 }, () => { marked = calls; });
   expect("a shape's turn is its warming calls one at a time, then its calls one at a time, then as many again with the asked number in flight", calls === 49 && marked === 7 && inFlight.slice(0, 28).every((n) => n === 1) && Math.max(...inFlight.slice(28)) === 3 && most === 3 && turn.warm.n + turn.warm.failed === 7 && turn.oneAtATime.n + turn.oneAtATime.failed === 21 && turn.atATime.n + turn.atATime.failed === 21);
   const part = (f: number): Summary => ({ ...summarise([1], 1, []), failed: f });
-  expect("a run's failed calls are every timing's, warming and eight at a time among them", failuresIn([{ round: 1, shape: "one", what: "", loadBefore: "", warmFailed: 1, oneAtATime: part(20), atATime: part(300) }, { round: 1, shape: "two", what: "", loadBefore: "", warmFailed: 0, oneAtATime: part(0), atATime: part(4000) }]) === 4321 && failuresIn([]) === 0);
+  expect("a run's failed calls are every turn's, warming and eight at a time among them", failuresIn([{ round: 1, shape: "one", what: "", loadBefore: "", warmFailed: 1, oneAtATime: part(20), atATime: part(300) }, { round: 1, shape: "two", what: "", loadBefore: "", warmFailed: 0, oneAtATime: part(0), atATime: part(4000) }]) === 4321 && failuresIn([]) === 0);
 
   // The rounds, with a stand-in call a shape: two's first call fails, and core fails whenever another call is open beside it.
   const dialledShapes: Shape[] = [];
@@ -617,7 +617,7 @@ async function selfCheck(): Promise<void> {
   // Each turn is eight calls here (2 warming, 3, and 3 more), so the shape of every eighth call is the turn's.
   const turns = dialledShapes.filter((_, i) => i % 8 === 0);
   expect("the rounds give each shape a turn of its own in its round's order, eight turns of eight calls here", turns.join() === "one,two,core,hop-core,hop-core,core,two,one" && dialledShapes.length === 64 && dialledShapes.every((x, i) => x === turns[Math.floor(i / 8)]) && rounds.map((x) => `${x.round} ${x.shape}`).join() === "1 one,1 two,1 core,1 hop-core,2 hop-core,2 core,2 two,2 one" && rounds.every((x) => x.what === SHAPES[x.shape]));
-  expect("a timing keeps its warming failures, its one-at-a-time batch and its in-flight batch each in its own place, and the load read after the warming", rounds[1].warmFailed === 1 && rounds[6].warmFailed === 0 && rounds[1].oneAtATime.failed === 0 && rounds[2].oneAtATime.failed === 0 && rounds[2].oneAtATime.n === 3 && rounds[2].atATime.failed >= 1 && rounds[2].atATime.n + rounds[2].atATime.failed === 3 && rounds[0].loadBefore === "after 2 calls" && rounds[1].loadBefore === "after 10 calls");
+  expect("a turn keeps its warming failures, its one-at-a-time batch and its in-flight batch each in its own place, and the load read after the warming", rounds[1].warmFailed === 1 && rounds[6].warmFailed === 0 && rounds[1].oneAtATime.failed === 0 && rounds[2].oneAtATime.failed === 0 && rounds[2].oneAtATime.n === 3 && rounds[2].atATime.failed >= 1 && rounds[2].atATime.n + rounds[2].atATime.failed === 3 && rounds[0].loadBefore === "after 2 calls" && rounds[1].loadBefore === "after 10 calls");
   expect("a line is said a turn, with its round, its shape, its failures and the first of them", said.length === 8 && said[1].startsWith("round 1 two: ") && said[1].includes("warming failed 1 — first failure: HTTP 500: the first warming call") && /; 3 at a time .* failed [123] \(/.test(said[2]) && said[2].includes("first failure: HTTP 503: busy") && !said[0].includes("first failure"));
   const startedMs = Date.parse("2026-12-19T00:03:00Z");
   const since = sinceN8n(startedMs, { n8nStarted: "2026-12-19T00:00:00.078136778Z", n8nHealthy: "2026-12-19T00:00:30Z" });
@@ -647,7 +647,7 @@ async function selfCheck(): Promise<void> {
   expect("the report is headed for what it is, on a runner or off one, and says what was timed: the rounds, the warming calls, the calls, and how many were in flight", text.startsWith("### The n8n round trip (SMD-5545)\n") && text.includes("- Timed at 2026-12-19T00:00:00.000Z: 2 round(s), each shape warmed with 30 calls, then 300 one at a time, then 300 with 8 in flight."));
   expect("the report says the run, the machine as the caller saw it with its CPU and its load at each end, n8n's start, when it was healthy, the wait asked for and the brain's thoughts", text.includes("- The run: https://example.test/runs/1 (attempt 1).") && text.includes("- The machine, as the caller's container saw it: 4 CPUs (A Test CPU), 15.6 GiB; load average 0.5 0.4 0.3 at the start, 1.5 1.0 0.6 at the end.") && text.includes("- n8n: its container started 180 s before the timing began; it was first seen healthy 150 s before the timing began; the wait asked for after healthy was 120 s.") && text.includes("- The brain: 50 thoughts as the timing began."));
   expect("the report says what a p95 and its interval are, by the ranks of this run's own count of calls, and what the interval does not say", text.includes("A p95 is by nearest rank over a turn's calls, each made when the last had ended. Its interval is from the calls' ranks (ranks 277 to 293 of 300 sorted). It allows only for which calls were drawn, as if each were independent of the last, which they are not. It says nothing of another turn, another run or another runner.") && report({ ...crafted, calls: 20 }).includes("(from rank 17 of 20 sorted, with too few calls to bound it above)") && report({ ...crafted, calls: 600 }).includes("(ranks 559 to 581 of 600 sorted)"));
-  expect("the report says that what is timed stands in for part of the bar's path, and which way a figure can be read", text.includes("What is timed stands in for part of the path the bar is set for: no run is opened or closed and nothing is admitted. A figure over the bar here is over it on that path; a figure under it here does not show that path under it."));
+  expect("the report says that what is timed stands in for part of the bar's path, and which way a figure can be read", text.includes("What is timed stands in for part of the path the bar is set for: no run is opened or closed and nothing is admitted. That path has more to do, so a figure over the bar here is taken as over it there; a figure under it here does not show that path under it."));
   expect("the report says what its columns count, the failures' column among them", text.includes("\"Failed\" counts a turn's failed calls, the warming ones too, which no other column counts.") && text.includes("after the first turn it holds this kit's own earlier calls."));
   const bare = report({ ...crafted, run: null, thoughts: null, n8nStarted: null, n8nHealthy: null, secondsSinceN8nStarted: null, secondsSinceN8nHealthy: null, settleAsked: null });
   expect("what a run was not given, the report says was not given, and leaves the rest out", bare.includes("its count of thoughts was not read") && bare.includes("- n8n: nothing was given of its start.") && !bare.includes("The run:") && !bare.includes("healthy"));

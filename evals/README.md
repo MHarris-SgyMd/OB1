@@ -8298,12 +8298,12 @@ network, four shapes:
 - **It is a stand-in for part of the bar's path.** The record's path has the
   REST core check the caller, open a run, ask the coordinator, which admits
   it, and check and close the run. None of that is here: no run is opened or
-  closed and nothing is admitted. So a figure over the bar here is over it on
-  the built path, and a figure under it here does not show the built path
-  under it.
+  closed and nothing is admitted. The built path has more to do, so a figure
+  over the bar here is taken as over it there, and a figure under it here
+  does not show the built path under it.
 - **One at a time.** The bar is read against the one-at-a-time p95, as
   SMD-5496 read it. The record does not say one at a time. With 8 in flight,
-  every n8n turn of the eight rehearsals below was 222 to 1,321 ms at p95.
+  every n8n turn of the ten rehearsals below was 222 to 1,321 ms at p95.
 - **At the bar.** The record's step "fails above 100 ms", so a p95 of 100.0 is
   at the bar and not over it. The report says "at or under".
 
@@ -8317,16 +8317,16 @@ network, four shapes:
   calls' ranks: of 300 sorted, the 277th value to the 293rd, at most 2.5% left
   on each side. It allows only for which 300 calls were drawn, as if each were
   independent of the last.
-- **They are not independent.** In the eight rehearsals below, a call's time
-  went with the one before it: a correlation of 0.39 to 0.86 over the 32 n8n
-  turns and 0.16 to 0.66 over the controls'. Of the n8n calls slower than
-  their own turn's p95, 41% came straight after another such call, where
+- **They are not independent.** In the ten rehearsals below, a call's time
+  went with the one before it: a correlation of 0.29 to 0.86 over the 40 n8n
+  turns and 0.09 to 0.66 over the controls'. Of the n8n calls slower than
+  their own turn's p95, 38% came straight after another such call, where
   independent calls would give about 5%. So the interval is narrower than the
   doubt about even one turn.
 - **What the interval does not cover at all** is everything that differs
   between turns, runs and runners: the machine and its neighbours, how long
-  n8n has been up, where in the run the turn fell. In the eight rehearsals, a
-  shape's two turns in one run had intervals that did not overlap in 18 of 32
+  n8n has been up, where in the run the turn fell. In the ten rehearsals, a
+  shape's two turns in one run had intervals that did not overlap in 21 of 40
   pairs. A default run is two observations of each shape, not 600.
 - **So a run is read by its turns side by side,** and no figure pools them.
   "The whole interval at or under the bar" is a statement about one turn.
@@ -8341,7 +8341,7 @@ network, four shapes:
   seconds, so short turns can share a reading, and after the first turn it
   holds this kit's own earlier calls.
 - `timings.json` keeps every call's milliseconds in the order the calls ended,
-  and every figure can be had again from them.
+  and every figure but the calls a second can be had again from them.
 
 **How to run it.** On a runner: Actions → "n8n round trip" → Run workflow, or
 
@@ -8360,7 +8360,9 @@ takes calls and never answers, which the timing step's limit ends. Against a
 throwaway stack of your own, `.github/ci/n8n-round-trip.sh` takes the stack's
 project name and env file (`ROUND_TRIP_PROJECT`, `ROUND_TRIP_ENV_FILE`) and
 refuses to run without both, since the compose file's own project name is a
-deployed brain's.
+deployed brain's. It also needs a read key and a capture key of that stack's
+(`OB1_SMOKE_READ_KEY`, `OB1_SMOKE_CAPTURE_KEY`), and the stack then keeps
+the trigger key and the two workflows until it is removed.
 
 **No runner's figure yet.** A workflow can be started by hand only once it is
 on the default branch, so the first runs come after this kit merges; SMD-5545's
@@ -8407,43 +8409,48 @@ milliseconds, with p95's interval:
 
 | Shape | Run 1, round 1 | Run 1, round 2 | Run 2, round 1 | Run 2, round 2 |
 |---|---|---|---|---|
-| `one` | 88.0 / 145.5 (139.2 to 173.9) | 74.6 / 114.2 (105.4 to 136.4) | 67.4 / 96.4 (85.4 to 107.5) | 48.2 / 60.3 (57.7 to 64.4) |
-| `two` | 80.2 / 122.2 (112.8 to 150.3) | 71.6 / 103.1 (97.3 to 117.2) | 70.3 / 94.2 (87.1 to 113.1) | 69.0 / 94.4 (89.9 to 109.7) |
-| `core` | 2.8 / 8.8 (7.4 to 10.3) | 2.3 / 3.4 (3.2 to 4.1) | 2.1 / 2.9 (2.8 to 3.2) | 2.2 / 2.9 (2.8 to 3.5) |
-| `hop-core` | 2.8 / 4.3 (3.9 to 4.8) | 2.7 / 4.2 (3.7 to 5.1) | 3.1 / 6.1 (5.3 to 7.4) | 2.7 / 3.4 (3.2 to 3.8) |
+| `one` | 83.1 / 127.1 (119.2 to 141.5) | 79.3 / 111.3 (104.5 to 118.9) | 62.8 / 82.9 (77.2 to 93.3) | 55.5 / 69.0 (66.1 to 78.6) |
+| `two` | 92.7 / 131.0 (124.8 to 140.3) | 95.5 / 141.6 (134.9 to 156.7) | 60.3 / 77.3 (75.1 to 83.1) | 64.5 / 83.8 (79.6 to 96.0) |
+| `core` | 4.0 / 7.9 (7.6 to 9.7) | 3.2 / 6.5 (5.5 to 7.4) | 2.1 / 4.5 (4.1 to 6.0) | 2.0 / 2.9 (2.9 to 3.7) |
+| `hop-core` | 4.4 / 7.4 (6.6 to 8.1) | 4.1 / 7.2 (6.7 to 9.2) | 2.3 / 3.5 (3.4 to 4.6) | 2.3 / 3.5 (3.2 to 3.8) |
 
 - **These are a busy Mac's figures, not a runner's,** and say nothing of the
-  bar on one. They show the kit runs end to end on a stack just made, in 331 s
-  and 278 s from the script's start.
+  bar on one. They show the kit runs end to end on a stack just made, in 335 s
+  and 268 s from the script's start.
 - **By this page's rule** both shapes were over the bar in the first run and
-  at or under it in the second. In the second run three of the four n8n
-  turns' intervals reach across the bar.
-- **The loads.** The Mac's own one-minute load average was about 14 and about
-  10 as the runs ended, read once each by the rehearsal's harness. The
-  report's load is the podman machine's: 5.6 and 2.7 as the runs began, 9.2
-  and 5.3 as they ended.
-- **The timing began** 142 s and 131 s after n8n's container started and 121 s
-  after it was healthy. n8n took 22 s and 11 s from its start to healthy, and
-  did not start again.
+  at or under it in the second, each of the eight n8n turns with its whole
+  interval on its side of the bar.
+- **The loads.** The Mac's own one-minute load average was about 18 and about
+  11 as the runs ended, read once each by the rehearsal's harness. The
+  report's load is the podman machine's: 8.0 and 3.0 as the runs began, 12.1
+  and 3.2 as they ended.
+- **The timing began** 132 s and 131 s after n8n's container started and 121 s
+  and 120 s after it was healthy. n8n took 11 s from its start to healthy in
+  each, and did not start again.
 
-**Three earlier pairs of runs the same day,** each on stacks made from
+**Four earlier pairs of runs the same day,** each on stacks made from
 nothing, used the kit as each review pass left it. The shapes, their order
-and the counts were this kit's; the report was not.
+and the counts were this kit's; the report was not, until pass 4's, which
+differs from this one by a sentence of its footer. The pass-1 kit summarised
+raw times and kept its samples to a hundredth, so a few of its figures here
+are a tenth off what its samples give.
 
 | The kit as | The Mac's load as each run ended | `one`, p95 of each turn | `two`, p95 of each turn |
 |---|---|---|---|
+| pass 4 left it | about 14, about 10 | 145.5, 114.2; then 96.4, 60.3 | 122.2, 103.1; then 94.2, 94.4 |
 | pass 3 left it | about 7, about 9 | 97.1, 53.8; then 73.1, 90.4 | 71.5, 58.9; then 98.0, 110.0 |
 | pass 2 left it | about 8, about 8 | 58.3, 55.9; then 51.4, 49.7 | 75.3, 61.9; then 61.5, 56.7 |
 | pass 1 left it | about 29, about 8 | 137.9, 258.9; then 144.8, 64.3 | 197.5, 434.9; then 133.2, 87.4 |
 
 - **The control saw the busiest machine.** `core` was 9.6 and 10.9 ms at p50
-  in the run that ended at a load of about 29, against 1.1 to 2.8 in the
-  other seven fresh runs.
+  in the run that ended at a load of about 29, against 1.1 to 4.0 in the
+  other nine fresh runs.
 - **It did not see everything.** In the run after that one, `core` was level
   (1.6 and 2.1) while `one` fell from 144.8 to 64.3. The cause was not found.
-- **Before the first review,** four more runs were made on stacks whose n8n
-  had already served a short run: `one` was 55 to 62 ms at p95 and `two` was
-  56 to 103. Those runs kept no samples and timed the shapes in another order.
+- **Before the first review,** two more runs at the defaults were made, each
+  on a stack whose n8n had already served a short run: `one` was 55 to 62 ms
+  at p95 and `two` was 56 to 103. Those runs kept no samples and timed the
+  shapes in another order.
 
 `n8n-round-trip.ts --self-check` (CI) needs no stack. It holds the percentiles
 and their interval, the two workflows' and the credentials' shape, the brain

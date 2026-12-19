@@ -28,7 +28,7 @@
 # long n8n's image took to pull and n8n to be healthy from its start, and how
 # long after n8n's start and after its being healthy the timing began. Each
 # one-at-a-time p95 has an interval beside it, which is the chance among that
-# round's calls alone: evals/README.md says how to read one. Run it at least
+# turn's calls alone: evals/README.md says how to read one. Run it at least
 # twice at the defaults, in separate jobs, and once with `settle_seconds` at
 # 1800: on the Mac one timing run in six was slower than its neighbours for a
 # reason not found, and a recent start of n8n was not ruled out. If n8n's
@@ -40,7 +40,7 @@ on:
   workflow_dispatch:
     inputs:
       calls:
-        description: "Timed calls a shape, one at a time and again eight at a time"
+        description: "Timed calls a turn, one at a time and again eight at a time"
         required: false
         default: "300"
       rounds:
@@ -63,8 +63,8 @@ jobs:
   time:
     name: The n8n round trip, timed on this runner
     runs-on: ubuntu-24.04
-    # With these defaults the timing step took five to eight minutes on a busy
-    # Mac's podman, on a stack just made and every image already there
+    # With these defaults the timing step took four to eight minutes on a Mac's
+    # podman, on a stack just made and every image already there
     # (2026-12-19). The stack's build and the images' pulls come on top, and a
     # wait of 1800 s adds half an hour. The job's limit is the most check 48
     # takes. The timing step has a shorter one of its own, so a wait that
@@ -108,6 +108,8 @@ jobs:
           name: n8n-round-trip
           path: ${{ runner.temp }}/n8n-round-trip/
           if-no-files-found: warn
+          # No retention-days: the samples are the measurement, and are kept
+          # for the repository's own period.
 
       - name: Logs on failure
         if: failure()

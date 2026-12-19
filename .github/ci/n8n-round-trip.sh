@@ -16,7 +16,7 @@
 #   OB1_SMOKE_READ_KEY      a read-scope key of the stack's, for the brain calls
 #   OB1_SMOKE_CAPTURE_KEY   a capture-scope key, for the thoughts it seeds
 # and, each a whole number of at most six digits, with a default:
-#   ROUND_TRIP_CALLS            300   timed calls a shape, one at a time and again eight at a time
+#   ROUND_TRIP_CALLS            300   timed calls a turn, one at a time and again eight at a time
 #   ROUND_TRIP_ROUNDS           2     times each shape is timed, an even round in the reverse order
 #   ROUND_TRIP_SEED             50    thoughts captured before the wait
 #   ROUND_TRIP_SETTLE_SECONDS   120   from n8n healthy to the timing's start, at least
@@ -32,7 +32,8 @@
 # key under the name the workflows' credential reads, and `provision.ts --init`
 # adds n8n's secrets: on a runner the file is the job's own, written a step
 # earlier. A second run on one stack is refused, since the lines would be there
-# twice.
+# twice. Off a runner the stack keeps the lines, and its n8n the two workflows,
+# their triggers answering to that key, until the stack is removed.
 #
 # The wait. SMD-5496 saw n8n healthy 12 to 44 s after a start, and two of its
 # slower timing runs began 53 s and 91 s after one, so the default leaves
@@ -96,13 +97,31 @@ now() { date +%s; }
 # masked in the job's log as full-stack-up.sh masks the stack's keys.
 ROUND_TRIP_TRIGGER_KEY=$(openssl rand -hex 32)
 [ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$ROUND_TRIP_TRIGGER_KEY"
+# So are the secrets provisioning writes into the env file for n8n, and the
+# API key it mints at the load. Nothing here prints one. The masks are for
+# what n8n's own log may hold, which the workflow prints when a step fails.
+# On a runner alone: off one, a mask's line would be the secret in a log.
+mask_n8n_secrets() {
+  local line name value
+  [ -n "${GITHUB_ACTIONS:-}" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    name=${line%%=*}
+    case "$name" in N8N_ENCRYPTION_KEY | N8N_OWNER_PASSWORD | N8N_OWNER_PASSWORD_HASH | N8N_MCP_KEY | N8N_WEBHOOK_KEY | N8N_API_KEY | OB1_RUNNER_KEY | OB1_RUNNER_DB_PASSWORD) ;; *) continue ;; esac
+    value=${line#*=}
+    case "$value" in \'*\') value=${value#\'}; value=${value%\'} ;; \"*\") value=${value#\"}; value=${value%\"} ;; esac
+    [ -z "$value" ] || echo "::add-mask::$value"
+  done < "$ENV_FILE"
+}
 export ROUND_TRIP_TRIGGER_KEY ROUND_TRIP_READ_KEY="$OB1_SMOKE_READ_KEY" ROUND_TRIP_SEED_KEY="$OB1_SMOKE_CAPTURE_KEY"
 # On a line of their own, whether or not the file ends in a newline.
 [ -z "$(tail -c 1 "$ENV_FILE")" ] || echo >> "$ENV_FILE"
 printf 'N8N_ROUND_TRIP_TRIGGER_KEY=%s\nN8N_ROUND_TRIP_READ_KEY=%s\n' "$ROUND_TRIP_TRIGGER_KEY" "$ROUND_TRIP_READ_KEY" >> "$ENV_FILE"
 
-echo "::group::n8n's secrets, its image and n8n up"
+# No log group around these steps or the load: a step that failed inside one
+# would leave its last lines folded away.
+echo "--- n8n's secrets, its image and n8n up"
 host_bun orchestration/provision.ts --init --env-file "$ENV_FILE"
+mask_n8n_secrets
 # The pull by itself, so its seconds are its own and not n8n's start's. The
 # image is compose.yaml's, by digest: a pull that fails fails the step here.
 t=$(now)
@@ -125,13 +144,12 @@ else
   start_to_healthy="not seen: n8n was already running, started $((up_began - started_epoch)) s before this up"
 fi
 echo "the pull took $pull_seconds s; n8n's container started $n8n_started; from its start to healthy: $start_to_healthy"
-echo "::endgroup::"
 
-echo "::group::The timing workflows, loaded through provisioning"
+echo "--- the timing workflows, loaded through provisioning"
 t=$(now)
 host_bun "$KIT" --load --env-file "$ENV_FILE"
 load_seconds=$(($(now) - t))
-echo "::endgroup::"
+mask_n8n_secrets
 
 # The hop and the caller run the stack's own server image, which has the pinned
 # Bun, with this one file mounted: nothing more is pulled, and --no-install
@@ -168,9 +186,10 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then
 else
   run="a rehearsal off a runner, against the compose project $ROUND_TRIP_PROJECT"
 fi
+cpu_model=$(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev/null || true)
 {
   echo "run: $run"
-  echo "runner: $(getconf _NPROCESSORS_ONLN 2> /dev/null || echo "?") CPUs ($(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev/null || true)), $(awk '/^MemTotal:/ { printf "%.1f GB", $2 / 1048576 }' /proc/meminfo 2> /dev/null || echo "memory not read"), $(uname -sr); image ${ImageOS:-not a hosted runner} ${ImageVersion:-}"
+  echo "runner: $(getconf _NPROCESSORS_ONLN 2> /dev/null || echo "?") CPUs (${cpu_model:-model not read}), $(awk '/^MemTotal:/ { printf "%.1f GiB", $2 / 1048576 }' /proc/meminfo 2> /dev/null || echo "memory not read"), $(uname -sr); image ${ImageOS:-not a hosted runner} ${ImageVersion:-}"
   echo "engine: $(docker version --format '{{.Server.Version}}' 2> /dev/null || echo "not read"), compose $(docker compose version --short 2> /dev/null || echo "not read")"
   echo "n8n image: $(docker inspect -f '{{.Config.Image}}' "$n8n_container")"
   echo "n8n's image pull, a second or two when the image is already held: $pull_seconds s"
