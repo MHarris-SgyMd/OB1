@@ -98,6 +98,10 @@
       "scope": "read"
     },
     {
+      "name": "revalidate",
+      "scope": "read"
+    },
+    {
       "name": "agenda",
       "scope": "read"
     },

@@ -227,6 +227,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   deliverable_history: { method: "GET", path: "/v1/deliverables/{id}", ok: 200, call: CALLS.deliverable_history },
   // A thought's state on three axes (149, SMD-3887 PR 2b): the ids in the query, `ids` once per id.
   validity: { method: "GET", path: "/v1/validity", ok: 200, call: CALLS.validity },
+  // The revalidation read (SMD-3900 PR 1): a read, posted for its body (each id with the version held), as search's.
+  revalidate: { method: "POST", path: "/v1/revalidate", ok: 200, call: CALLS.revalidate },
   verify_deliverable: { method: "POST", path: "/v1/deliverables/{id}/verifications", ok: 200, call: CALLS.verify_deliverable },
 };
 
