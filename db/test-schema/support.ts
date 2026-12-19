@@ -60,7 +60,7 @@ export function subst(sql: string, trgm = DEFAULT_TRGM_INDEX): string {
 const tally = createAssert();
 export const assert = tally.assert;
 
-/** A unit vector of EMBEDDING_DIM width that is `1` at one position and 0 elsewhere. */
+/** A unit vector of EMBEDDING_DIM width that is `1` at one position and 0 elsewhere; a position outside the width throws (`oneHot`). */
 export function unit(at: number): string {
   return oneHot(EMBEDDING_DIM, at);
 }

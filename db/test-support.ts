@@ -2160,16 +2160,16 @@ export function buffersOf(plan: string, node?: RegExp): number {
 }
 
 /**
- * A vector `dim` wide, 1 at `axis` and 0 elsewhere, in pgvector's text form.
- * test-schema's and test-live's `unit` and test-upgrade's `vec` each wrote one
- * (SMD-4305). An axis that is not a whole number below `dim` throws, where
- * test-schema's and test-live's built a vector pgvector refused, of the wrong
- * width, or the zero vector.
+ * A vector `dim` wide, 1 at `axis` and 0 elsewhere, in pgvector's text form;
+ * test-schema's and test-live's `unit` and test-upgrade's `vec` build theirs
+ * with it (SMD-4305). An axis that is not a whole number below `dim` throws,
+ * where the two `unit`s' own builders gave text pgvector refused, or the zero
+ * vector.
  */
-export const oneHot = (dim: number, axis: number) => {
+export function oneHot(dim: number, axis: number): string {
   if (!Number.isInteger(axis) || axis < 0 || axis >= dim) throw new RangeError(`oneHot: axis ${axis} is outside a vector ${dim} wide`);
   return `[${Array.from({ length: dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
-};
+}
 
 /**
  * A seeded PRNG for suites and benches that need reproducible random vectors or

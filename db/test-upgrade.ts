@@ -165,8 +165,8 @@ async function shape(sql: SQL): Promise<{ columns: string; functions: string }> 
 }
 
 /*
- * Readers and writers several sections share, each written once (SMD-4305).
- * One that reads the database takes the section's connection first.
+ * Helpers several sections share, each declared once (SMD-4305).
+ * One that queries the database takes the section's connection first.
  */
 
 /**
@@ -195,6 +195,9 @@ const agendaBody = async (sql: SQL) => String((await sql`SELECT prosrc FROM pg_p
 
 /** The argument counts of every agenda the schema holds, in order. */
 const agendaArities = async (sql: SQL) => (await sql`SELECT pronargs::int AS n FROM pg_proc WHERE proname = 'agenda' ORDER BY pronargs`).map((r: { n: number }) => r.n).join(",");
+
+/** A new thought with only its content; its id. */
+const plainThought = async (sql: SQL, content: string) => String((await sql`INSERT INTO thoughts (content) VALUES (${content}) RETURNING id`)[0].id);
 
 /** A new thought with its content's fingerprint; its id. */
 const thoughtWithFingerprint = async (sql: SQL, content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
@@ -235,17 +238,20 @@ const derivationInputs = async (sql: SQL) => JSON.stringify(await sql`SELECT art
 /** How many rows thought_audit holds. */
 const auditCount = async (sql: SQL) => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
 
-/** The agent id resolve_agent gives a key made of `seed` repeated, a label and a scope. */
+/** The agent id resolve_agent gives a key of `seed` repeated 64 times, with `label` and `scope`. */
 const agentOf = async (sql: SQL, seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
 
 /** A hash of every priority assertion, in order. */
 const assertionsHash = async (sql: SQL) => String((await sql`SELECT md5(string_agg(a::text, '|' ORDER BY a.seq)) AS h FROM priority_assertions a`)[0].h);
 
+/** A priority assertion's close_reason (null when none is recorded). */
+const closeReasonOf = async (sql: SQL, id: string) => ((await sql`SELECT close_reason FROM priority_assertions WHERE id = ${id}::uuid`)[0] as { close_reason: string | null }).close_reason;
+
 /**
- * The wait event (`advisory`, `tuple`, …) of the lock a session, by its backend pid, is seen waiting on while `answered`
- * is pending, read from `sql` every 20 ms for at most 600 reads; or why none was seen.
+ * The wait event (`advisory`, `tuple`, …) of the lock backend `pid` is seen waiting on while `answered` is pending,
+ * read from `sql` every 20 ms for at most 600 reads; or why none was seen.
  */
-const lockWaitOf = async (sql: SQL, pid: number, answered: Promise<unknown>): Promise<string> => {
+const lockWaitOf = async (sql: SQL, pid: number, answered: Promise<unknown>) => {
   let done = false;
   void answered.then(() => { done = true; }, () => { done = true; });
   for (let i = 0; i < 600 && !done; i++) {
@@ -259,12 +265,6 @@ const lockWaitOf = async (sql: SQL, pid: number, answered: Promise<unknown>): Pr
 /** A settled part of thought `o` that `n` updates, `statement` shown by `shownBy`, recorded under the pass key `key`; its id. */
 const settledPart = async (sql: SQL, key: string, o: string, n: string, statement: string, shownBy: string) =>
   String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shownBy}, 'updates', 'made up for the upgrade', ${key}, ${await fingerprintOfContent(sql, o)}, ${await fingerprintOfContent(sql, n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
-
-/** A new thought with only its content; its id. */
-const plainThought = async (sql: SQL, content: string) => String((await sql`INSERT INTO thoughts (content) VALUES (${content}) RETURNING id`)[0].id);
-
-/** A priority assertion's close_reason (null when none is recorded). */
-const closeReasonOf = async (sql: SQL, id: string) => ((await sql`SELECT close_reason FROM priority_assertions WHERE id = ${id}::uuid`)[0] as { close_reason: string | null }).close_reason;
 
 console.log("[1] Every migration applies onto a database that already holds data");
 {
