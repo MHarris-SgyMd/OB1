@@ -53,6 +53,21 @@ export function lastAddOf(t: Ticket, labelId: string): number | null {
 }
 
 /**
+ * When the history entry of `labelId`'s last add (`lastAddOf`) was last written, in ms: its `updatedAt`, or its
+ * `createdAt` where that is later, the latest of several entries at that time; null as `lastAddOf` is, or when a time
+ * can't be read. Linear can write a re-add into the add's own entry, its `createdAt` kept, so this is the moment the
+ * label vouches up to: the feedback's window ends here and an edit after it voids the label (`reworkReasons`), and a
+ * round's step 8 reads a move of it as the label added again (precheck.ts `roundLabelsOf`; SMD-5327 PR 2b review
+ * passes 2 and 3, the maintainer's call, 2026-12-18).
+ */
+export function lastAddWrittenOf(t: Ticket, labelId: string): number | null {
+  const at = lastAddOf(t, labelId);
+  if (at === null) return null;
+  const writes = t.history.filter((h) => h.addedLabelIds.includes(labelId) && time(h.createdAt) === at).map((h) => Math.max(at, time(h.updatedAt)));
+  return writes.every(Number.isFinite) ? Math.max(...writes) : null;
+}
+
+/**
  * The runner's own published run of a ticket, as its record says (record.ts RunRecord): the run, its PR and branch, the
  * commit the runner last pushed to it (the publish's, or the last round's), its claim, whether the claim's token is
  * still kept beside the runner's secrets, the rounds that counted (record.ts `rounds`, those whose worker session
@@ -205,9 +220,9 @@ export function reworkBoardReasons(t: Ticket): string[] {
 
 /**
  * The feedback a round would be handed (docs, "The feedback"): the maintainer's comments, review bodies and line
- * comments, counted from after `since` (when the last round read its feedback, or the PR's opening) to the label's last
- * add, a review not submitted or dismissed left out; and why the ticket is held instead. An item of the maintainer's
- * edited after the label's last add voids the label; a review requesting changes, by anyone but the App, hands the PR
+ * comments, counted from after `since` (when the last round read its feedback, or the PR's opening) to `labelAt`, the
+ * last write of the label's last add's history entry (`lastAddWrittenOf`), a review not submitted or dismissed left
+ * out; and why the ticket is held instead. An item of the maintainer's edited after `labelAt` voids the label; a review requesting changes, by anyone but the App, hands the PR
  * over at step 0, so no round takes it; the items past FEEDBACK_BOUNDS, or none at all, hold it too. Nothing by another
  * login is read.
  */
@@ -296,7 +311,6 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   const head = reworkFirstReasons(t, facts.published(t.identifier), rules);
   if (head.run === null || head.lastAdd === null) return { ...none, reasons: head.reasons };
   const run = head.run;
-  const lastAdd = head.lastAdd;
   const reasons: string[] = [];
   // Held already: no read of GitHub (PR 2's is a GraphQL call on the read token's rate limit; review pass 1).
   if (head.reasons.length) return { ...none, pr: run.pr, reasons: head.reasons };
@@ -342,7 +356,12 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   if (pr.headSha !== run.pushedHead) reasons.push(`its PR ${run.pr}'s head is not the commit the runner last pushed (${run.pushedHead.slice(0, 9)}): someone pushed to its branch since`);
   const since = time(run.lastReadAt ?? pr.createdAt);
   if (!Number.isFinite(since)) reasons.push("when the last round read its feedback, or the PR opened, can't be read");
-  const fb = Number.isFinite(since) ? feedbackFor(pr, rules, since, lastAdd) : { items: [], reasons: [] };
+  // The label vouches up to the last write of its last add's history entry, the moment step 8 reads a re-add by
+  // (`lastAddWrittenOf`; SMD-5327 PR 2b review pass 3, the maintainer's call, 2026-12-18). Its add's own time stays the
+  // proof's and the pair order's.
+  const labelAt = lastAddWrittenOf(t, rules.reworkLabelId);
+  if (labelAt === null) reasons.push("when agent-rework's last add was last written can't be read");
+  const fb = Number.isFinite(since) && labelAt !== null ? feedbackFor(pr, rules, since, labelAt) : { items: [], reasons: [] };
   reasons.push(...fb.reasons);
   // A live claim the runner holds for another of its published PRs, next door, holds nothing: rounds run one at a time,
   // so that PR isn't changing meanwhile (the maintainer's call, review pass 3). The answer names no claim's id, so such a

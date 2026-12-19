@@ -81,9 +81,18 @@ export type GateInput = {
    * bounds and the gate"). When set, three reads are made against it rather than the round's base: the CI-check set is
    * read from `main`'s tree (`ciCheckSet`), the PR body's line names what the branch changes against `main`, and the
    * change record is looked for in the branch's net change against `main` (`checkFragment`), where the first run's
-   * record passes and a deleted one fails. Absent, the gate is the first run's, byte for byte.
+   * record passes and a deleted one fails. Absent, the gate is the first run's, byte for byte. It must be the `main`
+   * the round last brought in (`ciMerge`), or every read against it fails.
    */
   ciBase?: string;
+  /**
+   * With `ciBase`, the round's newest merge of `main` the runner made, or the head the round started from when it made
+   * none (SMD-5327 PR 2b review pass 3). `ciBase` must be that merge's second parent, or, with no merge, in the start
+   * head's history; anything else, `ciMerge` absent among it, fails the reads against `main`. An older `main` still in
+   * the branch's history would otherwise pass, and `main`'s own changes since would read as the branch's. PR 2c passes
+   * both, and updates both when step 7 merges `main` again.
+   */
+  ciMerge?: string;
   deps: GateDeps;
 };
 
@@ -583,7 +592,7 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
  * fails the gate's reads as any other read does. `ciBase` must be a full commit id and in the branch's history (the
  * round merged it): one that isn't is a read that failed, never a diff against whatever it names, since a change
  * against a commit off the branch's history would name files the branch never touched and could hold a record the
- * branch doesn't (review pass 1).
+ * branch doesn't (review pass 1). It must also be the `main` the round last brought in (`mainOfMerge`, review pass 3).
  */
 function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net: DiffEntry[]; unread: string[] } {
   if (!OBJECT_ID.test(ciBase)) return { tree: null, net: [], unread: [`main's commit ${JSON.stringify(shown(ciBase, 80))}: not a full commit id`] };
@@ -592,6 +601,9 @@ function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net
   const parsed = list.code === 0 ? parseTree(list.stdout) : null;
   const tree = parsed instanceof Map ? parsed : null;
   if (tree === null) unread.push(`main's names in ${shown(ciBase, 12)}: ${parsed === "unparsed" ? "an entry the gate couldn't parse" : parsed === "twins" ? "two paths that read as one name" : shown(list.stderr)}`);
+  // A main other than the one the round last brought in reads nothing against it (review pass 3).
+  const stale = mainOfMerge(input, ciBase);
+  if (stale !== null) return { tree, net: [], unread: [...unread, stale] };
   // exit 0: main is in the branch's history; 1: it isn't; anything else: git failing. Only 0 reads the change.
   const anc = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, input.branch]);
   if (anc.code !== 0) {
@@ -601,6 +613,32 @@ function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net
   const diff = input.deps.git(["-C", input.bareRepo, "diff", "-z", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", ciBase, input.branch]);
   if (diff.code !== 0) unread.push(`the branch's change against main ${shown(ciBase, 12)}: ${shown(diff.stderr)}`);
   return { tree, net: diff.code === 0 ? parseNameStatus(diff.stdout) : [], unread };
+}
+
+/**
+ * Why `ciBase` is not the `main` the round last brought in, or null when it is (`GateInput.ciMerge`, SMD-5327 PR 2b
+ * review pass 3): `ciMerge` a full commit id in the branch's history; when it is a merge, `ciBase` its second parent
+ * (the runner's merges take the head first and `main` second, round.ts `mergeMain`); when it is no merge (the start
+ * head, the round having made none), `ciBase` in its history. A merge of more than two parents is no merge the runner
+ * makes, and any read that fails is a reason too.
+ */
+function mainOfMerge(input: GateInput, ciBase: string): string | null {
+  const merge = input.ciMerge;
+  if (merge === undefined) return `main ${shown(ciBase, 12)}: no merge of main, or start head, named to check it is the main the round last brought in`;
+  if (!OBJECT_ID.test(merge)) return `the round's merge of main ${JSON.stringify(shown(merge, 80))}: not a full commit id`;
+  const git = input.deps.git;
+  const inBranch = git(["-C", input.bareRepo, "merge-base", "--is-ancestor", merge, input.branch]);
+  if (inBranch.code !== 0) return inBranch.code === 1 ? `the round's merge of main ${shown(merge, 12)} is not in the branch's history` : `whether the round's merge of main ${shown(merge, 12)} is in the branch's history: ${shown(inBranch.stderr) || `exit ${inBranch.code}`}`;
+  // `rev-list --parents` names the commit itself, then its parents; a tag in its place names another commit first.
+  const listed = git(["-C", input.bareRepo, "rev-list", "--no-walk", "--parents", merge]);
+  const ids = listed.code === 0 ? listed.stdout.trim().split(" ") : [];
+  if (ids[0] !== merge) return `the parents of the round's merge of main ${shown(merge, 12)}: ${listed.code === 0 ? "git named another commit" : shown(listed.stderr) || `exit ${listed.code}`}`;
+  const parents = ids.slice(1);
+  if (parents.length > 2) return `the round's merge of main ${shown(merge, 12)} has ${parents.length} parents, where the runner's merges have two`;
+  if (parents.length === 2) return parents[1] === ciBase ? null : `main ${shown(ciBase, 12)} is not the main the round's merge ${shown(merge, 12)} brought in (${shown(parents[1], 12)}): an older main would read main's own changes as the branch's`;
+  const inStart = git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, merge]);
+  if (inStart.code === 0) return null;
+  return inStart.code === 1 ? `main ${shown(ciBase, 12)} is not in the history of ${shown(merge, 12)}, the start head of a round that merged no main` : `whether main ${shown(ciBase, 12)} is in the start head's history: ${shown(inStart.stderr) || `exit ${inStart.code}`}`;
 }
 
 /**

@@ -161,6 +161,12 @@ export async function selfCheck(): Promise<number> {
     ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ author: "mharris-sgymd" })]) })).length === 0, "the maintainer's login matches whatever its case");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item(), item({ editedAt: "2026-12-14T12:30:00Z" })]) })), "edited 1 piece(s) of feedback after agent-rework"), "a comment edited after the label voids it");
     ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ editedAt: "2026-12-14T11:30:00Z" })]) })).length === 0, "one edited before the label stands");
+    // SMD-5327 PR 2b review pass 3 (the maintainer's call, 2026-12-18): the label vouches up to the last write of its
+    // last add's entry (12:00, rewritten at 13:00), the moment step 8 reads a re-add by.
+    const rewritten = ticket("SMD-1", { history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-14T12:00:00Z", ["L-rework"], MAINTAINER, { updatedAt: "2026-12-14T13:00:00Z" })] });
+    const between = selectRework([rewritten], facts({ feedback: pr([item(), item({ at: "2026-12-14T12:30:00Z", body: "and the docs" })]) }), RULES)[0];
+    ok(between.take && between.feedback?.comments === 2, `a comment made after the add's entry was created (12:00) and before it was last written (13:00) is in the window (${JSON.stringify(between.feedback)})`);
+    ok(reasons(rewritten, facts({ feedback: pr([item({ editedAt: "2026-12-14T12:30:00Z" })]) })).length === 0 && has(reasons(rewritten, facts({ feedback: pr([item({ editedAt: "2026-12-14T13:30:00Z" })]) })), "edited 1 piece(s) of feedback after agent-rework"), "an edit before that last write stands; one after it voids the label");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T09:00:00Z" })]) })), "no feedback from the maintainer since"), "feedback from before the PR opened is not this round's");
     ok(has(reasons(ticket("SMD-1"), facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })] })), "no feedback from the maintainer since"), "nor from before the last round read its feedback");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T12:30:00Z" })]) })), "no feedback from the maintainer since"), "feedback after the label's last add is not vouched for");

@@ -297,6 +297,15 @@ export async function selfCheck(): Promise<number> {
       // Review pass 3: each round number once, the list's last entry for it.
       const twice = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, null, "no"), round(1, "2026-12-15T12:00:00Z", true, P1, "yes")] }), "file", true);
       ok(twice.rounds === 1 && twice.pushedHead === P1 && twice.lastReadAt === "2026-12-15T12:00:00Z", `two entries for round 1 count one round, the later entry's (${JSON.stringify(twice)})`);
+      // PR 2b review pass 3 (the maintainer's call, 2026-12-18): a round that ended `again` (agent-rework added again
+      // mid-round) counts not toward the cap, though its session started; one that wrote a head is counted all the same.
+      const again: ReworkRound = { ...round(2, "2026-12-16T10:00:00Z", true, null), again: true, endedAt: "2026-12-16T11:00:00Z", ended: "agent-rework added again" };
+      const withAgain = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), again] }), "file", true);
+      ok(withAgain.rounds === 1 && withAgain.pushedHead === P1 && withAgain.lastReadAt === "2026-12-15T10:00:00Z", `a round that ended \`again\` is no round toward the cap, and moves neither the head nor the window (${JSON.stringify(withAgain)})`);
+      const capHeld = (r: ReturnType<typeof publishedRun>) => reworkFirstReasons(ticketFor(), [r], RULES).reasons.some((x) => x.includes("the most limits.reworkRounds allows"));
+      ok(!capHeld(withAgain) && capHeld(publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", true, null)] }), "file", true)), "so a second round that ended `again` leaves the cap of 2 open, where the same round without it reaches the cap");
+      const againHead = publishedRun(rec({ rounds: [{ ...again, pushedHead: P2, pushed: "no" }] }), "file", true);
+      ok(againHead.rounds === 1, "a round marked `again` that wrote a head is counted all the same, so its push is read");
     });
 
   } catch (e) {

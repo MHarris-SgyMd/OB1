@@ -111,7 +111,11 @@ export function prepareRoundClone(input: Omit<CloneInput, "base" | "bot">): Clon
  * The round's base taken in a clone `prepareRoundClone` made (SMD-5327 PR 2b): `switch -C <branch> <base>` through the
  * runner's git, the bot's identity set with signing off as `prepareClone` sets it, and HEAD read back: on the branch,
  * at the base. A branch outside the runner's shape, a base that isn't a full commit id, or one the clone doesn't hold,
- * is refused.
+ * is refused. So is a tracked file that differs from the base once switched (`git status --porcelain
+ * --untracked-files=no`, staged or not): `switch` carries a change made in the clone since `prepareRoundClone` across
+ * when it can, and the worker would build on a tree that is not the base (SMD-5327 PR 2b review pass 3). Untracked
+ * files are not read: the install between the two steps leaves its own in the clone (`node_modules`), and none of them
+ * is in the base's tree the gate reads.
  */
 export function takeRoundBase(input: { clone: string; branch: string; base: string; bot: { name: string; email: string }; git: GitRun }): CloneResult {
   const { clone, branch, base, bot, git } = input;
@@ -125,5 +129,8 @@ export function takeRoundBase(input: { clone: string; branch: string; base: stri
   const head = git(["-C", clone, "rev-parse", "--verify", "HEAD"]).stdout.trim();
   const on = git(["-C", clone, "symbolic-ref", "--quiet", "HEAD"]).stdout.trim();
   if (head !== base || on !== `refs/heads/${branch}`) return { ok: false, problem: `the clone is at ${oneLine(head, 12) || "nothing"} on ${oneLine(on, 80) || "no branch"}, not ${base.slice(0, 12)} on ${branch}` };
+  const status = git(["-C", clone, "status", "--porcelain", "--untracked-files=no"]);
+  if (status.code !== 0) return failed("the clone's status at the round's base", status.stderr);
+  if (status.stdout.trim() !== "") return { ok: false, problem: `the clone's tracked files differ from the round's base ${base.slice(0, 12)} after the switch: ${oneLine(status.stdout, 160)}` };
   return asBot(clone, bot, git);
 }

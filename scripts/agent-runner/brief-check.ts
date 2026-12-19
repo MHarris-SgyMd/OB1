@@ -9,7 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BriefTicket, briefNeighbours, buildBrief, buildResumeBrief, buildReviewBrief, buildRoundBrief, buildRoundReviewBrief, buildSecondReviewBrief, feedbackProblem, feedbackSection, fence, ticketProblem, type BriefNeighbours } from "./brief.ts";
@@ -310,6 +310,12 @@ export async function selfCheck(): Promise<number> {
       ok(feedbackProblem(ITEMS) === null && feedbackProblem([]) === null, "clean feedback, and none, have no problem; newlines and code fences show");
       ok(feedbackProblem([ITEMS[0], { ...ITEMS[1], body: "fine\u200bhidden" }])?.includes("R2 holds <U+200B> in its text") === true, "a zero-width space in an item's text is refused, the item named by its label");
       ok(feedbackProblem([{ ...ITEMS[2], path: "scripts/\u202ex.ts" }])?.includes("R1 holds <U+202E> in its file's name") === true, "a bidi control in a line comment's file is refused");
+      // Review pass 3: an emoji's presentation selector (U+FE0F) and joiner (U+200D) are part of ordinary emoji.
+      const emoji = ["careful \u{26A0}\u{FE0F} here", "as a \u{1F468}\u{200D}\u{1F4BB} would", "the \u{1F3F3}\u{FE0F}\u{200D}\u{1F308} flag", "a \u{1F469}\u{1F3FD}\u{200D}\u{1F4BB} too"];
+      ok(emoji.every((body) => feedbackProblem([{ ...ITEMS[0], body }]) === null), "ordinary emoji pass: a selector after an emoji (⚠️), a joiner after one (👨‍💻), after its selector (🏳️‍🌈) and after its skin tone (👩🏽‍💻)");
+      const misplaced: [string, string][] = [["A\u{FE0F}", "<U+FE0F>"], ["A\u{200D}B", "<U+200D>"], ["\u{200D}\u{1F4BB}", "<U+200D>"], ["\u{26A0}\u{FE0F}\u{FE0F}", "<U+FE0F>"], ["\u{1F468}\u{200D}\u{200D}\u{1F4BB}", "<U+200D>"], ["\u{26A0}\n\u{FE0F}", "<U+FE0F>"]];
+      ok(misplaced.every(([body, h]) => feedbackProblem([{ ...ITEMS[0], body }])?.includes(`R1 holds ${h} in its text`) === true), "a selector or joiner anywhere else is still refused: after a letter, at the start, twice in a row, or past a line break");
+      ok(ticketProblem(cleanTicket({ title: "Fix the \u{26A0}\u{FE0F} banner" })) === null && ticketProblem(cleanTicket({ title: "Fix\u{200D}it" }))?.includes("<U+200D>") === true, "a ticket's text reads through the same rule: the emoji passes, a joiner after a letter is refused");
     });
 
     section("feedbackSection labels each item, says its kind and place, and fences its text as data (SMD-5327 PR 2b)", () => {
@@ -428,6 +434,20 @@ export async function selfCheck(): Promise<number> {
       const odd = prepareRoundClone({ bareRepo: bare, branch: "main", dest: join(fixture, "round-clone-5"), git: counting });
       const globBase = takeRoundBase({ clone: dest, branch: "agent/*", base: roundBase, bot: BOT, git: counting });
       ok(!glob.ok && glob.problem?.includes("is not the runner's agent/smd-<n>-<slug>") && !odd.ok && !globBase.ok && globBase.problem?.includes("is not the runner's") && ran.length === 0 && !existsSync(join(fixture, "round-clone-4")), "a branch outside the runner's shape (a `*` that would make the refspec a glob, or another name) is refused by both before any git runs (review pass 1)");
+      // Review pass 3: a tracked file changed in the clone between prepare and the switch is carried across by `switch`.
+      const changed = join(fixture, "round-clone-6");
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: changed, git });
+      writeFileSync(join(changed, "README.md"), "changed after prepare\n");
+      mkdirSync(join(changed, "node_modules"), { recursive: true });
+      writeFileSync(join(changed, "node_modules", "installed.js"), "// the install's own\n");
+      const carried = takeRoundBase({ clone: changed, branch: ROUND, base: roundBase, bot: BOT, git });
+      ok(!carried.ok && carried.problem?.includes("tracked files differ from the round's base") === true && carried.problem.includes("README.md") && !carried.problem.includes("node_modules"), `a tracked file changed between prepare and the switch is refused, naming it, where the install's untracked files are not read (review pass 3; ${carried.problem})`);
+      const clean = join(fixture, "round-clone-7");
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: clean, git });
+      mkdirSync(join(clean, "node_modules"), { recursive: true });
+      writeFileSync(join(clean, "node_modules", "installed.js"), "// the install's own\n");
+      const untracked = takeRoundBase({ clone: clean, branch: ROUND, base: roundBase, bot: BOT, git });
+      ok(untracked.ok, `untracked files alone (the install's) leave the switch clean${untracked.ok ? "" : `: ${untracked.problem}`}`);
     });
   } finally {
     rmSync(fixture, { recursive: true, force: true });

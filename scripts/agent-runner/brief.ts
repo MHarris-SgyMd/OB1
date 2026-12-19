@@ -227,16 +227,44 @@ function roundRecordRule(identifier: string): string {
   return `- The branch already holds its change record, \`${want.path}\` (or a piece's \`${want.piecePath}\`), from the first run. Edit it so its Changelog line and its Record say what the branch does once this round's change is in, keeping the shape \`changes/README.md\` gives in its sections "A fragment (what a PR adds)" and "The shape of the record", and the whole file at most 150 lines. Don't delete or rename it: the gate reads the record on the branch's net change against \`main\`, and fails a branch whose record is gone.`;
 }
 
+/** A pictographic emoji, the code point an emoji's presentation selector or joiner follows. */
+const EMOJI = /\p{Extended_Pictographic}/u;
+/** A skin-tone modifier, which keeps the emoji before it open to a joiner (👩🏽‍💻). */
+const EMOJI_MODIFIER = /\p{Emoji_Modifier}/u;
+const EMOJI_PRESENTATION = "\u{FE0F}";
+const ZERO_WIDTH_JOINER = "\u{200D}";
+
 /**
  * The first hidden code point in a text as `<U+XXXX>`, or null if it has none. Tab, newline and carriage return show —
  * as spacing and line breaks — and are expected in a multi-line description, so they are not hidden; only a genuinely
  * invisible character (zero-width, bidi, a line or paragraph separator, unassigned) can smuggle an instruction past the
  * fence, and those stay caught.
+ *
+ * Two are part of ordinary emoji and pass there alone (SMD-5327 PR 2b review pass 3): U+FE0F, the emoji presentation
+ * selector, right after an emoji (`⚠️`), once; and U+200D, the zero-width joiner, right after an emoji, its skin-tone
+ * modifier or that selector (`👨‍💻`, `🏳️‍🌈`). Anywhere else (after a letter, twice in a row, at the start) they are
+ * hidden as before. `ticketProblem` and `feedbackProblem` both read through here, so a ticket's text takes the same
+ * emoji.
  */
 function hiddenIn(text: string): string | null {
+  // What the last code point leaves open: an emoji (a selector or a joiner may follow), its selector (a joiner may), or
+  // nothing.
+  let open: "emoji" | "selector" | null = null;
   for (const ch of text) {
-    if (ch === "\t" || ch === "\n" || ch === "\r") continue;
+    if (ch === "\t" || ch === "\n" || ch === "\r") {
+      open = null;
+      continue;
+    }
+    if (ch === EMOJI_PRESENTATION && open === "emoji") {
+      open = "selector";
+      continue;
+    }
+    if (ch === ZERO_WIDTH_JOINER && open !== null) {
+      open = null;
+      continue;
+    }
     if (HIDDEN_TEXT.test(ch)) return codePointName(ch);
+    open = EMOJI.test(ch) || (open === "emoji" && EMOJI_MODIFIER.test(ch)) ? "emoji" : null;
   }
   return null;
 }

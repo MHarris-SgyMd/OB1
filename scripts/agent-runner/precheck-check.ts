@@ -319,7 +319,7 @@ export async function selfCheck(): Promise<number> {
     const odd = roundReasons({ facts: rfacts({}, undefined, ["not a time"]) });
     return says(since, `a PR from the run's branch ${BRANCH}, opened since the round began, was merged or closed`) && since[0].includes("opened since the round began") && says(odd, "opened since the round began");
   }, "a PR from the run's branch opened since the round began that merged or closed is a reason, said first; one opened before the round (the published run's time) is none, and a time that can't be read counts (workReasonsFor's rule)");
-  const roundWorld = (over: { reworkNodes?: unknown[]; reworkLabels?: unknown[]; pr?: Awaited<ReturnType<RoundPrecheckDeps["pr"]>>; branches?: string; claims?: Response; openPrs?: unknown[]; text?: { identifier: string; title: string; description: string | null; state?: { name: string; type: string } } | null } = {}) => {
+  const roundWorld = (over: { reworkNodes?: unknown[]; reworkLabels?: unknown[]; pr?: Awaited<ReturnType<RoundPrecheckDeps["pr"]>>; reviews?: Awaited<ReturnType<RoundPrecheckDeps["changesRequested"]>>; branches?: string; claims?: Response; openPrs?: unknown[]; text?: { identifier: string; title: string; description: string | null; state?: { name: string; type: string } } | null } = {}) => {
     const base = world({ branches: over.branches ?? `a1a1\trefs/heads/main\n${HEAD}\trefs/heads/${BRANCH}\n`, openPrs: over.openPrs ?? [{ number: 901, title: ownPr.title, body: "", head: { ref: BRANCH }, user: { login: BOT } }], ...(over.claims ? { claims: over.claims } : {}), ...(over.text !== undefined ? { text: over.text } : {}) });
     const gql = (async (query: string, variables?: Record<string, unknown>) => {
       if (query.includes("issueLabels(first: 50")) return { data: { issueLabels: { pageInfo: { hasNextPage: false }, nodes: over.reworkLabels ?? [{ id: "L-rework", name: "agent-rework", team: { key: "SMD" } }] } }, errors: [] };
@@ -327,12 +327,20 @@ export async function selfCheck(): Promise<number> {
       return (base.deps.gql as unknown as (q: string, v?: Record<string, unknown>) => Promise<unknown>)(query, variables);
     }) as unknown as Gql;
     const prReads: string[] = [];
-    const deps: RoundPrecheckDeps = { ...base.deps, gql, pr: async (n, branch) => { prReads.push(`${n} ${branch}`); return over.pr ?? { ok: true, state: "open", head: HEAD }; } };
-    return { check: () => preRoundPushCheck({ briefed: BRIEFED, labels: READY, own: RW }, deps), sent: base.sent, runs: base.runs, prReads };
+    const reviewReads: number[] = [];
+    const deps: RoundPrecheckDeps = { ...base.deps, gql, pr: async (n, branch) => { prReads.push(`${n} ${branch}`); return over.pr ?? { ok: true, state: "open", head: HEAD }; }, changesRequested: async (n) => { reviewReads.push(n); return over.reviews ?? { ok: true, by: [] }; } };
+    return { check: () => preRoundPushCheck({ briefed: BRIEFED, labels: READY, own: RW }, deps), sent: base.sent, runs: base.runs, prReads, reviewReads };
   };
   /** The ticket as the rework board reads it: agent-ready, then agent-rework added by the maintainer. */
   const reworkNode = (over: Record<string, unknown> = {}) => node({ labelIds: ["L-ready", "L-rework"], history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], { ...node().history.nodes[0], createdAt: REWORK_ADD.createdAt, updatedAt: REWORK_ADD.updatedAt, addedLabelIds: ["L-rework"] }] }, ...over });
-  await ok(async () => { const w = roundWorld(); const r = await w.check(); return r.ok && w.prReads.join() === `901 ${BRANCH}`; }, "end to end: a round's ticket and work as it took them passes, its PR read by number and branch");
+  await ok(async () => { const w = roundWorld(); const r = await w.check(); return r.ok && w.prReads.join() === `901 ${BRANCH}` && w.reviewReads.join() === "901"; }, "end to end: a round's ticket and work as it took them passes, its PR read by number and branch, and its reviews by number");
+  // Review pass 3: step 8 reads who still requests changes, as step 0 does (github.ts changesRequested).
+  await ok(async () => {
+    const r = await roundWorld({ reviews: { ok: true, by: ["someone"] } }).check();
+    return !r.ok && "acted" in r && r.acted === true && !("again" in r) && r.reason.includes("a review requests changes on its PR #901 (someone)");
+  }, "end to end: a reviewer still requesting changes on the PR is someone's act, handed over (review pass 3)");
+  await ok(async () => { try { await roundWorld({ reviews: { ok: false, detail: "GitHub answered 502" } }).check(); return false; } catch (e) { return String((e as Error).message).includes("reviews couldn't be read"); } }, "end to end: reviews that can't be read throw, so the step is left to try again (review pass 3)");
+  await ok(async () => { const w = roundWorld({ reworkNodes: [reworkNode({ assignee: { id: "u1" } })] }); await w.check(); return w.reviewReads.length === 0; }, "end to end: a reason the ticket gives at once reads no reviews either");
   await ok(async () => { const r = await roundWorld({ pr: { ok: true, state: "open", head: "d".repeat(40) } }).check(); return !r.ok && "acted" in r && r.acted === true && r.reason.includes("someone pushed to its branch since"); }, "end to end: a PR head moved off the start head is someone's act");
   await ok(async () => { const r = await roundWorld({ reworkNodes: [] }).check(); return !r.ok && "acted" in r && r.reason.includes("no longer labelled agent-rework"); }, "end to end: a ticket gone from the rework board (the label taken off) is someone's act");
   await ok(async () => { const r = await roundWorld({ branches: `a1a1\trefs/heads/main\n${HEAD}\trefs/heads/${BRANCH}\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n` }).check(); return !r.ok && "acted" in r && r.reason.includes("smd-9-by-hand"); }, "end to end: another branch on the work is someone's act");
@@ -351,11 +359,34 @@ export async function selfCheck(): Promise<number> {
   }, "end to end: a ticket assigned or relabelled mid-round, its work clean, is someone's act, answered at once: no PR, claim, GitHub or git read (a clean world's run does ls-remote, so the harness sees it)");
   /** A history entry of the rework board's, by the maintainer: agent-rework added at `at`, written last at `written`. */
   const reworkAddNode = (at: string, written = at) => ({ ...node().history.nodes[0], createdAt: at, updatedAt: written, addedLabelIds: ["L-rework"] });
+  /** The rework board's node with agent-rework added again mid-round, after the add the round was taken on. */
+  const readded = (over: Record<string, unknown> = {}) => [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] }, ...over })];
   await ok(async () => {
-    const w = roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] });
+    const w = roundWorld({ reworkNodes: readded() });
     const r = await w.check();
-    return !r.ok && "again" in r && r.again === true && !("acted" in r) && !("closed" in r) && r.reason.includes("agent-rework was added again") && readNoWork(w);
-  }, "end to end: agent-rework added again mid-round, nothing else changed, answers `again`, never `acted`: the round ends short with the label kept, no hand-over, and its work isn't read (the maintainer's call, review pass 2)");
+    return !r.ok && "again" in r && r.again === true && !("acted" in r) && !("closed" in r) && r.reason.includes("agent-rework was added again") && w.prReads.join() === `901 ${BRANCH}` && w.reviewReads.join() === "901" && w.runs.some((c) => c.includes("ls-remote"));
+  }, "end to end: agent-rework added again mid-round, nothing else changed in the ticket or its work, answers `again`, never `acted`: the round ends short with the label kept, no hand-over; its PR, work and reviews are read first (the maintainer's call, review pass 2; review pass 3)");
+  // Review pass 3: a re-add never hides another person's act on the work.
+  await ok(async () => {
+    const r = await roundWorld({ reworkNodes: readded(), branches: `a1a1\trefs/heads/main\n${HEAD}\trefs/heads/${BRANCH}\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n` }).check();
+    return !r.ok && "acted" in r && r.acted === true && !("again" in r) && r.reason.includes("smd-9-by-hand") && r.reason.includes("agent-rework was added again");
+  }, "end to end: a re-add beside another branch on the work is `acted`, a hand-over (review pass 3)");
+  await ok(async () => {
+    const r = await roundWorld({ reworkNodes: readded(), pr: { ok: true, state: "open", head: "d".repeat(40) } }).check();
+    return !r.ok && "acted" in r && r.acted === true && !("again" in r) && r.reason.includes("someone pushed to its branch since");
+  }, "end to end: a re-add beside the PR's head moved off the start head is `acted` (review pass 3)");
+  await ok(async () => {
+    const merged = { ok: true as const, state: "merged" as const, head: HEAD };
+    const r = await roundWorld({ reworkNodes: readded(), pr: merged }).check();
+    const plain = await roundWorld({ pr: merged }).check();
+    const shape = (x: typeof r) => JSON.stringify(Object.keys(x).filter((k) => k !== "reason").sort());
+    return !r.ok && !plain.ok && "acted" in r && !("again" in r) && shape(r) === shape(plain) && r.reason.includes("its PR #901 was merged") && plain.reason.includes("its PR #901 was merged");
+  }, "end to end: a re-add beside the PR merged answers as the merge does without it, `acted` (review pass 3)");
+  await ok(async () => {
+    const r = await roundWorld({ reworkNodes: readded(), reviews: { ok: true, by: ["someone"] } }).check();
+    return !r.ok && "acted" in r && !("again" in r) && r.reason.includes("a review requests changes");
+  }, "end to end: a re-add beside a review requesting changes is `acted` (review pass 3)");
+  await ok(async () => { try { await roundWorld({ reworkNodes: readded(), pr: { ok: false, detail: "GitHub answered 502" } }).check(); return false; } catch (e) { return String((e as Error).message).includes("couldn't be read"); } }, "end to end: with a re-add, a PR that can't be read still throws (review pass 3)");
   await ok(async () => {
     const r = await roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt, "2026-12-12T00:00:00.000Z")] } })] }).check();
     const unread = await roundWorld({ text: null, reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();

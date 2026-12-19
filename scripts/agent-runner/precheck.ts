@@ -23,10 +23,10 @@
 import { strict, type Gql } from "../../db/linear-api.ts";
 import { readBoard, readBranchPrs, readBranches, readClaims, readOpenPrs, readReworkBoard, type Config, type Fetch, type Runner } from "./facts.ts";
 import { BACKLOG, IN_PROGRESS, entityNotFound } from "./board.ts";
-import { botLogin, scrubToken } from "./github.ts";
+import { botLogin, scrubToken, type PrReads } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { maskTokens } from "./text.ts";
-import { labelProof, lastAddOf, pairOrderReasons, reworkBoardReasons } from "./rework.ts";
+import { labelProof, lastAddOf, lastAddWrittenOf, pairOrderReasons, reworkBoardReasons } from "./rework.ts";
 import { HIDDEN_TEXT, SETTLED_STATE_TYPES, branchOfLabel, labelReasons, mentionsTicket, workReasons, type BranchPrs, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
 
 /** What the "nobody's work" reads need: git, the hermetic fetch, the runner's brain key and its optional GitHub read token. */
@@ -234,13 +234,14 @@ export type PrecheckAnswer = { ok: true } | { ok: false; reason: string; closed?
 
 /**
  * A rework round's step 8 answers as a first run's (`PrecheckAnswer`), or `again`: agent-rework was added again while
- * the round worked, and the ticket gives no other reason that is someone's act (SMD-5327 PR 2b review pass 2, the
- * maintainer's call, option a). The maintainer's new add asks for a round on the newer feedback, so it is no
+ * the round worked, and neither the ticket nor its work, PR or reviews give another reason that is someone's act
+ * (SMD-5327 PR 2b review pass 2, the maintainer's call, option a; review pass 3: the work is read for it too). The maintainer's new add asks for a round on the newer feedback, so it is no
  * hand-over and never `acted`. The caller (PR 2c's `run()`, PR 2d's `live-run --rework`) ends the round short before
  * its push, as a round that ends for an environment reason ends (docs/agent-runner.md, "What a round leaves"): it
  * releases nothing, moves nothing, keeps agent-rework and stamps nothing, the reason kept in the round's record, so a
  * later tick takes a fresh round, which reads the feedback again. A re-add beside any other reason that is someone's
- * act (the pair's label moved, the ticket assigned or edited) is `acted`, as that reason alone would be; beside a read
+ * act (the pair's label moved, the ticket assigned or edited; another branch, claim or PR on the work, the PR's head
+ * moved, the PR merged or closed, a review requesting changes) is `acted`, as that reason alone would be; beside a read
  * limit alone it is still `again`.
  */
 export type RoundPrecheckAnswer = PrecheckAnswer | { ok: false; reason: string; again: true };
@@ -337,7 +338,7 @@ export type RoundPair = "ready" | "handed-back";
  * (`roundLabelsOf` reads them from the row the round was taken by). Either added again since (agent-rework re-added
  * mid-round, the pair's label taken off and put back) is the maintainer's new act, which step 8 reads as a reason.
  * Linear can update a history entry after it writes it, so a re-add can land in the add's own entry, its `createdAt`
- * kept: `reworkWrittenAt` and `pairWrittenAt` are when that entry was last written (`lastAddWrittenOf`), and one that
+ * kept: `reworkWrittenAt` and `pairWrittenAt` are when that entry was last written (rework.ts `lastAddWrittenOf`), and one that
  * moved since reads as an add again too, erring toward stopping the push (SMD-5327 PR 2b review pass 2).
  */
 export type RoundLabels = { pair: RoundPair; reworkAt: number; pairAt: number; reworkWrittenAt: number; pairWrittenAt: number };
@@ -360,18 +361,6 @@ export function roundLabelsOf(row: Ticket, pair: RoundPair, ids: RoundLabelIds):
   const reworkWrittenAt = lastAddWrittenOf(row, ids.reworkLabelId);
   const pairWrittenAt = lastAddWrittenOf(row, pairId);
   return reworkAt === null || pairAt === null || reworkWrittenAt === null || pairWrittenAt === null ? null : { pair, reworkAt, pairAt, reworkWrittenAt, pairWrittenAt };
-}
-
-/**
- * When the history entry of `labelId`'s last add (rework.ts `lastAddOf`) was last written, in ms: its `updatedAt`, or
- * its `createdAt` where that is later, the latest of several entries at that time; null as `lastAddOf` is, or when a
- * time can't be read.
- */
-function lastAddWrittenOf(t: Ticket, labelId: string): number | null {
-  const at = lastAddOf(t, labelId);
-  if (at === null) return null;
-  const writes = t.history.filter((h) => h.addedLabelIds.includes(labelId) && Date.parse(h.createdAt) === at).map((h) => Math.max(at, Date.parse(h.updatedAt)));
-  return writes.every(Number.isFinite) ? Math.max(...writes) : null;
 }
 
 /** The reason a round's step 8 gives for agent-rework added again while the round worked: alone, its answer is `again` (`RoundPrecheckAnswer`). */
@@ -443,15 +432,25 @@ export function roundWorkReasons(identifier: string, facts: Facts, own: RoundWor
   return out;
 }
 
-/** What `preRoundPushCheck` reads with besides a publish's readers: the run's PR as GitHub answers it (github.ts `prReads` `pr`). */
-export type RoundPrecheckDeps = PrecheckDeps & { pr: (n: number, branch: string) => Promise<{ ok: true; state: "open" | "merged" | "closed"; head: string } | { ok: false; detail: string }> };
+/**
+ * What `preRoundPushCheck` reads with besides a publish's readers: the run's PR as GitHub answers it (github.ts
+ * `prReads` `pr`), and who still requests changes on it (`prReads` `changesRequested`, the read step 0 makes: each
+ * reviewer's latest verdict, the App's never counted; SMD-5327 PR 2b review pass 3).
+ */
+export type RoundPrecheckDeps = PrecheckDeps & Pick<PrReads, "changesRequested"> & { pr: (n: number, branch: string) => Promise<{ ok: true; state: "open" | "merged" | "closed"; head: string } | { ok: false; detail: string }> };
+
+/** The reason a round's step 8 gives for reviewers still requesting changes on its PR: a hand-over, as step 0 reads it ("Reconciling open runs"). */
+const changesRequestedReason = (pr: number, by: string[]): string => `a review requests changes on its PR #${pr} (${by.join(", ")}): the PR is handed over`;
 
 /**
  * Step 8 for a rework round (SMD-5327 PR 2b; docs, "Before the push"), answered as `prePublishCheck` answers: the board
  * and the rework board (for the labels' ids and the ticket's row), the ticket's text (closed, deleted or archived is
- * `closed`), the ticket's reasons (`roundTicketReasons`; one that is someone's act answers at once, `again` when it is
- * agent-rework added again and no other act: `RoundPrecheckAnswer`), then its PR and its work (`roundWorkReasons`). A
- * read that fails throws, as there: the rework label not found among them.
+ * `closed`), the ticket's reasons (`roundTicketReasons`; one that is someone's act answers at once), then its PR, its
+ * work (`roundWorkReasons`) and its reviews (a reviewer still requesting changes is a hand-over). agent-rework added
+ * again answers `again` (`RoundPrecheckAnswer`) only when nothing else is found but read limits: the PR and the work are
+ * read for it too, so another person's act there (another branch, claim or PR on the work, the PR's head moved, the PR
+ * merged or closed, a review requesting changes) is still handed over, `acted` (SMD-5327 PR 2b review pass 3). A read
+ * that fails throws, as there: the rework label not found among them.
  *
  * The maintainer's feedback on the PR is not read again here (an item edited or withdrawn while the round worked):
  * whether step 8 reads it again is PR 2c's to decide (SMD-5327 PR 2b review pass 1). Own work is exact at the start
@@ -468,12 +467,19 @@ export async function preRoundPushCheck(input: { briefed: Briefed; labels: Round
   if (row === null) return { ok: false, reason: sayReasons([`${id} is no longer labelled agent-rework on the board: the label taken off, or the ticket moved out of the initiative`]), acted: true };
   const ids: RoundLabelIds = { reworkLabelId: rework.reworkLabelId, readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: deps.cfg.maintainerLinearId };
   const ticket = roundTicketReasons({ briefed: input.briefed, labels: input.labels, row, fresh: text.fresh, ids });
-  // agent-rework added again, with no other reason that is someone's act, ends the round short with the label kept (the
-  // maintainer's call, PR 2b review pass 2): no hand-over, and no read of the work, since no push follows.
-  if (ticket.includes(REWORK_ADDED_AGAIN) && ticket.every((r) => r === REWORK_ADDED_AGAIN || readLimit(r))) return { ok: false, reason: sayReasons(ticket), again: true };
-  if (ticket.some((r) => !readLimit(r))) return { ok: false, reason: sayReasons(ticket), acted: true };
+  // agent-rework added again, with no other reason the ticket gives but read limits, may end the round short with the
+  // label kept (the maintainer's call, PR 2b review pass 2), but only once the work is read too: a person's act there is
+  // still a hand-over (review pass 3).
+  const again = ticket.includes(REWORK_ADDED_AGAIN) && ticket.every((r) => r === REWORK_ADDED_AGAIN || readLimit(r));
+  if (!again && ticket.some((r) => !readLimit(r))) return { ok: false, reason: sayReasons(ticket), acted: true };
   const pr = await deps.pr(input.own.pr, input.own.branch);
   if (!pr.ok) throw new Error(`its PR #${input.own.pr} couldn't be read: ${pr.detail}`);
   const facts = await readableWork(id, input.own.branch, deps);
-  return answerOf(ticket, roundWorkReasons(id, facts, input.own, pr));
+  // Step 0 hands a PR over to a reviewer still requesting changes, and step 8 is the round's last read before its push
+  // (review pass 3). A read that fails leaves the step to try again.
+  const reviews = await deps.changesRequested(input.own.pr);
+  if (!reviews.ok) throw new Error(`its PR #${input.own.pr}'s reviews couldn't be read: ${reviews.detail}`);
+  const work = [...roundWorkReasons(id, facts, input.own, pr), ...(reviews.by.length ? [changesRequestedReason(input.own.pr, reviews.by)] : [])];
+  if (again) return { ok: false, reason: sayReasons([...ticket, ...work]), ...(work.some((r) => !readLimit(r)) ? { acted: true as const } : { again: true as const }) };
+  return answerOf(ticket, work);
 }
