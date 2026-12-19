@@ -4886,8 +4886,8 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
   // Under the stub embedding most thoughts tie on distance, and which of them a search's index scan returns can change
   // when a VACUUM of either table repairs the vector index: autovacuum between two reads failed the two rows comparing
   // them (SMD-5138; a VACUUM forced between two reads moved the ranked search's fifth hit). Vacuumed now, the index
-  // cleaned however few rows are dead, and analyzed, autovacuum finds nothing to do while the rows read: none of the
-  // section's writes after this one touches either table.
+  // cleaned however few rows are dead, and analyzed, autovacuum should find nothing to do while the rows read: none
+  // of the section's writes after this one touches either table.
   try {
     await sql`VACUUM (INDEX_CLEANUP ON, ANALYZE) thoughts`;
     await sql`VACUUM (INDEX_CLEANUP ON, ANALYZE) thought_chunks`;
