@@ -22,6 +22,7 @@ import * as graph from "./graph.ts";
 import * as items from "./items.ts";
 import * as deliverables from "./deliverables.ts";
 import * as validityRead from "./validity.ts";
+import * as revalidateRead from "./revalidate.ts";
 import * as supportRead from "./support.ts";
 import * as agendaRead from "./agenda.ts";
 import * as reviewRead from "./review.ts";
@@ -124,6 +125,7 @@ export function createCore(deps: CoreDeps) {
     verifyDeliverable: bind(ctx, deliverables.verifyDeliverable),
     deliverableHistory: bind(ctx, deliverables.deliverableHistory),
     validity: bind(ctx, validityRead.validity),
+    revalidate: bind(ctx, revalidateRead.revalidate),
     thoughtSupport: bind(ctx, supportRead.thoughtSupport),
     thoughtDependents: bind(ctx, supportRead.thoughtDependents),
     agenda: bind(ctx, agendaRead.agenda),

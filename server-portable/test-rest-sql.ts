@@ -3395,7 +3395,7 @@ console.log("\n[17b] plan_context through both doors (migration 126, SMD-2684): 
     `a long note's text is cut to its head (${cutHit?.content.length} of ${longText.length}), the trimmed gap counts it, the MCP text says how to read the whole, and fetch returns it all (${JSON.stringify(trimmed)})`);
 }
 
-console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the ticket's measured case — a ticket related to a Done one, which a claimed ticket also relates to — names that claim and the link through the Done one on the agenda's row and plan_context's board line, over REST and MCP; a ticket with none carries none; a released claim gives none; a lapsed one is said as lapsed; the agenda's order the same with the note and without");
+console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): a claim one link away is named on the agenda's row and plan_context's board line, over REST and MCP; the ticket's measured case — a ticket related to a Done one, which a claimed ticket also relates to — is no note since SMD-5415, while claimed_neighbours names it; a ticket with none carries none; a released claim gives none; a lapsed one is said as lapsed; the agenda's order the same with the note and without");
 {
   const PN = "Agenda rest [17c]";
   const ticket = async (issue: string, st: string, links: [string, string][] = []) => {
@@ -3404,10 +3404,13 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
     await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${issue}, ${content}, 'text/markdown')`;
     if (links.length) await sql`SELECT record_source_links(${id}::uuid, 'linear', (${JSON.stringify(links.map(([relation, target]) => ({ relation, target })))}::text)::jsonb)`;
   };
-  // The measured case (SMD-4515, SMD-4468, SMD-4495): A relates to B, Done; C, claimed, relates to B too.
-  await ticket("SMD-99581", "backlog", [["relates_to", "SMD-99582"]]);
+  // The measured case (SMD-4515, SMD-4468, SMD-4495): A relates to B, Done; C, claimed, relates to B too. Since
+  // SMD-5415 the note leaves C out, two links away through a settled ticket; D, claimed, which A relates to, is named
+  // (a relates link, so A's place and terms are as before: a blocks link would add an unblocks term).
+  await ticket("SMD-99581", "backlog", [["relates_to", "SMD-99582"], ["relates_to", "SMD-99589"]]);
   await ticket("SMD-99582", "completed");
   await ticket("SMD-99583", "started", [["relates_to", "SMD-99582"]]);
+  await ticket("SMD-99589", "started");
   // No neighbour at all; a neighbour whose claim was released; one whose claim lapsed, never released.
   await ticket("SMD-99584", "backlog");
   await ticket("SMD-99585", "backlog", [["relates_to", "SMD-99586"]]);
@@ -3424,6 +3427,7 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
   const claimed = async (t: string, piece?: string) => { const c = await claimOn(t, piece); made.push(c); return c; };
   try {
     const held = await claimed("SMD-99583", "PR 2");
+    const nearClaim = await claimed("SMD-99589", "PR 1");
     const gone = await claimed("SMD-99586");
     const lapsing = await claimed("SMD-99588");
     const goneRelease = await rest("POST", `/v1/claims/${idOf(gone)}/release`, { token: tokenOf(gone), reason: "test-rest-sql [17c] released" });
@@ -3436,37 +3440,44 @@ console.log("\n[17c] A claimed neighbour through both doors (SMD-4517 PR 2): the
     const items = (r.body.items ?? []) as Row[];
     const row = (k: string) => items.find((i) => i.key === k);
     const a = row("SMD-99581")?.claimedNeighbours?.[0];
-    assert(levels.every((l) => l.status === 200) && held.status === 200 && goneRelease.status === 200 && r.status === 200 && r.body.neighboursUnread === null
-        && row("SMD-99581")?.claimedNeighbours?.length === 1 && a?.key === "SMD-99583" && a.relation === "relates_to" && same(a.via, { key: "SMD-99582", relation: "relates_to" })
-        && a.claims.length === 1 && a.claims[0].holder === "writer" && a.claims[0].piece === "PR 2" && a.claims[0].state === "live"
+    // claimed_neighbours over the same board still names C, through B (SMD-5415: the agent runner's read keeps every
+    // hop).
+    const tool = await rest("GET", "/v1/claims/neighbours?ticket=SMD-99581");
+    const toolNear = ((tool.body.neighbours ?? []) as Near[]).map((n) => `${n.key}${n.via ? `@${n.via.key}` : ""}`).join(" ");
+    assert(levels.every((l) => l.status === 200) && held.status === 200 && nearClaim.status === 200 && goneRelease.status === 200 && r.status === 200 && r.body.neighboursUnread === null
+        && row("SMD-99581")?.claimedNeighbours?.length === 1 && a?.key === "SMD-99589" && a.relation === "relates_to" && a.via === null
+        && a.claims.length === 1 && a.claims[0].holder === "writer" && a.claims[0].piece === "PR 1" && a.claims[0].state === "live"
+        && tool.status === 200 && toolNear === "SMD-99589 SMD-99583@SMD-99582"
         && same(row("SMD-99584")?.claimedNeighbours, []) && same(row("SMD-99585")?.claimedNeighbours, [])
         && row("SMD-99587")?.claimedNeighbours?.[0]?.key === "SMD-99588" && row("SMD-99587")?.claimedNeighbours?.[0]?.relation === "blocked_by" && row("SMD-99587")?.claimedNeighbours?.[0]?.claims[0]?.state === "lapsed"
         && !JSON.stringify(r.body).includes("wc_") && !m.isError && same({ ...m.sc, now: null }, { ...r.body, now: null }),
-      `REST and MCP give one agenda: the measured case names C's claim through the Done B; a ticket with no neighbour, and one whose neighbour's claim was released, carry none; a lapsed claim, never released, is said as lapsed; no token (${items.map((i) => `${i.key}:${(i.claimedNeighbours ?? []).map((n) => n.key)}`).join(" ")})`);
-    assert(m.text.includes(`ticket SMD-99581 ("backlog") "SMD-99581 — [17c] SMD-99581" — 3: high (3) [claimed neighbour: SMD-99583, which relates to SMD-99582 (settled), which relates to this ticket, claimed by "writer" (piece "PR 2") until `)
+      `REST and MCP give one agenda: A's note names D's claim one link away, and not C's, two links away through the Done B, which claimed_neighbours names (SMD-5415); a ticket with no neighbour, and one whose neighbour's claim was released, carry none; a lapsed claim, never released, is said as lapsed; no token (${items.map((i) => `${i.key}:${(i.claimedNeighbours ?? []).map((n) => n.key)}`).join(" ")} | tool ${toolNear})`);
+    assert(m.text.includes(`ticket SMD-99581 ("backlog") "SMD-99581 — [17c] SMD-99581" — 3: high (3) [claimed neighbour: SMD-99589, which relates to this ticket, claimed by "writer" (piece "PR 1") until `)
+        && !m.text.includes("SMD-99583,")
         && /ticket SMD-99587 \("backlog"\) [^\n]*\[claimed neighbour: SMD-99588, which is blocked by this ticket, a lapsed claim by "writer", never released: check before starting, a lapsed claim may be work paused elsewhere\]/.test(m.text)
         && !/ticket SMD-9958[45] [^\n]*claimed neighbour/.test(m.text),
-      `the MCP text names the claim and the link on the row, a lapsed claim as lapsed, and no note where there is none (${m.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 200)})`);
-    // The order with the note and without: the same rows, ranks and scores once C's claim is released.
+      `the MCP text names the claim one link away on the row, not the one through the Done ticket, a lapsed claim as lapsed, and no note where there is none (${m.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 200)})`);
+    // The order with the note and without: the same rows, ranks and scores once D's claim is released (C's, still
+    // held, is no note).
     const withOrder = items.map((i) => `${i.rank}:${i.key}:${i.effective}`).join(" ");
-    const heldRelease = await rest("POST", `/v1/claims/${idOf(held)}/release`, { token: tokenOf(held), reason: "test-rest-sql [17c] the note's order" });
+    const heldRelease = await rest("POST", `/v1/claims/${idOf(nearClaim)}/release`, { token: tokenOf(nearClaim), reason: "test-rest-sql [17c] the note's order" });
     const without = await rest("GET", q);
     const withoutItems = (without.body.items ?? []) as Row[];
     assert(heldRelease.status === 200 && without.status === 200 && withoutItems.map((i) => `${i.rank}:${i.key}:${i.effective}`).join(" ") === withOrder
         && same(withoutItems.find((i) => i.key === "SMD-99581")?.claimedNeighbours, []),
-      `the agenda's order is the same with the note and without: releasing C's claim drops the note and moves no row (${withOrder})`);
+      `the agenda's order is the same with the note and without: releasing D's claim drops the note and moves no row (${withOrder})`);
     // plan_context's board line for the same ticket: claim it again, name A in a thought, and ask.
-    const again = await claimed("SMD-99583", "PR 2");
+    const again = await claimed("SMD-99589", "PR 1");
     const note = await rest("POST", "/v1/thoughts", { content: '[17c] "quill neighbour gamma" starts SMD-99581' });
     const request = 'how do I build "quill neighbour gamma"';
     const [pr, pm] = [await rest("POST", "/v1/plan-context", { request }), await mcp("plan_context", { request })];
     const board = pr.body.board as { available: boolean; tickets: Row[] } | undefined;
     const pa = board?.tickets.find((t) => t.key === "SMD-99581");
     const out = rendered((v) => say.renderPlanContext(ok(v)), pr.body);
-    assert(again.status === 200 && note.status === 201 && pr.status === 200 && board?.available === true && pa?.claimedNeighbours?.[0]?.key === "SMD-99583" && pa.claimedNeighbours[0].via?.key === "SMD-99582"
-        && !pm.isError && out.content[0].text === pm.text && pm.text.includes(`[claimed neighbour: SMD-99583, which relates to SMD-99582 (settled), which relates to this ticket, claimed by "writer" (piece "PR 2") until `)
+    assert(again.status === 200 && note.status === 201 && pr.status === 200 && board?.available === true && pa?.claimedNeighbours?.[0]?.key === "SMD-99589" && pa.claimedNeighbours[0].via === null
+        && !pm.isError && out.content[0].text === pm.text && pm.text.includes(`[claimed neighbour: SMD-99589, which relates to this ticket, claimed by "writer" (piece "PR 1") until `)
         && (pm.sc as { board?: { tickets?: { key: string; claimedNeighbours?: number }[] } }).board?.tickets?.find((t) => t.key === "SMD-99581")?.claimedNeighbours === 1,
-      `plan_context's board line names the same claim and link over REST and MCP, its compact value a count (${pm.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 160)})`);
+      `plan_context's board line names the same claim one link away, not the one through the Done ticket, over REST and MCP, its compact value a count (${pm.text.split("\n").find((l) => l.includes("SMD-99581 ("))?.slice(0, 160)})`);
   } finally {
     for (const c of made) if (c.status === 200) await rest("POST", `/v1/claims/${idOf(c)}/release`, { token: tokenOf(c), reason: "test-rest-sql [17c] done" });
   }
@@ -5013,6 +5024,105 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
 // The steps CI runs on this database after this file read no pr: or version: subject, thread or setting (review pass 3 of
 // SMD-3887 PR 3b-2, checked), and no call of this file runs beside the rename of 155's link function below, so no
 // subject write meets it.
+console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): POST /v1/revalidate and MCP revalidate, a read key's — each thought held at the version validity gave, answered moved or not and fit to act on or why not: unchanged, edited, a metadata change, superseded since, both sides of a pending proposal, an unknown id, nothing held; a capture-only key and a malformed version refused");
+{
+  const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
+  const steady = await ins("[28b] revalidate: the cache holds an hour"), edited = await ins("[28b] revalidate: the retry limit is three");
+  const tagged = await ins("[28b] revalidate: the queue drains nightly"), replaced = await ins("[28b] revalidate: the build runs on four cores");
+  const falls = await ins("[28b] revalidate: the backup runs at two"), stands = await ins("[28b] revalidate: the backup runs at three");
+  const ghost = "3900f028-0000-4000-8000-000000000028";
+  type V = { id: string; found: boolean; version?: { fingerprint: string; seq: number | null } };
+  type R = { id: string; found: boolean; held: { fingerprint: string | null; seq: number | null }; now: { fingerprint: string; seq: number | null } | null; moved: boolean | null; textMoved: boolean | null; eligible: boolean; reasons: { axis: string; state: string }[]; othersMoved: string[] };
+  // The versions a client holds: each thought's as validity reads it before anything moves.
+  const read = (await rest("GET", `/v1/validity?ids=${[steady, edited, tagged, replaced, falls, stands].join("&ids=")}`, undefined, KEYS.reader)).body.thoughts as V[];
+  const held = new Map(read.map((t) => [t.id, t.version!]));
+  // Then the brain moves: an edit of the text, a metadata change alone, a newer thought superseding one, a pending
+  // proposal naming the falling side and the standing one.
+  const editRes = await rest("PATCH", `/v1/thoughts/${edited}`, { content: "[28b] revalidate: the retry limit is five" });
+  await sql`UPDATE thoughts SET metadata = '{"topics": ["queue"]}'::jsonb WHERE id = ${tagged}::uuid`;
+  const newer = await rest("POST", "/v1/thoughts", { content: "[28b] revalidate: the build runs on eight cores", supersedes: replaced });
+  await sql`SELECT record_supersession_proposal(${falls}::uuid, ${stands}::uuid, 'newer_supersedes_older', 0.8, '[28b]', 0.9, 'consolidate:[28b]@p1', NULL, NULL, NULL, NULL)`;
+  const at = (id: string) => ({ id, ...held.get(id) });
+  const asked = [at(steady), at(edited), at(tagged), at(replaced), at(falls), at(stands), { id: ghost, seq: 3 }, { id: steady }];
+  const viaRest = await rest("POST", "/v1/revalidate", { thoughts: asked }, KEYS.reader);
+  const rt = (viaRest.body.thoughts ?? []) as R[];
+  const viaMcp = await mcp("revalidate", { thoughts: asked }, KEYS.reader);
+  const why = (t: R | undefined) => (t?.reasons ?? []).map((r) => `${r.axis}:${r.state}`).join(",");
+  assert(read.length === 6 && read.every((t) => t.found && /^[0-9a-f]{64}$/.test(String(t.version?.fingerprint))) && editRes.status === 200 && newer.status === 201
+      && viaRest.status === 200 && viaRest.body.cap === 100 && rt.map((t) => t.id).join() === asked.map((t) => t.id).join()
+      // Unchanged: at the version held, fit to act on.
+      && rt[0].moved === false && rt[0].textMoved === false && rt[0].eligible && why(rt[0]) === "" && rt[0].now?.fingerprint === held.get(steady)?.fingerprint
+      // Edited: moved, its text moved, still fit to act on (nothing contests it).
+      && rt[1].moved === true && rt[1].textMoved === true && rt[1].eligible && rt[1].now?.fingerprint !== held.get(edited)?.fingerprint
+      // A metadata change alone: moved by a later event, its text as held.
+      && rt[2].moved === true && rt[2].textMoved === false && rt[2].eligible && Number(rt[2].now?.seq) > Number(held.get(tagged)?.seq)
+      // Superseded since: unmoved (the pointer is the newer thought's event), not fit to act on, superseded.
+      && rt[3].moved === false && !rt[3].eligible && why(rt[3]) === "validity:superseded"
+      // A pending proposal: the falling side contested and left out; the side that would stand fit, its review pending.
+      && !rt[4].eligible && why(rt[4]) === "validity:contested" && rt[5].eligible && why(rt[5]) === ""
+      // An unknown id, and nothing held.
+      && rt[6].found === false && rt[6].now === null && rt[6].moved === null && !rt[6].eligible && why(rt[6]) === "thought:not_found" && rt[6].held.seq === 3
+      && rt[7].moved === null && rt[7].textMoved === null && rt[7].held.fingerprint === null && rt[7].eligible,
+    `a read key revalidates over REST: unchanged at its version and fit; edited moved, its text moved; a metadata change moved, its text as held; superseded since unmoved and not fit; the falling side contested and the standing side fit; an unknown id not found; nothing held compares nothing (${viaRest.status} ${rt.map((t) => `${t.moved}/${t.textMoved}/${t.eligible}:${why(t)}`).join(" ")})`);
+  assert(!viaMcp.isError && same((viaMcp.sc.thoughts ?? []) as R[], rt)
+      && viaMcp.text.includes(`- ${steady}: fit to act on; at the version held (now seq `) && viaMcp.text.includes(`- ${edited}: fit to act on; moved since the version held: its fingerprint moved (an edit)`)
+      && viaMcp.text.includes(`- ${tagged}: fit to act on; moved since the version held: a later event, its fingerprint as held`)
+      && viaMcp.text.includes(`- ${replaced}: NOT fit to act on (superseded); at the version held`) && viaMcp.text.includes(`- ${falls}: NOT fit to act on (contested)`)
+      && viaMcp.text.includes(`- ${ghost}: NOT fit to act on (not found).`) && viaMcp.text.includes(`- ${steady}: fit to act on; nothing compared: no version held`)
+      && !viaMcp.text.includes("[28b] revalidate:"),
+    `the MCP door carries the same value, and its text says each thought's verdict and where it stands against the version held, quoting no thought (${viaMcp.text.split("\n").slice(1, 3).join(" | ")})`);
+  // The maintainer's third choice (2026-12-18): the falling side edited makes the proposal's lineage row stale for both
+  // sides, as validity reads it; the rule counts it for the falling side, whose own text moved, and not for the standing one.
+  const fallsEdit = await rest("PATCH", `/v1/thoughts/${falls}`, { content: "[28b] revalidate: the backup runs at two, or at half past" });
+  const rawAfter = (await rest("GET", `/v1/validity?ids=${falls}&ids=${stands}`, undefined, KEYS.reader)).body.thoughts as { id: string; freshness: { state: string } }[];
+  const after = await rest("POST", "/v1/revalidate", { thoughts: [at(falls), at(stands)] }, KEYS.reader);
+  const ra = (after.body.thoughts ?? []) as R[];
+  const afterMcp = await mcp("revalidate", { thoughts: [at(falls), at(stands)] }, KEYS.reader);
+  assert(fallsEdit.status === 200 && rawAfter.length === 2 && rawAfter.every((t) => t.freshness.state === "stale") && after.status === 200
+      && !ra[0].eligible && why(ra[0]) === "validity:unresolved,freshness:stale" && ra[0].textMoved === true && same(ra[0].othersMoved, [])
+      && ra[1].eligible && why(ra[1]) === "" && ra[1].textMoved === false && same(ra[1].othersMoved, [falls])
+      && afterMcp.text.includes(`- ${stands}: fit to act on; views stale only through 1 other thought(s) edited or removed, not counted; `),
+    `the falling side edited: validity reads both sides stale; the falling side out, unresolved and stale on its own text; the standing side fit, the falling side in its othersMoved, said in the text (${rawAfter.map((t) => t.freshness.state).join()} | ${ra.map((t) => `${t.eligible}:${why(t)}:${t.othersMoved?.join("+")}`).join(" ")})`);
+  // Review pass 5: the standing side's own text edited counts for it (the pair was judged on its old text), and the
+  // falling side names it, not counted.
+  const falls2 = await ins("[28b] revalidate: the report goes out on Monday"), stands2 = await ins("[28b] revalidate: the report goes out on Tuesday");
+  await sql`SELECT record_supersession_proposal(${falls2}::uuid, ${stands2}::uuid, 'newer_supersedes_older', 0.8, '[28b]', 0.9, 'consolidate:[28b]@p1', NULL, NULL, NULL, NULL)`;
+  const standsEdit = await rest("PATCH", `/v1/thoughts/${stands2}`, { content: "[28b] revalidate: the report goes out on Tuesday morning" });
+  const pair2 = await rest("POST", "/v1/revalidate", { thoughts: [{ id: stands2 }, { id: falls2 }] }, KEYS.reader);
+  const p2 = (pair2.body.thoughts ?? []) as R[];
+  assert(standsEdit.status === 200 && pair2.status === 200 && !p2[0].eligible && why(p2[0]) === "freshness:stale" && same(p2[0].othersMoved, [])
+      && !p2[1].eligible && why(p2[1]) === "validity:unresolved" && same(p2[1].othersMoved, [stands2]),
+    `the standing side's own text edited: out on freshness, stale on its own text; the falling side out on validity alone, the standing side in its othersMoved (${p2.map((t) => `${t.eligible}:${why(t)}:${t.othersMoved?.join("+")}`).join(" ")})`);
+  // Review pass 4: an operator's rebuild of the falling side marks the shared proposal stale (requested), which counts
+  // whoever's text moved: the standing side is out again until the pass judges the pair again.
+  const rebuilt = (await sql`SELECT rebuild_derived(${falls}::uuid, '[28b] operator: rebuild', false, NULL, false, false) AS r`)[0].r as Record<string, unknown>;
+  const afterRebuild = await rest("POST", "/v1/revalidate", { thoughts: [at(stands)] }, KEYS.reader);
+  const rr = (afterRebuild.body.thoughts ?? []) as R[];
+  assert(Number(rebuilt.stale_proposals) === 1 && afterRebuild.status === 200 && !rr[0].eligible && why(rr[0]) === "freshness:requested" && same(rr[0].othersMoved, []),
+    `an operator's rebuild of the falling side marks the proposal: the standing side reads requested, out again, and names no other (${JSON.stringify(rebuilt)} | ${rr.map((t) => `${t.eligible}:${why(t)}`).join()})`);
+  // A capture-only key reads nothing; a fingerprint that is not 64 hex digits, and more than 100 thoughts, are the
+  // input's own refusals.
+  const hook = await rest("POST", "/v1/revalidate", { thoughts: [{ id: steady }] }, KEYS.hook);
+  const badPrint = await rest("POST", "/v1/revalidate", { thoughts: [{ id: steady, fingerprint: "c0ffee" }] }, KEYS.reader);
+  const tooMany = await rest("POST", "/v1/revalidate", { thoughts: Array.from({ length: 101 }, () => ({ id: steady })) }, KEYS.reader);
+  const upper = await rest("POST", "/v1/revalidate", { thoughts: [{ id: steady.toUpperCase(), fingerprint: String(held.get(steady)?.fingerprint).toUpperCase() }] }, KEYS.reader);
+  assert(hook.status === 403 && badPrint.status === 400 && tooMany.status === 400 && upper.status === 200 && ((upper.body.thoughts ?? []) as R[])[0]?.textMoved === false,
+    `a capture-only key is refused 403; a fingerprint that is not 64 hex digits and 101 thoughts are refused 400; an id and a fingerprint in capitals read as their lower case (${hook.status} ${badPrint.status} ${tooMany.status} ${upper.status})`);
+  // Review pass 1: a thought whose log holds no event (written with the audit trigger off, as a thought from before 008
+  // is) reads seq null from validity, and that version passes back as read: unmoved, then moved once an event lands.
+  const quiet = await sql.begin(async (tx) => {
+    await tx`SET LOCAL session_replication_role = replica`;
+    return String((await tx`INSERT INTO thoughts (content, metadata) VALUES ('[28b] revalidate: written before the log', '{}'::jsonb) RETURNING id`)[0].id);
+  });
+  const quietVersion = ((await rest("GET", `/v1/validity?ids=${quiet}`, undefined, KEYS.reader)).body.thoughts as V[])[0]?.version;
+  const quietBefore = await rest("POST", "/v1/revalidate", { thoughts: [{ id: quiet, ...quietVersion }] }, KEYS.reader);
+  await sql`UPDATE thoughts SET metadata = '{"topics": ["log"]}'::jsonb WHERE id = ${quiet}::uuid`;
+  const quietAfter = await rest("POST", "/v1/revalidate", { thoughts: [{ id: quiet, ...quietVersion }] }, KEYS.reader);
+  const qb = ((quietBefore.body.thoughts ?? []) as R[])[0], qa = ((quietAfter.body.thoughts ?? []) as R[])[0];
+  assert(quietVersion?.seq === null && quietBefore.status === 200 && qb?.moved === false && qb.held.seq === null && quietAfter.status === 200 && qa?.moved === true && qa.textMoved === false && typeof qa.now?.seq === "number",
+    `a thought whose log held no event: validity's version (seq null) passes back as read and answers unmoved; after an event, moved, its fingerprint as held (${JSON.stringify(quietVersion)} ${quietBefore.status} ${qb?.moved} ${quietAfter.status} ${qa?.moved})`);
+}
+
 console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migrations 153 and 155): on a brain with 153 and not 155 a fault naming 155, and a mapping past its cap refused 409 SUBJECT_REPO_TOO_MANY_KEYS, nothing set either way; the operator sets a repository over REST, the standing bare keys mapped — a pull request's to the repository its GitHub link names — and the thread read follows; the same again over MCP unchanged; an agent key refused 403 NOT_OPERATOR; a repository 153's rule refuses, and none given, refused 400 before the brain is asked, and a remap with none 400 on 155's answer; a remap over MCP moves the keys scoped to the previous repository and leaves a link's; a clear; a remap after a clear moves nothing and says so, and an agent key's remap with none is refused 403 first");
 {
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
@@ -7209,7 +7319,7 @@ console.log("\n[39] The override mark on a priority through both doors (SMD-5390
   }
 }
 
-console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (SMD-2140): the backfill records each Gmail thought's correspondents through record_thought_mentions under gmail-header — by address, one role each, never the owner, never a name the core would refuse — audited under its key, and a second run writes nothing; a dry run writes nothing, and a read key's live run is refused; the audit's figures match the database, its entity figures as recorded; the re-atomizer captures the atoms with their Gmail metadata, trust ingested and a client key, records their correspondents, deletes the old thought, and keeps the atoms with the old thought said when the delete is refused; the re-atomizer's --all picks, resumes, kept-whole marks, parked mails, flags and exit codes; a refusal said without values, plain http warned of, and the audit's markdown carrying none from a mail; the reserved metadata keys are the core's; BRAIN_URL unset is said without a URL");
+console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (SMD-2140): the backfill records each Gmail thought's correspondents through record_thought_mentions under gmail-header — by address, one role each, never the owner, never a name the core would refuse — audited under its key, and a second run writes nothing; a dry run writes nothing, and a read key's live run is refused; the audit's figures match the database, its entity figures as recorded; the re-atomizer captures the atoms with their Gmail metadata, trust ingested and a client key, records their correspondents, deletes the old thought, and keeps the atoms with the old thought said when the delete is refused; the re-atomizer's --all picks, resumes, kept-whole marks, parked mails, flags and exit codes; the tools read their thoughts through has_metadata, a thought naming a mail in re_atomized_from parks it, and on a brain before the field they read every thought, said once (SMD-5432); a refusal said without values, plain http warned of, and the audit's markdown carrying none from a mail; the reserved metadata keys are the core's; BRAIN_URL unset is said without a URL");
 {
   const R = "../recipes/atomizer";
   const { brainFromEnv, WALK, said, unencrypted, WARN } = await import(`${R}/lib/brain.mjs`);
@@ -7637,6 +7747,85 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
         && streakRun.stopped === true && exitCodeOf(streakRun) === 1 && calls.n === 3 && streakLines.some((l) => l.includes("stopped: the model failed 3 times in a row")),
       `an --id naming no thought is counted gone, exit 0; three model failures in a row stop the run, exit 1, the later mails not asked (${JSON.stringify({ goneId, streakRun, calls: calls.n })})`);
 
+    // A thought naming a mail in re_atomized_from with no gmail object of its own is read by the second key's walk
+    // (has_metadata re_atomized_from), not the gmail one: it parks its mail in the re-atomizer and the audit alike.
+    const victim4 = await capture40(`[Email from Jane Doe to Bob | Subject: survey-x40 victim four | 2026-02-08] ${words(160, "vicd")}`, { gmail: { thread_id: "t40-k", gmail_id: "m40-24", correspondents: { author: [{ name: "Jane Doe", email: "jane@acme.x40.test" }], recipients: [], cc: [] } } });
+    const plant4 = await rest("POST", "/v1/thoughts", { content: "[40] plant: a thought with no gmail object naming a mail", metadata: { re_atomized_from: victim4 } }, KEYS.hook);
+    const parkedRun = await reAtomize(writer, { id: victim4, dryRun: true, atomize }, quiet);
+    const parkedAudit = await auditGmail(reader, quiet);
+    assert(plant4.status === 201 && parkedRun.left_out === 1 && parkedRun.dry_ok === 0 && parkedAudit.sections.scale.named_by_unknown_thoughts_sample.includes(victim4),
+      `a thought with no gmail object naming a mail in re_atomized_from is read by the re_atomized_from walk and parks the mail, in the re-atomizer and the audit (${JSON.stringify({ plant4: plant4.status, parkedRun, parked: parkedAudit.sections.scale.named_by_unknown_thoughts })})`);
+
+    // A brain whose list_thoughts predates has_metadata refuses it as an unrecognized key at no path: the walk reads
+    // every thought instead, says so once, and the backfill states the same sets as on a brain that takes it. A
+    // refusal at has_metadata (a bad key on this brain) is thrown.
+    // An older brain's list_thoughts refuses the field it does not know as the REST app refuses any unknown field:
+    // list_thought_ids given it answers that very refusal (review pass 1: a hand-made shape, at the field, passed
+    // where a real older brain's refusal, unrecognized at no path, did not).
+    // Were list_thought_ids to take has_metadata one day, its answer is no refusal: the row fails by name, not loops
+    // over a page with no thoughts (review pass 2). `refused` counts the list_thoughts calls it refused.
+    const olderBrain = () => {
+      const brain = { refused: 0, call: async (name: string, input: Record<string, unknown>) => {
+        if (name === "list_thoughts" && "has_metadata" in input) {
+          brain.refused++;
+          const a = await writer.call("list_thought_ids", { limit: 1, has_metadata: input.has_metadata });
+          if (a.ok) throw new Error("list_thought_ids took has_metadata: pick another operation that refuses it as unknown");
+          return a;
+        }
+        return writer.call(name, input);
+      } };
+      return brain;
+    };
+    // How many of a tool's lines say it fell back to a walk of every thought.
+    const fallbacks = (said: string[]) => said.filter((l) => l.includes("takes no has_metadata")).length;
+    const older = olderBrain();
+    const olderSaid: string[] = [];
+    // A walk with no fallback throws the refusal: this row fails, not the suite.
+    const onOlder = await backfillCorrespondents(older, { dryRun: true, selfEmails: self }, (l: string) => olderSaid.push(l)).catch((e: Error) => ({ gmail: -1, stated: -1, seen: -1, threw: e.message }));
+    const onNewer = await backfillCorrespondents(writer, { dryRun: true, selfEmails: self }, quiet);
+    const { thoughts: walk40 } = await import(`${R}/lib/brain.mjs`);
+    // A walk of the Gmail thoughts to its end, its lines kept: "finished", or it throws the refusal it met.
+    const walkGmail = async (brain: object, said: string[]) => {
+      for await (const _ of walk40(brain, { holding: ["gmail"] }, (l: string) => said.push(l))) { /* read */ }
+      return "finished";
+    };
+    const refusingKey = { call: async (name: string, input: Record<string, unknown>) => name === "list_thoughts" ? writer.call(name, { ...input, has_metadata: "two words" }) : writer.call(name, input) };
+    const badKeySaid: string[] = [];
+    const badKeyWalk = await walkGmail(refusingKey, badKeySaid).catch((e: Error) => e.message);
+    // A root refusal naming the field for another reason (not "Unrecognized key") is no older brain either
+    // (review pass 2).
+    const rootOther = { call: async (name: string, input: Record<string, unknown>) => name === "list_thoughts" ? { status: 400, ok: false, headers: new Headers(), sent: true, body: { code: "REFUSED_INPUT", issues: [{ path: "", message: '"has_metadata" cannot be combined with this request' }] } } : writer.call(name, input) };
+    const rootOtherSaid: string[] = [];
+    const rootOtherWalk = await walkGmail(rootOther, rootOtherSaid).catch((e: Error) => e.message);
+    assert(older.refused === 1 && fallbacks(olderSaid) === 1
+        && badKeyWalk.startsWith("list_thoughts: 400 REFUSED_INPUT (at has_metadata)") && badKeySaid.length === 0
+        && rootOtherWalk.startsWith("list_thoughts: 400 REFUSED_INPUT") && rootOtherSaid.length === 0
+        && onOlder.gmail === onNewer.gmail && onOlder.stated === onNewer.stated && onOlder.seen > onNewer.seen && onNewer.seen === onNewer.gmail,
+      `on a brain whose list_thoughts refuses has_metadata as a field it does not know (the REST app's own refusal), the walk reads every thought instead, said once, and the backfill finds the same Gmail thoughts and sets; on this brain it reads the Gmail ones alone; a refusal at has_metadata (a bad key on this brain), or at no path naming it for another reason, is thrown, not taken for an older brain (badKey: ${badKeyWalk.slice(0, 70)}; rootOther: ${rootOtherWalk.slice(0, 50)}; ${JSON.stringify({ refusedFilter: older.refused, olderSaid: olderSaid.length, older: { gmail: onOlder.gmail, seen: onOlder.seen }, newer: { gmail: onNewer.gmail, seen: onNewer.seen } })})`);
+
+    // The two-key tools (review pass 4): on an older brain the audit's second key draws no second refusal, so the
+    // fallback is said once and each thought read once; on this brain the audit reads the holders alone and the
+    // re-atomizer's --all lists nothing unfiltered; on an older one the re-atomizer says the fallback once.
+    const olderTwo = olderBrain();
+    const auditSaid: string[] = [];
+    const auditOld = await auditGmail(olderTwo, (l: string) => auditSaid.push(l)).catch((e: Error) => ({ sections: null, error: e.message }));
+    const auditNew = await auditGmail(writer, quiet);
+    const [{ holders, everyThought }] = await sql`SELECT count(*) FILTER (WHERE metadata ? 'gmail' OR metadata ? 're_atomized_from')::int AS holders, count(*)::int AS "everyThought" FROM thoughts`;
+    let unfiltered = 0;
+    const countingLists = { call: async (name: string, input: Record<string, unknown>) => {
+      if (name === "list_thoughts" && !("has_metadata" in input)) unfiltered++;
+      return writer.call(name, input);
+    } };
+    await reAtomize(countingLists, { all: true, dryRun: true, atomize }, quiet);
+    const reSaid: string[] = [];
+    await reAtomize(older, { all: true, dryRun: true, atomize }, (l: string) => reSaid.push(l)).catch(() => undefined);
+    const scaleOld = (auditOld.sections as { scale?: { total_gmail_thoughts: number; thoughts_read: number } } | null)?.scale;
+    const scaleNew = auditNew.sections.scale as { total_gmail_thoughts: number; thoughts_read: number };
+    assert(olderTwo.refused === 1 && fallbacks(auditSaid) === 1
+        && scaleOld?.total_gmail_thoughts === scaleNew.total_gmail_thoughts && scaleOld?.thoughts_read === everyThought
+        && scaleNew.thoughts_read === holders && unfiltered === 0 && fallbacks(reSaid) === 1,
+      `the audit's two keys on a brain that refuses has_metadata are refused once, the fallback said once, each thought read once and the same Gmail thoughts counted; on this brain the audit reads the thoughts holding gmail or re_atomized_from alone, and the re-atomizer's --all lists none unfiltered, and on the older brain says the fallback once (${JSON.stringify({ refusedTwice: olderTwo.refused, auditSaid: auditSaid.length, old: scaleOld ?? null, newer: { gmail: scaleNew.total_gmail_thoughts, read: scaleNew.thoughts_read }, holders, everyThought, unfiltered, reSaid: reSaid.length })})`);
+
     // The reserved keys are the core's; BRAIN_URL unset is refused, and one holding credentials or a query is refused
     // without them.
     const unset = refusedArg(() => brainFromEnv({ BRAIN_KEY: KEYS.writer }));
@@ -7650,7 +7839,69 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
   }
 }
 
-console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration 173): a capture with a support record writes the thought, then the record, its writer the key's (name and agent id), and a re-capture of the text replaces it; a record naming a deleted source is refused SOURCE_NOT_FOUND beside a thought that stands, the tool answering; a capture-only key's record refused 403 REFUSED_SUPPORT_SCOPE and nothing written; update_thought with support alone, and with a change of text and the new text's fingerprint (the old one THOUGHT_MOVED); thought_support for a record, a derived_from-only thought (unknown), none, no thought and a forgotten one; thought_dependents truncated at its limit; both doors answer the same; a capture key cannot read either, and a limit of 2000 or more is refused 400; a source named by its client_key; the store's envelope transaction-local, and a record naming the text the call wrote refused THOUGHT_MOVED where the thought's text moved (review pass 1); one thought named in a set by its id and its client_key refused 400 REFUSED_INPUT before anything is written, and the version read the row's updated_at and, with no fingerprint stored, its text's (review pass 2)");
+console.log("\n[41] list_thoughts' has_metadata through both doors (SMD-5432): the thoughts whose metadata holds a key at its top level, whatever its value — a walk of 10 Gmail thoughts among 10,000 others reads the 10 and no more pages than they fill, oldest first and newest, its cursor kept and the other filters beside it; MCP's list the same; a key that is no metadata key refused");
+{
+  try {
+    // 10,000 thoughts holding no gmail key, then 10 that do, spread through the same two seconds of time.
+    await sql`INSERT INTO thoughts (content, metadata, created_at)
+      SELECT '[41] other thought ' || n, jsonb_build_object('type', 'observation', 'topics', jsonb_build_array('t41-' || (n % 7))), now() - interval '2 days' + n * interval '200 microseconds'
+        FROM generate_series(1, 10000) n`;
+    await sql`INSERT INTO thoughts (content, metadata, created_at)
+      SELECT '[41] mail ' || n, jsonb_build_object('type', CASE WHEN n % 2 = 0 THEN 'reference' ELSE 'observation' END, 'gmail', jsonb_build_object('gmail_id', 'm41-' || n)), now() - interval '2 days' + n * interval '190 milliseconds'
+        FROM generate_series(1, 10) n`;
+    // Metadata of other shapes, raw: an array holding the key as an element and a bare string (the column holds any
+    // jsonb; no write takes them) are no object holding it; a null value is held; a key nested under another is not
+    // at the top level. The last thought holds three keys no write takes, for the rule's other side below.
+    await sql`INSERT INTO thoughts (content, metadata, created_at) VALUES
+      ('[41] shape: array', '["gmail", "other"]'::jsonb, now() - interval '3 days'),
+      ('[41] shape: string', '"gmail"'::jsonb, now() - interval '3 days'),
+      ('[41] shape: nested', '{"outer": {"gmail": {}}}'::jsonb, now() - interval '3 days'),
+      ('[41] shape: null value', '{"gmail": null}'::jsonb, now() - interval '3 days'),
+      ('[41] edge keys', jsonb_build_object('~', 1, repeat('K', 64), 1, 'a.b:c$', 1), now() - interval '3 days')`;
+    const [{ edgeHolder }] = await sql`SELECT id::text AS "edgeHolder" FROM thoughts WHERE content = '[41] edge keys'`;
+    const [{ nullHolder }] = await sql`SELECT id::text AS "nullHolder" FROM thoughts WHERE content = '[41] shape: null value'`;
+    const mails = (await sql`SELECT id::text AS id FROM thoughts WHERE jsonb_typeof(metadata) = 'object' AND metadata ? 'gmail' AND content <> '[41] shape: null value' ORDER BY created_at, id`).map((r: { id: string }) => r.id);
+    const walk = async (query: string) => {
+      const pages: string[][] = [];
+      let after = "";
+      for (let i = 0; i < 20; i++) {
+        const a = await rest("GET", `/v1/thoughts?${query}${after ? `&after=${encodeURIComponent(after)}` : ""}`);
+        if (a.status !== 200) return { pages, refused: a.status };
+        pages.push((a.body.thoughts as { id: string }[]).map((t) => t.id));
+        if (!a.body.cursor) break;
+        after = String(a.body.cursor);
+      }
+      return { pages, refused: 0 };
+    };
+    const whole = await walk("has_metadata=gmail&sort=oldest&limit=1000");
+    const byFours = await walk("has_metadata=gmail&sort=oldest&limit=4");
+    const newest = await walk("has_metadata=gmail&limit=4");
+    const references = await walk("has_metadata=gmail&type=reference&sort=oldest&limit=1000");
+    assert(mails.length === 10 && whole.pages.length === 1 && same(whole.pages[0], [nullHolder, ...mails])
+        && same(byFours.pages.map((p) => p.length), [4, 4, 3]) && same(byFours.pages.flat(), [nullHolder, ...mails])
+        && same(newest.pages.flat(), [nullHolder, ...mails].reverse()) && newest.pages.length === 3
+        && references.pages.length === 1 && references.pages[0].length === 5 && references.pages[0].every((id) => mails.includes(id)),
+      `a walk of the 10 Gmail thoughts among 10,000 others reads the 10 in one page of a thousand (and the object holding gmail as null, the oldest; no array holding it as an element, no bare string, no nested key), three of four (4, 4, 3), newest first the reverse, and beside type=reference the five of that type (${JSON.stringify({ mails: mails.length, whole: whole.pages.map((p) => p.length), byFours: byFours.pages.map((p) => p.length), newest: newest.pages.length, references: references.pages.map((p) => p.length) })})`);
+
+    // MCP: the same list. A key with a space, one of 65 characters and an empty one are refused at has_metadata
+    // through both doors, and one not ASCII over REST. The rule's other side: a key of 1 character, of 64 (in
+    // capitals: the key is not case-folded) and of punctuation is taken.
+    const overMcp = await mcp("list_thoughts", { has_metadata: "gmail", sort: "oldest", limit: 1000 });
+    const mcpIds = [...overMcp.text.matchAll(/ID: ([0-9a-f-]{36})/g)].map((m) => m[1]);
+    const refusals = await Promise.all(["two%20words", "k".repeat(65), "", encodeURIComponent("\u00e9")].map((k) => rest("GET", `/v1/thoughts?has_metadata=${k}`)));
+    const edges = await Promise.all(["~", "K".repeat(64), "a.b:c$"].map((k) => rest("GET", `/v1/thoughts?has_metadata=${encodeURIComponent(k)}`)));
+    const refusedMcp = await Promise.all(["two words", "k".repeat(65), ""].map((k) => mcp("list_thoughts", { has_metadata: k })));
+    const at = (a: Answer) => (a.body.issues as { path: string }[] | undefined)?.map((i) => i.path).join(",");
+    assert(!overMcp.isError && same(mcpIds, [nullHolder, ...mails])
+        && refusals.every((a) => a.status === 400 && a.body.code === "REFUSED_INPUT" && at(a) === "has_metadata")
+        && edges.every((a) => a.status === 200 && same((a.body.thoughts as { id: string }[]).map((t) => t.id), [edgeHolder])) && refusedMcp.every((r) => r.isError && r.text.includes("has_metadata")),
+      `MCP's list_thoughts lists the same eleven, by their ID lines; a key with a space, one of 65 characters and an empty one are refused at has_metadata over REST, and over MCP, and one not ASCII over REST; a key of one character, one of 64 in capitals (no case folded) and one of punctuation each list the thought holding it (edges: ${edges.map((a) => a.status).join(",")}; ${JSON.stringify({ mcp: mcpIds.length, refusals: refusals.map((a) => `${a.status} ${a.body.code} ${at(a)}`), refusedMcp: refusedMcp.map((r) => r.isError && r.text.includes("has_metadata")) })})`);
+  } finally {
+    await sql`DELETE FROM thoughts WHERE content LIKE '[41] %'`;
+  }
+}
+
+console.log("\n[42] Support records through both doors (SMD-3896 PR 2, migration 173): a capture with a support record writes the thought, then the record, its writer the key's (name and agent id), and a re-capture of the text replaces it; a record naming a deleted source is refused SOURCE_NOT_FOUND beside a thought that stands, the tool answering; a capture-only key's record refused 403 REFUSED_SUPPORT_SCOPE and nothing written; update_thought with support alone, and with a change of text and the new text's fingerprint (the old one THOUGHT_MOVED); thought_support for a record, a derived_from-only thought (unknown), none, no thought and a forgotten one; thought_dependents truncated at its limit; both doors answer the same; a capture key cannot read either, and a limit of 2000 or more is refused 400; a source named by its client_key; the store's envelope transaction-local, and a record naming the text the call wrote refused THOUGHT_MOVED where the thought's text moved (review pass 1); one thought named in a set by its id and its client_key refused 400 REFUSED_INPUT before anything is written, and the version read the row's updated_at and, with no fingerprint stored, its text's (review pass 2)");
 {
   const ins = async (content: string, derived: string[] | null = null) =>
     String((await sql`INSERT INTO thoughts (content, metadata, derived_from) VALUES (${content}, '{}'::jsonb, ${derived}::jsonb) RETURNING id`)[0].id);
@@ -7659,15 +7910,15 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
   const [writerAgent] = (await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'writer'`) as { id: string }[];
   type SW = { ok: boolean; unchanged?: boolean; facetId?: string; replacedFacetId?: string | null; entries?: number; sets?: number; state?: string; error?: string; sources?: { sourceId: string; forgotten?: boolean }[]; fallen?: unknown[] };
   try {
-    const a = await ins("[41] support: the first report"), b = await ins("[41] support: the second report");
+    const a = await ins("[42] support: the first report"), b = await ins("[42] support: the second report");
     const record = { entries: [{ source_id: a, relation: "supports", set: 1 }, { source_id: b, relation: "supports", set: 2 }], coverage: "complete" };
 
     // A capture with a record: the thought, then the record, its writer the key's; both doors alike.
-    const viaRest = await rest("POST", "/v1/thoughts", { content: "[41] support: a digest of both reports", support: record });
+    const viaRest = await rest("POST", "/v1/thoughts", { content: "[42] support: a digest of both reports", support: record });
     const restSupport = viaRest.body.support as SW;
     const restId = String(viaRest.body.id);
     const restWriter = await standingWriter(restId);
-    const viaMcp = await mcp("capture_thought", { content: "[41] support: a digest over MCP", support: record });
+    const viaMcp = await mcp("capture_thought", { content: "[42] support: a digest over MCP", support: record });
     const mcpSupport = viaMcp.sc.support as SW;
     const mcpId = String(viaMcp.sc.id);
     assert(viaRest.status === 201 && restSupport?.ok === true && restSupport.unchanged === false && restSupport.replacedFacetId === null && restSupport.entries === 2 && restSupport.sets === 2 && restSupport.state === "supported"
@@ -7677,49 +7928,49 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
       `a capture's record is written after the thought, its writer stamped from the key (name, agent id, scope), both doors alike, the MCP text saying it (${viaRest.status} ${JSON.stringify(restSupport)} writer ${JSON.stringify(restWriter)}; ${viaMcp.text.split("\n\n").slice(-1)[0]})`);
 
     // A re-capture of the same text with another record: it lands on the thought, and the record replaces the first.
-    const again = await rest("POST", "/v1/thoughts", { content: "[41] support: a digest of both reports", support: { entries: [{ source_id: a, relation: "summarises", set: 1 }], coverage: "unknown" } });
+    const again = await rest("POST", "/v1/thoughts", { content: "[42] support: a digest of both reports", support: { entries: [{ source_id: a, relation: "summarises", set: 1 }], coverage: "unknown" } });
     const againSupport = again.body.support as SW;
-    const sameAgain = await rest("POST", "/v1/thoughts", { content: "[41] support: a digest of both reports", support: { entries: [{ source_id: a, relation: "summarises", set: 1 }], coverage: "unknown" } });
+    const sameAgain = await rest("POST", "/v1/thoughts", { content: "[42] support: a digest of both reports", support: { entries: [{ source_id: a, relation: "summarises", set: 1 }], coverage: "unknown" } });
     assert(again.status === 201 && again.body.id === restId && again.body.existed === true && againSupport?.ok === true && againSupport.replacedFacetId === restSupport.facetId && againSupport.entries === 1
         && (sameAgain.body.support as SW)?.unchanged === true && (sameAgain.body.support as SW).facetId === againSupport.facetId,
       `a re-capture lands on the thought and its record replaces the standing one; the same record again is unchanged (${JSON.stringify(againSupport)} ${JSON.stringify(sameAgain.body.support)})`);
 
     // A record naming a deleted source: refused as a value, the thought standing, through both doors.
-    const ghost = await ins("[41] support: a source deleted before the record");
+    const ghost = await ins("[42] support: a source deleted before the record");
     await sql`DELETE FROM thoughts WHERE id = ${ghost}::uuid`;
     const ghostRecord = { entries: [{ source_id: ghost, relation: "supports", set: 1 }], coverage: "unknown" };
-    const refusedRest = await rest("POST", "/v1/thoughts", { content: "[41] support: resting on a ghost", support: ghostRecord });
-    const refusedMcp = await mcp("capture_thought", { content: "[41] support: resting on a ghost over MCP", support: ghostRecord });
-    const stands = (await sql`SELECT count(*)::int AS n FROM thoughts WHERE content IN ('[41] support: resting on a ghost', '[41] support: resting on a ghost over MCP')`)[0].n;
-    const noRecord = (await sql`SELECT count(*)::int AS n FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id WHERE f.kind = 'support' AND t.content LIKE '[41] support: resting on a ghost%'`)[0].n;
+    const refusedRest = await rest("POST", "/v1/thoughts", { content: "[42] support: resting on a ghost", support: ghostRecord });
+    const refusedMcp = await mcp("capture_thought", { content: "[42] support: resting on a ghost over MCP", support: ghostRecord });
+    const stands = (await sql`SELECT count(*)::int AS n FROM thoughts WHERE content IN ('[42] support: resting on a ghost', '[42] support: resting on a ghost over MCP')`)[0].n;
+    const noRecord = (await sql`SELECT count(*)::int AS n FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id WHERE f.kind = 'support' AND t.content LIKE '[42] support: resting on a ghost%'`)[0].n;
     assert(refusedRest.status === 201 && same(refusedRest.body.support, { ok: false, error: "SOURCE_NOT_FOUND", sources: [{ sourceId: ghost, forgotten: false }] })
         && !refusedMcp.isError && same(refusedMcp.sc.support, refusedRest.body.support) && refusedMcp.text.includes(`Support record not written — no thought has ${ghost} (SOURCE_NOT_FOUND)`) && refusedMcp.text.includes("The thought stands, captured.")
         && stands === 2 && noRecord === 0,
       `a record naming a deleted source is refused SOURCE_NOT_FOUND as a value: the thought stands, captured, no record written, both doors alike (${refusedRest.status} ${JSON.stringify(refusedRest.body.support)}; ${stands} thoughts, ${noRecord} records)`);
 
     // A capture-only key: refused by scope, nothing written, both doors.
-    const byHookRest = await rest("POST", "/v1/thoughts", { content: "[41] support: a capture key's digest", support: record }, KEYS.hook);
-    const byHookMcp = await mcp("capture_thought", { content: "[41] support: a capture key's digest", support: record }, KEYS.hook);
-    const hookWrote = (await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = '[41] support: a capture key''s digest'`)[0].n;
+    const byHookRest = await rest("POST", "/v1/thoughts", { content: "[42] support: a capture key's digest", support: record }, KEYS.hook);
+    const byHookMcp = await mcp("capture_thought", { content: "[42] support: a capture key's digest", support: record }, KEYS.hook);
+    const hookWrote = (await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = '[42] support: a capture key''s digest'`)[0].n;
     assert(byHookRest.status === 403 && byHookRest.body.code === "REFUSED_SUPPORT_SCOPE" && byHookMcp.isError && byHookMcp.sc.code === "REFUSED_SUPPORT_SCOPE" && hookWrote === 0,
       `a capture-only key's record is refused 403 REFUSED_SUPPORT_SCOPE through both doors, and nothing is written (${byHookRest.status} ${String(byHookRest.body.code)} ${String(byHookMcp.sc.code)} ${hookWrote})`);
 
     // update_thought: support alone (the thought not written), and with a change of text, the record's fingerprint the
     // new text's; the old text's THOUGHT_MOVED, the edit standing.
-    const target = await ins("[41] support: a note to edit");
+    const target = await ins("[42] support: a note to edit");
     const updatedBefore = String((await sql`SELECT COALESCE(updated_at, created_at)::text AS t FROM thoughts WHERE id = ${target}::uuid`)[0].t);
     const aloneRest = await rest("PATCH", `/v1/thoughts/${target}`, { support: { entries: [{ source_id: a, relation: "assumes", set: 1 }], coverage: "unknown" } });
     const aloneMcp = await mcp("update_thought", { id: target, support: { entries: [{ source_id: b, relation: "assumes", set: 1 }], coverage: "unknown" } });
     const updatedAfter = String((await sql`SELECT COALESCE(updated_at, created_at)::text AS t FROM thoughts WHERE id = ${target}::uuid`)[0].t);
-    const newText = "[41] support: a note edited";
+    const newText = "[42] support: a note edited";
     const edited = await rest("PATCH", `/v1/thoughts/${target}`, { content: newText, support: { entries: [{ source_id: a, relation: "supports", set: 1 }], coverage: "complete", fingerprint: await fingerprintOf(newText) } });
     const oldPrint = await fingerprintOf(newText);
-    const movedEdit = await rest("PATCH", `/v1/thoughts/${target}`, { content: "[41] support: a note edited twice", support: { entries: [{ source_id: a, relation: "supports", set: 1 }], coverage: "complete", fingerprint: oldPrint } });
+    const movedEdit = await rest("PATCH", `/v1/thoughts/${target}`, { content: "[42] support: a note edited twice", support: { entries: [{ source_id: a, relation: "supports", set: 1 }], coverage: "complete", fingerprint: oldPrint } });
     assert(aloneRest.status === 200 && aloneRest.body.supportOnly === true && (aloneRest.body.support as SW)?.ok === true && !("updatedAt" in aloneRest.body)
         && !aloneMcp.isError && (aloneMcp.sc.support as SW)?.replacedFacetId === (aloneRest.body.support as SW).facetId && aloneMcp.text.startsWith(`Thought ${target}: its text and metadata untouched. Support record written as `)
         && updatedAfter === updatedBefore
         && edited.status === 200 && edited.body.contentChange === "reembedded" && (edited.body.support as SW)?.ok === true && (edited.body.support as SW).state === "supported"
-        && movedEdit.status === 200 && (movedEdit.body.support as SW)?.error === "THOUGHT_MOVED" && (await sql`SELECT content FROM thoughts WHERE id = ${target}::uuid`)[0].content === "[41] support: a note edited twice",
+        && movedEdit.status === 200 && (movedEdit.body.support as SW)?.error === "THOUGHT_MOVED" && (await sql`SELECT content FROM thoughts WHERE id = ${target}::uuid`)[0].content === "[42] support: a note edited twice",
       `support alone writes the record and not the thought (no updated_at, the row's unmoved), both doors; with a change of text the new text's fingerprint is taken, the old one's THOUGHT_MOVED beside an edit that stands (${aloneRest.status} ${JSON.stringify(aloneRest.body.support)} ${JSON.stringify(movedEdit.body.support)})`);
 
     // The store under the two writes (review pass 1), on a connection of its own so a later statement meets the same
@@ -7736,18 +7987,18 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
         const one = { entries: [{ source_id: a, relation: "supports" as const, set: 1 }], coverage: "unknown" as const };
         const stamped = await lone.recordSupport({ thought: target, record: one, actor: { name: "writer", ...(writerAgent ? { agentId: writerAgent.id } : {}) }, scope: "write", textWritten: nowText });
         const after = (await loneConn`SELECT current_setting('ob1.actor', true) AS a, pg_backend_pid() AS p`)[0] as { a: string | null; p: number };
-        const movedOn = await lone.recordSupport({ thought: target, record: { ...one, coverage: "complete" }, actor: { name: "writer" }, scope: "write", textWritten: "[41] support: a text the thought does not hold" });
+        const movedOn = await lone.recordSupport({ thought: target, record: { ...one, coverage: "complete" }, actor: { name: "writer" }, scope: "write", textWritten: "[42] support: a text the thought does not hold" });
         const version = await lone.thoughtVersion(target);
         const noVersion = await lone.thoughtVersion("3896f041-0000-4000-8000-0000000000aa");
         assert(stamped.ok && !stamped.unchanged && Number(after.p) === pidBefore && (after.a === null || after.a === "")
-            && !movedOn.ok && movedOn.error === "THOUGHT_MOVED" && movedOn.fingerprint === await fingerprintOf("[41] support: a text the thought does not hold")
+            && !movedOn.ok && movedOn.error === "THOUGHT_MOVED" && movedOn.fingerprint === await fingerprintOf("[42] support: a text the thought does not hold")
             && version !== null && version.fingerprint === await fingerprintOf(nowText) && noVersion === null,
           `the record's transaction sets ob1.actor for itself alone (the same connection reads none after it); a record naming the text the call wrote is written where the thought holds it and refused THOUGHT_MOVED where it does not; the version read is the thought's fingerprint (${JSON.stringify({ stamped: stamped.ok, actorAfter: after.a, moved: movedOn.ok ? "ok" : movedOn.error, version })})`);
 
         // Review pass 2 (V01, V02): the version's time is the row's updated_at where it has one, created_at otherwise
         // (update_thought's if_unchanged_since compares that), and on a row whose stored fingerprint is NULL its
         // fingerprint is the text's, content_fingerprint_of — as record_support reads it. A raw write sets both apart.
-        const aged = String((await sql`INSERT INTO thoughts (content, metadata, created_at) VALUES ('[41] support: an old row, edited by hand', '{}'::jsonb, '2026-01-02T03:04:05.678Z') RETURNING id`)[0].id);
+        const aged = String((await sql`INSERT INTO thoughts (content, metadata, created_at) VALUES ('[42] support: an old row, edited by hand', '{}'::jsonb, '2026-01-02T03:04:05.678Z') RETURNING id`)[0].id);
         await sql`UPDATE thoughts SET content_fingerprint = NULL WHERE id = ${aged}::uuid`;
         const [agedRow] = (await sql`SELECT created_at, updated_at, content_fingerprint, content_fingerprint_of(content) AS text_fp FROM thoughts WHERE id = ${aged}::uuid`) as { created_at: Date; updated_at: Date | null; content_fingerprint: string | null; text_fp: string }[];
         const agedVersion = await lone.thoughtVersion(aged);
@@ -7761,8 +8012,8 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
     }
 
     // A source named by the client_key a thought keeps is that thought, as derived_from's is (SMD-3314).
-    const keyed = String((await sql`INSERT INTO thoughts (content, metadata) VALUES ('[41] support: a source kept by its client key', ${{ client_key: "3896f041-0000-4000-8000-0000000000cc" }}::jsonb) RETURNING id`)[0].id);
-    const byKey = await rest("POST", "/v1/thoughts", { content: "[41] support: resting on a keyed source", support: { entries: [{ source_id: "3896F041-0000-4000-8000-0000000000CC", relation: "supports", set: 1 }], coverage: "unknown" } });
+    const keyed = String((await sql`INSERT INTO thoughts (content, metadata) VALUES ('[42] support: a source kept by its client key', ${{ client_key: "3896f041-0000-4000-8000-0000000000cc" }}::jsonb) RETURNING id`)[0].id);
+    const byKey = await rest("POST", "/v1/thoughts", { content: "[42] support: resting on a keyed source", support: { entries: [{ source_id: "3896F041-0000-4000-8000-0000000000CC", relation: "supports", set: 1 }], coverage: "unknown" } });
     const byKeyRead = await rest("GET", `/v1/thoughts/${String(byKey.body.id)}/support`, undefined, KEYS.reader);
     assert(byKey.status === 201 && (byKey.body.support as SW)?.ok === true && same((byKeyRead.body.entries as { sourceId: string }[]).map((e) => e.sourceId), [keyed]),
       `a source named by the client_key a thought keeps is that thought (${JSON.stringify(byKey.body.support)} ${JSON.stringify(byKeyRead.body.entries)})`);
@@ -7771,25 +8022,25 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
     // refused REFUSED_INPUT (400; an error over MCP) once the names are read, before anything is written: a capture and
     // an edit with content, through both doors.
     const twiceByKey = { entries: [{ source_id: keyed, relation: "supports", set: 1 }, { source_id: "3896F041-0000-4000-8000-0000000000CC", relation: "assumes", set: 1 }], coverage: "unknown" };
-    const twiceRest = await rest("POST", "/v1/thoughts", { content: "[41] support: resting twice on one source", support: twiceByKey });
-    const twiceMcp = await mcp("capture_thought", { content: "[41] support: resting twice on one source over MCP", support: twiceByKey });
-    const twiceTarget = await ins("[41] support: a note whose edit rests twice");
-    const twiceEditRest = await rest("PATCH", `/v1/thoughts/${twiceTarget}`, { content: "[41] support: an edit resting twice", support: twiceByKey });
-    const twiceEditMcp = await mcp("update_thought", { id: twiceTarget, content: "[41] support: an edit resting twice over MCP", support: twiceByKey });
-    const twiceWrote = (await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[41] support: resting twice on one source%' OR content LIKE '[41] support: an edit resting twice%'`)[0].n;
+    const twiceRest = await rest("POST", "/v1/thoughts", { content: "[42] support: resting twice on one source", support: twiceByKey });
+    const twiceMcp = await mcp("capture_thought", { content: "[42] support: resting twice on one source over MCP", support: twiceByKey });
+    const twiceTarget = await ins("[42] support: a note whose edit rests twice");
+    const twiceEditRest = await rest("PATCH", `/v1/thoughts/${twiceTarget}`, { content: "[42] support: an edit resting twice", support: twiceByKey });
+    const twiceEditMcp = await mcp("update_thought", { id: twiceTarget, content: "[42] support: an edit resting twice over MCP", support: twiceByKey });
+    const twiceWrote = (await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[42] support: resting twice on one source%' OR content LIKE '[42] support: an edit resting twice%'`)[0].n;
     const twiceRecords = (await sql`SELECT count(*)::int AS n FROM thought_facets WHERE thought_id = ${twiceTarget}::uuid AND kind = 'support'`)[0].n;
     const twiceIssues = (twiceRest.body.issues ?? []) as { path: string; message: string }[];
     assert(twiceRest.status === 400 && twiceRest.body.code === "REFUSED_INPUT" && twiceIssues[0]?.path === "support.entries.1.source_id" && /a source is named once in a set/.test(twiceIssues[0]?.message ?? "")
         && twiceMcp.isError && twiceMcp.text.includes("support.entries.1.source_id: a source is named once in a set")
         && twiceEditRest.status === 400 && twiceEditRest.body.code === "REFUSED_INPUT"
         && twiceEditMcp.isError && twiceEditMcp.text.includes("support.entries.1.source_id: a source is named once in a set") && twiceEditMcp.text.endsWith("Nothing was written.")
-        && twiceWrote === 0 && twiceRecords === 0 && (await sql`SELECT content FROM thoughts WHERE id = ${twiceTarget}::uuid`)[0].content === "[41] support: a note whose edit rests twice",
+        && twiceWrote === 0 && twiceRecords === 0 && (await sql`SELECT content FROM thoughts WHERE id = ${twiceTarget}::uuid`)[0].content === "[42] support: a note whose edit rests twice",
       `one thought named by its id and its client_key in one set is refused 400 REFUSED_INPUT through both doors, on a capture and an edit, MCP's text naming the entry's path and that nothing was written; nothing written (${twiceRest.status} ${String(twiceRest.body.code)} ${JSON.stringify(twiceIssues)}; ${twiceEditRest.status}; ${twiceEditMcp.text.slice(0, 160)}; ${twiceWrote} thoughts, ${twiceRecords} records)`);
 
     // thought_support: a record, a derived_from-only thought, none, no thought, a forgotten one; both doors, a read key.
-    const derivedOnly = await ins("[41] support: derived from the first report", [a]);
-    const plain = await ins("[41] support: a first-hand note");
-    const forgotten = await ins("[41] support: a note to forget");
+    const derivedOnly = await ins("[42] support: derived from the first report", [a]);
+    const plain = await ins("[42] support: a first-hand note");
+    const forgotten = await ins("[42] support: a note to forget");
     const fg = await rest("POST", `/v1/thoughts/${forgotten}/forget`, { confirm: forgotten });
     const ghostRead = "3896f041-0000-4000-8000-000000000041";
     const read = async (id: string) => ({ rest: await rest("GET", `/v1/thoughts/${id}/support`, undefined, KEYS.reader), mcp: await mcp("thought_support", { id }, KEYS.reader) });
@@ -7826,7 +8077,7 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
     assert(hookRead.status === 403 && hookDeps.status === 403 && tooMany.status === 400 && tooMany.body.code === "REFUSED_INPUT" && atCap.status === 200 && atCap.body.truncated === false && badId.status === 400,
       `a capture key reads neither (403); a limit of 2000 is refused 400 REFUSED_INPUT, 1999 answered; an id that is no uuid 400 (${hookRead.status} ${hookDeps.status} ${tooMany.status} ${atCap.status} ${badId.status})`);
   } finally {
-    await sql`DELETE FROM thoughts WHERE content LIKE '[41] support:%'`;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[42] support:%'`;
   }
 }
 

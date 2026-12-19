@@ -225,9 +225,10 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
       const more: TicketMore = { blockers: Math.max(0, t.blockers.length - TICKET_LABELS.blockers), claimed: Math.max(0, t.claimed.length - TICKET_LABELS.claimed),
                                  lapsedClaim: Math.max(0, t.lapsedClaim.length - TICKET_LABELS.lapsedClaim),
                                  neighbours: Math.max(0, (t.claimedNeighbours?.length ?? 0) - TICKET_LABELS.neighbours) };
-      // The read lists the nearest first and a lapsed claim first within a neighbour (neighboursOf), so the neighbour
-      // kept is the nearest and its claim kept a lapsed one if it holds any; a neighbour holding a lapsed claim cut
-      // behind it is counted in `neighboursLapsed` (review passes 1 to 3).
+      // The read lists a neighbour holding a lapsed claim first, and a lapsed claim first within a neighbour
+      // (neighboursOf, one link away alone since SMD-5415), so the neighbour kept is one holding a lapsed claim if any
+      // does, and its claim kept a lapsed one if it holds any; a neighbour holding a lapsed claim cut behind it is
+      // counted in `neighboursLapsed` (review passes 1 to 3).
       const lapsedCut = (t.claimedNeighbours ?? []).slice(TICKET_LABELS.neighbours).filter(holdsLapsed).length;
       if (lapsedCut) more.neighboursLapsed = lapsedCut;
       // A kept neighbour's claims to their first few too, the rest counted on it (its `claimsMore`) and in the gap.

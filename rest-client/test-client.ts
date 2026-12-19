@@ -174,6 +174,8 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     verify_deliverable: { id: ID, status: "verified", method: "review & tests", finding: "it meets the spec?" },
     deliverable_history: { id: ID },
     validity: { ids: [ID] },
+    // The revalidation read (SMD-3900 PR 1): each id with the version held rides the body.
+    revalidate: { thoughts: [{ id: ID, fingerprint: "a".repeat(64), seq: 7 }, { id: ID }] },
     // Support records (SMD-3896 PR 2): the thought in the path, the limit in the query.
     thought_support: { id: ID },
     thought_dependents: { id: ID, limit: 7 },

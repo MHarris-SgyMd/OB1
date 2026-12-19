@@ -229,6 +229,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   deliverable_history: { method: "GET", path: "/v1/deliverables/{id}", ok: 200, call: CALLS.deliverable_history },
   // A thought's state on three axes (149, SMD-3887 PR 2b): the ids in the query, `ids` once per id.
   validity: { method: "GET", path: "/v1/validity", ok: 200, call: CALLS.validity },
+  // The revalidation read (SMD-3900 PR 1): a read, posted for its body (each id with the version held), as search's.
+  revalidate: { method: "POST", path: "/v1/revalidate", ok: 200, call: CALLS.revalidate },
   // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, each by the thought's id in the path.
   thought_support: { method: "GET", path: "/v1/thoughts/{id}/support", ok: 200, call: CALLS.thought_support },
   thought_dependents: { method: "GET", path: "/v1/thoughts/{id}/dependents", ok: 200, call: CALLS.thought_dependents },

@@ -32,6 +32,7 @@ import { EGRESS_UNITS, KEYED_UNITS, hostOf, localKnob, type EgressTerm, type Egr
 import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
+import { STALE_WHY } from "./consolidate.ts";
 import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding, type PartsStoreRow } from "./consolidate-decide.ts";
 import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, settledPartsCheck, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
@@ -4041,15 +4042,15 @@ if (configFailed) {
             // Recorded and not there (a --baseline adoption, a dropped function): the tool faults on every call (review pass 1).
             // The ledger records 149 here, so the remedy is the re-run, whatever the schema holds (review pass 3 of PR 3c-3:
             // the by-hand text was built here and never shown).
-            add("validity", "fail", "migration 149's thought_validity(uuid[]) missing though the ledger records 149; the validity tool faults on every call", REAPPLY);
+            add("validity", "fail", "migration 149's thought_validity(uuid[]) missing though the ledger records 149; the validity and revalidate tools fault on every call", REAPPLY);
           } else if (!vl.has_fn && ledgerPresent && !ledgerRead) {
             // Missing, and this role cannot read whether the ledger records 149: a warning, the remedy naming both.
-            add("validity", "warn", `thought_validity(uuid[]) missing, and ${whyUnread}, so whether migration 149 is recorded is unknown; the validity tool faults until it is there`,
+            add("validity", "warn", `thought_validity(uuid[]) missing, and ${whyUnread}, so whether migration 149 is recorded is unknown; the validity and revalidate tools fault until it is there`,
                 ledgerRemedy("149", apply149(vl.has_parts, vl.has_parts_on)));
           } else if (!vl.has_fn) {
-            add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity tool faults until it is");
+            add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity and revalidate tools fault until it is");
           } else if (vl.unreadable.includes("thoughts")) {
-            add("validity", "warn", "the server's role cannot SELECT thoughts: the validity tool faults", "Grant the server its read group (db/README.md, Grants).");
+            add("validity", "warn", "the server's role cannot SELECT thoughts: the validity and revalidate tools fault", "Grant the server its read group (db/README.md, Grants).");
           } else {
             // Two warnings that can hold at once, each said where it holds (review pass 4: the second stood behind
             // the first as an else, so it was never said for a role that reads less than every table of the read,
@@ -5975,9 +5976,9 @@ if (configFailed) {
             const NEXT_PASS = "replaces one it finds in conflict again and settles one it does not";
             const LEFT = "on a pair that holds an undecided settled part: this server's judge-mode pass leaves those to a decide-mode pass";
             const stale = !p.stale ? ""
-              : staleLeft === 0 ? `; ${p.stale} stale (a text moved under the verdict; the next pass ${NEXT_PASS})`
-              : staleLeft === p.stale ? `; ${p.stale} stale (a text moved under the verdict, each ${LEFT}, which ${NEXT_PASS})`
-              : `; ${p.stale} stale (a text moved under the verdict; the next pass ${NEXT_PASS}, but for ${staleLeft} ${LEFT})`;
+              : staleLeft === 0 ? `; ${p.stale} stale (${STALE_WHY}; the next pass ${NEXT_PASS})`
+              : staleLeft === p.stale ? `; ${p.stale} stale (${STALE_WHY}, each ${LEFT}, which ${NEXT_PASS})`
+              : `; ${p.stale} stale (${STALE_WHY}; the next pass ${NEXT_PASS}, but for ${staleLeft} ${LEFT})`;
             const settles = staleLeft === 0 ? "the next pass settles them" : staleLeft === p.stale ? "a decide-mode pass settles them" : "the next pass settles the others, and a decide-mode pass those";
             const words = p.pending === 0
               ? `none pending${stale}`
@@ -5995,7 +5996,7 @@ if (configFailed) {
             // Stale alone: the next pass settles them, or a decide-mode pass those this server's pass leaves
             // (`settles`), and --list stale shows each with the decision it takes (review pass 5).
             else add("proposals", "ok", p.pending > 0 ? `${words} — review with ${review}`
-              : p.stale > 0 ? `${words} — ${settles}; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept --force or --reject`
+              : p.stale > 0 ? `${words} — ${settles}; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept or --reject`
               : words);
           }
         }

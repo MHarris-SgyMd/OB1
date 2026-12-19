@@ -30,7 +30,9 @@
 
 import { brainReady, claimsDir, claimWork, deleteToken, releaseClaim, releaseOf, writeToken, type ClaimReply, type HeldBy } from "./claims.ts";
 import { comment, handBack, IN_PROGRESS, moveToInProgress } from "./board.ts";
-import { readNeighbours, type Config, type Fetch } from "./facts.ts";
+import { readClaims, readNeighbours, type Config, type Fetch } from "./facts.ts";
+import { narrowNeighbours } from "./near.ts";
+import { ownClaimsFrom } from "./near-records.ts";
 import { neighbourVerdict } from "./select.ts";
 import { briefNeighbours } from "./brief.ts";
 import type { ScanSecrets } from "./gate.ts";
@@ -360,7 +362,10 @@ async function liveRunInner(input: LiveInput): Promise<LiveResult> {
   // moves, and the tick goes on to its next candidate; the rest go into the worker's brief. A check that can't run holds
   // nothing, as at the selection, and the run's notes and the brief say so.
   const nearRead = (await readNeighbours(d.fetch, input.cfg, d.brainKey, [ident])).get(ident) ?? { notRun: "the neighbours were not read" };
-  const near = neighbourVerdict(nearRead);
+  // As at the selection (SMD-5415, near.ts): a live claim reached through a settled ticket, or the runner's own on a
+  // published run, holds nothing; the brief names both.
+  const isOwn = await ownClaimsFrom({ state: input.runInput.state, runnerDir: d.runnerDir }, [nearRead], (keys) => readClaims(d.fetch, input.cfg, d.brainKey, keys));
+  const near = neighbourVerdict(narrowNeighbours(nearRead, isOwn));
   // A check that couldn't run is the run's note, as at the selection (review pass 1: the brief alone said it).
   notes.push(...near.notes);
   if (near.reasons.length > 0) {
@@ -381,7 +386,7 @@ async function liveRunInner(input: LiveInput): Promise<LiveResult> {
   // Verify): hand back as a work failure and release.
   let result: RunResult;
   try {
-    result = await d.run({ ...input.runInput, claimId, neighbours: briefNeighbours(nearRead) });
+    result = await d.run({ ...input.runInput, claimId, neighbours: briefNeighbours(nearRead, isOwn) });
   } catch (e) {
     const why = maskTokens(String((e as Error)?.message ?? e)).slice(0, 200);
     const reason = `agent-runner errored before finishing: ${why}`;

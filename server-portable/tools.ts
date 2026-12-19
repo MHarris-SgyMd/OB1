@@ -59,6 +59,8 @@ export const TOOLS = [
   { name: "deliverable_history", scope: "read" },
   // The validity read (SMD-3887 PR 2b, migration 149): a thought's state on three axes, labels only.
   { name: "validity", scope: "read" },
+  // The revalidation read (SMD-3900 PR 1): ids at the versions a client read them, moved or not, fit to act on or why not.
+  { name: "revalidate", scope: "read" },
   // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, one level deep.
   { name: "thought_support", scope: "read" },
   { name: "thought_dependents", scope: "read" },

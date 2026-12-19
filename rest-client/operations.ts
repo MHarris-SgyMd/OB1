@@ -46,6 +46,7 @@ export const OPERATIONS = {
   renew_claim: { method: "POST", path: "/v1/claims/{id}/renew" },
   reset_capture_stamp: { method: "POST", path: "/v1/thoughts/{id}/reset-capture-stamp" },
   retry_failed: { method: "POST", path: "/v1/workers/retry" },
+  revalidate: { method: "POST", path: "/v1/revalidate" },
   review_list: { method: "GET", path: "/v1/review-list" },
   review_priority_finding: { method: "POST", path: "/v1/priority-findings/{id}/review" },
   review_settled_part: { method: "POST", path: "/v1/settled-parts/{id}/review" },

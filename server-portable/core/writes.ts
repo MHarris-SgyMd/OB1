@@ -1535,8 +1535,8 @@ export type ProposalReviewCode = "NOT_FOUND" | "REFUSED_EDITED_SINCE" | "REFUSED
  * --accept/--reject over the contract, open to any write key, agents
  * included (the maintainer's call, 2026-10-26) — the row records who decided
  * (114). Its checks are the CLI's, each refused by name, and `force` waives
- * on an accept what --force waives: a text edited since judged (a stale row's
- * is one), a lineage pair, a WRITER flag.
+ * on an accept what --force waives: a text edited since judged (as a stale
+ * row's most often is), a lineage pair, a WRITER flag.
  */
 export async function reviewSupersessionProposal(ctx: Ctx, principal: Principal, { id, decision, direction, note, force }: Input<"review_supersession_proposal">): Promise<Outcome<ProposalReview, ProposalReviewCode>> {
   // The CLI's argument rules (reviewProblem): a reject takes neither a
