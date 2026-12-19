@@ -6,7 +6,7 @@
 // metadata moved between the two reads carries none, so no client holds a version of a text or metadata it did not
 // read. A row written between them and back, or by an event that moves neither, carries the newer seq: still the
 // version of what the page shows (review pass 1). A row whose metadata holds a number JavaScript cannot hold exactly
-// (an integer past 2^53) reads as moved at every read, and carries none; so does a stored key that is not 64 hex
+// (an integer past 2^53, a decimal past a double's precision, one past its range) reads as moved at every read, and carries none; so does a stored key that is not 64 hex
 // digits, which only a write outside the brain's functions leaves and revalidate would refuse, the whole call with
 // it (review pass 1: REST handed it out as it was). plan_context's hits carry none
 // (SMD-5233), nor do search_thoughts_keyword's: the maintainer named these three reads (2026-12-18).

@@ -16115,6 +16115,19 @@ console.log("\n[45] The version on each hit (SMD-3900 PR 2): the core's read ask
   assert(same(versionLabel(badKey, A), { version: null }) && same(versionLabel(badKey, B), { version: { fingerprint: FP2, seq: 4, auditUnread: false } }),
     `a stored key of no fingerprint's shape gives no version; a key in capitals is one (${JSON.stringify(badKey)})`);
 
+  // Review pass 2: revalidate takes a hit's version whole. Its auditUnread, true, says the seq was not read: not
+  // compared, so a seq of null read then does not read as an event since; false, the seq is compared as given.
+  const { revalidated } = await import("./core/revalidate.ts");
+  const nowAt = (seq: number | null) => ({ id: A, found: true, version: { fingerprint: FP, seq }, validity: { state: "unchallenged", found: "unchallenged", records: [], settledMore: 0 },
+    review: { state: "none", records: [] }, freshness: { state: "none", kinds: [], records: [] }, unread: [] }) as never;
+  const wholeUnread = revalidated({ id: A, fingerprint: FP, seq: null, auditUnread: true }, nowAt(9));
+  const wholeRead = revalidated({ id: A, fingerprint: FP, seq: null, auditUnread: false }, nowAt(9));
+  const { SPECS } = await import("./core/schemas.ts");
+  const { z } = await import("zod");
+  const takes = z.object(SPECS.revalidate.inputSchema).safeParse({ thoughts: [{ id: A, fingerprint: FP, seq: null, auditUnread: true }] });
+  assert(takes.success && wholeUnread.moved === false && wholeUnread.seqMoved === null && wholeUnread.held.seq === null && wholeRead.moved === true && wholeRead.seqMoved === true,
+    `revalidate takes a hit's version whole; auditUnread true leaves its seq uncompared, false compares it (${takes.success} ${wholeUnread.moved}/${wholeUnread.seqMoved} ${wholeRead.moved}/${wholeRead.seqMoved})`);
+
   // A read that fails: every result null, said once a reason until a read succeeds; then said again.
   const realError = console.error, said: string[] = [];
   console.error = (...a: unknown[]) => { said.push(a.map(String).join(" ")); };

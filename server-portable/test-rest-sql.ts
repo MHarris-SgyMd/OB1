@@ -5196,6 +5196,12 @@ console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2):
       && same(refetched, (await validityOf([lease])).get(lease)) && refetched.fingerprint !== heldHit.fingerprint && (refetched.seq ?? 0) > (heldHit.seq ?? 0),
     `a hit's version passes to revalidate as read and answers unmoved; after an edit, moved, its text too, and fetch carries the new version, validity's (${b0?.moved}/${b0?.textMoved} ${edit.status} ${a0?.moved}/${a0?.textMoved} ${JSON.stringify(refetched)})`);
 
+  // Review pass 2: a hit's version given whole, `{id, ...version}`, is taken.
+  const whole = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, ...refetched }] }, KEYS.reader);
+  const w0 = ((whole.body.thoughts ?? []) as R[])[0];
+  assert(whole.status === 200 && w0?.moved === false && w0.textMoved === false,
+    `revalidate takes a hit's version whole, its auditUnread among the keys, and answers it unmoved (${whole.status} ${w0?.moved}/${w0?.textMoved})`);
+
   // A raw write of the text leaves the stored key behind (018): the version is the stored key, as validity's is, and
   // not the text's own. (A raw insert stores none, so the key is stored first, as the capture function stores it.)
   await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${cap}::uuid`;
