@@ -29,7 +29,7 @@ import {
   migrationValues,
   substituteMigration,
 } from "../config.mjs";
-import { createAssert } from "../test-support.ts";
+import { createAssert, oneHot } from "../test-support.ts";
 
 /** db/, which the sections' paths are joined from. */
 export const HERE = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -62,9 +62,7 @@ export const assert = tally.assert;
 
 /** A unit vector of EMBEDDING_DIM width that is `1` at one position and 0 elsewhere. */
 export function unit(at: number): string {
-  const v = new Array(EMBEDDING_DIM).fill(0);
-  v[at] = 1;
-  return `[${v.join(",")}]`;
+  return oneHot(EMBEDDING_DIM, at);
 }
 /** A unit vector of EMBEDDING_DIM width spanning two axes, so cosine similarity is strictly between. */
 export function blend(a: number, b: number, wa: number, wb: number): string {
