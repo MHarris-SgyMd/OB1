@@ -29,6 +29,8 @@ export const DEPENDENTS_MAX = 1999;
 const SUPPORT_STATES = ["supported", "unsupported", "none", "unknown"] as const;
 /** A source's state: standing, moved and superseded_here count; superseded, forgotten and gone fall. */
 const SOURCE_STATES = ["standing", "moved", "superseded_here", "superseded", "forgotten", "gone"] as const;
+/** The source states that fall: a set holding one no longer stands. */
+export const FALLEN_SOURCE_STATES: ReadonlySet<string> = new Set<SourceState>(["superseded", "forgotten", "gone"]);
 /** Where a thought's support is read from: its record, its derived_from, or neither. */
 const SUPPORT_ORIGINS = ["support", "derived_from", "none"] as const;
 type SupportState = (typeof SUPPORT_STATES)[number];
@@ -50,11 +52,13 @@ type FallenSource = { sourceId: string; sourceState: SourceState; supersededBy?:
  * sets as stored. Unchanged: the same record stands, nothing written. Either way the record's state as support_of reads
  * it at once, the sources in a set that fell, and whether the thought's text moved while the record was written.
  * Refused: 173's code and what it named, or the server's UNAVAILABLE where the write gave no answer this server reads;
- * the thought standing as it was.
+ * the thought standing as it was. `leftAsItIs` is the server's, never 173's: a writer that writes only where no record
+ * stands (capture_deliverable's on a deliverable it did not capture fresh, SMD-3896 PR 3 review pass 1) found one and
+ * wrote nothing, the standing record read back, which may not be the one it would have written.
  */
 export type SupportWrite =
   | { ok: true; unchanged: false; facetId: string; replacedFacetId: string | null; entries: number; sets: number; state: SupportState; fallen: FallenSource[]; thoughtMoved: boolean }
-  | { ok: true; unchanged: true; facetId: string; state: SupportState; fallen: FallenSource[]; thoughtMoved: boolean }
+  | { ok: true; unchanged: true; leftAsItIs?: true; facetId: string; state: SupportState; fallen: FallenSource[]; thoughtMoved: boolean }
   | { ok: false; error: "BAD_RECORD"; reason: string }
   | { ok: false; error: "SELF_REFERENCE" | "THOUGHT_NOT_FOUND" | "CONCURRENT_RECORD" }
   | { ok: false; error: "FORGOTTEN"; forgottenAt: string | null }
@@ -173,7 +177,7 @@ export function normaliseSupportWrite(r: unknown, what: string): SupportWrite {
 export function supportSaid(s: SupportWrite): string {
   if (s.ok) {
     const fallen = s.fallen.length ? `, ${s.fallen.length} of its sources fallen already` : "";
-    return `${s.unchanged ? "unchanged" : s.replacedFacetId ? `written, replacing ${s.replacedFacetId}` : "written"} (${s.facetId}); it reads ${s.state}${fallen}${s.thoughtMoved ? "; the thought's text moved while it was written" : ""}`;
+    return `${s.unchanged ? (s.leftAsItIs ? "left as it is, a record standing" : "unchanged") : s.replacedFacetId ? `written, replacing ${s.replacedFacetId}` : "written"} (${s.facetId}); it reads ${s.state}${fallen}${s.thoughtMoved ? "; the thought's text moved while it was written" : ""}`;
   }
   const detail = s.error === "BAD_RECORD" ? `: ${s.reason}` : s.error === "SOURCE_NOT_FOUND" || s.error === "SOURCE_MOVED" ? `: ${s.sources.map((x) => x.sourceId).join(", ")}` : s.error === "UNAVAILABLE" ? `: ${s.reason}` : "";
   return `not written (${s.error}${detail})`;

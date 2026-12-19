@@ -4246,7 +4246,7 @@ console.log("\n[21] Deliverables through both doors (SMD-1715 PR 2, migration 13
   // Its support record (SMD-3896 PR 3): the deliverable rests on its spec, derived_from in set 1, coverage unknown,
   // written after the record as the key; the reply's `support` is the write's answer through both doors, the same call
   // again unchanged, and thought_support reads it.
-  type SW = { ok: boolean; unchanged?: boolean; facetId?: string; replacedFacetId?: string | null; entries?: number; sets?: number; state?: string; error?: string; reason?: string; retryable?: boolean };
+  type SW = { ok: boolean; unchanged?: boolean; leftAsItIs?: boolean; facetId?: string; replacedFacetId?: string | null; entries?: number; sets?: number; state?: string; error?: string; reason?: string; retryable?: boolean };
   const capSupport = cap.body.support as SW;
   const againSupport = again.sc.support as SW;
   const supportRead = await rest("GET", `/v1/thoughts/${id}/support`, undefined, KEYS.reader);
@@ -4256,12 +4256,27 @@ console.log("\n[21] Deliverables through both doors (SMD-1715 PR 2, migration 13
   const mcpThought = String((viaMcp.sc.deliverable as D | undefined)?.thoughtId);
   const mcpRead = await mcp("thought_support", { id: mcpThought }, KEYS.reader);
   assert(capSupport?.ok === true && capSupport.unchanged === false && capSupport.replacedFacetId === null && capSupport.entries === 1 && capSupport.sets === 1 && capSupport.state === "supported"
-      && againSupport?.ok === true && againSupport.unchanged === true && againSupport.facetId === capSupport.facetId && /\n\nSupport record unchanged \(/.test(again.text)
+      && againSupport?.ok === true && againSupport.unchanged === true && againSupport.leftAsItIs === true && againSupport.facetId === capSupport.facetId && /\n\nSupport record left as it is \(/.test(again.text)
       && supportRead.status === 200 && readBody.origin === "support" && readBody.state === "supported" && readBody.coverage === "unknown" && readBody.recipe === null
       && same(readBody.entries, [{ sourceId: spec, relation: "derived_from", set: 1, sourceState: "standing" }]) && readBody.writer?.name === "writer"
       && !viaMcp.isError && mcpSupport?.ok === true && mcpSupport.unchanged === false && new RegExp(`\\n\\nSupport record written as ${mcpSupport.facetId}: 1 entry in 1 set; it reads supported\\.$`).test(viaMcp.text)
       && mcpRead.sc.coverage === "unknown" && same(mcpRead.sc.entries, [{ sourceId: spec, relation: "derived_from", set: 1, sourceState: "standing" }]),
-    `the deliverable's support record: derived_from its spec in set 1, coverage unknown, its writer the key, said in the reply over REST and over MCP (value and words), the same call again unchanged (${JSON.stringify(capSupport)} | ${JSON.stringify(againSupport)} | ${JSON.stringify(readBody).slice(0, 160)} | ${viaMcp.text.slice(-120)})`);
+    `the deliverable's support record: derived_from its spec in set 1, coverage unknown, its writer the key, said in the reply over REST and over MCP (value and words), the same call again leaving it as it is (${JSON.stringify(capSupport)} | ${JSON.stringify(againSupport)} | ${JSON.stringify(readBody).slice(0, 160)} | ${viaMcp.text.slice(-120)})`);
+
+  // A retry never replaces a record standing (review pass 1: the same call again wrote the spec's record over a fuller
+  // one): update_thought gives the deliverable a fuller record, and capture_deliverable again, through both doors,
+  // leaves it standing, its answer the standing record read back, `leftAsItIs`, nothing written.
+  const fuller = await rest("PATCH", `/v1/thoughts/${id}`, { support: { entries: [{ source_id: spec, relation: "derived_from", set: 1 }, { source_id: mcpThought, relation: "supports", set: 1 }], coverage: "complete" } });
+  const fullerId = (fuller.body.support as SW | undefined)?.facetId;
+  const retryRest = await rest("POST", "/v1/deliverables", { content: out, spec, checkpoint: "c0ffee1" });
+  const retryMcp = await mcp("capture_deliverable", { content: out, spec, checkpoint: "c0ffee1" });
+  const afterRetry = (await rest("GET", `/v1/thoughts/${id}/support`, undefined, KEYS.reader)).body as { coverage: string; entries: unknown[]; facetId: string | null };
+  const supportRows = Number(((await sql`SELECT count(*)::int AS n FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support'`)[0] as { n: number }).n);
+  assert(fuller.status === 200 && fullerId !== undefined && fullerId !== capSupport.facetId
+      && retryRest.status === 200 && retryRest.body.outcome === "unchanged" && same(retryRest.body.support, { ok: true, unchanged: true, leftAsItIs: true, facetId: fullerId, state: "supported", fallen: [], thoughtMoved: false })
+      && !retryMcp.isError && same(retryMcp.sc.support, retryRest.body.support) && new RegExp(`\\n\\nSupport record left as it is \\(${fullerId}\\): a record stands already, which this call does not replace \\(thought_support reads it\\); it reads supported\\.$`).test(retryMcp.text)
+      && afterRetry.facetId === fullerId && afterRetry.coverage === "complete" && afterRetry.entries.length === 2 && supportRows === 2,
+    `a fuller record update_thought wrote on the deliverable stands through the same capture_deliverable again, over REST and MCP: the answer the standing record, left as it is, nothing written (${fuller.status} ${fullerId} | ${JSON.stringify(retryRest.body.support)} | ${retryMcp.text.slice(-160)} | ${JSON.stringify(afterRetry).slice(0, 160)} | ${supportRows} rows)`);
 
   // A support write with no answer the server reads (record_support renamed away for the call, a brain before 173):
   // the deliverable stands, recorded, and the reply says UNAVAILABLE in the server's words; the same call again, once
@@ -7953,7 +7968,7 @@ console.log("\n[42] Support records through both doors (SMD-3896 PR 2, migration
   const fingerprintOf = async (text: string) => String((await sql`SELECT content_fingerprint_of(${text}) AS f`)[0].f);
   const standingWriter = async (id: string) => ((await sql`SELECT payload->'writer' AS w FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0]?.w ?? null) as Record<string, unknown> | null;
   const [writerAgent] = (await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'writer'`) as { id: string }[];
-  type SW = { ok: boolean; unchanged?: boolean; facetId?: string; replacedFacetId?: string | null; entries?: number; sets?: number; state?: string; error?: string; sources?: { sourceId: string; forgotten?: boolean }[]; fallen?: unknown[] };
+  type SW = { ok: boolean; unchanged?: boolean; leftAsItIs?: boolean; facetId?: string; replacedFacetId?: string | null; entries?: number; sets?: number; state?: string; error?: string; sources?: { sourceId: string; forgotten?: boolean }[]; fallen?: unknown[] };
   try {
     const a = await ins("[42] support: the first report"), b = await ins("[42] support: the second report");
     const record = { entries: [{ source_id: a, relation: "supports", set: 1 }, { source_id: b, relation: "supports", set: 2 }], coverage: "complete" };

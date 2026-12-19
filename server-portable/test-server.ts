@@ -16029,6 +16029,42 @@ console.log("\n[44] Support records over the contract (SMD-3896 PR 2, migration 
       && capRefused.asked.length === 1 && capRefused.cited().length === 0 && capRefusedOut.ok && capRefusedOut.value.support?.ok === false,
     `a capture's record written cites each source once, lower-cased; one unchanged cites none, nor one refused (${JSON.stringify([capCites.cited(), capUnchanged.cited(), capRefused.cited()])})`);
 
+  // capture_deliverable's record (SMD-3896 PR 3 review pass 1): its spec cited once under capture_deliverable/support
+  // where the record is written, none where it answers unchanged; a deliverable this call did not capture fresh with a
+  // record standing writes none and cites none, record_support never asked.
+  const deliverableOver = (answer: Record<string, unknown>, opts: { held?: boolean; standing?: Record<string, unknown> | null } = {}) => {
+    const asked: Record<string, any>[] = [], logged: { tool: string; targetId: string }[] = [];
+    const deliverable = { thoughtId: T, specRef: A, checkpoint: "c1", status: "unverified", capturedBy: "writer", capturedAt: AT, verification: null, seq: 1 };
+    const store = {
+      textForgottenAt: async () => null,
+      thoughtsNamed: thoughtsNamed44({ [A]: A }),
+      keyAtText: async () => (opts.held ? { id: T, clientKey: null } : null),
+      captureThought: async () => ({ id: T, existed: false }),
+      deliverableHistory: async () => ({ events: [{ seq: 1 }] }),
+      recordDeliverable: async () => ({ outcome: opts.held ? "unchanged" : "captured", deliverable, event: null }),
+      supportOf: async () => normaliseSupportOf(opts.standing === undefined ? null : opts.standing, "support_of"),
+      recordSupport: async (o: Record<string, unknown>) => { asked.push(o); return normaliseSupportWrite(answer, "record_support"); },
+      logActions: async (rows: { tool: string; targetId: string }[]) => { logged.push(...rows); },
+    };
+    const core = createCore({ env: () => ({ OB1_LLM_BASE_URL: "http://embed.invalid/v1", OB1_QUERY_LOG: "on" }) as never, door: "test", store: async () => store as never });
+    return { core, asked, cited: () => logged.filter((r) => r.tool.endsWith("/support")).map((r) => `${r.tool} ${r.targetId}`) };
+  };
+  const dlInput = { content: "[44] the output", spec: A, checkpoint: "c1" } as never;
+  const dlFresh = deliverableOver(written);
+  const dlFreshOut = await caught44(dlFresh.core.captureDeliverable(writer44, dlInput));
+  const dlUnchanged = deliverableOver(unchanged);
+  const dlUnchangedOut = await caught44(dlUnchanged.core.captureDeliverable(writer44, dlInput));
+  const dlHeldNone = deliverableOver(written, { held: true, standing: dbDerived });
+  const dlHeldNoneOut = await caught44(dlHeldNone.core.captureDeliverable(writer44, dlInput));
+  const dlHeldStanding = deliverableOver(written, { held: true, standing: dbSupport });
+  const dlHeldStandingOut = await caught44(dlHeldStanding.core.captureDeliverable(writer44, dlInput));
+  assert(dlFreshOut.ok && dlFresh.asked.length === 1 && JSON.stringify(dlFresh.cited()) === JSON.stringify([`capture_deliverable/support ${A}`])
+      && dlUnchangedOut.ok && dlUnchanged.asked.length === 1 && dlUnchanged.cited().length === 0
+      && dlHeldNoneOut.ok && dlHeldNone.asked.length === 1 && JSON.stringify(dlHeldNone.cited()) === JSON.stringify([`capture_deliverable/support ${A}`])
+      && dlHeldStandingOut.ok && dlHeldStanding.asked.length === 0 && dlHeldStanding.cited().length === 0
+      && dlHeldStandingOut.value.support.ok === true && dlHeldStandingOut.value.support.unchanged === true && dlHeldStandingOut.value.support.leftAsItIs === true && dlHeldStandingOut.value.support.facetId === dbSupport.facet_id,
+    `capture_deliverable's record written cites its spec once, as capture_deliverable/support; unchanged cites none; a deliverable found recorded with no record standing writes it and cites the spec, one with a record standing writes and cites nothing, the standing record answered, left as it is (${JSON.stringify([dlFreshOut.ok ? dlFresh.cited() : dlFreshOut.refusal.code, dlUnchangedOut.ok ? dlUnchanged.cited() : dlUnchangedOut.refusal.code, dlHeldNoneOut.ok ? dlHeldNone.cited() : dlHeldNoneOut.refusal.code, dlHeldStandingOut.ok ? dlHeldStandingOut.value.support : dlHeldStandingOut.refusal.code])})`);
+
   // An edit's supersedes beside support: both written, the pointer (set or cleared) by the edit and the record after it.
   const superseding = updateOver(written);
   const supersedingOut = await superseding.core.updateThought(writer44, { id: T, supersedes: A, support: record } as never);

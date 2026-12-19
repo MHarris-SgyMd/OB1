@@ -25658,6 +25658,19 @@ if (want("23")) {
     assert(freshPart.outcome === "unchanged", "a dump rebuilt after the edit finds the part unchanged");
     assert(freshPart.support?.ok === true && freshPart.support.unchanged === true && (await supportsOf(partId)).length === 2,
       `…and its support record, sent again by the importer, answers unchanged, writing nothing (${JSON.stringify(freshPart.support)})`);
+    // The importer's edit of a part, and its patch, each write the part's record (review pass 1: neither path had a row):
+    // a new text, a new record naming it; a patch (the ticket's url moved, the part's text as it was) of a part whose
+    // record no longer stands, a record again.
+    const rewritten: LinearIssue = { ...edited, description: edited.description!.replace("Now closed", "Closed for good"), updatedAt: "2026-09-22T02:30:00.000Z" };
+    const rewrittenPart = await upsertRecord(sql, docsOf(corpusIngested(dumpOf(rewritten, await dbNow())))[1], "test-live@sections5");
+    assert(rewrittenPart.outcome === "updated" && rewrittenPart.support?.ok === true && rewrittenPart.support.unchanged === false && (await supportsOf(partId)).length === 3
+        && /Closed for good/.test((await sql`SELECT content FROM thoughts WHERE id = ${partId}::uuid`)[0].content) && await namesHead(partId, family[0].id, INGEST_ACTOR.name),
+      `a part the importer edits gets a new support record naming its new text, as the importer (${rewrittenPart.outcome}; ${JSON.stringify(rewrittenPart.support)})`);
+    await sql`UPDATE thought_facets SET valid_until = now() WHERE thought_id = ${partId}::uuid AND kind = 'support' AND valid_until IS NULL`;
+    const moved: LinearIssue = { ...rewritten, url: "https://linear.app/x/issue/SMD-90030/moved", updatedAt: "2026-09-22T02:40:00.000Z" };
+    const movedPart = await upsertRecord(sql, docsOf(corpusIngested(dumpOf(moved, await dbNow())))[1], "test-live@sections6");
+    assert(movedPart.outcome === "patched" && movedPart.support?.ok === true && movedPart.support.unchanged === false && (await supportsOf(partId)).length === 4 && await namesHead(partId, family[0].id, INGEST_ACTOR.name),
+      `…and a part the importer patches, its record no longer standing, gets one again, naming its text (${movedPart.outcome}; ${JSON.stringify(movedPart.support)})`);
 
     // The importer writes the record after the part's own transaction has committed, never inside it (record_support
     // takes the supersession advisory lock before the rows, the reverse of a thought write's order): with that lock held
@@ -26095,6 +26108,119 @@ if (want("23f")) {
     await watch.close();
     await store.close();
   }
+}
+
+if (want("23g")) {
+  console.log("\n[23g] The dated sections' support records through the two writers' mains (SMD-3896 PR 3 review pass 1), on a database of their own with Linear's API answered by a stand-in: board-sync's pass writes each section's record as board-sync and counts them in its report, unchanged on the next pass; on a brain without record_support it says so once at its start and sends none; a refusal is said for each section and counted; a fault every section meets is said once, counted in the report under --quiet too, and fails no pass; the importer's main writes the parts' records as the importer and counts them, and a fault is said once, counted, the import going on");
+  await (async () => {
+    const db = "ob1_mains_23g";
+    const urlOf = (name: string) => { const u = new URL(URL_!); u.pathname = `/${name}`; return u.toString(); };
+    const url = urlOf(db);
+    const dir = mkdtempSync(join(tmpdir(), "ob1-23g-"));
+    await sql.unsafe(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`);
+    await sql.unsafe(`CREATE DATABASE ${db}`);
+    const scratch = new SQL({ url, max: 1 });
+    try {
+      // Linear's API as a preload: the census, the issues and the initiative from a board file the section rewrites
+      // between passes; every other fetch goes out as it would.
+      const boardFile = join(dir, "board.json"), shim = join(dir, "linear-shim.ts");
+      writeFileSync(shim, `import { readFileSync } from "node:fs";
+const real = globalThis.fetch;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (!url.startsWith("https://api.linear.app/")) return real(input as never, init);
+  const body = JSON.parse(String(init?.body ?? "{}")) as { query: string; variables?: Record<string, unknown> };
+  const issues = JSON.parse(readFileSync(${JSON.stringify(boardFile)}, "utf8")) as { identifier: string; updatedAt: string; project: { name: string }; state: { name: string } }[];
+  const ok = (data: unknown) => new Response(JSON.stringify({ data }), { status: 200, headers: { "content-type": "application/json" } });
+  if (body.query.includes("initiatives(")) return ok({ initiatives: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ name: "Mains 23g", projects: { pageInfo: { hasNextPage: false }, nodes: [{ id: "p-23g", name: "Mains — 23g" }] } }] } });
+  if (body.query.includes("issues(first:")) return ok({ issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: issues.map((i) => ({ identifier: i.identifier, updatedAt: i.updatedAt, trashed: false, project: { name: i.project.name }, state: { name: i.state.name }, labels: { nodes: [] }, children: { pageInfo: { hasNextPage: false }, nodes: [] } })) } });
+  if (body.query.includes("issue(id:")) {
+    const by = new Map(issues.map((i) => [i.identifier, i]));
+    const data: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(body.variables ?? {})) data["a" + k.slice(1)] = by.get(String(v)) ?? null;
+    return ok(data);
+  }
+  return new Response(JSON.stringify({ errors: [{ message: "23g: no such query" }] }), { status: 200 });
+}) as typeof fetch;
+`);
+      /** `n` tickets from `first`, two dated sections each, their text carrying `edit`. */
+      const board = (first: number, n: number, edit: string, stamp: string): LinearIssue[] => Array.from({ length: n }, (_, t) => {
+        const id = `SMD-${first + t}`;
+        return { ...SAMPLE_ISSUE, identifier: id, title: `Mains ticket ${t}`, url: `https://linear.app/x/issue/${id}/mains`, createdAt: "2026-11-01T00:00:00.000Z", updatedAt: stamp,
+          description: `## Problem\n\nTicket ${t}'s plan, zq23g.\n\n## Update 2026-11-10 (first)\n\nTicket ${t} began${edit}.\n\n## Update 2026-11-11 (second)\n\nTicket ${t} went on${edit}.`,
+          project: { id: "p-23g", name: "Mains — 23g" }, labels: { nodes: [] }, children: { nodes: [] }, relations: { nodes: [] }, inverseRelations: { nodes: [] }, dueDate: null } as LinearIssue;
+      });
+      const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LINEAR_API_KEY: "lin_api_23g", OB1_BACKGROUND_SLOTS: "off", OB1_LLM_BASE_URL: "https://fake-provider.invalid/v1" };
+      const run = async (args: string[]) => {
+        const p = Bun.spawn(["bun", "--no-env-file", ...args], { cwd: HERE, env, stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+        return { code, stdout, stderr };
+      };
+      const sync = (issues: LinearIssue[], ...more: string[]) => { writeFileSync(boardFile, JSON.stringify(issues)); return run(["--preload", shim, "sync-linear.ts", "--url", url, "--initiative", "Mains 23g", "--allow-refused", ...more]); };
+      const importDump = async (issues: LinearIssue[]) => {
+        const at = (await scratch`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS t`)[0].t as string;
+        const file = join(dir, "dump.json");
+        writeFileSync(file, JSON.stringify(issues.map((i) => dumpOf(i, at))));
+        return run(["ingest-records.ts", "--url", url, "--source", "linear", "--linear", file, "--allow", "linear:corpus"]);
+      };
+      /** The support records standing on the scratch brain, by writer. */
+      const standing = async () => Object.fromEntries(((await scratch`SELECT payload->'writer'->>'name' AS w, count(*)::int AS n FROM thought_facets WHERE kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL GROUP BY 1`) as { w: string; n: number }[]).map((r) => [r.w, r.n]));
+      const count = (text: string, re: RegExp) => text.split("\n").filter((l) => re.test(l)).length;
+      const said = (r: { code: number; stdout: string; stderr: string }) => `exit ${r.code}: ${(r.stdout + r.stderr).trim().split("\n").filter((l) => /support|173|errors:/.test(l)).slice(0, 4).join(" | ").slice(0, 400)}`;
+
+      const migrated = await run(["migrate.ts", "--url", url]);
+      assert(migrated.code === 0, `the scratch brain is migrated (exit ${migrated.code}: ${migrated.stderr.trim().slice(-200)})`);
+
+      // board-sync: the first pass writes each section's record as board-sync and counts them; the next, unchanged.
+      const SYNCED = 92301, IMPORTED = 92311;
+      const first = await sync(board(SYNCED, 3, "", "2026-12-01T00:00:00.000Z"));
+      assert(first.code === 0 && /sections \(dated, as their own thoughts\): captured 6 /.test(first.stdout) && /\n  sections' support records \(SMD-3896\): written 6\n/.test(first.stdout) && JSON.stringify(await standing()) === JSON.stringify({ [SYNC_ACTOR]: 6 }),
+        `board-sync's main writes each dated section's support record as board-sync, the pass report counting them (${said(first)}; ${JSON.stringify(await standing())})`);
+      const again = await sync(board(SYNCED, 3, "", "2026-12-01T00:00:00.000Z"), "--full");
+      assert(again.code === 0 && /\n  sections' support records \(SMD-3896\): unchanged 6\n/.test(again.stdout) && JSON.stringify(await standing()) === JSON.stringify({ [SYNC_ACTOR]: 6 }),
+        `…and a --full pass over the same sections finds each record unchanged, writing none (${said(again)})`);
+
+      // A brain without record_support: said once, at the start, with the restart it needs; no section sends one.
+      await scratch.unsafe(`ALTER FUNCTION record_support(uuid, jsonb) RENAME TO record_support_away`);
+      let away: Awaited<ReturnType<typeof run>>;
+      try {
+        away = await sync(board(SYNCED, 3, " (edited)", "2026-12-02T00:00:00.000Z"), "--full");
+      } finally {
+        await scratch.unsafe(`ALTER FUNCTION record_support_away(uuid, jsonb) RENAME TO record_support`);
+      }
+      assert(away.code === 0 && /updated 6 /.test(away.stdout) && count(away.stderr, /migration 173 is not applied on this brain: .* board-sync is restarted/) === 1 && !/support record/.test(away.stdout + away.stderr.replace(/.*migration 173 is not applied.*/, "")),
+        `on a brain without record_support, board-sync says once at its start that the sections land without records until 173 is applied and it is restarted, and no section sends one (${said(away)})`);
+
+      // The importer's main: each part's record as the importer, counted in its last lines.
+      const imported = await importDump(board(IMPORTED, 2, "", "2026-12-01T00:00:00.000Z"));
+      assert(imported.code === 0 && /support records of the derived parts \(SMD-3896, as ingest-records\): written 4\n/.test(imported.stdout) && (await standing())["ingest-records"] === 4,
+        `the importer's main writes each derived part's record as the importer, its last lines counting them (${said(imported)}; ${JSON.stringify(await standing())})`);
+
+      // A refusal is the record's own: said for each section, and counted in the report.
+      await scratch.unsafe(`CREATE OR REPLACE FUNCTION record_support(p_thought_id uuid, p_record jsonb) RETURNS jsonb LANGUAGE sql AS $f$ SELECT '{"ok": false, "error": "CONCURRENT_RECORD"}'::jsonb $f$`);
+      const refused = await sync(board(SYNCED, 3, " (refused)", "2026-12-03T00:00:00.000Z"), "--full");
+      assert(refused.code === 0 && count(refused.stdout, /: its support record was not written \(CONCURRENT_RECORD\); the section stands$/) === 6 && /\n  sections' support records \(SMD-3896\): refused CONCURRENT_RECORD 6\n/.test(refused.stdout) && !/errors:/.test(refused.stdout),
+        `a refused section record is said for each section and counted in the pass report, the pass not failing (${said(refused)})`);
+
+      // A fault every section meets alike (a role without the support group: record_support raises 42501): said once a
+      // pass, with the count, in the report under --quiet too, and the pass does not fail.
+      await scratch.unsafe(`CREATE OR REPLACE FUNCTION record_support(p_thought_id uuid, p_record jsonb) RETURNS jsonb LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'permission denied for function record_support' USING ERRCODE = '42501'; END $f$`);
+      const quiet = await sync(board(SYNCED, 3, " (quiet)", "2026-12-04T00:00:00.000Z"), "--full", "--quiet");
+      const loud = await sync(board(SYNCED, 3, " (loud)", "2026-12-05T00:00:00.000Z"), "--full");
+      const FAULT = /sections' support records \(SMD-3896\): not written no_support_grant 6 — not written \(UNAVAILABLE: no_support_grant\): permission denied for function record_support; the sections stand\n/;
+      assert(quiet.code === 0 && FAULT.test(quiet.stdout) && !/its support record/.test(quiet.stdout + quiet.stderr) && !/errors:/.test(quiet.stdout)
+          && loud.code === 0 && FAULT.test(loud.stdout) && count(loud.stdout, /: its support record was not written \(UNAVAILABLE: no_support_grant\): permission denied for function record_support; the section stands \(said once a pass/) === 1 && !/errors:/.test(loud.stdout),
+        `a fault every section meets is said once a pass and counted in the report, under --quiet too, and fails no pass (${said(quiet)} || ${said(loud)})`);
+      const importFault = await importDump(board(IMPORTED, 2, " (fault)", "2026-12-04T00:00:00.000Z"));
+      assert(importFault.code === 0 && /inserted 0  updated 6 /.test(importFault.stdout) && count(importFault.stderr, /^  support: .*'s support record was not written \(UNAVAILABLE: no_support_grant\)/) === 1
+          && /support records of the derived parts \(SMD-3896, as ingest-records\): not written no_support_grant 4\n/.test(importFault.stdout),
+        `…and the importer's main, meeting it, says it once, counts every part, and imports every record (${said(importFault)})`);
+    } finally {
+      await scratch.close();
+      rmSync(dir, { recursive: true, force: true });
+      await sql.unsafe(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`);
+    }
+  })();
 }
 
 if (want("24")) {
@@ -41121,17 +41247,24 @@ if (want("52")) {
       // As an operator key: the rewrite declares agent, as the capture does, rather than take the key's kind.
       const opKey = `zqbio-${crypto.randomUUID()}`;
       await sql`SELECT set_agent_kind('bio-op-3319', 'operator')`;
+      // The previous profile holding no sources (a derived_from emptied): the model reads its text, which may carry what
+      // no listed source holds, so the record's coverage is unknown (SMD-3896 PR 3 review pass 1).
+      await sql`UPDATE thoughts SET derived_from = '[]'::jsonb WHERE id = ${p1.id}::uuid`;
       const second = await bio({ ...local, OB1_WORKER_KEY: opKey, MCP_ACCESS_KEYS: `bio-op-3319:write:${hashKey(opKey)}` }, "--name", NAME);
       const rows2 = await profileRows();
       const [log] = (await sql`SELECT operation, survivor_id::text AS survivor, details FROM public.consolidation_log ORDER BY id DESC LIMIT 1`) as { operation: string; survivor: string; details: Record<string, unknown> }[];
       assert(second.code === 0 && rows2.length === 1 && rows2[0].id === p1.id && rows2[0].content === PROFILE_2 && rows2[0].embedded && /updated the profile/.test(second.stdout) &&
              (chatPrompts[0] ?? "").includes(`<previous_profile>\n${escapeEnveloped(PROFILE_1)}\n</previous_profile>`) && (chatPrompts[0] ?? "").split("</previous_profile>").length === 2,
         `a second run rewrites the same profile through update_thought, its vector kept, the previous profile in the prompt, its closing tags softened (exit ${second.code}; ${rows2.length} row(s): ${second.stdout.trim().slice(-160)})`);
-      const [audit2] = (await sql`SELECT actor_name FROM thought_audit WHERE thought_id = ${p1.id}::uuid AND action = 'update'`) as { actor_name: string | null }[];
+      // The newest: the derived_from emptied above is a raw write's audit row of its own.
+      const [audit2] = (await sql`SELECT actor_name FROM thought_audit WHERE thought_id = ${p1.id}::uuid AND action = 'update' ORDER BY created_at DESC LIMIT 1`) as { actor_name: string | null }[];
       assert(rows2[0]?.trust === "agent" && audit2?.actor_name === "bio-op-3319",
         `…and, run as an operator key, it is that key's write with trust agent, declared in the patch, not the key's kind (review pass 1; ${rows2[0]?.trust}, ${audit2?.actor_name})`);
       assert(log?.operation === "biographical_profile" && log?.survivor === p1.id && log?.details?.action === "updated" && log?.details?.via === "db/bio-profile.ts",
         `…and a consolidation_log row once the table exists, naming the profile (${JSON.stringify(log)})`);
+      const s2 = await supportOf(p1.id);
+      assert(s2 !== undefined && s2.entries.length > 0 && s2.entries.every((e) => e.relation === "summarises" && e.set === 1) && s2.coverage === "unknown" && s2.writer === "bio-op-3319",
+        `…and its support record, the previous profile read with an empty derived_from, summarises this run's sources alone and says its coverage is unknown: the previous text may carry what no listed source holds (SMD-3896 PR 3 review pass 1; ${JSON.stringify({ ...s2, entries: s2?.entries.map((e) => e.relation) })})`);
 
       // ── The subject in another case is the same subject (review pass 2) ──
       const lower = await bio(local, "--name", NAME.toLowerCase(), "--dry-run");
@@ -41270,7 +41403,8 @@ if (want("52")) {
         `a source whose allow marker lies past what a prompt carries of it keeps the profile on the box, as it is kept as a source (review pass 6; exit ${shared.code}: ${shared.stderr.trim().slice(-220)})`);
 
       // A profile carrying more sources than a support record holds (SMD-3896 PR 3): the record keeps 200 — the run's
-      // own sources first, then the carried in derived_from's order — and says its coverage is unknown.
+      // own sources first, then the newest carried, from derived_from's end (review pass 1: the oldest were kept, and the
+      // most recent runs' sources lost) — and says its coverage is unknown. The 250 fillers are put first, the oldest.
       const wide = (await sql.unsafe(
         `INSERT INTO thoughts (content, metadata, content_fingerprint)
          SELECT 'zqbio filler wide ' || n, '{}'::jsonb, content_fingerprint_of('zqbio filler wide ' || n) FROM generate_series(1, 250) n RETURNING id::text AS id`)) as { id: string }[];
@@ -41281,8 +41415,8 @@ if (want("52")) {
       const sWide = await supportOf(rival);
       const readQ = [lone, longQuinn, capNote].sort().join();
       assert(widened.code === 0 && sWide?.entries.length === 200 && named(sWide, "summarises") === readQ && sWide.entries.slice(0, 3).every((e) => e.relation === "summarises")
-             && sWide.entries.slice(3).every((e, i) => e.relation === "assumes" && e.source_id === wide[i].id) && sWide.coverage === "unknown",
-        `a profile carrying 253 sources: its support record holds 200, this run's 3 summarised first, then the first 197 carried, assumed, coverage unknown (exit ${widened.code}: ${sWide?.entries.length} entries, ${sWide?.coverage}; ${widened.stderr.trim().slice(-160)})`);
+             && sWide.entries.slice(3).every((e, i) => e.relation === "assumes" && e.source_id === wide[i + 53].id) && sWide.coverage === "unknown",
+        `a profile carrying 253 sources: its support record holds 200, this run's 3 summarised first, then the newest 197 carried (the last of derived_from), assumed, coverage unknown (exit ${widened.code}: ${sWide?.entries.length} entries, ${sWide?.coverage}; ${widened.stderr.trim().slice(-160)})`);
       // A support write the brain cannot take (record_support renamed away for the run, a brain before 173): the run
       // says so and the profile stands, rewritten, exit 0.
       answer = "Canonical Profile: Quinn Ashe sells honey; the support record is not taken.";

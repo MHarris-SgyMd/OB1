@@ -68,9 +68,15 @@ brain and nothing decided), or when the user has said not to capture.
      set when the summary needs all of them; give a source a set of its own
      when it would stand on that source alone. `coverage` is `unknown`
      unless you know these are all its sources. Leave out `fingerprint` and
-     each `source_fingerprint`: the brain stamps the versions it holds. The
-     reply says whether the record was written; refused, the summary stands
-     and `derived_from` still names its sources.
+     each `source_fingerprint`: the brain stamps the versions it holds. At
+     most 200 entries, and a source at most once in a set. A record past
+     either rule refuses the whole capture before anything is written (an
+     input error, or `REFUSED_INPUT`): nothing is saved, the summary neither.
+     Fix the record — fewer entries, each source once in its set — or send
+     the summary without `support`. A record the brain refuses once the
+     summary is written (a source it does not hold, say) leaves the summary
+     standing: the reply says why the record was not written, and
+     `derived_from` still names its sources.
    If a summary for this session already exists (you captured one earlier and
    the session went on), pass its id as `supersedes` instead of writing a
    second one.

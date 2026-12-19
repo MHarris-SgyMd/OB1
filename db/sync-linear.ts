@@ -131,7 +131,7 @@ import type { Derived } from "./ingest-contract.ts";
 // pass; the self-check holds this file's import closure to db/ and
 // server-portable/).
 import { identityHash, partSupport, readForgottenIdentities, recordStructure, runName, type Structure } from "./ingest-structure.ts";
-import { supportSaid, type SupportRecordInput, type SupportWrite } from "../server-portable/support.ts";
+import { supportSaid, supportUnavailable, type SupportRecordInput, type SupportWrite } from "../server-portable/support.ts";
 import { commandLine, readNumber } from "./cli.ts";
 import { databaseUrl, databaseUrlIfAny, openSql } from "./connect.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
@@ -540,7 +540,17 @@ export type PassReport = {
   listed: string[];
   /** Issues Linear lists more than CHILDREN_BOUND sub-issues for: the rest are no parent_of links (SMD-5218). */
   childrenPast?: string[];
+  /** The dated sections' support records this pass sent (SMD-3896 PR 3), by outcome; absent where none was sent. */
+  support?: SupportTally;
 };
+
+/**
+ * The dated sections' support records a pass sent (SMD-3896 PR 3), counted by outcome — `written`, `unchanged`,
+ * `refused <code>` (record_support's refusal, the record's own) and `not written <reason>` (a fault the write raised,
+ * UNAVAILABLE's reason: a role without the support group, a brain without 173, a store fault) — and the first fault's
+ * line, said once a pass however many sections meet it. The pass report says both, under --quiet too.
+ */
+export type SupportTally = { counts: Map<string, number>; fault?: string };
 
 export type Writer = {
   store: Pick<SqlStore, "captureThought" | "updateThought">;
@@ -588,6 +598,8 @@ export type Writer = {
    * are written without one.
    */
   support?: (thoughtId: string, record: SupportRecordInput, text: string) => Promise<SupportWrite>;
+  /** The pass's count of those records (SupportTally): set by runPass, as `forgotten` is. */
+  supportTally?: SupportTally;
 };
 
 /**
@@ -780,16 +792,31 @@ async function syncDerived(w: Writer, headId: string, parts: readonly Derived[])
     const content = part.text;
     // The section's support record (SMD-3896 PR 3): derived_from the head, in
     // one set, complete (partSupport), once its row stands — captured, edited,
-    // patched or as it was; the same record again writes nothing. A refusal or
-    // a fault is said and the pass goes on: the section stands without it.
+    // patched or as it was; the same record again writes nothing. Counted in
+    // the pass's tally. A refusal is the record's own, said for each section; a
+    // raise is the value UNAVAILABLE (supportUnavailable), a fault every section
+    // meets alike (a role without the support group, say), so it is said once a
+    // pass, and the report counts every section it met (review pass 1: it was
+    // said raw for every section, uncounted, and not at all under --quiet). The
+    // pass goes on either way: the section stands without its record.
     const supported = async (id: string): Promise<void> => {
       if (!w.support) return;
+      let s: SupportWrite;
+      let fault: string | undefined;
       try {
-        const s = await w.support(id, partSupport(headId), content);
-        if (!s.ok) w.log(`  ! ${label}: its support record was ${supportSaid(s)}; the section stands`);
+        s = await w.support(id, partSupport(headId), content);
       } catch (e) {
-        w.log(`  ! ${label}: its support record was not written (${(e as Error).message.split("\n")[0]}); the section stands`);
+        s = supportUnavailable(e);
+        fault = (e as Error).message.split("\n")[0];
       }
+      const key = s.ok ? (s.unchanged ? "unchanged" : "written") : s.error === "UNAVAILABLE" ? `not written ${s.reason}` : `refused ${s.error}`;
+      const tally = w.supportTally;
+      tally?.counts.set(key, (tally.counts.get(key) ?? 0) + 1);
+      if (s.ok) return;
+      if (s.error !== "UNAVAILABLE") { w.log(`  ! ${label}: its support record was ${supportSaid(s)}; the section stands`); return; }
+      if (tally && tally.fault !== undefined) return;
+      if (tally) tally.fault = `${supportSaid(s)}${fault ? `: ${fault}` : ""}`;
+      w.log(`  ! ${label}: its support record was ${supportSaid(s)}${fault ? `: ${fault}` : ""}; the section stands (said once a pass; the pass report counts every section it met)`);
     };
     const facets = { ...part.facets, source: LINEAR_SYSTEM };
     const structure: Structure = { identity: part.identity, canonical: part.canonical, links: part.links, mentions: part.mentions };
@@ -1166,9 +1193,11 @@ export async function planBoard(opts: { gql: Gql; readRows: ReadRows; readForgot
 
 export async function runPass(opts: { gql: Gql; readRows: ReadRows; readForgotten?: () => Promise<ReadonlySet<string>>; writer: Writer; initiative: string; full: boolean; only?: string[]; board?: Board }): Promise<PassReport> {
   const { initiative, projects, census, groups, plan, forgotten } = await planBoard(opts);
-  const writer: Writer = forgotten.size ? { ...opts.writer, forgotten } : opts.writer;
   const tally: Record<Outcome, number> = { captured: 0, updated: 0, patched: 0, unchanged: 0, refused: 0 };
   const report: PassReport = { initiative, projects: projects.length, census: census.length, plan, tally, derived: noDerived(), twinsMarked: 0, noVector: 0, errors: [], chainRefusals: [], headWindow: 0, listed: census.map((c) => c.identifier) };
+  // The sections' support records, counted for this pass alone (SMD-3896 PR 3 review pass 1).
+  const supportTally: SupportTally = { counts: new Map() };
+  const writer: Writer = forgotten.size || opts.writer.support ? { ...opts.writer, ...(forgotten.size ? { forgotten } : {}), ...(opts.writer.support ? { supportTally } : {}) } : opts.writer;
   const childrenPast = census.filter((c) => c.childrenMore).map((c) => c.identifier);
   if (childrenPast.length) report.childrenPast = childrenPast;
   let wanted = plan.fetch;
@@ -1203,6 +1232,7 @@ export async function runPass(opts: { gql: Gql; readRows: ReadRows; readForgotte
       opts.writer.log(`  ! ${issue.identifier}: ${(e as Error).message}`);
     }
   }
+  if (supportTally.counts.size) report.support = supportTally;
   return report;
 }
 
@@ -1216,6 +1246,8 @@ export function formatReport(r: PassReport, dryRun: boolean): string {
   if (r.tally.refused) lines.push(`  refused: ${r.tally.refused} ticket(s) whose text another thought holds (DUPLICATE_CONTENT) — facets patched, text left, stale until the holder moves`);
   const d = r.derived;
   if (d.captured + d.updated + d.patched + d.unchanged + d.refused) lines.push(`  sections (dated, as their own thoughts): captured ${d.captured}  updated ${d.updated}  patched ${d.patched}  unchanged ${d.unchanged}${d.refused ? `  refused ${d.refused}` : ""}`);
+  // Said under --quiet too, as the errors are: a fault every section met is one line here, counted (SMD-3896 PR 3).
+  if (r.support?.counts.size) lines.push(`  sections' support records (SMD-3896): ${[...r.support.counts].map(([k, n]) => `${k} ${n}`).join(", ")}${r.support.fault ? ` — ${r.support.fault}; the sections stand` : ""}`);
   if (r.chainRefusals.length) lines.push(`  chain refusals: ${r.chainRefusals.length} — ${r.chainRefusals.slice(0, 5).map((c) => `${c.identifier}: ${c.refusal}`).join("; ")}`);
   if (r.headWindow) lines.push(`  head-window vectors: ${r.headWindow} row(s) the provider refused whole — reembed.ts --retry-fallbacks repairs them`);
   if (r.stopped) lines.push(`  stopped: ${r.stopped} issue(s) left for the next pass`);
@@ -2326,7 +2358,8 @@ async function main(): Promise<void> {
   if (!has053 && !cli.has("audit")) console.error(`  migration 053 is not applied on this brain: tickets land without their canonical, links and mentions until it is (cd db && bun migrate.ts --url …)`);
   // A dated section's support record (SMD-3896 PR 3) is 173's: asked once, as 053 is.
   const has173 = ((await sql`SELECT to_regprocedure('record_support(uuid, jsonb)') IS NOT NULL AS ok`)[0] as { ok: boolean }).ok;
-  if (!has173 && !cli.has("audit")) console.error(`  migration 173 is not applied on this brain: dated sections land without their support records until it is (cd db && bun migrate.ts --url …)`);
+  // Asked at start alone: a brain migrated while this runs is seen once it is restarted (the coordinator recreated).
+  if (!has173 && !cli.has("audit")) console.error(`  migration 173 is not applied on this brain: dated sections land without their support records until it is (cd db && bun migrate.ts --url …) and board-sync is restarted (under the stack, the coordinator recreated): this is asked once, at its start`);
   // The findings step (SMD-2681, db/board-findings.ts): after each pass, a
   // consolidation finding between two tickets the board does not link is
   // posted as one comment on the newer ticket — on when LINEAR_COMMENT_API_KEY

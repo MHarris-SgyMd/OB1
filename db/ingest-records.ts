@@ -1067,7 +1067,7 @@ async function main(): Promise<void> {
       const r = await upsertRecord(sql, doc, run, actor, priorities, supports);
       tally[r.outcome]++;
       if (r.support) {
-        const k = r.support.ok ? (r.support.unchanged ? "unchanged" : "written") : `not written ${r.support.error === "UNAVAILABLE" ? r.support.reason : r.support.error}`;
+        const k = r.support.ok ? (r.support.unchanged ? "unchanged" : "written") : r.support.error === "UNAVAILABLE" ? `not written ${r.support.reason}` : `refused ${r.support.error}`;
         const n = (supportTally.get(k) ?? 0) + 1;
         supportTally.set(k, n);
         // A refusal is the record's own, said each time; a fault (a role without the support group, say) is every

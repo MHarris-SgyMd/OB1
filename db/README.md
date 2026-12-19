@@ -3710,7 +3710,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | sequence `deliverable_events_seq_seq` (134; the trigger draws each event's `seq` itself, under the deliverable's lock, by `nextval`, which the identity's own draw does not need) | `USAGE` |
 | | `thought_facets` (042; the `deliverable` facet, the events' projection, written and replaced — INSERT only the **structure** group grants otherwise; Postgres grants it per table, so the group writes any facet kind, as structure does) | `SELECT, INSERT, UPDATE` |
 | | `subject_repo_settings` (153; the operator's subject-key repository, SMD-3887 — 153 carries `SELECT` to every role reading or writing thought_facets, this group's among them, so a role provisioned from the list holds what one carried at the upgrade does; its writes are the **structure** group's alone) | `SELECT` |
-| **support** — support records (173, SMD-3896): a role whose clients record what a derived thought rests on through `record_support`, or read it through `support_of`, `support_dependents` and the `thought_support_entries` view (SECURITY INVOKER; PUBLIC's EXECUTE). A thought's existence and its KEY SHARE locks are the **capture** group's. The server calls them since SMD-3896 PR 2 — capture_thought's and update_thought's `support`, `thought_support` and `thought_dependents` — and preflight's `support` row checks the group. Soft: for a role holding the capture group, without it `update_thought` with `support` alone fails with a permission error (42501) naming the table, and a capture's or an edit's record is not written — the thought stands, its reply's `support` saying `UNAVAILABLE`, `no_support_grant`, not retryable until the group is granted (SMD-3896 PR 2's review passes 1 and 2) — and nothing else: the reads answer, as the capture group holds every table they read. Since SMD-3896 PR 3 three `db/` writers call `record_support` too, each after its own write — `bio-profile.ts`, `sync-linear.ts`'s dated sections and `ingest-records.ts`'s derived parts — and without the group each says its record was not written (`UNAVAILABLE`, `no_support_grant`), the thought standing | `thought_facets` (042; the `support` facet, closed, written and named when a new record replaces it — INSERT only the **structure** and **deliverables** groups grant otherwise; Postgres grants it per table, so the group writes any facet kind, as those do) | `SELECT, INSERT, UPDATE` |
+| **support** — support records (173, SMD-3896): a role whose clients record what a derived thought rests on through `record_support`, or read it through `support_of`, `support_dependents` and the `thought_support_entries` view (SECURITY INVOKER; PUBLIC's EXECUTE). A thought's existence and its KEY SHARE locks are the **capture** group's. The server calls them since SMD-3896 PR 2 — capture_thought's and update_thought's `support`, `thought_support` and `thought_dependents` — and preflight's `support` row checks the group. Soft: for a role holding the capture group and neither structure nor deliverables (whose `INSERT` on `thought_facets` covers the record's write), without it `update_thought` with `support` alone fails with a permission error (42501) naming the table, and a capture's or an edit's record is not written — the thought stands, its reply's `support` saying `UNAVAILABLE`, `no_support_grant`, not retryable until the group is granted (SMD-3896 PR 2's review passes 1 and 2) — and nothing else: the reads answer, as the capture group holds every table they read. Since SMD-3896 PR 3 three `db/` writers call `record_support` too, each after its own write. `sync-linear.ts`'s dated sections and `ingest-records.ts`'s derived parts run as roles holding the **structure** group, whose `INSERT` on `thought_facets`, with the capture group's `SELECT` and `UPDATE` there and its reads of the pointers and the ledger, covers all `record_support` writes and reads: they need no `support` group. `bio-profile.ts` writes as its URL's role, which needs this group unless it holds structure or deliverables; without any of them it says its record was not written (`UNAVAILABLE`, `no_support_grant`), the profile standing | `thought_facets` (042; the `support` facet, closed, written and named when a new record replaces it — INSERT only the **structure** and **deliverables** groups grant otherwise; Postgres grants it per table, so the group writes any facet kind, as those do) | `SELECT, INSERT, UPDATE` |
 | | `subject_repo_settings` (153; 153 carries `SELECT` to every role reading or writing thought_facets, this group's among them; its writes are the **structure** group's alone) | `SELECT` |
 | | `ob1_superseded_by` (068; whether a source is superseded, which `support_of` reads — the **capture** group holds it too) | `SELECT` |
 | | `thought_forgotten` (139; whether a source or the thought was forgotten — the **capture** group holds it too) | `SELECT` |
@@ -8409,12 +8409,17 @@ step 4) is still the plan. One run writes one subject's profile:
   once the profile's write has committed, in a write of its own as the worker
   key: relation `summarises` for each source the model was given this run, all
   in set 1 — the profile rests on all of them, so a source superseded or gone
-  makes it read unsupported, the sign to run it again — and `assumes`, in the
-  same set, for a source the previous profile carries that this run did not
-  send. Coverage `complete` when the entries are exactly this run's sources and
-  all fit, else `unknown`; past 200 sources the first 200 are kept, this run's
-  first. The recipe names the model and `BIO_PROFILE_PROMPT_VERSION`, bumped by
-  hand when what the model is asked changes. A refused record, or one the brain
+  makes it read unsupported: a source it rests on has been replaced — and
+  `assumes`, in the same set, for a source the previous profile carries that
+  this run did not send. Running it again reads what the brain holds then; the
+  source selection does not leave a superseded row out, so a superseded source
+  is read again and the record stays unsupported until that selection filters
+  it. Coverage `complete` only when the model read no previous profile and every
+  source fits, else `unknown` (a previous profile's text may carry what no
+  listed source holds); past 200 entries this run's sources are kept first,
+  then the newest carried, from the end of `derived_from`. The recipe names the
+  model and `BIO_PROFILE_PROMPT_VERSION`, bumped by hand when what the model is
+  asked changes. A refused record, or one the brain
   cannot take (before 173, or a role without the `support` group), is said and
   the profile stands, exit 0.
 - **Its record:** the thought's own audit row, a summary on stdout, and, on a
@@ -10143,7 +10148,17 @@ again writes nothing, so a visit to an unchanged part answers `unchanged`; a
 ticket whose text moved writes its parts' records again, naming the row's new
 version. A refused record, or one the brain cannot take (a brain before 173,
 which this tool asks once and says, or a role without the `support` group), is
-said beside the part and the pass goes on: the part stands without it.
+said and counted, and the pass goes on: the part stands without it. A
+refusal is the record's own, said beside each part; a fault every part meets
+alike (`UNAVAILABLE`: a role short of the grants) is said once a pass. This
+tool's pass report counts the records by outcome (`sections' support records
+(SMD-3896): written N, unchanged N, refused <code> N, not written <reason> N`,
+the fault's line beside it), under `--quiet` too, as it says its errors; the
+importer's last lines count them likewise. 173 is asked once, at the start: a
+brain migrated while board-sync runs is seen once it is restarted (the
+coordinator recreated). A section written before this change gains its record
+when its ticket next moves in Linear, or on a `--full` pass: after upgrading,
+run one (`bun db/sync-linear.ts --url … --full`).
 
 **Structure on a brain from before 053.** A scheduled pass fetches only the
 missing and stale tickets, so the rows a brain already held gain their

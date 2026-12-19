@@ -30,7 +30,7 @@
 
 import type { Principal } from "../auth.ts";
 import type { DeliverableAnswer } from "../deliverables.ts";
-import type { SupportRecordInput, SupportWrite } from "../support.ts";
+import { FALLEN_SOURCE_STATES, type SupportRead, type SupportRecordInput, type SupportWrite } from "../support.ts";
 import type { Deliverable, DeliverableEvent, DeliverableRecord } from "../store.ts";
 import type { Ctx } from "./context.ts";
 import { ok, refuse, type Outcome, type RefusalCode } from "./refusal.ts";
@@ -124,20 +124,50 @@ async function onExisting(ctx: Ctx, principal: Principal, thought: string, spec:
 
 /**
  * The deliverable's support record (SMD-3896 PR 3): it rests on its spec, `derived_from` in set 1, coverage unknown —
- * the spec is what it was built against, not all it rests on. Written once the deliverable is answered, recorded now or
- * already, through capture_thought's own path (writeSupport): a short write of its own after the deliverable's, an
- * UNAVAILABLE value beside a deliverable that stands where the brain gives no answer this server reads, the spec cited.
- * A deliverable answered already gets the same record again, which writes nothing (unchanged), so a record that did
- * not land is written by the same call again. Its fingerprint is the deliverable's text, which the thought holds: an
- * edit between the two writes refuses it THOUGHT_MOVED. Only a write key reaches here: capture_deliverable refuses
- * every other first, so a key that cannot read (SMD-3896 PR 2's REFUSED_SUPPORT_SCOPE) never meets a record's refusal.
+ * the spec is what it was built against, not all it rests on. Written once the deliverable is answered, through
+ * capture_thought's own path (writeSupport): a short write of its own after the deliverable's, an UNAVAILABLE value
+ * beside a deliverable that stands where the brain gives no answer this server reads, the spec cited. Its fingerprint
+ * is the deliverable's text, which the thought holds: an edit between the two writes refuses it THOUGHT_MOVED.
+ *
+ * A deliverable this call did not capture fresh (`fresh` false: its text was a thought already, or the capture landed
+ * on one) gets the record only where none stands (review pass 1): a record standing — this tool's from the first call,
+ * or a fuller one update_thought wrote since, whoever's — is left as it is, so the same call again never replaces a
+ * richer record with the spec alone. Its answer is the standing record read back, in record_support's unchanged shape
+ * (the closest to what a retry of a record already written answered: nothing written, a record stands, its state now)
+ * with `leftAsItIs` set, since the record standing may not be the spec's. A read that raises (a brain before 173, a
+ * role without the support group) falls to the write, which answers the fault as UNAVAILABLE. A record that did not
+ * land is written by the same call again. Only a write key reaches here: capture_deliverable refuses every other
+ * first, so a key that cannot read (SMD-3896 PR 2's REFUSED_SUPPORT_SCOPE) never meets a record's refusal.
  */
-async function deliverableSupport(ctx: Ctx, principal: Principal, answered: Outcome<Answered, CaptureDeliverableCode>, spec: string, text: string): Promise<Outcome<CaptureDeliverableResult, CaptureDeliverableCode>> {
+async function deliverableSupport(ctx: Ctx, principal: Principal, answered: Outcome<Answered, CaptureDeliverableCode>, spec: string, text: string, fresh: boolean): Promise<Outcome<CaptureDeliverableResult, CaptureDeliverableCode>> {
   if (!answered.ok) return answered;
+  const thought = answered.value.deliverable.thoughtId;
+  if (!fresh) {
+    const standing = await standingSupport(ctx, thought);
+    if (standing) return ok({ ...answered.value, support: standing });
+  }
   const record: SupportRecordInput = { entries: [{ source_id: spec, relation: "derived_from", set: 1 }], coverage: "unknown" };
-  const { support, cites } = await writeSupport(ctx, principal, answered.value.deliverable.thoughtId, record, "capture_deliverable", text);
+  const { support, cites } = await writeSupport(ctx, principal, thought, record, "capture_deliverable", text);
   await ctx.logActions(principal, cites);
   return ok({ ...answered.value, support });
+}
+
+/**
+ * The support record standing on a thought, as record_support's unchanged answer says one, `leftAsItIs` set; null where
+ * none stands or the read raises (deliverableSupport writes then). Its fallen sources are the entries in a set that no
+ * longer stands whose source fell, once each.
+ */
+async function standingSupport(ctx: Ctx, thought: string): Promise<SupportWrite | null> {
+  let r: SupportRead;
+  try {
+    r = await (await ctx.store()).supportOf(thought);
+  } catch {
+    return null;
+  }
+  if (!r.found || r.origin !== "support" || r.facetId === null || r.state === "unknown") return null;
+  const falls = new Set(r.sets.filter((x) => !x.standing).map((x) => x.set));
+  const fallen = [...new Map(r.entries.filter((e) => e.set !== null && falls.has(e.set) && FALLEN_SOURCE_STATES.has(e.sourceState)).map((e) => [e.sourceId, { sourceId: e.sourceId, sourceState: e.sourceState }])).values()];
+  return { ok: true, unchanged: true, leftAsItIs: true, facetId: r.facetId, state: r.state, fallen, thoughtMoved: r.thoughtMoved === true };
 }
 
 export async function captureDeliverable(ctx: Ctx, principal: Principal, input: Input<"capture_deliverable">): Promise<Outcome<CaptureDeliverableResult, CaptureDeliverableCode>> {
@@ -153,7 +183,7 @@ export async function captureDeliverable(ctx: Ctx, principal: Principal, input: 
   // Text that is a thought already is never captured onto (review pass 1: a re-capture merged another key's tags into
   // a deliverable before its refusal): answered by what that thought is.
   const held = (await store.keyAtText(text))?.id;
-  if (held !== undefined) return deliverableSupport(ctx, principal, await onExisting(ctx, principal, held, spec, named, input.checkpoint, null), spec, text);
+  if (held !== undefined) return deliverableSupport(ctx, principal, await onExisting(ctx, principal, held, spec, named, input.checkpoint, null), spec, text, false);
   const c = await capture(ctx, principal, { content: text, derived_from: [spec] });
   if (!c.ok) {
     // upsert_thought refuses a derived_from naming no thought before it writes: the spec, deleted since it was read.
@@ -163,9 +193,9 @@ export async function captureDeliverable(ctx: Ctx, principal: Principal, input: 
   const summary = summaryOf(c.value);
   // The capture landed on a thought that was there by then — another call's, written while this one's model calls
   // ran — so it is answered as the one found before would have been: never recorded onto blindly (review pass 2).
-  if (c.value.existed !== false) return deliverableSupport(ctx, principal, await onExisting(ctx, principal, c.value.id, spec, named, input.checkpoint, summary), spec, text);
+  if (c.value.existed !== false) return deliverableSupport(ctx, principal, await onExisting(ctx, principal, c.value.id, spec, named, input.checkpoint, summary), spec, text, false);
   const a = await store.recordDeliverable({ thought: c.value.id, spec, checkpoint: input.checkpoint, actor: actorOf(ctx, principal) });
-  if ((a.outcome === "captured" || a.outcome === "unchanged") && a.deliverable) return deliverableSupport(ctx, principal, ok({ outcome: a.outcome, deliverable: a.deliverable, event: a.event, capture: summary }), spec, text);
+  if ((a.outcome === "captured" || a.outcome === "unchanged") && a.deliverable) return deliverableSupport(ctx, principal, ok({ outcome: a.outcome, deliverable: a.deliverable, event: a.event, capture: summary }), spec, text, true);
   // A record refused after this call's own fresh capture leaves the thought, named: the same call again records it.
   if (a.outcome === "refused") return (await refusedBy(ctx, a, principal, c.value.id, named, c.value.id)) as Outcome<never, CaptureDeliverableCode>;
   throw new Error("record_deliverable answered an outcome this server does not read");

@@ -2466,7 +2466,7 @@ function forgottenTextRefusal(r: Extract<Refusal, { code: "FORGOTTEN" }>, what: 
 function safeSupport(s: SupportWrite | null | undefined): object | null {
   if (!s) return null;
   if (s.ok) {
-    return { ok: true, unchanged: s.unchanged, facetId: s.facetId, ...(s.unchanged ? {} : { replacedFacetId: s.replacedFacetId, entries: s.entries, sets: s.sets }), state: s.state, fallen: s.fallen, thoughtMoved: s.thoughtMoved };
+    return { ok: true, unchanged: s.unchanged, ...(s.unchanged && s.leftAsItIs ? { leftAsItIs: true } : {}), facetId: s.facetId, ...(s.unchanged ? {} : { replacedFacetId: s.replacedFacetId, entries: s.entries, sets: s.sets }), state: s.state, fallen: s.fallen, thoughtMoved: s.thoughtMoved };
   }
   return {
     ok: false, error: s.error,
@@ -2529,12 +2529,14 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
     const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" ? "Support record unconfirmed" : "Support record not written";
     return `${head} — ${supportRefusedWhy(s)}. ${stands}${again}`;
   }
-  const what = s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
+  // A record found standing where the writer writes only into none (capture_deliverable's, SMD-3896 PR 3 review pass 1).
+  const what = s.unchanged && s.leftAsItIs ? `Support record left as it is (${s.facetId}): a record stands already, which this call does not replace (thought_support reads it)`
+    : s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
     : `Support record ${s.replacedFacetId ? `written as ${s.facetId}, replacing ${s.replacedFacetId}` : `written as ${s.facetId}`}: ${counted(s.entries, "entry", "entries")} in ${counted(s.sets, "set", "sets")}`;
   const fallen = s.fallen.length
     ? ` Already fallen: ${s.fallen.map((f) => (f.supersededBy ? `${f.sourceId} superseded by ${f.supersededBy}` : `${f.sourceId} ${f.sourceState}`)).join(", ")}; the record keeps ${s.fallen.length === 1 ? "it" : "them"}, as what its writer used.`
     : "";
-  const moved = s.thoughtMoved ? " The thought's text moved while the record was written: it names the version read first." : "";
+  const moved = !s.thoughtMoved ? "" : s.unchanged && s.leftAsItIs ? " The thought's text has moved since that record was written." : " The thought's text moved while the record was written: it names the version read first.";
   return `${what}; it reads ${s.state}.${fallen}${moved}`;
 }
 

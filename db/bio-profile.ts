@@ -107,22 +107,28 @@ export const BIO_PROFILE_PROMPT_VERSION = "1";
 /**
  * A profile's support record (SMD-3896 PR 3, docs/support-records.md). It summarises the sources the model was given
  * this run (`sent`), all in one set: the profile rests on all of them, so a source superseded or gone makes it read
- * unsupported, the sign to run it again. A source the previous profile was written from that this run did not send
- * (`carried`, kept in derived_from) is assumed, in the same set: the profile carries it through the previous profile's
- * text, which the model did read. Coverage is complete when the entries are exactly this run's sources and all fit;
- * with a source carried, or more than 200, it is unknown, and the first 200 are kept: this run's, in the order the
- * model was given them, then the carried, in derived_from's order. The recipe names the model and the prompt's version.
+ * unsupported — a source it rests on has been replaced. Running it again reads what the brain holds then, and the
+ * source selection does not leave a superseded row out, so a source superseded is read again and the record stays
+ * unsupported until that selection filters it. `carried` is null when the model was given no previous profile;
+ * otherwise the previous profile's derived_from, oldest first, and each of its sources this run did not send is
+ * assumed, in the same set: the profile carries it through the previous profile's text, which the model did read.
+ * Coverage is complete only when the model read no previous profile and every source fits: a previous profile's text
+ * may carry what no listed source holds, even with a derived_from that is empty. Past 200 entries it is unknown, and
+ * 200 are kept: this run's first, in the order the model was given them, then the newest carried (from the end of
+ * derived_from), so the sources of the most recent runs survive the cut. The recipe names the model and the prompt's
+ * version.
  */
-export function profileSupport(sent: readonly string[], carried: readonly string[], model: string): SupportRecordInput {
+export function profileSupport(sent: readonly string[], carried: readonly string[] | null, model: string): SupportRecordInput {
   const read = [...new Set(sent.map((id) => id.toLowerCase()))];
-  const assumed = [...new Set(carried.map((id) => id.toLowerCase()))].filter((id) => !read.includes(id));
-  const all = [
-    ...read.map((source_id) => ({ source_id, relation: "summarises" as const, set: 1 })),
-    ...assumed.map((source_id) => ({ source_id, relation: "assumes" as const, set: 1 })),
-  ];
+  const assumed = [...new Set((carried ?? []).map((id) => id.toLowerCase()))].filter((id) => !read.includes(id));
+  const kept = read.slice(0, SUPPORT_ENTRIES_MAX);
+  const room = SUPPORT_ENTRIES_MAX - kept.length;
   return {
-    entries: all.slice(0, SUPPORT_ENTRIES_MAX),
-    coverage: assumed.length === 0 && all.length <= SUPPORT_ENTRIES_MAX ? "complete" : "unknown",
+    entries: [
+      ...kept.map((source_id) => ({ source_id, relation: "summarises" as const, set: 1 })),
+      ...(room > 0 ? assumed.slice(-room) : []).map((source_id) => ({ source_id, relation: "assumes" as const, set: 1 })),
+    ],
+    coverage: carried === null && read.length <= SUPPORT_ENTRIES_MAX ? "complete" : "unknown",
     recipe: { model, prompt_version: BIO_PROFILE_PROMPT_VERSION },
   };
 }
@@ -561,7 +567,7 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
     // the profile stands.
     if (stored) {
       try {
-        const s = await store.recordSupport({ thought: thoughtId, record: profileSupport(sent.map((x) => x.id), carried, model), actor, scope: "write", textWritten: profile });
+        const s = await store.recordSupport({ thought: thoughtId, record: profileSupport(sent.map((x) => x.id), previousText !== null ? carried : null, model), actor, scope: "write", textWritten: profile });
         supportNote = { ok: s.ok, line: `its support record was ${supportSaid(s)}` };
       } catch (e) {
         supportNote = { ok: false, line: `its support record was ${supportSaid(supportUnavailable(e))}: ${(e as Error).message.split("\n")[0]}` };
