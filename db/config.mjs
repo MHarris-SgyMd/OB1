@@ -1682,12 +1682,19 @@ export const ROLE_GRANTS = Object.freeze({
   // no server role can name a decider: declare_approval_decider is the
   // operator's, by psql. The copy is read from thought_sources and a key's
   // revocation from ob1_agent_keys, the server group's SELECTs.
+  // Ticket text provenance (176, SMD-5001): record_ticket_text adds a record
+  // and closes the writer's open one of the same text (INSERT, UPDATE: the
+  // trigger refuses any change but a window's close), withdraw_ticket_text
+  // closes one (UPDATE), and ticket_text_provenance, approve_ticket and
+  // ticket_approvals read them (SELECT). A cited thought's trust is read from
+  // thoughts, the server group's SELECT.
   claims: Object.freeze([
     Object.freeze({ table: "work_claims", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "115" }),
     Object.freeze({ table: "work_claim_cap_settings", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "140" }),
     Object.freeze({ table: "work_claim_waits", privileges: Object.freeze(["SELECT", "INSERT"]), since: "158" }),
     Object.freeze({ table: "ticket_approvals", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "174" }),
     Object.freeze({ table: "approval_deciders", privileges: Object.freeze(["SELECT"]), since: "174" }),
+    Object.freeze({ table: "ticket_text_provenance", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "176" }),
   ]),
   // A closed ticket's claims (118, SMD-3600): board-sync's role ends every
   // unreleased claim on a ticket the brain records as settled, through
