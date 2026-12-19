@@ -5,20 +5,36 @@
  * Seven harnesses carried their own `embedMany` loop and had drifted in the
  * batch, the width check and the cut. They now call lib.ts's one, each passing
  * its own options. This check holds that call keyless: `fetch` is stubbed, and
- * each harness's call shape is asked against it, so what reaches the provider
- * (the model, each batch's inputs after the cut and the prompt, `dimensions`)
- * and what comes back (in the order given, whatever order the provider
- * answers in) are pinned without a model or a credential.
+ * each harness's call shape is asked against it. Every request's URL, method,
+ * headers and body (the model, each batch's inputs after the cut and the
+ * prompt, `dimensions`) is pinned, and so is what comes back: every vector, in
+ * the order given, whatever order the provider answers each batch in. No model
+ * and no credential.
+ *
+ * What it does not hold is each harness's own call: which options a harness
+ * passes is a one-line call in a script that needs a database and a model to
+ * run, and is held by review.
  *
  *   bun eval-lib.ts --self-check     # CI
  */
 
-import { applyPrompt, EVAL_BASE, embedMany, parseSpec, toVector, type Spec } from "./lib.ts";
+import type { EmbedManyOptions, Spec } from "./lib.ts";
 
-type Sent = { url: string; method: string; body: { model: string; input: string[]; dimensions?: number } };
-type Answer = { status: number; text?: string; width?: number };
+// Set before lib.ts loads, and over any `.env` file (a variable already set wins): a
+// provider at a port nothing answers, so a request the stub missed cannot leave the
+// machine, and a key no provider issued, so the check can see lib.ts send its header.
+const DEAD_BASE = "http://127.0.0.1:9/v1";
+const STUB_KEY = "stub-key-not-real";
+process.env.OB1_EVAL_BASE = DEAD_BASE;
+process.env.OB1_EVAL_KEY = STUB_KEY;
+const { applyPrompt, EVAL_BASE, EVAL_HEADERS, embedMany, parseSpec, toVector } = await import("./lib.ts");
 
-/** A vector that names the text it embeds: its length, then a sum of its code units, then zeros to `width`. */
+type Body = { model: string; input: string[]; dimensions?: number };
+type Sent = { url: string; method: string; headers: unknown; body: Body };
+/** How the stub answers: the width of each vector by its place in its batch, and a refusal at one request (1-based). */
+type Answer = { width?: (place: number) => number; refuse?: { at: number; status: number; text: string } };
+
+/** A vector that names the text it embeds: its length, then a hash of its code units, then zeros to `width`. */
 function vectorOf(input: string, width: number): number[] {
   let sum = 0;
   for (let i = 0; i < input.length; i++) sum = (sum * 31 + input.charCodeAt(i)) % 1_000_003;
@@ -27,18 +43,19 @@ function vectorOf(input: string, width: number): number[] {
 
 /**
  * Run `fn` with `fetch` answering as `answer` says, and return what was sent.
- * A good answer lists each input's vector in reverse order, each with its
- * index, so a caller that does not sort by index gets them backwards.
+ * A good answer lists a batch's vectors rotated by one place (the second
+ * first, the first last), each with its index: neither the order given nor
+ * its reverse, so a caller that does not sort by index gets them out of order.
  */
 async function stubbed<T>(answer: Answer, fn: () => Promise<T>): Promise<{ sent: Sent[]; result: T | Error }> {
   const real = globalThis.fetch;
   const sent: Sent[] = [];
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body)) as Sent["body"];
-    sent.push({ url: String(url), method: String(init?.method), body });
-    if (answer.status !== 200) return new Response(answer.text ?? "", { status: answer.status });
-    const data = body.input.map((t, index) => ({ index, embedding: vectorOf(t, answer.width ?? 4) })).reverse();
-    return Response.json({ data });
+    const body = JSON.parse(String(init?.body)) as Body;
+    sent.push({ url: String(url), method: String(init?.method), headers: init?.headers, body });
+    if (answer.refuse?.at === sent.length) return new Response(answer.refuse.text, { status: answer.refuse.status });
+    const data = body.input.map((t, index) => ({ index, embedding: vectorOf(t, answer.width?.(index) ?? 4) }));
+    return Response.json({ data: [...data.slice(1), ...data.slice(0, 1)] });
   }) as typeof fetch;
   try {
     return { sent, result: await fn() };
@@ -55,78 +72,96 @@ function selfCheck(): Promise<void> {
     n++;
     if (!cond) { bad++; console.error(`  FAIL ${what}`); }
   };
-  const texts = (count: number, at = "t") => Array.from({ length: count }, (_, i) => `${at}${i} ${"word ".repeat(i % 3)}`.trim());
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-  /** The inputs a call should send for `ts`: cut, then prompted. */
-  const expected = (spec: Spec, ts: string[], isQuery: boolean, maxChars?: number) => ts.map((t) => applyPrompt(spec, maxChars === undefined ? t : t.slice(0, maxChars), isQuery));
+  /** `count` texts, among them an empty one, a duplicate, and spaces at the edges that must be sent as they are. */
+  const texts = (count: number, at = "t") => {
+    const ts = Array.from({ length: count }, (_, i) => (i === 3 ? "" : ` ${at}${i} ${"word ".repeat(i % 3)}`));
+    if (count > 5) ts[5] = ts[4];
+    return ts;
+  };
+  /** The inputs a call should send for `ts`: each cut, then prompted. */
+  const inputs = (spec: Spec, ts: string[], isQuery: boolean, maxChars?: number) => ts.map((t) => applyPrompt(spec, maxChars === undefined ? t : t.slice(0, maxChars), isQuery));
   const QWEN = parseSpec("qwen3-embedding:4b@1024");
-  const QWEN_NO_DIMS = parseSpec("qwen3-embedding:4b");
-  const BARE: Spec = { name: "bge-m3:latest", mode: "bare" };
+
+  /**
+   * One call shape: `embedMany(spec, ts, opts)` against a good answer of `width`.
+   * Holds every request (the provider's /embeddings, POST, lib.ts's headers,
+   * the model, `dimensions` as the spec says, the batches' sizes, every input)
+   * and the result (every text's vector, in the order given).
+   */
+  const shape = async (what: string, spec: Spec, ts: string[], opts: EmbedManyOptions, batches: number[], dims: number | undefined, width = 1024) => {
+    const { sent, result } = await stubbed({ width: () => width }, () => embedMany(spec, ts, opts));
+    const want = inputs(spec, ts, opts.isQuery, opts.maxChars);
+    ok(same(sent.map((s) => s.body.input.length), batches), `${what}: batches of ${batches} (${sent.map((s) => s.body.input.length)})`);
+    ok(sent.every((s) => s.url === `${EVAL_BASE}/embeddings` && s.method === "POST" && same(s.headers, EVAL_HEADERS)), `${what}: each batch is a POST to the provider's /embeddings with lib.ts's headers`);
+    ok(sent.every((s) => s.body.model === spec.name && same(Object.keys(s.body), dims === undefined ? ["model", "input"] : ["model", "input", "dimensions"]) && s.body.dimensions === dims), `${what}: each batch names ${spec.name}${dims === undefined ? " and asks for no width" : ` and asks for ${dims}`}`);
+    ok(same(sent.flatMap((s) => s.body.input), want), `${what}: each text is sent once, in order, cut and prompted`);
+    ok(!(result instanceof Error) && same(result, want.map((t) => vectorOf(t, width))), `${what}: every vector comes back in the order given (${result instanceof Error ? result.message : "answered rotated"})`);
+    return want;
+  };
 
   return (async () => {
-    // The prompt is the server's table's: a query is not sent as typed, a document is (both qwen3's).
-    ok(applyPrompt(QWEN, "q", true) !== "q" && applyPrompt(QWEN, "d", false) === "d", "qwen3's query is prompted and its document is not, as the check's cases assume");
+    // The provider and the key are the check's own, as set above.
+    ok(EVAL_BASE === DEAD_BASE && same(EVAL_HEADERS, { "Content-Type": "application/json", Authorization: `Bearer ${STUB_KEY}` }), "lib.ts reads the check's provider and key, so the headers held below carry both");
+    // The prompts are the server's table's: a query is not sent as typed and a document is (qwen3); gemma's are its own.
+    ok(applyPrompt(QWEN, "q", true) !== "q" && applyPrompt(QWEN, "d", false) === "d", "qwen3's query is prompted and its document is not, as the cases below assume");
 
     // decompose-rerank.ts, query-decompose.ts: the spec's prompt, 32 to a request, no width check.
+    await shape("decompose-rerank's queries", QWEN, texts(70), { isQuery: true }, [32, 32, 6], 1024);
+    // eval-longmemeval.ts: OB1_EVAL_BATCH (5 here, then over 32) and the column's width, documents and queries.
+    await shape("eval-longmemeval's documents at a batch of 5", QWEN, texts(11, "s"), { isQuery: false, batch: 5, expectDim: 1024 }, [5, 5, 1], 1024);
+    await shape("eval-longmemeval's queries at a batch of 100", QWEN, texts(150, "s"), { isQuery: true, batch: 100, expectDim: 1024 }, [100, 50], 1024);
+    // sweep-floor.ts and eval-quant.ts: queries, the width; eval-quant makes literals.
     {
-      const ts = texts(70);
-      const { sent, result } = await stubbed({ status: 200, width: 1024 }, () => embedMany(QWEN, ts, { isQuery: true }));
-      ok(sent.length === 3 && same(sent.map((s) => s.body.input.length), [32, 32, 6]), `70 texts go in batches of 32, 32 and 6 (${sent.map((s) => s.body.input.length)})`);
-      ok(sent.every((s) => s.url === `${EVAL_BASE}/embeddings` && s.method === "POST"), "each batch is a POST to the provider's /embeddings");
-      ok(sent.every((s) => s.body.model === "qwen3-embedding:4b" && s.body.dimensions === 1024), "each batch names the model without its @width and asks for the spec's width");
-      ok(same(sent.flatMap((s) => s.body.input), expected(QWEN, ts, true)), "each text is sent once, in order, under the query prompt");
-      ok(!(result instanceof Error) && same(result, expected(QWEN, ts, true).map((t) => vectorOf(t, 1024))), "the vectors come back in the order given, though each batch is answered in reverse");
+      const want = await shape("sweep-floor's queries", QWEN, texts(4, "q"), { isQuery: true, batch: 32, expectDim: 1024 }, [4], 1024);
+      const { result } = await stubbed({ width: () => 1024 }, () => embedMany(QWEN, texts(4, "q"), { isQuery: true, expectDim: 1024 }));
+      ok(!(result instanceof Error) && same(result.map(toVector), want.map((t) => `[${vectorOf(t, 1024).join(",")}]`)), "eval-quant: toVector writes each vector as pgvector's literal");
     }
-    // eval-longmemeval.ts: its own batch (OB1_EVAL_BATCH) and the column's width, documents and queries.
+    // rerank-heldout.ts: documents and queries each cut to 8000 UTF-16 units BEFORE the prompt, an astral text among them.
     {
-      const ts = texts(11, "s");
-      const { sent, result } = await stubbed({ status: 200, width: 1024 }, () => embedMany(QWEN, ts, { isQuery: false, batch: 5, expectDim: 1024 }));
-      ok(same(sent.map((s) => s.body.input.length), [5, 5, 1]), `a batch of 5 sends 5, 5 and 1 (${sent.map((s) => s.body.input.length)})`);
-      ok(same(sent.flatMap((s) => s.body.input), expected(QWEN, ts, false)), "documents go under the document prompt");
-      ok(!(result instanceof Error) && result.length === 11 && result.every((v) => v.length === 1024), "vectors of the expected width are returned");
-    }
-    // The width check: eval-longmemeval.ts, sweep-floor.ts, rerank-heldout.ts, eval-quant.ts.
-    {
-      const { result } = await stubbed({ status: 200, width: 512 }, () => embedMany(QWEN, texts(3), { isQuery: true, expectDim: 1024 }));
-      ok(result instanceof Error && result.message === "provider returned 512-wide vectors, 1024 expected", `a vector of another width is refused (${result instanceof Error ? result.message : "no error"})`);
-      const unchecked = await stubbed({ status: 200, width: 512 }, () => embedMany(QWEN, texts(3), { isQuery: true }));
-      ok(!(unchecked.result instanceof Error) && unchecked.result.every((v) => v.length === 512), "without expectDim any width is returned as it came");
-    }
-    // sweep-floor.ts and eval-quant.ts: queries only, the result made literals (eval-quant).
-    {
-      const ts = texts(4, "q");
-      const { sent, result } = await stubbed({ status: 200, width: 1024 }, () => embedMany(QWEN, ts, { isQuery: true, batch: 32, expectDim: 1024 }));
-      ok(sent.length === 1 && same(sent[0].body.input, expected(QWEN, ts, true)), "a short list is one request under the query prompt");
-      ok(!(result instanceof Error) && same(result.map(toVector), expected(QWEN, ts, true).map((t) => `[${vectorOf(t, 1024).join(",")}]`)), "toVector writes each vector as pgvector's literal");
-    }
-    // rerank-heldout.ts: each text cut to 8000 characters BEFORE its prompt.
-    {
-      const long = "x".repeat(9000), short = "short";
-      const { sent } = await stubbed({ status: 200, width: 1024 }, () => embedMany(QWEN, [long, short], { isQuery: true, expectDim: 1024, maxChars: 8000 }));
-      ok(same(sent[0].body.input, [applyPrompt(QWEN, "x".repeat(8000), true), applyPrompt(QWEN, short, true)]), "the cut is made before the prompt, so the prompt is whole and the text is 8000 characters");
+      const long = ["x".repeat(9000), `${"😀".repeat(4001)}tail`, "short", "z".repeat(8000)];
+      const want = await shape("rerank-heldout's documents", QWEN, long, { isQuery: false, expectDim: 1024, maxChars: 8000 }, [4], 1024);
+      ok(want[0].length === 8000 && want[1].length === 8000 && want[1].endsWith("😀") && want[2] === "short", "a document's cut counts UTF-16 units, as `slice` does, and leaves a short text whole");
+      const q = await shape("rerank-heldout's queries", QWEN, long, { isQuery: true, expectDim: 1024, maxChars: 8000 }, [4], 1024);
+      ok(q[0] === applyPrompt(QWEN, "x".repeat(8000), true), "a query is cut first and prompted after, so its prompt is whole");
     }
     // rerank-spike.ts: the spec's own call, then the bi-encoder bare, cut to 6000, asked for no width.
     {
-      const ts = texts(3, "r");
-      const own = await stubbed({ status: 200, width: 1024 }, () => embedMany(QWEN, ts, { isQuery: true }));
-      ok(same(own.sent[0].body, { model: "qwen3-embedding:4b", input: expected(QWEN, ts, true), dimensions: 1024 }), "the spec's own call is the spec's body");
-      const long = "y".repeat(7000);
-      const bge = await stubbed({ status: 200, width: 1024 }, () => embedMany(BARE, [long, "plain"], { isQuery: true, maxChars: 6000 }));
-      ok(same(bge.sent[0].body, { model: "bge-m3:latest", input: ["y".repeat(6000), "plain"] }), "a bare spec sends the text as typed, cut, with no prompt and no dimensions");
+      await shape("rerank-spike's own queries", QWEN, texts(3, "r"), { isQuery: true }, [3], 1024);
+      const BARE: Spec = { name: "bge-m3:latest", mode: "bare" };
+      const docs = await shape("rerank-spike's bi-encoder documents", BARE, ["y".repeat(7000), " plain "], { isQuery: false, maxChars: 6000 }, [2], undefined);
+      ok(same(docs, ["y".repeat(6000), " plain "]), "a bare spec sends the text as typed, cut, with no prompt");
+      await shape("rerank-spike's bi-encoder queries", BARE, ["q".repeat(6500)], { isQuery: true, maxChars: 6000 }, [1], undefined);
+    }
+    // A gemma spec: its own prompts, its name without the flag, its width.
+    {
+      const GEMMA = parseSpec("embeddinggemma!gemma@768");
+      const q = await shape("a gemma spec's queries", GEMMA, ["a", "b", "c"], { isQuery: true }, [3], 768, 768);
+      const d = await shape("a gemma spec's documents", GEMMA, ["a", "b", "c"], { isQuery: false }, [3], 768, 768);
+      ok(GEMMA.name === "embeddinggemma" && q[0] === "task: search result | query: a" && d[0] === "title: none | text: a", "gemma's query and document prompts are sent");
     }
     // A spec with no @width asks for none.
+    await shape("a spec with no width", parseSpec("qwen3-embedding:4b"), ["a", "b", "c"], { isQuery: false }, [3], undefined, 2560);
+
+    // The width check (eval-longmemeval.ts, sweep-floor.ts, rerank-heldout.ts, eval-quant.ts): every vector, narrower or wider.
     {
-      const { sent } = await stubbed({ status: 200, width: 2560 }, () => embedMany(QWEN_NO_DIMS, ["a"], { isQuery: false }));
-      ok(!("dimensions" in sent[0].body), "a spec with no width sends no dimensions");
+      const one = await stubbed({ width: (p) => (p === 1 ? 512 : 1024) }, () => embedMany(QWEN, texts(3), { isQuery: true, expectDim: 1024 }));
+      ok(one.result instanceof Error && one.result.message === "provider returned 512-wide vectors, 1024 expected", `one narrow vector in a batch is refused (${one.result instanceof Error ? one.result.message : "no error"})`);
+      const wide = await stubbed({ width: (p) => (p === 2 ? 2048 : 1024) }, () => embedMany(QWEN, texts(3), { isQuery: true, expectDim: 1024 }));
+      ok(wide.result instanceof Error && wide.result.message === "provider returned 2048-wide vectors, 1024 expected", `one wide vector in a batch is refused (${wide.result instanceof Error ? wide.result.message : "no error"})`);
+      const unchecked = await stubbed({ width: () => 512 }, () => embedMany(QWEN, texts(3), { isQuery: true }));
+      ok(!(unchecked.result instanceof Error) && unchecked.result.every((v) => v.length === 512), "without expectDim any width is returned as it came");
     }
-    // A provider's refusal: its status and the first 200 characters of what it said.
+    // A provider's refusal, at the first batch or a later one: its status and the first 200 characters of what it said, and no batch after it.
     {
-      const { sent, result } = await stubbed({ status: 503, text: "z".repeat(300) }, () => embedMany(QWEN, texts(40), { isQuery: true }));
-      ok(sent.length === 1 && result instanceof Error && result.message === `503 ${"z".repeat(200)}`, "a refused batch throws its status and 200 characters of its body, and sends no more");
+      const first = await stubbed({ refuse: { at: 1, status: 503, text: "z".repeat(300) } }, () => embedMany(QWEN, texts(70), { isQuery: true }));
+      ok(first.sent.length === 1 && first.result instanceof Error && first.result.message === `503 ${"z".repeat(200)}`, "a refused first batch throws its status and 200 characters of its body, and sends no more");
+      const later = await stubbed({ refuse: { at: 2, status: 429, text: "slow down" } }, () => embedMany(QWEN, texts(70), { isQuery: true }));
+      ok(later.sent.length === 2 && later.result instanceof Error && later.result.message === "429 slow down", "a refused later batch throws too: no short result for the batches before it");
     }
     // Nothing to embed asks nothing.
     {
-      const { sent, result } = await stubbed({ status: 200 }, () => embedMany(QWEN, [], { isQuery: true }));
+      const { sent, result } = await stubbed({}, () => embedMany(QWEN, [], { isQuery: true }));
       ok(sent.length === 0 && same(result, []), "an empty list sends no request and returns none");
     }
     ok(toVector([0.5, -1, 2e-7]) === "[0.5,-1,2e-7]", "toVector joins the numbers as JavaScript writes them");
