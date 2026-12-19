@@ -49,6 +49,8 @@ import type { ItemProposal, OpenItem, OpenItemEvent } from "./open-items.ts";
 import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, DeliverableHistoryCode, DeliverableHistoryResult, VerifyDeliverableCode, VerifyDeliverableResult } from "./core/deliverables.ts";
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
+import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./core/revalidate.ts";
+import { reasonWords } from "./core/eligible.ts";
 import { MARK_READ_FAILED, type MarkUnread, type ValidityFound, type ValidityPart, type ValidityRecord, type ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
 import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
@@ -5016,6 +5018,50 @@ export const renderValidity = (o: Outcome<ValidityResult, ValidityCode>): Reply 
   const mine = validityRead(o.ok ? o.value : { cap: 0, thoughts: [] });
   return render(o.ok && mine.notes.length ? ok({ ...o.value, settledNotes: mine.notes }) : o, (v) => validityText(v, mine), unknownRefusal, AS_JSON);
 };
+
+/**
+ * Where a found thought stands against the version held (review passes 2 and 3): each part said as compared or not,
+ * from `textMoved` and `seqMoved` (null: not compared). A seq not compared says why where the audit log is the cause; a
+ * move with no fingerprint held is a later event alone (an edit writes an event too).
+ */
+function againstHeld(t: RevalidatedThought): string {
+  const noSeq = t.auditUnread ? "no seq compared: the audit log could not be read" : "no seq held";
+  if (t.moved === null) return t.auditUnread ? `nothing compared: no fingerprint held, and ${noSeq}` : "nothing compared: no version held";
+  if (!t.moved) {
+    if (t.textMoved === null) return "its seq as held (no fingerprint held)";
+    if (t.seqMoved === null) return `its fingerprint as held (${noSeq}, so an event since is not seen)`;
+    return "at the version held";
+  }
+  if (t.textMoved === true) return "moved since the version held: its fingerprint moved (an edit)";
+  if (t.textMoved === null) return "moved since the version held: a later event (no fingerprint held, so whether its text moved is not said)";
+  return "moved since the version held: a later event, its fingerprint as held";
+}
+
+/**
+ * One revalidated thought's line (SMD-3900 PR 1): fit to act on or why not, then where it stands against the version
+ * held.
+ */
+function revalidatedLine(t: RevalidatedThought): string {
+  const verdict = t.eligible ? "fit to act on" : `NOT fit to act on (${t.reasons.map(reasonWords).join("; ")})`;
+  if (!t.found) return `- ${t.id}: ${verdict}.`;
+  // The maintainer's choice of 2026-12-18: a view stale only through other thoughts' edits is said, and not counted;
+  // where a row on the thought's own text is stale too, the others are said as well, not as the only cause (review
+  // pass 4).
+  const ownStale = t.reasons.some((r) => r.axis === "freshness" && r.state === "stale");
+  const n = t.othersMoved.length;
+  const others = n === 0 ? "" : ownStale ? `; also views stale through ${n} other thought(s) edited or removed`
+    : `; views stale only through ${n} other thought(s) edited or removed, not counted`;
+  return `- ${t.id}: ${verdict}${others}; ${againstHeld(t)} (now seq ${t.auditUnread ? "unread" : t.now?.seq ?? "none"}).`;
+}
+
+/**
+ * The revalidation read (SMD-3900 PR 1): the rule in a line, then a line a thought in the order asked. The value is the
+ * read's JSON (AS_JSON): ids, versions, booleans and the reasons' axis and state, no thought's words.
+ */
+export const renderRevalidate = (o: Outcome<RevalidateResult, RevalidateCode>): Reply => render(o, (v) => [
+  `${v.thoughts.length} thought(s) revalidated against the versions held (up to ${v.cap} a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none (a view stale only through another thought's edit or removal not counted), and no axis unknown.`,
+  ...v.thoughts.map(revalidatedLine),
+].join("\n"), unknownRefusal, AS_JSON);
 
 export const renderDeliverableHistory = (o: Outcome<DeliverableHistoryResult, DeliverableHistoryCode>): Reply => render(o, (v) =>
   [

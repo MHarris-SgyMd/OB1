@@ -5024,6 +5024,105 @@ console.log("\n[28] The validity read through both doors (SMD-3887 PR 2b, migrat
 // The steps CI runs on this database after this file read no pr: or version: subject, thread or setting (review pass 3 of
 // SMD-3887 PR 3b-2, checked), and no call of this file runs beside the rename of 155's link function below, so no
 // subject write meets it.
+console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): POST /v1/revalidate and MCP revalidate, a read key's — each thought held at the version validity gave, answered moved or not and fit to act on or why not: unchanged, edited, a metadata change, superseded since, both sides of a pending proposal, an unknown id, nothing held; a capture-only key and a malformed version refused");
+{
+  const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
+  const steady = await ins("[28b] revalidate: the cache holds an hour"), edited = await ins("[28b] revalidate: the retry limit is three");
+  const tagged = await ins("[28b] revalidate: the queue drains nightly"), replaced = await ins("[28b] revalidate: the build runs on four cores");
+  const falls = await ins("[28b] revalidate: the backup runs at two"), stands = await ins("[28b] revalidate: the backup runs at three");
+  const ghost = "3900f028-0000-4000-8000-000000000028";
+  type V = { id: string; found: boolean; version?: { fingerprint: string; seq: number | null } };
+  type R = { id: string; found: boolean; held: { fingerprint: string | null; seq: number | null }; now: { fingerprint: string; seq: number | null } | null; moved: boolean | null; textMoved: boolean | null; eligible: boolean; reasons: { axis: string; state: string }[]; othersMoved: string[] };
+  // The versions a client holds: each thought's as validity reads it before anything moves.
+  const read = (await rest("GET", `/v1/validity?ids=${[steady, edited, tagged, replaced, falls, stands].join("&ids=")}`, undefined, KEYS.reader)).body.thoughts as V[];
+  const held = new Map(read.map((t) => [t.id, t.version!]));
+  // Then the brain moves: an edit of the text, a metadata change alone, a newer thought superseding one, a pending
+  // proposal naming the falling side and the standing one.
+  const editRes = await rest("PATCH", `/v1/thoughts/${edited}`, { content: "[28b] revalidate: the retry limit is five" });
+  await sql`UPDATE thoughts SET metadata = '{"topics": ["queue"]}'::jsonb WHERE id = ${tagged}::uuid`;
+  const newer = await rest("POST", "/v1/thoughts", { content: "[28b] revalidate: the build runs on eight cores", supersedes: replaced });
+  await sql`SELECT record_supersession_proposal(${falls}::uuid, ${stands}::uuid, 'newer_supersedes_older', 0.8, '[28b]', 0.9, 'consolidate:[28b]@p1', NULL, NULL, NULL, NULL)`;
+  const at = (id: string) => ({ id, ...held.get(id) });
+  const asked = [at(steady), at(edited), at(tagged), at(replaced), at(falls), at(stands), { id: ghost, seq: 3 }, { id: steady }];
+  const viaRest = await rest("POST", "/v1/revalidate", { thoughts: asked }, KEYS.reader);
+  const rt = (viaRest.body.thoughts ?? []) as R[];
+  const viaMcp = await mcp("revalidate", { thoughts: asked }, KEYS.reader);
+  const why = (t: R | undefined) => (t?.reasons ?? []).map((r) => `${r.axis}:${r.state}`).join(",");
+  assert(read.length === 6 && read.every((t) => t.found && /^[0-9a-f]{64}$/.test(String(t.version?.fingerprint))) && editRes.status === 200 && newer.status === 201
+      && viaRest.status === 200 && viaRest.body.cap === 100 && rt.map((t) => t.id).join() === asked.map((t) => t.id).join()
+      // Unchanged: at the version held, fit to act on.
+      && rt[0].moved === false && rt[0].textMoved === false && rt[0].eligible && why(rt[0]) === "" && rt[0].now?.fingerprint === held.get(steady)?.fingerprint
+      // Edited: moved, its text moved, still fit to act on (nothing contests it).
+      && rt[1].moved === true && rt[1].textMoved === true && rt[1].eligible && rt[1].now?.fingerprint !== held.get(edited)?.fingerprint
+      // A metadata change alone: moved by a later event, its text as held.
+      && rt[2].moved === true && rt[2].textMoved === false && rt[2].eligible && Number(rt[2].now?.seq) > Number(held.get(tagged)?.seq)
+      // Superseded since: unmoved (the pointer is the newer thought's event), not fit to act on, superseded.
+      && rt[3].moved === false && !rt[3].eligible && why(rt[3]) === "validity:superseded"
+      // A pending proposal: the falling side contested and left out; the side that would stand fit, its review pending.
+      && !rt[4].eligible && why(rt[4]) === "validity:contested" && rt[5].eligible && why(rt[5]) === ""
+      // An unknown id, and nothing held.
+      && rt[6].found === false && rt[6].now === null && rt[6].moved === null && !rt[6].eligible && why(rt[6]) === "thought:not_found" && rt[6].held.seq === 3
+      && rt[7].moved === null && rt[7].textMoved === null && rt[7].held.fingerprint === null && rt[7].eligible,
+    `a read key revalidates over REST: unchanged at its version and fit; edited moved, its text moved; a metadata change moved, its text as held; superseded since unmoved and not fit; the falling side contested and the standing side fit; an unknown id not found; nothing held compares nothing (${viaRest.status} ${rt.map((t) => `${t.moved}/${t.textMoved}/${t.eligible}:${why(t)}`).join(" ")})`);
+  assert(!viaMcp.isError && same((viaMcp.sc.thoughts ?? []) as R[], rt)
+      && viaMcp.text.includes(`- ${steady}: fit to act on; at the version held (now seq `) && viaMcp.text.includes(`- ${edited}: fit to act on; moved since the version held: its fingerprint moved (an edit)`)
+      && viaMcp.text.includes(`- ${tagged}: fit to act on; moved since the version held: a later event, its fingerprint as held`)
+      && viaMcp.text.includes(`- ${replaced}: NOT fit to act on (superseded); at the version held`) && viaMcp.text.includes(`- ${falls}: NOT fit to act on (contested)`)
+      && viaMcp.text.includes(`- ${ghost}: NOT fit to act on (not found).`) && viaMcp.text.includes(`- ${steady}: fit to act on; nothing compared: no version held`)
+      && !viaMcp.text.includes("[28b] revalidate:"),
+    `the MCP door carries the same value, and its text says each thought's verdict and where it stands against the version held, quoting no thought (${viaMcp.text.split("\n").slice(1, 3).join(" | ")})`);
+  // The maintainer's third choice (2026-12-18): the falling side edited makes the proposal's lineage row stale for both
+  // sides, as validity reads it; the rule counts it for the falling side, whose own text moved, and not for the standing one.
+  const fallsEdit = await rest("PATCH", `/v1/thoughts/${falls}`, { content: "[28b] revalidate: the backup runs at two, or at half past" });
+  const rawAfter = (await rest("GET", `/v1/validity?ids=${falls}&ids=${stands}`, undefined, KEYS.reader)).body.thoughts as { id: string; freshness: { state: string } }[];
+  const after = await rest("POST", "/v1/revalidate", { thoughts: [at(falls), at(stands)] }, KEYS.reader);
+  const ra = (after.body.thoughts ?? []) as R[];
+  const afterMcp = await mcp("revalidate", { thoughts: [at(falls), at(stands)] }, KEYS.reader);
+  assert(fallsEdit.status === 200 && rawAfter.length === 2 && rawAfter.every((t) => t.freshness.state === "stale") && after.status === 200
+      && !ra[0].eligible && why(ra[0]) === "validity:unresolved,freshness:stale" && ra[0].textMoved === true && same(ra[0].othersMoved, [])
+      && ra[1].eligible && why(ra[1]) === "" && ra[1].textMoved === false && same(ra[1].othersMoved, [falls])
+      && afterMcp.text.includes(`- ${stands}: fit to act on; views stale only through 1 other thought(s) edited or removed, not counted; `),
+    `the falling side edited: validity reads both sides stale; the falling side out, unresolved and stale on its own text; the standing side fit, the falling side in its othersMoved, said in the text (${rawAfter.map((t) => t.freshness.state).join()} | ${ra.map((t) => `${t.eligible}:${why(t)}:${t.othersMoved?.join("+")}`).join(" ")})`);
+  // Review pass 5: the standing side's own text edited counts for it (the pair was judged on its old text), and the
+  // falling side names it, not counted.
+  const falls2 = await ins("[28b] revalidate: the report goes out on Monday"), stands2 = await ins("[28b] revalidate: the report goes out on Tuesday");
+  await sql`SELECT record_supersession_proposal(${falls2}::uuid, ${stands2}::uuid, 'newer_supersedes_older', 0.8, '[28b]', 0.9, 'consolidate:[28b]@p1', NULL, NULL, NULL, NULL)`;
+  const standsEdit = await rest("PATCH", `/v1/thoughts/${stands2}`, { content: "[28b] revalidate: the report goes out on Tuesday morning" });
+  const pair2 = await rest("POST", "/v1/revalidate", { thoughts: [{ id: stands2 }, { id: falls2 }] }, KEYS.reader);
+  const p2 = (pair2.body.thoughts ?? []) as R[];
+  assert(standsEdit.status === 200 && pair2.status === 200 && !p2[0].eligible && why(p2[0]) === "freshness:stale" && same(p2[0].othersMoved, [])
+      && !p2[1].eligible && why(p2[1]) === "validity:unresolved" && same(p2[1].othersMoved, [stands2]),
+    `the standing side's own text edited: out on freshness, stale on its own text; the falling side out on validity alone, the standing side in its othersMoved (${p2.map((t) => `${t.eligible}:${why(t)}:${t.othersMoved?.join("+")}`).join(" ")})`);
+  // Review pass 4: an operator's rebuild of the falling side marks the shared proposal stale (requested), which counts
+  // whoever's text moved: the standing side is out again until the pass judges the pair again.
+  const rebuilt = (await sql`SELECT rebuild_derived(${falls}::uuid, '[28b] operator: rebuild', false, NULL, false, false) AS r`)[0].r as Record<string, unknown>;
+  const afterRebuild = await rest("POST", "/v1/revalidate", { thoughts: [at(stands)] }, KEYS.reader);
+  const rr = (afterRebuild.body.thoughts ?? []) as R[];
+  assert(Number(rebuilt.stale_proposals) === 1 && afterRebuild.status === 200 && !rr[0].eligible && why(rr[0]) === "freshness:requested" && same(rr[0].othersMoved, []),
+    `an operator's rebuild of the falling side marks the proposal: the standing side reads requested, out again, and names no other (${JSON.stringify(rebuilt)} | ${rr.map((t) => `${t.eligible}:${why(t)}`).join()})`);
+  // A capture-only key reads nothing; a fingerprint that is not 64 hex digits, and more than 100 thoughts, are the
+  // input's own refusals.
+  const hook = await rest("POST", "/v1/revalidate", { thoughts: [{ id: steady }] }, KEYS.hook);
+  const badPrint = await rest("POST", "/v1/revalidate", { thoughts: [{ id: steady, fingerprint: "c0ffee" }] }, KEYS.reader);
+  const tooMany = await rest("POST", "/v1/revalidate", { thoughts: Array.from({ length: 101 }, () => ({ id: steady })) }, KEYS.reader);
+  const upper = await rest("POST", "/v1/revalidate", { thoughts: [{ id: steady.toUpperCase(), fingerprint: String(held.get(steady)?.fingerprint).toUpperCase() }] }, KEYS.reader);
+  assert(hook.status === 403 && badPrint.status === 400 && tooMany.status === 400 && upper.status === 200 && ((upper.body.thoughts ?? []) as R[])[0]?.textMoved === false,
+    `a capture-only key is refused 403; a fingerprint that is not 64 hex digits and 101 thoughts are refused 400; an id and a fingerprint in capitals read as their lower case (${hook.status} ${badPrint.status} ${tooMany.status} ${upper.status})`);
+  // Review pass 1: a thought whose log holds no event (written with the audit trigger off, as a thought from before 008
+  // is) reads seq null from validity, and that version passes back as read: unmoved, then moved once an event lands.
+  const quiet = await sql.begin(async (tx) => {
+    await tx`SET LOCAL session_replication_role = replica`;
+    return String((await tx`INSERT INTO thoughts (content, metadata) VALUES ('[28b] revalidate: written before the log', '{}'::jsonb) RETURNING id`)[0].id);
+  });
+  const quietVersion = ((await rest("GET", `/v1/validity?ids=${quiet}`, undefined, KEYS.reader)).body.thoughts as V[])[0]?.version;
+  const quietBefore = await rest("POST", "/v1/revalidate", { thoughts: [{ id: quiet, ...quietVersion }] }, KEYS.reader);
+  await sql`UPDATE thoughts SET metadata = '{"topics": ["log"]}'::jsonb WHERE id = ${quiet}::uuid`;
+  const quietAfter = await rest("POST", "/v1/revalidate", { thoughts: [{ id: quiet, ...quietVersion }] }, KEYS.reader);
+  const qb = ((quietBefore.body.thoughts ?? []) as R[])[0], qa = ((quietAfter.body.thoughts ?? []) as R[])[0];
+  assert(quietVersion?.seq === null && quietBefore.status === 200 && qb?.moved === false && qb.held.seq === null && quietAfter.status === 200 && qa?.moved === true && qa.textMoved === false && typeof qa.now?.seq === "number",
+    `a thought whose log held no event: validity's version (seq null) passes back as read and answers unmoved; after an event, moved, its fingerprint as held (${JSON.stringify(quietVersion)} ${quietBefore.status} ${qb?.moved} ${quietAfter.status} ${qa?.moved})`);
+}
+
 console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migrations 153 and 155): on a brain with 153 and not 155 a fault naming 155, and a mapping past its cap refused 409 SUBJECT_REPO_TOO_MANY_KEYS, nothing set either way; the operator sets a repository over REST, the standing bare keys mapped — a pull request's to the repository its GitHub link names — and the thread read follows; the same again over MCP unchanged; an agent key refused 403 NOT_OPERATOR; a repository 153's rule refuses, and none given, refused 400 before the brain is asked, and a remap with none 400 on 155's answer; a remap over MCP moves the keys scoped to the previous repository and leaves a link's; a clear; a remap after a clear moves nothing and says so, and an agent key's remap with none is refused 403 first");
 {
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
