@@ -939,13 +939,12 @@ console.log("\n[8f] The entry's stop: it waits for a tool call past its client's
     `SIGTERM with a tool call running: the stop waits on it, then cuts it, one \`cut\` line naming its key (exit ${code}; ${JSON.stringify(cut)}; ${err.split("\n").filter(Boolean).slice(0, 2).join(" | ").slice(0, 200)})`);
 }
 
-console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): it waits for the rest and closes each stream itself, with its closing frame, after its flush or at its cut; a server that holds none stops as before; each stream's end recorded (SMD-4459)");
+console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a; held by the entry as it ships since PR 2b-2): it waits for the rest and closes each stream itself, with its closing frame, after its flush or at its cut; a server that holds none stops as before; each stream's end recorded (SMD-4459)");
 {
   const counted = { total: 3, oldest: "2026-10-01T00:00:00Z", newest: "2026-10-02T00:00:00Z", types: { idea: 3 }, topics: { rest: 2 }, people: {}, aggregated: 3 };
   const restServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => restApp.fetch(req) });
-  // An entry given this collector sends its spans here: today's entry, first below, and the second and third holding
-  // entries, the one whose drain finishes, with its flush before its streams are closed, and the one that is cut. The
-  // first holding entry has none, and the three after them a collector that never answers.
+  // An entry given this collector sends its spans here. Each start below names its own: this one, the collector
+  // that never answers (`silent`), or none.
   // The environment's own OTEL_* is set aside, as [8g] does.
   const exported: string[] = [];
   // …and its metric exports, for the count of open streams (SMD-4458).
@@ -987,7 +986,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
   const trades = { COMPOSE_PROFILES: "auth", OB1_PUBLIC_ORIGIN: "https://brain.example.test", OB1_AUTH_SECRET_MCP: "c0de".repeat(16) };
   /** The spans the collector has been sent for listen requests, by count. */
   const listenSpans = () => exported.flatMap((t) => (JSON.parse(t) as { resourceSpans: { scopeSpans: { spans: { name: string }[] }[] }[] }).resourceSpans).flatMap((r) => r.scopeSpans).flatMap((x) => x.spans).filter((x) => /subscriptions\/listen/.test(x.name)).length;
-  const envOf = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OTEL_") && !k.startsWith("OB1_TEST_LISTEN_PASS_") && k !== "OB1_TEST_METRIC_FLOOR_MS" && k !== "OB1_TEST_GRANTS_UNANSWERED_S" && k !== "OB1_TEST_GRANTED_STREAMS" && !TRADING.includes(k))), PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_FORWARDER_KEY: "fwd-raw", OB1_REST_URL: `http://127.0.0.1:${restServer.port}`, OB1_STOP_GRACE: "3", OB1_PLUGINS: "" };
+  const envOf = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("OTEL_") && !k.startsWith("OB1_TEST_LISTEN_PASS_") && k !== "OB1_TEST_LISTEN_OFF" && k !== "OB1_TEST_METRIC_FLOOR_MS" && k !== "OB1_TEST_GRANTS_UNANSWERED_S" && k !== "OB1_TEST_GRANTED_STREAMS" && !TRADING.includes(k))), PORT: "0", OB1_LISTEN_HOST: "127.0.0.1", OB1_FORWARDER_KEY: "fwd-raw", OB1_REST_URL: `http://127.0.0.1:${restServer.port}`, OB1_STOP_GRACE: "3", OB1_PLUGINS: "" };
   /**
    * A holding entry's metrics every 250 ms, under the floor the preload lowers for the suite where a second is the
    * server's shortest (SMD-4715): a row that waits on an export waits a quarter of a second.
@@ -1000,9 +999,14 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
    * finished drain with a stream held (1.8 s at 3), a second with none (2 s), and half a second after a cut (1 s).
    */
   const shortGrace = { OB1_STOP_GRACE: "2" };
-  /** The entry in a process of its own: as it is, or as it will be once it holds listen streams (test-listen-on.ts). */
-  const start = async (holding: boolean, collectorPort: number | null = holding ? collector.port! : null, warmed = true, more: Record<string, string> = {}) => {
-    const entry = Bun.spawn(holding ? ["bun", "--preload", "./test-listen-on.ts", "index.ts"] : ["bun", "index.ts"], { cwd: import.meta.dir, env: { ...envOf, ...(collectorPort !== null ? { OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}` } : {}), ...more }, stdout: "pipe", stderr: "pipe" });
+  /**
+   * The entry in a process of its own. `"as it ships"` is the entry alone, with no preload. `true` is that entry
+   * under the suite's preload (test-listen-on.ts), which gives the streams' module one last line, a check of its
+   * own reading of it, and changes no other line until a row names one of the suite's other words. `false` is the entry
+   * made to hold no listen stream, by the preload's one word, as every entry was until SMD-4347's last pull request.
+   */
+  const start = async (holding: boolean | "as it ships", collectorPort: number | null = holding ? collector.port! : null, warmed = true, more: Record<string, string> = {}) => {
+    const entry = Bun.spawn(holding === "as it ships" ? ["bun", "index.ts"] : ["bun", "--preload", "./test-listen-on.ts", "index.ts"], { cwd: import.meta.dir, env: { ...envOf, ...(collectorPort !== null ? { OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${collectorPort}` } : {}), ...(holding === false ? { OB1_TEST_LISTEN_OFF: "1" } : {}), ...more }, stdout: "pipe", stderr: "pipe" });
     const { port, stdout } = await childPort(entry, 20_000);
     const errs = watchStream(entry.stderr);
     // Not warmed: no request is sent it, its health probe neither, so it has yet to learn its server (it does from its first request).
@@ -1041,25 +1045,153 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const text = Promise.race([r.text().then((t) => { endedAt = performance.now(); return t; }, (e: Error) => { endedAt = performance.now(); return `(dropped: ${e.message})`; }), Bun.sleep(deadlineMs).then(() => "(still open)")]);
     return { text, endedAt: () => endedAt };
   };
-  const capabilityOf = async (e: Awaited<ReturnType<typeof start>>) =>
-    ((firstMessage(await (await e.send("server/discover", {}, "read-raw")).text())?.result ?? {}) as { capabilities?: { tools?: { listChanged?: unknown } } }).capabilities?.tools?.listChanged;
+  /** A text with a terminal's colour codes taken off. */
+  const plainOf = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+  /**
+   * What an entry that did not start, or a run of the preload, said of itself: Bun's own line for the error, where
+   * it begins `error:` or with a class whose name ends in Error, with a terminal's colour codes off, and not the
+   * lines of source that Bun prints above it, which can hold the same words (review passes 5 and 6: three messages
+   * each quoted a line of the preload's source). Every refusal the preload makes is such a line. A system's error
+   * (`ENOENT: …`), a class named otherwise, or a thrown value that is no Error is not, and the caller then shows
+   * what else it has (review pass 7).
+   */
+  const errorLineOf = (text: string) => plainOf(text).split("\n").find((l) => /^\w*[Ee]rror: /.test(l));
+  // What an entry says of tools.listChanged. An answer that is no JSON, or one cut off under the read, is none: the
+  // row then fails with what was read, where the suite ended with no tally and left the entry running (review pass 8).
+  const capabilityOf = async (e: Awaited<ReturnType<typeof start>>): Promise<unknown> => {
+    const text = await e.send("server/discover", {}, "read-raw").then((r) => r.text()).catch((x: Error) => `(dropped: ${x.message})`);
+    try {
+      return ((firstMessage(text)?.result ?? {}) as { capabilities?: { tools?: { listChanged?: unknown } } }).capabilities?.tools?.listChanged;
+    } catch {
+      return `(no JSON: ${JSON.stringify(text.slice(0, 80))})`;
+    }
+  };
 
   // A collector that never answers: a stop's flush then holds the process for its whole bound (shortGrace's note says
   // how long).
   const silent = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Promise<Response>(() => {}) });
   try {
-    // The entry as it is: it says it holds no stream, and its stop says nothing of one. Started as on a stack with
-    // the authorization server: an entry that trades tokens and holds no stream, as every server that trades tokens
-    // does today (SMD-5037).
+    // The entry as it ships, with no preload and no word of the suite's: it says it holds streams, holds the one
+    // asked of it, and closes it with its frame at its stop (SMD-4347 PR 2b-2). Every holding entry below is this one
+    // under the preload, which is what the suite's times need.
     answer = () => ok({});
+    const shipped = await start("as it ships", null);
+    const shippedSays = await capabilityOf(shipped);
+    const shippedStream = await shipped.send("subscriptions/listen", listenParams);
+    const shippedEnd = toEnd(shippedStream);
+    await Bun.sleep(200);
+    const shippedHealth = (await fetch(`http://127.0.0.1:${shipped.port}/mcp/health`, { headers: { "x-brain-key": "read-raw" }, signal: AbortSignal.timeout(5_000) }).then((r) => r.json()).then((v) => v ?? {}).catch(() => ({}))) as { listen?: { open?: number; max?: number; perCaller?: number } };
+    const shippedStopped = await shipped.stop();
+    const shippedText = await shippedEnd.text;
+    assert(shipped.up && shippedSays === true && shippedStream.status === 200 && shippedHealth.listen?.open === 1 && shippedHealth.listen.max === 256 && shippedHealth.listen.perCaller === 32 && shippedStopped.code === 0
+      && /; 1 stream held open, not waited on \(SMD-4347\)/.test(shippedStopped.out) && /SIGTERM: stopped in .*; 1 held stream closed; exit 0/.test(shippedStopped.out)
+      && shippedText.includes("notifications/subscriptions/acknowledged") && shippedText.includes('"resultType":"complete"') && !shippedText.startsWith("("),
+      `the entry as it ships, with no preload, holds listen streams: it says tools.listChanged true, holds the stream asked of it, counts it on keyed /health under the bounds 256 and 32, and closes it with its frame at its stop, exit 0 (listChanged ${shippedSays}; ${shippedStream.status}; ${JSON.stringify(shippedHealth.listen)}; exit ${shippedStopped.code}; ${shippedStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")}; ${JSON.stringify(shippedText.slice(-120))})`);
+
+    // The preload's word to hold none is 1 and nothing else, and it is not dropped where another of the suite's words
+    // is given beside it (review pass 1: neither was held by a row; review pass 2: one value was tried where "any" was
+    // said, and the count given beside the word was never read, so the row says only what it reads). The refused
+    // entries are sent no request.
+    const offRefused: string[] = [];
+    for (const value of ["0", "true", "", "10", "1 "]) {
+      const refused = await start(true, null, false, { OB1_TEST_LISTEN_OFF: value });
+      const stopped = await refused.stop();
+      // Exit 1, Bun's for a throw in a preload: the entry left by itself. One that said its refusal and stayed is ended by
+      // the row's own signal, with another code (review pass 6: such a preload passed, each value after the helper's 20 s).
+      offRefused.push(!refused.up && stopped.code === 1 && stopped.err.includes(`test-listen-on.ts: OB1_TEST_LISTEN_OFF is ${JSON.stringify(value)}, not 1`) ? "refused" : `up ${refused.up}, exit ${stopped.code}, ${JSON.stringify(errorLineOf(stopped.err)?.slice(0, 120) ?? "no error line of Bun's")}`);
+    }
+    const offCounted = await start(false, null, true, { OB1_TEST_GRANTED_STREAMS: "3" });
+    const offCountedSays = await capabilityOf(offCounted);
+    const offCountedStopped = await offCounted.stop();
+    assert(offRefused.every((x) => x === "refused") && offCounted.up && offCountedSays === false && offCountedStopped.code === 0 && !/held open/.test(offCountedStopped.out),
+      `the preload's word to hold none: 0, true, the empty string, 10 and a 1 with a space after it each stop the entry at its start, which then leaves by itself with exit 1, in the preload's own words, and 1 still has the entry hold none where a count of the suite's is given beside it (${offRefused.join("; ")}; 1 beside a count: listChanged ${offCountedSays}, exit ${offCountedStopped.code})`);
+    // …and what the preload makes of a module, over modules of the suite's own in a directory of the system's, each
+    // under the path the preload looks for: it starts nothing whose word it cannot read as one line that says `true`,
+    // and its word to hold none changes that line (review passes 1 and 2: no row held any of it).
+    {
+      const { mkdtempSync, mkdirSync, realpathSync, writeFileSync, rmSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      let dir: string | null = null;
+      const TRUE = "export const HOLD_LISTEN_STREAMS = true;";
+      const FALSE = "export const HOLD_LISTEN_STREAMS = false;";
+      const modules: [string, string, Record<string, string>, string][] = [
+        ["says true", `${TRUE}\n`, {}, "HOLD=true"],
+        ["says true, with the word to hold none", `${TRUE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "HOLD=false"],
+        ["says false", `${FALSE}\n`, {}, "has 1 line(s) that begin"],
+        ["has no such line", "export const OTHER = true;\n", {}, "has 0 line(s) that begin"],
+        ["says false under a line comment that quotes the line", `// ${TRUE}\n${FALSE}\n`, {}, "has 1 line(s) that begin"],
+        ["says false under a block comment whose line is the line", `/*\n${TRUE}\n*/\n${FALSE}\n`, {}, "has 2 line(s) that begin"],
+        ["says true under a block comment whose line is the line, with the word to hold none", `/*\n${TRUE}\n*/\n${TRUE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "has 2 line(s) that begin"],
+        ["says true with a space after it", `${TRUE} \n`, {}, "has 1 line(s) that begin"],
+        ["says true under a line comment that quotes the line, with the word to hold none", `// ${TRUE}\n${TRUE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "HOLD=false"],
+        ["says true beside a longer name", `export const HOLD_LISTEN_STREAMS_MAX = 256;\n${TRUE}\n`, {}, "HOLD=true"],
+        ["says false as `export let`, under a block comment whose line is the line", `/*\n${TRUE}\n*/\nexport let HOLD_LISTEN_STREAMS = false;\n`, {}, "where this preload's reading of its one line made it true"],
+        ["says true behind an indent, under a block comment whose line is the line, with the word to hold none", `/*\n${TRUE}\n*/\n  ${TRUE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "where this preload's reading of its one line made it false"],
+        ["says false, with the word to hold none", `${FALSE}\n`, { OB1_TEST_LISTEN_OFF: "1" }, "has 1 line(s) that begin"],
+        ["says false as `export let`, under a template string whose line is the line", "const quoted = `\n" + TRUE + "\n`;\nexport let HOLD_LISTEN_STREAMS = false;\nvoid quoted;\n", {}, "where this preload's reading of its one line made it true"],
+        ["has the name from another module alone, under a block comment whose line is the line", `/*\n${TRUE}\n*/\nexport { HOLD_LISTEN_STREAMS } from "./other.ts";\n`, {}, "is no name of the module's own, where this preload's reading"],
+        ["says false as `export let` and ends in a statement left open, under a block comment whose line is the line", `/*\n${TRUE}\n*/\nexport let HOLD_LISTEN_STREAMS = false;\nif (false)\n`, {}, "where this preload's reading of its one line made it true"],
+        // …and with a count of the suite's given, which changes one more line of the module: a count of 0 and one of 1000
+        // are refused (the two ends alone: what is between 1 and 999 is the preload's to say), its line is there once, and
+        // the look at the word comes after it (review pass 4: no module had a count; pass 5: the line once; pass 6: the
+        // count's own value was held by no row).
+        ["says true, with a count of 0", `${TRUE}\n`, { OB1_TEST_GRANTED_STREAMS: "0" }, "OB1_TEST_GRANTED_STREAMS is \"0\", not a whole number from 1 to 999"],
+        ["says true, with a count of 1000", `${TRUE}\n`, { OB1_TEST_GRANTED_STREAMS: "1000" }, "OB1_TEST_GRANTED_STREAMS is \"1000\", not a whole number from 1 to 999"],
+        ["says true, with a count given and no line to give it", `${TRUE}\n`, { OB1_TEST_GRANTED_STREAMS: "3" }, "has 0 line(s) `granted:"],
+        ["says true, with a count given and the count's line twice, once in a comment", `${TRUE}\nconst heldStreams: { grant?: string }[] = [];\n/*\n    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,\n*/\nexport const counts = {\n    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,\n};\n`, { OB1_TEST_GRANTED_STREAMS: "3" }, "has 2 line(s) `granted:"],
+        ["says false as `export let`, under a block comment whose line is the line, with a count given", `/*\n${TRUE}\n*/\nexport let HOLD_LISTEN_STREAMS = false;\nconst heldStreams: { grant?: string }[] = [];\nexport const counts = {\n    granted: () => [...heldStreams].filter((s) => s.grant !== undefined).length,\n};\n`, { OB1_TEST_GRANTED_STREAMS: "3" }, "where this preload's reading of its one line made it true"],
+      ];
+      const got: string[] = [];
+      try {
+        const made = realpathSync(mkdtempSync(join(tmpdir(), "ob1-test-mcp-preload-")));
+        dir = made;
+        modules.forEach(([, source], i) => {
+          mkdirSync(join(made, String(i), "mcp-server"), { recursive: true });
+          writeFileSync(join(made, String(i), "mcp-server", "listen-streams.ts"), source);
+          writeFileSync(join(made, String(i), "mcp-server", "other.ts"), `${TRUE}\n`);
+          writeFileSync(join(made, String(i), "main.ts"), 'import * as m from "./mcp-server/listen-streams.ts";\nconsole.log(`HOLD=${String((m as Record<string, unknown>).HOLD_LISTEN_STREAMS)}`);\n');
+        });
+        for (const [i, [, , more, want]] of modules.entries()) {
+          // Stopped at 10 s, and by a signal no child can refuse (review pass 4: one that outlived SIGTERM held the suite all the same).
+          const ran = Bun.spawnSync(["bun", "--preload", join(import.meta.dir, "test-listen-on.ts"), join(made, String(i), "main.ts")], { cwd: join(made, String(i)), env: { ...envOf, ...more }, stdout: "pipe", stderr: "pipe", timeout: 10_000, killSignal: "SIGKILL" });
+          const said = `${ran.stdout.toString()}\n${ran.stderr.toString()}`;
+          const loaded = want.startsWith("HOLD=");
+          // What it said of itself, by errorLineOf, with the row's directory cut from it: its path alone can be most of the 160 characters shown.
+          const lines = said.split("\n");
+          const word = (errorLineOf(said) ?? lines.find((l) => l.includes("HOLD=")) ?? plainOf(said)).replaceAll(made, "<the row's directory>").slice(0, 160);
+          // A run with no exit code was stopped, at the row's 10 s or by a signal: never as wanted, whatever it printed first
+          // (review pass 5: a refused module that printed its refusal and then never ended passed). And the preload does not
+          // end, so the modules after it would each take as long: the row leaves here, short of its count.
+          if (ran.exitCode === null) {
+            got.push(`stopped at the row's 10 s, or by a signal: ${JSON.stringify(word)}`);
+            break;
+          }
+          got.push(said.includes(want) && (ran.exitCode === 0) === loaded && (loaded || !said.includes("HOLD=")) ? "as wanted" : `exit ${ran.exitCode}: ${JSON.stringify(word)}`);
+        }
+      } catch (e) {
+        // The system's directory not made, or no `bun` for the runs: a row that fails, and the suite goes on (review pass 4).
+        got.push(`threw: ${(e as Error).message.slice(0, 160)}`);
+      } finally {
+        if (dir !== null) rmSync(dir, { recursive: true, force: true });
+      }
+      assert(got.length === modules.length && got.every((x) => x === "as wanted"),
+        `the preload over a module, each run stopped at 10 s: it loads one whose one line of the name says \`true\`, a longer name beside it or not, and changes that line and no quoted one at its word to hold none; it stops, in its own words, at a module that says \`false\`, has no such line, has the line with anything after it, or has a second line that begins so, a quoted one in a block comment among them, whichever the real line says and whether or not the word to hold none is given; and at a module whose real word is in another shape than the line it read, quoted in a block comment or a template string, which then holds otherwise than it was started to or has no such name of its own, a statement left open at the module's end or not; and at a count given of 0 or of 1000, or where the count's line is not there once (${modules.map(([name], i) => `${name}: ${got[i] ?? "not run"}`).join("; ")})`);
+    }
+
+    // An entry made to hold none, by the preload's word, as every entry was until SMD-4347's last pull request: it
+    // says it holds no stream, and its stop says nothing of one. Started as on a stack with the authorization
+    // server: an entry that trades tokens and holds no stream sends neither series of the second question (SMD-5037).
     const plain = await start(false, collector.port!, true, trades);
     const plainSays = await capabilityOf(plain);
     // A listen, which it acknowledges honouring nothing and ends: no stream held, so no end to say (below).
-    const plainListened = await (await plain.send("subscriptions/listen", listenParams)).text();
+    // Read under a deadline: were the stream held, as with the preload's word doing nothing, the rows below say so,
+    // where an answer read to its end would hold the suite to its request's 15 s and then throw (a mutant, this piece).
+    const plainListened = await toEnd(await plain.send("subscriptions/listen", listenParams), 3_000).text;
     const plainStopped = await plain.stop();
-    /** The listen spans today's entry sent this collector, which the holding entries' counts below leave out. */
+    /** The listen spans that entry sent this collector, which the holding entries' counts below leave out. */
     const plainListenSpans = listenSpans();
-    assert(plain.up && plainSays === false && plainStopped.code === 0 && !/held open/.test(plainStopped.out), `the entry as it is holds no listen stream, and stops as before (listChanged ${plainSays}; exit ${plainStopped.code}; ${plainStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
+    assert(plain.up && plainSays === false && plainStopped.code === 0 && !/held open/.test(plainStopped.out), `an entry made to hold none holds no listen stream, and stops as an entry did before any held one (listChanged ${plainSays}; exit ${plainStopped.code}; ${plainStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
     // …and it sends no count of streams (SMD-4458): its metrics reached the collector, the uptime gauge among them, and no such series.
     assert(pointsOf("process.uptime", 0).length >= 1 && pointsOf("ob1.mcp.listen_streams", 0).length === 0 && pointsOf("ob1.mcp.listen_pass.unanswered", 0).length === 0 && pointsOf("ob1.mcp.listen_pass.grants_unanswered", 0).length === 0 && pointsOf("ob1.mcp.listen_streams.granted", 0).length === 0 && !/no OAuth token is traded/.test(plainStopped.err),
       `…and its metrics, sent at its stop, hold no count of listen streams, of all or of those that name a grant, and no reading of a pass, of either question, though it is given the three settings that make an entry trade tokens and says of none of them that no token is traded (${pointsOf("process.uptime", 0).length} uptime point(s); ${JSON.stringify(pointsOf("ob1.mcp.listen_streams", 0))}; ${JSON.stringify(pointsOf("ob1.mcp.listen_pass.unanswered", 0))}; ${JSON.stringify(pointsOf("ob1.mcp.listen_pass.grants_unanswered", 0))}; ${JSON.stringify(pointsOf("ob1.mcp.listen_streams.granted", 0))})`);
@@ -1198,7 +1330,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const leaving = new AbortController();
     const leavingAsk = requestFor("subscriptions/listen", listenParams, "read-raw", { modern: true });
     const askedAt = performance.now();
-    const leavingStream = await fetch(ending.url, { method: "POST", headers: leavingAsk.headers, body: await leavingAsk.text(), signal: leaving.signal });
+    // An entry that never came up answers nothing: said as an answer of its own, as `send` says it, so the rows fail and the suite goes on (review pass 1: the constant set back stopped the suite here).
+    const leavingStream = await fetch(ending.url, { method: "POST", headers: leavingAsk.headers, body: await leavingAsk.text(), signal: leaving.signal }).catch((e: Error) => new Response(`(unsent: ${e.message})`, { status: 599 }));
     const openedAt = performance.now();
     void leavingStream.text().catch(() => {});
     await Bun.sleep(400);
@@ -1235,7 +1368,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     // No run of sixteen digits of either caller's digest, which whoami gives this entry for each (SMD-4493), is in
     // anything the collector was sent, nor in the entry's own output, its lines, or an answer's headers.
     const everySent = [...exported, ...logged, ...metered, endingStopped.out, endingStopped.err, JSON.stringify(endingStopped.lines), JSON.stringify([...leavingStream.headers])].join("\n");
-    assert(exported.length > 0 && everySent.includes("subscriptions/listen") && everySent.includes("chatgpt") && ![hashKey("read-raw"), hashKey("write-raw")].some((digest) => runsOfDigest(digest).some((run) => everySent.includes(run))),
+    assert(ending.up && exported.length > 0 && everySent.includes("subscriptions/listen") && everySent.includes("chatgpt") && ![hashKey("read-raw"), hashKey("write-raw")].some((digest) => runsOfDigest(digest).some((run) => everySent.includes(run))),
       `…and nothing the collector was sent, in a span, a log record or a metric, nor the entry's own output, its lines or an answer's headers, has a run of sixteen digits of either caller's digest (${exported.length} export(s) of spans, ${logged.length} of log records, ${metered.length} of metrics)`);
 
     // The pass in the entry itself (SMD-4493 PR 2c-2), at a suite's interval of 150 ms where it is a minute: over
@@ -1357,7 +1490,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
       `…and the entry exports at the interval it is given, ${EXPORT_MS} ms: the median gap between its exports over half an interval and under 1.8 (${Math.round(passMedianGap)} ms, of ${passGaps.length} gap(s))`);
 
     /** Why an entry read nothing, where it never started: the preload's own word, if it refused a line it does not know. */
-    const whyDown = (up: boolean, err: string) => (up ? "" : `; the entry did not start: ${(err.split("\n").find((l) => l.includes("test-listen-on.ts: ")) ?? err.split("\n").find((l) => l.trim() !== "") ?? "nothing on its stderr").trim().slice(0, 300)}`);
+    const whyDown = (up: boolean, err: string) => (up ? "" : `; the entry did not start: ${(errorLineOf(err) ?? plainOf(err).split("\n").find((l) => l.trim() !== "") ?? "nothing on its stderr").trim().slice(0, 300)}`);
     // The entry as a server that trades OAuth tokens (SMD-5037): started with the three settings that make it one, so
     // that its pass is given the second question. Only a key caller's stream is held, which names no grant: the pass
     // asks the authorization server nothing, so none stands in here, and its own reading would be 0 throughout. The
@@ -1548,8 +1681,8 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     assert(opening.up && openingStopped.code === 0 && openingStopped.ms < 900 && openingGot[0] === "answered in full" && /^HTTP\/1\.1 200/.test(openingGot[1]) && openingGot[1].includes('"resultType":"complete"')
       && /SIGTERM: no longer accepting; 1 request in flight/.test(openingStopped.out) && !/held open/.test(openingStopped.out) && /; 1 held stream closed; exit 0/.test(openingStopped.out) && openingStopped.lines.some((l) => l.rpc === "subscriptions/listen" && l.outcome === "ok"),
       `a listen made whole during the drain of an entry that held none at its signal: held, the drain ended with the call and not at its bound of a second, the stream closed after it with its frame, exit 0 (exit ${openingStopped.code} in ${Math.round(openingStopped.ms)} ms; the call ${openingGot[0]}; the listen ${JSON.stringify(openingGot[1].slice(0, 15))}, frame ${openingGot[1].includes('"resultType":"complete"')}; ${openingStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
-    // Today's entry and such a request: its stop waits on that connection, as it always has (Bun's own end does),
-    // and serves the request once it is whole. Where the holding stop differs from it most, and what holds it apart.
+    // An entry that holds none and such a request: its stop waits on that connection, as it always has (Bun's own end
+    // does), and serves the request once it is whole. Where the holding stop differs from it most, and what holds it apart.
     answer = (n) => (n === "thoughtStats" ? ok(counted) : ok({}));
     const waiting = await start(false);
     const earlyPlain = await early(waiting.port, true);
@@ -1561,7 +1694,7 @@ console.log("\n[8h] The entry's stop with listen streams held (SMD-4347 PR 2a): 
     const waitingGot = await earlyPlain.got;
     answer = () => ok({});
     assert(waiting.up && waitingStopped.code === 0 && waitingStopped.ms >= 240 && /^HTTP\/1\.1 200/.test(waitingGot) && /Total thoughts: 3/.test(waitingGot) && waitingStopped.lines.some((l) => l.tool === "thought_stats" && l.outcome === "ok"),
-      `today's entry, a request's headers half sent at its signal: the stop waits on it and serves it once whole, as before (exit ${waitingStopped.code} in ${Math.round(waitingStopped.ms)} ms; ${JSON.stringify(waitingGot.slice(0, 15))}, result ${/Total thoughts: 3/.test(waitingGot)}; ${waitingStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
+      `an entry that holds none, a request's headers half sent at its signal: the stop waits on it and serves it once whole, as before (exit ${waitingStopped.code} in ${Math.round(waitingStopped.ms)} ms; ${JSON.stringify(waitingGot.slice(0, 15))}, result ${/Total thoughts: 3/.test(waitingGot)}; ${waitingStopped.out.split("\n").filter((l) => l.startsWith("SIGTERM")).join(" | ")})`);
   } finally {
     answer = () => ok({});
     restServer.stop(true);
@@ -1604,7 +1737,7 @@ console.log("\n[8g] The entry's telemetry (SMD-2287 PR 4c): its spans to a colle
     up = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1_000) }).then((r) => r.ok, () => false);
     if (!up) await Bun.sleep(50);
   }
-  const call = (id: number, name: string, args: Record<string, unknown> = {}) => fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", signal: AbortSignal.timeout(10_000), headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-brain-key": "write-raw" }, body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) }).then((r) => r.text());
+  const call = (id: number, name: string, args: Record<string, unknown> = {}) => fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST", signal: AbortSignal.timeout(10_000), headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "x-brain-key": "write-raw" }, body: JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }) }).then((r) => r.text()).catch((e: Error) => `(unsent: ${e.message})`);
   // The SDK loads after the server answers: its start line, before the calls whose spans are read.
   const said = watchStream(entry.stderr);
   const sdk = await said.until(/ go to \S+ over OTLP\/HTTP/, 10_000);
@@ -1673,7 +1806,7 @@ console.log("\n[9] The method guard, the preflight and discovery, as index.ts an
   assert(r.status === 404, "an unconfigured stack's protected-resource path: 404");
 }
 
-console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 PR 2): the same caller, tools, replies, refusals and lines, with no initialize and no stream held open");
+console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 PR 2): the same caller, tools, replies, refusals and lines, with no initialize; an app given no streams holds none open");
 {
   const { useRequestLog } = await import("../server-portable/telemetry.ts");
   const lines: Record<string, unknown>[] = [];
@@ -1692,7 +1825,7 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
   const d = resultOf(found);
   assert(found.status === 200 && same(d.supportedVersions, [MODERN]) && (d._meta?.["io.modelcontextprotocol/serverInfo"] as { name?: unknown } | undefined)?.name === "open-brain",
     `server/discover with a key: 200, the 2026-07-28 revision, this server by name (${found.status} ${JSON.stringify(d).slice(0, 160)})`);
-  assert((d.capabilities as { tools?: { listChanged?: unknown } } | undefined)?.tools?.listChanged === false, `…and it says it sends no list-changed notification, so a client opens no stream for one (${JSON.stringify(d.capabilities)})`);
+  assert((d.capabilities as { tools?: { listChanged?: unknown } } | undefined)?.tools?.listChanged === false, `…and, given no streams to hold, it says it sends no list-changed notification, so a client opens no stream for one (${JSON.stringify(d.capabilities)})`);
   assert(last().rpc === "server/discover" && last().status === 200 && last().outcome === "ok" && last().agent === "chatgpt", `…its line: the method, the key's name, ok (${JSON.stringify(last())})`);
   assert(found.headers.get("access-control-allow-origin") === "*" && !found.headers.has("mcp-session-id") && /^text\/event-stream/.test(found.headers.get("content-type") ?? ""), "…answered as an event stream with the CORS headers, as a 2025-era request is, and no session id");
   const keyless = await rpc("server/discover", {}, undefined, { modern: true });
@@ -1738,10 +1871,10 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
   const note = await rpc("notifications/cancelled", { requestId: 1 }, "write-raw", { modern: true, notification: true });
   assert(note.status === 202 && note.body === null && last().rpc === "notifications/cancelled", `a notification: 202 and no body (${note.status})`);
 
-  // subscriptions/listen: acknowledged honouring nothing, then ended. No stream is held open: the entry holds none until SMD-4347's PR 2b, and [9c] has an app that does.
+  // subscriptions/listen: acknowledged honouring nothing, then ended. No stream is held open: this app is given no streams to hold, as the entry held none until SMD-4347's PR 2b-2. [9c] has an app that holds them, and [8h] the entry as it ships.
   // Read with a deadline: a server that honoured the subscription would hold this stream open for good, and the row must fail then, not wait.
   const listening = await app.fetch(requestFor("subscriptions/listen", { notifications: { toolsListChanged: true } }, "read-raw", { modern: true }));
-  const listened = await Promise.race([listening.text(), Bun.sleep(3_000).then(() => { void listening.body?.cancel().catch(() => {}); return "(still open after 3 s)"; })]);
+  const listened = await Promise.race([listening.text().catch((e: Error) => `(unread: ${e.message})`), Bun.sleep(3_000).then(() => "(still open after 3 s)")]);
   const frames = framesOf(listened);
   assert(frames.length === 2 && frames[0].method === "notifications/subscriptions/acknowledged" && same(frames[0].params?.notifications, {}) && frames[1].result?.resultType === "complete",
     `subscriptions/listen: acknowledged with nothing honoured, then its result, and the stream ends (${frames.length} frames; ${JSON.stringify(frames[0]?.params?.notifications)}${frames.length === 0 ? `; ${listened}` : ""})`);
@@ -1898,7 +2031,7 @@ console.log("\n[9b] The 2026-07-28 revision beside the 2025-era ones (SMD-4345 P
   useRequestLog(before);
 }
 
-console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it opens, no stall and no abandonment, a place under two bounds, a line of its own at its end (SMD-4459); the entry holds none yet");
+console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it opens, no stall and no abandonment, a place under two bounds, a line of its own at its end (SMD-4459); the entry holds them (PR 2b-2)");
 {
   const { useRequestLog } = await import("../server-portable/telemetry.ts");
   const { createListenStreams, HOLD_LISTEN_STREAMS, LISTEN_STREAMS_MAX, LISTEN_STREAMS_PER_CALLER } = await import("./listen-streams.ts");
@@ -1929,9 +2062,9 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
     }
   };
 
-  // The entry holds none yet, and its bounds are the ones the page gives.
-  assert(HOLD_LISTEN_STREAMS === false && createListenStreams().hold === false && LISTEN_STREAMS_MAX === 256 && LISTEN_STREAMS_PER_CALLER === 32,
-    `the entry's own setting: no stream held until PR 2b, and the bounds 256 and 32 (${HOLD_LISTEN_STREAMS}, ${LISTEN_STREAMS_MAX}, ${LISTEN_STREAMS_PER_CALLER})`);
+  // The entry holds them, and its bounds are the ones the page gives.
+  assert(HOLD_LISTEN_STREAMS === true && createListenStreams().hold === true && createListenStreams(false).hold === false && LISTEN_STREAMS_MAX === 256 && LISTEN_STREAMS_PER_CALLER === 32,
+    `the entry's own setting: streams held, since SMD-4347's last pull request, and the bounds 256 and 32 (${HOLD_LISTEN_STREAMS}, ${LISTEN_STREAMS_MAX}, ${LISTEN_STREAMS_PER_CALLER})`);
 
   // What a client is told: the capability, which is what makes it open a stream.
   const told = ((await rpc("server/discover", {}, "read-raw", { modern: true, app: holding })).body?.result ?? {}) as { capabilities?: { tools?: { listChanged?: unknown } } };
@@ -2038,12 +2171,12 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
   const emptied = await until(() => streams.count === 0);
   assert(emptied && streams.unsaid() === 0, `every stream closed, none counted and none kept for an end unsaid (open ${streams.count}; ${streams.unsaid()} unsaid)`);
   // With none open the field is still there, the bounds with it; an app that holds none says nothing of streams,
-  // given its streams' settings as the entry gives them or given none.
+  // given streams' settings that hold none or given none.
   const noneOpen = await healthOf();
-  const givenAndOff = await healthOf(createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: (l) => said.push(l), listen: createListenStreams() }));
+  const givenAndOff = await healthOf(createMcpApp({ rest, edge: () => ({ configured: false, origin: null }), warn: (l) => said.push(l), listen: createListenStreams(false) }));
   const holdsNone = await healthOf(app);
   assert(same(noneOpen.listen, { open: 0, max: 3, perCaller: 2, callers: [], pass: null }) && holdsNone.version === "1.0.0" && holdsNone.oauth !== undefined && !("listen" in holdsNone) && givenAndOff.version === "1.0.0" && !("listen" in givenAndOff),
-    `keyed /health with no stream open says none, and its bounds; an app that holds none has no such field, as the entry is today or with no streams' settings at all (${JSON.stringify(noneOpen.listen)}; ${JSON.stringify(Object.keys(givenAndOff))}; ${JSON.stringify(Object.keys(holdsNone))})`);
+    `keyed /health with no stream open says none, and its bounds; an app that holds none has no such field, given streams' settings that hold none or no streams' settings at all (${JSON.stringify(noneOpen.listen)}; ${JSON.stringify(Object.keys(givenAndOff))}; ${JSON.stringify(Object.keys(holdsNone))})`);
 
   // A name's count is its streams still open: with one of its two closed it may open one more, and not two.
   const n1 = reading(await ask("write-raw"));
@@ -2405,8 +2538,11 @@ console.log("\n[9c] A listen stream held open (SMD-4347 PR 2a): its line as it o
       // lost, every row passed).
       const unheld = await app.fetch(requestFor("subscriptions/listen", listenParams, "write-raw", { modern: true }));
       const unheldHeaders = JSON.stringify([...unheld.headers]);
-      await unheld.text();
-      assert(w1.headers === unheldHeaders && w3.headers === unheldHeaders && unheldHeaders.includes("no-transform"), `a held stream's answer has the headers of the same answer from a server that holds none (${w1.headers}; ${unheldHeaders})`);
+      // Read under a deadline, as [9b] reads its own: a server that held this stream would hold the suite here for good,
+      // with no row failed and no tally (review pass 2: an app that declares the capability whatever it holds did so,
+      // once this piece had bounded the read that used to stop that mutant sooner, in [8h]).
+      const unheldText = await Promise.race([unheld.text().catch((e: Error) => `(unread: ${e.message})`), Bun.sleep(3_000).then(() => "(still open after 3 s)")]);
+      assert(w1.headers === unheldHeaders && w3.headers === unheldHeaders && unheldHeaders.includes("no-transform") && !unheldText.startsWith("("), `a held stream's answer has the headers of the same answer from a server that holds none, whose own answer ends (${w1.headers}; ${unheldHeaders}; ${unheldText.slice(0, 40)})`);
       await revStreams.close();
       const [r1End, w3End] = [await r1.read(500), await w3.read(500)];
       assert(r1End.ended && w3End.ended && lastFrame(w1End.text) === lastFrame(r1End.text) && lastFrame(w2End.text) === lastFrame(w3End.text) && lastFrame(w1End.text) !== lastFrame(w2End.text) && lastFrame(w1End.text).includes('"resultType":"complete"') && w1End.text === r1End.text && w2End.text === w3End.text,

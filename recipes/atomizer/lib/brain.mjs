@@ -128,8 +128,21 @@ export function said(name, answer) {
 /** An operation's value, or a thrown error that says the refusal (its `code` on the error, for a caller to branch on). */
 export async function value(brain, name, input) {
   const a = await brain.call(name, input);
-  if (!a.ok) throw Object.assign(new Error(said(name, a)), { code: a.body?.code ?? null, status: a.status });
+  // The refusal's issues ride the error for a caller to read (never printed: their messages can quote a value).
+  if (!a.ok) throw Object.assign(new Error(said(name, a)), { code: a.body?.code ?? null, status: a.status, issues: Array.isArray(a.body?.issues) ? a.body.issues : [] });
   return a.body;
+}
+
+/**
+ * Whether a refusal is a brain's that does not know `field`: its strict input parse names an unrecognized key, with
+ * no path (the issue `{path: "", message: 'Unrecognized key: "field"'}`), in that wording. A refusal AT the field is
+ * this brain refusing the value, not the field (review pass 1 of SMD-5432: the walk looked for that one, which no
+ * older brain sends, and so never fell back); one at no path naming the field for another reason is no older brain
+ * either (review pass 2).
+ */
+export function unknownField(err, field) {
+  return err?.code === "REFUSED_INPUT" && (err.issues ?? []).some((i) => i?.path === "" && typeof i?.message === "string"
+    && /^Unrecognized keys?:/.test(i.message) && i.message.includes(`"${field}"`));
 }
 
 /**
@@ -174,15 +187,39 @@ export function wholeSet(atoms) {
 export const WALK = { page: 1000 };
 
 /**
- * Every thought in the brain, oldest first, a page at a time, paged on its cursor until the core gives none: a walk
- * sees each thought that stood when it began once (list_thoughts' keyset), and one captured meanwhile at the end.
- * No REST read selects thoughts by metadata, so the Gmail tools walk them all and keep the Gmail ones (the maintainer's
- * choice, 2026-12-17): one call a thousand thoughts.
+ * The thoughts whose metadata holds one of `holding`'s keys at its top level: each key walked in turn through
+ * list_thoughts' `has_metadata` (SMD-5432), oldest first, each thought yielded once; every thought when `holding` is
+ * empty. A walk sees each thought that stood when it began once (list_thoughts' keyset), and one captured meanwhile at
+ * the end. A brain whose list_thoughts predates `has_metadata` refuses it: the walk then reads every thought, said once
+ * through `log`, and the callers' own tests keep the ones they want, as they did before the filter.
  */
-export async function* thoughts(brain) {
+export async function* thoughts(brain, { holding = [] } = {}, log = () => {}) {
+  if (!holding.length) {
+    yield* pages(brain, {});
+    return;
+  }
+  const seen = new Set();
+  for (const key of holding) {
+    try {
+      for await (const t of pages(brain, { has_metadata: key })) {
+        if (seen.has(t.id)) continue;
+        seen.add(t.id);
+        yield t;
+      }
+    } catch (err) {
+      if (seen.size || !unknownField(err, "has_metadata")) throw err;
+      log("this brain's list_thoughts takes no has_metadata (it predates SMD-5432): reading every thought instead");
+      yield* pages(brain, {});
+      return;
+    }
+  }
+}
+
+/** list_thoughts' pages under `filter`, oldest first, paged on its cursor until the core gives none: one call a page. */
+async function* pages(brain, filter) {
   let after;
   for (;;) {
-    const page = await value(brain, "list_thoughts", { limit: WALK.page, sort: "oldest", ...(after ? { after } : {}) });
+    const page = await value(brain, "list_thoughts", { limit: WALK.page, sort: "oldest", ...filter, ...(after ? { after } : {}) });
     for (const t of page.thoughts ?? []) yield t;
     if (!page.cursor) return;
     after = page.cursor;

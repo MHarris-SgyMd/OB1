@@ -211,8 +211,8 @@ for (const [lib, entry] of [["subject-sweep.ts", "sweepSubjects"]] as const) {
 // half (SMD-4313), and the claim engines' run scaffolding (claim-run.ts,
 // SMD-5387). Each is held to the census over the whole file, as its engine's
 // code is. None names consoleWriter: the plugin phase and the SMD-4313
-// modules write through the writer they are handed, and --grant's helpers and
-// claim-run.ts print nothing. That each one's import does nothing is read in a
+// modules and claim-run.ts write through the writer they are handed, and
+// --grant's helpers print nothing. That each one's import does nothing is read in a
 // child process of its own: this process imported the engines above, and
 // with them these modules, so an import here would run none of them again.
 for (const [lib, entry] of [["migrate-plugins.ts", "migratePlugins"], ["migrate-grant.ts", "exactTransaction"], ["extract-status.ts", "printStatus"], ["reembed-status.ts", "printStatus"], ["consolidate-review.ts", "printStatus"], ["claim-run.ts", "claimNumbers"]] as const) {
@@ -568,7 +568,7 @@ const FIRST_REFUSAL: Record<string, string> = {
     // Review pass 1: --force beside a part's reject is answered in the part's words, and the pass's own flags
     // beside a part's decision are refused where they were dropped without a word.
     [{ rejectPart: ID, was: "pending", force: true }, "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive."],
-    [{ reject: ID, force: true }, "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust)."],
+    [{ reject: ID, force: true }, "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, pending or stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust)."],
     [{ acceptPart: ID, was: "pending", limit: 5 }, "--limit goes with a run of the pass, and --accept-part takes the pass's place, so --limit would be dropped without a word; pass one."],
     [{ rejectPart: ID, was: "pending", follow: 15 }, "--follow goes with a run of the pass, and --reject-part takes the pass's place, so --follow would be dropped without a word; pass one."],
     [{ acceptPart: ID, was: "pending", retryFailed: true }, "--retry-failed goes with a run of the pass, and --accept-part takes the pass's place, so --retry-failed would be dropped without a word; pass one."],
@@ -579,6 +579,33 @@ const FIRST_REFUSAL: Record<string, string> = {
   ];
   const wrong = refusals.filter(([o, said]) => reviewProblem(o as never) !== said).map(([o]) => `${JSON.stringify(o)} → ${reviewProblem(o as never)}`);
   ok(wrong.length === 0, `…and refuses, each in its own words: an id that is none, a second decision, no read or one that is no status, a decided read with no time, a time with an undecided read or that is no time, the read with no part's decision, the pass's report beside one, and force or a direction that is not its own (${refusals.length} cases${wrong.length ? `; ${wrong.join(" | ").slice(0, 400)}` : ""})`);
+  // SMD-4446 PR 4: --rejudge, a request and no decision. Alone, or beside a listing or --stale, it is taken. An id
+  // that is none, a decision beside it, the pass's report, one of the pass's own flags, a note, a part's read, force
+  // and a direction are refused, each in its own words: the first four kinds by its own rules, the rest by the rules
+  // they had.
+  ok(reviewProblem({ rejudge: ID }) === null && reviewProblem({ rejudge: ID, list: "stale" }) === null && reviewProblem({ rejudge: ID, stale: 30 }) === null
+      && reviewProblem({ rejudge: null, limit: 5, status: true } as never) === null && reviewProblem({ rejudge: ID, limit: undefined, follow: undefined, retryFailed: false, dump: undefined }) === null,
+     "consolidate's reviewProblem admits --rejudge alone and beside a listing or --stale; null is none, and the pass's flags absent are no problem");
+  const REJUDGE_ASKS = "--rejudge asks the pass to judge a pending proposal's pair again, and";
+  const rejudgeRefusals: [Record<string, unknown>, string][] = [
+    [{ rejudge: "not-a-uuid" }, "--rejudge needs a proposal id (a UUID from --list or the list_supersession_proposals tool)."],
+    [{ rejudge: ID, accept: ID }, `${REJUDGE_ASKS} --accept writes a decision; pass one.`],
+    [{ rejudge: ID, reject: ID }, `${REJUDGE_ASKS} --reject writes a decision; pass one.`],
+    [{ rejudge: ID, acceptPart: ID, was: "pending" }, `${REJUDGE_ASKS} --accept-part writes a decision; pass one.`],
+    [{ rejudge: ID, rejectPart: ID, was: "pending" }, `${REJUDGE_ASKS} --reject-part writes a decision; pass one.`],
+    [{ rejudge: ID, dryRun: true }, "--dry-run writes nothing, and --rejudge sets a proposal stale; pass one (--list shows the proposal without moving it)."],
+    [{ rejudge: ID, status: true, list: "stale" }, "--status writes nothing, and --rejudge sets a proposal stale; pass one (--list shows the proposal without moving it)."],
+    [{ rejudge: ID, limit: 5 }, "--limit goes with a run of the pass, and --rejudge takes the pass's place, so --limit would be dropped without a word; pass one (the next run judges the pair)."],
+    [{ rejudge: ID, follow: 15 }, "--follow goes with a run of the pass, and --rejudge takes the pass's place, so --follow would be dropped without a word; pass one (the next run judges the pair)."],
+    [{ rejudge: ID, retryFailed: true }, "--retry-failed goes with a run of the pass, and --rejudge takes the pass's place, so --retry-failed would be dropped without a word; pass one (the next run judges the pair)."],
+    [{ rejudge: ID, dump: "/tmp/pairs.jsonl", list: "stale" }, "--dump goes with a run of the pass, and --rejudge takes the pass's place, so --dump would be dropped without a word; pass one (the next run judges the pair)."],
+    [{ rejudge: ID, note: "why" }, "--note goes with --accept, --reject, --accept-part or --reject-part: it is recorded with the decision."],
+    [{ rejudge: ID, direction: "newer" }, "--direction takes newer or older, and only with --accept."],
+    [{ rejudge: ID, was: "pending" }, "--was goes with --accept-part or --reject-part: it is the part's read the decision is made on."],
+  ];
+  const rejudgeWrong = rejudgeRefusals.filter(([o, said]) => reviewProblem(o as never) !== said).map(([o]) => `${JSON.stringify(o)} → ${reviewProblem(o as never)}`);
+  ok(rejudgeWrong.length === 0 && reviewProblem({ rejudge: ID, force: true })?.startsWith("--force goes with --accept: it accepts a proposal") === true,
+     `…and refuses, each in its own words: an id that is none, a decision of either kind beside it, the pass's report, each of the pass's own flags, a note, a direction, a part's read, and force (${rejudgeRefusals.length} refusals; wrong: ${rejudgeWrong.join(" | ") || "none"})`);
   // SMD-4446 PR 3a-2, review pass 4: --list takes each of a proposal's statuses, from the store's one list of them,
   // and its own three; its refusal names every word it takes. (The words were typed in the flag's hint, its list and
   // its refusal: a status added to the store's list was taken by the tool and refused here.)
@@ -630,21 +657,29 @@ const FIRST_REFUSAL: Record<string, string> = {
   const keyedParts = await reads({ parts: "pending", env: { ...BASE_ENV, OB1_WORKER_KEY: "k" } }), partsAborted = await reads({ parts: "pending", signal: AbortSignal.abort() });
   ok(keyedParts === "stub queried" && partsAborted === "stub queried",
      `consolidate run() takes --parts as a listing: beside a worker key and a client without a URL it resolves nothing and reads, and under an aborted signal it reads on (${keyedParts.slice(0, 30)}; ${partsAborted.slice(0, 30)})`);
+  // SMD-4446 PR 4, review pass 2: a --rejudge request resolves no key, so a caller's client with no URL beside a
+  // worker key is not refused for it, where a decision, which is audited under the key, is.
+  const keyedRequest = await reads({ rejudge: ID, env: { ...BASE_ENV, OB1_WORKER_KEY: "k" } });
+  ok(keyedRequest === "stub queried" && keyedDecision.code === 2,
+     `consolidate run() takes a --rejudge request beside a worker key and a client without a URL, and reads on, where a decision there is refused (${keyedRequest.slice(0, 30)}; a decision: exit ${keyedDecision.code})`);
   // A run that is not refused goes on to connect, to nothing: said as a row that fails, not as the suite's end.
   const checked = (o: Record<string, unknown>) => inProcess({ url: AT, check: true, follow: 60, ...o }).then((r) => r, (e: Error) => ({ code: -1, out: "", err: `threw: ${e.message}`, seen: -1 }));
   const checkedParts = await checked({ parts: "pending" }), checkedList = await checked({ list: "pending" });
   ok([checkedParts, checkedList].every((r) => r.code === 2 && /check is a follower run's start/.test(r.err) && r.seen === 0),
      `…and refuses check beside --parts as beside --list, before connecting (exit ${checkedParts.code}, ${checkedList.code}; ${checkedParts.seen + checkedList.seen} connection(s))`);
   ok(takesThePassPlace({ parts: "pending" }, 0) && takesThePassPlace({ list: "all" }, 0) && takesThePassPlace({ accept: ID }, 0) && takesThePassPlace({ reject: ID }, 0) && takesThePassPlace({}, 1)
-      && takesThePassPlace({ acceptPart: ID }, 0) && takesThePassPlace({ rejectPart: ID }, 0)
+      && takesThePassPlace({ acceptPart: ID }, 0) && takesThePassPlace({ rejectPart: ID }, 0) && takesThePassPlace({ rejudge: ID }, 0) && !takesThePassPlace({ rejudge: null } as never, 0)
       && !takesThePassPlace({}, 0) && !takesThePassPlace({ parts: null, list: null, accept: null, reject: null, acceptPart: null, rejectPart: null } as never, 0),
-     "…by one rule: a listing of either kind, a decision or --stale takes the pass's place, and none of them given, or each null, does not");
+     "…by one rule: a listing of either kind, a decision, a --rejudge request or --stale takes the pass's place, and none of them given, or each null, does not");
   // A null after is none, as every other option reads null: each listing reads on to its query.
   const nullAfterParts = await reads({ parts: "pending", after: null }), nullAfterList = await reads({ list: "pending", after: null });
   ok(nullAfterParts === "stub queried" && nullAfterList === "stub queried", `…and reads a null after as none, for --parts and for --list (${nullAfterParts.slice(0, 40)}; ${nullAfterList.slice(0, 40)})`);
   // A decision writes: an aborted signal stops it before anything opens, as it stops a run (review pass 1).
   const decisionAborted = await inProcess({ url: AT, accept: ID, signal: AbortSignal.abort() });
   ok(decisionAborted.code === 130 && decisionAborted.err === "\n  stopped before the decision was written: the caller's signal was aborted\n" && decisionAborted.seen === 0, `…while a decision under an aborted signal returns 130 before connecting, in words that name no pass (exit ${decisionAborted.code}, ${decisionAborted.seen} connection(s))`);
+  // SMD-4446 PR 4: a --rejudge request writes too, and stops the same way, in words that name a request.
+  const requestAborted = await inProcess({ url: AT, rejudge: ID, signal: AbortSignal.abort() });
+  ok(requestAborted.code === 130 && requestAborted.err === "\n  stopped before the request was written: the caller's signal was aborted\n" && requestAborted.seen === 0, `…and a --rejudge request under an aborted signal returns 130 before connecting, in words that name a request and no decision (exit ${requestAborted.code}, ${requestAborted.seen} connection(s))`);
   // …beside --dry-run, refused before the signal is read: a decision beside the pass's report is a usage error (SMD-2405; before it, the decision wrote whatever else was asked).
   const dryDecision = await inProcess({ url: AT, reject: ID, dryRun: true, signal: AbortSignal.abort() });
   ok(dryDecision.code === 2 && /^--dry-run writes nothing, and --reject writes a decision/.test(dryDecision.err) && dryDecision.seen === 0, `…and a decision beside --dry-run is refused before connecting, whatever the signal (exit ${dryDecision.code}, ${dryDecision.seen} connection(s))`);
@@ -1496,6 +1531,509 @@ for (const env of [{}, { OB1_EMBEDDING_MODEL: "  m1  ", OB1_EMBEDDING_DIM: " 768
      && JSON.stringify(waitHeard) === JSON.stringify([{ ok: false, refused: "model" }]) && w8.errs.includes("  not served") && JSON.stringify(stamps) === JSON.stringify([true, false, true, false])
      && saidAtStop.at(-1) === "STOPPED" && saidAtStop.filter((l) => l === "STOPPED").length === 1,
      `startWait: nothing to wait for and an answer go on, a refusal is said, heard by its kind and 2, a stop 130 with the engine's line, each said in the follower's words and through the stamper (${JSON.stringify({ nothing, answered, refusedWait, stoppedWait, waitHeard, stamps, saidAtStop })})`);
+}
+
+// ---------------------------------------------------------------------------
+// db/claim-run.ts's stop (SMD-5387 PR 3): the first stop, the hard stop and its
+// release, the engines' two differences (`once`, `hardFirst`), a stop after the
+// run returned, the caller's signal as a first stop, a writer that throws at
+// either line, and the pass's halt.
+// ---------------------------------------------------------------------------
+{
+  const { PassStops } = await import("./claim-run.ts");
+  /** A PassStops with a recording writer and release, and the order its signals were aborted in. */
+  const make = (o: { once: boolean; hardFirst: boolean; detach?: AbortSignal }) => {
+    const errs: string[] = [], asides: string[] = [], released: (boolean | undefined)[] = [], order: string[] = [];
+    const stops = new PassStops({
+      detach: o.detach ?? new AbortController().signal, ttl: 777,
+      err: (l) => errs.push(l), errAside: (l) => asides.push(l),
+      release: async (how) => { released.push(how?.cut); return "released"; },
+      once: o.once, hardFirst: o.hardFirst,
+    });
+    for (const [name, c] of [["stop", stops.onStop], ["hard", stops.onHardStop], ["halt", stops.halt]] as const) c.signal.addEventListener("abort", () => order.push(name));
+    return { stops, errs, asides, released, order };
+  };
+  const first = make({ once: true, hardFirst: true });
+  const firstStop = first.stops.stop();
+  ok(firstStop === null && first.stops.stopping && !first.stops.hardStopped && first.stops.onStop.signal.aborted && first.stops.halt.signal.aborted && !first.stops.onHardStop.signal.aborted
+     && first.errs.join("|") === "\n  stopping after the current thought; unfinished claims go back to the pool (again to exit now)" && first.released.length === 0,
+     `PassStops: a first stop sets stopping, aborts onStop and halt, not onHardStop, says it and releases nothing (${JSON.stringify(first.errs)})`);
+  const hard = first.stops.stop({ cut: true });
+  const hardAgain = first.stops.stop();
+  ok(hard instanceof Promise && (await hard) === "released" && hardAgain === hard && first.stops.hardStopped && first.stops.onHardStop.signal.aborted
+     && JSON.stringify(first.released) === JSON.stringify([true]) && first.errs.at(-1) === "\n  second signal — exiting now; leases not returned in time expire within 777 s" && first.errs.length === 2,
+     `…a second is the hard stop: hardStopped, onHardStop aborted, the leases released with the stop's cut, said once; with once, a third returns the same release (${JSON.stringify({ released: first.released, errs: first.errs.length })})`);
+  const again = make({ once: false, hardFirst: true });
+  again.stops.stop();
+  const one = again.stops.stop(), two = again.stops.stop();
+  ok(one instanceof Promise && two instanceof Promise && one !== two && JSON.stringify(again.released) === JSON.stringify([undefined, undefined]) && again.errs.length === 3,
+     `…without once, a second hard call releases again and says so again, each with no cut, as the stop gave none (${JSON.stringify(again.released)})`);
+  // The order the hard stop aborts its signals in: onHardStop first where hardFirst, onStop first otherwise. A
+  // first stop would abort onStop and halt early, so the row sets `stopping` and calls the hard stop alone.
+  const hardFirst = make({ once: true, hardFirst: true }), stopFirst = make({ once: true, hardFirst: false });
+  hardFirst.stops.stopping = true;
+  stopFirst.stops.stopping = true;
+  hardFirst.stops.stop();
+  stopFirst.stops.stop();
+  ok(JSON.stringify(hardFirst.order) === JSON.stringify(["hard", "stop", "halt"]) && JSON.stringify(stopFirst.order) === JSON.stringify(["stop", "hard", "halt"]),
+     `…the hard stop aborts onHardStop then onStop where hardFirst, onStop then onHardStop otherwise, then halt (${JSON.stringify(hardFirst.order)}, ${JSON.stringify(stopFirst.order)})`);
+  const returned = new AbortController();
+  returned.abort();
+  const late = make({ once: true, hardFirst: true, detach: returned.signal });
+  ok(late.stops.stop() === null && !late.stops.stopping && late.errs.length === 0, "…after the run has returned there is no pass to stop: null, nothing set or said");
+  // The caller's signal: a first stop in words that promise no second, said aside; none once stopping; and none after
+  // the run returned, the listener gone with `detach`.
+  const caller = new AbortController(), runEnds = new AbortController();
+  const heard = make({ once: true, hardFirst: true, detach: runEnds.signal });
+  heard.stops.hearCaller(caller.signal);
+  caller.abort();
+  const asideOnce = [...heard.asides];
+  heard.stops.abort();
+  const stoppedFirst = make({ once: true, hardFirst: true });
+  stoppedFirst.stops.stop();
+  stoppedFirst.stops.abort();
+  const gone = new AbortController(), goneEnds = new AbortController();
+  const afterRun = make({ once: true, hardFirst: true, detach: goneEnds.signal });
+  afterRun.stops.hearCaller(gone.signal);
+  goneEnds.abort();
+  gone.abort();
+  ok(JSON.stringify(asideOnce) === JSON.stringify(["\n  stopping after the current thought; unfinished claims go back to the pool"]) && heard.stops.stopping && heard.stops.halt.signal.aborted && heard.stops.onStop.signal.aborted && !heard.stops.onHardStop.signal.aborted && !heard.stops.hardStopped && heard.errs.length === 0
+     && heard.asides.length === 1 && stoppedFirst.asides.length === 0 && !afterRun.stops.stopping && afterRun.asides.length === 0,
+     `…the caller's signal is a first stop alone, said aside in words that promise no second; none once stopping, and none after the run returned (${JSON.stringify({ asideOnce, again: heard.asides.length, afterRun: afterRun.stops.stopping })})`);
+  // A writer that throws at the second signal's line: the release was started before the line, and with once kept
+  // before it, so a hard call after the throw returns that release and releases nothing again.
+  // (Each call is caught, so an order or a memo gone wrong fails this row rather than the suite.)
+  const throwingReleased: (boolean | undefined)[] = [];
+  const throwingStops = new PassStops({
+    detach: new AbortController().signal, ttl: 900, errAside: () => {},
+    err: (l) => { if (l.includes("second signal")) throw new Error("writer failed"); },
+    release: async (how) => { throwingReleased.push(how?.cut); return "released"; }, once: true, hardFirst: true,
+  });
+  throwingStops.stop();
+  const tryStop = (): { result?: Promise<unknown> | null; thrown?: string } => {
+    try { return { result: throwingStops.stop() }; } catch (e) { return { thrown: (e as Error).message }; }
+  };
+  // A new pass's halt, as a run makes one, so the hard stop's own abort of it shows.
+  throwingStops.halt = new AbortController();
+  const atThrow = tryStop();
+  const releasedAtThrow = throwingReleased.length;
+  const stateAtThrow = { hard: throwingStops.hardStopped, onHardStop: throwingStops.onHardStop.signal.aborted, halt: throwingStops.halt.signal.aborted };
+  const afterThrow = tryStop();
+  const afterSettled = afterThrow.result instanceof Promise ? await afterThrow.result : afterThrow.result;
+  ok(atThrow.thrown === "writer failed" && releasedAtThrow === 1 && stateAtThrow.hard && stateAtThrow.onHardStop && stateAtThrow.halt && afterThrow.thrown === undefined && afterSettled === "released" && throwingReleased.length === 1,
+     `…a writer that throws at the second signal's line keeps no lease and stops the workers: the hard stop's state was set and the release had started, and with once the next hard call returns it, releasing nothing again (${JSON.stringify({ atThrow, releasedAtThrow, stateAtThrow, afterThrow: afterThrow.thrown ?? "returned", released: throwingReleased.length })})`);
+  // The hard stop's state under each pair of options the engines pass (consolidation's, extraction's, re-tag's, and
+  // the fourth): hardStopped, both signals and the pass's halt aborted, and the stop's cut handed to the release.
+  const configs = [[false, true], [true, false], [true, true], [false, false]] as const;
+  const underEach = configs.map(([once, hardFirst]) => {
+    const c = make({ once, hardFirst });
+    c.stops.stop();
+    c.stops.halt = new AbortController();
+    c.stops.stop({ cut: true });
+    return { once, hardFirst, ok: c.stops.hardStopped && c.stops.onStop.signal.aborted && c.stops.onHardStop.signal.aborted && c.stops.halt.signal.aborted && JSON.stringify(c.released) === JSON.stringify([true]) };
+  });
+  ok(underEach.every((u) => u.ok), `…the hard stop sets its state, aborts both signals and the pass's halt, and hands the cut on, under each pair of once and hardFirst (${JSON.stringify(underEach)})`);
+  // A writer that throws at the first stop's line: the state was set before it, so the run stops claiming, and the
+  // operator's next signal is the hard stop.
+  const firstThrows = new PassStops({
+    detach: new AbortController().signal, ttl: 777, errAside: () => {}, release: async () => "released", once: true, hardFirst: true,
+    err: (l) => { if (l.includes("stopping after the current thought")) throw new Error("writer failed"); },
+  });
+  let firstThrown = "";
+  try { firstThrows.stop(); } catch (e) { firstThrown = (e as Error).message; }
+  const firstState = { stopping: firstThrows.stopping, onStop: firstThrows.onStop.signal.aborted, halt: firstThrows.halt.signal.aborted };
+  // Caught too: a first stop again would throw again, and this row would end the suite.
+  let nextIsHard: Promise<unknown> | null | string = null;
+  try { nextIsHard = firstThrows.stop(); } catch (e) { nextIsHard = `threw ${(e as Error).message}`; }
+  ok(firstThrown === "writer failed" && firstState.stopping && firstState.onStop && firstState.halt && nextIsHard instanceof Promise && firstThrows.hardStopped,
+     `…a writer that throws at the first stop's line finds its state already set: the run stops claiming, and the next signal is the hard stop (${JSON.stringify({ firstThrown, firstState, hard: firstThrows.hardStopped })})`);
+  // The pass's halt, made new for each pass: the stop aborts the current one; and a hard call after the run returned,
+  // while stopping, is refused as a first one is.
+  const passes = make({ once: true, hardFirst: true });
+  const firstHalt = passes.stops.halt;
+  firstHalt.abort();
+  passes.stops.halt = new AbortController();
+  passes.stops.stop();
+  const ended = new AbortController();
+  const endedRun = make({ once: true, hardFirst: true, detach: ended.signal });
+  endedRun.stops.stop();
+  const keptRelease = endedRun.stops.stop();
+  ended.abort();
+  ok(passes.stops.halt !== firstHalt && passes.stops.halt.signal.aborted && keptRelease instanceof Promise && endedRun.stops.stop() === null && endedRun.released.length === 1,
+     `…the stop aborts the pass's current halt, and after the run returned a hard call is refused, the release kept under once not returned again (${JSON.stringify({ halt: passes.stops.halt.signal.aborted, released: endedRun.released.length })})`);
+}
+
+// ---------------------------------------------------------------------------
+// db/claim-run.ts's passes (SMD-5387 PR 4): the follower's row, the passes it
+// stamps and polls with their own halt, end, gate and leases' return, the
+// workers, the progress line and the summary's closing lines; and
+// claim-loop.ts's callFault, the end of a thought's call loop.
+// ---------------------------------------------------------------------------
+{
+  const { failedRows, FollowedPasses, followerStamper, leftInPool, passWorkers, PassStops, rateProgress, stoppedForDatabase, workersBanner } = await import("./claim-run.ts");
+  const { callFault } = await import("./claim-loop.ts");
+  const { AbortedInHand } = await import("./lease.ts");
+  type Stamper = import("./pass-stamp.ts").PassStamper;
+  type Block = import("./pass-stamp.ts").MalformedBlock;
+  /** A Bun SQL stand-in: each statement answers `answer`'s rows (or throws), and is kept. */
+  const fakeSql = (answer: () => unknown[]) => {
+    const said: string[] = [];
+    const values: unknown[][] = [];
+    const sql = (async (strings: TemplateStringsArray, ...given: unknown[]) => {
+      said.push(strings.join("?").replace(/\s+/g, " ").trim());
+      values.push(given);
+      return answer();
+    }) as unknown as import("bun").SQL;
+    return { sql, said, values };
+  };
+  /** A stamper that records what it is told, and in `timeline` when `during` is entered and each write lands. */
+  const recorder = (timeline: string[] = []) => {
+    const words: string[] = [];
+    const stamper = {
+      key: "heartbeat:test",
+      // Each lands a moment after it is called, as a row's write does, so a write the code does not await is missing.
+      stamp: async (o: string, m?: Block | null) => { await Bun.sleep(1); const w = `stamp:${o}${m === undefined ? "" : `:${JSON.stringify(m)}`}`; words.push(w); timeline.push(w); },
+      end: async (o: string, m?: Block | null) => { await Bun.sleep(1); const w = `end:${o}${m === undefined ? "" : `:${JSON.stringify(m)}`}`; words.push(w); timeline.push(w); },
+      during: async <T>(p: Promise<T>) => { words.push("during"); timeline.push("during"); return p; },
+      alive: async () => {},
+      refused: (why: string) => { words.push(`refused:${why}`); },
+    } as unknown as Stamper;
+    return { stamper, words };
+  };
+  const stops = () => new PassStops({ detach: new AbortController().signal, ttl: 777, err: () => {}, errAside: () => {}, release: async () => "released", once: true, hardFirst: true });
+
+  // followerStamper: the caller's stamper under --follow, none for a one-shot run, the engine's own row otherwise,
+  // whose first failed write is said in the default words or the engine's own.
+  const given = recorder().stamper;
+  const failing = fakeSql(() => { throw new Error("permission denied for table ob1_config\nDETAIL: more"); });
+  const errs: string[] = [];
+  const own = followerStamper({ sql: failing.sql, worker: "consolidate", job: "consolidate:j", follow: 300, stamper: undefined, err: (l) => errs.push(l) });
+  await own?.stamp("ok");
+  const ownLines: string[] = [];
+  const custom = followerStamper({ sql: failing.sql, worker: "retag", job: "retag:j", follow: 5, stamper: undefined, err: () => {}, onError: (e) => ownLines.push(e.message.split("\n")[0]) });
+  await custom?.stamp("ok");
+  ok(followerStamper({ sql: failing.sql, worker: "consolidate", job: "j", follow: 5, stamper: given, err: () => {} }) === given
+     && followerStamper({ sql: failing.sql, worker: "consolidate", job: "j", follow: 0, stamper: given, err: () => {} }) === null
+     && followerStamper({ sql: failing.sql, worker: "consolidate", job: "j", follow: 5, stamper: null, err: () => {} }) === null
+     && followerStamper({ sql: failing.sql, worker: "consolidate", job: "j", follow: 0, stamper: undefined, err: () => {} }) === null
+     && own?.key === "heartbeat:consolidate:j" && failing.said.some((q) => q.startsWith("INSERT INTO ob1_config"))
+     && (JSON.parse(String(failing.values[0]?.[1] ?? "{}")) as { every_s?: number }).every_s === 300
+     && JSON.stringify(errs) === JSON.stringify(["  heartbeat heartbeat:consolidate:j not written: permission denied for table ob1_config — a role needs the worker grant group (INSERT, UPDATE on ob1_config); the follower goes on"])
+     && custom?.key === "heartbeat:retag:j" && JSON.stringify(ownLines) === JSON.stringify(["permission denied for table ob1_config"]),
+     `followerStamper: the caller's stamper under --follow, none without --follow or given none, else the engine's own row, its interval the follower's, its failed write said in the default words or the engine's (${JSON.stringify({ errs, ownLines, key: own?.key, value: failing.values[0]?.[1] })})`);
+
+  /** A FollowedPasses over a recording pass, stamper and wait; `pass` stands in for the engine's, handed `seen`. */
+  const passesWith = (o: { follow: number; own?: boolean; gateEachPass?: boolean; admit?: import("./lease.ts").Admit; atGate?: () => Promise<string>; block?: () => Block | null; pass?: (seen: string[]) => Promise<string>; stamped?: boolean }) => {
+    const timeline: string[] = [];
+    const r = recorder(timeline);
+    const s = stops();
+    const seen: string[] = [];
+    let providerStops = 0;
+    let idle = false;
+    const outage = { reason: null as string | null };
+    const p = new FollowedPasses<string>({
+      stamper: o.stamped === false ? null : r.stamper, own: o.own ?? true, follow: o.follow, stops: s, sql: fakeSql(() => [{ "?column?": 1 }]).sql, writer: { out: (l) => seen.push(`out:${l}`), err: (l) => seen.push(`err:${l}`) },
+      pass: async () => { seen.push("pass"); return o.pass ? o.pass(seen) : "counts"; },
+      unreturned: { returnAll: async () => { seen.push("returnAll"); timeline.push("return:start"); await Bun.sleep(1); timeline.push("return:end"); } },
+      providerStops: () => providerStops, idle: () => idle, outage,
+      waitForProvider: async (wake) => { seen.push(`wait:${wake === s.onStop.signal}`); },
+      block: o.block, admit: o.admit, gateEachPass: o.gateEachPass ?? false, atGate: o.atGate ?? (async () => "at gate"),
+    });
+    return { p, s, words: r.words, seen, timeline, outage, setStops: (n: number) => { providerStops = n; }, setIdle: (v: boolean) => { idle = v; } };
+  };
+
+  // A pass: its own halt, then the leases' return, then the pass, inside the row's `during`; and under the admit gate
+  // its own end and gate, made anew, the gate waking on the end, the first stop and the halt.
+  const one = passesWith({ follow: 0 });
+  const firstHalt = one.s.halt;
+  const counts = await one.p.followed();
+  ok(counts === "counts" && one.s.halt !== firstHalt && JSON.stringify(one.seen) === JSON.stringify(["returnAll", "pass"]) && one.words[0] === "during"
+     && JSON.stringify(one.timeline) === JSON.stringify(["return:start", "during", "return:end"]) && one.p.gate === one.s.onStop.signal,
+     `FollowedPasses: a pass makes its own halt, returns the leases, then runs, the return and the pass inside the row's during; ungated, the gate is the first stop's (${JSON.stringify({ seen: one.seen, words: one.words, timeline: one.timeline })})`);
+  const asked: AbortSignal[] = [];
+  const open: import("./lease.ts").Admit = async (signal) => { asked.push(signal); };
+  const gated = passesWith({ follow: 0, gateEachPass: true, admit: open, pass: async (seen) => { seen.push(`halt-new:${gated.s.halt !== gatedHalt}`); return "counts"; } });
+  const gatedHalt = gated.s.halt;
+  const firstEnds = gated.p.ends;
+  await gated.p.followed();
+  const passGate = gated.p.gate;
+  const endsBefore = passGate.aborted;
+  gated.p.ends.abort();
+  ok(asked.length === 1 && asked[0] === passGate && gated.p.ends !== firstEnds && !endsBefore && passGate.aborted && JSON.stringify(gated.seen) === JSON.stringify(["returnAll", "pass", "halt-new:true"]),
+     `…with gateEachPass, each pass makes its own end and gate, the admit gate asked on it after the leases' return, and the pass's end aborts it (${JSON.stringify({ asked: asked.length, seen: gated.seen })})`);
+  const haltWakes = passesWith({ follow: 0, gateEachPass: true });
+  await haltWakes.p.followed();
+  const haltGate = haltWakes.p.gate;
+  haltWakes.s.halt.abort();
+  const stopWakes = passesWith({ follow: 0, gateEachPass: true });
+  await stopWakes.p.followed();
+  const stopGate = stopWakes.p.gate;
+  stopWakes.s.stop();
+  const notGated = passesWith({ follow: 0, gateEachPass: false, admit: open });
+  await notGated.p.followed();
+  ok(haltGate.aborted && stopGate.aborted && notGated.p.gate === notGated.s.onStop.signal && asked.length === 2 && asked[1] === notGated.s.onStop.signal,
+     `…the gate wakes on the pass's halt and on the first stop; ungated it is the first stop's, which the admit gate is asked on (${JSON.stringify({ halt: haltGate.aborted, stop: stopGate.aborted })})`);
+  /** A gate that stays closed until its signal aborts, as liveGate's does: one already aborted refuses at once. */
+  const shut: import("./lease.ts").Admit = (signal) => new Promise((_, reject) => {
+    if (signal.aborted) reject(new Error("stopped"));
+    else signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
+  });
+  const atGate = passesWith({ follow: 0, gateEachPass: true, admit: shut });
+  const waiting = atGate.p.followed();
+  await Bun.sleep(5);
+  atGate.s.stop();
+  const atGateCounts = await waiting;
+  ok(atGateCounts === "at gate" && JSON.stringify(atGate.seen) === JSON.stringify(["returnAll"]),
+     `…a stop while the pass waits at the admit gate ends it with no pass: the engine's counts for it (${JSON.stringify({ atGateCounts, seen: atGate.seen })})`);
+  // A stop before the pass begins: its new halt is not aborted, so the first stop alone wakes the gate, at once.
+  const stoppedFirst = passesWith({ follow: 0, gateEachPass: true, admit: shut });
+  stoppedFirst.s.stop();
+  const stoppedFirstCounts = await Promise.race([stoppedFirst.p.followed(), Bun.sleep(500).then(() => "still waiting")]);
+  ok(stoppedFirstCounts === "at gate" && !stoppedFirst.s.halt.signal.aborted,
+     `…a stop before the pass begins wakes its admit gate at once, through the first stop: the pass's new halt is not aborted (${JSON.stringify({ stoppedFirstCounts })})`);
+
+  // The pass's word: failed when a worker stopped on the provider during it, ok for one with work, kept by an idle one.
+  const worded = passesWith({ follow: 0 });
+  worded.setStops(0);
+  await worded.p.followed();
+  const afterWork = worded.p.outcome;
+  // Each pass says itself whether it was idle, as an engine's pass sets lastPassIdle as it runs.
+  const idleSteps = [false, true, false];
+  let wordPass = 0;
+  const stopping = passesWith({ follow: 0, pass: async () => { stopping.setIdle(idleSteps[wordPass++]); stopping.setStops(1); return "counts"; } });
+  await stopping.p.followed();
+  await stopping.p.followed();
+  const keptIdle = stopping.p.outcome;
+  await stopping.p.followed();
+  ok(afterWork === "ok" && keptIdle === "failed" && stopping.p.outcome === "ok" && wordPass === 3,
+     `…a pass's word: failed when a worker stopped on the provider, kept by an idle pass, ok for one with work (${JSON.stringify({ afterWork, keptIdle, last: stopping.p.outcome })})`);
+
+  // A pass that throws: the row ended failed and the error thrown, but a database outage under --follow is no end.
+  const thrower = passesWith({ follow: 0, block: () => ({ answers: 1, bad: 1, alarm: true }), pass: async () => { throw new Error("boom"); } });
+  const thrown = await thrower.p.followed().then(() => "returned", (e: Error) => e.message);
+  const outageErr = Object.assign(new Error("Connection closed"), { name: "PostgresError", code: "ERR_POSTGRES_CONNECTION_CLOSED" });
+  const down = passesWith({ follow: 5, pass: async () => { throw outageErr; } });
+  down.s.stop();
+  const downCounts = await down.p.followed();
+  // The wait wakes on the first stop alone: a pass's halt, which a worker's provider outage aborts, ends no wait.
+  const haltDown = passesWith({ follow: 5, pass: async () => { throw outageErr; } });
+  haltDown.s.halt.abort();
+  const haltWait = await Promise.race([haltDown.p.followed().then((c) => `returned ${c}`), Bun.sleep(300).then(() => "still waiting")]);
+  haltDown.s.stop();
+  const oneShotDown = passesWith({ follow: 0, pass: async () => { throw outageErr; } });
+  const oneShot = await Promise.race([oneShotDown.p.followed().then(() => "returned", (e: Error) => e.message), Bun.sleep(300).then(() => "still waiting")]);
+  oneShotDown.s.stop();
+  ok(thrown === "boom" && JSON.stringify(thrower.words) === JSON.stringify(["during", "end:failed"]) && downCounts === null && !down.words.includes("end:failed")
+     && oneShot === "Connection closed" && oneShotDown.words.includes("end:failed") && haltWait === "still waiting",
+     `…a pass that throws ends the row failed, with no block, and rejects; a database outage under --follow ends no row, and a stop during its wait gives null, the pass's halt aborted not; without --follow it ends the run (${JSON.stringify({ thrown, words: thrower.words, downCounts, downWords: down.words, oneShot, haltWait })})`);
+
+  // A worker found the provider not answering: the row stamped failed with the block, and the engine's wait inside
+  // `during`, woken by the first stop; nothing when no outage stands or the pass is stopping.
+  const block: Block = { answers: 4, bad: 1, alarm: false };
+  const waited = passesWith({ follow: 5, block: () => block, pass: async () => { waited.outage.reason = "down"; return "counts"; } });
+  await waited.p.followed();
+  const noOutage = passesWith({ follow: 5 });
+  await noOutage.p.followed();
+  const stoppedOutage = passesWith({ follow: 5, pass: async () => { stoppedOutage.outage.reason = "down"; stoppedOutage.s.stop(); return "counts"; } });
+  await stoppedOutage.p.followed();
+  ok(JSON.stringify(waited.words) === JSON.stringify(["during", `stamp:failed:${JSON.stringify(block)}`, "during"]) && waited.seen.includes("wait:true")
+     && !noOutage.seen.some((l) => l.startsWith("wait")) && !stoppedOutage.seen.some((l) => l.startsWith("wait")),
+     `…after a pass a worker found the provider down: stamped failed with the block, then the engine's wait inside during, on the first stop's signal; none without an outage or once stopping (${JSON.stringify({ words: waited.words, seen: waited.seen })})`);
+
+  // The polls: each pass stamped with its word and block, the first's included; beforePass before each poll's pass
+  // and afterPass after each pass, the first's included; pollNow runs the next at once; a stop or --limit ends them.
+  const order: string[] = [];
+  let passesRun = 0;
+  // Each afterPass judges a block, as extraction's does, so a stamp shows whether it came after it; the second pass
+  // stops a worker on the provider, so its stamp says failed. A stop after the fifth pass bounds the row: one that did
+  // not read --limit fails it rather than polling for ever.
+  let judgedBlocks = 0;
+  const polled = passesWith({
+    follow: 5, block: () => ({ answers: judgedBlocks, bad: 0, alarm: false }),
+    pass: async () => { passesRun++; polled.p.pollNow = true; if (passesRun === 2) polled.setStops(1); order.push(`pass${passesRun}`); if (passesRun >= 5) polled.s.stop(); return `c${passesRun}`; },
+  });
+  const firstCounts = await polled.p.followed();
+  const t0 = Date.now();
+  const last = await polled.p.poll(firstCounts, {
+    limitReached: () => passesRun >= 3,
+    // beforePass takes a while, so a pass that did not wait for it starts first.
+    beforePass: async () => { polled.timeline.push("before:start"); await Bun.sleep(20); order.push("before"); polled.timeline.push("before"); },
+    afterPass: () => { judgedBlocks++; order.push("after"); polled.timeline.push("after"); },
+  });
+  // Each stamp has landed before the poll goes on: after its afterPass, before the next beforePass begins.
+  const hooksAndStamps = polled.timeline.filter((e) => /^(after|before|stamp)/.test(e)).map((e) => e.startsWith("stamp:") ? e.split(":")[1] : e);
+  const stamps = polled.words.filter((w) => w.startsWith("stamp"));
+  const judgedStamp = (word: string, n: number) => `stamp:${word}:${JSON.stringify({ answers: n, bad: 0, alarm: false })}`;
+  ok(last === "c3" && JSON.stringify(order) === JSON.stringify(["pass1", "after", "before", "pass2", "after", "before", "pass3", "after"])
+     && JSON.stringify(stamps) === JSON.stringify([judgedStamp("ok", 1), judgedStamp("failed", 2), judgedStamp("ok", 3)]) && Date.now() - t0 < 2000
+     && JSON.stringify(hooksAndStamps) === JSON.stringify(["after", "ok", "before:start", "before", "after", "failed", "before:start", "before", "after", "ok"]),
+     `…poll: each pass stamped with its own word and the block judged after it, the hooks around each, pollNow taken without a sleep, --limit ending them with the last pass's counts (${JSON.stringify({ last, order, stamps, hooksAndStamps })})`);
+  // A poll's pass is a followed one too: a worker that finds the provider down in it is followed by the wait.
+  let outagePasses = 0;
+  const pollOutage = passesWith({ follow: 5, stamped: false, pass: async () => { outagePasses++; pollOutage.p.pollNow = true; if (outagePasses === 2) pollOutage.outage.reason = "down"; if (outagePasses >= 5) pollOutage.s.stop(); return `c${outagePasses}`; } });
+  const outageLast = await pollOutage.p.poll(await pollOutage.p.followed(), { limitReached: () => outagePasses >= 2 });
+  ok(outageLast === "c2" && pollOutage.seen.filter((l) => l.startsWith("wait")).length === 1,
+     `…a poll's pass is followed as the first is: a provider outage found in it is waited out (${JSON.stringify({ outageLast, seen: pollOutage.seen })})`);
+  // pollNow is taken once: the next poll sleeps again, and a stop wakes the sleep.
+  let resetRuns = 0;
+  const resetPoll = passesWith({ follow: 1, stamped: false, pass: async () => { resetRuns++; return "c"; } });
+  resetPoll.p.pollNow = true;
+  const resetRun = resetPoll.p.poll("first", { limitReached: () => resetRuns >= 50 });
+  setTimeout(() => resetPoll.s.stop(), 300);
+  const resetLast = await resetRun;
+  ok(resetRuns === 1 && resetLast === "c" && !resetPoll.p.pollNow,
+     `…pollNow runs the next poll at once, once: the one after it sleeps (${JSON.stringify({ resetRuns, resetLast })})`);
+  const stoppedPoll = passesWith({ follow: 5, stamped: false, pass: async () => { stoppedPoll.p.pollNow = true; return "c"; } });
+  let beforeCalls = 0;
+  stoppedPoll.p.pollNow = true;
+  const stoppedAt = stoppedPoll.p.poll("first", { limitReached: () => false, beforePass: async () => { if (++beforeCalls === 2) stoppedPoll.s.stop(); } });
+  const sleepy = passesWith({ follow: 1, stamped: false });
+  const sleepT0 = Date.now();
+  const sleepRun = sleepy.p.poll("first", { limitReached: () => false });
+  setTimeout(() => sleepy.s.stop(), 300);
+  const sleptOut = await sleepRun;
+  ok((await stoppedAt) === "c" && beforeCalls === 2 && sleptOut === "first" && Date.now() - sleepT0 < 900 && sleepy.seen.length === 0,
+     `…a stop ends the polls, during a poll's pass or its sleep, which the first stop wakes (${JSON.stringify({ beforeCalls, sleptOut, ms: Date.now() - sleepT0 })})`);
+
+  // The end: on a refusal the engine's own row names the provider and ends failed, a caller's row ends failed
+  // unnamed; a clean end is stopped; the block, where given, rides the end.
+  const ownEnd = passesWith({ follow: 5, block: () => block });
+  await ownEnd.p.end("refused");
+  const callersEnd = passesWith({ follow: 5, own: false });
+  await callersEnd.p.end("refused");
+  const cleanEnd = passesWith({ follow: 5 });
+  await cleanEnd.p.end(null);
+  ok(JSON.stringify(ownEnd.words) === JSON.stringify(["refused:provider", `end:failed:${JSON.stringify(block)}`]) && JSON.stringify(callersEnd.words) === JSON.stringify(["end:failed"]) && JSON.stringify(cleanEnd.words) === JSON.stringify(["end:stopped"]),
+     `…end: the engine's own row names the provider's refusal, a caller's does not; failed on a refusal, else stopped, the block with it (${JSON.stringify({ own: ownEnd.words, callers: callersEnd.words, clean: cleanEnd.words })})`);
+
+  // passWorkers: every worker, or a single one while the last outage's suspects are retried, which it says; a worker
+  // that throws stops the rest, and the pass rejects with its error once every worker has ended.
+  const started: number[] = [];
+  const lines: string[] = [];
+  await passWorkers({ workers: 3, isolated: false, suspected: 0, err: (l) => lines.push(l) }, async (n) => { started.push(n); }, () => {});
+  const isolatedStarted: number[] = [];
+  await passWorkers({ workers: 3, isolated: true, suspected: 2, err: (l) => lines.push(l) }, async (n) => { isolatedStarted.push(n); }, () => {});
+  await passWorkers({ workers: 1, isolated: true, suspected: 1, err: (l) => lines.push(l) }, async () => {}, () => {});
+  const ended: number[] = [];
+  const sawStop: boolean[] = [];
+  let stopsCalled = 0;
+  let stopped = false;
+  // The others run on until the stop reaches them, as a worker finishes the thought in hand and claims no more.
+  const rejected = await passWorkers({ workers: 3, isolated: false, suspected: 0, err: () => {} }, async (n) => {
+    if (n === 0) throw new Error("worker 0 failed");
+    const t = Date.now();
+    while (!stopped && Date.now() - t < 200) await Bun.sleep(5);
+    sawStop.push(stopped);
+    ended.push(n);
+  }, () => { stopsCalled++; stopped = true; }).then(() => "resolved", (e: Error) => e.message);
+  ok(JSON.stringify(started) === JSON.stringify([0, 1, 2]) && JSON.stringify(isolatedStarted) === JSON.stringify([0])
+     && JSON.stringify(lines) === JSON.stringify([
+       "  retrying the last outage's 2 suspect thought(s) one at a time, one worker, before the pass goes back to 3; one that errs again alone is blamed only on a one-token call made at once",
+       "  retrying the last outage's 1 suspect thought(s) one at a time; one that errs again alone is blamed only on a one-token call made at once",
+     ])
+     && rejected === "worker 0 failed" && stopsCalled === 1 && JSON.stringify(ended.sort()) === JSON.stringify([1, 2]) && JSON.stringify(sawStop) === JSON.stringify([true, true]),
+     `passWorkers: every worker, or one said while the suspects are retried; a throw stops the rest while they run and rejects once every worker has ended (${JSON.stringify({ started, isolatedStarted, lines, rejected, stopsCalled, ended, sawStop })})`);
+
+  // rateProgress: at most every 3 s unless forced; the thoughts finished of those the run takes, the rate, the
+  // engine's counts, the failures and the time left.
+  const said: string[] = [];
+  const tally = { done: 0, failed: 0, total: 10 };
+  const progress = rateProgress({ out: (l) => said.push(l), limit: 4, started: Date.now() - 1000, tally: () => tally, counts: () => "X counts" });
+  progress();
+  tally.done = 2;
+  tally.failed = 1;
+  progress();
+  progress(true);
+  const afterForced: string[] = [];
+  const forcedFirst = rateProgress({ out: (l) => afterForced.push(l), limit: 0, started: Date.now() - 1000, tally: () => ({ done: 0, failed: 0, total: 3 }), counts: () => "W" });
+  forcedFirst(true);
+  forcedFirst();
+  const withFailures: string[] = [];
+  rateProgress({ out: (l) => withFailures.push(l), limit: 0, started: Date.now() - 1000, tally: () => ({ done: 2, failed: 2, total: 10 }), counts: () => "Z" })(true);
+  const unlimited: string[] = [];
+  rateProgress({ out: (l) => unlimited.push(l), limit: 0, started: Date.now() - 1000, tally: () => ({ done: 0, failed: 0, total: 7 }), counts: () => "Y" })();
+  ok(said.length === 2 && said[0] === "  0/4  0.00/s  X counts" && /^ {2}3\/4 {2}[12]\.\d\d\/s {2}X counts {2}1 failed {2}~1s left$/.test(said[1]) && JSON.stringify(unlimited) === JSON.stringify(["  0/7  0.00/s  Y"])
+     && /^ {2}4\/10 {2}[12]\.\d\d\/s {2}Z {2}2 failed {2}~3s left$/.test(withFailures[0] ?? "") && afterForced.length === 1,
+     `rateProgress: throttled to every 3 s unless forced, a forced line restarting the clock; the thoughts of those taken (--limit's), the rate, the counts, the failures and the time left (${JSON.stringify({ said, unlimited, withFailures, afterForced })})`);
+
+  // workersBanner: the workers' line, the model call's timeout only where the engine sets one (re-tag's sets none).
+  const banners = [
+    workersBanner({ workers: 2, batch: 4, ttl: 900, heartbeat: 300, timeoutS: 120, limit: 5, follow: 15 }),
+    workersBanner({ workers: 1, batch: 1, ttl: 60, heartbeat: 20, limit: 0, follow: 0 }),
+  ];
+  ok(JSON.stringify(banners) === JSON.stringify([
+       "\n  2 worker(s), 4 per claim, 900 s leases renewed every 300 s, 120 s per model call, stopping after 5, then polling every 15 s\n",
+       "\n  1 worker(s), 1 per claim, 60 s leases renewed every 20 s\n",
+     ]),
+     `workersBanner: the workers, the claim, the lease and its heartbeat, the call's timeout where set, --limit and --follow where given (${JSON.stringify(banners)})`);
+
+  // The summary's closing lines.
+  const dbLines: string[] = [];
+  const codes = [
+    stoppedForDatabase({ err: (l) => dbLines.push(l), summary: true, unread: "the queue", configError: null, hardStopped: false }),
+    stoppedForDatabase({ err: (l) => dbLines.push(l), summary: false, configError: null, hardStopped: true }),
+    stoppedForDatabase({ err: (l) => dbLines.push(l), summary: true, configError: "x".repeat(400), hardStopped: true }),
+  ];
+  ok(JSON.stringify(codes) === JSON.stringify([0, 130, 2])
+     && JSON.stringify(dbLines) === JSON.stringify([
+       "\n  stopped while the database was not answering: the pool's counts and the queue are not read — --status reads them once it answers",
+       "\n  stopped while the database was not answering: the pool's counts are not read — --status reads them once it answers",
+       `\n  The provider refused the request itself: ${"x".repeat(300)}`,
+     ]),
+     `stoppedForDatabase: the summary's line naming what else it reads, the provider's refusal at 300 characters, and 0, 130 or 2 (${JSON.stringify({ codes, dbLines })})`);
+  const failures = fakeSql(() => [{ thought_id: "t1", attempt_count: 2, last_error: "bad" }]);
+  const failedLines: string[] = [];
+  await failedRows({ sql: failures.sql, job: "extract:j", err: (l) => failedLines.push(l) }, 12);
+  ok(failedLines[0] === "\n  failed rows (10 of 12) — fix the cause and re-run with --retry-failed:" && failedLines.length > 1 && failedLines.slice(1).join("\n").includes("t1") && failures.said.length === 1,
+     `failedRows: the header with the newest ten of them, then the rows (${JSON.stringify(failedLines)})`);
+  const left: string[] = [];
+  leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: false, limitReached: () => false, holders: true });
+  leftInPool({ claimed: 1, pending: 0 }, { err: (l) => left.push(l), ttl: 60, stopping: false, limitReached: () => false, holders: false });
+  leftInPool({ claimed: 2, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: true, limitReached: () => false, holders: true });
+  leftInPool({ claimed: 0, pending: 3 }, { err: (l) => left.push(l), ttl: 900, stopping: false, limitReached: () => true, holders: true });
+  leftInPool({ claimed: 4, pending: 3 }, { err: (l) => left.push(l), ttl: 30, stopping: false, limitReached: () => true, holders: false });
+  ok(JSON.stringify(left) === JSON.stringify([
+       "\n  2 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 900 s of the holder's last heartbeat; --status names each holder, and a dead one's rows return at once with SELECT release_claims_for_worker(job, worker_id).",
+       "\n  3 row(s) are still pending: every worker stopped before the pool was empty. Re-run.",
+       "\n  1 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 60 s of the holder's last heartbeat.",
+       "\n  4 row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within 30 s of the holder's last heartbeat.",
+     ]),
+     `leftInPool: the leased and pending rows, the holders' remedy where asked, none once stopping, and at --limit the leased alone (${JSON.stringify(left)})`);
+
+  // callFault: the caller's abort sets the thought back (or stops the worker when the database refuses that); anything
+  // else is thoughtFault's: the thought failed, the worker stopping after it or not; called again; or stopped.
+  const host = (o: { sql: import("bun").SQL; act: "thought" | "pause" | "fatal"; errs: string[] }) => ({
+    sql: o.sql, job: "retag:j", follow: false, err: (l: string) => o.errs.push(l), outage: { reason: null } as unknown as import("./worker-bootstrap.ts").ProviderOutage,
+    halt: () => new AbortController(), stopping: () => false, hardStopped: () => false, inCall: { get: () => undefined },
+    read: () => ({ act: o.act, suspect: false }), probe: async () => ({ state: "up" as const }),
+    fatal: () => { o.errs.push("fatal"); }, count: { providerStop: () => {}, failed: () => {}, lost: () => {}, vanished: () => {} },
+    pausesMs: [1], limit: 0, taken: new Set<string>(), progress: () => {},
+  }) as unknown as Parameters<typeof callFault>[0];
+  const hb = { held: new Set<string>(["t1"]) } as unknown as import("./lease.ts").Heartbeat;
+  const at = (attempt: number) => ({ id: "t1", workerId: "w1", hb, attempt, streak: { suspect: false }, backFirst: async () => {} });
+  const backSql = fakeSql(() => [{ ok: 1 }]);
+  const faultErrs: string[] = [];
+  const setBackTurn = await callFault(host({ sql: backSql.sql, act: "thought", errs: faultErrs }), at(0), new AbortedInHand(), "tags call");
+  const refusing = fakeSql(() => { throw new Error("connection refused"); });
+  hb.held.add("t1");
+  const refusedTurn = await callFault(host({ sql: refusing.sql, act: "thought", errs: faultErrs }), at(0), new AbortedInHand(), "judge call");
+  const heldAfterRefused = hb.held.has("t1");
+  let goneCalls = 0;
+  const goneSql = fakeSql(() => { if (++goneCalls === 1) return []; throw new Error("the row could not be read"); });
+  hb.held.add("t1");
+  const goneTurn = await callFault(host({ sql: goneSql.sql, act: "thought", errs: faultErrs }), at(0), new AbortedInHand(), "call");
+  const failedTurn = await callFault(host({ sql: backSql.sql, act: "thought", errs: faultErrs }), at(0), new Error("bad answer"), "call");
+  const againTurn = await callFault(host({ sql: backSql.sql, act: "pause", errs: faultErrs }), at(0), new Error("503"), "call");
+  const lastTurn = await callFault(host({ sql: backSql.sql, act: "pause", errs: faultErrs }), at(1), new Error("503"), "call");
+  const fatalTurn = await callFault(host({ sql: backSql.sql, act: "fatal", errs: faultErrs }), at(0), new Error("401"), "call");
+  ok(JSON.stringify(setBackTurn) === JSON.stringify({ outcome: { outcome: "setBack" }, stopAfter: false }) && backSql.said.some((q) => q.startsWith("UPDATE thought_work_claims"))
+     && JSON.stringify(goneTurn) === JSON.stringify({ outcome: { outcome: "setBack", gone: "lost" }, stopAfter: false })
+     && refusedTurn === "stop" && faultErrs.some((l) => l.includes("could not set t1 back in the queue after its judge call was aborted")) && heldAfterRefused
+     && JSON.stringify(failedTurn) === JSON.stringify({ outcome: { outcome: "failed", error: "bad answer" }, stopAfter: false })
+     && againTurn === null
+     && JSON.stringify(lastTurn) === JSON.stringify({ outcome: { outcome: "failed", error: "provider error after 1 retries: 503" }, stopAfter: true })
+     && fatalTurn === "stop" && faultErrs.includes("fatal"),
+     `callFault: the caller's abort sets the thought back, saying when it was gone, or stops the worker when the database refuses; else thoughtFault's turn, the thought failed with whether the worker stops after it, called again, or stopped (${JSON.stringify({ setBackTurn, goneTurn, refusedTurn, failedTurn, againTurn, lastTurn, fatalTurn })})`);
 }
 
 // ---------------------------------------------------------------------------

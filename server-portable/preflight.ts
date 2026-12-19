@@ -32,6 +32,7 @@ import { EGRESS_UNITS, KEYED_UNITS, hostOf, localKnob, type EgressTerm, type Egr
 import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
+import { STALE_WHY } from "./consolidate.ts";
 import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding, type PartsStoreRow } from "./consolidate-decide.ts";
 import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, settledPartsCheck, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
@@ -756,6 +757,16 @@ const APPLY_079 = "Apply db/migrations/079_linked_tickets_not_paired.sql.";
  */
 const APPLY_169 = "Apply db/migrations/169_parent_of_link.sql.";
 const THEN_169 = " Then apply db/migrations/169_parent_of_link.sql — it last defines thought_facets_validate (on 134's body, so with every facet kind) and consolidation_tickets_linked, which 042, 079 and 134 also hold, so any of them applied alone puts back a validator that refuses every parent_of link a write states, and 042's every link, relation, subject and deliverable facet too, or a link rule with no parent_of, a parent and its child judged as unlinked";
+/**
+ * 173 last defines thought_facets_validate (on 169's body, with the support
+ * kind: SMD-3896). 042, 134 and 169 applied by hand alone each put back a
+ * validator that refuses every support record a write states, so wherever a
+ * remedy names 169 it names 173 after it, where 173 stands (record_support)
+ * and the ledger, if read, records it. 169 then no longer last defines the
+ * validator, so its tail says what it still does: THEN_169_UNDER_173.
+ */
+const THEN_169_UNDER_173 = " Then apply db/migrations/169_parent_of_link.sql — it last defines consolidation_tickets_linked (on 079's body), which 079 also holds, so 079 applied alone puts back a link rule with no parent_of, a parent and its child judged as unlinked; it holds thought_facets_validate too, which 173 last defines";
+const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last defines thought_facets_validate (on 169's body, so with every facet kind and the parent_of link), which 042, 134 and 169 also hold, so any of them applied alone puts back a validator that refuses every support record a write states, 042's and 134's every parent_of link too, and 042's every link, relation, subject and deliverable facet";
 /**
  * 063 also holds rebuild_derived, derivation_descendants and
  * ob1_record_derivation, which the settled parts' file last defines
@@ -2082,9 +2093,9 @@ if (configFailed) {
          * 073 stands, since 073's guard refuses a hand apply on a brain before
          * 061 and 080's and 148's need 073 — a brain at 053 whose ledger this
          * role cannot read was told 073 (review pass 1). And whether 162's
-         * record_thought_mentions stands, and any of 169's three bodies admits
-         * parent_of: the remedies name 162 (SMD-3339) and 169 (SMD-5218) only
-         * where each stands.
+         * record_thought_mentions stands, any of 169's three bodies admits
+         * parent_of, and 173's record_support stands: the remedies name 162
+         * (SMD-3339), 169 (SMD-5218) and 173 (SMD-3896) only where each stands.
          */
         const [laterFiles] = (await sql`
           SELECT EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -2100,7 +2111,9 @@ if (configFailed) {
                           WHERE n.nspname = 'public' AND p.proname = 'record_thought_mentions') AS has162,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname IN ('record_source_links', 'thought_facets_validate', 'consolidation_tickets_linked')
-                            AND p.prosrc LIKE '%''parent_of''%') AS has169`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean }[];
+                            AND p.prosrc LIKE '%''parent_of''%') AS has169,
+                 EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'record_support') AS has173`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean }[];
         /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
         const gateBehind = laterFiles.has139 && !laterFiles.gate139;
         /**
@@ -2144,7 +2157,10 @@ if (configFailed) {
           // 169 after 042, 079 and 134 (SMD-5218): it last defines a function each holds, and after 162, which defines
           // none of them. Any of 169's three bodies standing says it stands (review pass 1: record_source_links alone
           // went with a hand-applied 053).
-          const last169 = laterFiles.has169 && byHand("169") ? [THEN_169] : [];
+          // 173 after 169 (SMD-3896): it last defines the validator 042, 134 and 169 hold, so 169's tail then says
+          // what 169 still last defines.
+          const last173 = laterFiles.has173 && byHand("173") ? [THEN_173] : [];
+          const last169 = laterFiles.has169 && byHand("169") ? [last173.length > 0 ? THEN_169_UNDER_173 : THEN_169, ...last173] : [];
           const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162)
             : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162)
             // 055 re-applied by hand over 060 reads as a brain before 060, and
@@ -2160,6 +2176,7 @@ if (configFailed) {
             // and 060 holds ob1_thought_events_in_order (review pass 4).
             : migration === "042" && (last162.length > 0 || last169.length > 0) ? chain(...last162, ...last169)
             : (migration === "079" || migration === "134") && last169.length > 0 ? chain(...last169)
+            : migration === "169" && last173.length > 0 ? chain(...last173)
             // Likewise 073 before 080: the migrator applies 080 after it on a
             // brain whose ledger stops before 080 (SMD-2539).
             : migration === "073" && byHand("080") ? chain(THEN_080) : apply;
@@ -5896,9 +5913,9 @@ if (configFailed) {
             const NEXT_PASS = "replaces one it finds in conflict again and settles one it does not";
             const LEFT = "on a pair that holds an undecided settled part: this server's judge-mode pass leaves those to a decide-mode pass";
             const stale = !p.stale ? ""
-              : staleLeft === 0 ? `; ${p.stale} stale (a text moved under the verdict; the next pass ${NEXT_PASS})`
-              : staleLeft === p.stale ? `; ${p.stale} stale (a text moved under the verdict, each ${LEFT}, which ${NEXT_PASS})`
-              : `; ${p.stale} stale (a text moved under the verdict; the next pass ${NEXT_PASS}, but for ${staleLeft} ${LEFT})`;
+              : staleLeft === 0 ? `; ${p.stale} stale (${STALE_WHY}; the next pass ${NEXT_PASS})`
+              : staleLeft === p.stale ? `; ${p.stale} stale (${STALE_WHY}, each ${LEFT}, which ${NEXT_PASS})`
+              : `; ${p.stale} stale (${STALE_WHY}; the next pass ${NEXT_PASS}, but for ${staleLeft} ${LEFT})`;
             const settles = staleLeft === 0 ? "the next pass settles them" : staleLeft === p.stale ? "a decide-mode pass settles them" : "the next pass settles the others, and a decide-mode pass those";
             const words = p.pending === 0
               ? `none pending${stale}`
@@ -5916,7 +5933,7 @@ if (configFailed) {
             // Stale alone: the next pass settles them, or a decide-mode pass those this server's pass leaves
             // (`settles`), and --list stale shows each with the decision it takes (review pass 5).
             else add("proposals", "ok", p.pending > 0 ? `${words} — review with ${review}`
-              : p.stale > 0 ? `${words} — ${settles}; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept --force or --reject`
+              : p.stale > 0 ? `${words} — ${settles}; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept or --reject`
               : words);
           }
         }
