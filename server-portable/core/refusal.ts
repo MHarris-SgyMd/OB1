@@ -50,8 +50,11 @@ export type Refusal =
   // answers (SOURCE_NOT_FOUND, SOURCE_MOVED…) would say whether a thought exists (the maintainer, 2026-12-18).
   | { code: "REFUSED_SUPPORT_SCOPE"; retryable: false }
   // The input outside its schema by a rule asked once its names are read (SMD-3896 PR 2, review pass 2): a support
-  // record naming one thought twice in a set, by its id and its client_key. The code, status and `issues` a schema's
-  // refusal has (rest/app.ts), so a client reads the two alike; each path and message the server's own words.
+  // record naming one thought twice in a set, by its id and its client_key. Alike a schema's refusal (rest/app.ts) in its
+  // code, its status (400) and its `issues` ({path, message} each), so a client reads either by those; unlike it, the
+  // REST body carries `retryable: false`, which the schema's has not, and over MCP the text is the server's
+  // ("Refused: <path>: <message>. Nothing was written."), not the SDK's "Input validation error: …". Each path and
+  // message the server's own words.
   | { code: "REFUSED_INPUT"; retryable: false; issues: { path: string; message: string }[] }
   // capture_thought's `source` and update_thought's metadata_patch (SMD-3600): a label the board's importers write directly, which a ticket row's closing release reads (migration 118);
   // or a plugin's name, which only that plugin's own ctx.call writes (`plugin`, SMD-5384).

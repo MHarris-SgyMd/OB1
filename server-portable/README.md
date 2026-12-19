@@ -2638,7 +2638,7 @@ argument writes it and two tools read it, over REST and MCP alike:
   (`fingerprint`, `now`), `SOURCE_NOT_FOUND` (`sources`, each with `forgotten`),
   `SOURCE_MOVED` (`sources`, each with `fingerprint` and `now`) or `CONCURRENT_RECORD`;
   `THOUGHT_NOT_FOUND` and `FORGOTTEN` beside a capture or an edit mean the thought was
-  deleted or forgotten between the two writes. A write that does not answer — the store
+  deleted or forgotten between the two writes. A write with no answer the server reads — the store
   down, a brain before 173, a role without the `support` group, an answer the server does
   not read — is the server's own `{ok: false, error: "UNAVAILABLE", retryable, reason}`,
   `reason` one of the server's words (the error itself goes to its log). `store_fault` is
@@ -2649,7 +2649,7 @@ argument writes it and two tools read it, over REST and MCP alike:
   migrate.ts --grant <role> --groups support`, preflight's `support` row) and
   `answer_unread` (the server does not read the brain's answer, so the two are of
   different versions; the brain answered, so the record may stand, and `thought_support`
-  reads it). The thought stands either way and the tool answers; a record refused can be
+  reads it once the two are of one version). The thought stands either way and the tool answers; a record refused can be
   sent again, mended, with `update_thought`'s `support` alone. MCP's value leaves out the
   fingerprints and 173's reason, which its text says.
 - **A capture-only key** is refused the argument, `REFUSED_SUPPORT_SCOPE` (403), before
@@ -2663,7 +2663,7 @@ argument writes it and two tools read it, over REST and MCP alike:
   record and not of the thought: no embedding and no `update_thought` call,
   `if_unchanged_since` read against the thought as it stands, and a thought
   `record_support` does not find, never there or forgotten, `NOT_FOUND`, as an edit's.
-  Alone, a write that does not answer fails the call (nothing else was written).
+  Alone, a write with no answer the server reads fails the call (nothing else was written).
   A record cannot be withdrawn here (SMD-5523); `support: null` is refused.
 - **The two writes are two transactions, so a record with no `fingerprint` names the
   version the call wrote or read**, and an edit landing between them is refused

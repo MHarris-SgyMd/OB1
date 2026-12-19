@@ -3909,7 +3909,7 @@ if (configFailed) {
           if (!sp) {
             add("support", "warn", `could not verify: ${(sRows as Error).message}`, "The check reads 173's functions and thought_support_entries in public; the message says why it failed.");
           } else if (missing.length === SUPPORT_FNS.length + 1 && !ledger.has("173")) {
-            add("support", "skip", "not checked — record_support does not exist (migration 173 not applied); capture_thought's and update_thought's support, thought_support and thought_dependents fault until it is");
+            add("support", "skip", "not checked — record_support does not exist (migration 173 not applied); until it is, update_thought with support alone, thought_support and thought_dependents fail, and a capture's or an edit's support record is not written (its reply says UNAVAILABLE, no_record_support, the thought standing)");
           } else if (missing.length) {
             add("support", "fail", `migration 173's ${missing.join(", ")} missing under 173's signature; capture_thought's and update_thought's support, thought_support and thought_dependents call them`,
                 ledgerRemedy("173", "Apply db/migrations/173_support_records.sql."));
@@ -3923,7 +3923,9 @@ if (configFailed) {
             // with support alone writes nothing else, and fails. The pointers' and the ledger's SELECT are the capture
             // group's too, so "nothing else" is not said for them (review pass 2): without the ledger's, every capture
             // and change of text fails first (144's ob1_text_forgotten_at reads it as the caller), and the write
-            // privileges row says so.
+            // privileges row says so. So are thought_facets' SELECT and UPDATE (review pass 3): without either, every
+            // delete of a thought fails, as 042's citation guard and 084's close of relations, AFTER DELETE triggers
+            // on thoughts, read and write thought_facets as the caller.
             const short = (g: string) => (sp.ungranted ?? []).includes(g);
             const facetsRead = short("thought_facets SELECT");
             const ledgerRead = short("ob1_superseded_by SELECT") || short("thought_forgotten SELECT");
@@ -3932,8 +3934,12 @@ if (configFailed) {
               ...(facetsRead || ledgerRead || writes ? ["update_thought with support alone"] : [])];
             const unwritten = "a capture's or an edit's support record is not written (its reply says UNAVAILABLE, the thought standing)";
             const fail = failing.length === 1 ? `${failing[0]} fails` : `${failing.slice(0, -1).join(", ")} and ${failing[failing.length - 1]} fail`;
-            const rest = short("thought_forgotten SELECT")
-              ? "before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller (a grant of the capture group's: the write privileges row)"
+            const captureFails = [
+              ...(short("thought_forgotten SELECT") ? ["before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller"] : []),
+              ...(facetsRead || short("thought_facets UPDATE") ? ["every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller"] : []),
+            ];
+            const rest = captureFails.length
+              ? `${captureFails.join("; ")} (the capture group's grants too: the write privileges row)`
               : short("ob1_superseded_by SELECT") ? "what else fails is the write privileges row's (ob1_superseded_by's SELECT is a grant of the capture group's)" : "nothing else fails";
             add("support", "warn", `the server's role holds no ${sp.ungranted.join(", ")}: ${failing.length ? `${fail} naming the table, and ${unwritten}; ${rest}` : "no call of the server's fails, but the role is short of the support group"}`,
                 "Grant the support group (SMD-3896): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");

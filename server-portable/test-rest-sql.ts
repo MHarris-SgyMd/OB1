@@ -7781,9 +7781,10 @@ console.log("\n[41] Support records through both doors (SMD-3896 PR 2, migration
     const twiceIssues = (twiceRest.body.issues ?? []) as { path: string; message: string }[];
     assert(twiceRest.status === 400 && twiceRest.body.code === "REFUSED_INPUT" && twiceIssues[0]?.path === "support.entries.1.source_id" && /a source is named once in a set/.test(twiceIssues[0]?.message ?? "")
         && twiceMcp.isError && twiceMcp.text.includes("support.entries.1.source_id: a source is named once in a set")
-        && twiceEditRest.status === 400 && twiceEditRest.body.code === "REFUSED_INPUT" && twiceEditMcp.isError
+        && twiceEditRest.status === 400 && twiceEditRest.body.code === "REFUSED_INPUT"
+        && twiceEditMcp.isError && twiceEditMcp.text.includes("support.entries.1.source_id: a source is named once in a set") && twiceEditMcp.text.endsWith("Nothing was written.")
         && twiceWrote === 0 && twiceRecords === 0 && (await sql`SELECT content FROM thoughts WHERE id = ${twiceTarget}::uuid`)[0].content === "[41] support: a note whose edit rests twice",
-      `one thought named by its id and its client_key in one set is refused 400 REFUSED_INPUT through both doors, on a capture and an edit, nothing written (${twiceRest.status} ${String(twiceRest.body.code)} ${JSON.stringify(twiceIssues)}; ${twiceEditRest.status}; ${twiceWrote} thoughts, ${twiceRecords} records)`);
+      `one thought named by its id and its client_key in one set is refused 400 REFUSED_INPUT through both doors, on a capture and an edit, MCP's text naming the entry's path and that nothing was written; nothing written (${twiceRest.status} ${String(twiceRest.body.code)} ${JSON.stringify(twiceIssues)}; ${twiceEditRest.status}; ${twiceEditMcp.text.slice(0, 160)}; ${twiceWrote} thoughts, ${twiceRecords} records)`);
 
     // thought_support: a record, a derived_from-only thought, none, no thought, a forgotten one; both doors, a read key.
     const derivedOnly = await ins("[41] support: derived from the first report", [a]);

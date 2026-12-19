@@ -4282,8 +4282,9 @@ else {
              && /--grant <role> --groups deliverables/.test(missingBoth.out),
              `…and the deliverables group it lacks is a warning naming each write and the sequence, the two writers alone failing for it (${missingBoth.out.split("\n").find((l) => /!  deliverables\s/.test(l))?.trim().slice(0, 220)})`);
       // 173's support group (SMD-3896 PR 2): soft too — the role reads every table and the view (its setup's SELECT ON
-      // ALL TABLES), so the writes it lacks are named and the support write alone fails; the reads hold.
-      assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: update_thought with support alone fails naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); nothing else fails$/m.test(missingBoth.out)
+      // ALL TABLES), so the writes it lacks are named and the support write alone fails; the reads hold. thought_facets'
+      // UPDATE is the capture group's too, so not "nothing else fails" (review pass 3): every delete fails.
+      assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: update_thought with support alone fails naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3896\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "support")),
              `…and the support group it lacks is a warning naming each write, the support write alone failing for it and a capture's or an edit's record not written (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
       // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
@@ -4294,9 +4295,29 @@ else {
       const noForgottenLine = noForgotten.out.split("\n").find((l) => /!  support\s/.test(l))?.trim() ?? "(no support warning)";
       // Review pass 2: thought_dependents reads neither the ledger nor the pointers, so it is not named; and the ledger's
       // SELECT is the capture group's too, so "nothing else fails" is not said: every capture and change of text fails first.
-      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller \(a grant of the capture group's: the write privileges row\)$/.test(noForgottenLine)
+      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller; every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noForgottenLine)
              && /write privileges\s+this connection's role \(ob1_pf_capture\) is missing privileges[^\n]*SELECT on thought_forgotten/.test(noForgotten.out),
              `…and short of thought_forgotten's SELECT too, the warning names thought_support, not thought_dependents, which reads neither, and says every capture and change of text fails first, as the write privileges row does (${noForgottenLine.slice(0, 400)})`);
+      // Review pass 3: one read grant at a time, the group's writes held. thought_facets' SELECT names both reads and the
+      // support write alone, and every delete, the capture group's grant too; ob1_superseded_by's names thought_support
+      // and the support write alone, not thought_dependents, and the write privileges row for what else fails; the
+      // view's alone fails no call of the server's.
+      const supportWithout = async (table: string) => {
+        await claims.unsafe(`REVOKE SELECT ON ${table} FROM ob1_pf_capture`);
+        try { return (await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL })).out.split("\n").find((l) => /!  support\s/.test(l))?.trim() ?? "(no support warning)"; }
+        finally { await claims.unsafe(`GRANT SELECT ON ${table} TO ob1_pf_capture`); }
+      };
+      await claims.unsafe("GRANT INSERT, UPDATE ON thought_facets TO ob1_pf_capture");
+      let noFacetsRead: string, noPointers: string, noView: string;
+      try {
+        noFacetsRead = await supportWithout("thought_facets");
+        noPointers = await supportWithout("ob1_superseded_by");
+        noView = await supportWithout("thought_support_entries");
+      } finally { await claims.unsafe("REVOKE INSERT, UPDATE ON thought_facets FROM ob1_pf_capture"); }
+      assert(/^!\s+support\s+the server's role holds no thought_facets SELECT: thought_support, thought_dependents and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noFacetsRead)
+             && /^!\s+support\s+the server's role holds no ob1_superseded_by SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); what else fails is the write privileges row's \(ob1_superseded_by's SELECT is a grant of the capture group's\)$/.test(noPointers)
+             && /^!\s+support\s+the server's role holds no thought_support_entries SELECT: no call of the server's fails, but the role is short of the support group$/.test(noView),
+             `…and short of one read grant alone: thought_facets' names both reads, the support write alone and every delete; the pointers' names thought_support and the support write alone, the rest the write privileges row's; the view's fails no call (${[noFacetsRead, noPointers, noView].map((l) => l.slice(0, 300)).join(" | ")})`);
       // 149's validity read (SMD-3887 PR 2b): a table it reads that the role may not SELECT is named, the axes resting on
       // it read unknown — not a failure; with every table readable, ok.
       const validityLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+validity\s/.test(l))?.trim() ?? "(no validity row)";

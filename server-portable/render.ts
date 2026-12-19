@@ -2492,7 +2492,7 @@ const SUPPORT_FAULT_NEXT: Record<SupportFault, string> = {
   store_fault: "Send the record again with update_thought's `support` alone, on this thought's id.",
   no_record_support: "An operator must apply migration 173 (db/migrations/173_support_records.sql); until then update_thought's `support` alone fails too.",
   no_support_grant: "An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.",
-  answer_unread: "An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: thought_support reads it.",
+  answer_unread: "An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: once the server and the brain are of one version, thought_support reads it.",
 };
 /** Why a support record was not written, by record_support's code: the record's own words quoted, bounded. */
 function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
@@ -2515,7 +2515,7 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
 /**
  * What the `support` argument did, as one line after a capture's or an edit's words: written, replaced or unchanged,
  * the record's state now, each source already fallen and whether the thought's text moved meanwhile; or why it was
- * not written, and that what else the call wrote stands — for a write that did not answer (UNAVAILABLE), how to send
+ * not written, and that what else the call wrote stands — for a write with no answer this server reads (UNAVAILABLE), how to send
  * the record again without the thought, or what an operator must do first. Empty when the call sent no record.
  */
 function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone"): string {

@@ -15686,7 +15686,7 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
       && editDeniedText.endsWith("\n\nSupport record not written — the brain did not take it: the server's role lacks the support grant group (UNAVAILABLE). The edit stands. An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.")
       && JSON.stringify((say.renderUpdate(editDeniedOut).structuredContent as Record<string, unknown>).support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_support_grant" })
       && editMalformed.ok && JSON.stringify(editMalformed.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "answer_unread" })
-      && text43(say.renderUpdate(editMalformed)).endsWith("\n\nSupport record unconfirmed — the brain's answer was not one this server reads: the server and the brain are of different versions (UNAVAILABLE). The edit stands. An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: thought_support reads it.")
+      && text43(say.renderUpdate(editMalformed)).endsWith("\n\nSupport record unconfirmed — the brain's answer was not one this server reads: the server and the brain are of different versions (UNAVAILABLE). The edit stands. An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: once the server and the brain are of one version, thought_support reads it.")
       && aloneDeniedOut === "raised: permission denied for table thought_facets" && aloneDenied.updates.length === 0,
     `a support write that raises after an edit landed is a value, UNAVAILABLE, the edit answered and logged and its updated_at said, the words saying the edit stands and, a role without the group waiting on an operator (review pass 2), what the operator must do, nothing of the database's text; an answer the server does not read the same, not retryable, the record perhaps standing; alone, the raise is the call's (${editDeniedOut.ok ? JSON.stringify(editDeniedOut.value.support) : editDeniedOut.refusal.code} | ${aloneDeniedOut})`);
 
@@ -15783,13 +15783,17 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
 
   // One thought named in one set by its id and by its client_key passes the schema, which reads the names as sent; once
   // they are named it is refused as the schema refuses a source twice (REFUSED_INPUT, 400), before anything is written:
-  // on a capture, an edit with content, and support alone.
+  // on a capture, an edit with content, one with supersedes, one with a metadata patch (review pass 3), and support alone.
   const twiceByKey = { entries: [{ source_id: KEPT, relation: "supports", set: 1 }, { source_id: KEY.toUpperCase(), relation: "assumes", set: 1 }, { source_id: B, relation: "contradicts" }], coverage: "unknown" };
   const twiceIssue = [{ path: "support.entries.1.source_id", message: "a source is named once in a set: entry 1 names it again in set 1, by its id or the client_key it keeps" }];
   const capTwice = captureOver(written, { named: { [KEY]: KEPT } });
   const capTwiceOut = await capTwice.core.capture(writer43, { content: "[43] resting twice on one source", support: twiceByKey } as never);
   const editTwice = updateOver(written, undefined, { [KEY]: KEPT });
   const editTwiceOut = await editTwice.core.updateThought(writer43, { id: T, content: "[43] an edit resting twice", support: twiceByKey } as never);
+  const supersedesTwice = updateOver(written, undefined, { [KEY]: KEPT });
+  const supersedesTwiceOut = await supersedesTwice.core.updateThought(writer43, { id: T, supersedes: A, support: twiceByKey } as never);
+  const patchTwice = updateOver(written, undefined, { [KEY]: KEPT });
+  const patchTwiceOut = await patchTwice.core.updateThought(writer43, { id: T, metadata_patch: { k: "v" }, support: twiceByKey } as never);
   const aloneTwice = updateOver(written, undefined, { [KEY]: KEPT });
   const aloneTwiceOut = await aloneTwice.core.updateThought(writer43, { id: T, support: twiceByKey } as never);
   const apartByKey = captureOver(written, { named: { [KEY]: KEPT } });
@@ -15801,12 +15805,14 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
   assert(captureInput.safeParse({ content: "c", support: twiceByKey }).success
       && !capTwiceOut.ok && JSON.stringify(capTwiceOut.refusal) === JSON.stringify({ code: "REFUSED_INPUT", retryable: false, issues: twiceIssue }) && capTwice.written.length === 0 && capTwice.asked.length === 0
       && !editTwiceOut.ok && editTwiceOut.refusal.code === "REFUSED_INPUT" && editTwice.updates.length === 0 && editTwice.asked.length === 0
+      && !supersedesTwiceOut.ok && supersedesTwiceOut.refusal.code === "REFUSED_INPUT" && supersedesTwice.updates.length === 0 && supersedesTwice.asked.length === 0
+      && !patchTwiceOut.ok && patchTwiceOut.refusal.code === "REFUSED_INPUT" && patchTwice.updates.length === 0 && patchTwice.asked.length === 0
       && !aloneTwiceOut.ok && aloneTwiceOut.refusal.code === "REFUSED_INPUT" && aloneTwice.asked.length === 0 && aloneTwice.order.length === 0
       && REFUSAL_STATUS.REFUSED_INPUT === 400 && say.renderCapture(capTwiceOut).isError === true
       && twiceText === `Refused: ${twiceIssue[0].path}: ${twiceIssue[0].message}. Nothing was written.`
       && apartByKey.written.length === 1 && apartByKey.asked.length === 1
       && !capTwiceCaseOut.ok && capTwiceCaseOut.refusal.code === "REFUSED_INPUT" && capTwiceCase.written.length === 0,
-    `one thought named by its id and its client_key in one set is refused REFUSED_INPUT (400) once the names are read, before the thought or the record is written, on a capture, an edit and support alone; in two sets it is written (${JSON.stringify([capTwiceOut.ok ? "ok" : capTwiceOut.refusal, capTwice.written.length, editTwice.updates.length, aloneTwice.order])})`);
+    `one thought named by its id and its client_key in one set is refused REFUSED_INPUT (400) once the names are read, before the thought or the record is written, on a capture, an edit (with content, supersedes or a metadata patch) and support alone; in two sets it is written (${JSON.stringify([capTwiceOut.ok ? "ok" : capTwiceOut.refusal, capTwice.written.length, editTwice.updates.length, supersedesTwice.updates.length, patchTwice.updates.length, aloneTwice.order])})`);
 
   // A capture whose client_key matches a thought holding other text writes nothing: no thought and no record.
   const keyedElsewhere = captureOver(written, { named: { [KEY]: KEPT }, keyAt: { id: ELSEWHERE, clientKey: null } });
