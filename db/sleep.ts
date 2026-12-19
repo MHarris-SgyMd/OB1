@@ -645,7 +645,7 @@ import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { DEFAULT_MAX_WAIT_S, installBackgroundSlots, MAX_MAX_WAIT_S, shareOf, slotsSettingFrom } from "../server-portable/slots.ts";
 import { watchPassCalls } from "../server-portable/model-call.ts";
 import { extractionKey, windowingFor } from "../server-portable/entities.ts";
-import { consolidatePassKey, isDecideKey, PARTS_STORE_SQL, type PartsStoreRow, partsToPoolSql } from "../server-portable/consolidate-decide.ts";
+import { consolidatePassKey, isDecideKey, PARTS_STORE_SQL, type PartsStoreRow, partsToPoolSql, staleToPoolSql } from "../server-portable/consolidate-decide.ts";
 import { budgetWords, heldWords, NAME_CHARS, REEMBED_DOWN, reembedKeyUnfit, retagKeyUnfit, shellWord, SLEEP_HELD_NAMED, SLEEP_HOLD_WHY, SLEEP_STALLED_JOIN, STALE_AFTER_INTERVALS, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepAside, type SleepHeld, type SleepHold, type SleepHoldWhy } from "../server-portable/brain-info.ts";
 import { run as runExtract, STALL_FLOOR_MS } from "./extract-entities.ts";
 import { JUDGE_TIMEOUT_S, run as runConsolidate } from "./consolidate.ts";
@@ -1204,9 +1204,9 @@ const backlogCut = (sql: SQL, since: string, job: string) =>
  * A pass's pool, read as its own --status reads it: extraction's universe is
  * every thought (enqueue_thoughts adds those with no row under the key);
  * consolidation's is migration 029's consolidation_pool; the subject sweep's,
- * subjectsPool's. Under a decide-mode key consolidation's `unpooled` also
- * counts the thoughts its pool step would pool again for a settled part that
- * waits (below). Extraction's with `backlogSince` (ISO text of the
+ * subjectsPool's. Consolidation's `unpooled` also counts the thoughts its
+ * pool step would pool again: for a stale proposal, in either mode, and under
+ * a decide-mode key for a settled part that waits (below). Extraction's with `backlogSince` (ISO text of the
  * database's clock: a period's start), not claims only, carries
  * `backlogLeft`: whether a thought captured before the period is still to
  * extract, backlogCut's exceptions aside (SMD-4468): every neighbour of a
@@ -1238,10 +1238,18 @@ async function poolOf(sql: SQL, pass: PassName, job: string, stalledUnder?: stri
   // a thought with no claim under the key yet that holds such a part, by this read and by the pool's, until the
   // pass has pooled it: the number said is one high for it, and the period begins all the same. A judge-mode pass
   // pools nothing for a part, so its key reads none; nor does a claims-only read.
+  //
+  // So are the thoughts it would pool again for a stale proposal (SMD-4446 PR 4, review pass 1), in either mode:
+  // a request (175) queues no claim for the proposal it sets stale, and one a rebuild requeued under another judge's
+  // key has none under this one. Unread, an idle brain read drained with such a proposal waiting, and no period
+  // began for it. The pass's own read (staleToPoolSql), a judge-mode pass that reads the parts leaving the pairs
+  // it leaves. One count over both reads, a thought that is in each counted once.
   let forParts = 0;
-  if (pass === "consolidate" && !claimsOnly && isDecideKey(job)) {
+  if (pass === "consolidate" && !claimsOnly) {
     const [store] = (await sql.unsafe(PARTS_STORE_SQL)) as PartsStoreRow[];
-    if (store.has && store.reads) forParts = Number(((await sql.unsafe(`SELECT count(*)::int AS n FROM (${partsToPoolSql()}) w`, [job])) as { n: number }[])[0].n);
+    const reads = Boolean(store.has) && Boolean(store.reads), decide = isDecideKey(job);
+    const again = [`SELECT id FROM (${staleToPoolSql(!decide && reads)}) s`, ...(decide && reads ? [`SELECT id FROM (${partsToPoolSql()}) w`] : [])];
+    forParts = Number(((await sql.unsafe(`SELECT count(*)::int AS n FROM (${again.join(" UNION ")}) x`, [job])) as { n: number }[])[0].n);
   }
   // One statement, so one snapshot: read apart, a claim made between the two
   // reads counted neither claimed nor unpooled, and a pool just being claimed

@@ -26,7 +26,7 @@ import {
 } from "./support.ts";
 
 const db = await partBrain(import.meta.url);
-const { q, one, reapply, functionsNamed, restoreShipped } = brainHelpers(db);
+const { q, one, src, refused, reapply, functionsNamed, restoreShipped } = brainHelpers(db);
 
 console.log("\n[143] Migration 158: a work claim says whose move it is — work_claim_waits, one row a stamp, with its checks, its index and a guard that refuses every change; an unstamped claim read from its lease (a live week's lease as waiting on the maintainer, since unknown) or as unknown; the holder, with its key and token, stamping work or maintainer, with a note and the work it waits behind; a stamp no renewal (the lease, renewed_at and renewals as they were); a stamp that says nothing new not written; another key, another token or none refused CLAIM_NOT_YOURS; an operator key by its agent id parking and lifting, any other refused NOT_OPERATOR; a park standing over the holder's stamps until lifted; a week's lease read over a work stamp more than a day old; a caller not the holder answered, never raised at; a holder now ingested stamping; an ended claim taking no stamp; a malformed state or behind raising; a row written directly held by the guard; the claim's jsonb carrying no state; a re-apply keeping every stamp (SMD-4596)");
 {
@@ -5146,6 +5146,172 @@ console.log("\n[158] Migration 174: ticket approvals — the two tables and elev
     assert(reapplied === file && (await snapshot()) === snap, `a re-apply keeps every approval and declaration as it was (${reapplied.slice(0, 80)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[159] Migration 175: a pending proposal set stale on request — rejudge_supersession_proposal moves the status alone, under the supersession lock: the verdict, the judge key and both fingerprints as judged, a note left as it was, no lineage mark and no claim queued; the pair a candidate again, for the pass to replace the row or settle it; a second request writes nothing; a decided row, a person's or the pass's own, refused as a value and left as it was; a stale row at its texts accepted without force; a role without UPDATE on the table refused by it (SMD-4446 PR 4)");
+{
+  const file = files.find((f) => f.endsWith("_rejudge_proposal.sql")) ?? "no _rejudge_proposal.sql";  // by name: renumbered when main takes its number
+  const NUM = file.slice(0, 3);
+  const SIG = "rejudge_supersession_proposal(uuid)";
+  const ACTOR = { name: "[159] a reviewer", via: "test" };
+  const PASS_ACTOR = { name: "consolidator", via: "consolidate", session: "consolidate:stub+writer@p4d6" };
+  const V5 = "consolidate:stub+writer@p4d5", V6 = "consolidate:stub+writer@p4d6", EXTRACT = "extract:stub@p1";
+  await db.exec(`SELECT set_config('ob1.actor', '', false)`);
+  await restoreShipped("rebuild_derived", "settle_supersession_proposal", "record_supersession_proposal", "review_supersession_proposal", "consolidation_candidates");
+  await reapply(file);
+  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[159]%'`);
+
+  try {
+    // The shape: one function of one argument, not SECURITY DEFINER, its comment naming this file; in the body its
+    // two sentinels, the judgement read as the request finds it before either lock, and the supersession lock before
+    // the row's; the status column's comment naming the function once.
+    const forms = await q<{ a: string; d: boolean }>(`SELECT pg_get_function_identity_arguments(oid) AS a, prosecdef AS d FROM pg_proc WHERE proname = 'rejudge_supersession_proposal'`);
+    const body = await src(SIG);
+    const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
+    const statusComment = async () => (await one<{ c: string | null }>(COLUMN_COMMENT_SQL, ["supersession_proposals", "status"])).c ?? "";
+    const lockAt = body.indexOf("pg_advisory_xact_lock(hashtext('ob1:supersession-review'))"), readAt = body.indexOf("FOR UPDATE");
+    assert(forms.length === 1 && forms[0].a === "p_id uuid" && forms[0].d === false && new RegExp(`Migration ${NUM} / SMD-4446`).test(comment)
+        && /ob1:a-rejudge-asks-and-decides-nothing/.test(body) && /ob1:a-rejudge-is-of-the-row-as-asked/.test(body) && lockAt > 0 && readAt > lockAt
+        && body.indexOf("SELECT status, judged_at INTO v_seen, v_seen_at") > 0 && body.indexOf("SELECT status, judged_at INTO v_seen, v_seen_at") < lockAt
+        && (await statusComment()).split("rejudge_supersession_proposal").length === 2 && /067/.test(await statusComment()),
+      `one rejudge_supersession_proposal(uuid), not SECURITY DEFINER, its comment naming ${NUM}; the body holds its two sentinels, reads the judgement as the request finds it, its status and its time, before either lock, and takes the supersession lock before it locks the row; the status column's comment keeps 067's words and names the function once (${forms.map((f) => f.a).join(" | ")}; lock at ${lockAt}, read at ${readAt})`);
+
+    // The fixture: two pairs sharing an entity, each older thought three days older; a pending proposal on each,
+    // written by an earlier pass at the texts as they stand.
+    type T = { id: string; fingerprint: string };
+    const cap = async (content: string, at: number) =>
+      (await one<{ r: T }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`, [content, JSON.stringify({ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: EMBEDDING_MODEL }), unit(at)])).r;
+    const rte = async (id: string) =>
+      (await one<{ r: { ok: boolean } }>(`SELECT record_thought_entities($1::uuid, $2::text, '[{"name": "The Quay Importer", "type": "project", "confidence": 0.9}]'::jsonb, '[]'::jsonb, NULL::text, NULL::uuid, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`, [id, EXTRACT])).r;
+    const pair = async (older: string, newer: string, at: number) => {
+      const O = await cap(older, at), N = await cap(newer, at + 1);
+      await db.query(`UPDATE thoughts SET created_at = now() - interval '3 days' WHERE id = $1::uuid`, [O.id]);
+      if (!(await rte(O.id)).ok || !(await rte(N.id)).ok) throw new Error("the extractions did not stand");
+      return { O, N };
+    };
+    const propose = async (o: T, n: T, key = V5) =>
+      (await one<{ id: string | null }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.91, 'the newer one says the importer shipped', 0.8, $3::text, NULL, $4::text, $5::text, '{"deterministic": false, "model": "stub-writer"}'::jsonb) AS id`, [o.id, n.id, key, o.fingerprint, n.fingerprint])).id;
+    type Row = { status: string; verdict: string; confidence: string; reason: string | null; key: string; at: string; ofp: string | null; nfp: string | null; reviewed: string | null; note: string | null; by: string | null };
+    const row = async (id: string) => one<Row>(`SELECT status, verdict, confidence::text AS confidence, reason, judge_key AS key, judged_at::text AS at, older_fingerprint AS ofp, newer_fingerprint AS nfp,
+        reviewed_at::text AS reviewed, review_note AS note, reviewed_by AS by FROM supersession_proposals WHERE id = $1::uuid`, [id]);
+    const lineage = async (id: string) => JSON.stringify(await q(`SELECT produced_by, input_fingerprints, recipe, stale_since, stale_reason FROM derivations WHERE artifact_kind = 'proposal' AND artifact_id = $1::uuid ORDER BY produced_by`, [id]));
+    const claims = async (...ids: string[]) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_work_claims WHERE thought_id = ANY($1::uuid[]) AND work_type LIKE 'consolidate:%'`, [ids])).n;
+    // Whether a pair is a candidate: its older thought among its newer one's. (The section's pairs share an entity.)
+    const isCand = async (p: { O: T; N: T }) => (await q<{ o: string }>(`SELECT older_id::text AS o FROM consolidation_candidates($1::uuid, 50, 0)`, [p.N.id])).some((c) => c.o === p.O.id);
+    const listed = async (status: string, id: string) => (await q(`SELECT 1 FROM list_supersession_proposals($1::text, 50) WHERE id = $2::uuid`, [status, id])).length === 1;
+    type Ans = { ok: boolean; error?: string; action?: string; id?: string; was?: string; status?: string; newer_id?: string };
+    const rejudge = async (id: string | null) => (await one<{ r: Ans }>(`SELECT rejudge_supersession_proposal($1::uuid) AS r`, [id])).r;
+    // A value as JSON, an object's keys in order: jsonb hands an answer's back in its own.
+    const J = (v: unknown) => JSON.stringify(v !== null && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v);
+
+    const a = await pair("[159] the plan: ship the quay importer by Friday, and the count stands at 40", "[159] the quay importer shipped on Thursday, and the count is 52 now", 70);
+    const pid = (await propose(a.O, a.N))!;
+    // A second pending proposal, on another pair, standing by: a request for one row moves no other.
+    const by = await pair("[159] the quay importer's log is kept for a week", "[159] the quay importer's log is kept for a month since June", 78);
+    const pidBy = (await propose(by.O, by.N))!;
+    const byBefore = await row(pidBy);
+    // A note on the pending row, as only a hand puts one there: the request leaves it (review pass 1: it cleared it, where it says the status alone moves).
+    await db.query(`UPDATE supersession_proposals SET review_note = 'a note put there by hand' WHERE id = $1::uuid`, [pid]);
+    const before = await row(pid), lineageBefore = await lineage(pid);
+    assert(!!pid && before.status === "pending" && !(await isCand(a)) && JSON.parse(lineageBefore).length === 1,
+      `the fixture: a pending proposal under ${V5} with its one lineage row, and its pair no candidate while it stands (${before.status}; a candidate: ${await isCand(a)})`);
+
+    // What is no request: no id raises, and an id of no proposal is a value.
+    const noId = await refused(`SELECT rejudge_supersession_proposal(NULL::uuid)`);
+    const none = await rejudge("00000000-0000-4000-8000-000000000158");
+    assert(/rejudge_supersession_proposal: the proposal's id is required/.test(noId) && J(none) === J({ ok: false, error: "NOT_FOUND", id: "00000000-0000-4000-8000-000000000158" }) && (await row(pid)).status === "pending",
+      `no id raises, and an id of no proposal answers NOT_FOUND with that id alone; the proposal is untouched (${noId.slice(0, 70)}; ${J(none)})`);
+
+    // The request: the status alone moves.
+    const asked = await rejudge(pid);
+    const after = await row(pid);
+    assert(J(asked) === J({ ok: true, action: "requested", id: pid, was: "pending", newer_id: a.N.id }) && after.status === "stale"
+        && J({ ...after, status: "pending" }) === J(before) && after.reviewed === null && after.note === "a note put there by hand" && after.by === null && after.key === V5 && after.ofp === a.O.fingerprint && after.nfp === a.N.fingerprint,
+      `a pending proposal is set stale, the answer naming its newer thought: the verdict, the confidence, the reason, the judge key, the time judged and both fingerprints as they were, a note put there by hand too, and no reviewer or time (${J(asked)}; ${after.status} under ${after.key})`);
+    assert((await lineage(pid)) === lineageBefore && (await claims(a.O.id, a.N.id)) === 0,
+      `its lineage row is as it was, no mark on it, and no claim is queued for either thought: the pass pools a stale row's thought itself (${await claims(a.O.id, a.N.id)} claim(s))`);
+    assert(byBefore.status === "pending" && J(await row(pidBy)) === J(byBefore) && !(await isCand(by)),
+      `the other pending proposal is as it was, its pair still held: the request moves the one row it names (${(await row(pidBy)).status})`);
+    assert((await isCand(a)) && (await listed("stale", pid)) && !(await listed("pending", pid)),
+      `the pair is a candidate again, and the listing shows the row under stale and no longer under pending (a candidate: ${await isCand(a)})`);
+
+    // Asked again: the request stands, and nothing is written.
+    const snap = async () => J(await q(`SELECT *, xmin::text AS x FROM supersession_proposals WHERE id = $1::uuid`, [pid]));
+    const stood = await snap();
+    const again = await rejudge(pid);
+    assert(J(again) === J({ ok: true, action: "stands", id: pid, was: "stale", newer_id: a.N.id }) && (await snap()) === stood,
+      `asked again of a stale row, the request stands: the row is not written a second time (${J(again)})`);
+
+    // A stale row at the texts it was judged at is accepted without force: the accept reads the fingerprints, not the status.
+    const b = await pair("[159] the review of the quay importer is open, and the door is red", "[159] the review of the quay importer closed on Monday, and the door is blue now", 72);
+    const pidB = (await propose(b.O, b.N))!;
+    await rejudge(pidB);
+    const accepted = (await one<{ r: { ok: boolean; error?: string } }>(`SELECT review_supersession_proposal($1::uuid, 'accept', 'read both', NULL, $2::jsonb, false) AS r`, [pidB, J(ACTOR)])).r;
+    const acceptedRow = await row(pidB);
+    const ofAccepted = await rejudge(pidB);
+    const pointer = (await one<{ s: string | null }>(`SELECT supersedes::text AS s FROM thoughts WHERE id = $1::uuid`, [b.N.id])).s;
+    assert(accepted.ok === true && acceptedRow.status === "accepted" && J(ofAccepted) === J({ ok: false, error: "NOT_PENDING", id: pidB, status: "accepted" }) && J(await row(pidB)) === J(acceptedRow) && pointer === b.O.id,
+      `a row set stale on request, its texts unmoved, is accepted without force; an accepted row is refused NOT_PENDING with its status, the row and the pointer it wrote as they were (${J(accepted).slice(0, 80)}; ${J(ofAccepted)})`);
+
+    // The pass's two answers to the request. A conflict found again replaces the row in place, pending under the
+    // pass's key (063), and that row may be asked of again; anything else settles it (067), and the pass's own
+    // rejection is refused as a person's is.
+    const replaced = await propose(a.O, a.N, V6);
+    const afterReplace = await row(pid);
+    const askedOfReplaced = await rejudge(pid);
+    assert(replaced === pid && afterReplace.status === "pending" && afterReplace.key === V6 && askedOfReplaced.ok === true && askedOfReplaced.action === "requested" && (await row(pid)).key === V6,
+      `the pass's replacement takes the stale row's place under its own key, pending, and that row is set stale on request in its turn (${afterReplace.status} under ${afterReplace.key}; ${J(askedOfReplaced)})`);
+    const note = `${PASS_SETTLED_PREFIX} judged again on request — related at ${V6}`;
+    const settled = (await one<{ r: { ok: boolean; error?: string } }>(`SELECT settle_supersession_proposal($1::uuid, $2::text, $3::jsonb, $4::text, $5::text, $6::text, '{"deterministic": false, "model": "stub-writer", "settled": "related"}'::jsonb, NULL::uuid) AS r`,
+      [pid, note, J(PASS_ACTOR), V6, a.O.fingerprint, a.N.fingerprint])).r;
+    const settledRow = await row(pid);
+    const ofSettled = await rejudge(pid);
+    assert(settled.ok === true && settledRow.status === "rejected" && settledRow.note === note && J(ofSettled) === J({ ok: false, error: "NOT_PENDING", id: pid, status: "rejected" }) && J(await row(pid)) === J(settledRow) && !(await isCand(a)),
+      `the pass settles the stale row with its own note, and its rejection is refused NOT_PENDING and left as it was, the pair held (${J(settled).slice(0, 60)}; ${J(ofSettled)})`);
+    const c = await pair("[159] the quay importer reads forty rows a second", "[159] the quay importer reads four hundred rows a second since the rewrite", 74);
+    const pidC = (await propose(c.O, c.N))!;
+    const personal = (await one<{ r: { ok: boolean } }>(`SELECT review_supersession_proposal($1::uuid, 'reject', 'both stand', NULL, $2::jsonb, false) AS r`, [pidC, J(ACTOR)])).r;
+    const personalRow = await row(pidC);
+    const ofPersonal = await rejudge(pidC);
+    assert(personal.ok === true && J(ofPersonal) === J({ ok: false, error: "NOT_PENDING", id: pidC, status: "rejected" }) && J(await row(pidC)) === J(personalRow) && personalRow.note === "both stand",
+      `a person's rejection is refused the same way, the row, its note and its reviewer as they were (${J(ofPersonal)})`);
+
+    // Who may ask: the function runs as its caller, and the table decides. A role that may read the proposals and
+    // not write them is refused by the table; one that holds UPDATE too is answered.
+    const d = await pair("[159] the quay importer's owner is the platform team", "[159] the quay importer moved to the data team in March", 76);
+    const pidD = (await propose(d.O, d.N))!;
+    const ROLE = "ob1_159_reader";
+    await db.exec(`DROP ROLE IF EXISTS ${ROLE}; CREATE ROLE ${ROLE}; GRANT SELECT ON supersession_proposals TO ${ROLE}`);
+    const as = async (): Promise<string> => {
+      try {
+        let r: Ans | undefined;
+        await db.transaction(async (tx) => {
+          await tx.exec(`SET LOCAL ROLE ${ROLE}`);
+          r = (await tx.query<{ r: Ans }>(`SELECT rejudge_supersession_proposal($1::uuid) AS r`, [pidD])).rows[0].r;
+        });
+        return J(r);
+      } catch (e) { return `raised ${String((e as { code?: string }).code ?? "?")}: ${(e as Error).message.split("\n")[0]}`; }
+    };
+    const readOnly = await as();
+    const stillPending = (await row(pidD)).status;
+    await db.exec(`GRANT UPDATE ON supersession_proposals TO ${ROLE}`);
+    const writer = await as();
+    await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
+    assert(/^raised 42501: permission denied for table supersession_proposals/.test(readOnly) && stillPending === "pending" && writer === J({ ok: true, action: "requested", id: pidD, was: "pending", newer_id: d.N.id }) && (await row(pidD)).status === "stale",
+      `a role that holds SELECT alone on the proposals is refused by the table, the row left pending; with UPDATE too it is answered and the row is stale (${readOnly.slice(0, 80)}; ${writer})`);
+
+    // A re-apply is a no-op: the rows, the body and the comment as they were.
+    const rows = async () => J(await q(`SELECT id, status, judge_key, review_note FROM supersession_proposals WHERE id = ANY($1::uuid[]) ORDER BY id`, [[pid, pidB, pidC, pidD]]));
+    const [rowsBefore, bodyBefore, commentBefore] = [await rows(), await src(SIG), await statusComment()];
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await rows()) === rowsBefore && (await src(SIG)) === bodyBefore && (await statusComment()) === commentBefore && (await functionsNamed("rejudge_supersession_proposal")) === 1,
+      `a re-apply is a no-op: the four proposals, the function's body and the status column's comment as they were, one form (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[159]%'`).catch(() => undefined);
   }
 }
 
