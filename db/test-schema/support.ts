@@ -122,7 +122,8 @@ async function freshBrain(): Promise<PGlite> {
  * `const db = await partBrain(import.meta.url)`. Every migration applied once (freshBrain), or, for part 1, whose [1]
  * applies them and asserts each, an empty database (`{ migrated: false }`). It prints the part's name, so a log shows
  * which file the sections after it are in. suiteEnds() fails a row for a part that never opened, and for one that
- * opened and did not end. A file outside db/test-schema/ that calls it fails a row: db/test-schema.ts holds no section.
+ * opened and did not end. A file not directly in db/test-schema/ that calls it fails a row: db/test-schema.ts holds no
+ * section.
  */
 export async function partBrain(url: string, { migrated = true } = {}): Promise<PGlite> {
   const path = fileURLToPath(url), name = basename(path), inParts = isPartFile(path);
@@ -139,7 +140,8 @@ export async function partBrain(url: string, { migrated = true } = {}): Promise<
  * A part's last statement, `await partEnds(db, import.meta)`: mark the part ended, close its database, and when the
  * part runs alone, report its tally as its own variant, `part N, width W`, which sets the exit code; imported by the
  * entry, the entry reports. A file outside the parts closes its database and fails a row (one partBrain() refused
- * already has its row), and neither marks itself ended nor reports: the entry's suiteEnds() still holds every part.
+ * already has its row), and marks itself no part ended: the entry's suiteEnds() still holds every part. It reports
+ * only when it is run alone and is not the entry, so its failed row sets the exit code; the entry reports in suiteEnds().
  */
 export async function partEnds(db: PGlite, meta: ImportMeta): Promise<void> {
   const path = fileURLToPath(meta.url), name = basename(path);
@@ -148,6 +150,7 @@ export async function partEnds(db: PGlite, meta: ImportMeta): Promise<void> {
     if (!refusedFiles.has(path)) {
       assert(false, `${path} called partEnds(), which only a part directly in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
     }
+    if (meta.main && path !== join(HERE, "test-schema.ts")) tally.report(`outside the parts, width ${EMBEDDING_DIM}`);
     return;
   }
   ended.add(name);
